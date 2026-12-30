@@ -2066,9 +2066,13 @@ const PREMISE: &str = "both owner hosts held the volume's attachment from the st
     nomination, a trusted clock, expiry across a takeover. Two limits of the lab pair stand beside it. \
     The standby's attach record was written with no listing, for an attach that follows its record, while \
     this host's instance held the attachment from the start, so the record stands for an absence that did \
-    not hold. And the standby that waits holds no disk handle, so a takeover's write commits in its wait \
-    and the device half runs in its next start: between that write and that start's preempt the former \
-    owner's registration holds the device's reservation";
+    not hold. And the standby that waits holds no disk handle: its controller stands at its proven stop, \
+    attached under its device lock, with no reservation command and no read or write sent, and through \
+    the wait it holds its port and, with no IOMMU, the mark of the boot. So a takeover's write commits in \
+    its wait and the device half runs in its next start, in that start's lineage arm, whose open line, \
+    opened warm or opened cold, stands at a tenure above the former owner's. Between that write and that \
+    start's preempt the former owner's registration holds the device's reservation, and the supervisor's \
+    backoff and one start lie in that time";
 
 /// One `nominate` over `words`, with the table of the configuration's state directory as its store, a
 /// record whose children do not run, and no wait: a word that waited fails its case.

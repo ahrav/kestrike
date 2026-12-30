@@ -211,8 +211,10 @@
 //!   reports, a detector's nomination, a trusted clock, expiry across a takeover. The line states two
 //!   limits of the lab pair beside it: the standby's attach record was written with no listing, for an
 //!   attach that follows its record, while the standby's instance held the attachment from the start, so
-//!   the record stands for an absence that did not hold; and the window between the takeover's write and
-//!   the next start's preempt, in which the former owner's registration holds the reservation.
+//!   the record stands for an absence that did not hold; and what a waiting standby holds, that the open
+//!   line of a takeover is its next start's, at a tenure above the former owner's, and the window between
+//!   the takeover's write and that start's preempt, in which the former owner's registration holds the
+//!   reservation and the supervisor's backoff and one start lie.
 //! - The report line of `nominate`, `nominate volume=V incarnation=N serving_us=T witness=G.H.E`.
 //! - For each owner host that stands attached, its registrant file, `registrant` of its state directory:
 //!   the line its owner printed at its last accepted open,
