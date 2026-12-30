@@ -6408,8 +6408,11 @@ A record states what one run did on one host. It holds no signature, so it canno
 and it names neither the toolchain nor the native install of its build. Git's status passes over an
 entry that the index marks assume-unchanged. The run waits for Cargo and for each output it starts with
 no limit of its own, so an output that hangs holds it. No record of a real build is committed: the
-fixture `crates/kestrike/tests/support/build_record/` holds a record written by hand over seven scripts
-that stand in for outputs.
+fixture `crates/kestrike/tests/support/build_record/` holds a record written by hand, the 26 rows of
+its sets and `programs.rs`, the text in Rust source of the seven scripts that stand in for outputs and
+that the record's digests are written over: six print a set, and the owner's refuses every command
+line. The checkout holds no file of a script: each case writes the scripts from that text into a
+directory of its own.
 
 The tool's directory `crates/kestrike-tools/src/tools/build_record/` holds the words, the help and the
 order of the checks (`command.rs`), the two reads of the checkout (`checkout.rs`), the builds and the
@@ -6419,10 +6422,12 @@ text (`record.rs`). It drives Cargo through `unshaped` and `ran` of
 `compiled_executables` of `crates/kestrike-tools/src/tools/lane_read/built.rs`. The cases of
 `crates/kestrike-tools/tests/build_record/mod.rs` start the built binary for a scratch repository of one
 commit, under a cleared environment whose `PATH` opens with a stand-in `cargo` that lays the fixture's
-scripts and prints Cargo's messages; they start Git, `/usr/bin/sha256sum` and, for the names of the
+scripts, as the case wrote them into its state directory, and prints Cargo's messages; they start Git,
+`/usr/bin/sha256sum` and, for the names of the
 three packages' binary targets, the `cargo` that runs the test with `metadata --no-deps --offline` on
 the checkout. The cases of the word `built` stand in `mod formats` of
-`crates/kestrike/tests/inspect_cli.rs` and read the same fixture. The tool runs on Linux, and its
+`crates/kestrike/tests/inspect_cli.rs` and read the same fixture, whose `programs.rs` both test targets
+take in by path, so one text gives the scripts of both. The tool runs on Linux, and its
 modules and cases are compiled on Linux alone: on another system the tool exits 2 with
 `build-record: error: the tool needs Linux`. No hook row and no workflow step starts the tool. Its cases
 run with the crate's cases, and alone by

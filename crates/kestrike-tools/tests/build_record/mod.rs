@@ -4,10 +4,13 @@
 //! dates and content determine, with an environment of its own: a `PATH` whose first directory
 //! holds the stand-in, and a home that holds no file. The last case starts no writer: it holds
 //! the names of the fixture's outputs to the binary targets that Cargo lists. The stand-in lays
-//! the programs of the fixture `crates/kestrike/tests/support/build_record/`, small scripts
-//! that answer the two words the writer starts an output with, so no case builds a program or
-//! starts a real owner. The fixture's `record` is written by hand: its digests are what
-//! `sha256sum` prints for the scripts, and the whole run is held to it byte for byte.
+//! the programs of the fixture `crates/kestrike/tests/support/build_record/`, small scripts: six
+//! answer the two words the writer starts an output with, and the owner's refuses every command
+//! line, so no case builds a program or starts a real owner. The fixture's directory holds the
+//! record, the rows and `programs.rs`, the scripts' text in Rust source: each case writes the
+//! seven scripts from that text into its own state directory and copies the rows beside them.
+//! The fixture's `record` is written by hand: its digests are what `sha256sum` prints for the
+//! written scripts, and the whole run is held to it byte for byte.
 
 use std::ffi::OsString;
 use std::fs;
@@ -23,6 +26,9 @@ use crate::plant_runner::roots::pinned_cargo;
 use crate::scratch_support::scratch_root;
 use crate::stand_in::executable_private;
 
+#[path = "../../../kestrike/tests/support/build_record/programs.rs"]
+mod programs;
+
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
 /// The outputs of a build, in the order of their names.
@@ -36,9 +42,9 @@ const NAMES: [&str; 7] = [
     "kestrike-soak",
 ];
 
-/// The commit of the scratch repository, which each script of the fixture but the owner's
+/// The commit of the scratch repository, which each program of the fixture but the owner's
 /// states for `--version` and the fixture's record names as its source revision. The owner's
-/// script refuses every command line and states no revision.
+/// program refuses every command line and states no revision.
 const COMMIT: &str = "4203e75750356301cee51d23affda72c71fe6414";
 
 /// The stand-in for Cargo. It notes the words of each start and answers the configuration read
@@ -134,10 +140,12 @@ impl Case {
         for name in ["top", "bin", "state", "state/programs", "home"] {
             fs::create_dir(case.path(name)).expect("a directory of the case is made");
         }
-        for name in NAMES.iter().chain(&["rows"]) {
+        for name in NAMES {
             let laid = case.path(&format!("state/programs/{name}"));
-            fs::copy(fixture().join(name), laid).expect("a file of the fixture is copied");
+            executable_private(&laid, &programs::text(name));
         }
+        let rows = case.path("state/programs/rows");
+        fs::copy(fixture().join("rows"), rows).expect("the fixture's rows are copied");
         executable_private(&case.path("bin/cargo"), CARGO);
         case.write("state/revision", COMMIT);
         case.write("top/source", "the source of a build\n");
@@ -264,8 +272,8 @@ fn listed(path: &Path) -> Vec<OsString> {
 /// its build directory, so a writer that gave a build no revision would end 2 here. The words
 /// the stand-in noted are the configuration read and one build for each package, each program
 /// by `--bin` and no feature word. The premises hold the fixture to the case: the repository's
-/// commit is the one the scripts state, and each digest of the record written by hand is what
-/// `sha256sum` prints for the script of that name.
+/// commit is the one the programs state, and each digest of the record written by hand is what
+/// `sha256sum` prints for the program of that name as the case wrote it.
 #[test]
 fn a_whole_run_writes_the_fixture_s_record_byte_for_byte_and_prints_its_digest_and_path() {
     let case = Case::new("whole");
@@ -274,7 +282,7 @@ fn a_whole_run_writes_the_fixture_s_record_byte_for_byte_and_prints_its_digest_a
     let record = fixture().join("record");
     let expected = fs::read_to_string(&record).expect("the fixture's record reads");
     for name in NAMES {
-        let digest = sha256sum(&fixture().join(name));
+        let digest = sha256sum(&case.path(&format!("state/programs/{name}")));
         let line = format!("output={name} executable-sha256={digest} ");
         assert!(
             expected.contains(&line),
@@ -380,7 +388,7 @@ fn a_reconciler_that_refuses_the_word_is_refused_and_the_inspector_s_print_does_
 #[test]
 fn an_owner_that_prints_a_set_is_refused_and_no_record_is_written() {
     let case = Case::new("owner");
-    let binder = fs::read_to_string(fixture().join("kestrike-bind")).expect("the binder reads");
+    let binder = programs::text("kestrike-bind");
     let printing = binder.replace("kestrike-bind", "kestrike-owner");
     assert_ne!(printing, binder, "premise: the text names its program");
     case.write("state/programs/kestrike-owner", &printing);

@@ -55,6 +55,9 @@ mod file_size_limit;
 )]
 mod format_set_word;
 
+#[path = "support/build_record/programs.rs"]
+mod programs;
+
 fn scratch(name: &str) -> PathBuf {
     // SAFETY: `geteuid` has no caller-side safety preconditions.
     let owner = unsafe { libc::geteuid() };
@@ -5108,7 +5111,7 @@ mod formats {
     use std::time::{Duration, Instant};
 
     use super::clock_probe::listing;
-    use super::{ended, fifo, scratch, status, the_limit_s_signal_ends_a_write_to};
+    use super::{ended, fifo, programs, scratch, status, the_limit_s_signal_ends_a_write_to};
 
     /// The most bytes of a file the words read, written out: 4,097 sets of 2 KiB each, one for each of the
     /// 4,096 hosts a directory lists and one for a release's target, the most format sets a release lists.
@@ -5939,8 +5942,10 @@ family=SuffixBound reads=1-2 writes=2-2
     /// The commit the fixture's record names as its source revision.
     const COMMIT: &str = "4203e75750356301cee51d23affda72c71fe6414";
 
-    /// The file `name` of the fixture `tests/support/build_record/`: the record written by hand, the rows
-    /// and the seven scripts that stand in for a build's outputs.
+    /// The file `name` of the fixture `tests/support/build_record/`: the record written by hand or the rows.
+    /// The fixture's `programs.rs` holds the text of the seven programs that stand in for a build's outputs,
+    /// six that print a set and the owner's, which refuses every command line; [`lay`] writes them into a
+    /// case's directory.
     fn fixture(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/support/build_record")
@@ -5964,17 +5969,19 @@ family=SuffixBound reads=1-2 writes=2-2
         OUTPUTS.into_iter().filter(|name| *name != "kestrike-owner")
     }
 
-    /// Lays the fixture into `files`: the record as `record`, each script under its output's name, and for
-    /// each output that prints a capture `<name>.set`, the set under the digest `sha256sum` prints for the
-    /// script. Returns the record's text. The premise holds the fixture's rows to the rows written out above.
+    /// Lays the fixture into `files`: the record as `record`, each program under its output's name, written
+    /// from the text of the fixture's `programs.rs`, and for each output that prints a capture `<name>.set`,
+    /// the set under the digest `sha256sum` prints for the written program. Returns the record's text. The
+    /// premise holds the fixture's rows to the rows written out above.
     fn lay(files: &Files) -> String {
         let rows = fs::read_to_string(fixture("rows")).unwrap();
         assert_eq!(rows, ROWS, "premise: the fixture's rows");
-        for name in OUTPUTS.into_iter().chain(["record"]) {
-            fs::copy(fixture(name), files.0.join(name)).unwrap();
+        for name in OUTPUTS {
+            files.write(name, &programs::text(name));
         }
+        fs::copy(fixture("record"), files.0.join("record")).unwrap();
         for name in printing() {
-            let digest = format!("executable-sha256={}", sha256sum(&fixture(name)));
+            let digest = format!("executable-sha256={}", sha256sum(&files.0.join(name)));
             files.write(&format!("{name}.set"), &print(&digest, ROWS));
         }
         fs::read_to_string(fixture("record")).unwrap()
@@ -6031,14 +6038,17 @@ family=SuffixBound reads=1-2 writes=2-2
         let captures: Vec<&OsStr> = captures.iter().map(OsStr::new).collect();
         let equal: String = given
             .iter()
-            .map(|name| format!("executable-sha256={} equal\n", sha256sum(&fixture(name))))
+            .map(|name| {
+                let digest = sha256sum(&files.0.join(name));
+                format!("executable-sha256={digest} equal\n")
+            })
             .collect();
         let whole = report(
             &record,
             |name| format!("equal path={name}"),
             &format!("{equal}laid=7/7 printed=6/6\n"),
         );
-        let inspector = sha256sum(&fixture("kestrike-inspect"));
+        let inspector = sha256sum(&files.0.join("kestrike-inspect"));
         let owner = format!(
             "set-printed-by={inspector} because=it-prints-none equal path=kestrike-owner\n"
         );
@@ -6093,25 +6103,25 @@ family=SuffixBound reads=1-2 writes=2-2
             files.said(&built(&outputs(), &[])),
             reported(1, &report(&record, verdict, "laid=6/7 printed=0/6\n"))
         );
-        fs::copy(fixture("kestrike-soak"), &soak).unwrap();
+        files.write("kestrike-soak", &programs::text("kestrike-soak"));
         let swapped = Files::new("built-swapped");
         let (binder, client) = (
             swapped.0.join("kestrike-bind"),
             swapped.0.join("kestrike-client"),
         );
-        fs::copy(fixture("kestrike-client"), &binder).unwrap();
-        fs::copy(fixture("kestrike-bind"), &client).unwrap();
+        swapped.write("kestrike-bind", &programs::text("kestrike-client"));
+        swapped.write("kestrike-client", &programs::text("kestrike-bind"));
         let mut laid = outputs();
         (laid[0], laid[1]) = (binder.as_os_str(), client.as_os_str());
         let verdict = |name: &str| match name {
             "kestrike-bind" => format!(
                 "differs laid-sha256={} path={}",
-                sha256sum(&fixture("kestrike-client")),
+                sha256sum(&files.0.join("kestrike-client")),
                 binder.display()
             ),
             "kestrike-client" => format!(
                 "differs laid-sha256={} path={}",
-                sha256sum(&fixture("kestrike-bind")),
+                sha256sum(&files.0.join("kestrike-bind")),
                 client.display()
             ),
             _ => format!("equal path={name}"),
@@ -6235,7 +6245,8 @@ family=SuffixBound reads=1-2 writes=2-2
             )
         );
         let outside = files.write("outside.set", &print(BUILD_A, ROWS));
-        let binder = format!("executable-sha256={}", sha256sum(&fixture("kestrike-bind")));
+        let binder = sha256sum(&files.0.join("kestrike-bind"));
+        let binder = format!("executable-sha256={binder}");
         let captures = [outside, OsStr::new("kestrike-bind.set")];
         assert_eq!(
             files.said(&built(&outputs(), &captures)),
@@ -6250,7 +6261,8 @@ family=SuffixBound reads=1-2 writes=2-2
         );
         let frame = "family=Frame reads=3-3 writes=3-3";
         let wider = "family=Frame reads=3-3 writes=3-4";
-        let soak = format!("executable-sha256={}", sha256sum(&fixture("kestrike-soak")));
+        let soak = sha256sum(&files.0.join("kestrike-soak"));
+        let soak = format!("executable-sha256={soak}");
         let changed = files.write("changed.set", &print(&soak, &rows_with(frame, wider)));
         let differs =
             format!("{soak} differs family=Frame held=both\nlisted {frame}\nprinted {wider}\n");
@@ -6296,7 +6308,7 @@ family=SuffixBound reads=1-2 writes=2-2
     fn built_ends_2_with_no_line_for_a_record_that_is_not_of_its_form_and_for_a_refused_capture() {
         let files = Files::new("built-refused");
         let record = lay(&files);
-        let digest = |name: &str| sha256sum(&fixture(name));
+        let digest = |name: &str| sha256sum(&files.0.join(name));
         let output = |name: &str, own: &str, set: &str| {
             format!("output={name} executable-sha256={own} set-printed-by={set}")
         };
