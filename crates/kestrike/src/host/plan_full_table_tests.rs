@@ -274,7 +274,8 @@ fn each_report_behind_a_table_full_of_reads_and_writes_returns_inside_half_its_d
             8,
         ),
     ];
-    for (operations, stated, bytes, depth, load, most) in rows {
+    crate::failover::sim::on_threads(rows.len(), |row| {
+        let (operations, stated, bytes, depth, load, most) = rows[row];
         let config = super::clients::crowded(
             Config {
                 limits,
@@ -316,5 +317,5 @@ fn each_report_behind_a_table_full_of_reads_and_writes_returns_inside_half_its_d
             seen.written.0 > 0 && seen.written.0 == seen.written.1,
             "{named}: {seen:?}"
         );
-    }
+    });
 }
