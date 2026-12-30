@@ -99,8 +99,8 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let twelve = sealed_as::<ENTRY_12>(12, id, &counted, &[counting], (1, 0));
     let thirteen = sealed_as::<ENTRY_13>(13, id, &counted, &[counting], (1, 0));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-    let fourteen = writer.seal(&counted, &[counting], 0, 0).unwrap();
-    let fifteen = sealed_as::<ENTRY_15>(15, id, &counted, &[counting], (1, 0));
+    let fifteen = writer.seal(&counted, &[counting], 0, 0).unwrap();
+    let fourteen = sealed_as::<ENTRY_13>(14, id, &counted, &[counting], (1, 0));
     assert_eq!(
         (
             nine.len(),
@@ -547,7 +547,7 @@ fn an_unread_first_damage_beside_a_failed_unit_reads_at_schemas_11_and_12_and_re
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let sealed = writer.seal(&state(), &[later], 0, 0).unwrap();
     let report = Reader::default().accept(&sealed, key).unwrap();
-    assert_eq!((report.schema, report.entries), (14, vec![later]));
+    assert_eq!((report.schema, report.entries), (15, vec![later]));
     let one = entry(1, Some(3));
     let id = (host(1), &KEY, [9; 16]);
     for (schema, sealed) in [
@@ -1060,11 +1060,11 @@ fn a_schema_13_entry_carries_three_wide_counts_and_the_volume_s_holdings_in_its_
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let written = writer.seal(&state(), &[held], 0, 0).unwrap();
     let report = Reader::default().accept(&written, key).unwrap();
-    assert_eq!((report.schema, report.entries), (14, vec![held]));
-    let tag = written.len() - TAG_LEN;
+    assert_eq!((report.schema, report.entries), (15, vec![held]));
+    let tag = sealed.len() - TAG_LEN;
     assert_eq!(
-        written[48..tag],
-        sealed[48..tag],
+        written[48 + 283..tag + 9],
+        sealed[48 + 274..tag],
         "the writer seals the entry whole"
     );
 }
@@ -1113,7 +1113,7 @@ fn an_entry_carries_the_connect_time_in_the_9_bytes_behind_the_611_of_schema_14_
     assert_eq!(read(&thirteen), (13, vec![plain]));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let written = writer.seal(&state(), &[waited], 0, 0).unwrap();
-    assert_eq!(read(&written), (14, vec![plain]));
+    assert_eq!(read(&written), (15, vec![waited]));
 }
 
 pub(crate) fn fourteenth(entry: VolumeEntry) -> VolumeEntry {
@@ -1129,7 +1129,7 @@ pub(crate) fn fourteenth(entry: VolumeEntry) -> VolumeEntry {
 }
 
 fn behind_an_entry(sealed: &[u8], schema: u16, host: &[u8], members: &[u8]) -> Vec<u8> {
-    let (body, end) = (&sealed[..sealed.len() - TAG_LEN], HEADER_LEN + HOST_LEN);
+    let (body, end) = (&sealed[..sealed.len() - TAG_LEN], HEADER_LEN + HOST_12);
     let mut bytes = [&body[..end], host, &body[end..], members].concat();
     bytes[4..6].copy_from_slice(&schema.to_be_bytes());
     let tag = sha256::tag(&ReportKey::derive(&KEY).0, DOMAIN, &bytes);
@@ -1196,7 +1196,8 @@ fn nine_counts_of_the_uploads_and_the_store_stand_in_bytes_620_to_656_and_each_r
         |entry: VolumeEntry| (entry.encode_as::<ENTRY_13>(), entry.encode_as::<ENTRY_12>());
     assert_eq!(earlier(counted), earlier(plain));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-    assert_eq!(writer.seal(&state(), &[counted], 0, 0).unwrap(), fourteen);
+    let fifteen = sealed_as::<ENTRY_15>(15, id, &state(), &[counted], (1, 0));
+    assert_eq!(writer.seal(&state(), &[counted], 0, 0).unwrap(), fifteen);
 }
 
 #[test]
@@ -1256,7 +1257,8 @@ fn an_entry_s_last_41_bytes_are_the_volume_s_four_exceeded_times_its_grown_capac
             |entry: VolumeEntry| (entry.encode_as::<ENTRY_13>(), entry.encode_as::<ENTRY_12>());
         assert_eq!(earlier(stated), earlier(plain));
         let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-        assert_eq!(writer.seal(&state(), &[stated], 0, 0).unwrap(), fourteen);
+        let fifteen = sealed_as::<ENTRY_15>(15, id, &state(), &[stated], (1, 0));
+        assert_eq!(writer.seal(&state(), &[stated], 0, 0).unwrap(), fifteen);
     }
     for bit in 2..8 {
         let bytes = last(&[0; 40], 1 << bit);
@@ -1289,6 +1291,21 @@ const VOLUME_MEMBERS: [&str; 8] = [
     ".entries[0].read_failed",
     ".entries[0].write_failed",
     ".entries[0].retention.suffix_wide",
+];
+
+const ENTRY_MEMBERS: [&str; 12] = [
+    ".entries[0].connect_us",
+    ".entries[0].exceeded",
+    ".entries[0].fills_waiting",
+    ".entries[0].grown_bytes",
+    ".entries[0].put_refusals.class",
+    ".entries[0].put_refusals.client",
+    ".entries[0].put_refusals.journal",
+    ".entries[0].put_refusals.other",
+    ".entries[0].put_refusals.retired",
+    ".entries[0].put_refusals.runs",
+    ".entries[0].put_refusals.slots",
+    ".entries[0].store_silent",
 ];
 
 fn added(stated: &serde_json::Value, read: &serde_json::Value, path: &str, out: &mut Vec<String>) {
@@ -1340,6 +1357,7 @@ fn the_schema_9_writer_s_sealed_reports_read_as_that_writer_stated_them() {
     let units = ".entries[0].retention.disputed_units";
     let frames = ".other_version_frames";
     let statuses = ".other_version_statuses";
+    let owners = ".unstarted_owners";
     let (evicted, missed) = (".entries[0].evicted", ".entries[0].missed");
     let late = ".entries[0].reports_late";
     let (reads, writes) = (".entries[0].read_errors", ".entries[0].write_errors");
@@ -1359,20 +1377,21 @@ fn the_schema_9_writer_s_sealed_reports_read_as_that_writer_stated_them() {
             &[
                 exit, evicted, slots, free, members, floor, holds, missed, reads, read_wide, late,
                 blocks, units, expired, wide, witness, writes, write_wide, frames, statuses,
+                owners,
             ][..],
         ),
         (
             "replacement-restarting",
             &[
                 exit, evicted, slots, free, members, floor, holds, missed, reads, read_wide, late,
-                witness, writes, write_wide, frames, statuses,
+                witness, writes, write_wide, frames, statuses, owners,
             ][..],
         ),
         (
             "standby-unavailable",
             &[
                 exit, evicted, slots, free, members, floor, holds, missed, reads, read_wide, late,
-                witness, writes, write_wide, frames, statuses,
+                witness, writes, write_wide, frames, statuses, owners,
             ][..],
         ),
     ];
@@ -1389,7 +1408,10 @@ fn the_schema_9_writer_s_sealed_reports_read_as_that_writer_stated_them() {
             "",
             &mut absent,
         );
-        assert_eq!(absent, added_since_schema_9, "{name}");
+        let mut stated = [added_since_schema_9, &ENTRY_MEMBERS].concat();
+        stated.sort_unstable();
+        absent.sort_unstable();
+        assert_eq!(absent, stated, "{name}");
     }
 }
 
@@ -1400,6 +1422,7 @@ fn the_schema_10_writer_s_sealed_reports_read_as_that_writer_stated_them() {
     let units = ".entries[0].retention.disputed_units";
     let frames = ".other_version_frames";
     let statuses = ".other_version_statuses";
+    let owners = ".unstarted_owners";
     let (evicted, missed) = (".entries[0].evicted", ".entries[0].missed");
     let late = ".entries[0].reports_late";
     let (reads, writes) = (".entries[0].read_errors", ".entries[0].write_errors");
@@ -1418,21 +1441,21 @@ fn the_schema_10_writer_s_sealed_reports_read_as_that_writer_stated_them() {
             "owner-serving",
             &[
                 evicted, slots, free, members, floor, holds, missed, reads, read_wide, late,
-                blocks, units, wide, writes, write_wide, frames, statuses,
+                blocks, units, wide, writes, write_wide, frames, statuses, owners,
             ][..],
         ),
         (
             "replacement-restarting",
             &[
                 evicted, slots, free, members, floor, holds, missed, reads, read_wide, late,
-                writes, write_wide, frames, statuses,
+                writes, write_wide, frames, statuses, owners,
             ][..],
         ),
         (
             "standby-unavailable",
             &[
                 evicted, slots, free, members, floor, holds, missed, reads, read_wide, late,
-                writes, write_wide, frames, statuses,
+                writes, write_wide, frames, statuses, owners,
             ][..],
         ),
     ];
@@ -1449,7 +1472,10 @@ fn the_schema_10_writer_s_sealed_reports_read_as_that_writer_stated_them() {
             "",
             &mut absent,
         );
-        assert_eq!(absent, added_since_schema_10, "{name}");
+        let mut stated = [added_since_schema_10, &ENTRY_MEMBERS].concat();
+        stated.sort_unstable();
+        absent.sort_unstable();
+        assert_eq!(absent, stated, "{name}");
     }
     let carried = &cases["owner-serving"]["report"]["entries"][0];
     assert_eq!(
