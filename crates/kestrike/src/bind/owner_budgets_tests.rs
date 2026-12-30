@@ -1851,6 +1851,28 @@ fn the_page_of_the_thread_that_holds_the_drive_is_asked_of_node_0_beside_the_are
     );
 }
 
+/// Every permitted processor stands on node 1, which holds each arena and the heap.
+#[test]
+fn the_page_of_the_thread_that_holds_the_drive_is_asked_of_node_0_where_no_owner_sits_there() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let ten: Vec<u32> = (0..10).collect();
+    topology(host, &[(1, &ten)]);
+    let every = process(&ten);
+    pages(host, 1, "100");
+    pages(host, 0, "0");
+    let short = OwnerBudgets::admits(host, &locks, 2, 1, &every)
+        .expect_err("the host's sum covers the holder's page, and node 0 has none");
+    assert_eq!(
+        short.to_string(),
+        "the page of the thread that holds the drive asks 1 free 2 MiB hugepage of node 0, which reports 0: \
+         that page stands on this node wherever the owners' arenas stand"
+    );
+    OwnerBudgets::admits(host, &locks, 1, 1, &every).expect("one owner maps no page for a holder");
+    pages(host, 0, "1");
+    OwnerBudgets::admits(host, &locks, 2, 1, &every).expect("node 0 holds the page");
+}
+
 #[test]
 fn an_entry_grows_by_the_bytes_its_owner_keeps_mapped_and_a_later_start_counts_them() {
     let (fixture, locks) = host("MemTotal: 8 kB\n");

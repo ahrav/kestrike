@@ -491,16 +491,29 @@ impl Display for BudgetsRefusal {
                     holder,
                     free,
                 } => {
+                    let alone = holder == asked;
                     let beside = match holder {
                         0 => "",
                         _ => " and the page of the thread that holds the drive",
                     };
-                    write!(
-                        f,
-                        "the arenas of this start's {owners} owners{beside} ask {asked} free 2 MiB hugepages \
-                         of node {node}, "
-                    )?;
+                    match alone {
+                        true => write!(
+                            f,
+                            "the page of the thread that holds the drive asks {asked} free 2 MiB hugepage of \
+                             node {node}, "
+                        )?,
+                        false => write!(
+                            f,
+                            "the arenas of this start's {owners} owners{beside} ask {asked} free 2 MiB \
+                             hugepages of node {node}, "
+                        )?,
+                    }
                     match free {
+                        Some(free) if alone => write!(
+                            f,
+                            "which reports {free}: that page stands on this node wherever the owners' arenas \
+                             stand"
+                        ),
                         Some(free) => write!(
                             f,
                             "which reports {free}: each owner's arena stands whole on one node, and no \
@@ -649,7 +662,8 @@ impl OwnerBudgets {
     /// - [`BudgetsRefusal::Owners`] with [`Short::Memory`] when `bytes` for each owner plus the standing byte
     ///   counts exceeds `MemTotal`.
     /// - [`BudgetsRefusal::Owners`] with [`Short::Pages`] when a node has fewer free 2 MiB hugepages than its
-    ///   owners' arenas and the page of the thread that holds the drive map.
+    ///   owners' arenas and the page of the thread that holds the drive map. That page's node is judged where no
+    ///   owner sits on it as well.
     /// - [`BudgetsRefusal::Owners`] with [`Short::Pool`] when the reported total of free 2 MiB hugepages is
     ///   unavailable or falls below `arenas + holder + heap.div_ceil(HUGEPAGE)` (saturating addition).
     pub fn admits(
@@ -712,6 +726,16 @@ impl OwnerBudgets {
             standing.checks.push(Some(seat.checks));
             standing.ended.push(false);
         }
+        let beside = asked.get(&HOLDER_NODE).copied().unwrap_or(0);
+        let free = free_pages(host, HOLDER_NODE);
+        if holder > 0 && !free.is_some_and(|free| beside <= free) {
+            return Err(short(Short::Pages {
+                node: HOLDER_NODE,
+                asked: beside,
+                holder,
+                free,
+            }));
+        }
         let arenas = arena.saturating_mul(u64::from(owners));
         let heap = PROBE_HEAP + PORT_HEAP * u64::from(owners);
         let beside = holder.saturating_add(heap.div_ceil(HUGEPAGE));
@@ -726,6 +750,24 @@ impl OwnerBudgets {
             }));
         }
         Ok(())
+    }
+
+    /// `nameable` returns the spelling of `owner` in an entry's line. A process of several owners asks it for each
+    /// owner beside [`OwnerBudgets::admits`], which takes their count alone.
+    ///
+    /// # Errors
+    ///
+    /// [`BudgetsRefusal::Table`] with `InvalidInput` for an empty name and for one whose line with `bytes` and the
+    /// longest processor exceeds [`ENTRY_BYTES`].
+    pub fn nameable(locks: &Path, owner: &Path, bytes: u64) -> Result<String, BudgetsRefusal> {
+        let name = owner.as_os_str().as_bytes().escape_ascii().to_string();
+        let longest = format!("{bytes} \"{}\" {name}\n", u32::MAX);
+        if name.is_empty() || !u64::try_from(longest.len()).is_ok_and(|len| len <= ENTRY_BYTES) {
+            let long = format!("the owner's name is empty or its line exceeds {ENTRY_BYTES} bytes");
+            let long = io::Error::new(io::ErrorKind::InvalidInput, long);
+            return Err(refused(locks)((None, long)));
+        }
+        Ok(name)
     }
 
     pub fn counted(locks: &Path) -> Result<Vec<Counted>, BudgetsRefusal> {
