@@ -1,5 +1,7 @@
 //! Cases of the store's listings: where the disk's worker takes them, and how the three of a takeover are compared.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use serde_json::{Value, json};
 
 use super::super::super::cell::exercise::record_name;
@@ -8,7 +10,7 @@ use super::super::super::cell::tools::sha256_of;
 use super::super::owner_tests::shape;
 use super::desk::Armed;
 use super::disk::{Kept, Recorder};
-use super::disk_tests::{CONFLICT, Handle, LANDED, arms, asks, passed, served, turned};
+use super::disk_tests::{CONFLICT, Handle, LANDED, arms, asks, passed, served, turn, turned};
 use super::form::Form;
 use super::records::{Act, Pending};
 use super::store::unchanged;
@@ -98,8 +100,9 @@ fn stream(setup: &Setup) -> (String, Value) {
 }
 
 /// On a made mark the stream's record states the store as it stands ahead of each publication: at the answer to an ask,
-/// at a further ask's, and at the first record of the stream's end, whose listing the later records of that end repeat. A
-/// store that does not read whole is null there and holds up no record. In the form `self` no record has the member.
+/// at a further ask's, and at the first record of the stream's end, whose listing the later records of that end repeat,
+/// the one behind a pick that unwound and the one of the hand-back. A store that does not read whole is null there and
+/// holds up no record. In the form `self` no record has the member.
 #[test]
 fn the_stream_s_records_list_the_store_at_each_answer_and_once_at_the_stream_s_end() {
     for form in [Form::Foreign, Form::Refused, Form::Own] {
@@ -108,7 +111,7 @@ fn the_stream_s_records_list_the_store_at_each_answer_and_once_at_the_stream_s_e
         let inner = Handle::default();
         let desk = served(Armed {
             form,
-            ..arms(&setup, 0)
+            ..arms(&setup, 200_000)
         });
         let mut disk = Recorder::new(inner.clone(), own(), desk, &arena, Kept::default());
         let states = |listing: &Value, ended: bool, what: &str| {
@@ -149,10 +152,18 @@ fn the_stream_s_records_list_the_store_at_each_answer_and_once_at_the_stream_s_e
         turned(&mut disk, 8);
         states(&third, true, "the stream's end");
         laid(&setup, &[("shard-1", "e")]);
-        for token in &tokens[1..] {
+        inner.ends(tokens[1], LANDED);
+        inner.0.borrow_mut().pick_unwinds = true;
+        let pick = AssertUnwindSafe(|| turned(&mut disk, 8));
+        assert!(catch_unwind(pick).is_err());
+        turn(&disk.desk);
+        states(&third, true, "behind a pick that unwound");
+        assert_eq!(stream(&setup).1["ended"]["outstanding"], 2);
+        laid(&setup, &[("shard-1", "f")]);
+        for token in &tokens[2..] {
             inner.ends(*token, LANDED);
         }
-        turned(&mut disk, 8);
+        drop(disk.returned());
         states(&third, true, "behind the last terminal");
         assert_eq!(stream(&setup).1["ended"]["outstanding"], 0);
     }

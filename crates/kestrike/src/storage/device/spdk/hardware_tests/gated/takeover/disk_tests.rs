@@ -71,6 +71,8 @@ pub(super) struct Bare {
     pub(super) medium: BTreeMap<u64, Vec<u8>>,
     pub(super) takes: Option<usize>,
     pub(super) unwinds: bool,
+    /// The driver tells that it lost its device.
+    pub(super) lost: bool,
     /// The next pick unwinds behind its pushes, where it finds no completion in `late`.
     pub(super) pick_unwinds: bool,
     /// The completions that come to the driver behind its next pick.
@@ -218,6 +220,10 @@ unsafe impl Disk for Handle {
 
     fn drained(&self) -> bool {
         self.0.borrow().drained
+    }
+
+    fn lost(&self) -> bool {
+        self.0.borrow().lost
     }
 
     fn admit_medium(&mut self, _: &Fenced) {

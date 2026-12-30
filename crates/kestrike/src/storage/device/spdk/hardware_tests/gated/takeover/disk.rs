@@ -868,7 +868,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
         tried
     }
 
-    /// `tried` submits the four late writes and behind their terminals a read of each extent whose write ended.
+    /// `tried` submits the four late writes and behind their terminals a read of each extent with no write still out.
     fn tried(&mut self, session: u64) -> thread::Result<()> {
         for extent in 0..EXTENTS {
             self.sequence += 1;

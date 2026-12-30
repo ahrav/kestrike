@@ -845,9 +845,9 @@ fn an_armed_owner_cuts_the_named_extents_off_the_shape_it_is_handed() {
     );
 }
 
-/// The start's sizing and the owner's tenure each take the armed shape, and the rig of the tenure keeps the owner's
-/// byte bound, under which the named extents lie. Held as text: no case without hardware reads the device bytes that
-/// a tenure behind [`served`] runs over.
+/// The start's sizing and the owner's tenure each take the armed shape, the disk of the tenure takes the form of its
+/// start, and the rig of the tenure keeps the owner's byte bound, under which the named extents lie. Held as text: no
+/// case without hardware reads the device bytes that a tenure behind [`served`] runs over.
 #[test]
 fn the_tenure_runs_over_the_shorter_shape_under_the_owner_s_own_byte_bound() {
     let source = include_str!("../commands.rs");
@@ -880,13 +880,14 @@ fn the_tenure_runs_over_the_shorter_shape_under_the_owner_s_own_byte_bound() {
                  arming.map(|arming|(Direct::sparing(limits,spare),limits,arming))";
     let bounds = [
         spare,
+        "takeover::Armed{form,",
         "ends:shape.bytes,",
         ",bytes:base.bytes,",
         ",bytes:shape.bytes",
     ];
     assert_eq!(
         bounds.map(|held| tenure.matches(held).count()),
-        [1, 1, 1, 0],
-        "the rig's cap"
+        [1, 1, 1, 1, 0],
+        "the disk's form and the rig's cap"
     );
 }
