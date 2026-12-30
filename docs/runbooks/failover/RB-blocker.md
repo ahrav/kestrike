@@ -708,8 +708,9 @@ then takes the tenure, and the first one's bump is refused behind it, in five of
   rest of this Deviation reads its outcomes. The stop and restart of an owner process is `TBD - BLOCKS EXECUTION`. Escalate to
   `{escalation_owner}` with the read. For the parked restart, read the shard record again while the entry stands
   as well as behind a report that lacks it: the park stays through a role read that returns a retired role, so a
-  standing entry does not show what the record names. A later report with no such entry has one of three
-  causes: the agent's last receipt of the park's status is older than 3 s, as where its process stopped or a park
+  standing entry does not show what the record names. A later report with no such entry does not show that the
+  park ended ([an entry that a report leaves out](README.md#an-entry-that-a-report-leaves-out)). Among its causes are
+  three: the agent's last receipt of the park's status is older than 3 s, as where its process stopped or a park
   call and the role read behind it together outlasted that bound; a later status of the volume replaced the parked
   status, as a successor incarnation's does; or the report held 128 entries without it. Keep the report that carried the entry.
   Where the record's owner changed, return to step 2. Where its active volume is no longer the entry's, the entry

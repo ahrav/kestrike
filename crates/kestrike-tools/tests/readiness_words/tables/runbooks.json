@@ -1713,7 +1713,7 @@
    "document": "docs/runbooks/failover/RB-store-degraded.md",
    "region": [{"step": "L1"}, {"after": "**Deviation:**"}, {"before": "- **Retry or reconcile:**"}],
    "in": ["reads `clear` on a later report",
-          "A later report holds no entry for the volume",
+          "A later report holds no entry for the volume: that is unknown",
           "`Agent::seal` in `host/agent.rs`",
           "shows no repair of the log either"]},
   {"case": "a_committed_store_runbook_reads_a_failed_watermark_log_through_the_rerun_that_follows_it",

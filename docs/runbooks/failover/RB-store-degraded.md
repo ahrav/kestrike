@@ -1211,9 +1211,9 @@ store, so it is no ground for the steps of [a store restore](#store-restore).
   `{escalation_store}` with the hosts. The entry reads `clear` on a later report: a new incarnation runs over the
   log as it stands, and the alarm's end shows no repair of the log. Record that entry's `entries.tenure` and the
   shard record's `ver`, or the lines its read printed where the record cannot be read or decoded, and escalate
-  as step L2 states. A later report holds no entry for the volume: the agent
-  seals an entry only from a status no older than `STALE_US`, 3 s (`Agent::seal` in `host/agent.rs`), so no
-  process reports for the volume: the incarnation ended and nothing reran it, or its rerun has not reported.
+  as step L2 states. A later report holds no entry for the volume: that is unknown, as
+  [an entry that a report leaves out](README.md#an-entry-that-a-report-leaves-out) is, since `Agent::seal` in
+  `host/agent.rs` can leave out the entry of a process that runs. It does not show that the incarnation ended.
   `store-regression` is quiet on a missing entry, and that end of the alarm shows no repair of the log either.
   Record the last report that held the entry and the shard record's `ver`, or the lines its read printed where
   the record cannot be read or decoded, and escalate as step L2 states. A later report's entry for the volume

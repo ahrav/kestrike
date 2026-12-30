@@ -945,13 +945,19 @@ and a stream that refuses the line drops it.
 
 A report can lack the entry of a hold that stands or of a process that runs. For a running process the
 host's agent seals no entry once the last status that it took is more than 3 s old, as where it refuses
-each later one, nor for a first status that carries none. Two more causes can displace an entry that would
-seal. A report holds 128 entries at most and leaves the rest out. And a last or final status that the
-agent kept of a process that ended takes its volume's one entry for one report, also in a report below 128
-entries; where the agent kept both, they take two reports. A later report can lack the entry again. So a missing entry, or one of another tenure or volume, is unknown: it
-shows no end of a hold, no stopped process and no outage. Look the entry up once where the step says no
-other count, record it as not read, and go on as the step's Deviation says for such an entry; where the
-step has none, escalate to `{escalation_owner}` with the report and the shard record.
+each later one, nor for a first status that carries none. One case is excepted: for a role that the agent's
+last sync gives this host as owner, a `Starting` or `Recovering` status with no tenure and no entry seals a
+short entry with no tenure, also once it is stale, where the status is labelled `held` or the role has
+started twice or more with no service between. So a `starting` entry does not show that its process still
+publishes. Two more causes can displace an entry that would seal. A report holds 128 entries at most and
+leaves the rest out. And a last or final status that the agent kept of a process that ended takes its
+volume's one entry for one report, also in a report below 128 entries; where the agent kept both, they take
+two reports. A later report can lack the entry again.
+
+So a missing entry, or one of another tenure or volume, is unknown: it shows no end of a hold, no stopped
+process and no outage. Look the entry up once where the step says no other count, record it as not read, and
+go on as the step's Deviation says for such an entry; where the step has none, escalate to
+`{escalation_owner}` with the report and the shard record.
 
 The alarm rows over a held entry, `hold-store`, `hold-device` and `unknown-recovery-write` among them,
 read one accepted report. The series of such a row is the writer host, the shard and the volume. A row

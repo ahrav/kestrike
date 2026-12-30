@@ -215,8 +215,8 @@
   serving, as above, and the Deviation applies by the need taken again. A report that then holds no entry at that volume
   and tenure leaves the check pending. The later reads have a bound: for each
   pending shard, one further pair of reads of its owner's report
-  in this pass. A shard still pending behind them, on a withhold, on a label or on a report that does not
-  advance, closes this pass as pending. A pending close is no pass and opens no RB-blocker: the kept-cap
+  in this pass. A shard still pending behind them, on a withhold, on a label, on a report with no entry at that volume and
+  tenure or on a report that does not advance, closes this pass as pending. A pending close is no pass and opens no RB-blocker: the kept-cap
   verification stays open for that shard unless its need is fresh. A later pass starts again at this step's reads.
   The pending reading and its later reads apply to a shard whose need is not known to be fresh, a row recorded undecided
   included. A shard whose need is fresh has an owner that counts as lost for that shard; its host's report may
@@ -250,14 +250,15 @@
   `item unreadable`, or end behind the `ver:` line with another status than 0, the decoder's or the conversion's, record the printed lines, the `ver:` and
   `val:` lines among them where the commands printed them, and the decoder's message, take no owner from it, and
   follow [the store guide's record that does not decode](RB-route-store.md#a-record-that-does-not-decode). An
-  owner entry that reads `serving` and has not passed the check on `entries.withheld` or `entries.refusal`, or
-  whose report does not advance, is not this deviation: whether its owner serves stays pending, and this step
+  owner entry that reads `serving` and has not passed the check on `entries.withheld` or `entries.refusal`, an owner
+  whose report holds no entry at the record's volume and tenure, or one whose report does not advance, is not this
+  deviation: whether its owner serves stays pending, and this step
   opens no RB-blocker for it meanwhile, nor at a pending close of the pass.
 - **Retry or reconcile:** a read made again after its fault is corrected, as the Deviation states, twice at
   most for one record; where the third read leaves the record unread, whatever it prints, record the row undecided and escalate to
   `{escalation_owner}` with the printed lines; and the later reads that the Action states for an owner entry pending on the
   serving check, within their bound; record each readable report's `writer.boot` and `sequence` and the entry
-  and the two fields as read, where present. Record where the reads showed no advance or a report could not be read.
+  and the check's four fields as read, where present. Record where the reads showed no advance or a report could not be read.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the records and the entries, with each readable report's `writer.boot` and `sequence` at each
   of the reads that the advance is judged by, even where it holds no matching entry; and, apart from the
