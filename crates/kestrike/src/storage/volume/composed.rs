@@ -273,6 +273,7 @@ impl Pooled {
 pub(crate) struct Driven<'d> {
     pub(super) geometry: DeviceGeometry,
     pub(super) long_write: u32,
+    pub(super) long_read: u32,
     pub(super) reservation: Option<ReservationLimits>,
     pub(super) facts: Option<&'d AttachFacts>,
 }
@@ -282,6 +283,7 @@ impl<'d> Driven<'d> {
         Self {
             geometry: disk.geometry(),
             long_write: disk.long_write(),
+            long_read: disk.long_read(),
             reservation: disk.reservation_limits(),
             facts: disk.attach_facts(),
         }
@@ -298,6 +300,7 @@ impl<'d> Driven<'d> {
                 ..serving.geometry()
             },
             long_write: serving.long_write(),
+            long_read: serving.long_read(),
             reservation,
             facts: serving.attach_facts(),
         }

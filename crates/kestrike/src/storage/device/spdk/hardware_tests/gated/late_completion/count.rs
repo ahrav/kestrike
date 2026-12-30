@@ -298,6 +298,10 @@ unsafe impl<D: Disk> Disk for Timed<D> {
         self.disk.long_write()
     }
 
+    fn long_read(&self) -> u32 {
+        self.disk.long_read()
+    }
+
     fn reservation_limits(&self) -> Option<ReservationLimits> {
         self.disk.reservation_limits()
     }

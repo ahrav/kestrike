@@ -705,7 +705,11 @@ fn changed(record: &Record) -> Change<'_> {
         Record::Replace { old, cause, new } => (Some((old, *cause)), Some(new)),
         Record::Move(_) => (None, None),
     };
-    Change { removed, inserted }
+    Change {
+        removed,
+        inserted,
+        place: None,
+    }
 }
 
 #[cfg(test)]

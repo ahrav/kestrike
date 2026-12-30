@@ -172,6 +172,7 @@ pub type Checked = Vec<(u64, u64)>;
 thread_local! {
     /// `PROBES` tracks verifications this thread's replays perform under the other block-write encoding.
     pub(crate) static PROBES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(crate) static LOADS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The fields of an identity, in a total order.
@@ -390,16 +391,23 @@ impl Patch {
         self.excluded.items.is_empty() && self.keys.items.is_empty()
     }
 
-    /// Whether a suffix entry names `slot`. `seek` holds where the search of the slot before it ended: a slot at or
-    /// above that one, the order a capture pass emits its members in, is found by stepping forward from there, and a
-    /// lower slot by a search of every slot.
+    /// Whether a suffix entry names `slot`. `seek` holds where the search of the slot before it ended.
     fn names(&self, seek: &mut Seek, slot: usize) -> bool {
-        if seek.below.is_none_or(|below| slot < below) {
-            seek.at = self.slots.partition_point(|&held| held < slot);
+        let below = |&held: &usize| {
+            #[cfg(test)]
+            LOADS.set(LOADS.get() + 1);
+            held < slot
+        };
+        if seek.below.is_none_or(|last| slot < last) {
+            seek.at = self.slots.partition_point(below);
         }
-        while self.slots.get(seek.at).is_some_and(|&held| held < slot) {
-            seek.at += 1;
+        let ahead = &self.slots[seek.at..];
+        let mut reach = 1;
+        while ahead.get(reach - 1).is_some_and(below) {
+            reach *= 2;
         }
+        let last = &ahead[reach / 2..reach.min(ahead.len())];
+        seek.at += reach / 2 + last.partition_point(below);
         seek.below = Some(slot);
         self.slots.get(seek.at) == Some(&slot)
     }
@@ -407,9 +415,7 @@ impl Patch {
     /// The fate of the checkpoint entry of identity `entry` and extents `extents`: `Excluded` when a record excluded
     /// the identity, else `Superseded` when the entry shares a key, a slot or a payload unit with a suffix entry, else
     /// `Kept`: the fate ONE-OWNER gives a checkpoint entry that shares no key, slot or unit with another checkpoint
-    /// entry. A caller passes a run of entries with one `seek`, which makes the slot searches of entries in
-    /// ascending slot order one forward walk; the fate is the same under any `seek` that only this patch's searches
-    /// have moved.
+    /// entry. The fate is the same under any `seek` that only this patch's searches have moved.
     pub fn fate(&self, seek: &mut Seek, entry: &Identity, extents: &[u64]) -> Fate {
         let meets = |&bits: &u64| {
             let (start, end) = span(bits);

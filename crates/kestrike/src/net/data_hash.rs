@@ -16,7 +16,8 @@ use super::frame::DATA_DIGEST_LEN;
 /// Bytes of a POLYVAL block and key.
 const BLOCK: usize = 16;
 
-pub(super) const COPIES_FROM: usize = 64 * BLOCK;
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+const COPIES_FROM: usize = 64 * BLOCK;
 
 /// A session's data key as a keyed POLYVAL hash.
 pub(crate) struct DataHash {
@@ -183,28 +184,27 @@ impl DataHash {
         (self.digest([body, &[]]), None)
     }
 
-    /// The result matches [`digest_with_crc`](Self::digest_with_crc). The function copies `body` to `to` when the CRC is `Some` and leaves `to` unchanged when the CRC is `None`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `to.len() != body.len()` when the CRC is `Some`.
     pub(super) fn digest_with_crc_into(
         &self,
         body: &[u8],
         to: &mut [u8],
-    ) -> ([u8; DATA_DIGEST_LEN], Option<u32>) {
+    ) -> ([u8; DATA_DIGEST_LEN], u32) {
         #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-        if let Engine::Pmull(powers) = &self.engine {
+        if body.len() >= COPIES_FROM
+            && let Engine::Pmull(powers) = &self.engine
+        {
             let mut crc = crate::storage::Crc32c::detect().start();
             if let Some(register) = crc.instruction_register() {
                 let mut absorbed = Absorbed::default();
                 // SAFETY: `instruction_register` returned the register, so the CPU implements the CRC extension.
                 unsafe { powers.absorb_fold_copy(&mut absorbed, register, body, to) };
-                return (self.finish(&mut absorbed), Some(crc.finish()));
+                return (self.finish(&mut absorbed), crc.finish());
             }
         }
-        let _ = to;
-        (self.digest([body, &[]]), None)
+        to.copy_from_slice(body);
+        let (digest, crc) = self.digest_with_crc(to);
+        let crc = crc.unwrap_or_else(|| crate::storage::Crc32c::detect().checksum(to));
+        (digest, crc)
     }
 
     /// Whether the hash runs on the vector engine.
@@ -1248,7 +1248,7 @@ mod pmull {
         let mut crc = *register;
         if !head.is_empty() {
             to_head.copy_from_slice(head);
-            crc = fold_and_crc(&powers.entries, &mut absorbed.sum, crc, None, head);
+            crc = fold_and_crc(&powers.entries, &mut absorbed.sum, crc, None, to_head);
         }
         if count >= STEP {
             #[cfg(test)]
@@ -1267,9 +1267,9 @@ mod pmull {
         }
         if !tail.is_empty() {
             to_tail.copy_from_slice(tail);
-            absorbed.pending = short(tail).to_le_bytes();
+            absorbed.pending = short(to_tail).to_le_bytes();
             absorbed.held = tail.len();
-            crc = RunningCrc::through_instructions(crc, tail);
+            crc = RunningCrc::through_instructions(crc, to_tail);
         }
         *register = crc;
     }
