@@ -315,6 +315,7 @@ pub(super) struct Drawn<'d> {
 /// geometry; client 1 holds none, except in a [`scene_relaunching`] scene
 /// that gives it a count.
 pub(crate) const SOURCES: u32 = 4;
+pub(super) const PATIENCE: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Source slots client 0 of a [`scenes_drawn`] scene and its spare hold,
 /// and driver 0 of a [`stands_drawn`] call at the endpoint of a cell:
@@ -1773,12 +1774,9 @@ impl<'s, 'm> Scene<'s, 'm> {
             .unwrap();
         let mut bytes = Vec::new();
         let (mut outcome, mut left) = (None, 0);
-        for round in 0..4_000 {
+        for _ in 0..4_000 {
             self.read_round(reader);
-            // A checking thread of the owner may still wait for its processor.
-            if outcome.is_none() && round >= 500 {
-                std::thread::sleep(std::time::Duration::from_micros(50));
-            }
+            self.hits_answered();
             if outcome.is_some() {
                 left -= 1;
                 if left == 0 {
@@ -1799,6 +1797,20 @@ impl<'s, 'm> Scene<'s, 'm> {
             }
         }
         (outcome, bytes)
+    }
+
+    fn hits_answered(&self) {
+        let begun = std::time::Instant::now();
+        while self.owner.uploads_and_hits_owed()[1]
+            .iter()
+            .any(|owed| *owed > 0)
+        {
+            assert!(
+                begun.elapsed() < PATIENCE,
+                "a checking thread left a hit's bytes unanswered"
+            );
+            std::thread::sleep(std::time::Duration::from_micros(50));
+        }
     }
 
     /// One round with `reader` as its one client: the links advance, the reader polls, the device ticks, the owner polls, and the scene's audit reads the owner.
