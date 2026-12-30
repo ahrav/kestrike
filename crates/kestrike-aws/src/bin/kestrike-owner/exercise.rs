@@ -271,8 +271,10 @@ start and of supervised-restart do: each of the three reads a child as one that 
 under its recorded ID, with its start tick and its command line. A child that is still inside its exec \
 shows no command line: a kill at that look, right behind the child's start, ends with status 1 and the \
 line that the process under the recorded ID could not be held to the record. The same line stands \
-for a process that has ended, for another process under the recorded ID and for a start tick or a \
-command line that does not read. A kill that ends with status 1 sent no signal. A kill run again reads \
+for a process that has ended and is not reaped yet, for another process under the recorded ID and for \
+a start tick or a command line that does not read. Where no process holds the recorded ID any more, \
+the kill ends with status 1 as well and its line reads `the recorded child's descriptor: ` with the \
+kernel's error. A kill that ends with status 1 sent no signal. A kill run again reads \
 the record's newest child anew, at that later look: that is the refused child only while no later \
 child has started, so a second run ends whichever child the record then names as its newest, or is \
 refused again. One kill runs at a \
