@@ -53,7 +53,8 @@ hits of BUSY, and busy_ns_per_fill is busy_ns less made_ns over fills of FILL-BU
 CAMPAIGN_SLOW=<f>, a decimal above 0 and at most 1, it spends f times each of those two times of
 processor time behind the run and adds each spend to its time. It exits with the check's status where
 that is not 0, and 128 where it read no whole run, where the run's cell-record is of another form, exit,
-run, workload, shape, compare, clock, measure executable or samples file, and where that record states a generator.share_ppm of 250000 or more,
+run, kind, seed, workload, shape, compare, clock, measure executable or samples file, where the saturation
+of that file holds a get row that is no hit, and where that record states a generator.share_ppm of 250000 or more,
 or none, a generator.pattern_us of 0, fewer generator.compared_bytes than the saturation's hits hold
 under the compare whole or than 128 for each hit under edges, another generator.pattern_bytes than
 67108864, or another generator.hit_bytes than the saturation's hits hold.";
@@ -252,6 +253,12 @@ fn agree(
             said.gets,
             said.hits,
             said.busy_hits
+        ));
+    }
+    if said.gets != said.hits {
+        return Err(format!(
+            "the saturation holds {} get rows and {} hits, and a figure needs hits alone",
+            said.gets, said.hits
         ));
     }
     if said.hits == 0 || said.busy_ns == 0 {

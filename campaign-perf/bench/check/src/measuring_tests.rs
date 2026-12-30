@@ -234,7 +234,26 @@ fn an_exit_0_with_a_record_that_states_no_digest_beside_a_readable_samples_file_
 fn a_measure_exit_other_than_0_fails_by_an_assertion_over_a_clean_file() {
     let scratch = Scratch::new("exited");
     kept(&scratch.0, CLEAN);
+    let record = record_of(CLEAN).replace("\"exit\":0", "\"exit\":1");
+    fs::write(scratch.0.join(CELL_RECORD), record).expect("written");
     let _ = judged(&launched(), &scratch.0, ExitStatus::from_raw(1 << 8));
+}
+
+#[test]
+fn an_exit_other_than_0_over_a_record_of_exit_0_an_exit_2_and_a_signal_s_end_are_unknown() {
+    let scratch = Scratch::new("unknown-ends");
+    kept(&scratch.0, CLEAN);
+    for (raw, end) in [
+        (1 << 8, "exited exit status: 1 over its record of exit 0"),
+        (3 << 8, "exited exit status: 3 over its record of exit 0"),
+        (2 << 8, "exited 2, its refusal ahead of a run"),
+        (9, "ended with signal: 9 (SIGKILL)"),
+    ] {
+        let ended = judged(&launched(), &scratch.0, ExitStatus::from_raw(raw));
+        let refusal = ended.expect_err("the outcome is unknown");
+        let wanted = format!("the measure run r {end}, and its outcome is unknown");
+        assert!(refusal.starts_with(&wanted), "{refusal}");
+    }
 }
 
 #[test]
@@ -1122,12 +1141,8 @@ if [ -e "$plan/linger" ]; then
   exec 3<&0
   ( n=0; while [ ! -e "$plan/release" ] && [ "$n" -lt 600 ]; do sleep 0.1; n=$((n + 1)); done ) > /dev/null 2>&1 &
 fi
-if [ -e "$plan/lines" ]; then
-  trap '' PIPE
-  printf 'MEASURE {"target": "ebs.hit-throughput", "value": 1, "low": 1, "high": 1}\nRECORD {"exit":0}\n' || exit 1
-fi
 if [ -e "$plan/signal" ]; then kill -s "$(cat "$plan/signal")" $$; fi
-exit "$(cat "$plan/exit")"
+exit "$(cat "$plan/status" 2> /dev/null || cat "$plan/exit")"
 "#;
 
 const ROOT: &str = "CAMPAIGN_PERF_STATE_ROOT";
@@ -1351,83 +1366,38 @@ fn a_reader_that_ends_behind_the_first_line_leaves_a_verified_run_at_128_and_nev
     assert_eq!(reason, wanted);
 }
 
-const UNREAD: &str = "CHECK_UNREAD_CASE";
-
 #[test]
-fn a_measure_that_its_refused_lines_end_with_exit_1_while_no_reader_is_left_leaves_verify_at_128_and_never_101()
+fn a_measure_that_a_signal_ends_or_that_exits_2_or_over_its_record_of_exit_0_leaves_verify_at_128_and_never_101()
  {
-    if let Some(shared) = std::env::var_os(UNREAD) {
-        let shared = PathBuf::from(shared);
-        let cell = Cell::new("unread");
-        cell.plan(0, Some(CLEAN));
-        for name in ["hold", "lines"] {
-            fs::write(cell.top.join("plan").join(name), b"").expect("written");
-        }
-        std::os::unix::fs::symlink(shared.join("go"), cell.top.join("plan/go")).expect("linked");
-        let mut err = Vec::new();
-        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            cell.status(&mut std::io::stdout().lock(), &mut err)
-        }));
-        let result = match ended {
-            Ok(status) => format!("{status}\n{}", shown(err)),
-            Err(refusal) => format!("an assertion: {:?}\n", refusal.downcast_ref::<String>()),
+    for (plan, word, sampled, end) in [
+        ("signal", "KILL", true, "ended with signal: 9 (SIGKILL)"),
+        ("status", "2", false, "exited 2, its refusal ahead of a run"),
+        (
+            "status",
+            "1",
+            true,
+            "exited exit status: 1 over its record of exit 0",
+        ),
+    ] {
+        let cell = Cell::new("unknown-end");
+        cell.plan(0, sampled.then_some(CLEAN));
+        fs::write(cell.top.join("plan").join(plan), word).expect("written");
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(cell.status(&mut out, &mut err), 128, "{end}");
+        let runs = cell.runs();
+        let [state] = runs.as_slice() else {
+            panic!("the state root holds {runs:?}, not one run directory");
         };
-        fs::write(shared.join("result"), result).expect("written");
-        return;
+        assert_eq!(shown(out), cell.first_line(state), "{end}");
+        assert_eq!(state.join(CELL_RECORD).is_file(), sampled, "{end}");
+        let reason = shown(err);
+        assert!(
+            reason.starts_with("check verify: the measure run check-"),
+            "{reason}"
+        );
+        let wanted = format!("{end}, and its outcome is unknown");
+        assert!(reason.contains(&wanted), "{reason}");
     }
-    let scratch = Scratch::new("unread-shared");
-    let mut child = Command::new(std::env::current_exe().expect("the test executable"))
-        .args([
-            "measuring_tests::a_measure_that_its_refused_lines_end_with_exit_1_while_no_reader_is_left_leaves_verify_at_128_and_never_101",
-            "--exact",
-            "--test-threads=1",
-        ])
-        .env(UNREAD, &scratch.0)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the child starts");
-    let mut reader = BufReader::new(child.stdout.take().expect("a pipe"));
-    let mut line = String::new();
-    while !line.contains("verify: run check-") {
-        line.clear();
-        let read = reader
-            .read_line(&mut line)
-            .expect("the child's output reads");
-        assert!(read > 0, "the child ended ahead of the check's first line");
-    }
-    drop(reader);
-    fs::write(scratch.0.join("go"), b"").expect("written");
-    child.wait().expect("the child ends");
-    let wanted =
-        "128\ncheck verify: standard output cannot be written: Broken pipe (os error 32)\n";
-    assert_eq!(text(scratch.0.join("result")), wanted);
-}
-
-#[test]
-fn a_measure_that_a_signal_ends_leaves_verify_at_128_behind_a_line_that_states_the_end() {
-    let cell = Cell::new("signalled");
-    cell.plan(0, Some(CLEAN));
-    fs::write(cell.top.join("plan/signal"), b"TERM").expect("written");
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    assert_eq!(cell.status(&mut out, &mut err), 128);
-    let runs = cell.runs();
-    let [state] = runs.as_slice() else {
-        panic!("the state root holds {runs:?}, not one run directory");
-    };
-    let first = cell.first_line(state);
-    let ended = first.replace(
-        &format!("KESTRIKE_CELL_COMMIT {COMMIT} is the base commit {BASE} names"),
-        "the measure ended with signal: 15 (SIGTERM)",
-    );
-    assert_eq!(shown(out), format!("{first}{ended}"));
-    let reason = shown(err);
-    assert!(
-        reason.starts_with("check verify: the measure run check-"),
-        "{reason}"
-    );
-    let wanted = "ended with signal: 15 (SIGTERM), and its outcome is unknown";
-    assert!(reason.contains(wanted), "{reason}");
 }
 
 #[test]

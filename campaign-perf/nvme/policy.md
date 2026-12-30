@@ -11,10 +11,16 @@ host. The tables `[budgets]` and `[measure]` of `project.toml` are working too: 
 the values of `campaign-perf/project.toml`, which were sized for a run of about 74
 seconds, and a run of this contract took 117 to 119 seconds in the plants' series.
 
-The plants' series is a trial ahead of the enrollment: fifteen runs of the measure built
-at commit `6b5c427ff2ae`, five of that tree and five with each plant's patch, on a host
-that is not the units' own. Every figure that this file cites from the series is of
-those three builds, and files of the cell's harness have changed since that commit.
+The plants' series is a trial ahead of the enrollment: fifteen runs at one seed of the
+measure built at commit `6b5c427ff2ae`, in the order plain tree, the hit's plant, the
+fill's plant, five times over, on a host that is not the units' own. It ran the two
+plants beside one set of five plain runs, where the rule under "Controls" gives each
+plant a series of ten. Every figure that this file cites from the series is of those
+three builds, and files of the cell's harness have changed since that commit. Three
+things the series does not show. Its order was fixed, so a slow drift over the series
+would look like a plant. No null build was among its builds, so a difference that two
+builds of other bytes bring would look like a plant too. No rule says which of two
+series decides.
 
 The contract stands in a directory of its own because a contract pins one host, and the
 host of `campaign-perf/project.toml` attaches an EBS volume. The units pin an
@@ -109,8 +115,10 @@ check includes from the driver (`campaign-perf/bench/src/inputs.rs`,
 - **Correctness.** The correctness command names `--compare whole`, so it holds every byte
   of every hit to its key's pattern at the version the read reports. It also holds that
   version to the get's own, which is 1 in this workload. The check fails a run by an
-  assertion where the measure exits nonzero, a get reads `mismatched`, a get of the
-  saturation reads `error`, `refused` or `miss`, or the saturation holds no hit. A candidate that hands off
+  assertion where the measure exits with another status than 0, but for the three unknown
+  ends that `campaign-perf/policy.md` names under its correctness command, where a get
+  reads `mismatched`, where a get of the
+  saturation reads `error`, `refused` or `miss`, or where the saturation holds no hit. A candidate that hands off
   other bytes between a record's first and last 64 is refused there; a bench run would
   show it on one hit in 64 alone. Under `whole` the harness hands a fill's bytes over in
   one piece, and under `edges` 64 bytes and then the rest. So a fault of the second
@@ -212,22 +220,22 @@ difference as `fill_ns`.
   for a twentieth of that unit's own figure: for the hit, once where the volume's tick
   hands over a read's end (`crates/kestrike/src/storage/volume/tick.rs`), and for the
   fill, once where a fill first takes its staging buffer
-  (`crates/kestrike/src/storage/writable.rs`). No patch is committed. A series is fifteen
-  runs at one seed: the plain tree, the hit's plant and the fill's plant by turns in that
-  order, five of each. A plant's move of a number is the median of its five planted runs
-  over the median of the five plain runs, less 1. The expected move is the spin's own
-  length, timed alone on the host, over the plain median. Each plant has to move its own
-  number by 0.5 to 1.5 times that (working) and the other number by 1 percent at most, up
-  or down. A series with a run missing gives no verdict.
-- Each tree of a series is one build, so a plant's comparison with the plain tree also
-  holds whatever else differs between the two builds. Report for each tree the generator's
-  `pattern_us`, which times the harness's compare under `edges`, and `made_ns` over
-  `fills`, which times no making there.
+  (`crates/kestrike/src/storage/writable.rs`). No patch is committed. A series is ten runs
+  at one seed, plain and planted by turns with the plain one first. A plant's move of a
+  number is the median of its five planted runs over the median of its five plain runs,
+  less 1. The expected move is the spin's own length, timed alone on the host, over the
+  plain median. Each plant has to move its own number by 0.5 to 1.5 times that (working)
+  and the other number by 1 percent at most, up or down. A series with a run missing gives
+  no verdict.
+- Each side of a series is one build, so the comparison also holds whatever else differs
+  between the two. Report for each side the generator's `pattern_us`, which times the
+  harness's compare under `edges`, and `made_ns` over `fills`, which times no making
+  there.
 - **The stop rule.** Where the hit's plant moves its own number by under 2.5 percent, a
   plant stands outside its band, or a plant moves the other unit's number by more than 1
   percent, neither unit is enrolled. The report of the enrollment holds every run of every
-  series, a stopped or an incomplete one among them. A second series runs only behind a
-  change of a plant, of the harness or of the host that the report names.
+  series, a stopped or an incomplete one among them. A second series of a plant runs only
+  behind a change of the plant, of the harness or of the host that the report names.
 
 ## findings
 
