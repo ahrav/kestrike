@@ -369,6 +369,8 @@ pub(super) struct Scratch<'a> {
     top: &'a Path,
     environ: &'a Environ,
     scratch: PathBuf,
+    /// The device of the directory `scratch` at its making.
+    device: u64,
     commit: String,
     entries: Entries,
     open: bool,
@@ -441,10 +443,16 @@ impl<'a> Scratch<'a> {
             return Err(unmade(&stray));
         }
         let scratch = make_temp_dir("verify-receipts-row-", &root).map_err(|e| unmade(&e))?;
+        let device = fs::symlink_metadata(&scratch).map(|made| made.dev());
+        let device = device.map_err(|error| {
+            let _ = fs::remove_dir(&scratch);
+            unmade(&error)
+        })?;
         let copy = Self {
             top,
             environ,
             scratch,
+            device,
             commit: commit.to_owned(),
             entries,
             open: true,
@@ -626,37 +634,49 @@ impl<'a> Scratch<'a> {
         self.removed()
     }
 
-    /// The removal. The second `--force` removes a locked worktree. Git drops a registration
-    /// whose directory is gone, so a removal that failed while the directory stood runs once
-    /// more behind it. The listing ends each record with a NUL, so a path with a line feed
-    /// reads as one record.
+    /// The removal of the copy, by [`removal`] with the device that the copy's making read.
     fn removed(&self) -> Result<(), Fault> {
-        let tree = self.tree();
-        let place = tree.to_string_lossy();
-        let remove = ["worktree", "remove", "--force", "--force", &place];
-        let first = git(self.top, self.environ, &remove);
-        let cleared = match fs::remove_dir_all(&self.scratch) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        };
-        if first.is_err() {
-            let _ = git(self.top, self.environ, &remove);
-        }
-        let listed = git(
-            self.top,
-            self.environ,
-            &["worktree", "list", "--porcelain", "-z"],
-        )?;
-        if listed
-            .split('\0')
-            .any(|record| record == format!("worktree {place}"))
-        {
-            return Err(refusal(format!(
-                "the scratch worktree {place} stays listed"
-            )));
-        }
-        cleared.map_err(|error| Fault::system(&self.scratch, &error))
+        removal(self.top, self.environ, &self.scratch, self.device)
     }
+}
+
+/// `removal` removes the scratch directory `scratch`, made on `device`, with the worktree
+/// `tree` in it that the repository at `top` lists. The second `--force` removes a locked
+/// worktree. Git drops a registration
+/// whose directory is gone, so a removal that failed while the directory stood runs once
+/// more behind it. The listing ends each record with a NUL, so a path with a line feed
+/// reads as one record.
+///
+/// # Errors
+///
+/// The worktree stays listed, or the directory stays.
+pub(super) fn removal(
+    top: &Path,
+    environ: &Environ,
+    scratch: &Path,
+    _device: u64,
+) -> Result<(), Fault> {
+    let tree = scratch.join("tree");
+    let place = tree.to_string_lossy();
+    let remove = ["worktree", "remove", "--force", "--force", &place];
+    let first = git(top, environ, &remove);
+    let cleared = match fs::remove_dir_all(scratch) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    };
+    if first.is_err() {
+        let _ = git(top, environ, &remove);
+    }
+    let listed = git(top, environ, &["worktree", "list", "--porcelain", "-z"])?;
+    if listed
+        .split('\0')
+        .any(|record| record == format!("worktree {place}"))
+    {
+        return Err(refusal(format!(
+            "the scratch worktree {place} stays listed"
+        )));
+    }
+    cleared.map_err(|error| Fault::system(scratch, &error))
 }
 
 impl Drop for Scratch<'_> {

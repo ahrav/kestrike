@@ -1,16 +1,18 @@
 //! The scratch copy's unit cases: the one-line change of a mutant, the end of a run behind its
-//! copy's removal, a Git directory as Git names it, the judgment of a link's target against
+//! copy's removal, the removal's stop at an entry of another device, a Git directory as Git
+//! names it, the judgment of a link's target against
 //! the commit's entries, and the check of the one temporary directory under which a run makes
 //! its own files; and the guard of a temporary
 //! directory that a case of the row command makes for itself.
 
 use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use super::row_copy::{closing, git_path, mutated, outside, temporary};
+use super::row_copy::{closing, git_path, mutated, outside, removal, temporary};
 use super::row_receipt::refusal;
 use crate::environ::Environ;
-use crate::measurement_frame::tracked_tree::{environ, output};
+use crate::measurement_frame::tracked_tree::{environ, git, output};
 use crate::paths::tests::Scratch;
 use crate::temp_dir::make_temp_dir;
 
@@ -69,6 +71,65 @@ fn a_run_ends_as_its_own_only_behind_a_removed_copy() {
         reason(closing(Err(refusal("no verdict")), left())),
         "no verdict; the scratch worktree stays listed"
     );
+}
+
+/// A run removes its scratch copy on the copy's own file system alone. A mount needs a
+/// privilege that the suite does not ask for, so the case states another device than the copy's
+/// in the place of a mounted entry's: that of `/proc`. The removal then refuses by the name of
+/// an entry and removes nothing: the file that stands in the worktree, the one beside it and
+/// both worktrees of the repository are left, so no removal ran ahead of the comparison. With
+/// the device of the copy's directory it removes the copy and its entry of the worktree list,
+/// also where the worktree holds an empty directory that nobody may list.
+#[test]
+fn a_copy_with_an_entry_of_another_device_is_refused_with_nothing_removed() {
+    let beside = std::env::current_exe().expect("the test executable's path");
+    let beside = beside.parent().expect("the executable's directory");
+    let base = make_temp_dir("row-removal-", beside).expect("a directory beside it");
+    let base = Temporary(base);
+    let [top, copy] = ["top", "copy"].map(|name| base.0.join(name));
+    for directory in [&top, &copy] {
+        fs::create_dir(directory).expect("a directory is made");
+    }
+    let tree = copy.join("tree");
+    let place = tree.to_str().expect("the worktree's path is UTF-8");
+    let author = [
+        "-c",
+        "user.name=row",
+        "-c",
+        "user.email=row@example.invalid",
+    ];
+    let commit = ["commit", "--quiet", "--allow-empty", "-m", "a commit"];
+    git(&top, &["init", "--quiet"]);
+    git(&top, &[&author[..], &commit].concat());
+    git(&top, &["worktree", "add", "--quiet", "--detach", place]);
+    let planted = [tree.join("planted"), copy.join("planted")];
+    for file in &planted {
+        fs::write(file, "a file of a child").expect("a child's file is written");
+    }
+    let closed = tree.join("closed");
+    fs::create_dir(&closed).expect("a child's directory is made");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).expect("its mode is set");
+    let device = |path: &Path| fs::metadata(path).expect("the directory's status").dev();
+    let worktrees = || {
+        let listed = git(&top, &["worktree", "list", "--porcelain"]).stdout;
+        String::from_utf8_lossy(&listed)
+            .matches("worktree ")
+            .count()
+    };
+    let environ = environ();
+    let refused = removal(&top, &environ, &copy, device(Path::new("/proc")));
+    let left = planted.each_ref().map(|file| file.is_file());
+    assert_eq!(
+        (left, worktrees()),
+        ([true, true], 2),
+        "the removal removed a file"
+    );
+    let reason = refused.expect_err("an entry of another device is refused");
+    let reason = reason.reason().to_string();
+    let named = format!("{} stands on another file system", copy.display());
+    assert!(reason.contains(&named), "{reason}");
+    removal(&top, &environ, &copy, device(&copy)).expect("the copy is removed");
+    assert_eq!((copy.exists(), worktrees()), (false, 1));
 }
 
 /// A mutant's old text is replaced where it starts at exactly one place of the file's text. An
@@ -200,7 +261,6 @@ fn an_empty_temporary_directory_is_the_shared_root_on_both_sides() {
 /// its group, and the reader refuses a `TMPDIR` of that mode.
 #[test]
 fn a_run_s_temporary_directory_is_one_agreed_place_whose_name_no_other_user_can_replace() {
-    use std::os::unix::fs::PermissionsExt;
     let _unsignalled = crate::tools::pre_push_checks::unsignalled();
     let beside = std::env::current_exe().expect("the test executable's path");
     let beside = beside.parent().expect("the executable's directory");
