@@ -167,7 +167,7 @@ use super::record::{Record, Waited};
 use crate::failover::attachments::InstanceId;
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
-use crate::host::agent::RESTART_GRACE_US;
+use crate::host::agent::{Agent, RESTART_GRACE_US};
 use crate::host::incarnation::OPEN;
 use crate::host::link::{Incarnation, LinkError, Status, StatusCell};
 use crate::host::supervise::{
@@ -876,7 +876,7 @@ impl Shell<'_> {
             // the publication was tried.
             self.cell.start_sent();
             let taken = self.cell.publish(*status);
-            let withdrawal = status.entry.as_ref().and_then(|entry| entry.withdrawal);
+            let withdrawal = Agent::own_entry(&status).and_then(|entry| entry.withdrawal);
             // A later retirement trigger replaces a withdrawn tenure's cause while its phase stays
             // `Withdrawn`, so a status of that phase under another label than the record's last line is a
             // line of its own.
@@ -889,7 +889,9 @@ impl Shell<'_> {
                 child.withdrawal = withdrawal.filter(|_| status.phase == Phase::Withdrawn);
             }
             child.phase = Some(status.phase);
-            child.reports_late = status.entry.as_ref().and_then(|entry| entry.reports_late);
+            if let Some(own) = Agent::own_entry(&status) {
+                child.reports_late = own.reports_late;
+            }
             let output = self.core.step(Event::status(&status));
             // A status the cell took is in the cell, and one it refused replaces what an earlier frame left.
             child.unpublished = (!taken).then_some(status);
