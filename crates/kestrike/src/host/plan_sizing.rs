@@ -4,6 +4,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 
 use super::{Form, Plan, Refused, carried, pass_ns, unit_ns};
+use crate::bind::NvmeBinding;
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
 use crate::failover::records::{Layout, delta_blocks};
@@ -45,6 +46,24 @@ impl Sizing {
         engine_bytes: u64,
         rates: Option<(u64, u64)>,
     ) -> Result<Self, Refused> {
+        Self::on_kind(
+            volume_bytes,
+            keys_max,
+            object_bytes,
+            engine_bytes,
+            rates,
+            None,
+        )
+    }
+
+    pub fn on_kind(
+        volume_bytes: u64,
+        keys_max: u64,
+        object_bytes: u64,
+        engine_bytes: u64,
+        rates: Option<(u64, u64)>,
+        kind: Option<&NvmeBinding>,
+    ) -> Result<Self, Refused> {
         let unkeyed = |refusal: String| Refused { keys: &[], refusal };
         let (volume_iops, volume_bytes_per_sec) = rates.unzip();
         let config = Config {
@@ -52,7 +71,8 @@ impl Sizing {
             volume_bytes_per_sec,
             ..configured(volume_bytes, keys_max, object_bytes, engine_bytes).map_err(unkeyed)?
         };
-        Self::planned(&config, Plan::starting(&config, CpuSet::empty(), None)?)
+        let mapped = kind.filter(|entry| entry.kind != AttachShape::UNMAPPED);
+        Self::planned(&config, Plan::starting(&config, CpuSet::empty(), mapped)?)
     }
 
     fn planned(config: &Config, plan: Plan) -> Result<Self, Refused> {
@@ -157,8 +177,7 @@ fn configured(
 /// A constructor of the plan: [`Plan::starting`], which an owner's start plans by, or [`Plan::of`], which plans
 /// the table of a stated rate as well.
 #[cfg(any(test, feature = "measure"))]
-pub(crate) type Planner =
-    fn(&Config, CpuSet, Option<&crate::bind::NvmeBinding>) -> Result<Plan, Refused>;
+pub(crate) type Planner = fn(&Config, CpuSet, Option<&NvmeBinding>) -> Result<Plan, Refused>;
 
 /// The plan that `plan` gives a start over `mapped` whose volume states the two rates `operations` and `bytes`
 /// of a second, `None` for none. Its attach shape, storage poll and storage buffers follow the device's entry,
@@ -167,7 +186,7 @@ pub(crate) type Planner =
 /// a shard of shared reach is planned under.
 #[cfg(any(test, feature = "measure"))]
 pub(crate) fn rated(
-    mapped: &crate::bind::NvmeBinding,
+    mapped: &NvmeBinding,
     (operations, bytes): (Option<u64>, Option<u64>),
     limits: Option<ReservationLimits>,
     plan: Planner,

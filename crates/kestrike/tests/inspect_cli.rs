@@ -3296,10 +3296,11 @@ mod plan_word {
 
     use super::{inspect, scratch, status};
 
-    const PLAN: &str = "give plan --config <file>, or plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--volume-iops <n> --volume-bytes-per-sec <n>]
+    const PLAN: &str = "give plan --config <file>, or plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>]
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes, engine_bytes, volume_iops and volume_bytes_per_sec; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key; the two rates are given together or not at all, and without them the plan is of a configuration that omits both keys
-  builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values
-  every other key of an owner's configuration is held at the values of an owner of one client, with a registrant_max of 8 and a report_deadline_us of 100000, either of which can move the arena's pages, and the plan is of a volume of kind ebs, with no mapped device: an owner's start plans on the kind its mappings record, so exit 0 judges these values for kind ebs alone
+  --kind is the kind that the mappings of the owner's host record of its device; without it the plan is of kind ebs; with nvme or hdd it is the plan of an owner's start on that kind, which takes neither rate, so a rate beside it is refused by both keys, as at a start
+  builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values and the kind where it is given
+  every other key of an owner's configuration is held at the values of an owner of one client, with a registrant_max of 8 and a report_deadline_us of 100000, either of which can move the arena's pages, and a plan of kind ebs is of a volume with no mapped device: exit 0 judges these values for the planned kind alone
   for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, and kept_places, the object slots of an ebs owner that such a place backs; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them
   the owner's process takes more of its host's pool than the arena's pages: the native libraries take a share of their own, which is read at a start and is no figure of the plan; step 9 of docs/runbooks/failover/RB-activation.md names the line in which a start prints how far the free pages fell over the arena and that share together
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
@@ -3688,6 +3689,81 @@ mod plan_word {
             )
         );
     }
+
+    fn of_kind(words: &[&str]) -> (Option<i32>, String, String) {
+        let engine = ["--engine-bytes", "1073741824"];
+        stated(
+            ["68719476736", "4000000", "1024"],
+            &[&engine, words].concat(),
+        )
+    }
+
+    #[test]
+    fn plan_gives_each_kind_the_region_and_the_memory_of_a_start_on_that_kind() {
+        let asked = "sizing volume_bytes=68719476736 keys_max=4000000 object_bytes=1024 engine_bytes=1073741824";
+        let printed = [
+            &[][..],
+            &["--kind", "ebs"],
+            &["--kind", "nvme"],
+            &["--kind", "hdd"],
+        ]
+        .map(|words| {
+            let (ended, printed, said) = of_kind(words);
+            assert_eq!(
+                (ended, said.as_str()),
+                (Some(0), ""),
+                "{words:?}: {printed}"
+            );
+            printed
+        });
+        let [bare, ebs, nvme, hdd] = &printed;
+        let figures = bare.strip_prefix(&format!("{asked}\n"));
+        let figures = figures.expect("the first line names no kind where none is given");
+        assert_eq!(*ebs, format!("{asked} kind=ebs\n{figures}"));
+        for (kind, text, blocks, megabytes) in [
+            ("ebs", ebs, 65_539, 4_793_u64),
+            ("nvme", nvme, 262_147, 6_794),
+            ("hdd", hdd, 65_539, 4_839),
+        ] {
+            let lines: Vec<&str> = text.lines().collect();
+            assert_eq!(lines[0], format!("{asked} kind={kind}"));
+            assert!(
+                lines[1].ends_with(&format!(" delta_blocks={blocks}")),
+                "{kind}: {}",
+                lines[1]
+            );
+            let sum = lines[3].split_once(" sum_bytes=");
+            let sum: u64 = sum.expect("the budgets' sum").1.parse().unwrap();
+            assert_eq!(sum / 1_000_000, megabytes, "{kind}: {}", lines[3]);
+        }
+    }
+
+    #[test]
+    fn plan_refuses_the_two_rates_beside_a_kind_that_takes_none_by_both_keys() {
+        let rates = [
+            "--volume-iops",
+            "64000",
+            "--volume-bytes-per-sec",
+            "4000000000",
+        ];
+        for kind in ["nvme", "hdd"] {
+            let (ended, printed, said) = of_kind(&[&["--kind", kind], &rates[..]].concat());
+            let refused = format!(
+                "sizing volume_bytes=68719476736 keys_max=4000000 object_bytes=1024 engine_bytes=1073741824 \
+                 volume_iops=64000 volume_bytes_per_sec=4000000000 kind={kind}\n\
+                 the values of volume_iops, volume_bytes_per_sec are refused: a volume of kind {kind} takes no \
+                 stated rate: "
+            );
+            assert_eq!((ended, said.as_str()), (Some(1), ""), "{printed}");
+            assert!(printed.starts_with(&refused), "{printed}");
+            assert_eq!(printed.lines().count(), 2, "{printed}");
+        }
+        let bare = of_kind(&rates);
+        let named = of_kind(&[&["--kind", "ebs"], &rates[..]].concat());
+        assert_eq!((bare.0, named.0), (Some(0), Some(0)), "{bare:?} {named:?}");
+        assert_eq!(named.1.replacen(" kind=ebs\n", "\n", 1), bare.1);
+    }
+
     #[test]
     fn plan_ends_2_for_a_command_line_outside_its_form_and_prints_no_line() {
         let refused = |sentence: &str| {
@@ -3733,6 +3809,17 @@ mod plan_word {
         );
         let both = ["--config", "/nowhere/owner.conf", "--keys-max", "1024"];
         assert_eq!(run(&both.map(OsStr::new)), refused(required));
+
+        for word in ["ssd", "EBS", "nvme ", ""] {
+            assert_eq!(
+                of_kind(&["--kind", word]),
+                refused(&format!("--kind needs ebs, nvme or hdd, not {word:?}"))
+            );
+        }
+        assert_eq!(
+            of_kind(&["--kind", "nvme", "--kind", "hdd"]),
+            refused("--kind is given twice")
+        );
         let count = "needs a decimal count from 0 to 18446744073709551615";
         for outside in [
             "",

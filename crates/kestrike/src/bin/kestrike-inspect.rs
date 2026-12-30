@@ -12,7 +12,7 @@
 //! kestrike-inspect format-compare --present <file> --target <file> [--command start|rollback]
 //! kestrike-inspect owners [--locks <dir>]
 //! kestrike-inspect plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>]
-//!     [--volume-iops <n> --volume-bytes-per-sec <n>]
+//!     [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>]
 //! kestrike-inspect plan --config <file>
 //! kestrike-inspect --version
 //! ```
@@ -1257,7 +1257,7 @@ mod plan_word {
     use std::path::Path;
     use std::process::ExitCode;
 
-    use kestrike::bind::Mappings;
+    use kestrike::bind::{Mappings, NvmeBinding};
     use kestrike::failover::records::Layout;
     use kestrike::host::config::{Config, ENGINE_BYTES};
     use kestrike::host::plan::{Plan, sizing::Sizing};
@@ -1266,10 +1266,11 @@ mod plan_word {
     use super::bind_words::{options, refused, text};
     use super::format_words::put;
 
-    const PLAN: &str = "give plan --config <file>, or plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--volume-iops <n> --volume-bytes-per-sec <n>]
+    const PLAN: &str = "give plan --config <file>, or plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>]
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes, engine_bytes, volume_iops and volume_bytes_per_sec; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key; the two rates are given together or not at all, and without them the plan is of a configuration that omits both keys
-  builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values
-  every other key of an owner's configuration is held at the values of an owner of one client, with a registrant_max of 8 and a report_deadline_us of 100000, either of which can move the arena's pages, and the plan is of a volume of kind ebs, with no mapped device: an owner's start plans on the kind its mappings record, so exit 0 judges these values for kind ebs alone
+  --kind is the kind that the mappings of the owner's host record of its device; without it the plan is of kind ebs; with nvme or hdd it is the plan of an owner's start on that kind, which takes neither rate, so a rate beside it is refused by both keys, as at a start
+  builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values and the kind where it is given
+  every other key of an owner's configuration is held at the values of an owner of one client, with a registrant_max of 8 and a report_deadline_us of 100000, either of which can move the arena's pages, and a plan of kind ebs is of a volume with no mapped device: exit 0 judges these values for the planned kind alone
   for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, and kept_places, the object slots of an ebs owner that such a place backs; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them
   the owner's process takes more of its host's pool than the arena's pages: the native libraries take a share of their own, which is read at a start and is no figure of the plan; step 9 of docs/runbooks/failover/RB-activation.md names the line in which a start prints how far the free pages fell over the arena and that share together
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
@@ -1361,13 +1362,14 @@ mod plan_word {
             "--engine-bytes",
             "--volume-iops",
             "--volume-bytes-per-sec",
+            "--kind",
             "--config",
         ];
         let values = match options(names, args) {
             Ok(values) => values,
             Err(message) => return refused(format!("{message}; {PLAN}")),
         };
-        if let [None, None, None, None, None, None, Some(path)] = &values {
+        if let [None, None, None, None, None, None, None, Some(path)] = &values {
             return match started(path) {
                 Ok(line) => put("plan", &line, 0),
                 Err((true, refusal)) => put("plan", &format!("{refusal}\n"), 1),
@@ -1381,6 +1383,7 @@ mod plan_word {
             engine,
             iops,
             bytes,
+            kind,
             None,
         ] = values
         else {
@@ -1403,19 +1406,27 @@ mod plan_word {
             let rates = rates.map(|(iops, bytes)| {
                 Ok::<_, String>((count(names[4], &iops, 1)?, count(names[5], &bytes, 1)?))
             });
-            Ok((volume, keys, object, engine, rates.transpose()?))
+            let kinded = |value: OsString| {
+                let word = text(names[6], &value)?;
+                let kind = NvmeBinding::of_kind(word);
+                kind.ok_or_else(|| format!("{} needs ebs, nvme or hdd, not {word:?}", names[6]))
+            };
+            let kind = kind.map(kinded).transpose()?;
+            Ok((volume, keys, object, engine, rates.transpose()?, kind))
         });
-        let (volume, keys, object, engine, rates) = match counts {
+        let (volume, keys, object, engine, rates, kind) = match counts {
             Ok(counts) => counts,
             Err(message) => return refused(format!("{message}; {PLAN}")),
         };
         let stated = rates.map_or_else(String::new, |(iops, bytes)| {
             format!(" volume_iops={iops} volume_bytes_per_sec={bytes}")
         });
+        let kind = kind.as_ref();
+        let planned = kind.map_or_else(String::new, |entry| format!(" kind={}", entry.kind));
         let asked = format!(
-            "sizing volume_bytes={volume} keys_max={keys} object_bytes={object} engine_bytes={engine}{stated}\n"
+            "sizing volume_bytes={volume} keys_max={keys} object_bytes={object} engine_bytes={engine}{stated}{planned}\n"
         );
-        match Sizing::of(volume, keys, object, engine, rates) {
+        match Sizing::on_kind(volume, keys, object, engine, rates, kind) {
             Ok(sizing) => put("plan", &format!("{asked}{}", figures(&sizing)), 0),
             Err(refusal) => put("plan", &format!("{asked}{refusal}\n"), 1),
         }
