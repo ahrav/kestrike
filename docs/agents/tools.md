@@ -5500,7 +5500,7 @@ without words prints the rows, the states, the words of a void pair and of a ref
   `compare`, `clock`, `journal`, `fills_in_flight` and `run_phases`. The record names them, `unstated` where the
   host's record has no such member. Its `queue_pairs` holds the distinct counts and does not say which owner's drive
   held which. In that comparison a cache side whose clock reads `segment-untrusted`, beside a whole side whose
-  clock reads `segment` or `scripted`, is asked for its commit and executable alone, and its pair is void. A side
+  clock reads `segment` or `scripted`, is asked for each of these but its clock, and its pair is void. A side
   that states no clock sets no untrusted side apart, so a series of untrusted sides and one unstated clock is
   compared whole and refused as `unlike` in `clock`.
 - Set `pairs_set` ahead of the first run. A series of another count is refused, so a run that went badly cannot be
