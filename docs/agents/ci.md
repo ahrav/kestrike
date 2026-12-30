@@ -2482,6 +2482,10 @@ when the step's test selection or the nightly pin changes.
   the six settle cases of `supersede`, which took 26 case-seconds at eight
   workers one case at a time on a 32-vCPU share of a Graviton4 host under the
   same versions,
+  the twelve window cases of a caller that lends its memory, which took 176
+  case-seconds at eight workers one case at a time beside builds on that host
+  under the same versions, `window-safety-lent` 108 seconds for 4,428,726
+  distinct states,
   and the 207 gate, grace, visit, extent, lookup and escrow cases, which took
   707 seconds at eight workers on an 18-core Apple silicon workstation, under
   macOS builds of Node.js v24.22.0 and the pinned JDK version. The runner has
