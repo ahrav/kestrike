@@ -230,10 +230,12 @@
 //!   acquisition ends the request. An acquisition that a busy gate or a
 //!   short budget turns back parks the same follower again, which raises
 //!   the owner's and the peer's counts once more, with its place in the
-//!   fill's count held throughout. Its wire slot's binding has a release of its own,
-//!   ahead of the drain: the send of the ERROR it ends with unbinds the
-//!   slot, and so does a GET, a CANCEL or a PUT BEGIN of a later generation
-//!   on that slot. Its request-table entry and one request of its
+//!   fill's count held throughout. Its wire slot's binding has a release of
+//!   its own, which can come ahead of the end of its drain: the send of the
+//!   ERROR it ends with unbinds the slot; so do the request's own CANCEL,
+//!   one that names its session and its key, and its peer's retirement,
+//!   neither of which sends an ERROR; and so does a GET, a CANCEL or a PUT
+//!   BEGIN of a later generation on that slot. Its request-table entry and one request of its
 //!   peer's share last until the request
 //!   drains, so a peer whose parked GETs fill its share has its next GET or
 //!   PUT refused `RequestPressure` until one of them has ended and drained.
