@@ -49,7 +49,9 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
 - **A crash.** The owner process ends without the drain of an orderly end, and the next incarnation on the same
   host runs the same-host restart (`crates/kestrike/src/failover/restart.rs`, the module's documentation:
   "The same-host restart sequence: the one path by which a restarted process reaches the fencing boundary (FB) on"
-  the volume it owns). The grid, its rules, the opening of the boundary UNRECORDED-INVALIDATE and the other
+  the volume it owns). An owner of one range of a drive that several owners share can end this way while its
+  process lives: the thread that holds the drive then drains the range's queue pairs, and the range's next
+  tenure starts behind that drain. The grid, its rules, the opening of the boundary UNRECORDED-INVALIDATE and the other
   cells of the recovery events use the word for this end alone. The word
   stands for either unplanned end, this one or a host loss, in three places: in the statements of the first
   two recovery events; in the quoted opening of the decision on an invalidation whose outcome is unknown; and
@@ -387,7 +389,9 @@ head of this record gives to every guarantee, holds beside every list as well.
 - Across a crash the step is the disable of the controller in the restart's connect, and the cell names
   STOPPED-ENDS-LANDING; on a host with no IOMMU, which its configuration then lists as such, the mark of the
   boot holds that restart until a start's proofs lift the mark or the host boots again (`docs/runbooks/failover/RB-hold-device.md`, the section on
-  a start that the mark of the boot refuses). Behind an orderly end the step is the ended owner's own drain, on the same premise. The
+  a start that the mark of the boot refuses). Behind an orderly end the step is the ended owner's own drain, on the same premise.
+  Behind the end of one owner whose process lives on beside other owners of the drive, the step is the drain of
+  its range with the controller enabled, on the premise COMPLETED-LANDS-NO-LATER. The
   self preempt behind either settles who holds. It
   names the own key alone, so it preempts no other registration and the cell names no
   NEW-EXCLUSION (`crates/kestrike/src/storage/device/reservation.rs`, `ReservationCommand::PreemptAndAbort`:
@@ -1548,7 +1552,8 @@ object's absence is accounted to it.
   "and no in-tenure barrier ends such attempts."). The start of the next tenure ends those attempts by the step
   of its road, so a tenure's set starts with no slot quarantined and with its second use (`PossiblyNamed::new` of the same file). At a
   same-host restart the step is the disable of the controller in the start's connect behind a killed process and the
-  ended owner's own drain behind an orderly end (STOPPED-ENDS-LANDING for both), at a
+  ended owner's own drain behind an orderly end (STOPPED-ENDS-LANDING for both), at the next tenure of one range
+  in a living process of several owners the drain of that range (COMPLETED-LANDS-NO-LATER), at a
   takeover the detach of the lost host's instance (FENCE-EXCLUSION, with END-foreign beside it), at a planned
   transfer the outgoing owner's wait for its writes (COMPLETED-LANDS-NO-LATER, with END-foreign behind it), and at
   another restart's lineage arm the preempt of the other host's key (END-foreign). Each stays an

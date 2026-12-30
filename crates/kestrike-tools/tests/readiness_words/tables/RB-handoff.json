@@ -1679,7 +1679,7 @@
    "in": ["let inputs = plan.unheaded(shard, holder, (storage, Some(mapped)));"]},
   {"case": "a_committed_handoff_reads_a_standby_s_limits_as_those_of_its_present_process",
    "document": "crates/kestrike-aws/src/bin/kestrike-owner/run/start.rs",
-   "region": [{"after": "fn started(&self, planned: &Planned<'_>, lines: &Lines) -> (End, String) {"}],
+   "region": [{"after": "fn started(&self, planned: &Planned<'_>, lines: &Lines) -> Came {"}],
    "count": {"let Some(inputs) = plan.inputs(shard, holder, (storage, Some(mapped))) else {": 1}},
   {"case": "a_committed_handoff_reads_a_standby_s_limits_as_those_of_its_present_process",
    "document": "crates/kestrike-aws/src/bin/kestrike-owner/run/start.rs",
