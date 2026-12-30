@@ -710,13 +710,14 @@ fn a_rewrite_that_is_decided_keeps_its_write_slot_while_it_waits_for_an_open_rea
 }
 
 #[test]
-fn no_rewrite_is_decided_for_a_place_while_a_hit_waits_there() {
+fn no_rewrite_is_decided_for_a_place_while_a_hit_waits_there_and_the_try_is_the_turn_s_last() {
     let storage = storage();
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
     assert!(turn_on(&mut dev));
     let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
+    let other = publish_beside(&storage, &mut dev, 2);
     let payload = bytes(THREE_UNITS, 1);
     dev.control.clear_capture();
     let mut reads: Vec<_> = (0..3)
@@ -733,20 +734,31 @@ fn no_rewrite_is_decided_for_a_place_while_a_hit_waits_there() {
         3,
         "premise: the fourth hit waits"
     );
-    assert_eq!(dev.volume.rewrite_admits(u32::MAX, lease.id(), 1), None);
+    let mut ends = Ends::default();
+    let asked = |dev: &mut Device<'_, '_>, lease: &ExtentLease<'_, TestPlatform>| {
+        dev.volume.rewrite_admits(u32::MAX, lease.id(), 1)
+    };
+    dev.volume.bound_open_writes(1);
+    assert_eq!(
+        asked(&mut dev, &lease),
+        Some(false),
+        "no write slot is free"
+    );
+    dev.volume.bound_open_writes(u32::MAX);
+    assert_eq!(asked(&mut dev, &lease), None);
+    assert_eq!(asked(&mut dev, &other), None, "in the turn of that try");
+    poll(&mut dev, 0, &mut ends);
+    assert_eq!(asked(&mut dev, &other), Some(true), "in the next turn");
+    assert_eq!(asked(&mut dev, &other), Some(true), "a good try ends none");
     for token in &sent {
         dev.control.release(*token);
     }
-    let mut ends = Ends::default();
     steps(&mut dev, 8, &mut ends);
     for op in reads {
         assert!(ends.complete(op, &payload), "{op:?}: {:?}", ends.done);
     }
-    assert_eq!(
-        dev.volume.rewrite_admits(u32::MAX, lease.id(), 1),
-        Some(true)
-    );
-    drop(lease);
+    assert_eq!(asked(&mut dev, &lease), Some(true));
+    drop((lease, other));
     settle(&mut dev.volume, &dev.control);
 }
 

@@ -81,6 +81,7 @@ pub(super) struct Rewrites<'a> {
     held: [Option<Rewrite>; REWRITES],
     buffers: [[Option<Buffer<'a>>; PARTS]; REWRITES],
     count: u8,
+    pub(super) rests: bool,
 }
 
 enum Step {
@@ -96,6 +97,7 @@ impl<'a> Rewrites<'a> {
             held: [None; REWRITES],
             buffers: [const { [const { None }; PARTS] }; REWRITES],
             count: 0,
+            rests: false,
         }
     }
 
@@ -225,29 +227,32 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     }
 
     pub(super) fn rewrite_admits(
-        &self,
+        &mut self,
         asks: u32,
         object: AllocationId,
         parts: u32,
     ) -> Option<bool> {
+        if self.rewrites.names(object) {
+            return None;
+        }
+        if self.closed || self.lost || self.rewrites.full() || !self.rewrite_room(parts) {
+            return Some(false);
+        }
+        if self.rewrites.rests {
+            return None;
+        }
         let waits = (0..self.reads.high_water())
             .filter(|slot| *slot != asks)
             .filter_map(|slot| self.reads.slot(slot))
             .any(|read| read.right == Some(object) && matches!(read.stage, Stage::Next));
-        if waits || self.rewrites.names(object) {
-            return None;
-        }
-        Some(
-            !self.closed
-                && !self.lost
-                && !self.rewrites.full()
-                && self.storage.pool().failed_writes.has_two_free()
-                && self.rewrite_room(parts)
-                && listed(self.storage, object),
-        )
+        let admits = !waits
+            && self.storage.pool().failed_writes.has_two_free()
+            && listed(self.storage, object);
+        self.rewrites.rests = !admits;
+        (!waits).then_some(admits)
     }
 
-    pub(super) fn rewrite_takes_tail(&self, slot: u32) -> bool {
+    pub(super) fn rewrite_takes_tail(&mut self, slot: u32) -> bool {
         let Some((touches, record)) = self.touches.as_ref().zip(self.reads.slot(slot)) else {
             return false;
         };

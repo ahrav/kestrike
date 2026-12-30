@@ -156,6 +156,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         sample: bool,
         fold: &mut dyn ChunkFold,
     ) -> TickReport {
+        self.rewrites.rests = false;
         let armed = self.armed.replace(true);
         let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
         if sample {
@@ -473,11 +474,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     && let Some(parts) = self.rewrite_due(record)
                 {
                     two = parts == 2;
-                    verdict = Some(
-                        record
-                            .right
-                            .and_then(|id| self.rewrite_admits(slot, id, parts)),
-                    );
+                    let right = record.right;
+                    verdict = Some(right.and_then(|id| self.rewrite_admits(slot, id, parts)));
                 }
             }
             if self.rewrites.any() {
