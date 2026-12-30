@@ -952,8 +952,8 @@ So set `host_roles_max` no higher than each of the five allows on the host:
 **What an owner asks of its volume.** In commands a second an owner asks
 its hits, at most twice its changes, and a pass's own commands in the
 seconds of a checkpoint pass. A hit is one read command where the object
-fits one read command. A large one on an EBS volume whose file states both rates
-is up to 4, or 8 from 172,856 operations a second on. A
+fits one read command. A large one on an EBS volume whose file states both
+rates is up to 4, or 8 from 172,856 operations a second on. A
 fill is one such write command for its body and one for its journal block,
 a removal is the block's write alone, and changes that arrive together
 share a block. A pass's own commands are a write and a read-back for each
@@ -1288,17 +1288,20 @@ table's shares, the gets and the puts are those of whole buffers at each
 count, so a read's further commands take read commands that stand free and
 wait where none does.
 
-A volume of 256,000 operations and the same bytes has 16 for each 262,144. A read
-there holds 7 commands ahead of its first, over the same 1,024 buffers. A record
-of more than 196,608 bytes, which reaches its fourth buffer, leaves in commands
-of 32,768 bytes, the largest object in eight. Every shorter one leaves as on the
-volume above. Sixteen such reads take the 128 read commands, and a further one
-waits for eight that stand free. Hits of 8,076, 8,192, 15,743 and 241,011 bytes
-in equal parts at nine tenths of that
-volume ask 151,300 read commands a second, so the 128 carry them while a
-command takes 0.84 ms in the mean. Cut in four they ask 96,200, and 1.32 ms.
-Where commands take longer, waiting gets fill the 128 places and a further get
-ends `Pressure`; the program that asked may submit it again.
+A volume of 256,000 operations and the same bytes has 16 for each 262,144. A
+read there holds 7 commands ahead of its first, over the same 1,024 buffers. A
+record of more than 196,608 bytes, which reaches its fourth buffer, leaves in
+commands of 32,768 bytes, the largest object in eight. Every shorter one leaves
+as on the volume above. Sixteen such reads take the 128 read commands, and a
+further one waits for eight that stand free. At 128 gets of the largest object
+no read buffer is spare: each get holds eight of the 1,024 until its client's
+receipt, and a command that fails its check is read a second time only where a
+buffer is free. Hits of 8,076, 8,192, 15,743 and 241,011 bytes in equal
+parts at nine tenths of that volume ask 151,300 read commands a second, so the
+128 carry them while a command takes 0.84 ms in the mean. Cut in four they ask
+96,200, and 1.32 ms. Where commands take longer, waiting gets fill the 128
+places and a further get ends `Pressure`; the program that asked may submit it
+again.
 
 A put is cut in four at the most: a record of more than 131,072 bytes leaves in
 write commands of 65,536 bytes on this volume, each once its own fragments are
@@ -2158,9 +2161,10 @@ of 241,011 bytes ended within 7.24 ms in 8 pieces and within 9.66 ms in 4,
 at half of its rate and at nine tenths. The pieces of a read adjoin. That
 volume carried its rate in 8 pieces of some 30 KB. In 16 of 15 KB it did
 not, since it counts each such piece as an operation of its own. A volume
-that joins no pieces counts up to 8 operations for a large get. No volume
-was read with an owner's gets in 8 parts. A warm start reads its checkpoint
-and its journal in up to 4 parts a command.
+that joins no pieces counts up to 8 operations for a large get. With gets in
+8 parts an owner on that volume stood within 2 in 100 of raw at the 90th
+percentile, at half of its rate and at nine tenths. A warm start reads its
+checkpoint and its journal in up to 4 parts a command.
 
 A shorter queue pair takes a write of at most 262,144 bytes as one command,
 and cuts the reads as far as their share of the queue holds them. A queue
