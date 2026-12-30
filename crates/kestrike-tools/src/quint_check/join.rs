@@ -192,11 +192,36 @@ const PROJECTIONS: &[Row] = &[
         name: "coverage-replacement",
         module: "coverageReplacement",
         sources: ["coverage.qnt", "preserve.qnt"],
-        reductions: &[(
-            "coverage.qnt",
-            "pure val REQUESTS = 6",
-            "pure val REQUESTS = 13",
-        )],
+        // The projection drives its own step and reads its own witnesses. Its copy of the coverage
+        // model holds the model's two steps and its witnesses as comments: with them the case
+        // compiles to more than the 20,000,000 characters that Apalache's reader takes.
+        reductions: &[
+            (
+                "coverage.qnt",
+                "pure val REQUESTS = 6",
+                "pure val REQUESTS = 13",
+            ),
+            (
+                "coverage.qnt",
+                "  action step = any {\n",
+                "  /* action step = any {\n",
+            ),
+            (
+                "coverage.qnt",
+                "    any { fill(t, WIDE, v), answer(t, WIDE, v) },\n  }\n",
+                "    any { fill(t, WIDE, v), answer(t, WIDE, v) },\n  } */\n",
+            ),
+            (
+                "coverage.qnt",
+                "  val witnessFencedAll = ",
+                "  /* val witnessFencedAll = ",
+            ),
+            (
+                "coverage.qnt",
+                "  val witnessSaturated = PAGES.exists(p => pages.get(p).sat)\n",
+                "  val witnessSaturated = PAGES.exists(p => pages.get(p).sat) */\n",
+            ),
+        ],
         prefix: &["fill(0)", "fill(1)", "capture", "publish", "settle"],
         step: "step",
         bound: "51",

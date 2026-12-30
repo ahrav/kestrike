@@ -24577,6 +24577,39 @@
       "reference": "publishing-restart-cycles-check-the-acknowledged-objects, whose controls the workspace lane runs; checkpoint-publication-reserved-quarantined; takeover-history-preserves-the-retained-set; the seeds' choices start from m ^ (m >> 31) with its low bit set, for the wrapping product m = (seed ^ 0x9e3779b97f4a7c15) * 0xbf58476d1ce4e5b9, and each draw advances an xorshift64 step (13, 7, 17) and returns state % below, so a change to it changes the printed identities"
     },
     {
+      "id": "purge-by-versions-spares-what-the-coverage-admits-model",
+      "property": "SparedIsAdmitted; SparedLiesAbove",
+      "transition": "an INVALIDATE of the versions low to high of one key: in the coverage model the held purge of a key of three versions, with hold as the purge of one version, beside fences, fills, page writes that carry every held entry and their answers, under stepVersions for one tenure and for a tenure and its successor; in the key-operation model an INVALIDATE that names a high end over a resident and an upload that each hold a version, under stepVersions",
+      "invariant": "SparedIsAdmitted, in quint/coverage.qnt: each resident of the wide key that a held INVALIDATE of that key leaves in its tenure lies outside the coverage that holds the interval, which takes the named versions, each version between two entries of the key, and every version of a page that the hold saturates; with NoCoveredResidency, which reads versions, a resident that a purge spares lies outside every interval that its tenure or an earlier one acknowledged. SparedLiesAbove, in quint/keyops.qnt: behind an acknowledged INVALIDATE each resident and each current upload of the key has a version above its high end. Controls: spare-foresees-no-hull judges a resident against the named versions and the earlier entries, and spare-foresees-no-saturation against the page as the hold found it, and each breaks SparedIsAdmitted; spare-judges-the-attempt-by-the-resident judges an upload by the resident's version and breaks SparedLiesAbove. LIMITS: a finite check of two models at their bounds and of no code; the storage tests of Fencing::spares and Coverage::admits_with hold the code side. ASSUMPTIONS, which name what the models leave out: a purge by versions that writes its page at once, on the road of the action invalidate; a repeat of a purge whose versions the coverage already holds, which the code answers behind its own removal; an interval bound above one, under which a key holds several intervals and folds them later; the test that a spared version lies above the high end in the coverage model, where a resident below the low end leaves with the purge; the coverage that admits in the key-operation model, where it is a choice of the step; and the upload that a purge spares in the coverage model, where fill takes it in one step",
+      "job": "quint",
+      "tests": [
+        "coverage-safety-versions",
+        "coverage-safety-versions-successor",
+        "coverage-run-purgeSparesTheNewerVersion",
+        "coverage-run-hullTakesTheVersionBetween",
+        "coverage-run-purgeThatSaturatesSparesNothing",
+        "keyops-safety-versions",
+        "keyops-safety-versions-two-units",
+        "keyops-SparedLiesAbove",
+        "keyops-run-spare"
+      ],
+      "controls": [
+        {
+          "test": "coverage-mutant-spare-foresees-no-hull",
+          "violation": "violation SparedIsAdmitted"
+        },
+        {
+          "test": "coverage-mutant-spare-foresees-no-saturation",
+          "violation": "violation SparedIsAdmitted"
+        },
+        {
+          "test": "keyops-mutant-spare-judges-the-attempt-by-the-resident",
+          "violation": "violation SparedLiesAbove"
+        }
+      ],
+      "reference": "quint/coverage.qnt at the constants crates/kestrike-tools/src/quint_check/coverage.rs states for stepVersions: one tenure at BOUND 9, 10,930,224 distinct states, and two tenures at BOUND 7, 3,388,116, each with tenure 1's pages fenced at the start, six requests a run and one entry a page; quint/keyops.qnt at the constants crates/kestrike-tools/src/quint_check/keyops.rs states for stepVersions, BOUND 14, 5,488,898 distinct states, and 5,285,418 with two units; the steps stand for Owner::hold_invalidation of net/owner.rs, Fencing::spares and Fencing::hold with Coverage::admits_with of storage/cache/coverage.rs, and the removal of storage/remove.rs that judges a resident and an upload each by its own version"
+    },
+    {
       "id": "put-admitting-owner-starts-only-over-maintained-storage",
       "property": "a PUT-admitting owner starts only over a storage with maintenance watermarks and under funded maintenance work or a declared caller",
       "transition": "net::owner::Owner::start over the default fixture storage with its watermarks and with none, under eight configurations: PUTs with funded work, PUTs with zero work and no declared caller, PUTs with zero work and a declared caller, PUTs with funded work and a declared caller, and an owner with no PUTs, each over the storage or the storages where its row differs; the same start under a maintenance work of one step, a batch of one, a GET reserve of zero and a table of seven request slots, each over the storage with no watermarks or under zero work; one owner with funded work over the watermarked storage that invalidates its one object and takes 400 turns; and a composed host tenure over the warm fixture volume, under the fixture's watermarks, that fills and invalidates one key after another until 192 slots retired or 15,000 turns passed",

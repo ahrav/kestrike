@@ -75,6 +75,7 @@ const MODELS: [(&str, &[&str]); 59] = [
             "NoAckBeforeAuthoritative",
             "NoAdoptionFromUnknown",
             "NoCoveredResidency",
+            "SparedIsAdmitted",
             "safety",
         ],
     ),

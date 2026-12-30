@@ -235,6 +235,22 @@ fn the_replacement_cases_hold_the_recorded_searches_of_coverage_preserve_over_th
     let limit = "  pure val REQUESTS = 6\n";
     assert_eq!(model("coverage.qnt").matches(limit).count(), 1);
     let coverage = model("coverage.qnt").replace(limit, "  pure val REQUESTS = 13\n");
+    // The copy holds the model's two steps and its witnesses as two comments.
+    let marks = [
+        ("  action step = any {\n", "  /* action step = any {\n"),
+        (
+            "answer(t, WIDE, v) },\n  }\n",
+            "answer(t, WIDE, v) },\n  } */\n",
+        ),
+        ("  val witnessFencedAll = ", "  /* val witnessFencedAll = "),
+        ("pages.get(p).sat)\n}\n", "pages.get(p).sat) */\n}\n"),
+    ];
+    let coverage = marks.iter().fold(coverage, |text, (old, new)| {
+        assert_eq!(text.matches(old).count(), 1, "{old}");
+        text.replace(old, new)
+    });
+    assert_eq!(coverage.matches("/*").count(), 2);
+    assert_eq!(coverage.matches("*/").count(), 2);
     for (case, (name, property, replaced, digest)) in listed.into_iter().zip(REPLACEMENT) {
         let witness = "witnessAckedExcludedRetained";
         let twin = match name.split('-').next().unwrap() {

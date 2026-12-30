@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-static CITED: [(&str, &str, &str); 395] = [
+static CITED: [(&str, &str, &str); 398] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -2465,6 +2465,21 @@ static CITED: [(&str, &str, &str); 395] = [
         "tail-page-shared-by-many-objects-model",
         "tail-control-page-waits-for-a-second-fill",
         "violation progress",
+    ),
+    (
+        "purge-by-versions-spares-what-the-coverage-admits-model",
+        "coverage-mutant-spare-foresees-no-hull",
+        "violation SparedIsAdmitted",
+    ),
+    (
+        "purge-by-versions-spares-what-the-coverage-admits-model",
+        "coverage-mutant-spare-foresees-no-saturation",
+        "violation SparedIsAdmitted",
+    ),
+    (
+        "purge-by-versions-spares-what-the-coverage-admits-model",
+        "keyops-mutant-spare-judges-the-attempt-by-the-resident",
+        "violation SparedLiesAbove",
     ),
     (
         "binder-two-owner-record-authority-model",

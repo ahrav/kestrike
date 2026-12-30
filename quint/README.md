@@ -3683,9 +3683,14 @@ is submitted; after a failed condition or a timeout the tenure may re-read the
 page as its next basis, and after a size rejection it re-reads and writes the
 page saturated.
 
-The instance has three keys of one version each, so an entry is a point
-version; a page takes `CPAGE = 1` entry from an `invalidate`, and a second one
-saturates it. Each tenure keeps at most one request per page awaiting its reply,
+The instance has three keys. Keys 1 and 2 have one version each, and key 3,
+the wide key, has three. An entry is a point version, and a key's entries
+fold into one hull: a held INVALIDATE takes each version that lies between
+two entries of its key into the coverage with the versions it names, which
+is the fold of `crates/kestrike/src/storage/cache/coverage.rs` at an
+interval bound of one. A page holds one entry a key; it takes
+`CPAGE = 1` entry from an `invalidate`, and a second key's saturates it.
+Each tenure keeps at most one request per page awaiting its reply,
 and the model issues at most `REQUESTS = 6` requests in a run; the fenced-first
 start uses two of them, and raising `BOUND` leaves the budget unchanged.
 
@@ -3717,9 +3722,26 @@ such write would name request 0, which no reply names; the guard keeps the
 unmutated model from that step. The guard reads the
 held value alone, so the model also answers behind a re-read that shows that
 value again; the implementation answers only until a re-read
-replaces the value, so each of its answers is one of the model's. Per-key
-interval hulls lie outside the model and are covered by the implementation's
-tests.
+replaces the value, so each of its answers is one of the model's.
+
+`purge(t, k, lo, hi, full)` is an INVALIDATE of the versions `lo` to `hi` of
+key `k` that the tenure holds for a later write: the road of
+`Owner::hold_invalidation`, which removes with `Fencing::spares` and then
+holds the entry. `hold(t, k, v, full)` is the purge of one version. The
+coverage takes the named versions and the hull that the fold makes of them
+with the key's earlier entries. The tenure judges each resident of the key
+ahead of the hold, against the coverage as the hold will leave it. A
+resident stays where its version lies above `hi` and that coverage does not
+cover it: outside the new interval, outside the hull, and on a page that
+the hold does not saturate. Every other resident of the key leaves, one
+below `lo` among them. `cover` and `answer` then carry and acknowledge the
+versions the coverage holds as they do a held entry. `invalidate` and
+`repeat` stay the INVALIDATE of one version: they take the wide key only
+while the tenure holds no resident and no entry of another version of it,
+where no version is judged. `step` holds the choices of version 1 alone, so
+the earlier cases search what they searched; `stepVersions` adds the purge
+of the wide key by versions and the fills and answers of its higher
+versions.
 
 | Property | Guarantee |
 |---|---|
@@ -3729,6 +3751,15 @@ tests.
 | `NoCoveredResidency` | No resident FILL is an entry that its tenure or an earlier one acknowledged. |
 | `FenceOrder` | Every adoption rests on a committed fence or confirm of the tenure's own on that page. |
 | `NoAdoptionFromUnknown` | Every adoption rests on a write whose success the host learned from its reply. |
+| `SparedIsAdmitted` | What an INVALIDATE of the wide key leaves of the tenure's residents of that key is uncovered by the coverage that holds its interval: it lies outside the hull of the key's entries, on a page that the hold did not saturate. |
+
+`NoCoveredResidency` reads versions as it stands: a resident of the wide key
+is no version that its tenure or an earlier one acknowledged. Together the
+two say that what a purge spares lies outside every acknowledged interval
+and outside all that the coverage blocks behind the hold. No invariant of
+this model states the purge's own test that the version lies above `hi`: a
+resident below `lo` that the coverage leaves uncovered leaves with the purge
+here, and the key-operation model states that half as `SparedLiesAbove`.
 
 [The coverage family](../crates/kestrike-tools/src/quint_check/coverage.rs) declares the cases at `BOUND = 9` steps
 with two tenures. Runs start with every page unfenced; the other cases start
@@ -3736,7 +3767,7 @@ with tenure 1's pages fenced, and `coverage-safety-unfenced` repeats the
 safety check unfenced, as the `fence-unconditional` and
 `invalidate-before-fenced` mutations do. The cases are each property and their conjunction,
 eight reachability witnesses checked as the inverted invariant
-`not(witness)`, twenty-two directed runs checked with `BOUND` set to the recipe's
+`not(witness)`, twenty-five directed runs checked with `BOUND` set to the recipe's
 length (`successorRefusesAckedFill`, `successorRefusesAckedFillsOnBothPages`,
 `coverLosesToSuccessorFence`, `confirmAfterFenceTimeout`, `newerFenceWithdraws`,
 `saturationCoveredInFlight`, `ackBeforeSuccessorFence`,
@@ -3745,7 +3776,9 @@ length (`successorRefusesAckedFill`, `successorRefusesAckedFillsOnBothPages`,
 `fencedBeforeFirstFill`, `heldEntriesShareOneWrite`,
 `heldBesideAWriteLeavesWithTheNext`, `answerWaitsForTheWriteThatCarriedIt`,
 `answersBehindTheWithdrawal`, `repeatRestsOnAcknowledgedWrite`,
-`repeatBesideSuccessorsFences` and `repeatRestsOnSuccessorsFenceWrite`), and nineteen
+`repeatBesideSuccessorsFences`, `repeatRestsOnSuccessorsFenceWrite`,
+`purgeSparesTheNewerVersion`, `hullTakesTheVersionBetween` and
+`purgeThatSaturatesSparesNothing`), and nineteen
 mutations that must each break one property. In
 `answerWaitsForTheWriteThatCarriedIt` key 3 is held beside the write that carries
 key 1; that write's reply answers key 1 alone, and key 3 is answered on the next
@@ -3780,12 +3813,41 @@ finite checks at the stated bounds. The seven searches of `safety` and of its
 properties visit 11,093,232 distinct states each, where the model without the held
 road visited 2,475,477.
 
+Four more cases search `stepVersions`, whose instance is smaller than that
+of `coverage-safety`, which holds two tenures at `BOUND = 9`.
+`coverage-safety-versions` checks `safety` for one tenure at `BOUND = 9` and
+visits 10,930,224 distinct states; `coverage-safety-versions-successor`
+checks it for a tenure and its successor at `BOUND = 7` and visits
+3,388,116. Two mutations, each searched for one tenure, end in the
+violation they name, so the search reaches a purge that spares:
+`spare-foresees-no-hull` judges a resident against the named versions and
+the earlier entries, so the hull covers what it spared
+(`SparedIsAdmitted`); and `spare-foresees-no-saturation` judges against the
+new entries and the earlier saturation, so the hold saturates the page over
+what it spared (`SparedIsAdmitted`). `hold-leaves-the-resident`, of the
+nineteen above, is the purge that evicts nothing. In
+`purgeSparesTheNewerVersion` a purge of versions 1 to 2 ends the resident of
+version 1, leaves the one of version 3, and both named versions are
+answered on the write that carried them. In `hullTakesTheVersionBetween` a
+purge of version 1 behind one of version 3 ends the resident of version 2
+that stood between them, takes version 2 into the coverage, and its FILL is
+refused. In `purgeThatSaturatesSparesNothing` a purge whose hold saturates
+the page ends the resident of the higher version.
+
+The model does not say: a purge by versions that writes at once, on
+`invalidate`'s road; a repeat of a purge whose versions the coverage
+already holds, which the code answers with its own removal; an interval
+bound above one, under which a key holds several intervals and a fold comes
+later; and the upload that a purge spares, which `fill` admits or refuses
+in one step.
+
 ### Replay against the coverage client
 
 `crates/kestrike/src/storage/coverage_replay_fixtures` holds seventeen directed
 traces of the unchanged model, 249 steps together: the recipe of each of the
-seventeen runs above that hold no `repeat` and no `answer`, from a start with every
-page unfenced. Each carries its recipe, its step count and the model's SHA-256, and
+seventeen runs above that hold no `repeat`, no `answer` and no `purge`, from a
+start with every page unfenced.
+Each carries its recipe, its step count and the model's SHA-256, and
 none is seeded. `coverage_fixtures` writes them.
 
 `crates/kestrike/src/storage/coverage_replay_tests.rs` drives the coverage
@@ -6551,7 +6613,16 @@ in flight, and prefix takes no step after it.
 `coverageReplacement` (coverage.qnt as `C` at `TENURES = 3`, `FENCED_FIRST`
 and `REQUESTS = 13`, a text replacement of the coverage copy; preserve.qnt as
 `P`, whose `st` is the image of the disk under the device name, with `away`
-as the image of the other disk). A step marked "own" writes an image by the
+as the image of the other disk). The copy holds the coverage model's `step`,
+its `stepVersions` and its witnesses as comments: the projection drives its
+own step and reads its own witnesses, and with them the case compiles past
+the 20,000,000 characters that Apalache's reader takes for one
+specification. A case past that bound ends ahead of its search with Quint's
+bare `error: error`; in the case's directory `quint compile --target tlaplus
+--main joinCase --invariant safety case.qnt` prints the reader's line, and
+the output of the same command with `--target json` has the length the
+reader bounds. With the cuts `join-coverage-replacement-safety` stands at
+19,790,100. A step marked "own" writes an image by the
 module's text:
 
 | Joint step | Source actions | Own text |
