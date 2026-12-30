@@ -1074,6 +1074,15 @@
     run has printed `opened, TableId` over the checked file. An ordinary stop, with no sign of such a write and
     no withdrawal still open, owes no proof of the file's history.
 
+    An earlier withdrawal, for every start of this step. A boot can hide exit 3 behind a later exit. Read
+    `journalctl -u kestrike-reconciler --no-pager` with this step's records. Account for each manager exit 3 and
+    each terminal `ClientWithdrawn: the store client's alarm reads <alarm>` by run. Apply each outstanding
+    alarm's branch alongside the current branch, counting from its run's `Started`. Keep those conditions until
+    the record shows the checks followed by that start's `opened, TableId` or first status line. An opening
+    alone proves no check. If a recorded withdrawal lacks its run or alarm, or a gap hides an ending leading to
+    a refusal, start nothing. Escalate that gap to `{escalation_owner}`. An identified ordinary stop without an
+    outstanding withdrawal takes its usual branch.
+
     The restart of a running unit, which the branch of the `moved-unserved` row alone gives, goes by a read of
     its own. Make the read again directly ahead of it, under the same lock and behind the reads that stand ahead
     of a start. Restart the unit only where that reply fits row 3 with an empty `Job` and holds the
