@@ -2282,10 +2282,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
         .get_bytes
         .expect("the row of nvme counts its GETs by bytes");
     page.states(&format!(
-        "A get reads once its record's bytes fit under the {} bytes of records that the owner's reads \
-         hold out at once, and while fewer than {} reads are out.",
+        "A get reads once its record's bytes fit under the {} bytes of records that the drive reads for the \
+         owner at once, and while fewer than {} gets hold a read.",
         grouped(bytes),
         shaped.gets
+    ));
+    page.states(&format!(
+        "A get gives its bytes back when the drive has delivered its record. It keeps its place and its read \
+         buffers until its client's receipt, up to {GAP_WAIT_US} microseconds behind the last fragment where its \
+         client is not held up.",
     ));
     let shared = [2, 3, 5].map(|owners| {
         let grant = crate::storage::HostGrant {
@@ -2325,14 +2330,16 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let buffered = crate::net::BUFFERS_PER_READ + u32::from(shape.read_ahead);
     let read_buffers = count(crate::storage::PoolKind::ReadResponse);
-    let longer = u32::try_from(bytes / u64::from(shape.buffer_bytes)).expect("a count of records");
-    assert!(shaped.gets + (buffered - 1) * longer <= read_buffers);
+    assert_eq!(
+        (EXTENT_PAYLOAD + 512).div_ceil(u64::from(shape.buffer_bytes)),
+        2,
+        "the largest object and its header in read commands"
+    );
+    let longer = read_buffers - shaped.gets;
     page.states(&format!(
-        "A get of one read command keeps one read buffer and a get of more keeps up to {buffered}, and the \
-         {read_buffers} buffers hold the {} gets with the {longer} of more than one command that {} bytes \
-         hold.",
-        shaped.gets,
-        grouped(bytes)
+        "A get of one read command keeps one read buffer and a get of more keeps up to {buffered}. The largest \
+         object is read in two commands, and the {read_buffers} buffers hold {} gets of which {longer} read two.",
+        shaped.gets
     ));
     let before = (32_u32 << 20) / shape.buffer_bytes;
     let added = u64::from(read_buffers - before) * u64::from(shape.buffer_bytes);
