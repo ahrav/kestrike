@@ -123,7 +123,14 @@
 //! prints no table and no protocol, so a line in an entry's shape may
 //! be a route of another table: the capture admits no more lines of an
 //! entry than the tool's listing holds routes of it, and a line beyond
-//! them refuses with `"routes"` as well. A listing that
+//! them refuses with `"routes"` as well. The listing names one device
+//! a line, and the capture takes a line for the device's by that name.
+//! For a route through a nexthop group, whose hops can stand on several
+//! devices, no case here shows which device its line names: where such
+//! a route stands in the listing under another hop's device, at a
+//! place that the tool's dump skips, neither view shows it on the
+//! device. The capture then admits the device, and the group loses its
+//! member on it, as stated below for a group that spans devices. A listing that
 //! cannot be read, of which no two readings under a still census agree,
 //! or that is larger than the bound of a mount table refuses with
 //! `"ipv6_route"`, with a witness in the tool's listing and with none. Where the IPv6
@@ -160,7 +167,9 @@
 //! device's addresses, among the `inet6` objects of its address listing,
 //! where an address the table did not give refuses whatever its state. A host forwarding IPv6 holds the kernel's `anycast fe80::` entry
 //! in the local table, so the capture returns `"routes"`. A
-//! route through a nexthop object, `nhid N`, refuses in either family, since
+//! route through a nexthop object, `nhid N`, refuses in either family
+//! where a listing shows it on the device, in a next hop on it or with no
+//! device, since
 //! `route replace` needs the object and the kernel removes it with the
 //! device. The capture supports Linux 5.14 and later: an earlier kernel
 //! also derives a `broadcast` entry for a prefix's network address, so the
