@@ -1265,12 +1265,12 @@ fn a_read_of_an_object_that_carries_metadata_is_not_complete() {
 /// that holds an accepted line reads as that line, and a refused line that fills the bound to its last
 /// byte reads with its code. The same line one byte longer reads as no line, where a read with no bound
 /// would take it. A FIFO with no writer at the path reads as no line, at once: a plain open of it waits
-/// for a writer, which under `check` would be a wait with the case's port up.
+/// for a writer, which under `check` would be a wait with the case's port up. The case's files stand in
+/// a directory of its own making, which one exclusive `mkdir` gives it, and it removes that one alone.
 #[test]
 fn the_open_file_is_read_as_a_bounded_regular_file_without_a_wait() {
-    let name = format!("kestrike-exercise-open-{}", std::process::id());
-    let dir = crate::bind::fixture::temp_base().join(name);
-    std::fs::create_dir_all(&dir).unwrap();
+    let base = crate::bind::fixture::temp_base();
+    let dir = crate::scratch::own_dir(&base, "exercise-open", 0o700);
     let file = dir.join("open");
     std::fs::write(&file, line_of("opened warm", (5, 4))).unwrap();
     let warm = OpenLine::Accepted(Opened::Warm, (5, 4));
