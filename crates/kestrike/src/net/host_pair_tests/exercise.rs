@@ -176,8 +176,11 @@
 //!   between two.
 //! - `KESTRIKE_OWNER_STATE` is the owner's state directory, where the bind writes its mappings file. Each
 //!   case requires that file absent ahead of its `start` and present behind it, so a directory that the
-//!   bind never wrote gives no witness of a release. A bind command whose words send its records to
-//!   another directory is not these cases'. No plain case holds the two readings: they are of the bound
+//!   bind never wrote gives no witness of a release. The cases load no configuration, so they do not
+//!   hold this word to the state directory that the configuration names, which the owner program's
+//!   words and the serving child use: whoever sets the three words holds them to one directory. A run
+//!   whose bind writes into one directory beside a configuration over another is not these cases', and
+//!   no reading of a case tells it apart. No plain case holds the two readings: they are of the bound
 //!   host alone.
 //! - `KESTRIKE_OWNER_DEFAULT_BINARY`, for the first case alone, is a default build of the owner program.
 //! - `KESTRIKE_SERVE_SECONDS` is the time from the readiness line to the stop, 600 where unset; a value
