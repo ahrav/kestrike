@@ -1285,15 +1285,16 @@ fn the_standing_cases_client_panics_on_a_refused_initialization_and_names_its_ca
 }
 
 /// A read states a metadata cap of 0. The owner's volume holds key 9 with the bytes of the load's own
-/// object, of which the first sixteen are metadata: the read fails as too large, which is what a cap
-/// under an object's metadata gives, and no other end of a read passes the row. A read under
-/// a cap that admitted those sixteen bytes would be complete and, the bytes being the object's, exact,
-/// so a check would pass over an object that no `fill` wrote, since `fill` PUTs with no metadata.
+/// object, of which the first one is metadata, the least an object can carry: the read fails as too
+/// large, which is what a cap under an object's metadata gives, and no other end of a read passes the
+/// row. A read under a cap of one byte, the least above 0, would be complete and, the bytes being the
+/// object's, exact, so a check would pass over an object that no `fill` wrote, since `fill` PUTs with
+/// no metadata.
 #[test]
 fn a_read_of_an_object_that_carries_metadata_is_not_complete() {
     let load = load_of(9, 1);
     let bytes = object(9, load.generation, load.bytes);
-    simulated_over(1, &[(key(9), 16, &bytes)], |mut client, pump| {
+    simulated_over(1, &[(key(9), 1, &bytes)], |mut client, pump| {
         let read = read(&mut client, pump, &load, 9, SIM_WAIT_US);
         assert_eq!(read, Read::Other("Failed(TooLarge)".to_owned()));
         drop(client.close(pump.now_us()));
