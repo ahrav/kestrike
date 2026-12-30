@@ -541,7 +541,8 @@ mod starts;
 #[cfg(test)]
 mod starts_tests;
 // The supervisor's shell compiles for tests and under the lab cfg alone: outside its cases its one caller is a
-// lab build of the owner binary, whose word `supervise` runs it and whose word `status` reads its record.
+// lab build of the owner binary, whose word `supervise` runs it, whose word `status` reads its record and
+// whose four words of the exercise read that record, end its child and run a bind command.
 #[cfg(any(test, kestrike_lab))]
 pub mod supervise;
 mod tool;
