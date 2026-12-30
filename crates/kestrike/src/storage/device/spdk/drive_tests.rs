@@ -2946,3 +2946,67 @@ fn the_holder_s_own_stop_ends_each_owner_s_commands_on_its_own_pairs_ahead_of_th
         assert!(drive.detach(&Unregistered::scripted()).is_ok(), "{at}");
     }
 }
+
+#[test]
+fn two_owners_of_a_drive_take_first_pairs_of_two_parities_below_the_count_and_a_stop_drains_both_pairs()
+ {
+    let at = u64::from(crate::storage::AttachShape::second_pair_at(
+        DeviceKind::Nvme,
+    ));
+    let mut drive = lender_of("parity", 1024, 192);
+    let mut owners = [owner(&mut drive, 0), owner(&mut drive, 1)];
+    let read = |owner: &mut Owner, token: u64| {
+        assert_eq!(owner.submit(false, token, 2 * token), Ok(()));
+        stall();
+        assert_eq!(owner.pick(4), []);
+        SCRIPT.with_borrow(|script| script.submits.last().unwrap().qpair - SCRIPTED_QPAIR)
+    };
+    for (owner, (first, other)) in owners.iter_mut().zip([(0, 1), (3, 2)]) {
+        for lane in [None, Some((0, 1))] {
+            owner.disk.write_lane(lane);
+            assert_eq!(owner.submit(true, 0, 0), Ok(()));
+            assert_eq!(owner.pick(1), [(0, 0)]);
+            let sent = SCRIPT.with_borrow(|script| script.submits.last().unwrap().qpair);
+            assert_eq!(
+                sent - SCRIPTED_QPAIR,
+                first,
+                "a lone write of the fill {lane:?}"
+            );
+        }
+        for token in 0..at {
+            assert_eq!(read(owner, token), first, "{token} reads are out");
+        }
+        assert_eq!(
+            [at, at + 1].map(|token| read(owner, token)),
+            [other; 2],
+            "{at} on the first"
+        );
+        finish();
+        let ended = [owner.pick(1), owner.pick(1)].concat();
+        let of_first = ended.iter().filter(|(token, _)| *token < at).count();
+        assert_eq!(
+            (ended.len(), of_first),
+            (2, 1),
+            "one read of each pair ends"
+        );
+        assert_eq!(
+            [at + 2, at + 3].map(|token| read(owner, token)),
+            [first, other],
+            "the first pair is one short of the count, and then it holds the count again"
+        );
+        let from = calls().len();
+        assert_eq!(owner.disk.quiesce(), QuiesceStatus::Pending);
+        finish();
+        let mut tries = 0;
+        while owner.disk.quiesce() != QuiesceStatus::Stopped {
+            tries += 1;
+            assert!(tries < 100, "the stop drains");
+        }
+        assert_eq!(owner.phase(), SeatPhase::Drained);
+        let polled = pairs_of(Call::Poll, from);
+        assert!(
+            polled.contains(&first) && polled.contains(&other),
+            "the stop polls each pair that holds a command: {polled:?}"
+        );
+    }
+}

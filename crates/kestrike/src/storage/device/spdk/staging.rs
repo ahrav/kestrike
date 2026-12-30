@@ -61,6 +61,8 @@ pub(crate) struct Staging {
     out: Box<[u32]>,
     ranges: Box<[(u64, u64)]>,
     commands: u32,
+    first: usize,
+    second_at: u32,
     pieces: Box<[(*mut c_void, u32)]>,
     listed: Box<[u8]>,
     cursors: Box<[(u8, u32)]>,
@@ -108,6 +110,15 @@ impl Slots {
     /// Staging for `depth` accepted commands over `pairs` qpairs that hold `commands` each, with `depth` at most
     /// `pairs * commands`.
     pub(crate) fn over(depth: u32, pairs: u32, commands: u32) -> Self {
+        Self::preferring(depth, pairs, commands, (0, 0))
+    }
+
+    pub(crate) fn preferring(
+        depth: u32,
+        pairs: u32,
+        commands: u32,
+        (first, second_at): (usize, u32),
+    ) -> Self {
         debug_assert!(u64::from(depth) <= u64::from(pairs) * u64::from(commands));
         let staging = Staging {
             records: vec![Record::Free; depth as usize].into_boxed_slice(),
@@ -120,6 +131,8 @@ impl Slots {
             out: vec![0; pairs as usize].into_boxed_slice(),
             ranges: vec![NO_READ; depth as usize].into_boxed_slice(),
             commands,
+            first,
+            second_at: second_at.min(commands),
             pieces: vec![(std::ptr::null_mut(), 0); depth as usize * LIST_PIECES]
                 .into_boxed_slice(),
             listed: vec![0; depth as usize].into_boxed_slice(),
@@ -205,14 +218,14 @@ impl Staging {
 
     /// Takes a free record for `token`, or `None` when every record is accepted.
     pub(crate) fn accept(&mut self, token: u64) -> Option<u32> {
-        let pair = match self.out[0] < self.commands {
-            true => 0,
+        let pair = match self.out[self.first] < self.commands {
+            true => self.first,
             false => self.least(),
         };
         self.accept_on(token, pair)
     }
 
-    /// `accept_write` reuses a lane's qpair while its pin matches. On a pin mismatch, it chooses a qpair with the fewest outstanding commands. It returns `None` if the chosen qpair has at least `commands` outstanding commands or all records are in use. For `lane == None`, it delegates to `accept`.
+    /// `accept_write` reuses a lane's qpair while its pin matches. On a pin mismatch, it chooses the first qpair while that qpair has fewer than `second_at` outstanding commands, and otherwise a qpair with the fewest. It returns `None` if the chosen qpair has at least `commands` outstanding commands or all records are in use. For `lane == None`, it delegates to `accept`.
     pub(crate) fn accept_write(&mut self, token: u64, lane: Option<(u32, u64)>) -> Option<u32> {
         let Some(lane) = lane else {
             return self.accept(token);
@@ -221,7 +234,7 @@ impl Staging {
         let (pinned, kept) = self.pins[at];
         let pair = match pinned == lane {
             true => kept as usize,
-            false => self.least(),
+            false => self.open(),
         };
         if self.out[pair] >= self.commands {
             return None;
@@ -235,8 +248,15 @@ impl Staging {
         let joins = |&(began, ended): &(u64, u64)| ended == start || began == end;
         let beside = (self.ranges.iter().zip(&self.placed))
             .find(|&(range, &pair)| joins(range) && self.out[pair as usize] < self.commands);
-        let pair = beside.map_or_else(|| self.least(), |(_, &pair)| pair as usize);
+        let pair = beside.map_or_else(|| self.open(), |(_, &pair)| pair as usize);
         self.accept_on(token, pair)
+    }
+
+    fn open(&self) -> usize {
+        match self.out[self.first] < self.second_at {
+            true => self.first,
+            false => self.least(),
+        }
     }
 
     pub(crate) fn keep_read(&mut self, index: u32, range: (u64, u64)) {

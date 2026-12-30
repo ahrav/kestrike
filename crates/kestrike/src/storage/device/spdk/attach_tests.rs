@@ -1854,6 +1854,94 @@ fn an_ebs_attach_over_the_ebs_fixture_accepts_every_supply_in_the_baseline_call_
 }
 
 #[test]
+fn an_owner_alone_on_an_nvme_drive_opens_its_second_pair_at_the_drive_s_count_and_fills_both() {
+    use super::disk_tests::Kind::{Read, Write};
+    use super::pairs_tests::{pick, submit_at};
+    let at = u64::from(crate::storage::AttachShape::second_pair_at(
+        DeviceKind::Nvme,
+    ));
+    let bdf = "scripted:nvme-second-pair";
+    SCRIPT.take();
+    script_recorded(bdf, &RECORDED[1], 1 << 21);
+    SCRIPT.with_borrow_mut(|script| script.facts.as_mut().unwrap().max_queue_size = 1024);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let config = SpdkConfig {
+        queue_depth: 192,
+        queue_pairs: 2,
+        ..CONFIG
+    };
+    let mut disk = configure_binding(
+        &RECORDED[1].binding(bdf, 1 << 30),
+        &mut registration,
+        config,
+        crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+    )
+    .unwrap();
+    let mut pages = vec![0u8; 193 * 4096];
+    let len = u32::try_from(pages.len()).unwrap();
+    disk.mark_verified(DmaRange::new(NonNull::from(&mut pages[..]).cast(), 0, len));
+    let pairs = SCRIPT.with_borrow(|script| script.live_pairs.clone());
+    let mut token = 0;
+    let mut send = |kind, unit, lane| {
+        disk.write_lane(lane);
+        assert_eq!(
+            submit_at(&mut disk, kind, (token, unit), &mut pages),
+            Ok(())
+        );
+        SCRIPT.with_borrow_mut(|script| script.finished.extend([0; 2]));
+        assert!(pick(&mut disk, 4).is_empty());
+        token += 1;
+        let sent = SCRIPT.with_borrow(|script| script.submits.last().unwrap().qpair);
+        pairs.iter().position(|&pair| pair == sent).unwrap()
+    };
+    let (fill, later) = (Some((3, 7)), Some((4, 1)));
+    assert_eq!(send(Write, 1_000, fill), 0);
+    for unit in 1..at {
+        assert_eq!(send(Read, 2 * unit, None), 0, "{unit} commands are out");
+    }
+    let order = [
+        (Read, 500, None, 1, "a read of another object"),
+        (
+            Read,
+            3,
+            None,
+            0,
+            "the second read of an object whose first is out",
+        ),
+        (
+            Write,
+            1_001,
+            fill,
+            0,
+            "the next write of a fill that is out",
+        ),
+        (Write, 2_000, None, 0, "a write of no fill"),
+        (Write, 3_000, later, 1, "the first write of another fill"),
+    ];
+    for (kind, unit, lane, pair, why) in order {
+        assert_eq!(send(kind, unit, lane), pair, "{at} are out: {why}");
+    }
+    let sent: Vec<usize> = (at + 5..192)
+        .map(|unit| send(Read, 4_000 + 2 * unit, None))
+        .collect();
+    assert!(sent.contains(&0) && sent.contains(&1), "{sent:?}");
+    assert_eq!(
+        submit_at(&mut disk, Read, (192, 9_000), &mut pages),
+        Err(super::super::disk::RefusalReason::QueueFull),
+        "the table's 192 are out over both pairs"
+    );
+    SCRIPT.with_borrow_mut(|script| script.finished.clear());
+    let mut ended = 0;
+    while ended < 192 {
+        let now = pick(&mut disk, 192).len();
+        assert!(now > 0, "{ended} of 192 ended");
+        ended += now;
+    }
+    stop(disk, registration);
+}
+
+#[test]
 fn an_ebs_write_cache_refuses_s1_and_s2_as_derive_and_leaves_the_driver_attached() {
     let bdf = "scripted:ebs-write-cache";
     let cached = Recorded {
