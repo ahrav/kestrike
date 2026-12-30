@@ -2680,7 +2680,7 @@ impl ServeCore {
         quiet
     }
 
-    /// Sends one batch through `send` at `now_us`, capped by `budget` and the batch size. A round stages at most one reply per ready peer and up to `DATA_BURST` frames per visited request, and a request's pending ERROR stages ahead of its next DATA fragment. Replies stage first unless the previous poll left requests waiting, which holds when the shaper refused its data round before the round staged a frame, when its replies-first batch filled `budget` while a request was marked ready, or when `send` left unsent a request frame that had staged behind the token of an answer that left or on the turn its peer owed a request frame; requests then stage first, replies spending only the bytes above a refused frame's need, and the poll after them returns to replies first unless the shaper refused their round or `send` left such a frame again. A `budget` of 0 stages nothing and keeps the staging order.
+    /// Sends one batch through `send` at `now_us`, capped by `budget` and the batch size. A round stages at most one reply per ready peer and up to `DATA_BURST` frames per visited request, and a request's pending ERROR stages ahead of its next DATA fragment. Replies stage first unless the previous poll left requests waiting, which holds when the shaper refused its data round before the round staged a frame, when its replies-first batch filled `budget` while a request was marked ready, when `send` took a nonempty prefix of replies alone from a batch that held no answer and left a request frame unsent, or when `send` left unsent a request frame that had staged behind the token of an answer that left or on the turn its peer owed a request frame; requests then stage first, replies spending only the bytes above a refused frame's need, and the poll after them returns to replies first unless the shaper refused their round or `send` left such a frame again. A `budget` of 0 stages nothing and keeps the staging order.
     /// For a nonempty batch, the poll calls `send` once. `send` returns the length of the accepted prefix. The poll restores the remaining frames for the next poll and returns that length.
     pub fn poll<'a, C, F>(
         &mut self,
@@ -2992,10 +2992,21 @@ impl ServeCore {
         throttled && self.staged.len() == staged_before
     }
 
-    /// The first `taken` frames form the accepted prefix. `settle` restores the remaining frames for retry, and the pacing turn of each one's peer goes back with it. An answer among them puts the turn back as it stood ahead of its staging, so an answer that the send left earns no request frame a turn; a debt behind an answer that took a token, in the prefix the send took or in an earlier poll, stands, and a reply of another kind leaves the turn as it stands. A request frame among them that staged behind the token of an answer that left, or on the turn its peer was owed, is owed the peer's next token and has the next poll stage requests first; one that staged behind an answer that the send left as well is owed nothing and leaves the next poll's order as it stands, unless an earlier answer of the peer had taken a token with no request frame behind it: that debt stands, and the frame is owed the next token with requests staged first.
+    /// The first `taken` frames form the accepted prefix. `settle` restores the remaining frames for retry, and the pacing turn of each one's peer goes back with it. An answer among them puts the turn back as it stood ahead of its staging, so an answer that the send left earns no request frame a turn; a debt behind an answer that took a token, in the prefix the send took or in an earlier poll, stands, and a reply of another kind leaves the turn as it stands. A request frame among them that staged behind the token of an answer that left, or on the turn its peer was owed, is owed the peer's next token and has the next poll stage requests first; one that staged behind an answer that the send left as well is owed nothing and leaves the next poll's order as it stands, unless an earlier answer of the peer had taken a token with no request frame behind it: that debt stands, and the frame is owed the next token with requests staged first. A request frame that the send left behind a nonempty prefix of replies alone, in a batch that held no answer, has the next poll stage requests first as well.
     /// Restoring unaccepted frames newest first restores each request's state before its earliest unaccepted frame. This order leaves `reply_cursor` at the earliest unaccepted reply, `cursor` at the earliest unaccepted frame of the data round, and `ahead.0` at the earliest unaccepted frame of the short-request pass, where the next poll starts.
     fn settle<C: Chunk, F>(&mut self, requests: &mut Requests<C, F>, taken: usize, now_us: u64) {
         let staged = std::mem::take(&mut self.staged);
+        // `settle` checks the batch for answers before removing sent replies because it needs each reply's `terminal` state.
+        let request = |frame: &Staged| !matches!(frame.source, Source::Reply(_));
+        let answer = |frame: &Staged| {
+            matches!(frame.source, Source::Reply(at) if self.replies[at as usize].is_some_and(|reply| {
+                matches!(reply.terminal, Terminal::Parked | Terminal::Reading)
+            }))
+        };
+        let replies_alone = taken > 0
+            && staged[taken..].iter().any(request)
+            && !staged[..taken].iter().any(request)
+            && !staged.iter().any(answer);
         let mut ahead = None;
         for frame in &staged[..taken] {
             let behind = ahead;
@@ -3130,6 +3141,10 @@ impl ServeCore {
                 && self.turns[usize::from(frame.peer.0)] == OWED
         };
         if staged[taken..].iter().any(owed) {
+            self.replies_first = false;
+        }
+        // When `send` accepts a nonempty reply-only prefix of a batch that holds no answer and leaves a staged request frame unsent, the next poll stages requests first.
+        if replies_alone {
             self.replies_first = false;
         }
         self.staged = staged;
