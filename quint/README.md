@@ -15808,7 +15808,7 @@ answer stays out. The owner's cases hold that part:
 - `a_full_pool_returns_each_removal_behind_its_certified_end_and_its_rest_keeps_100_of_100_fills`
   and `a_certified_end_that_stands_still_holds_every_removal_and_the_fills_go_on_once_it_moves`
   of `crates/kestrike/src/storage/volume/removed_slot_tests.rs`;
-- `units_a_load_left_out_return_one_hold_a_turn_behind_the_first_publish_and_each_hold_wakes_a_waiting_put`
+- `units_a_load_left_out_return_hold_by_hold_behind_the_first_publish_and_each_hold_wakes_a_waiting_put`
   of `crates/kestrike/src/storage/volume/warm_tests.rs`; and
 - `a_start_behind_a_failed_unit_serves_its_restored_hits_while_its_fills_wait_for_the_first_publish`
   of `crates/kestrike/src/host/duties_capture_tests.rs`.
@@ -17388,7 +17388,7 @@ model with the item that carries it, or says that none does.
 | `starts`, its reads | `replayed` under CLOSED-TAIL and CHECK-BEFORE-APPLY of `crates/kestrike/src/storage/recovery/delta_replay.rs`, the unit's identity in `crates/kestrike/src/storage/recovery/checkpoint.rs`, and `Volume::stage_warm` of `crates/kestrike/src/storage/volume/warm.rs`, which installs what a damaged slot leaves |
 | `clears` | `fall_back` of `crates/kestrike/src/host/fallback.rs` and `dropped` of `crates/kestrike/src/failover/flip.rs` |
 | `raises`, `opens`, `takesRecords` | `open_suffix` of `crates/kestrike/src/storage/checkpoint.rs`, and `SuffixLog::require`, under which an unopened log refuses each change |
-| `answer` | The header and checksum comparison of a read; `a_tail_entry_a_later_load_installs_over_units_a_payload_write_took_answers_a_miss` of `crates/kestrike/src/host/duties_capture_tests.rs` |
+| `answer` | The header and checksum comparison of a read: `check_header` of `crates/kestrike/src/storage/record/header.rs` and the chunk table's comparison in `crates/kestrike/src/storage/volume/tick.rs` |
 | `DISABLE` | `connect_locked` of `crates/kestrike/src/storage/device/spdk/disk.rs` |
 | `DETACH`, `END_FOREIGN` | The takeover fence's marks and the takeover's preempt (`crates/kestrike/src/failover/takeover.rs`), and the lineage arm's preempt (`crates/kestrike/src/failover/restart.rs`) |
 | A second use of a block or a slot on a shared volume | `Duties::begin` of `crates/kestrike/src/host/duties.rs`, which builds each tenure's set with `PossiblyNamed::drained(true)` |
