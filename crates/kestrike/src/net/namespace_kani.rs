@@ -1,16 +1,6 @@
-//! Kani proof that the owner's request namespace admits each wire identity at
-//! most once per session, the clause "each wire identity admits at most once
-//! per session" of the obligation record
-//! `exact-identity-gates-every-owner-mutation` and `OneAdmission` of
-//! `tla/Identity.tla`, checked here against the production
-//! [`Namespace`](super::namespace::Namespace) rather than the model.
-//!
 //! Bounds: one peer, one wire slot, a request table of two slots with a peer
 //! share of two, and [`STEPS`] steps, so the proof runs at an unwinding of
-//! `STEPS + 1`. Each step is a symbolic choice of admission, settlement,
-//! drain and unbind, release, supersession or row retention, with a symbolic
-//! generation in `0..=GENERATION_LIMIT`, a symbolic operation and a symbolic
-//! choice among the handles admitted so far. The proof covers one session.
+//! `STEPS + 1`. The proof covers one session.
 //! Retirement starts a new session in which a generation may admit again.
 
 #[cfg(kani)]
@@ -57,9 +47,7 @@ mod verification {
         }
     }
 
-    /// Over every history of [`STEPS`] symbolic steps on one wire slot, no
-    /// generation is admitted twice: each successful admission's generation
-    /// differs from every earlier successful admission's. Each supersession
+    /// Each supersession
     /// names a generation above the slot's watermark, frees the slot's
     /// binding and leaves the record it bound draining.
     #[kani::proof]
@@ -72,10 +60,12 @@ mod verification {
             &mut EngineBudget::new(1 << 16),
         )
         .unwrap();
-        let mut admitted = [0u64; STEPS];
+        let mut admitted = [(0u64, Operation::Put); STEPS];
+        let mut given = [false; STEPS];
         let mut handles = [RequestId::from_wire(0); STEPS];
         let (mut count, mut stale, mut readmitted) = (0, false, false);
         let (mut unbound, mut superseded, mut succeeded) = (false, false, false);
+        let mut repeated = false;
         for _ in 0..STEPS {
             let pick: usize = kani::any();
             kani::assume(pick < STEPS);
@@ -87,15 +77,16 @@ mod verification {
                     match names.admit(peer, wire, || Tagged(op)) {
                         Ok(id) => {
                             let generation = wire.generation();
-                            for earlier in &admitted[..count] {
+                            for (earlier, (named, _)) in admitted[..count].iter().enumerate() {
                                 assert!(
-                                    *earlier != generation,
+                                    *named != generation || given[earlier],
                                     "a wire identity admitted twice in one session"
                                 );
+                                repeated |= *named == generation;
                             }
                             readmitted |= unbound;
                             succeeded |= superseded;
-                            admitted[count] = generation;
+                            admitted[count] = (generation, op);
                             handles[count] = id;
                             count += 1;
                         }
@@ -132,6 +123,19 @@ mod verification {
                         superseded = true;
                     }
                 }
+                5 if pick < count => {
+                    let bound = names.slot(peer, 0).unwrap().active == Some(handle);
+                    if names.begin_drain(handle) {
+                        names.give_up(peer, 0, handle);
+                        let freed = bound && names.slot(peer, 0).unwrap().active.is_none();
+                        let get = matches!(admitted[pick].1, Operation::Get);
+                        assert!(
+                            freed == (bound && get),
+                            "a give-up frees a GET's binding alone"
+                        );
+                        given[pick] |= freed;
+                    }
+                }
                 _ => {
                     names.retain(peer, 0, handle, row());
                 }
@@ -141,5 +145,6 @@ mod verification {
         kani::cover!(stale, "an admission refused as stale");
         kani::cover!(readmitted, "an admission after an unbind");
         kani::cover!(succeeded, "an admission after a supersession");
+        kani::cover!(repeated, "a GET admitted again after its give-up");
     }
 }

@@ -9,7 +9,8 @@ module identity {
   type Event = {act: str, res: str, peer: int, slot: int, gen: int, op: str, handle: int, tg: int}
   type State = {
     epoch: int -> int, wire: (int, int) -> Wire, table: int -> Record, tgen: int -> int,
-    admits: (int, int, int, int) -> int, wrong: int, freed: int, ev: Event
+    admits: (int, int, int, int) -> int, puts: (int, int, int, int) -> int, given: (int, int, int, int) -> int,
+    wrong: int, freed: int, ev: Event
   }
   var st: State
   var turn: int
@@ -30,7 +31,8 @@ module identity {
   action init = all {
     st' = {epoch: PEERS.mapBy(_ => 1), wire: tuples(PEERS, SLOTS).mapBy(_ => {mark: 0, active: 0, row: NOROW}),
       table: HANDLES.mapBy(_ => FREE), tgen: HANDLES.mapBy(_ => 1),
-      admits: tuples(EPOCHS, PEERS, SLOTS, GENS).mapBy(_ => 0), wrong: 0, freed: 0,
+      admits: tuples(EPOCHS, PEERS, SLOTS, GENS).mapBy(_ => 0), puts: tuples(EPOCHS, PEERS, SLOTS, GENS).mapBy(_ => 0),
+      given: tuples(EPOCHS, PEERS, SLOTS, GENS).mapBy(_ => 0), wrong: 0, freed: 0,
       ev: event("init", "", 0, 0, 0, "none", 0, 0)},
     turn' = 0
   }
@@ -52,6 +54,7 @@ module identity {
       table: st.table.set(h, {peer: p, op: op, slot: s, gen: g, ended: false, unbound: false, tg: st.tgen.get(h)}),
       wire: st.wire.set((p, s), {mark: g, active: h, row: NOROW}),
       admits: st.admits.setBy((st.epoch.get(p), p, s, g), n => n + 1),
+      puts: st.puts.setBy((st.epoch.get(p), p, s, g), n => if (op == "PUT") n + 1 else n),
       ev: event("admit", "Admitted", p, s, g, op, h, st.tgen.get(h))}
   }
   /// A refused admission names its refusal and changes nothing else.
@@ -97,6 +100,19 @@ module identity {
         wire: st.wire.set((p, s), {...w, active: 0}),
         table: st.table.setBy(h, r => {...r, ended: true, unbound: true}),
         ev: event("supersede", "Superseded", p, s, st.table.get(h).gen, "GET", h, st.table.get(h).tg)}
+    }
+  }
+  /// `giveUp` lowers the slot's watermark below the ended GET's generation and marks its record unbound.
+  action giveUp(p: int, s: int): bool = {
+    val w = st.wire.get((p, s))
+    val h = w.active
+    all {
+      tick, h != 0, w.row != NOROW, st.table.get(h).ended, st.table.get(h).op == "GET",
+      st' = {...st,
+        wire: st.wire.set((p, s), {mark: st.table.get(h).gen - 1, active: 0, row: NOROW}),
+        table: st.table.setBy(h, r => {...r, unbound: true}),
+        given: st.given.setBy((st.epoch.get(p), p, s, st.table.get(h).gen), n => n + 1),
+        ev: event("giveUp", "GivenUp", p, s, st.table.get(h).gen, "GET", h, st.table.get(h).tg)}
     }
   }
   /// A release names a handle and a table generation. Naming the handle's current generation frees the record,
@@ -147,7 +163,10 @@ module identity {
       (st.wire.get(j).active != 0 and st.wire.get(j).active == st.wire.get(k).active) implies j == k)),
     live.forall(h => (bound(h) iff not(st.table.get(h).unbound)) and (st.table.get(h).unbound implies st.table.get(h).ended))
   }
-  val OneAdmission = st.admits.keys().forall(k => st.admits.get(k) <= 1)
+  val OneAdmission = st.given.keys().forall(k => and {
+    st.puts.get(k) <= 1,
+    st.admits.get(k) <= 1 + st.given.get(k)
+  })
   val Capacity = live.size() <= HANDLES.size() and PEERS.forall(p => held(p).size() <= SHARE)
   val ExactRelease = st.freed == 0
   val safety = ExactBinding and OneBindingPerHandle and OneAdmission and Capacity and ExactRelease
@@ -177,6 +196,9 @@ module identity {
   val witnessWrongOperation = st.ev.res == "WrongOperation"
   val witnessWrongOperationRow = st.ev.res == "WrongOperation" and st.wire.get((st.ev.peer, st.ev.slot)).active == 0
   val witnessSuperseded = st.ev.res == "Superseded"
+  val witnessGivenUp = st.ev.res == "GivenUp"
+  val witnessAdmittedAgain = st.ev.res == "Admitted" and
+    st.admits.get((st.epoch.get(st.ev.peer), st.ev.peer, st.ev.slot, st.ev.gen)) == 2 and st.ev.op == "GET"
   val witnessBusyOnPut = st.ev.res == "Busy" and st.ev.gen > st.wire.get((st.ev.peer, st.ev.slot)).mark and
     st.table.get(st.wire.get((st.ev.peer, st.ev.slot)).active).op == "PUT"
   action step = any {
@@ -209,6 +231,11 @@ module identity {
       nondet s = SLOTS.oneOf()
       nondet g = GENS.oneOf()
       supersede(p, s, g)
+    },
+    {
+      nondet p = PEERS.oneOf()
+      nondet s = SLOTS.oneOf()
+      giveUp(p, s)
     },
     {
       nondet p = PEERS.oneOf()

@@ -1,17 +1,20 @@
 use crate::storage::device::sim::Fault;
 use crate::storage::device::{CommandToken, DeviceStatus};
 use crate::storage::owner_fixture::last_read;
+use crate::storage::{CacheVersion, Crc32c, WorkBudget};
 
-use super::datagram::PeerId;
+use super::datagram::{HEADER_LEN, PeerId};
 use super::fetch::Outcome;
-use super::frame::Status;
+use super::frame::{Kind, Status, parse};
+use super::geometry::FragmentGeometry;
 use super::owner::{OwnerConfig, OwnerError};
-use super::owner_tests::{OWNER, PRINCIPALS, RECEIPT_TURNS, key};
+use super::owner_tests::{OWNER, PRINCIPALS, RECEIPT_TURNS, key, payload};
 use super::parked::{PLANT, Plant};
 use super::put_tests::{Scene, scene_with};
 use super::requests::RequestId;
 use super::reserve_tests::started;
 use super::session::Caps;
+use super::upload::UploadOutcome;
 
 const COMMON: OwnerConfig = OwnerConfig {
     caps: Caps {
@@ -37,9 +40,18 @@ fn rounds(scene: &mut Scene<'_, '_>, rounds: u64) {
 }
 
 fn ask(scene: &mut Scene<'_, '_>, peer: usize, wait_us: u64) -> (RequestId, Option<CommandToken>) {
+    ask_for(scene, peer, 1, wait_us)
+}
+
+fn ask_for(
+    scene: &mut Scene<'_, '_>,
+    peer: usize,
+    name: u8,
+    wait_us: u64,
+) -> (RequestId, Option<CommandToken>) {
     let before = last_read(&scene.control);
     let now = scene.turn * 100;
-    let id = scene.clients[peer].get(key(1), 0, 1 << 20, now, wait_us);
+    let id = scene.clients[peer].get(key(name), 0, 1 << 20, now, wait_us);
     let id = id.expect("a session of four slots holds the GET");
     for _ in 0..3 {
         let _ = scene.clients[peer].poll(scene.turn * 100);
@@ -71,6 +83,15 @@ fn release(scene: &Scene<'_, '_>, held: &Held) {
 }
 
 fn over_the_rest(wait_us: u64, plant: Plant, body: impl FnOnce(&mut Scene<'_, '_>, &Held)) {
+    over_the_rest_of(1, wait_us, plant, body);
+}
+
+fn over_the_rest_of(
+    name: u8,
+    wait_us: u64,
+    plant: Plant,
+    body: impl FnOnce(&mut Scene<'_, '_>, &Held),
+) {
     scene_with(COMMON, &PRINCIPALS, |mut scene| {
         for peer in [0, 1] {
             let template = scene.template_id(peer);
@@ -79,10 +100,13 @@ fn over_the_rest(wait_us: u64, plant: Plant, body: impl FnOnce(&mut Scene<'_, '_
             scene.nets[peer].borrow_mut().clear(1);
             assert!(scene.clients[peer].retire(template));
         }
+        if name != 1 {
+            uploaded(&mut scene, name, 0, &payload(12_000, u64::from(name)));
+        }
         PLANT.set(plant);
         let mut held = Vec::new();
         for _ in 0..3 {
-            let (id, read) = ask(&mut scene, 0, wait_us);
+            let (id, read) = ask_for(&mut scene, 0, name, wait_us);
             held.push((id, read.expect("an admitted GET starts its read")));
         }
         let (fourth, read) = ask(&mut scene, 0, LONG_US);
@@ -272,4 +296,386 @@ fn start_refuses_common_gets_that_would_take_a_peer_s_own_place_or_a_put_s_and_a
             "{config:?}"
         );
     }
+}
+
+fn held_of(scene: &Scene<'_, '_>) -> (u32, u32, u32) {
+    (gets(scene, 0), gets(scene, 1), scene.owner.common_held())
+}
+
+fn given_up(scene: &Scene<'_, '_>) -> u64 {
+    scene.owner.serve_report().given_up
+}
+
+fn finished(scene: &mut Scene<'_, '_>, held: &[(RequestId, CommandToken)]) {
+    for (_, read) in held {
+        scene.control.release(*read);
+        for _ in 0..2 {
+            scene.turns(1);
+            for later in scene.control.held() {
+                scene.control.hold(later.token);
+            }
+        }
+    }
+}
+
+fn refusals(scene: &Scene<'_, '_>) -> u64 {
+    scene.owner.serve_report().refused_pressure.peer
+}
+
+fn past(scene: &mut Scene<'_, '_>) -> bool {
+    let before = refusals(scene);
+    let (id, _) = ask(scene, 1, LONG_US);
+    refused(scene, 1, id) && refusals(scene) == before + 1
+}
+
+#[test]
+fn a_get_that_finds_no_place_takes_a_finished_hit_s_common_place_and_no_running_one_s() {
+    over_the_rest(LONG_US, Plant::None, |scene, held| {
+        finished(scene, &held[..1]);
+        assert_eq!(held_of(scene), (3, 0, 2), "a finished hit keeps its place");
+        let own = ask(scene, 1, LONG_US);
+        assert!(past(scene), "the hit's datagram is on the wire");
+        assert_eq!((held_of(scene), given_up(scene)), ((3, 1, 2), 0));
+        let _ = scene.clients[0].poll(scene.turn * 100);
+        let common = ask(scene, 1, LONG_US);
+        assert_eq!((held_of(scene), given_up(scene)), ((2, 2, 2), 1));
+        assert!(past(scene), "peer 0's two other GETs still read");
+        finished(scene, &held[1..]);
+        let _ = scene.clients[0].poll(scene.turn * 100);
+        let last = ask(scene, 1, LONG_US);
+        assert_eq!((held_of(scene), given_up(scene)), ((1, 3, 2), 2));
+        assert!(
+            past(scene),
+            "peer 0's last finished hit stands in its own place"
+        );
+        assert_eq!((held_of(scene), given_up(scene)), ((1, 3, 2), 2));
+        rounds(scene, 2 * RECEIPT_TURNS);
+        assert_eq!(ends(scene, held), [Outcome::Complete; 3]);
+        assert_eq!(
+            held_of(scene),
+            (0, 3, 2),
+            "the receipts behind the two given-up places free no place again"
+        );
+        let others = [own.0, common.0, last.0];
+        assert_eq!(
+            taken(scene, 1, &others, &[]),
+            vec![complete(&payload(1_000, 1)); 3]
+        );
+        assert_eq!((scene.live(), scene.owner.common_held()), (0, 0));
+    });
+}
+
+fn taken(
+    scene: &mut Scene<'_, '_>,
+    peer: usize,
+    asked: &[RequestId],
+    reading: &[(RequestId, CommandToken)],
+) -> Vec<(Option<Outcome>, Vec<u8>)> {
+    let mut seen = vec![(None, Vec::new()); asked.len()];
+    for _ in 0..8 + RECEIPT_TURNS {
+        for read in scene.control.held() {
+            if reading.iter().all(|(_, kept)| *kept != read.token) {
+                scene.control.release(read.token);
+            }
+        }
+        let _ = scene.clients[peer].poll(scene.turn * 100);
+        scene.turns(1);
+        for (id, (end, bytes)) in asked.iter().zip(&mut seen) {
+            while let Some(fragment) = scene.clients[peer].take(*id) {
+                bytes.extend_from_slice(fragment.bytes());
+            }
+            *end = scene.clients[peer].outcome(*id);
+        }
+    }
+    seen
+}
+
+type Change = fn(&mut Scene<'_, '_>);
+
+fn get_frames(bytes: &[u8]) -> Vec<&[u8]> {
+    let crc = Crc32c::detect();
+    let get = |frame: &&[u8]| {
+        parse(crc, frame, false).is_ok_and(|frame| frame.header().kind == Kind::Get)
+    };
+    bytes.chunks(HEADER_LEN).filter(get).collect()
+}
+
+fn drop_gets(scene: &Scene<'_, '_>) {
+    let mut net = scene.nets[0].borrow_mut();
+    net.retain(1, |bytes| get_frames(bytes).is_empty());
+}
+
+fn uploaded(scene: &mut Scene<'_, '_>, name: u8, version: u64, object: &[u8]) {
+    let now = scene.turn * 100;
+    let id = scene.clients[0].put(key(name), CacheVersion(version), now, 2_000_000);
+    let id = id.expect("the session holds the PUT");
+    let (mut prepared, mut supplied, mut count) = (false, 0, 1);
+    for _ in 0..200 {
+        let now = scene.turn * 100;
+        let client = &mut scene.clients[0];
+        if !prepared {
+            prepared = client.prepare(id, 0, object.len() as u32, 60_000).is_ok();
+        } else if supplied < count
+            && let Some(first) = client.put_first(id)
+        {
+            let total = object.len() as u64;
+            count = FragmentGeometry::cut_fragments(first, total) as u32;
+            let range = FragmentGeometry::cut_fragment(first, supplied, total);
+            let piece = &object[range.start as usize..range.end as usize];
+            supplied += u32::from(client.supply(id, supplied, piece).is_ok());
+        }
+        let _ = client.poll(now);
+        drop_gets(scene);
+        scene.turns(1);
+        if let Some(outcome) = scene.clients[0].put_outcome(id) {
+            assert_eq!(outcome, UploadOutcome::Published);
+            assert!(scene.clients[0].retire(id));
+            return;
+        }
+    }
+    panic!("the upload of key {name} never ended");
+}
+
+fn given_up_at_rest(scene: &mut Scene<'_, '_>, held: &Held, order: &[usize]) {
+    for at in order {
+        finished(scene, &held[*at..=*at]);
+        scene.nets[0].borrow_mut().clear(0);
+    }
+    let others = [(); 2].map(|()| ask_for(scene, 1, 5, LONG_US).0);
+    assert_eq!((held_of(scene), given_up(scene)), ((2, 2, 2), 1));
+    let reading = if order.is_empty() { &held[1..] } else { &[] };
+    let read = taken(scene, 1, &others, reading);
+    assert_eq!(read, vec![complete(&payload(900, 5)); 2]);
+    assert_eq!(held_of(scene), (2, 0, 1), "peer 1's receipts are in");
+}
+
+fn repeats_behind(change: Change) -> Vec<(Option<Outcome>, Vec<u8>)> {
+    let mut seen = Vec::new();
+    over_the_rest(LONG_US, Plant::None, |scene, held| {
+        uploaded(scene, 5, 0, &payload(900, 5));
+        given_up_at_rest(scene, held, &[1, 0, 2]);
+        change(scene);
+        let asked: Vec<_> = held.iter().map(|(id, _)| *id).collect();
+        seen = vec![(None, Vec::new()); 3];
+        for _ in 0..8 {
+            for (all, (end, bytes)) in seen.iter_mut().zip(taken(scene, 0, &asked, &[])) {
+                all.0 = end;
+                all.1.extend(bytes);
+            }
+        }
+        assert_eq!(given_up(scene), 1);
+        assert_eq!((scene.live(), scene.owner.common_held()), (0, 0));
+    });
+    seen
+}
+
+fn complete(object: &[u8]) -> (Option<Outcome>, Vec<u8>) {
+    (Some(Outcome::Complete), object.to_vec())
+}
+
+fn removed(scene: &mut Scene<'_, '_>) {
+    let mut budget = WorkBudget::new(1 << 12);
+    let removed = scene.owner.invalidate(&key(1), 4, &mut budget);
+    assert!(removed.is_ok());
+}
+
+fn replaced(scene: &mut Scene<'_, '_>) {
+    uploaded(scene, 1, 1, &payload(1_100, 7));
+}
+
+#[test]
+fn a_lost_answer_of_a_given_up_hit_is_read_again_as_a_fresh_get() {
+    let (first, next) = (payload(1_000, 1), payload(1_100, 7));
+    let gone = (Some(Outcome::Missing), Vec::new());
+    assert_eq!(repeats_behind(|_| {}), vec![complete(&first); 3]);
+    for (change, read) in [(removed as Change, gone), (replaced, complete(&next))] {
+        let seen = repeats_behind(change);
+        assert_eq!(seen, [complete(&first), read, complete(&first)]);
+    }
+}
+
+fn named(bytes: &[u8], wire: u64) -> bool {
+    parse(Crc32c::detect(), bytes, false).is_ok_and(|frame| frame.header().request == wire)
+}
+
+fn answers(scene: &Scene<'_, '_>, wire: u64) -> Vec<Vec<u8>> {
+    let mut answers = Vec::new();
+    scene.nets[0].borrow_mut().retain(0, |bytes| {
+        answers.extend(named(bytes, wire).then(|| bytes.to_vec()));
+        !named(bytes, wire)
+    });
+    answers
+}
+
+fn repeated(scene: &Scene<'_, '_>, wire: u64) -> Option<Vec<u8>> {
+    let mut repeat = None;
+    scene.nets[0].borrow_mut().retain(1, |bytes| {
+        let gets = get_frames(bytes);
+        let of_wire = gets.iter().find(|frame| named(frame, wire));
+        repeat = repeat.take().or(of_wire.map(|frame| frame.to_vec()));
+        gets.is_empty()
+    });
+    repeat
+}
+
+fn at_a_late_answer(body: impl FnOnce(&mut Scene<'_, '_>, &Held, u64, &[u8], &[u8]) -> u32) {
+    over_the_rest(LONG_US, Plant::None, |scene, held| {
+        uploaded(scene, 5, 0, &payload(900, 5));
+        let wire = 1;
+        scene.control.release(held[0].1);
+        scene.turns(2);
+        let answer = answers(scene, wire);
+        assert_eq!(answer.len(), 1, "premise: the first answer is on its way");
+        given_up_at_rest(scene, held, &[]);
+        let mut repeat = None;
+        for _ in 0..400 {
+            let _ = scene.clients[0].poll(scene.turn * 100);
+            repeat = repeated(scene, wire);
+            if repeat.is_some() {
+                break;
+            }
+            scene.turns(1);
+        }
+        let repeat = repeat.expect("premise: the client asks again");
+        assert_eq!(held_of(scene), (2, 0, 1));
+        let rests = body(scene, held, wire, &answer[0], &repeat);
+        let rest = taken(scene, 0, &[held[1].0, held[2].0], &[]);
+        assert_eq!(rest, vec![complete(&payload(1_000, 1)); 2]);
+        rounds(scene, 40);
+        assert_eq!((scene.live(), scene.owner.common_held()), (rests, 0));
+    });
+}
+
+#[test]
+fn a_late_first_answer_and_the_repeat_s_answer_leave_the_client_one_of_the_two_whole() {
+    let (first, next) = (payload(1_000, 1), payload(1_100, 7));
+    let gone = (Some(Outcome::Missing), Vec::new());
+    for (change, read) in [(removed as Change, gone), (replaced, complete(&next))] {
+        for late_first in [true, false] {
+            at_a_late_answer(|scene, held, wire, answer, repeat| {
+                change(scene);
+                scene.nets[0].borrow_mut().inject(1, repeat);
+                scene.turns(3);
+                let second = answers(scene, wire);
+                assert_eq!(second.len(), 1, "premise: the repeat has its answer");
+                let mut order = [answer, &second[0]];
+                if !late_first {
+                    order.reverse();
+                }
+                let id = held[0].0;
+                let mut bytes = Vec::new();
+                for frame in order {
+                    scene.nets[0].borrow_mut().inject(0, frame);
+                    scene.turns(1);
+                    let _ = scene.clients[0].poll(scene.turn * 100);
+                    while let Some(fragment) = scene.clients[0].take(id) {
+                        bytes.extend_from_slice(fragment.bytes());
+                    }
+                }
+                let seen = (scene.clients[0].outcome(id), bytes);
+                let expected = if late_first {
+                    complete(&first)
+                } else {
+                    read.clone()
+                };
+                assert_eq!(seen, expected, "late first: {late_first}");
+                u32::from(late_first && read.0 == Some(Outcome::Complete))
+            });
+        }
+    }
+}
+
+#[test]
+fn a_repeat_whose_client_went_on_to_its_next_request_leaves_that_request_its_own_object() {
+    for ahead in [true, false] {
+        at_a_late_answer(|scene, held, wire, answer, repeat| {
+            scene.nets[0].borrow_mut().inject(0, answer);
+            scene.turns(1);
+            let now = scene.turn * 100;
+            let _ = scene.clients[0].poll(now);
+            let id = held[0].0;
+            while scene.clients[0].take(id).is_some() {}
+            assert_eq!(scene.clients[0].outcome(id), Some(Outcome::Complete));
+            assert!(scene.clients[0].retire(id));
+            let next = scene.clients[0].get(key(5), 0, 1 << 20, now, LONG_US);
+            let next = next.expect("a free slot");
+            let _ = scene.clients[0].poll(now);
+            let later = scene.nets[0].borrow().peek(1).expect("the next GET");
+            scene.nets[0].borrow_mut().clear(1);
+            let header = parse(Crc32c::detect(), &later, false).unwrap().header();
+            assert_eq!(
+                (header.request >> 48, header.key),
+                (wire >> 48, key(5)),
+                "premise: the next request takes the same wire slot"
+            );
+            let admitted = scene.owner.serve_report().requests;
+            let frames: [&[u8]; 2] = if ahead {
+                [repeat, &later]
+            } else {
+                [&later, repeat]
+            };
+            for frame in frames {
+                scene.nets[0].borrow_mut().inject(1, frame);
+                scene.turns(2);
+            }
+
+            assert_eq!(
+                gets(scene, 0),
+                3,
+                "each admission counts in the client's share"
+            );
+            let mut bytes = Vec::new();
+            for _ in 0..10 {
+                let _ = scene.clients[0].poll(scene.turn * 100);
+                scene.turns(1);
+                while let Some(fragment) = scene.clients[0].take(next) {
+                    bytes.extend_from_slice(fragment.bytes());
+                }
+            }
+            let seen = (scene.clients[0].outcome(next), bytes);
+            assert_eq!(seen, complete(&payload(900, 5)), "repeat ahead: {ahead}");
+            let admitted = scene.owner.serve_report().requests - admitted;
+            assert_eq!(admitted, 1 + u64::from(ahead), "repeat ahead: {ahead}");
+            0
+        });
+    }
+}
+
+#[test]
+fn a_repeat_behind_a_give_up_counts_in_its_client_s_share() {
+    at_a_late_answer(|scene, held, wire, _, repeat| {
+        let others = [(); 2].map(|()| ask(scene, 1, LONG_US).0);
+        assert_eq!(
+            held_of(scene),
+            (2, 2, 2),
+            "premise: running GETs hold every place"
+        );
+        let before = refusals(scene);
+        scene.nets[0].borrow_mut().inject(1, repeat);
+        scene.turns(2);
+        assert_eq!((held_of(scene), refusals(scene)), ((2, 2, 2), before + 1));
+        assert_eq!(answers(scene, wire).len(), 1);
+        taken(scene, 1, &others, &held[1..]);
+        let id = held[0].0;
+        assert_eq!(scene.clients[0].outcome(id), None);
+        scene.clients[0].cancel(id);
+        0
+    });
+}
+
+#[test]
+fn a_finished_hit_of_two_fragments_keeps_its_place() {
+    over_the_rest_of(6, LONG_US, Plant::None, |scene, held| {
+        finished(scene, &held[..1]);
+        assert_eq!(scene.sent(0).len(), 2, "premise: both fragments left");
+        let own = ask(scene, 1, LONG_US);
+        assert!(past(scene));
+        assert_eq!((held_of(scene), given_up(scene)), ((3, 1, 2), 0));
+        let asked: Vec<_> = held.iter().map(|(id, _)| *id).collect();
+        taken(scene, 1, &[own.0], &held[1..]);
+        for _ in 0..8 {
+            taken(scene, 0, &asked, &[]);
+        }
+        assert_eq!(ends(scene, held), [Outcome::Complete; 3]);
+    });
 }
