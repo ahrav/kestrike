@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 322] = [
+const CITED: [(&str, &str, &str); 333] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -1978,6 +1978,16 @@ const CITED: [(&str, &str, &str); 322] = [
     ),
     (
         "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-asking-hit-asks-no-revocation",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-asking-hit-asks-no-authority",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
         "rewrite-control-rewrites-past-their-limit",
         "violation RewritesAreFew",
     ),
@@ -2013,12 +2023,57 @@ const CITED: [(&str, &str, &str); 322] = [
     ),
     (
         "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-buffers-back-at-the-first-end",
+        "violation RewriteChangesNoByte",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-place-back-at-the-first-end",
+        "violation OpenPlaceGoesToNobody",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-place-of-two-commands-lands-over-a-successor",
+        "violation ListedObjectLiesWhole",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-second-submit-refused-behind-the-first",
+        "violation NoCommandIsLeftBehind",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-first-command-s-error-forgotten",
+        "violation FailedRecordLeaves",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-first-buffer-back-ahead-of-the-decision",
+        "violation RewriteChangesNoByte",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-second-submit-asks-no-authority",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-second-submit-asks-no-revocation",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
         "rewrite-control-most-read-object-is-never-written-again",
         "violation progress",
     ),
     (
         "rewrite-of-a-much-read-object-in-place-model",
         "rewrite-control-no-count-ends-the-hold",
+        "violation holdEnds",
+    ),
+    (
+        "rewrite-of-a-much-read-object-in-place-model",
+        "rewrite-control-deadline-goes-with-the-asking-hit",
         "violation holdEnds",
     ),
     (

@@ -2453,11 +2453,11 @@ when the step's test selection or the nightly pin changes.
   cases at a time beside builds, on a 32-vCPU share of a Graviton4 host under the
   same versions, `payload-safety` 1,008 seconds for 19,733,651 distinct states and
   `payload-beside-safety` 520 for 10,684,597,
-  the 74 rewrite cases, which took 1,513 case-seconds at eight workers on eight
-  CPUs, one case at a time beside three such runs on the other CPUs of a 32-vCPU
-  share of a Graviton4 host under the same versions,
-  `rewrite-broad-third-tenure-safety` 465 seconds for 26,869,142 distinct states
-  and `rewrite-broad-both-keys-safety` 220 for 13,295,532,
+  the 110 rewrite cases, which took 5,492 case-seconds at five to eight workers, four
+  to six cases at a time beside other searches, on a 32-vCPU share of a Graviton4
+  host under the same versions, `rewrite-two-commands-broad-third-tenure-safety`
+  830 seconds for 34,260,314 distinct states and
+  `rewrite-two-commands-broad-both-keys-safety` 538 for 21,926,652,
   the 75 tail cases, which took 1,898 case-seconds at eight workers on eight CPUs,
   one case at a time beside three such runs on the other CPUs of a 32-vCPU share
   of a Graviton4 host under the same versions,
