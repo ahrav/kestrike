@@ -445,6 +445,7 @@ where
         execution: execution_bytes(),
         client,
         local,
+        state: std::path::Path::new("/srv/state"),
         plane: &mut plane,
         refusals: &mut refusals,
         device: Device {
@@ -578,6 +579,7 @@ where
         let (name, proven) = match held {
             Held::Driver { disk, .. } => ("driver", rig.stop(disk)),
             Held::Transport(_) => ("transport", true),
+            Held::Refused(_) => ("refused", true),
             Held::Table { .. } => ("table", false),
             Held::Volume { .. } => ("volume", false),
             Held::Owner(_) => ("owner", false),
@@ -602,7 +604,7 @@ where
             (&gate, StandbyGate::qualified()),
             composition,
             now,
-            (vetting(drive == Drive::Unvetted), lane, told),
+            (vetting(drive == Drive::Unvetted), lane, told, |_| false),
             hook,
             stopped,
             park,
@@ -1441,6 +1443,13 @@ fn each_parked_refusal_of_a_single_reach_sequence_reads_its_entry_in_the_host_s_
         assert_eq!(ran.exit, exit, "{arm}: {:?}", ran.open);
         assert_eq!(shard_now(&store).attempts, attempts, "{arm}");
         reads_its_entry(&ran, entry, &arm);
+        if let Meets::Config = meets {
+            assert_eq!(
+                ran.custody,
+                Some("refused"),
+                "{arm}: the stop is handed the custody of a connect that ran and refused"
+            );
+        }
     }
 }
 

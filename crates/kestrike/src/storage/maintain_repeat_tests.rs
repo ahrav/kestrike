@@ -798,6 +798,101 @@ fn a_batch_behind_a_large_shortage_leaves_half_the_suffix_queue_to_finished_fill
     );
 }
 
+fn sealed_beside_a_standing_waiter(waiting: u32) -> (u64, u64) {
+    const ROUNDS: u32 = 200;
+    const ROUND_NS: u64 = 100_000;
+    let layout = wide();
+    let storage = recording(
+        &layout,
+        VolumeWatermarks {
+            low_units: 590,
+            min_free_slots: 1,
+            retired_units: u64::MAX,
+            apart_units: u64::MAX,
+            read_units: 0,
+            spare_rights: 0,
+        },
+    );
+    let buffers = arena_with(4, 9);
+    let mut dev = Device::laid_out(&storage, &buffers, layout);
+    for n in 0..ROUNDS {
+        let fill = filled(&storage, &mut dev, &named(n), &[7; 40]);
+        drop(
+            fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut generous())
+                .unwrap(),
+        );
+        storage
+            .service_fills(ShardIndex(0), TRIES, &mut generous())
+            .unwrap();
+    }
+    let (shard, session) = dev.pair();
+    let limits = SuffixLimits {
+        flush_ns: 2_000_000,
+        queue_blocks: QUEUE,
+        oldest_ns: 1 << 40,
+        uncertified: 16,
+        rest_ns: 10_000_000,
+    };
+    let own = Suffix {
+        session,
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let opened =
+        storage.with_suffix(|log| log.open((Crc32c::detect(), shard), (limits, &layout), own, 0));
+    assert_eq!(opened, Ok(true), "premise: the tenure's suffix log opens");
+    let head = || storage.with_suffix(|log| log.head()).unwrap();
+    let mut first = 0;
+    for round in 0..ROUNDS {
+        storage
+            .platform
+            .ticks(&[Some(1 + u64::from(round) * ROUND_NS)]);
+        let gone = invalidate(&storage, &named(round)).unwrap();
+        assert!(gone.removed.is_some(), "premise: the round has a removal");
+        if round == 0 {
+            let tail = storage.pool().suffix_tail.load(Ordering::Acquire);
+            storage.maintain.window().ahead.made(tail);
+        }
+        if waiting > 0 {
+            dev.volume.hasten_returns(waiting);
+        }
+        assert!(dev.tick_journal(16), "premise: the round writes its block");
+        if round == 0 {
+            first = head();
+        }
+    }
+    (first, head())
+}
+
+#[test]
+fn an_upload_that_waits_for_a_durable_removal_seals_one_block_early_and_leaves_the_rest_to_gather()
+{
+    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
+    use crate::storage::volume_fixture::OfKind;
+    for (kind, waiting, early, sealed) in [
+        (Ebs, 0, 0, Some(9)),
+        (Ebs, 1, 1, Some(10)),
+        (Nvme, 1, 0, Some(9)),
+        (Hdd, 1, 0, None),
+    ] {
+        let _kind = match kind {
+            Ebs => OfKind::hold(|facts| facts.kind = Ebs),
+            Nvme => OfKind::hold(|facts| facts.kind = Nvme),
+            Hdd => OfKind::hold(|facts| facts.kind = Hdd),
+        };
+        let (first, all) = sealed_beside_a_standing_waiter(waiting);
+        assert_eq!(
+            (first, sealed.map(|_| all)),
+            (early, sealed),
+            "{kind}, {waiting} waiting: the blocks sealed in the first of 200 rounds of 100 microseconds and in \
+             all. A block seals 20 rounds behind its first record and the next opens a round later: rounds 20, 41 \
+             and so on to 188, nine blocks. The early one goes in round 0, and nine follow in rounds 21, 42 and so \
+             on to 189. A log that seals its open block for as long as the upload waits seals 200"
+        );
+    }
+}
+
 const WIDE: u8 = 200;
 
 struct Leased {

@@ -1176,6 +1176,16 @@ fn the_status_builder_gives_the_status_rows() {
         part(status, Vec::new(), Vec::new()).unnamed_volumes
     };
     assert_eq!(twin(unnamed(1), unnamed(0)), controls::volume_unnamed());
+    let unjudged = |health| {
+        let records = survey::records(|r| r.judgement.health = health);
+        let part = one(protected, Some(records));
+        assert!(part.flags.volumes);
+        part.volumes[crate::failover::report::status::health_at(None)]
+    };
+    assert_eq!(
+        twin(unjudged(None), unjudged(Some(Health::Available))),
+        controls::volume_unjudged()
+    );
     let mut unread = survey::zone(Some(0));
     unread.unnamed = None;
     assert_eq!(

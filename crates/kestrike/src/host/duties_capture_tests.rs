@@ -382,6 +382,44 @@ fn step_of(pass: &Pass) -> (u8, Option<Unit>) {
     }
 }
 
+pub(crate) fn waiting_for_its_write(
+    turns: u64,
+    mut each: impl FnMut(&Duties<'_, Shared, MemLog, TestPlatform>, bool),
+) {
+    staged_fresh(fresh_store(), |mut stage| {
+        let mut duties = capture_duties_under(&stage, policy_every(5_000_000));
+        let (passing, waits) = (Cell::new(false), Cell::new(false));
+        let held = Cell::new(None);
+        let (served, _) = stage.serve_until(
+            |rounds, turn, stop| match held.get() {
+                None if passing.get() => {
+                    let mut commands = rounds.control.held().into_iter();
+                    if let Some(write) =
+                        commands.find(|held| held.operation == crate::storage::Operation::Write)
+                    {
+                        rounds.control.hold(write.token);
+                        held.set(Some((write.token, turn)));
+                        waits.set(true);
+                    }
+                }
+                Some((token, from)) if turn >= from + turns => {
+                    rounds.control.release(token);
+                    waits.set(false);
+                    stop.store(true, Ordering::Release);
+                }
+                _ => {}
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                passing.set(duties.passing());
+                each(&duties, waits.get());
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+    });
+}
+
 pub(crate) fn walks<S, L>(duties: &Duties<'_, S, L, TestPlatform>) -> bool {
     (duties.capture.as_ref()).is_some_and(|capture| matches!(capture.pass, Pass::Walking { .. }))
 }
@@ -3879,7 +3917,7 @@ fn a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles() {
                     }
                     tick_fills(storage, now);
                     match fill(owner, storage, &mut filling, (n, &content(n, n))) {
-                        Some(Err(FillPublishError::History)) => refused.push(behind),
+                        Some(Err(FillPublishError::History(_))) => refused.push(behind),
                         Some(Ok(())) => recorded.set(log_open(storage)),
                         Some(Err(other)) => panic!("the FILL of object {n}: {other:?}"),
                         None => return exit,
@@ -3980,7 +4018,7 @@ fn a_cold_open_under_a_time_ceiling_already_due_serves_the_owed_publication_and_
                     tick_fills(storage, now);
                     match fill(owner, storage, &mut filling, (n, &content(n, n))) {
                         Some(Ok(())) => recorded.set(log_open(storage)),
-                        Some(Err(FillPublishError::History)) => {}
+                        Some(Err(FillPublishError::History(_))) => {}
                         Some(Err(other)) => panic!("the FILL of object {n}: {other:?}"),
                         None => return exit,
                     }
@@ -7993,6 +8031,8 @@ mod side_list_tests;
 #[path = "duties_capture_absent_pair_tests.rs"]
 mod absent_pair_tests;
 
+#[path = "duties_capture_throttle_tests.rs"]
+mod throttle_tests;
 #[path = "duties_capture_unspent_retry_tests.rs"]
 mod unspent_retry_tests;
 #[path = "duties_capture_wait_tests.rs"]

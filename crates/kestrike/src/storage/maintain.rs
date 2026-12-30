@@ -1002,6 +1002,22 @@ impl<P: Platform> Storage<P> {
         takes(self.pool.telemetry().kept_run(), units)
     }
 
+    pub(crate) fn names_runs(&self, names: bool) {
+        self.maintain.window().names_runs(names);
+    }
+
+    /// Asks the suffix log to seal early the block of the run that the last of `waiting` uploads waits for
+    /// ([`Ahead::awaited`](super::runs::Ahead::awaited)), once for each block. A call that finds the capture mutex held
+    /// asks nothing, and the next call asks again.
+    pub(crate) fn hasten_returns(&self, waiting: u32) {
+        let ahead = &mut self.maintain.window().ahead;
+        if let Some(block) = ahead.awaited(u64::from(waiting))
+            && self.with_suffix_counted(|log| log.hasten(block)).is_ok()
+        {
+            ahead.hastened(block);
+        }
+    }
+
     pub fn maintain_due(&self) -> MaintainDue {
         let Some(pool) = self.live_pool() else {
             return MaintainDue::Now;
@@ -1533,11 +1549,14 @@ impl<P: Platform> Storage<P> {
                 .as_ref()
                 .expect("the selection hold read the domain");
             if matches!(evicted.commit, Some(Commit::Evicted { .. }))
-                && domain.runs_wanted > 1
                 && evicted.units as u64 >= domain.kept_run
             {
                 let tail = self.pool.suffix_tail.load(Ordering::Acquire);
-                self.maintain.window().ahead.named(tail);
+                let ahead = &mut self.maintain.window().ahead;
+                ahead.made(tail);
+                if domain.runs_wanted > 1 {
+                    ahead.named(tail);
+                }
             }
             if matches!(evicted.commit, Some(Commit::Evicted { .. })) {
                 saturating_add(&self.maintain.evicted_units, evicted.units);
@@ -1701,6 +1720,8 @@ impl<P: Platform> Storage<P> {
             Some(Commit::Evicted { .. }) => {
                 saturating_add(&self.maintain.evicted_units, evicted.units);
                 saturating_add(&self.maintain.by_place, 1);
+                let tail = self.pool.suffix_tail.load(Ordering::Acquire);
+                self.maintain.window().ahead.made(tail);
             }
             Some(Commit::Poisoned | Commit::Corrupt) => self.maintain.window().refuse(),
             _ => {}

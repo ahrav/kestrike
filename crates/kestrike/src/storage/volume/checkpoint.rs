@@ -168,6 +168,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// RETRY-FIRST: `unit_share_holds` returns `false` while `metadata.delta_retry.1 > 0` and `metadata.delta_shut`
     /// is `false`.
+    /// The room asked is `metadata::unit_room` (JOURNAL-ROOM).
     pub(crate) fn unit_share_holds(&mut self, units: u32) -> bool {
         let staged = |command: &&Command<'_>| command.buffer.is_some();
         let waiting = (self.metadata.unit_commands().filter(staged))
@@ -176,7 +177,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let bytes = u64::from(units) * UNIT_LEN as u64 + waiting;
         let bytes = super::metadata::priced(self.metadata.unit_price, bytes);
         let retried = self.metadata.delta_retry.1 > 0 && !self.metadata.delta_shut;
-        !retried && (self.recovery_io).holds(self.recovery.now(), bytes, IoClass::Bulk)
+        let facts = self.table.attach_facts();
+        let blocks = facts.map_or(0, |facts| {
+            AttachShape::unit_beside(facts.kind, self.journal_run)
+        });
+        let room = super::metadata::unit_room(blocks, &self.recovery_io, bytes);
+        !retried && (self.recovery_io).holds(self.recovery.now(), room, IoClass::Bulk)
     }
 
     pub(crate) fn price_units(&mut self, price: Option<(u64, u64)>, paired: bool) {
@@ -517,6 +523,22 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map(Some)
     }
 
+    pub(crate) fn names_runs(&self) {
+        let facts = self.table.attach_facts();
+        let kind = facts.map_or(AttachShape::UNMAPPED, |facts| facts.kind);
+        self.storage.names_runs(AttachShape::names_runs(kind));
+    }
+
+    /// Seals early, on a device kind whose blocks gather for longer than an upload should wait, the open block that
+    /// `waiting` uploads wait for ([`Storage::hasten_returns`](crate::storage::Storage::hasten_returns)).
+    pub(crate) fn hasten_returns(&self, waiting: u32) {
+        let facts = self.table.attach_facts();
+        let kind = facts.map_or(AttachShape::UNMAPPED, |facts| facts.kind);
+        if AttachShape::suffix_hastens(kind) {
+            self.storage.hasten_returns(waiting);
+        }
+    }
+
     /// On capture mutex contention, `stage_delta` returns after one nonblocking lock attempt.
     pub(super) fn stage_delta(&mut self) {
         let Some(woken_at) = self.delta_woken() else {
@@ -549,6 +571,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             most.min(u64::from(self.journal_run)) as usize,
             kind.map_or(0, AttachShape::suffix_wait_ns),
         );
+        log.joins(kind.is_some_and(AttachShape::suffix_joins));
+        let retry_ns = log
+            .flush_ns()
+            .min(kind.map_or(1, AttachShape::suffix_retry_ns));
         let mut failures = self.metadata.delta_retry.1;
         if let Some((lsn, written)) = self.metadata.delta.take() {
             if written {
@@ -562,7 +588,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 failures = failures.saturating_add(1);
             }
         }
-        // The sample that woke the stage serves it: nothing but the capture mutex's try lies between. A stage woken by a delta result takes its own.
+        // The sample that woke the stage serves it: nothing but the capture mutex's try lies between. A stage woken by a delta result takes its own. A retry lies `retry_ns` nanoseconds behind the sample.
         let now = woken_at.or_else(|| self.storage.platform.now_ticks());
         let mut retry = match now {
             Some(now) => {
@@ -621,7 +647,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                         }
                     }
                 }
-                None => retry = now.saturating_add(log.flush_ns()),
+                None => retry = now.saturating_add(retry_ns),
             }
         }
         pool.suffix_wake(log);

@@ -84,7 +84,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 
 use super::allocation::RetireOutcome;
-use super::attempt::{Associations, CacheVersion, scan};
+use super::attempt::{Associations, CacheVersion, association};
 use super::budget::{WorkBudget, WorkKind};
 use super::capture::PoisonOnUnwind;
 use super::fill::{self, FillSerial};
@@ -716,14 +716,13 @@ impl<P: Platform> Storage<P> {
                 // SAFETY: the storage is live, `fill_table` gave one of its
                 // tables, and the caller's gate hold is `fill_hold`'s.
                 let hold = unsafe { self.fill_hold(table) };
-                scan(
+                association(
                     &hold,
                     route.fingerprint(),
                     Some(key),
                     Associations::Any,
                     budget,
                 )?
-                .association
                 .filter(|&(record, _)| !spares(CacheVersion(hold.versions[record])))
                 .map(|(record, serial)| {
                     let owner = AllocationId::of_record_tag(hold.view.rows[record].allocation());
@@ -767,11 +766,7 @@ impl<P: Platform> Storage<P> {
         };
         // SAFETY: as for `joint`.
         let hold = unsafe { self.fill_hold(table) };
-        Ok(
-            scan(&hold, route.fingerprint(), None, Associations::Live, budget)?
-                .association
-                .is_some(),
-        )
+        Ok(association(&hold, route.fingerprint(), None, Associations::Live, budget)?.is_some())
     }
 }
 

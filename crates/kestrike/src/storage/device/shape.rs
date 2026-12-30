@@ -80,6 +80,8 @@ pub enum ShapeMember {
     TableDepth,
     MetadataCommands,
     WriteJoin,
+    /// `VolumeConfig::write_cut`, where 0 counts as the receive-write buffer length.
+    WriteCut,
     /// [`Shaped::write_commands`]: the table slots the shares leave the writes.
     WriteCommands,
     /// [`Shaped::read_buffers`]: the count of the arena's read-response pool.
@@ -165,6 +167,14 @@ impl Rest {
         }
     }
 
+    /// The greater of each count.
+    pub(crate) fn raised(self, other: Self) -> Self {
+        Self {
+            units: self.units.max(other.units),
+            slots: self.slots.max(other.slots),
+        }
+    }
+
     const fn within(
         share: u64,
         (most_units, most_slots): (u64, usize),
@@ -198,6 +208,7 @@ pub(crate) struct ShapeHeld {
     pub(crate) receive_buffer: u32,
     pub(crate) metadata_commands: u32,
     pub(crate) write_join: u32,
+    pub(crate) write_cut: u32,
     pub(crate) chunk: u32,
 }
 
@@ -269,6 +280,7 @@ pub(crate) struct KindFacts {
     pub(crate) hold_full: bool,
     pub(crate) write_join: u32,
     pub(crate) small_join: Option<u32>,
+    pub(crate) pages_out: Option<u32>,
     pub(crate) lends_large: bool,
     /// When `whole_unit` is true, a read of a one-unit extent covers the full unit.
     pub(crate) whole_unit: bool,
@@ -278,6 +290,9 @@ pub(crate) struct KindFacts {
     /// `bodies_out` sets the drive-wide limit, in bytes, on GET records read at once across all owners.
     pub(crate) bodies_out: Option<u64>,
     pub(crate) read_count: bool,
+    /// The fragments of an upload that an owner takes ahead of its READY (`PutConfig::ahead`): none on a rotating
+    /// drive, where one costs its writes their order by place.
+    pub(crate) put_ahead: u32,
 }
 
 /// Where a kind's shape follows its grants.
@@ -402,6 +417,11 @@ impl HostGrant {
     /// The commands of at most `buffer` bytes the volume is stated to complete in a second: the lesser of the
     /// stated operations and of the stated bytes over one command's, or `None` where neither is stated. Both
     /// count, since a volume ends a command no sooner than either rate admits.
+    /// Whether both rates of the owner's volume are stated.
+    pub(crate) const fn states_rates(&self) -> bool {
+        self.operations.is_some() && self.bytes.is_some()
+    }
+
     fn commands_a_second(&self, buffer: u32) -> Option<u64> {
         let by_bytes = self.bytes.map(|bytes| bytes / u64::from(buffer.max(1)));
         match (self.operations, by_bytes) {
@@ -435,7 +455,7 @@ pub struct Shaped {
     /// [`AttachShape::granted`] it is what the lending gives: the write share, the metadata slots a write may
     /// take while no metadata command claims them and, on a kind that lends them, the idle read slots but one.
     /// For a shape that follows its grants it is the commands the PUTs write at once, at most the lending's
-    /// count. A caller's [`HostGrant::open_writes`] holds either to its own. `Volume::bound_open_writes` holds
+    /// count, and at most the write and the metadata shares where a large record is written in several commands. A caller's [`HostGrant::open_writes`] holds either to its own. `Volume::bound_open_writes` holds
     /// a volume to it.
     pub open_writes: u32,
     /// The most work an owner funds one turn's maintenance call with, in multiples of its storage's least, which the
@@ -563,6 +583,7 @@ impl ShapeHeld {
             receive_buffer: pools.pool(PoolKind::ReceiveWrite).buffer_len,
             metadata_commands: storage.metadata_commands,
             write_join: storage.write_join,
+            write_cut: storage.write_cut,
             chunk: storage.record.chunk_len(),
         }
     }
@@ -577,6 +598,9 @@ const _: () = {
         let form = AttachShape::run_form(kinds[at]);
         assert!(written.0 <= form && form <= written.1);
         assert!(AttachShape::suffix_run(kinds[at]) <= 256);
+        let row = AttachShape::facts(kinds[at]);
+        let group = super::super::extent::GROUP_UNITS * super::super::IO_UNIT as u64;
+        assert!(row.pages_out.is_none() || row.write_join as u64 == group);
         at += 1;
     }
 };
@@ -628,6 +652,10 @@ impl AttachShape {
     /// [`ShapeRefusal::Departs`] for the first member of `held` and `depth` that differs from the shape, in the
     /// order of [`ShapeMember`]'s variants.
     fn departs(&self, held: &ShapeHeld, depth: u16, read_buffer: u32) -> Result<(), ShapeRefusal> {
+        let write_cut = match held.write_cut {
+            0 => held.receive_buffer,
+            cut => cut,
+        };
         let members = [
             (ShapeMember::ReadOps, held.read_ops, self.read_ops),
             (
@@ -657,6 +685,7 @@ impl AttachShape {
                 self.metadata_commands,
             ),
             (ShapeMember::WriteJoin, held.write_join, self.write_join),
+            (ShapeMember::WriteCut, write_cut, read_buffer),
         ];
         if let Some(&(member, held, shape)) = members.iter().find(|(_, held, shape)| held != shape)
         {
@@ -759,6 +788,7 @@ impl AttachShape {
                 hold_full: true,
                 write_join: 262_144,
                 small_join: Some(262_144),
+                pages_out: None,
                 lends_large: true,
                 whole_unit: false,
                 classes: true,
@@ -766,6 +796,7 @@ impl AttachShape {
                 kept_tails: false,
                 bodies_out: None,
                 read_count: false,
+                put_ahead: 1,
             },
             DeviceKind::Nvme => KindFacts {
                 transfer: 131_072,
@@ -777,10 +808,11 @@ impl AttachShape {
                 puts: 32,
                 reads: None,
                 read_parts: 1,
-                best_fit: false,
+                best_fit: true,
                 hold_full: false,
-                write_join: 0,
+                write_join: 131_072,
                 small_join: None,
+                pages_out: Some(3),
                 lends_large: false,
                 whole_unit: true,
                 classes: false,
@@ -788,6 +820,7 @@ impl AttachShape {
                 kept_tails: true,
                 bodies_out: Some(7_300_000),
                 read_count: true,
+                put_ahead: 1,
             },
             DeviceKind::Hdd => KindFacts {
                 transfer: 262_144,
@@ -803,6 +836,7 @@ impl AttachShape {
                 hold_full: false,
                 write_join: 262_144,
                 small_join: None,
+                pages_out: None,
                 lends_large: false,
                 whole_unit: false,
                 classes: true,
@@ -810,6 +844,7 @@ impl AttachShape {
                 kept_tails: false,
                 bodies_out: None,
                 read_count: false,
+                put_ahead: 0,
             },
         }
     }
@@ -863,6 +898,26 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const fn part_bytes(kind: DeviceKind) -> Option<u32> {
+        match kind {
+            DeviceKind::Hdd => Some(65_536),
+            DeviceKind::Nvme | DeviceKind::Ebs => None,
+        }
+    }
+
+    /// The bytes of writes a second from which on a volume of `kind` and `capacity` bytes is near its full rate:
+    /// three quarters of it. An `st1` volume carries 40 MiB a second for each TiB, and 500 MiB at the most.
+    pub(crate) const fn near_full_rate(kind: DeviceKind, capacity: u64) -> Option<u64> {
+        match kind {
+            DeviceKind::Hdd => {
+                let steady = ((capacity as u128 * (40 << 20)) >> 40) as u64;
+                let most = 500 << 20;
+                Some(if steady < most { steady } else { most } / 4 * 3)
+            }
+            DeviceKind::Nvme | DeviceKind::Ebs => None,
+        }
+    }
+
     pub(crate) const fn grant_bytes(kind: DeviceKind) -> (u64, u64) {
         match kind {
             DeviceKind::Nvme => (36 << 20, 8 << 20),
@@ -881,14 +936,47 @@ impl AttachShape {
     pub(crate) const fn suffix_flush_ns(kind: DeviceKind) -> u32 {
         match kind {
             DeviceKind::Nvme => 250_000,
-            DeviceKind::Ebs | DeviceKind::Hdd => 1,
+            DeviceKind::Ebs => 2_000_000,
+            DeviceKind::Hdd => 1,
         }
     }
 
     pub(crate) const fn suffix_rest_ns(kind: DeviceKind) -> u32 {
         match kind {
             DeviceKind::Nvme | DeviceKind::Hdd => 50_000_000,
-            DeviceKind::Ebs => 0,
+            DeviceKind::Ebs => 10_000_000,
+        }
+    }
+
+    /// On a device of `kind`, a journal command that takes every sealed block may also carry the open block when
+    /// `suffix_joins` returns `true` and the block has waited its flush interval and its pace (`SuffixLog::joins`).
+    pub(crate) const fn suffix_joins(kind: DeviceKind) -> bool {
+        match kind {
+            DeviceKind::Ebs => true,
+            DeviceKind::Nvme | DeviceKind::Hdd => false,
+        }
+    }
+
+    pub(crate) const fn names_runs(kind: DeviceKind) -> bool {
+        match kind {
+            DeviceKind::Ebs => true,
+            DeviceKind::Nvme | DeviceKind::Hdd => false,
+        }
+    }
+
+    /// `suffix_retry_ns` sets the retry delay after the recovery share refuses a sealed journal block or staging finds
+    /// no buffer.
+    pub(crate) const fn suffix_retry_ns(kind: DeviceKind) -> u64 {
+        match kind {
+            DeviceKind::Nvme => 250_000,
+            DeviceKind::Ebs | DeviceKind::Hdd => 1,
+        }
+    }
+
+    pub(crate) const fn suffix_hastens(kind: DeviceKind) -> bool {
+        match kind {
+            DeviceKind::Ebs => true,
+            DeviceKind::Nvme | DeviceKind::Hdd => false,
         }
     }
 
@@ -912,8 +1000,25 @@ impl AttachShape {
     pub(crate) const fn suffix_run(kind: DeviceKind) -> u64 {
         match kind {
             DeviceKind::Hdd => 256,
-            DeviceKind::Nvme => 16,
-            DeviceKind::Ebs => 1,
+            DeviceKind::Nvme | DeviceKind::Ebs => 16,
+        }
+    }
+
+    /// [`suffix_run`](Self::suffix_run) of an owner on a device of `kind`, `stated` where its configuration states both
+    /// rates of its volume. A volume with a rate left out keeps one block a command: longer commands carry more blocks
+    /// than a pass over a full table gives back.
+    pub(crate) const fn suffix_run_of(kind: DeviceKind, stated: bool) -> u64 {
+        match (kind, stated) {
+            (DeviceKind::Ebs, false) => 1,
+            _ => Self::suffix_run(kind),
+        }
+    }
+
+    /// [`suffix_queue`](Self::suffix_queue) by the same rule as [`suffix_run_of`](Self::suffix_run_of).
+    pub(crate) const fn suffix_queue_of(kind: DeviceKind, stated: bool) -> usize {
+        match (kind, stated) {
+            (DeviceKind::Ebs, false) => 8,
+            _ => Self::suffix_queue(kind),
         }
     }
 
@@ -924,6 +1029,16 @@ impl AttachShape {
         match Self::suffix_wait_ns(kind) {
             0 => 1,
             _ => Self::suffix_run(kind),
+        }
+    }
+
+    /// The journal blocks whose room a checkpoint-unit command on a device of `kind` asks of the recovery share beside
+    /// its own, where a journal command carries up to `run` blocks: the kind's run on a volume, and none on the other
+    /// kinds and where each command carries one block.
+    pub(crate) const fn unit_beside(kind: DeviceKind, run: u32) -> u64 {
+        match kind {
+            DeviceKind::Ebs if run > 1 => Self::suffix_run(kind),
+            DeviceKind::Ebs | DeviceKind::Nvme | DeviceKind::Hdd => 0,
         }
     }
 
@@ -966,14 +1081,20 @@ impl AttachShape {
         match kind {
             DeviceKind::Nvme => 128,
             DeviceKind::Hdd => 1_100,
-            DeviceKind::Ebs => 8,
+            DeviceKind::Ebs => 32,
         }
     }
 
     pub(crate) const fn splits(kind: DeviceKind) -> bool {
+        Self::owners_most(kind) > 1
+    }
+
+    pub(crate) const NVME_OWNERS: u8 = 8;
+
+    pub(crate) const fn owners_most(kind: DeviceKind) -> u8 {
         match kind {
-            DeviceKind::Nvme => true,
-            DeviceKind::Ebs | DeviceKind::Hdd => false,
+            DeviceKind::Nvme => Self::NVME_OWNERS,
+            DeviceKind::Ebs | DeviceKind::Hdd => 1,
         }
     }
 
@@ -1000,6 +1121,36 @@ impl AttachShape {
             DeviceKind::Nvme => (200_000_000, 400_000_000),
             DeviceKind::Ebs => (64 << 20, 256 << 20),
             DeviceKind::Hdd => (64 << 20, 64 << 20),
+        }
+    }
+
+    pub(crate) fn passes() -> [(&'static str, u64, (u64, u64)); 3] {
+        DeviceKind::ALL.map(|kind| {
+            (
+                kind.name(),
+                Self::delta_region(kind),
+                Self::pass_share(kind),
+            )
+        })
+    }
+
+    /// [`pass_share`](Self::pass_share) of a volume that states `bytes` bytes a second: on `ebs` a pressed pass takes
+    /// an eighth of them where that is more than the kind's own figure.
+    pub(crate) const fn pass_share_stated(kind: DeviceKind, bytes: Option<u64>) -> (u64, u64) {
+        let (paced, pressed) = Self::pass_share(kind);
+        match (kind, bytes) {
+            (DeviceKind::Ebs, Some(bytes)) if bytes / 8 > pressed => (paced, bytes / 8),
+            _ => (paced, pressed),
+        }
+    }
+
+    /// The bytes a second that a capture pass on `kind` takes while nothing waits for it, or `None` where it takes
+    /// [`pass_share`](Self::pass_share). A rotating volume carries 500 commands a second to another place than the last,
+    /// and a load of fills at nine tenths of its rate leaves some 40: a pass at 64 MiB a second makes 366 in one burst.
+    pub(crate) const fn pass_spread(kind: DeviceKind) -> Option<u64> {
+        match kind {
+            DeviceKind::Hdd => Some(2 << 20),
+            DeviceKind::Nvme | DeviceKind::Ebs => None,
         }
     }
 
@@ -1188,7 +1339,8 @@ impl AttachShape {
     ///   slots of the volume.
     /// - A GET holds one read command at the least, so the GETs are the backed ones, at most the read commands.
     /// - The open writes are the commands the PUTs write at once, one object's for each PUT, and at most what
-    ///   the kind's lending gives the derived shares.
+    ///   the kind's lending gives the derived shares. Where [`read_parts`] gives several parts, a large record is
+    ///   written in as many commands, and those beyond one a PUT take the write and the metadata shares alone.
     ///
     /// # Errors
     ///
@@ -1208,7 +1360,8 @@ impl AttachShape {
             Follows::Stated => rate.is_some(),
             Follows::Always => rate.is_some() || (granted && driver.report.is_none()),
         };
-        if !follows || shape.write_join != facts.write_join {
+        let joins = shape.write_join == facts.write_join || facts.pages_out.is_some();
+        if !follows || !joins {
             return Ok(today);
         }
         let rated = driver.report.zip(rate);
@@ -1291,8 +1444,10 @@ impl AttachShape {
             table_depth: (depth + beyond) as u16,
             ..shape
         };
-        let open_writes =
-            lent_to(&shape, writes, facts.read_share).min(puts.saturating_mul(commands));
+        let written = puts.saturating_mul(commands);
+        // The further commands of a large record take the write share and the metadata slots, and leave the read share to the reads.
+        let further = (written.saturating_mul(parts)).min(writes + shape.metadata_commands);
+        let open_writes = lent_to(&shape, writes, facts.read_share).min(written.max(further));
         Ok(Shaped {
             shape,
             write_commands: writes,
@@ -1443,6 +1598,45 @@ mod tests {
             assert_eq!(AttachShape::pass_share(kind), share, "{kind}");
         }
         assert_eq!(AttachShape::SHARED_PASS, (67_108_864, 268_435_456));
+        let spread = rows.map(|(kind, _)| AttachShape::pass_spread(kind));
+        assert_eq!(spread, [None, None, Some(2_097_152)]);
+    }
+
+    #[test]
+    fn a_pressed_pass_takes_an_eighth_of_the_stated_bytes_on_ebs_and_no_less_than_256_mib() {
+        let row = (67_108_864, 268_435_456);
+        let rows = [
+            (DeviceKind::Ebs, None, row),
+            (DeviceKind::Ebs, Some(1_000_000_000), row),
+            (DeviceKind::Ebs, Some(2_147_483_655), row),
+            (
+                DeviceKind::Ebs,
+                Some(2_147_483_656),
+                (67_108_864, 268_435_457),
+            ),
+            (
+                DeviceKind::Ebs,
+                Some(4_194_304_000),
+                (67_108_864, 524_288_000),
+            ),
+            (
+                DeviceKind::Nvme,
+                Some(4_194_304_000),
+                (200_000_000, 400_000_000),
+            ),
+            (
+                DeviceKind::Hdd,
+                Some(4_194_304_000),
+                (67_108_864, 67_108_864),
+            ),
+        ];
+        for (kind, bytes, share) in rows {
+            assert_eq!(
+                AttachShape::pass_share_stated(kind, bytes),
+                share,
+                "{kind} {bytes:?}"
+            );
+        }
     }
 
     #[test]
@@ -1498,7 +1692,7 @@ mod tests {
             buffer_bytes: 131_072,
             table_depth: 24,
             metadata_commands: 1,
-            write_join: 0,
+            write_join: 131_072,
         };
         assert_eq!(AttachShape::expected(DeviceKind::Nvme, CHUNK), nvme);
         let of_262_144 = |write_join| AttachShape {

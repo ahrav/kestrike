@@ -201,9 +201,6 @@
 //!   the second age counts from; a planned request's receipt; the deadline of an accepted request and of a
 //!   running exit, and the bound roll's start (TURN-CLOCK in `duties_roll.rs`). Every time the duties hand the
 //!   owner stays the turn's sample, and the authority judges its window and its deadlines on its own clock.
-//! - ACK-ON-COMMIT: [`Duties::acknowledged`] and every INVALIDATED the duty queues name only entries of a page
-//!   write whose acknowledged commit the turn adopted: the entries the write carried, and with a saturated commit
-//!   every entry held on its page.
 //! - Submitting a listing sets `listed_last`, and a turn that ends with a shard-record or page job outstanding
 //!   clears `listed_last`. When `listed_last` is clear, the turn gives a due listing priority over page writes, the
 //!   suffix step, Publish and certify. When `listed_last` is set, the turn gives those jobs priority over a due
@@ -339,6 +336,10 @@ const THROTTLE_STEPS: u32 = 5;
 fn throttle_hold(view_us: u64, row: u32) -> u64 {
     let halvings = THROTTLE_STEPS.saturating_sub(row.saturating_sub(1));
     (view_us >> halvings).max(1)
+}
+
+fn again_holds(view_us: u64) -> (u64, u64) {
+    (throttle_hold(view_us, 1), throttle_hold(view_us, 3))
 }
 
 const VIEW_RETRY_US: u64 = 1_000;
@@ -838,6 +839,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             paged = matches!(done, Done::Page { .. } | Done::PageStep { .. });
             stepped = matches!(done, Done::Step { .. } | Done::PageStep { .. });
             let exit = self.adopt(owner, done, now, clock);
+            owner.cover_answers(&mut self.acknowledged);
             if let Some(monitors) = self.lane.monitors() {
                 owner.note_store_calls(monitors.silent, monitors.calls);
             }
@@ -853,6 +855,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.publish(owner, now, true);
                 return Some(exit);
             }
+        } else {
+            owner.cover_answers(&mut self.acknowledged);
         }
         if let Set::Here(set) = &mut self.possible
             && owner.storage().strayed()
@@ -1348,7 +1352,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let page = reply.page();
             let fresh = usize::from(!retried.contains(&page));
             scanned += fresh;
-            match owner.cover_end(reply, &mut self.acknowledged, now) {
+            match owner.cover_commit(reply, now) {
                 Ok(Cover::Next(request)) => {
                     answered += 1;
                     self.page_next.push(request);
@@ -1880,6 +1884,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     possible: self.take_set(),
                     read,
                     own,
+                    holds: again_holds(self.periods.view_us),
                 }
             }
             Open::Opening => {
@@ -1895,6 +1900,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     own,
                     ends,
                     bounds: self.bounds,
+                    holds: again_holds(self.periods.view_us),
                 }
             }
             Open::Opened if settling => Job::Confirm {
@@ -1904,6 +1910,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     .take()
                     .expect("the settling Confirm follows the view it read"),
                 own,
+                holds: again_holds(self.periods.view_us),
             },
             Open::Due | Open::Viewing | Open::Opened | Open::Stopped => return,
         };
@@ -1946,6 +1953,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             self.page_next = requests.split_off(AT_ONCE - 1);
         }
         let (possible, own, bounds) = (self.take_set(), owner.tenure().target(), self.bounds);
+        let holds = again_holds(self.periods.view_us);
         self.paging = !requests.is_empty();
         let job = match self.paging {
             true => Job::PageStep {
@@ -1954,12 +1962,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 read,
                 own,
                 bounds,
+                holds,
             },
             false => Job::Step {
                 possible,
                 read,
                 own,
                 bounds,
+                holds,
             },
         };
         (self.writing, self.stepping) = (true, true);
@@ -2195,8 +2205,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         self.unobserved
     }
 
-    /// The entries acknowledged by the page completion this turn adopted, once each; empty after a turn that
-    /// adopted none. The next turn replaces them, so a caller reads them after each turn.
     pub fn acknowledged(&self) -> &[CoverageEntry] {
         &self.acknowledged
     }
@@ -2355,6 +2363,8 @@ fn cause(trigger: &Trigger) -> Cause {
 
 #[path = "duties_capture.rs"]
 mod capture;
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use capture::{Ahead, PassAt, Passes, blocks_let_in, publish_ahead_due};
 pub use capture::{CaptureRefusal, NamedVersion, Uncaptured};
 #[path = "duties_status.rs"]
 mod status;

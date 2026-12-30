@@ -2248,3 +2248,40 @@ fn two_runs_wanted_over_a_window_that_rests_cost_the_low_mark_s_lack_once() {
     );
     drop(leases);
 }
+
+#[test]
+fn a_window_s_victim_past_the_retired_allowance_stays_and_the_call_names_the_allowance() {
+    let marks = VolumeWatermarks {
+        retired_units: 4,
+        ..watermarks(5, 1)
+    };
+    let storage = storage_capped(UNITS, Some(marks), KEPT as usize * IO_UNIT - 2048);
+    for n in 1..=31u8 {
+        let id = publish(&storage, key(n), u64::MAX, &[n; 100]);
+        assert_eq!(held_units(&storage, id), (u64::from(n) - 1, 1));
+    }
+    free(&storage, &[11, 12, 21, 26]);
+    read(&storage, &[9, 10, 13]);
+    assert_eq!(runs(&storage), (5, 2, 0), "premise");
+    refuse_four(&storage);
+    let mut pinned = storage.register().unwrap();
+    let protected = pinned.enter().unwrap();
+    for n in [1, 2] {
+        invalidate(&storage, &key(n)).unwrap();
+    }
+    let before = storage.domain_report().unwrap();
+    assert_eq!(
+        (before.retired_units, before.retired_limit),
+        (2, 4),
+        "premise: two units wait for their return under the reader"
+    );
+    let mut named = false;
+    let before_evicted = storage.maintain_totals().evicted;
+    for _ in 0..60 {
+        named |= maintain(&storage).beyond_allowance;
+    }
+    let evicted = storage.maintain_totals().evicted - before_evicted;
+    let after = storage.domain_report().unwrap();
+    assert_eq!((evicted, after.retired_units, named), (1, 3, true));
+    drop(protected);
+}

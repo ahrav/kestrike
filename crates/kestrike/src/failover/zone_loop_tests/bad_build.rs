@@ -811,10 +811,10 @@ fn a_zone_hold_of_40_ticks_behind_the_first_restart_keeps_a_fault_that_shows_at_
 }
 
 #[test]
-fn control_with_no_zone_hold_a_fault_that_shows_at_300_s_stands_on_three_hosts_and_none_is_taken_over()
+fn control_with_no_zone_hold_a_fault_that_shows_at_300_s_stands_on_four_hosts_and_none_is_taken_over()
  {
     let held = End::Stands(State::Held, Some(Reason::OwnerNotServing));
-    assert_eq!(shown_late(0), (held, 3, 0, 12));
+    assert_eq!(shown_late(0), (held, 4, 0, 16));
 }
 
 #[test]

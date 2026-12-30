@@ -203,7 +203,7 @@ use crate::failover::records::{
 use crate::failover::retire::{Role, Target, Trigger};
 use crate::net::ownership::Shard;
 use crate::storage::checkpoint::READ_LEN;
-use crate::storage::page_coverage::{FenceRefused, Fencing};
+use crate::storage::page_coverage::{FENCE_PACE_US, FENCE_WAIT_US, FenceRefused, Fencing};
 use crate::storage::store::{Client, Key, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{AboveBound, parse_above_bound};
 use crate::storage::{
@@ -212,6 +212,8 @@ use crate::storage::{
 };
 
 pub const FENCE_ROUNDS: usize = 4;
+
+pub(crate) const THROTTLE_HOLDS: (u64, u64) = (FENCE_PACE_US, FENCE_WAIT_US);
 
 /// The device half of the sequence. Each method issues its step's commands. An `Ok` return follows every command's
 /// terminal; an `Err` return may come while a command is outstanding, and the implementation keeps its custody.
@@ -777,7 +779,7 @@ impl Restart<'_> {
             }
         }
         let bumped = client
-            .bump(&shard)
+            .again(THROTTLE_HOLDS, |client| client.bump(&shard))
             .map_err(|error| Refused::at(Check::Bump(error), bump_target(&error, read)))?;
         let refuse = |check: Check| Refused::at(check, bumped_target);
         let committed = bumped.committed().clone();
@@ -867,7 +869,9 @@ impl Restart<'_> {
         )
         .map_err(|refused| refuse(Check::Coverage(refused)))?;
         let read = match shard.value().checkpoint {
-            None => close(client, &committed).map_err(|error| refuse(Check::Confirm(error)))?,
+            None => client
+                .again(THROTTLE_HOLDS, |client| close(client, &committed))
+                .map_err(|error| refuse(Check::Confirm(error)))?,
             Some(_) => read,
         };
         Ok(Restarted {
@@ -1470,3 +1474,6 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "restart_request_tests.rs"]
 mod request_tests;
+#[cfg(test)]
+#[path = "restart_throttle_tests.rs"]
+mod throttle_tests;
