@@ -74,6 +74,8 @@ struct Spec {
     ticks: usize,
     not_before: Option<usize>,
     patience: usize,
+    hangs: bool,
+    kill: Option<usize>,
 }
 
 const FORWARD: &[[u16; 2]] = &[[1, 0]];
@@ -103,6 +105,8 @@ fn spec(case: Case, play_b: bool) -> Spec {
         ticks: BACK,
         not_before: None,
         patience: usize::MAX,
+        hangs: false,
+        kill: None,
     }
 }
 
@@ -136,6 +140,9 @@ struct Went {
     sent_back: Vec<(usize, u64)>,
     early: BTreeMap<u64, (usize, usize, String)>,
     reasons: BTreeMap<(u64, u32), Reason>,
+    pairs: [usize; 3],
+    pairs_first: [Option<usize>; 3],
+    abandoned_most: usize,
 }
 
 fn reporting(day: &Day) -> BTreeSet<u64> {
@@ -357,6 +364,45 @@ impl Road {
     }
 }
 
+fn pairs(day: &Day, at: usize, went: &mut Went) {
+    let Some(gate) = day.cell.zone.gate() else {
+        return;
+    };
+    let hands: BTreeSet<u64> = gate.unreleased().map(|action| action.host.get()).collect();
+    let old: Vec<Action> = gate.abandoned().copied().collect();
+    went.abandoned_most = went.abandoned_most.max(old.len());
+    let serves = |action: &Action| {
+        let (shard, _, attempts) = action.shard;
+        let record = day.cell.shard(shard.get());
+        let stage = day.processes[&shard.get()].stage;
+        let admitted = record.owner == action.host && record.attempts == attempts;
+        admitted && matches!(stage, Stage::Serving { .. })
+    };
+    let mut seen = [false; 3];
+    for record in day.records() {
+        let named = record.standby.filter(|named| *named != record.owner);
+        let Some(standby) = named else {
+            continue;
+        };
+        let sides = [record.owner.get(), standby.get()];
+        seen[0] |= sides.iter().all(|side| hands.contains(side));
+        for (mine, other) in [(sides[0], sides[1]), (sides[1], sides[0])] {
+            if !hands.contains(&mine) {
+                continue;
+            }
+            for action in old.iter().filter(|action| action.host.get() == other) {
+                seen[if serves(action) { 2 } else { 1 }] = true;
+            }
+        }
+    }
+    for (kind, seen) in seen.into_iter().enumerate() {
+        if seen {
+            went.pairs[kind] += 1;
+            went.pairs_first[kind].get_or_insert(at);
+        }
+    }
+}
+
 fn rides(day: &mut Day, spec: Spec, marks: &mut Marks) -> Went {
     let mut went = Went::default();
     let mut road = Road::default();
@@ -400,6 +446,18 @@ fn rides(day: &mut Day, spec: Spec, marks: &mut Marks) -> Went {
                 None => road.over = true,
             }
         }
+        if spec.kill == Some(at) {
+            let now_us = day.cell.now_us;
+            let hangs = |process: &Process| matches!(process.stage, Stage::Loading { until_us } if until_us > now_us + 1_000_000 * S);
+            let hung = day.processes.iter().filter(|(_, process)| hangs(process));
+            let hung: Vec<u32> = hung.map(|(number, _)| *number).collect();
+            for number in &hung {
+                day.start(*number, now_us);
+            }
+            went.said.push(format!(
+                "{at}:by hand, the owner processes of {hung:?} end and start again"
+            ));
+        }
         let before = reporting(day);
         if spec.by_hand == Some(at) {
             let records = day.records();
@@ -432,6 +490,7 @@ fn rides(day: &mut Day, spec: Spec, marks: &mut Marks) -> Went {
             went.changed_at = Some((at, first, number));
         }
         let read = step(day, marks);
+        pairs(day, at, &mut went);
         went.out.push(unserved(day));
         if spec.f2 && filed {
             let records = day.records();
@@ -639,7 +698,7 @@ fn rides(day: &mut Day, spec: Spec, marks: &mut Marks) -> Went {
                 Person::Takeovers => reason == Reason::Takeover,
                 Person::Ten => true,
             };
-            if resumes && went.resumes < 10 {
+            if resumes && went.resumes < 10 && (!spec.prove || at >= 15) {
                 went.resumes += 1;
                 resume(day);
             }
@@ -681,6 +740,7 @@ fn set(spec: Spec) {
     AGENT_AHEAD.set(spec.play_b);
     RESUMES.set(false);
     ENDS_FAULT.set(spec.ends);
+    HANGS.set(spec.hangs);
     FAILS.set(match spec.fail {
         Fail::Each(each) => (each, 0),
         Fail::Host(whole) => (0, whole),
@@ -714,6 +774,7 @@ fn unset() {
     BY_PROCESS.set(false);
     AGENT_AHEAD.set(false);
     ENDS_FAULT.set(false);
+    HANGS.set(false);
     rule_h(false);
     FAILS.set((0, 0));
     NTH.set(0);
@@ -995,6 +1056,19 @@ fn told(name: &str, spec: Spec, nobody: Option<&[usize]>) -> Went {
         spec.orders,
         marks.trace,
         marks.admits,
+    );
+    println!(
+        "SPAIR {name} play={} orders={:?} | both_in_the_wave={} first={:?} | beside_abandoned_out={} first={:?} | \
+         beside_abandoned_serving={} first={:?} | abandoned_most={}",
+        if spec.play_b { "B" } else { "A" },
+        spec.orders,
+        went.pairs[0],
+        went.pairs_first[0],
+        went.pairs[1],
+        went.pairs_first[1],
+        went.pairs[2],
+        went.pairs_first[2],
+        went.abandoned_most,
     );
     went
 }
@@ -1854,4 +1928,100 @@ fn ships_p3_a_log_of_the_unreleased_restarts_alone() {
             }
         }
     }
+}
+
+fn never_back(cap: u32, both: bool, bumps_dead: bool) -> Case {
+    Case {
+        name: "L-own",
+        fault: Fault::Own,
+        bumps_dead,
+        from: if both { even } else { every },
+        cap,
+        ..cases()[0]
+    }
+}
+
+fn p3b(cap: u32) {
+    for both in [false, true] {
+        for bumps_dead in [true, false] {
+            for play_b in [false, true] {
+                for (road, f, f2) in [
+                    ("f2", true, true),
+                    ("f", true, false),
+                    ("no-act", false, false),
+                ] {
+                    let row = Spec {
+                        f,
+                        f2,
+                        person: Person::Ten,
+                        ticks: 900,
+                        ..spec(never_back(cap, both, bumps_dead), play_b)
+                    };
+                    let colors = if both { "both-colors" } else { "one-color" };
+                    let ends = if bumps_dead {
+                        "at-each-start"
+                    } else {
+                        "ahead-of-each-bump"
+                    };
+                    told(
+                        &format!("P3B-cap{cap}-{colors}-ends-{ends}-{road}"),
+                        row,
+                        None,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ships_p3b_a_forward_wave_whose_restarted_owners_never_come_back_cap_1() {
+    p3b(1);
+}
+
+#[test]
+fn ships_p3b_a_forward_wave_whose_restarted_owners_never_come_back_cap_3() {
+    p3b(3);
+}
+
+fn p3c(cap: u32) {
+    for both in [false, true] {
+        for play_b in [false, true] {
+            for (road, f, f2, kill) in [
+                ("f2", true, true, None),
+                ("f", true, false, None),
+                ("no-act", false, false, None),
+                ("f2-and-the-owner-ended-by-hand", true, true, Some(30)),
+                ("the-owner-ended-by-hand-alone", false, false, Some(30)),
+            ] {
+                let case = Case {
+                    name: "L-hangs",
+                    from: if both { even } else { every },
+                    cap,
+                    ..cases()[0]
+                };
+                let row = Spec {
+                    f,
+                    f2,
+                    kill,
+                    hangs: true,
+                    person: Person::Ten,
+                    ticks: 900,
+                    ..spec(case, play_b)
+                };
+                let colors = if both { "both-colors" } else { "one-color" };
+                told(&format!("P3C-cap{cap}-{colors}-hangs-{road}"), row, None);
+            }
+        }
+    }
+}
+
+#[test]
+fn ships_p3c_a_forward_wave_whose_restarted_owners_hang_at_their_start_cap_1() {
+    p3c(1);
+}
+
+#[test]
+fn ships_p3c_a_forward_wave_whose_restarted_owners_hang_at_their_start_cap_3() {
+    p3c(3);
 }

@@ -125,6 +125,7 @@ thread_local! {
     static SPARED: std::cell::RefCell<BTreeSet<u32>> =
         const { std::cell::RefCell::new(BTreeSet::new()) };
     static ENDS_FAULT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static HANGS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static KEPT_OUT: std::cell::RefCell<BTreeSet<u32>> =
         const { std::cell::RefCell::new(BTreeSet::new()) };
     static NOT_BEFORE_US: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -385,7 +386,12 @@ impl Day {
             false => self.cell.fixture.digests[&home],
         };
         self.processes.get_mut(&number).unwrap().build = build;
-        let takes_us = if self.bad(number) { START_US } else { DARK_US };
+        let hangs = HANGS.get() && build == NEW && FROM.get()(home);
+        let takes_us = match (hangs, self.bad(number)) {
+            (true, _) => u64::MAX / 4,
+            (false, true) => START_US,
+            (false, false) => DARK_US,
+        };
         let process = self.processes.get_mut(&number).unwrap();
         process.starts += 1;
         if process.starts == 1 {
@@ -693,7 +699,7 @@ impl Day {
                 GONE.with(|gone| gone.borrow_mut().insert(number));
             }
         }
-        if self.fault == Fault::Own {
+        if self.fault == Fault::Own && FROM.get()(to.get()) {
             self.faulty.insert(number);
         }
         self.dark.insert(number);
