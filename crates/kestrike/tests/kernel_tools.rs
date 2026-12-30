@@ -560,6 +560,42 @@ fn a_settled_listing_run_of_a_program_with_no_batch_starts_one_process_a_command
     fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
 }
 
+/// The processes of a settled listing run that takes one command a process
+/// share one deadline, the runner's 30 seconds for a tool, counted from
+/// the settled run's start. The first command's process here sleeps 20
+/// seconds and ends well; the second would stay for a minute. The read
+/// ends as timed out some 30 seconds behind its start, behind two starts,
+/// with no process left. A runner that gave each process a deadline of
+/// its own would wait the second one's 30 seconds behind the first one's
+/// 20 and end near 50.
+#[test]
+fn the_processes_of_a_settled_listing_run_share_one_deadline() {
+    const SLEEPS: &str = "echo run >> \"$1\"; shift; \
+         case \"$*\" in *slow*) sleep 20 ;; *) exec sleep 60 ;; esac";
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let owner = unsafe { libc::geteuid() };
+    let scratch = scratch::own_dir(&scratch::temp_base(owner), "settled-deadline", 0o700);
+    let noted = scratch.join("starts");
+    let path = noted.to_str().expect("premise: the scratch path is UTF-8");
+    let before = children();
+    let from = Instant::now();
+    let answer = (SysfsKernel.start_settled_listing("sh", &["-c", SLEEPS, "ip", path], None))
+        .and_then(|started| started.feed("slow\nstay\n").finish())
+        .map_err(|error| error.kind());
+    let took = from.elapsed();
+    assert_eq!(
+        (answer, noted_runs(&noted)),
+        (Err(io::ErrorKind::TimedOut), Some(2)),
+        "(the answer, the tool's starts)"
+    );
+    assert!(
+        took >= Duration::from_secs(29) && took < Duration::from_secs(45),
+        "the read took {took:?}: its second process has to end by the deadline of the settled run"
+    );
+    assert_eq!(children(), before, "each tool is reaped");
+    fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
+}
+
 /// The runs a tool noted in the file `noted`, one record `run` and a newline for each, or `None`
 /// where no file stands there. The file is opened without blocking and has to be a regular file.
 /// Six records, the most runs a settled listing run takes, and one byte more are read of it, so a
