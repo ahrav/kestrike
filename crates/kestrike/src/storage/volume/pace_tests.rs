@@ -1,3 +1,4 @@
+use super::super::device::AttachShape;
 use super::pace::{HOLD_NEAR_FULL, HOLD_WRITES, Pace};
 use crate::bind::DeviceKind;
 
@@ -51,7 +52,8 @@ fn the_edge_is_three_quarters_of_the_rate_of_an_st1_volume_of_the_length_and_no_
 {
     const GIB: u64 = 1 << 30;
     let behind = |kind, length: u64, bytes: u32| {
-        let mut pace = Pace::of(kind, length);
+        let near = |length| AttachShape::near_full_rate(kind, length);
+        let mut pace = Pace::of(near, length);
         pace.begin_turn(7);
         sends(&mut pace, bytes, 7 + WINDOW)
     };
