@@ -63,6 +63,8 @@ fn sized(volume: u64, keys: u64, object: u64) -> Sizing {
     standing_sizing(volume, keys, object).expect("the sizing plans")
 }
 
+const RATES: (Option<u64>, Option<u64>) = (Some(64_000), Some(4_000_000_000));
+
 fn client(host: u8) -> Client {
     Client {
         principal: u32::from(host),
@@ -325,6 +327,23 @@ fn step_eight_of_the_activation_runbook_states_the_least_page_for_each_entry_a_k
     assert!(step.contains(&sentence), "step 8 states: {sentence}");
 }
 
+#[test]
+fn step_nine_of_the_activation_runbook_states_the_sum_of_an_owner_whose_file_states_its_rates() {
+    let step = flat(&document("../../docs/runbooks/failover/RB-activation.md"));
+    let sum = |rates| {
+        let sizing = Sizing::stated(64 * GIB, 4_000_000, 1_024, GIB, rates);
+        grouped(sizing.expect("the sizing plans").budgets / 1_000_000)
+    };
+    let sentence = format!(
+        "So 4,000,000 keys of 1,024 bytes on 64 GiB under an `engine_bytes` of {} sum to about {} MB at 64,000 \
+         stated operations and 4,000,000,000 stated bytes a second, and to about {} MB with no rate stated.",
+        grouped(GIB),
+        sum(RATES),
+        sum((None, None))
+    );
+    assert!(step.contains(&sentence), "step 9 states: {sentence}");
+}
+
 /// Of two colors each holds one role of every shard, so 111 shards take 111 places in the smaller color. By hand: 11
 /// hosts hold 110 places and 12 hold 120. 23 hosts give the smaller color 11, and so do 24 or 25 with one of its hosts
 /// lost, so one shard keeps no standby; 24 whole, and 26 with one lost, give it 12.
@@ -571,17 +590,25 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let (many, raised) = (20_000_000_u64, 4 * GIB);
     let refused = standing_within(128 * GIB, many, 1024, ENGINE_BYTES).unwrap_err();
     assert_eq!(refused.keys, ENGINE);
-    let large = standing_within(128 * GIB, many, 1024, raised).expect("the larger owner plans");
+    let large = |rates| {
+        let sizing = Sizing::stated(128 * GIB, many, 1024, raised, rates);
+        sizing.expect("the larger owner plans")
+    };
+    let (large, bare) = (large(RATES), large((None, None)));
     page.states(&format!(
-        "At {} keys of {} bytes on 128 GiB the engine charge is {} bytes. Under an `engine_bytes` of {} the \
-         start's allowance is about {} MB, the capture's headroom {} bytes and the sum about {} MB.",
+        "At {} keys of {} bytes on 128 GiB, under an `engine_bytes` of {} and with 64,000 operations and \
+         4,000,000,000 bytes a second stated, the engine charge is {} bytes, the start's allowance about {} MB, the \
+         capture's headroom {} bytes and the sum about {} MB. With no rate stated the allowance is about {} MB and \
+         the sum about {} MB.",
         grouped(many),
         grouped(1024),
-        grouped(large.engine_charge as u64),
         grouped(raised),
+        grouped(large.engine_charge as u64),
         grouped(large.allowance as u64 / 1_000_000),
         grouped(large.headroom as u64),
-        grouped(large.budgets / 1_000_000)
+        grouped(large.budgets / 1_000_000),
+        grouped(bare.allowance as u64 / 1_000_000),
+        grouped(bare.budgets / 1_000_000)
     ));
     assert_eq!(
         large.budgets,
@@ -2909,7 +2936,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "On a volume of 64 GiB with objects of 1,024 bytes the allowance is {} bytes at 4,096 keys and at \
          1,000,000, and {} at {}, the most keys the absent `engine_bytes` admits there. An owner of 1,000,000 \
-         keys or fewer asks what it asked under the earlier charge.",
+         keys or fewer that states no rate asks what it asked under the earlier charge.",
         grouped(flat),
         grouped(allowed(most)),
         grouped(most)
@@ -3656,6 +3683,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         max + 1,
         grouped(max * role),
         max * (example_backing / huge)
+    ));
+    let rated = Sizing::stated(64 * GIB, example_keys, 20_000, ENGINE_BYTES, RATES);
+    page.states(&format!(
+        "Where the owners' files state 64,000 operations and 4,000,000,000 bytes a second, the {max} roles take \
+         about {} MB of memory",
+        grouped(max * rated.expect("the rated sizing plans").budgets / 1_000_000)
     ));
     page.states("An owner's coverage stands beside both: at most 208 bytes for each entry of its shard's pages");
     page.states(&format!(
@@ -4411,21 +4444,4 @@ fn the_sizing_page_states_the_plan_s_figures() {
         Vec::<u64>::new(),
         "each figure of the page is one this case computed"
     );
-}
-
-#[test]
-fn scratch_values() {
-    for kind in [None, Some(DeviceKind::Nvme), Some(DeviceKind::Hdd)] {
-        let entry = kind.map(crate::host::recover_reach_tests::mapped);
-        for keys in [1_000_000, 1_834_944, 2_000_000, 4_000_000, 12_000_000] {
-            let held = [16_384, 65_536, 131_072, 262_144].map(|most| {
-                let config = configured(64 * GIB, keys, 1_024, 4 * GIB).unwrap();
-                let form = super::super::Form { most, top: true };
-                let plan =
-                    Plan::regioned(&config, CpuSet::empty(), entry.as_ref(), form).expect("plans");
-                (plan.allowance(), plan.region_blocks_a_second())
-            });
-            println!("SCRATCH {kind:?} {keys} {held:?}");
-        }
-    }
 }
