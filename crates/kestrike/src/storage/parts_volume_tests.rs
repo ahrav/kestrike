@@ -495,3 +495,31 @@ fn a_restart_over_a_volume_filled_in_one_part_restores_each_object_where_it_lay(
         "{taken:?}"
     );
 }
+
+#[test]
+fn a_build_of_one_part_restores_each_object_of_a_volume_that_four_parts_filled() {
+    let units = 40 << 18;
+    let from = storage(units, 8);
+    let filled: Vec<_> = (0..12)
+        .map(|number| (fill(&from, number).0, number))
+        .collect();
+    let held = |storage: &Storage<TestPlatform>| -> Vec<(u64, u32)> {
+        (filled.iter())
+            .map(|&(id, _)| held_units(storage, id))
+            .collect()
+    };
+    let before = held(&from);
+    let mut begins: Vec<u64> = (before.iter())
+        .map(|&(start, _)| part_of(&from, start).0)
+        .collect();
+    begins.sort_unstable();
+    begins.dedup();
+    assert!(begins.len() > 1, "premise: {begins:?}");
+    let into = storage(units, 1);
+    assert_eq!(part_of(&into, 0), (0, units as u64), "premise: one part");
+    warm_load(&from, &filled, &into);
+    assert_eq!(held(&into), before);
+    let (start, len) = held_units(&into, fill(&into, 12).0);
+    let apart = |&(at, n): &(u64, u32)| start + u64::from(len) <= at || at + u64::from(n) <= start;
+    assert!(before.iter().all(apart), "{start} among {before:?}");
+}
