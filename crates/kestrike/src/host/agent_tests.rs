@@ -8010,13 +8010,18 @@ fn a_status_of_link_version_16_seals_its_volume_at_schema_14_without_the_members
     let mut sent = [0; STATUS_LEN];
     encode_status(&stated, &mut sent).unwrap();
     let behind = 3 + 3 + 4 + 4 + 8 + 22 + 12 + 20 + 6 * 8 + ENTRY_13;
-    let members = [1, 0, 0, 0, 0, 0, 1, 0xCC, 0xF0];
+    let waited = [1, 0, 0, 0, 0, 0, 1, 0xCC, 0xF0];
+    let counts: Vec<u8> = (1..=9).flat_map(|at| [0, 0, 1, at]).collect();
+    let members = [&waited[..], &counts].concat();
     let mut later = [&sent[..behind], &members, &sent[behind..]].concat();
     later[..2].copy_from_slice(&16_u16.to_be_bytes());
     let Ok(Message::Status(read)) = decode(&later) else {
         panic!("a status of link version 16 reads");
     };
-    assert_eq!(read.entry.unwrap().connect_us, Some(118_000));
+    let entry = read.entry.unwrap();
+    assert_eq!(entry.connect_us, Some(118_000));
+    let ends = (entry.put_refusals.journal, entry.store_silent);
+    assert_eq!(ends, (Some(0x0101), Some(0x0109)));
     let mut agent = synced(&records, &[reporting_status(1), *read]);
     let out = at(&mut agent, REPORT_US, &[]);
     assert_eq!((out.seal_refused, out.entries_refused), (None, 0));

@@ -174,7 +174,7 @@ pub const ENTRY_10: usize = ENTRY_9 + ENDED_EXIT;
 pub const ENTRY_11: usize = ENTRY_10 + DISPUTED;
 pub const ENTRY_12: usize = ENTRY_11 + OWNER_COUNTS;
 pub const ENTRY_13: usize = ENTRY_12 + VOLUME_COUNTS;
-pub const ENTRY_15: usize = ENTRY_13 + CONNECT;
+pub const ENTRY_15: usize = ENTRY_13 + CONNECT + UPLOAD_COUNTS;
 pub const ENTRY_LEN: usize = match entry_len(SCHEMA) {
     Some(len) => len,
     None => panic!("the sealed schema has an entry length"),
@@ -186,6 +186,7 @@ const OWNER_COUNTS: usize = 2 * 9 + 5 + 2;
 /// Five 4-byte counts, one gauge and one flags byte.
 const VOLUME_COUNTS: usize = 5 * 4 + GAUGE + 1;
 const CONNECT: usize = 9;
+const UPLOAD_COUNTS: usize = 9 * 4;
 /// Volume, shard, role, `(g, a)`, the volume-state, serving, flags, withdrawal, refusal, enumeration and watermark
 /// bytes, the flagged Report age (9), the flagged own-record count (5), the flagged checkpoint, the flagged
 /// checkpoint age and capture counts (3 × 9), the exit code and operation (17) and four pressure gauges.
@@ -311,23 +312,23 @@ const _: () = assert!(
         && ENTRY_11 == 548
         && ENTRY_12 == 573
         && ENTRY_13 == 611
-        && ENTRY_15 == 620
+        && ENTRY_15 == 656
         && HOST_10 == 256
         && HOST_11 == 265
         && HOST_LEN == 274
         && HOST_15 == 283
-        && MAX_LEN == 79_723
+        && MAX_LEN == 84_331
 );
 const _: () = assert!(
-    MAX_LEN <= 81_920
-        && MAX_LEN <= crate::storage::store::ITEM_LIMIT / 5
+    MAX_LEN <= 90_112
+        && MAX_LEN <= crate::storage::store::ITEM_LIMIT / 4
         && MAX_ENTRIES <= u8::MAX as usize
         && READS.0 <= SCHEMA
         && SCHEMA <= READS.1
 );
 const _: () = assert!(
-    81_920 - MAX_LEN == 2_197 && MAX_ENTRIES == 128,
-    "REPORT-BOUNDED leaves 2,197 bytes at 128 entries, 17 an entry, and stands at one fifth of the store's \
+    90_112 - MAX_LEN == 5_781 && MAX_ENTRIES == 128,
+    "REPORT-BOUNDED leaves 5,781 bytes at 128 entries, 45 an entry, and stands inside one quarter of the store's \
      item limit, so an entry that grows past them needs another form"
 );
 
@@ -953,6 +954,9 @@ pub struct VolumeEntry {
     pub holds_refused: Option<u32>,
     pub holdings: Holdings,
     pub connect_us: Option<u64>,
+    pub put_refusals: PutRefusals,
+    pub fills_waiting: Option<u32>,
+    pub store_silent: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -961,6 +965,17 @@ pub struct Holdings {
     pub free_slots: Option<u32>,
     pub free_units: Gauge,
     pub slots_floor: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PutRefusals {
+    pub journal: Option<u32>,
+    pub class: Option<u32>,
+    pub slots: Option<u32>,
+    pub runs: Option<u32>,
+    pub retired: Option<u32>,
+    pub client: Option<u32>,
+    pub other: Option<u32>,
 }
 
 /// The last recovery attempt's status. `kind` is present whenever a field other than `attempts` is, and `check`,
@@ -1166,6 +1181,18 @@ impl Holdings {
         free_slots: None,
         free_units: Gauge::Unavailable,
         slots_floor: None,
+    };
+}
+
+impl PutRefusals {
+    pub const UNAVAILABLE: Self = Self {
+        journal: None,
+        class: None,
+        slots: None,
+        runs: None,
+        retired: None,
+        client: None,
+        other: None,
     };
 }
 
@@ -1849,6 +1876,9 @@ impl VolumeEntry {
             holds_refused: None,
             holdings: Holdings::UNAVAILABLE,
             connect_us: None,
+            put_refusals: PutRefusals::UNAVAILABLE,
+            fills_waiting: None,
+            store_silent: None,
         }
     }
 
@@ -2211,6 +2241,20 @@ fn put_entry<const N: usize>(e: &VolumeEntry, out: &mut [u8; N]) {
     }
     if N >= ENTRY_15 {
         w.count(e.connect_us);
+        let p = e.put_refusals;
+        for count in [
+            p.journal,
+            p.class,
+            p.slots,
+            p.runs,
+            p.retired,
+            p.client,
+            p.other,
+            e.fills_waiting,
+            e.store_silent,
+        ] {
+            w.u32(count.map_or(u32::MAX, |count| count.min(COUNT_MOST)));
+        }
     }
     debug_assert!(w.at == N, "the fields cover the entry");
 }
@@ -2919,6 +2963,38 @@ fn take_fields<const N: usize>(
     }
     if N >= ENTRY_15 {
         out.connect_us = f.count()?;
+        let counts = [
+            f.u32(),
+            f.u32(),
+            f.u32(),
+            f.u32(),
+            f.u32(),
+            f.u32(),
+            f.u32(),
+            f.u32(),
+            f.u32(),
+        ];
+        let [
+            journal,
+            class,
+            slots,
+            runs,
+            retired,
+            client,
+            other,
+            fills_waiting,
+            store_silent,
+        ] = counts.map(|count| (count != u32::MAX).then_some(count));
+        out.put_refusals = PutRefusals {
+            journal,
+            class,
+            slots,
+            runs,
+            retired,
+            client,
+            other,
+        };
+        (out.fills_waiting, out.store_silent) = (fills_waiting, store_silent);
     }
     debug_assert!(f.at == N, "the fields cover the entry");
     let hold = (out.recovery.outcome, out.recovery.next)

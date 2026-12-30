@@ -118,7 +118,7 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
             354 + 573,
             354 + 611,
             354 + 611,
-            363 + 620
+            363 + 656
         )
     );
     let sixth = Reader::default().accept(&fourteen, key).unwrap();
@@ -746,9 +746,9 @@ fn a_full_schema_12_report_is_max_len_bytes_inside_the_bound_and_accepts_to_its_
         48 + 265 + 9 + 128 * (548 + 9 + 9 + 5 + 1 + 1) + 32
     );
     assert_eq!(
-        (20 * 4_096 - bytes.len(), 20 * 4_096 - MAX_LEN),
-        (8_222, 2_197),
-        "REPORT-BOUNDED's 81,920 bytes"
+        (22 * 4_096 - bytes.len(), 22 * 4_096 - MAX_LEN),
+        (16_414, 5_781),
+        "REPORT-BOUNDED's 90,112 bytes"
     );
     let report = Reader::default().accept(&bytes, key).unwrap();
     assert_eq!((report.schema, &report.entries), (12, &entries));
@@ -1114,6 +1114,87 @@ fn an_entry_carries_the_connect_time_in_the_9_bytes_behind_the_611_of_schema_14_
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let written = writer.seal(&state(), &[waited], 0, 0).unwrap();
     assert_eq!(read(&written), (14, vec![plain]));
+}
+
+pub(crate) fn fourteenth(entry: VolumeEntry) -> VolumeEntry {
+    VolumeEntry {
+        connect_us: None,
+        put_refusals: PutRefusals::UNAVAILABLE,
+        fills_waiting: None,
+        store_silent: None,
+        ..entry
+    }
+}
+
+fn behind_an_entry(sealed: &[u8], schema: u16, host: &[u8], members: &[u8]) -> Vec<u8> {
+    let (body, end) = (&sealed[..sealed.len() - TAG_LEN], HEADER_LEN + HOST_LEN);
+    let mut bytes = [&body[..end], host, &body[end..], members].concat();
+    bytes[4..6].copy_from_slice(&schema.to_be_bytes());
+    let tag = sha256::tag(&ReportKey::derive(&KEY).0, DOMAIN, &bytes);
+    bytes.extend_from_slice(&tag);
+    bytes
+}
+
+#[test]
+fn nine_counts_of_the_uploads_and_the_store_stand_in_bytes_620_to_656_and_each_reads_zero_its_most_and_unknown()
+ {
+    let plain = kept(Some(5), Some(3), Some(3));
+    let id = (host(1), &KEY, [9; 16]);
+    let fourteen = sealed_as::<ENTRY_13>(14, id, &state(), &[plain], (1, 0));
+    let read = |counts: &[u8]| {
+        let mut members = plain.encode_as::<ENTRY_15>().unwrap()[611..].to_vec();
+        members[9..45].copy_from_slice(counts);
+        let bytes = behind_an_entry(&fourteen, 15, &[0; 9], &members);
+        let report = Reader::default().accept(&bytes, key).unwrap();
+        assert_eq!((report.schema, report.entries.len()), (15, 1));
+        let again = sealed_as::<ENTRY_15>(15, id, &state(), &report.entries, (1, 0));
+        assert_eq!(again, bytes);
+        report.entries[0]
+    };
+    let counted = VolumeEntry {
+        put_refusals: PutRefusals {
+            journal: Some(0x0101),
+            class: Some(0x0102),
+            slots: Some(0x0103),
+            runs: Some(0x0104),
+            retired: Some(0x0105),
+            client: Some(0x0106),
+            other: Some(0x0107),
+        },
+        fills_waiting: Some(0x0108),
+        store_silent: Some(0x0109),
+        ..plain
+    };
+    let counts: Vec<u8> = (1..=9).flat_map(|at| [0, 0, 1, at]).collect();
+    assert_eq!(read(&counts), counted);
+    assert_eq!(read(&[255; 36]), plain);
+    let members = |entry: VolumeEntry| {
+        let p = entry.put_refusals;
+        let refused = [
+            p.journal, p.class, p.slots, p.runs, p.retired, p.client, p.other,
+        ];
+        [&refused[..], &[entry.fills_waiting, entry.store_silent]].concat()
+    };
+    for at in 0..9 {
+        for (bytes, value) in [([0; 4], 0), ([255, 255, 255, 254], 4_294_967_294)] {
+            let mut one = [255; 36];
+            one[4 * at..4 * at + 4].copy_from_slice(&bytes);
+            let mut expected = [None; 9];
+            expected[at] = Some(value);
+            assert_eq!(members(read(&one)), expected, "count {at}");
+        }
+    }
+    let over = VolumeEntry {
+        store_silent: Some(u32::MAX),
+        ..plain
+    };
+    let bytes = over.encode_as::<ENTRY_15>().unwrap();
+    assert_eq!(bytes[652..656], [255, 255, 255, 254]);
+    let earlier =
+        |entry: VolumeEntry| (entry.encode_as::<ENTRY_13>(), entry.encode_as::<ENTRY_12>());
+    assert_eq!(earlier(counted), earlier(plain));
+    let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
+    assert_eq!(writer.seal(&state(), &[counted], 0, 0).unwrap(), fourteen);
 }
 
 const FORMER: &str = include_str!("../fixtures/report-schema-9-cases.json");

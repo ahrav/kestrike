@@ -3289,6 +3289,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             holdings: (self.volume.storage().domain_report())
                 .map_or(Holdings::UNAVAILABLE, |domain| Holdings::of(&domain)),
             connect_us: None,
+            put_refusals: crate::failover::report::PutRefusals::UNAVAILABLE,
+            fills_waiting: None,
+            store_silent: None,
         })
     }
 
