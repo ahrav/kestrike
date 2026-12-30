@@ -2310,8 +2310,9 @@ session of their own in the record, and parks nowhere; a cold
 start, whose record names no checkpoint, holds at every start as before; a hold of the start-up ahead of an
 owner, an unwinding of it that returns its driver or its volume, and an unwinding of the fallback end the
 process; behind a stop of the custody that is not proven, a release of it that unwound, or an unwinding that
-leaves the incarnation itself, no park runs: the owner ends with its files and the mark of the boot left where
-its configuration lists its host as one that may run with no IOMMU, and on every other host it keeps its
+leaves the incarnation itself, no park runs: the owner ends, and removes neither its files nor the mark of the
+boot, where its configuration lists its host as one that may run with no IOMMU and its start read no IOMMU
+that contains its devices, and on every other host it keeps its
 process and its custody ([RB-hold-device](RB-hold-device.md#an-owner-that-prints-no-stop-is-shown-of));
 behind tenures that served and left no session of their own,
 the first warm
@@ -2349,12 +2350,13 @@ among them, is no hold: the supervisor reruns it, and its bump raises the figure
   that the reports carry no entry, and make no stop.
   These reads show that a bring-up ended at the count and not that its process parked: the entry and the open are
   handed over ahead of the stop of the start's custody, and behind a stop that is not proven no park runs: the
-  process ends with its files and the mark of the boot left where its configuration lists its host as one that
-  may run with no IOMMU, and on every other host it keeps its process and its custody. The read that shows this
+  process ends, and removes neither its files nor the mark of the boot, where its configuration lists its host
+  as one that may run with no IOMMU and its start read no IOMMU that contains its devices, and on every other
+  host it keeps its process and its custody. The read that shows this
   process's custody stopped and its park entered reads
   `TBD - BLOCKS EXECUTION`: while it is unread, make no stop and escalate to `{escalation_owner}`. No longer wait,
   no further read of the record and no missing line on standard error stands for it. A process whose standard error
-  says that it keeps its custody, or that it ends with its files left and the mark of the boot in place, is not
+  says that it keeps its custody, or that it ends and removes nothing more, is not
   parked: this step makes no stop for it, and its act is that line's, in
   [RB-hold-device](RB-hold-device.md#an-owner-that-prints-no-stop-is-shown-of). A record that cannot be read or decoded: escalate and make
   no stop. Where the two reads differ or the record counts fewer than five attempts, the owner is not shown
