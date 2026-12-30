@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 106 |
+| Revision | 107 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -991,7 +991,9 @@ it removes the mark behind both. A start whose proofs removed the mark ends ther
 or, over mappings that record no network function, the line
 `kestrike-owner: run: cell-unstopped held this boot's id, and the proof of a quiet controller lifted it: this start took its memory ahead of the proof and ends here; <what went back to the pool>; the next start goes on`:
 the start initializes its storage ahead of the owner lock and of the proof, so the supervisor's next start is
-the first that takes all its memory behind the certificate. A second start, as one by hand, can take its
+the first that takes all its memory behind the certificate. A start of
+[several owners](#one-owner-of-several-that-share-a-drive) takes none ahead of its lock, and its line reads
+`this start took no memory ahead of the proofs`. A second start, as one by hand, can take its
 storage under the mark while the first start proves. So each start also reads the mark once ahead of its
 storage, and one that read this boot's id there and finds no mark of this boot under the lock ends with
 status 10 and a line that opens
@@ -1091,6 +1093,9 @@ more in that process (`Ending::held` in `host/owners.rs`). Its function keeps bu
 owner's memory, which stays mapped and counted. The other owners of the drive serve on.
 
 - Leave the process running while the others serve. A restart ends every owner of the drive.
+- A line `owner <k> has not ended <n> s behind the stop of every owner: the process waits for its thread` has no end of
+  its own: the process waits without a bound, and only a kill ends it, by the unit's stop timeout or by hand. The next
+  start then proves each function quiet or asks for the reboot.
 - Release nothing and bind nothing in the root or in any `owner.<k>` while the process runs. The process holds each
   function's VFIO group, and a release ends `VfioInUse`.
 - Ask for the reboot as [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) does. It takes every owner of
@@ -1100,6 +1105,9 @@ owner's memory, which stays mapped and counted. The other owners of the drive se
   that it was served with until a start's proofs lift the mark or the host boots again. A mark in an `owner.<k>` bars
   that directory alone. Where an owner was held, release no directory of the root inside that boot, whatever the marks
   read.
+- A start of the process whose line opens `owner <k> in <directory>: cell-unstopped holds this boot's id` found a mark
+  in that owner's own directory: a process served there by itself, or as a client, and no stop of its function was
+  proven. No start of several owners lifts that mark. The line asks for the reboot, and so does its status 10.
 - Behind the reboot bind the drive and then each `owner.<k>`, each with `--earlier-boot`.
 - Behind the reboot and ahead of the start, release each `owner.<k>` that the process does not serve, and remove any
   other entry of such a name: a record of an earlier boot there, a link or a file refuses the lift behind each later
@@ -1124,11 +1132,21 @@ commands that the ended owner left open name those pages.
 Three things follow for a person.
 
 - **Leave the files.** Remove none, unmount no file system of huge pages, and run no program that clears its directory.
-  Each of these gives the pages to other processes while a device can still write them. One road
-  of the owner's removes another start's files: the start that lifts the mark of the boot removes those of the
+  Each of these gives the pages to other processes while a device can still write them. Two roads
+  of the owner's remove another start's files: the start that lifts the mark of the boot removes those of the
   earlier starts of its own state directory, behind the certificates of each recorded function and ahead of the
   mark's removal, and its line counts them. It keeps the files of a start whose own lock on its directory is
-  held, and of a build that takes none, and the line then holds `no lock shows that its start ended`. The boot of the host empties the pool. The last unmount of that file system gives the pages back as well, inside the boot, and the mark of the boot then stands with nothing held behind it.
+  held, and of a build that takes none, and the line then holds `no lock shows that its start ended`. A later start
+  that finds no mark tries those again ahead of its own memory, and its line says what went back and what stays. It
+  goes by a bit that the lift sets on the start's directory (mode `5700`), so the files behind a mark that a person
+  removed stay, with `no lift and no clean end proved its devices stopped` in the line. The boot of the host empties the pool. The last unmount of that file system gives the pages back as well, inside the boot, and the mark of the boot then stands with nothing held behind it.
+- **Files that stay behind a lift can leave the host too short for the next start.** The line of the lift then holds
+  `files of this owner's earlier starts under <directory> stay: <error>` and ends
+  `the next start goes on where the pool holds its pages beside them`. A start that has no room names the same
+  directory. Start once more where the error is a held lock, since the process that holds it can have ended. Where
+  the files stay, reboot the host as [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) does: that
+  ends every such file. Remove none by hand. Keep the configuration's `hugepages` until a start has lifted the mark:
+  a lift reads its own pool alone, and what stands under another mount stays until that reboot.
 - **Each such end costs one owner's device memory until a start lifts the mark or the host boots.** A line on a
   short pool counts the arena's pages alone. The native library takes pages of its own beside them, 2 beside an
   arena of 21 on the one host that was read, so lay the pool for both. `grep HugePages_ /proc/meminfo` prints the pool's
@@ -1188,7 +1206,7 @@ release held behind one, and a start or an incarnation that unwound print a line
   | The first line above with `lifts the mark: owner <k> of the earlier process: <what refused>` | The same reboot. The part names owner k of [a drive that several owners share](#one-owner-of-several-that-share-a-drive): the lock of its state directory, its mappings, the bound claim of its network function or a step of that function's proof. Where it holds `release <directory>`, release that directory behind the reboot and ahead of the start, if the start serves no owner k. |
   | The first line above with `lifts the mark: the owners' records below this state directory did not list: <directory>: <error>` | The same reboot. Where the line holds `remove that entry`, a link or a file stands at the name of an owner's directory: remove it behind the reboot and ahead of the start. Escalate with the line where it names another error. |
   | `cell-unstopped holds no boot's id; reboot the host before the next start and remove the file` | A reboot of the owner's host, and behind it the removal of the entry `cell-unstopped` from the state directory. |
-  | `cell-unstopped held this boot's id, and the proof of a quiet controller lifted it: ...; the next start goes on`, or the same line with `the proofs of a quiet controller and of each recorded network function` | Nothing. The proofs passed and the start removed the mark, and the supervisor's next start meets none. Record the run. |
+  | `cell-unstopped held this boot's id, and the proof of a quiet controller lifted it: ...; the next start goes on`, or the same line with `the proofs of a quiet controller and of each recorded network function` | Nothing. The proofs passed and the start removed the mark, and the supervisor's next start meets none. Record the run. Where the line ends `where the pool holds its pages beside them`, files stayed: [their item](#what-an-ended-owner-leaves-in-the-pool) has the act if the next start is short of pages. |
   | `cell-unstopped held this boot's id before this start took its memory and is gone under the owner lock: ...; the next start goes on` | Nothing. A lift removed the mark behind this start's first read of it: another start's proof, or the proven stop of the owner that laid it. This start took its storage under the mark and ended, and the next start meets none. Record the run. |
   | `cell-unstopped did not read before this start took its memory (<error>), and no mark of this boot stands under the owner lock: ...; the next start reads the mark again` | No reboot by this line alone: the start's first read of the mark failed, and the start ended. Escalate with the line where the next start prints it again. |
   | One of the lines above with `cell-unstopped.<pid>.aside` in the place of `cell-unstopped` | What that line asks. The entry is a mark that a removal set aside (`bind/boot_mark.rs`). No proof lifts a mark at that name, so one that holds this boot's id asks for the reboot. |
