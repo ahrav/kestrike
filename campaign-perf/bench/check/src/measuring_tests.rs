@@ -282,6 +282,19 @@ fn an_exit_other_than_0_over_a_record_of_exit_0_an_exit_2_and_a_signal_s_end_are
     assert!(refusal.starts_with(wanted), "{refusal}");
 }
 
+#[test]
+fn an_exit_101_or_127_beside_no_record_is_unknown_and_its_reason_keeps_the_status() {
+    let scratch = Scratch::new("unknown-unrecorded");
+    for code in [101, 127] {
+        let ended = judged(&launched(), &scratch.0, ExitStatus::from_raw(code << 8));
+        let refusal = ended.expect_err("the outcome is unknown");
+        let wanted = format!(
+            "the measure run r exited exit status: {code}, a status that the measure names for no end"
+        );
+        assert!(refusal.starts_with(&wanted), "{refusal}");
+    }
+}
+
 fn refused_get() -> String {
     let hit = "[5,5,6,\"get\",1,8192,\"hit\"]\n";
     assert_eq!(CLEAN.matches(hit).count(), 1);
