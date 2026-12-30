@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 95 |
+| Revision | 96 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -127,10 +127,11 @@
   takes it or the asker's session ends (`Owner::cover_answers` and `offer_kept` in `net/owner.rs`). The kept answers
   take the slots a send frees ahead of the next turn's replies: a ring's room for a client's other replies in a
   turn is its capacity less the answers kept for that client, and where none is left the ring drops and counts
-  them, the client's PUT replies among them (`ServeConfig::replies` in `net/serve.rs`). The INVALIDATED of a
+  them, the client's PUT replies among them (`ServeConfig::replies` in `net/serve.rs`). A PUT ACK is the
+  exception: the owner keeps it owed and offers it again on the next turn (`PutCore::flush_acks`). The INVALIDATED of a
   frame that the owner answers when it takes it enters the ring in that turn's receive step, so a client's
   resends of committed pairs can fill its ring within one turn, and the ring then drops and counts that
-  client's later replies of the turn, its PUT replies among them. At
+  client's later replies of the turn, its PUT replies other than an ACK among them. At
   `INVALIDATIONS` (4,096) held and kept pairs together an owner that otherwise admits a new pair refuses it
   `Contended` (`net/owner.rs`), which the wire path answers by dropping the frame as declined, with no typed
   reply; `mutation-backlog-full` reads that gauge, held plus kept. A spent tenure refuses each new pair

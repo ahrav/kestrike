@@ -3676,6 +3676,7 @@ impl<'m> PutCore<'m> {
         let (peer, slot) = (put.peer, RequestId::from_wire(put.request).slot());
         self.unpublished |= !matches!(terminal, Some(Terminal::Published(_)));
         self.clear_ack(table.slot());
+        self.ahead_deadlines.remove(table.slot());
         self.unstall(table.slot(), peer);
         if let Some(terminal) = terminal {
             let cached = Cached {
