@@ -51,7 +51,12 @@
 //!   its one write, no record of the table written and no witness, where the shard's record holds another
 //!   active volume than this host's, where its owner is not the other owner host the configuration lists,
 //!   where the volume's record holds an entry of a third host that no fence closed, or where this host's
-//!   attach entry enrolls under another incarnation than its assignment signs.
+//!   attach entry enrolls under another incarnation than its assignment signs. Those checks stand ahead
+//!   of its first write. Behind its attach record the nomination reads that incarnation again at each
+//!   look of its wait for the pair, and the shard's owner and active volume at each later read of the
+//!   target: a read that ends it there prints the same line behind what the nomination had written, the
+//!   attach record at the least and, behind a retry, as much as the end of the owner's attach entry.
+//!   The line does not say which read printed it.
 //! - WAITS-HAVE-NO-BOUND: the word waits for the pair the standby's owner enrolls and for a child that
 //!   serves with no bound of its own, at looks a quarter of a second apart. Beside a host on which no
 //!   supervised owner waits, it waits until its caller's deadline ends it.
@@ -140,7 +145,7 @@ where the shard's record holds another active volume than this host's, where its
 owner host the configuration lists, where the volume's record holds an entry of a third host that no \
 fence closed, a live attach or an end with no mark, \
 or where this host's attach entry enrolls under another incarnation than its assignment signs, \
-which it reads once more behind its attach record. It then nominates its own host for the assignment's \
+each ahead of its first write. It then nominates its own host for the assignment's \
 volume through the reconciler's own functions: \
 the standby's attach record, the census slot, the designation, and the witness, which it writes as the \
 file `witness` of the state directory. Once that witness expired, four seconds behind the reading of \
@@ -158,7 +163,13 @@ shard's owner. It prints \
 witness, once the supervisor's record shows a child that serves, as start reads one: G, H and E are the \
 generation, the owner's host number and the attempt counter of the target the last witness named. It \
 waits for the pair and for the service with no bound of its own, and its caller's \
-deadline ends it.
+deadline ends it. Behind its attach record it reads the incarnation again at each look of its wait \
+for the pair, and the shard's owner and active volume at each later read of the target: a read that ends \
+it there prints the line of the check ahead of the first write, or names the owner the record came to \
+hold, behind what the nomination had written, the attach record at the least and, behind a retry, as \
+much as the end of the owner's attach entry. The line does not say which read printed it: behind the \
+volume's or the incarnation's line a cycle is untouched only where the volume's record holds no \
+attach entry of this host, and is discarded otherwise as behind a nominate that stops.
 A cycle counts only where the former owner's processes are ended and its unit is held stopped ahead of \
 nominate and through the cycle's release. One nominate runs at a time over a state directory: a \
 second replaces the watermark log of the first, which then ends on that log behind whatever it had \
