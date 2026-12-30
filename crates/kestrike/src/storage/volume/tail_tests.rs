@@ -2003,6 +2003,33 @@ fn a_release_beside_a_busy_mutex_takes_the_answered_object_out_of_the_index() {
 }
 
 #[test]
+fn a_stop_that_counts_in_the_turn_of_a_page_s_terminal_counts_the_objects_in_the_index_alone() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    for (way, expected) in [("invalidated", 0), ("replaced", 1), ("standing", 1)] {
+        let (storage, arena) = (answering(64), buffers());
+        let mut dev = tenure(&storage, &arena, 8);
+        answered(&storage, &mut dev, 1).unwrap();
+        match way {
+            "invalidated" => assert!(invalidate(&storage, 1)),
+            "replaced" => assert!(answered_as(&storage, &mut dev, 1, &body(99), DEADLINE).is_ok()),
+            _ => {}
+        }
+        serve(&storage);
+        assert_eq!(u64::from(found(&storage, 1).is_some()), expected, "{way}");
+        dev.control.clear_capture();
+        dev.volume.page_waits(false);
+        poll(&mut dev);
+        let sent = writes(&dev.control);
+        assert_eq!(sent.len(), 1, "{way}: premise: the page is at the device");
+        let _ = dev.volume.close();
+        end(&mut dev, sent[0].0);
+        assert_eq!(dev.volume.unrecorded_fills(), expected, "{way}");
+        let released = dev.volume.release();
+        assert!(released.is_ok(), "{way}: premise: quiesced in that turn");
+    }
+}
+
+#[test]
 fn a_release_through_which_the_mutex_stays_held_ends_and_its_object_is_counted() {
     let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
     let (storage, arena) = (answering(64), buffers());
@@ -2307,6 +2334,7 @@ mod sealed {
         a_hit_with_no_row_reads_a_landed_page_while_its_insert_waits,
         a_release_beside_a_busy_mutex_takes_the_answered_object_out_of_the_index,
         a_full_page_leaves_in_its_turn_beside_a_run_that_waits_and_a_page_that_gathers,
+        a_stop_that_counts_in_the_turn_of_a_page_s_terminal_counts_the_objects_in_the_index_alone,
         a_release_through_which_the_mutex_stays_held_ends_and_its_object_is_counted,
         a_due_page_leaves_a_local_drive_while_each_later_run_waits_for_a_write_s_end,
         a_fill_that_expires_ahead_of_its_open_page_returns_its_slot_and_leaves_the_page_its_unit,

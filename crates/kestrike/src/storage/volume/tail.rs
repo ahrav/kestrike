@@ -460,8 +460,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.tails.answered.iter().filter(published).count()
     }
 
+    /// The answered objects that no journal record names: those that a closed or lost volume took out of the index,
+    /// and those that still wait there for their INSERT. An object that an INVALIDATE or a later version took out
+    /// waits for none, though its entry stands until the page's end.
     pub(crate) fn unrecorded_fills(&self) -> u64 {
-        self.report.rows_dropped + self.answered() as u64
+        let places = self.storage.pool().tail_places();
+        let waits =
+            |entry: &&Answered<'_, P>| entry.held.is_some() && places.pends(entry.id.slot_index());
+        self.report.rows_dropped + self.tails.answered.iter().filter(waits).count() as u64
     }
 
     pub(crate) fn pages_stand(&self) -> bool {
