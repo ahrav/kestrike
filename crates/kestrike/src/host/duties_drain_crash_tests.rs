@@ -1,10 +1,11 @@
 //! A seeded history of a planned transfer that crashes inside its drain with one harmed journal block. The outgoing
-//! tenure fills and removes objects, takes one transfer request, and removes one object behind its stop of fills. Each
-//! removal is the owner's local call, which appends a REMOVE and writes no coverage page. The
+//! tenure fills and removes objects, takes one transfer request, and removes one object behind its stop of fills. The
 //! store, the medium and the reservation table are copied at each [`Point`] of the drain, as a crash there leaves
 //! them. A cell of [`CELLS`] harms one block of such a copy, or none, and restarts the host that the copied record
-//! names. The expected objects come from the tenure's ledger of acknowledged mutations, which places each mutation
-//! at the journal block that the tenure's log gave its record.
+//! names. The expected objects come from the tenure's ledger of the mutations whose calls returned, which places each
+//! at the journal block that the tenure's log gave its record. A removal is the owner's local call: it appends a
+//! REMOVE, writes no coverage page and acknowledges no client, so a crash that loses one loses no acknowledged
+//! invalidation.
 //!
 //! - HANDED-OVER: behind the certify's commit the restart serves exactly the objects of the stop of mutations, which
 //!   are the objects at the withdrawal, or its load refuses and reports the harm.
@@ -164,9 +165,9 @@ enum Kind {
     Standing { dropped: bool },
 }
 
-/// The acknowledged state behind one mutation.
+/// The state behind one mutation whose call returned.
 #[derive(PartialEq, Eq)]
-struct Acknowledged {
+struct Mutated {
     /// The journal block that holds the last byte of the mutation's record.
     lsn: u64,
     filled: bool,
@@ -175,7 +176,7 @@ struct Acknowledged {
 
 /// The state behind each mutation that the tenure made, in order. A refused mutation adds none.
 #[derive(Default)]
-struct Ledger(Vec<Acknowledged>);
+struct Ledger(Vec<Mutated>);
 
 impl Ledger {
     /// The objects once every record in a block below `end` applied over the warm volume's.
@@ -494,7 +495,7 @@ impl<'w> Outgoing<'w> {
 
     fn record_state(&mut self, lsn: u64, filled: bool) {
         let held = self.held.clone();
-        self.ledger.0.push(Acknowledged { lsn, filled, held });
+        self.ledger.0.push(Mutated { lsn, filled, held });
     }
 
     /// Makes the publications due that the seed drew, and delivers the transfer request. With no pass drawn beside it,
@@ -604,6 +605,13 @@ impl<'w> Outgoing<'w> {
             return Err(format!(
                 "premise: the drain, {kind:?}, passed {passed:?} alone"
             ));
+        }
+        if self.loses {
+            let before = &self.crashes[&Point::K5];
+            let medium = *before.volume.1.borrow() == *last.volume.1.borrow();
+            if !medium || before.record != last.record {
+                return Err("premise: a lost transfer write leaves what K5 stored".to_owned());
+            }
         }
         let mut left = last.clone();
         left.volume = self.volume.clone();
@@ -717,14 +725,15 @@ fn history(seed: u64, loses: bool) -> Result<History, String> {
 
 type Got = (u8, Outcome, Vec<u8>);
 
+/// The answers to the GETs of [`KEYS`] in order, and how the tenure that gave them ended.
+type Served = (Vec<Got>, Exit, Option<Quiesced>);
+
+/// How a bring-up ended short of `Live`.
+type Refused = (Exit, Option<Verdict>, Option<MetadataOutcome>);
+
 /// What the restart of the host that a copied record names did.
 struct Restarted {
-    /// The answers to the GETs of [`KEYS`] in order with how the tenure then ended, or how the bring-up ended short of
-    /// `Live`.
-    ended: Result<
-        (Vec<Got>, Exit, Option<Quiesced>),
-        (Exit, Option<Verdict>, Option<MetadataOutcome>),
-    >,
+    ended: Result<Served, Refused>,
     recovery: RecoveryReport,
     /// The residents of the pool at the refusal or ahead of the GETs, `None` where the restart ended with the driver
     /// alone in its custody.
@@ -1024,9 +1033,12 @@ fn histories(seed: u64) -> Result<[History; 2], String> {
     }
 }
 
+/// The cells, by their numbers, that a seed holds no history for.
+type Missed = Vec<(usize, Unheld)>;
+
 /// Runs the history of `seed` with no harm and then every cell, and returns its two tenures with each cell that they
 /// hold no history for. The first failure returns with its cell.
-fn judged_cells(seed: u64) -> Result<([History; 2], Vec<(usize, Unheld)>), String> {
+fn judged_cells(seed: u64) -> Result<([History; 2], Missed), String> {
     let histories = histories(seed)?;
     (histories[0].unharmed()).map_err(|failure| format!("no crash: {failure}"))?;
     let mut unheld = Vec::new();
