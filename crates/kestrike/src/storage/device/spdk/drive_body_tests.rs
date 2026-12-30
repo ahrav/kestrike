@@ -2384,33 +2384,27 @@ fn an_owner_whose_thread_does_not_end_is_named_four_drain_bounds_behind_the_stop
 
     let (drive, _registration) = leased_drive("several-deaf");
     let quiet = Quiet::new(false, false).deaf();
-    let mut since = 0_u32;
+    let (mut since, mut reads, mut ended) = (0_u32, Vec::new(), Vec::new());
     let ran = looped(drive, &quiet, |stop| {
         stop.store(quiet.begun() == [1, 1], Ordering::Release);
         if quiet.works(true) {
             return;
         }
         since += 1;
-        let said = quiet.said.lock().unwrap().clone();
-        match since {
-            1_100 => assert_eq!(
-                said,
-                Vec::<String>::new(),
-                "110 s behind the stop nothing is said"
-            ),
-            1_300 => {
-                assert_eq!(
-                    said,
-                    [waited(1, 120)],
-                    "the owner whose thread still runs is named once"
-                );
-                let ended = quiet.ends.lock().unwrap().clone();
-                assert_eq!(ended, [(0, true)], "premise: the other owner ended whole");
-                quiet.released.store(true, Ordering::Release);
-            }
-            _ => {}
+        if [1_100, 1_300].contains(&since) {
+            reads.push(quiet.said.lock().unwrap().clone());
+        }
+        if since == 1_300 {
+            ended = quiet.ends.lock().unwrap().clone();
+            quiet.released.store(true, Ordering::Release);
         }
     });
+    assert_eq!(
+        reads,
+        [vec![], vec![waited(1, 120)]],
+        "110 s behind the stop nothing is said, and 130 s behind it the owner whose thread still runs is named once"
+    );
+    assert_eq!(ended, [(0, true)], "premise: the other owner ended whole");
     assert_eq!(ran.over, crate::host::owners::Over::Requested);
     assert_eq!(*quiet.said.lock().unwrap(), [waited(1, 120)]);
 }
