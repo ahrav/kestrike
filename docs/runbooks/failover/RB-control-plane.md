@@ -1643,12 +1643,11 @@
     with no start. No line: this does not show that no mount covered the entry, since `findmnt` reads the mount
     table of the shell that runs it, the unit has a mount namespace of its own (`ProtectSystem=strict` and
     `PrivateTmp=yes` in `kestrike-reconciler.service`), and a cover can be gone by the time an operator looks.
-    Read the watermark's link count, `sudo stat -c %h {state_dir}/watermark`. A count above 1, where the line's
-    error reads `the watermark file has more than one hard link` or where the run printed no line
-    `the watermark did not record: <error>`: an in-place raise refuses a file with a second name, and the branch
-    below for exit 4 with `the watermark file has more than one hard link` applies. Behind any other error the
-    count changes no act: what this branch says of that error holds. A count of 1 and no line
-    `the watermark did not record: <error>`: read the unit's
+    Read the watermark's link count, `sudo stat -c %h {state_dir}/watermark`. The count names no cause: the line's
+    error does. Behind `the watermark file has more than one hard link` the branch below for exit 4 with that text
+    applies at every count. Behind another error, or no such line, what this branch says of it holds. Where that
+    allows a start and the count is above 1, take the exit 4 hard-link branch before starting, since a start
+    refuses a file with a second name. With no line `the watermark did not record: <error>`, read the unit's
     descriptor limit ahead of any repair of the disk, by the command above. The shipped unit sets no
     `LimitNOFILE=`, so the reply is the service manager's default or a site's own setting. A raise that replaces
     `watermark` whole opens its staging file and its directory on top of the descriptors the run holds. Where one
@@ -1673,9 +1672,8 @@
     `cp -l` or `rsync --link-dest` gives a file. The service writes the watermark in place, which would change the
     bytes under that name too, so it refuses the file
     ([the reconciler guide](../../agents/reconciler.md#state-directory)). An exit 3 with `Log` arrives here too
-    where its line reads `the watermark did not record: the watermark file has more than one hard link`, or where
-    the run printed no line `the watermark did not record: <error>` and the file reads a link count above 1. An
-    exit 3 whose line holds another error follows the directions in the `Log` branch. The start of an exit 3 that
+    where its line reads `the watermark did not record: the watermark file has more than one hard link`, and ahead
+    of a start that the `Log` branch allows over a file with a link count above 1. The start of an exit 3 that
     arrives here keeps that branch's three conditions: the original table
     is unchanged, no restore, snapshot or rename touched the file since the service started, and
     `{host_change_record}` shows, by that branch's reading, that no mount was made over the entry or taken off it since the service started.
@@ -1998,7 +1996,7 @@
   it, and the publication read or the words that the cause is unknown, with the escalation; where the
   invocation's journal holds no status line, what both matches printed in the place of the document's
   readings. For a `Log`
-  withdrawal whose watermark reads a link count of 1, the reply of the read of the unit's descriptor limit.
+  withdrawal whose branch reads the unit's descriptor limit, that reply.
   For a `{config}` or a directory file that this step refuses for its owner or its write permission, the error
   and the file's owner, group, mode, type and size as found, and for a directory file or a `{config}` repaired
   in its owner or mode the reading of its path and the same reading of the file before and after. For a key
