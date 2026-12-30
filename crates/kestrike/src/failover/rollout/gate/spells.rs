@@ -5,6 +5,8 @@
 //!   ([`super::Inputs::store`]) and whose view holds no record of the spell's shard does the same.
 //! - ONE-HOST: a spell belongs to one host and one generation of the shard's record. A tick that reads the side
 //!   whole ends it.
+//! - CARRIED: a gate that takes another's record goes on with its spells. Each keeps the time it ran and pauses
+//!   until the successor hears its host, and its start moves onto the successor's clock.
 
 use std::collections::BTreeMap;
 
@@ -35,6 +37,18 @@ impl Spells {
         self.standbys = heard(&self.standbys, observation, |record, standby| {
             (standby, standby_waiting(record, observation).err())
         });
+    }
+
+    /// Carries every spell across to a successor's clock (CARRIED). A start that `moved` cannot place ends its spell.
+    pub(super) fn carry(&mut self, moved: &impl Fn(u64) -> Option<u64>) {
+        self.unheard();
+        for spells in [&mut self.owners, &mut self.standbys] {
+            spells.retain(|_, spell| {
+                let began_us = moved(spell.began_us);
+                spell.began_us = began_us.unwrap_or(spell.began_us);
+                began_us.is_some()
+            });
+        }
     }
 
     /// Pauses every spell.

@@ -3,8 +3,9 @@
 //! - LEAVES: for a host whose fresh report names another build than the rollback's target, [`WayBack::admits`] skips
 //!   a pair when its owner reads [`Reason::OwnerNotServing`], the owner's spell has lasted at least `progress_us`
 //!   microseconds, and [`flips`] is false.
-//! - OUT-AHEAD: for the gate's own admission in the rollback release, [`WayBack::passes`] skips a pair when its owner
-//!   reads [`Reason::OwnerNotServing`] and the owner's spell began at or ahead of that admission.
+//! - OUT-AHEAD: for an admission in the rollback release by this gate, or by one whose record it took,
+//!   [`WayBack::passes`] skips a pair when its owner reads [`Reason::OwnerNotServing`] and the owner's spell began at
+//!   or ahead of that admission. A row from a log shows no such time, so its pairs count.
 //! - ENDS-AT-THE-TARGET: [`WayBack::counts`] admits an owner's unplanned end to the wave's count of ends only where
 //!   the fresh reports of the owner's host and of the host that its record names standby both name the target.
 
@@ -18,7 +19,7 @@ use crate::failover::zone_loop::status::ShardState;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct WayBack<'a> {
-    release: u64,
+    pub(super) release: u64,
     target: [u8; 32],
     left: &'a BTreeSet<Host>,
     spells: &'a Spells,
@@ -81,11 +82,10 @@ impl<'a> WayBack<'a> {
         record: &ShardRecord,
         observation: &Observation<'_>,
     ) -> bool {
-        let began_us = self.spells.owner_began_us(record);
-        row.own
-            && row.of(self.release)
+        let times = (self.spells.owner_began_us(record)).zip(row.own_us);
+        row.of(self.release)
             && out(record, observation)
-            && began_us.is_some_and(|began_us| began_us <= row.action.admitted_us)
+            && times.is_some_and(|(began_us, own_us)| began_us <= own_us)
     }
 }
 
