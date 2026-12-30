@@ -49,7 +49,10 @@
 //!   shard record's create admits (`lab_paged`), so a configuration the plan or that sizing refuses,
 //!   mappings that do not read and a table that does not open each end it with nothing removed. Under the lock it first asks the seed's mapping
 //!   refusals (`lab_mapped`: a mapping of single reach, one the driver does not attach, and one the locked
-//!   directory records otherwise than the plan read it), each with nothing removed. It then runs the reset above and, behind
+//!   directory records otherwise than the plan read it), each with nothing removed, and then the
+//!   assignment that stands: one that verifies and signs another incarnation than 1, as a host list that
+//!   lost a lower-numbered owner host behind `init` leaves it, ends the word at status 1 by name with
+//!   nothing removed and no record written. It then runs the reset above and, behind
 //!   a reset that ran to its end, the seed (`lab_seed`), over the watermark log the reset recorded: the
 //!   volume's record with the plan's layout, and the record of shard 1 at its first generation with the
 //!   configuration's own host as the owner, that host's first attach bound to the instance its `host.<n>`
@@ -378,6 +381,20 @@ impl<S: Store + Send> Lab<'_, S> {
             drop(lock);
             self.swept("reset", &swept, &config.state);
             return self.ended(FAILED, format!("reset: {refused}"));
+        }
+        // A seed binds the first attach entry, whose key carries incarnation 1, and the rank above is of
+        // the list as it stands now: an assignment that `init` signed under another incarnation, ahead of
+        // a change of that list, is one whose start refuses the seed's record. One that does not verify
+        // is left to `init` and to the start, which refuse it by name.
+        if seed.is_some()
+            && let Ok(kept) = lock.verified_assignment()
+            && kept.fields().incarnation.get() != 1
+        {
+            drop(lock);
+            self.swept("reset", &swept, &config.state);
+            let other = "reset: the assignment that stands signs another incarnation than the first \
+                         attach entry's, which a seed binds";
+            return self.ended(FAILED, other);
         }
         let ended = provision.reset(&mut lock);
         let seeded = seed

@@ -2435,6 +2435,52 @@ fn reset_fresh_on_a_host_with_an_owner_host_numbered_below_it_is_refused_by_name
     }
 }
 
+/// `reset --config FILE fresh` over an assignment that stands under another incarnation than 1 is refused
+/// by name at status 1, under the owner lock and ahead of the reset's first removal. `init` ran while the
+/// configuration listed host 3 as an owner below host 7, so the assignment signs incarnation 2; that
+/// line is then taken out, and the list ranks host 7 the lowest. Nothing is removed and the table, which
+/// the word opened ahead of the lock, is sent no request. A seed word that held the list alone would
+/// remove the local record and seed a first attach entry whose key no start of this host accepts. A
+/// plain `reset` runs over that assignment as over any other.
+#[test]
+fn reset_fresh_over_an_assignment_of_another_incarnation_is_refused_by_name_with_nothing_removed() {
+    let _locks = locking();
+    let (files, state, path) = lab_host("stale-rank", None);
+    let text = std::fs::read_to_string(&path).expect("the configuration");
+    let own = format!("host.7={INSTANCE}\n");
+    let listed = text.replacen(&own, &format!("host.3=i-0aaaaaaaaaaaaaaa0\n{own}"), 1);
+    assert_ne!(listed, text, "the configuration holds its own owner line");
+    std::fs::write(&path, listed).expect("the configuration with a second owner host");
+    let config = path.to_str().expect("a path of text");
+    let table = tabled(&state);
+    let (status, ..) = invoked(&["init", "--config", config], Some(INSTANCE));
+    assert_eq!(status, Some(DONE), "init");
+    let signed = lab_unlocked_assignment(&state).expect("the assignment init signed");
+    assert_eq!(signed.fields().incarnation.get(), 2);
+    std::fs::write(&path, text).expect("the configuration with host 7 alone");
+    record(&state, Some(&mapping(DeviceKind::Ebs, 0x8061)));
+    std::fs::write(state.join("authority"), b"a local record").expect("the local record");
+    let before = snapshot([&files, &state]);
+    let other = "kestrike-owner: reset: the assignment that stands signs another incarnation than the \
+                 first attach entry's, which a seed binds\n";
+    let fresh = invoked(&["reset", "--config", config, "fresh"], Some(INSTANCE));
+    assert_eq!(fresh, (Some(FAILED), String::new(), other.to_owned()));
+    assert_eq!(
+        (table.opens(), table.calls(), table.keys().len()),
+        (1, (0, 0), 0),
+        "the table is opened and sent no request"
+    );
+    assert_eq!(snapshot([&files, &state]), before, "nothing is removed");
+    let (status, out, _) = invoked(&["reset", "--config", config], Some(INSTANCE));
+    assert_eq!(
+        (status, out.as_str()),
+        (Some(DONE), "reset: 1 entries removed\n")
+    );
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
 /// The premise of a lab takeover, what it is no evidence for, and the two
 /// limits of a lab pair's standby, written out.
 const PREMISE: &str = "both owner hosts held the volume's attachment from the start; the loss was a loss \
