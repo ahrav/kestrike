@@ -456,8 +456,8 @@ where
             said(
                 err,
                 format_args!(
-                    "part_bytes={part}: a read or a write above {part} bytes leaves as parts of {part} bytes, and \
-                     one queue pair holds {commands} commands"
+                    "part_bytes={part}: a read or a write above {part} bytes leaves as equal parts of at most {part} \
+                     bytes, a write near the volume's full rate of at most twice that, and one queue pair holds {commands} commands"
                 ),
             );
         }
@@ -626,11 +626,13 @@ where
                 late.set(Some(cause.to_string()));
             }
         };
+        // This build keeps no restart's request to retire: the intake refuses, and the request comes back in the
+        // incarnation's end.
         incarnate(
             (gate, standby),
             composition,
             now_us,
-            (vet, lane, opened),
+            (vet, lane, opened, |_| false),
             |owner: &mut Owner<'_, '_, '_, _, _, _>, duties: &Duties<'_, _, _, _>, now: u64| {
                 if now.saturating_sub(checked) < CHECK_US {
                     return None;

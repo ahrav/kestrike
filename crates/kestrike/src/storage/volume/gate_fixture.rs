@@ -402,7 +402,7 @@ pub(crate) struct Registry {
     pub(crate) entries: Vec<Registrant>,
     /// The reservation type byte a Report shows.
     pub(crate) rtype: u8,
-    /// Every reservation command submitted by any host double, in order.
+    /// Every reservation command submitted by any host double, in order, less the Reports while `leaves_reports` is set.
     pub(crate) log: Vec<ReservationCommand>,
     /// The pair of the host double that submitted each command of `log`, index for index.
     pub(crate) issuers: Vec<Pair>,
@@ -471,6 +471,11 @@ pub(crate) struct Registry {
     /// The commands other than a Report that the doubles still carry out with no completion delivered: the
     /// device executes the command and its answer never arrives.
     pub(crate) unanswered: usize,
+    /// While set, a Report is counted in `unlogged` and joins no `log`: a double answers one a turn, so a tenure of
+    /// minutes logs a million.
+    pub(crate) leaves_reports: bool,
+    /// The Reports submitted while `leaves_reports` was set.
+    pub(crate) unlogged: usize,
 }
 
 /// The test's handle on a [`Reserving`] driver's registry.
@@ -611,6 +616,8 @@ impl Default for Registry {
             behind: None,
             answered: 0,
             unanswered: 0,
+            leaves_reports: false,
+            unlogged: 0,
         }
     }
 }
@@ -671,10 +678,8 @@ impl Reserving {
 impl Registry {
     /// The Report commands submitted to the driver, answered or still pending.
     pub(crate) fn reports(&self) -> usize {
-        self.log
-            .iter()
-            .filter(|command| command.is_report())
-            .count()
+        let logged = self.log.iter().filter(|command| command.is_report());
+        self.unlogged + logged.count()
     }
 
     /// The Report commands the host double issuing as `issuer` submitted, answered or still pending.
@@ -1075,8 +1080,12 @@ unsafe impl Disk for Reserving {
             });
         }
         crate::instrument::unmeasured(|| {
-            registry.log.push(command);
-            registry.issuers.push(own);
+            if registry.leaves_reports && command.is_report() {
+                registry.unlogged += 1;
+            } else {
+                registry.log.push(command);
+                registry.issuers.push(own);
+            }
             self.pending.push_back((token, command, memory));
             let accepted = |device: &super::super::device::sim::SimControl| {
                 device.accepted(Operation::Read) + device.accepted(Operation::Write)
