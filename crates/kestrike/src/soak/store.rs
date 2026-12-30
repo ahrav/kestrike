@@ -2495,7 +2495,11 @@ impl<'l> RangesStore<'l> {
         Self { call_us, ..self }
     }
 
-    pub fn first_records(&self, ranges: &[(&str, Layout)], instance: &str) -> Result<(), String> {
+    pub fn first_records(
+        &self,
+        ranges: &[(&str, Layout)],
+        record: &Mappings,
+    ) -> Result<(), String> {
         if ranges.len() != usize::from(self.owners) {
             return Err(format!(
                 "soak store: {} ranges for {} owners",
@@ -2504,7 +2508,12 @@ impl<'l> RangesStore<'l> {
             ));
         }
         let unnamed = |what: &str| format!("soak store: {what:?} is no name that a record holds");
-        let instance = InstanceId::new(instance).ok_or_else(|| unnamed(instance))?;
+        let named = record.instance.as_str();
+        let instance = InstanceId::new(named).ok_or_else(|| unnamed(named))?;
+        let mapped = record.nvme.as_ref();
+        let reach = mapped
+            .map(reach)
+            .ok_or("soak store: the mappings record no volume")?;
         let page_cap = u32::try_from(page_len(INTERVALS)).map_err(|error| error.to_string())?;
         let page_cap = NonZeroU32::new(page_cap).ok_or("soak store: a page of no length")?;
         let mut absent = Vec::new();
@@ -2513,10 +2522,10 @@ impl<'l> RangesStore<'l> {
             let (mut client, (shard, ..)) = self.client(owner)?;
             match client.read::<ShardRecord>(Key::Shard(shard)) {
                 Ok(read) => {
-                    owned(read.value(), &volume, Reach::Instance).map_err(Unopened::text)?;
+                    owned(read.value(), &volume, reach).map_err(Unopened::text)?;
                 }
                 Err(StoreError::Absent) => {
-                    let record = first_record(shard, volume, Reach::Instance, page_cap);
+                    let record = first_record(shard, volume, reach, page_cap);
                     let own = (record.owner, ERA);
                     let first = first_volume((shard, volume), layout, own, Some(instance));
                     let left = match client.read::<VolumeRecord>(Key::Volume(volume)) {

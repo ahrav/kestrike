@@ -42,7 +42,7 @@ use kestrike::bind::{
     Custody, DeviceKind, HeldStart, Host, Metadata, NvmeBinding, OwnerBudgets, OwnerLock, Seating,
 };
 use kestrike::failover::assignment::Content;
-use kestrike::failover::records::{CoveragePage, NamedCheckpoint, Namespace, VolumeId};
+use kestrike::failover::records::{CoveragePage, Layout, NamedCheckpoint, Namespace, VolumeId};
 use kestrike::failover::report::Ended as Label;
 use kestrike::failover::restart::Check;
 use kestrike::failover::retire::Target;
@@ -76,8 +76,8 @@ use super::lines::{
     Counted, Last, Lines, Under, kept_panic, offered, panicked, quiet_panics, tell, tell_passes,
 };
 use super::start::{
-    Built, Seated, Start, Words, cleaned, closed, finished, guarded, held_under, left, mapped, on,
-    over, permits_format, settled,
+    Built, Seated, Start, Words, cleaned, closed, finished, first_records, guarded, held_under,
+    left, mapped, on, over, permits_format, settled,
 };
 use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{
@@ -1492,6 +1492,58 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
 /// The files of an ended start can stand behind a mark that a lift took away, as where that start's own lock was held.
 /// A start of one owner says that they stand and leaves them, whether the bit of a proof stands on their directory or
 /// not: they wait for the host's boot.
+#[test]
+fn a_first_start_of_one_owner_makes_its_two_records_behind_the_admission_and_makes_no_lost_one_again()
+ {
+    let start = tokens(include_str!("start.rs"));
+    let at = |run: &str| {
+        let run = tokens(run);
+        let found = start.windows(run.len()).position(|held| *held == run);
+        found.unwrap_or_else(|| panic!("{run:?} stands in the start"))
+    };
+    let call = "if let Err(refused) = first_records(lock, &mappings, first, config.store_call_us) { return \
+                short(refused); } let (lock, client, (shard, serving, _)) = match lab_client(";
+    assert_eq!(stands(&start, call), 1);
+    let (admitted, permitted) = (
+        "lock.admitted_binding(host, metadata)",
+        "permits_format(assignment.fields().content)",
+    );
+    assert!(at(admitted) < at(permitted) && at(permitted) < at(call));
+
+    let _locks = locking();
+    let (files, state, _) = lab_host("run-records", None);
+    let lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let mappings = lock.mappings().expect("the mappings");
+    let volume = VolumeId::new("vol-0123456789abcdef0").expect("the volume's name");
+    let layout = Layout {
+        units: 64,
+        slots: 3,
+        slot_units: 3,
+        entries: 64,
+    };
+    let made = || first_records(&lock, &mappings, (&volume, layout), 0);
+    let store = state.join("soak-store");
+    let records = || {
+        let read = |name: &str| std::fs::read(store.join(name)).ok();
+        [read("shard-1"), read("volume-vol-0123456789abcdef0")]
+    };
+    assert_eq!(made(), Ok(()));
+    let first = records();
+    assert!(first.iter().all(Option::is_some), "{first:?}");
+    assert_eq!(
+        (made(), records()),
+        (Ok(()), first),
+        "a later start writes none"
+    );
+    std::fs::remove_file(store.join("shard-1")).expect("the lost record");
+    let lost = made().expect_err("a lost record");
+    let named = "soak store: shard 1 is absent while the watermark holds its mark; ";
+    assert!(lost.starts_with(named), "{lost}");
+    assert_eq!(records()[0], None);
+    drop(lock);
+    removed([files, state]);
+}
+
 #[test]
 fn a_run_of_one_owner_leaves_the_files_of_an_earlier_start_whatever_a_lift_noted_on_them() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
