@@ -1690,8 +1690,8 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let _ = write!(
         line,
         " installed {} omitted {} expired {} failed-units {} unread-units {} suffix-damage {} suffix-tails {} \
-         suffix-dropped {} suffix-unread {} slot-superseded {} slot-withheld {} omitted-places {} failed-reads {} \
-         failed-read-units {}",
+         suffix-ends {} suffix-dropped {} suffix-unread {} slot-superseded {} slot-withheld {} omitted-places {} \
+         failed-reads {} failed-read-units {}",
         warm.installed,
         warm.omitted,
         warm.expired,
@@ -1699,6 +1699,7 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         warm.unread_units,
         warm.suffix_damage,
         warm.suffix_tails,
+        warm.suffix_ends,
         warm.suffix_dropped,
         warm.suffix_unread,
         warm.slot_superseded,
