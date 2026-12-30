@@ -110,9 +110,9 @@ fn the_leave_word_is_mutation_and_no_start_hands_it_to_its_unit() {
     );
     // The command reads the host, so its source holds that it takes the word.
     let source = include_str!("crash.rs");
-    let body = &source[source.find("\npub(crate) fn fill_command(").unwrap()..];
-    let body = &body[..body.find("\n}\n").unwrap()];
-    assert_eq!(body.matches("Given::read(var)?.leaving(var)?").count(), 1);
+    let from = source.find("\npub(crate) fn fill_command(").unwrap();
+    let body = &source[from..source.find("\nfn left(").unwrap()];
+    assert_eq!(body.matches(".leaving(var)").count(), 1);
 }
 
 /// A pass that left `idle` and came back to it ended, whether or not it published.
