@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 57 |
+| Revision | 58 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when its next incarnation reads its volume active and itself owner at `E > 0`, or its standby wait on that volume when it still reads the predecessor owner and itself standby after a takeover write; after a transfer write the target that reads itself owner on the active volume reaches its restart on rerun, or the withdrawn owner's transfer calls for one rerun if a view issued after the unknown outcome still names its tenure (the next incarnation reads its role again); a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md) while its request covers the record's tenure; on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again on a rerun as owner of the active volume at `E = 0`, continues a fresh acquisition on its own acknowledged bump to `E = 1` while that incarnation runs, or reaches its same-host restart on a new incarnation as owner of the active volume at `E > 0`; where step 3 cannot compare the held bump, the recorded owner's entry passes step 4's serving check; or step 3 records its later-tenure deviation and stops, or the procedure stops at the indicated handoff or escalation, including the [recovery blocker procedure](RB-blocker.md). The operator retries no write. |
 | Applies to / excludes | A restart's attempt bump or closing write, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write that the store client returned as unknown: its reply was lost or timed out, the store throttled it, or a later request of the same write was refused or not sent behind one that was throttled or had no answer. Excludes a write that the store client returned as refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)); a refusal of one request behind an earlier one of the same write is no such return. |
@@ -61,9 +61,9 @@ report file of a lab host, no entry this runbook reads exists before the change 
 with check `bump`, next `hold`, store class `unknown`, and holds. Nothing in the host or the reconciler runs the
 restart again: the rerun is the supervisor's, and no supervisor ships on this tree
 ([RB-activation](RB-activation.md)). The host agent latches the held incarnation's final status
-(HELD-RESTART-LATCH in `host/agent.rs`), through the next incarnation's `Starting` status for at most the restart grace: each host report seals one diagnostic entry for it, with `entries.phase`
+(HELD-RESTART-LATCH in `host/agent.rs`), through the next incarnation's `Starting` status for at most the restart grace: each host report that has room for it seals one diagnostic entry for it, with `entries.phase`
 held, `entries.ended` `held` and the refused recovery part, so `unknown-recovery-write` pages once for a fault that stands across reruns shorter than that grace
-where the agent takes each rerun's final status. The grace counts from the first `Starting` status labelled held
+where the agent takes each rerun's final status. In a report that holds 128 entries, the most one holds (`MAX_ENTRIES` in `failover/report.rs`), an entry that is missing shows nothing: read the next report. The grace counts from the first `Starting` status labelled held
 that the agent takes behind the latched status, or from the notice that the supervisor of a lab build gives its
 agent of a later incarnation's first status it refuses for its link version, where the agent takes that notice
 first (no default build gives one), and a rerun whose final status the agent does not take leaves

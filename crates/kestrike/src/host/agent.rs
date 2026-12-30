@@ -76,7 +76,8 @@
 //!   See `docs/DECISIONS.md` for entry selection and ordering.
 //! - HELD-RESTART-LATCH: the final status of a restart that ended held at a named check
 //!   ([`held_status`](super::recover::held_status)) latches for its volume, outside the freshness rule, and each
-//!   report seals its diagnostic entry while the latch stands; the entry seals from the latch alone and credits no
+//!   report that has room for it seals its diagnostic entry while the latch stands: the report's entry cap,
+//!   `MAX_ENTRIES`, can leave it out. The entry seals from the latch alone and credits no
 //!   owned role in the producer-missing gauge, since its process has ended. The final status of a bring-up held on
 //!   a refused warm load ([`held_load_status`](super::recover::held_load_status)) latches by the same rule, and its
 //!   entry, at the tenure its incarnation activated, seals and counts the same way. The latch clears on a later status of the

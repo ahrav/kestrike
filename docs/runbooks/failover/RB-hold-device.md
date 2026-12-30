@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 118 |
+| Revision | 119 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -54,7 +54,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   final status with the entry of that check, where its refusal names a record at `E` above 0 (`held_status` in
   `recover.rs`). The host agent seals that entry from its latch through the next incarnation's `Starting` status,
   for at most the restart grace (the host agent's HELD-RESTART-LATCH), so a fault that stands across reruns inside
-  that grace keeps one entry in every report and fires `hold-device` once. The grace counts from the first
+  that grace keeps one entry in every report that has room for it and fires `hold-device` once. The grace counts from the first
   `Starting` status labelled held that the agent takes behind the latched status, or from the notice that the
   supervisor of a lab build gives its agent of a later incarnation's first status it refuses for its link
   version, where the agent takes that notice first (no default build gives one), until the agent takes the next
@@ -63,9 +63,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   of them, because the cell replaced that status untaken or its hand-over was abandoned. The page fires again
   only where an accepted report of the host seals without the entry
   between the latch's end and the next final refusal the agent takes. Where no report seals in that gap, which a report period
-  longer than the gap allows, every report carries the entry and the page fires once, so a missing repeat page
+  longer than the gap allows, every report that has room for it carries the entry and the page fires once, so a missing repeat page
   does not show recovery. A sync that supports the latch no longer and an agent restart end the entry too, and so does, on a lab host, a `reset` or another cut that leaves the supervisor's record file shorter than its supervisor's own appends left it ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)), so a
-  report without the entry shows neither a rerun nor a cleared fault. The entry moves no health bit: where the record names a standby on another host, the bit reads false
+  report without the entry shows neither a rerun nor a cleared fault, and one that holds 128 entries, the most a report holds, can leave the entry out while the latch stands. The entry moves no health bit: where the record names a standby on another host, the bit reads false
   from the next incarnation's `Starting` status, or once the ended process is silent past the restart grace.
 - **Target proof:** the alarm's series (host, shard, volume) and the shard record naming that host owner of that
   active volume ([reading a store record](README.md#reading-a-store-record)). For the blocker: the shard of the row,
