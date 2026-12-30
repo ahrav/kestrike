@@ -200,7 +200,8 @@ pub enum FillFailure {
     OwnerUnavailable = 4,
     /// The publication had no clock sample.
     ClockUnavailable = 5,
-    /// A gate, a bounded exchange or the budget refused the publication.
+    /// A gate, a bounded exchange or the budget refused the publication, or the
+    /// tenure requires a suffix log that never opened.
     Contended = 6,
     /// The volume's buffers, command table or write budget refused the
     /// upload's writes.
