@@ -28,6 +28,7 @@ use crate::storage::{BufferArena, EngineBudget, HostShare, Slice, Storage};
 const DRIVE: &str = "vol-0123456789abcd";
 const CAPACITY: u64 = 5_625_000_000_000;
 const HUGEPAGE: u64 = 2 << 20;
+const NEXT_END: &str = "each other owner serves until its own next end and starts no more";
 
 fn entry(kind: DeviceKind, name: &str) -> NvmeBinding {
     NvmeBinding {
@@ -1323,12 +1324,17 @@ fn a_held_end_and_a_contained_panic_say_first_that_the_others_serve_then_the_ran
             "IOMMU",
         ),
     ] {
-        for line in [stays(5, 8, ground), unwound(5, 8, ground)] {
+        for (line, neighbours) in [
+            (stays(5, 8, false, ground), "the other owners serve on"),
+            (unwound(5, 8, false, ground), "the other owners serve on"),
+            (stays(5, 8, true, ground), NEXT_END),
+            (unwound(5, 8, true, ground), NEXT_END),
+        ] {
             let at = |words: &str| {
                 line.find(words)
                     .unwrap_or_else(|| panic!("{ground:?} lacks {words:?}: {line}"))
             };
-            let serves = at("the other owners serve on");
+            let serves = at(neighbours);
             let out = at("range 5 of the drive's 8 is out until this process starts again");
             let never = at("the owner starts no more in this process");
             let act = at("stop this process at its next planned restart");
@@ -1350,7 +1356,7 @@ fn a_held_end_and_a_contained_panic_say_first_that_the_others_serve_then_the_ran
         (Ground::Iommu, Ground::Files, Ground::Iommu),
         "a plan that admits no host without an IOMMU stands on the IOMMU"
     );
-    let next = stays(0, 2, Ground::Files);
+    let next = stays(0, 2, false, Ground::Files);
     assert!(
         next.ends_with("its next start proves the device quiet or asks for a reboot"),
         "{next}"

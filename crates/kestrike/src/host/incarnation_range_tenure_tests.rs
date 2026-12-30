@@ -143,7 +143,7 @@ fn parks_its_own_owner_alone(name: &str, fault: Fault) {
         );
         let last = several::still(0, 2, Some(holds), Ground::Iommu);
         assert_eq!(run.said.last(), Some(&last), "{:?}", run.said);
-        let stays = several::stays(0, 2, Ground::Iommu);
+        let stays = several::stays(0, 2, lost, Ground::Iommu);
         assert_eq!(run.said.iter().filter(|line| **line == stays).count(), 1);
         assert_eq!(
             run.said

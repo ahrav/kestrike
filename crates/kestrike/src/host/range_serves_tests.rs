@@ -27,7 +27,7 @@ use crate::host::plan::INTERVALS;
 use crate::host::plan::tests::{cpus, shared_by};
 use crate::host::several::{
     Frame, Frames, Ground, Lends, Parts, Places, Ranged, Road, Serves, Several, close, guarded,
-    road, stays,
+    road, stays, unstarted,
 };
 use crate::host::several_start::Cards;
 use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms};
@@ -543,7 +543,7 @@ fn an_owner_whose_card_shows_no_reset_ends_held_and_its_neighbour_serves_on() {
             let ended = now
                 .said
                 .iter()
-                .any(|line| *line == stays(1, 2, Ground::Iommu));
+                .any(|line| *line == stays(1, 2, true, Ground::Iommu));
             if ended && beside.get().is_none() {
                 beside.set(Some(now.served(0)));
             }
@@ -621,6 +621,45 @@ fn an_owner_whose_store_cycle_is_not_whole_starts_no_more_and_its_neighbour_serv
             seen.said.iter().filter(starts).count(),
             1,
             "{:#?}",
+            seen.said
+        );
+    });
+}
+
+#[test]
+fn an_owner_in_its_backoff_when_a_neighbour_s_port_is_lost_is_named_once_as_starting_no_more() {
+    let name =
+        "an_owner_in_its_backoff_when_a_neighbour_s_port_is_lost_is_named_once_as_starting_no_more";
+    in_a_child(name, || {
+        let world = World {
+            deaf: Some(0),
+            ..World::over(5, [Content::Format, Content::Incarnation(9)])
+        };
+        let seen = run(&world, |now| {
+            let refused = |line: &&String| line.starts_with("owner 1: its start is refused: ");
+            if now.served(0) > 0 && now.said.iter().filter(refused).count() == 2 {
+                now.words[0].store(true, Ordering::Release);
+            }
+            false
+        });
+        assert_eq!(
+            (seen.over, &seen.held[..], seen.released),
+            (Over::Done, &[0][..], false),
+            "{:#?}",
+            seen.said
+        );
+        let named = unstarted(1, 0);
+        let lines = seen.said.iter().filter(|line| **line == named).count();
+        assert_eq!(
+            (
+                lines,
+                seen.said
+                    .iter()
+                    .filter(|line| line.contains(" starts on range "))
+                    .count()
+            ),
+            (1, 3),
+            "owner 1 waits for its third start when owner 0 loses its port: {:#?}",
             seen.said
         );
     });

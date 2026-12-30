@@ -356,12 +356,19 @@ impl Ground {
     }
 }
 
-pub fn stays(owner: usize, owners: usize, ground: Ground) -> String {
+fn others(lost: bool) -> &'static str {
+    match lost {
+        true => "each other owner serves until its own next end and starts no more",
+        false => "the other owners serve on",
+    }
+}
+
+pub fn stays(owner: usize, owners: usize, lost: bool, ground: Ground) -> String {
     format!(
         "owner {owner} ended with a device of its registration not proven stopped or with its teardown \
-         past its deadline: the other owners serve on, and range {owner} of the drive's {owners} is out \
-         until this process starts again; its arena stays mapped and the owner starts no more in this \
-         process; {}",
+         past its deadline: {}, and range {owner} of the drive's {owners} is out until this process \
+         starts again; its arena stays mapped and the owner starts no more in this process; {}",
+        others(lost),
         ground.act()
     )
 }
@@ -373,11 +380,12 @@ pub fn unstarted(owner: usize, by: usize) -> String {
     )
 }
 
-pub fn unwound(owner: usize, owners: usize, ground: Ground) -> String {
+pub fn unwound(owner: usize, owners: usize, lost: bool, ground: Ground) -> String {
     format!(
-        "owner {owner} unwound outside its tenure: the other owners serve on, and range {owner} of the \
-         drive's {owners} is out until this process starts again; what its frame left mapped or \
-         registered is not known, so the owner starts no more in this process; {}",
+        "owner {owner} unwound outside its tenure: {}, and range {owner} of the drive's {owners} is out until this \
+         process starts again; what its frame left mapped or registered is not known, so the owner \
+         starts no more in this process; {}",
+        others(lost),
         ground.act()
     )
 }
@@ -418,6 +426,20 @@ struct Watched<'w, H> {
     holder: H,
     closing: &'w Cell<bool>,
     said: &'w dyn Fn(String),
+    behind: &'w Behind,
+}
+
+struct Behind {
+    lost: OnceLock<usize>,
+    told: Vec<AtomicBool>,
+}
+
+impl Behind {
+    fn line(&self, at: usize) -> Option<String> {
+        let by = self.lost.get().filter(|by| **by != at)?;
+        let first = !self.told[at].swap(true, Ordering::AcqRel);
+        first.then(|| unstarted(at, *by))
+    }
 }
 
 impl<H: Holding> Holding for Watched<'_, H> {
@@ -454,6 +476,12 @@ impl<H: Holding> Holding for Watched<'_, H> {
         (self.said)(unmapped(range, waited_us / 1_000_000));
     }
 
+    fn unstarted(&mut self, range: usize) {
+        if let Some(line) = self.behind.line(range) {
+            (self.said)(line);
+        }
+    }
+
     fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
         self.holder.ended_proof(range)
     }
@@ -479,7 +507,10 @@ where
         park,
     } = owners;
     let running: Vec<AtomicBool> = ranges.iter().map(|_| AtomicBool::new(false)).collect();
-    let lost = OnceLock::new();
+    let behind = Behind {
+        lost: OnceLock::new(),
+        told: ranges.iter().map(|_| AtomicBool::new(false)).collect(),
+    };
     let (closing, read) = (Cell::new(false), Cell::new(0_u64));
     let mut clock = || {
         read.set(now_us());
@@ -507,6 +538,7 @@ where
             holder,
             closing: &closing,
             said,
+            behind: &behind,
         },
         ranges,
         policy,
@@ -522,7 +554,9 @@ where
         running[at].store(false, Ordering::Release);
         let (ending, line) = match ending {
             Ok(ending) => {
-                let line = ending.held.then(|| stays(at, ranges.len(), ground));
+                let line = ending
+                    .held
+                    .then(|| stays(at, ranges.len(), ending.lost, ground));
                 (ending, line)
             }
             Err(_) => {
@@ -536,18 +570,19 @@ where
                     lost: !owner.port_stopped(at),
                     done: false,
                 };
-                (ending, Some(unwound(at, ranges.len(), ground)))
+                let line = unwound(at, ranges.len(), ending.lost, ground);
+                (ending, Some(line))
             }
         };
         // The loss stands ahead of its line, so an owner that ends behind the line names the port.
         if ending.lost {
-            let _ = lost.set(at);
+            let _ = behind.lost.set(at);
         }
         if let Some(line) = line {
             said(line);
         }
-        if let Some(by) = lost.get().filter(|by| **by != at) {
-            said(unstarted(at, *by));
+        if let Some(line) = behind.line(at) {
+            said(line);
         }
         ending
     })?;

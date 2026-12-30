@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 108 |
+| Revision | 109 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -1102,9 +1102,20 @@ No shipped program starts several owners over one drive. This section states wha
 
 An owner whose end gave no proof that its network function or its range of the drive stopped is held: it starts no
 more in that process (`Ending::held` in `host/owners.rs`). Its function keeps bus mastering and can still write the
-owner's memory, which stays mapped and counted. The other owners of the drive serve on.
+owner's memory, which stays mapped and counted.
 
-- Leave the process running while the others serve. A restart ends every owner of the drive.
+What the end left decides how long the other owners serve:
+
+- Where the network function showed its stop and the range alone did not, the other owners of the drive serve on, and
+  each starts again behind an end of its own.
+- Where the network function showed no stop, each other owner serves until its own next end and starts no more in the
+  process (`Ending::lost`). An owner that waits for its next start at that moment starts no more either. One line for
+  each such owner reads `owner <n> ended and starts no more: the port of owner <k> is not proven stopped`, with owner
+  k the one whose function showed no stop. Once the last of them has ended, a line that opens
+  `every owner of this process has ended` names what each held owner still holds, and the process ends as
+  [the table below](#an-owner-that-prints-no-stop-is-shown-of) states for its host.
+
+- Leave the process running while an owner of it serves. A restart ends every owner of the drive.
 - Release nothing and bind nothing in the root or in any `owner.<k>` while the process runs. The process holds each
   function's VFIO group, and a release ends `VfioInUse`.
 - Ask for the reboot as [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) does. It takes every owner of

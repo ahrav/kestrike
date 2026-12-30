@@ -1905,7 +1905,7 @@ fn listed(case: &str, lost: Option<usize>) {
             },
         ) => {
             assert_eq!(named, [owner]);
-            let line = crate::host::several::stays(owner, 2, Contained::Files);
+            let line = crate::host::several::stays(owner, 2, false, Contained::Files);
             assert!(
                 told.contains(&line),
                 "the held end says that the neighbour serves, which range is out and the act of a listed host: {told:?}"
