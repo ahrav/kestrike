@@ -236,6 +236,14 @@ pub enum RekeyError {
     Keys(KeyError),
 }
 
+/// The rule of a re-key on the endpoint's request table: `Busy` with `census` while any request is active or draining.
+pub(super) fn quiescent(census: RequestCensus) -> Result<(), RekeyError> {
+    match census.live() {
+        0 => Ok(()),
+        _ => Err(RekeyError::Busy { census }),
+    }
+}
+
 /// The sessions of one endpoint with its fixed peers.
 pub struct Sessions {
     role: Role,
@@ -961,9 +969,7 @@ impl Sessions {
             nonce, [0; 16],
             "a boot nonce comes from `nonce_from`, which refuses zero"
         );
-        if census.live() > 0 {
-            return Err(RekeyError::Busy { census });
-        }
+        quiescent(census)?;
         ring.replace(entries, key_epoch).map_err(RekeyError::Keys)?;
         for state in &mut self.peers {
             state.pending = None;
