@@ -834,7 +834,8 @@ For the shard of each role, the named host:
    the record in that state. The record reads so where `kestrike-record` prints `state: fresh`,
    `source: provisioned`, `lineage: none`, `modification: none`, `fence: 0`, `pairs: 0`, `next: 1` and
    `events: 1`, with that event an `attach` of `seq 0`, under a layout that the floor admits
-   (`Layout::check_floor`). For a shard of shared reach that survey sets the debt on that host, and nothing the
+   (`Layout::check_floor`). For a shard of shared reach that survey sets the debt on that host where the loop
+   holds no entry of the volume for that host, and nothing the
    loop reads or writes later moves it; for a shard of single reach no survey sets a debt, and the count stands
    as an upper bound. A
    survey has read it so where two reads of yours show the record the same and, between them, you read a
@@ -868,7 +869,13 @@ For the shard of each role, the named host:
    show the host the loop charges, since the loop sets a debt by the record only where it reads the shard's
    records: count such a shard as this item states for it below. The loop starts the
    debt when it writes that event, and, for a shard of shared reach, when one of its surveys reads the record
-   as the first case states while the loop holds no debt of the volume on that event's host.
+   as the first case states while the loop holds no entry of the volume for that event's host.
+   For a shard of shared reach it keeps the entry of a debt that has ended while its surveys still read a
+   pending receipt that names the volume and the record as the first case states, or leave the shard's records
+   unread, so a later survey of the same run starts no second debt by that record, and the count of one debt
+   stands as an upper bound. Its own write of that event, where it commits or can still commit, starts a debt
+   over an entry of the same host as well. Behind a restart it holds no entry, so its survey or its restart
+   read can start the debt again.
    It ends the debt, and charges the host nothing for it from then on, at the first of four: the second
    of two reports of the host from one boot, the second of a later sequence, each with a known
    `headroom.attachments` gauge and an entry of the volume; the second of two volume listings that both omit the
