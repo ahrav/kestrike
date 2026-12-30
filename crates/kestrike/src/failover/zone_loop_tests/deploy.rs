@@ -10486,5 +10486,86 @@ fn an_admitted_transfer_s_copy_waits_while_no_host_can_complete_on_the_shard_rec
     assert_eq!((zone.unreleased(), zone.requests().len()), (1, 1));
 }
 
+#[test]
+fn a_gate_of_a_narrow_writer_admits_a_restart_over_a_record_past_its_own_last_lsn() {
+    use super::wide_record::{NARROW_END, chain_ending_at};
+    use crate::failover::restart::{self, Check};
+    use crate::failover::rollout::{Authorization, Release, Wave};
+    let _narrow = crate::storage::store_tests::narrow_writer();
+    let writing = |writes: (u32, u32)| {
+        let current = FormatSet::current();
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[Family::ShardRecord.position()] = Versions {
+            reads: (2, 7),
+            writes,
+        };
+        FormatSet::new(rows).unwrap()
+    };
+    let held = (State::Held, Some(Reason::Incompatible), 0);
+    let admitted = (State::Admitting, None, 1);
+    for (standby_build, answer) in [(OLD, held), (NEW, admitted)] {
+        let mut cell = Actuated::new(6, 1);
+        cell.run_until(240, Actuated::designated);
+        chain_ending_at(&cell, NARROW_END + 1);
+        let record = cell.shard(1);
+        let layout = cell.volume(1).layout;
+        assert!(matches!(
+            restart::completable(&record, &layout),
+            Err(Check::PastLimit(_))
+        ));
+        assert_eq!(restart::record_fits(&record, &layout), Ok(()));
+        let standby = record.standby.expect("a designated standby").get();
+        for number in 1..=cell.fixture.hosts {
+            cell.fixture.digests.insert(number, OLD);
+        }
+        cell.fixture.digests.insert(standby, standby_build);
+        let gate = StandbyGate::qualified();
+        let opened = cell.zone.open_served(&gate, gate_bounds(), deadline(), 100);
+        assert_eq!(opened, Ok(()));
+        assert_eq!(
+            cell.zone
+                .rebuild_deploy(Vec::new(), Vec::new(), None, cell.now_us),
+            Some(Ok(()))
+        );
+        let color = (cell.fixture.directory().hosts().iter())
+            .find(|entry| entry.host == record.owner)
+            .unwrap()
+            .placement
+            .color;
+        let start = Command::Start {
+            order: mint(),
+            authorization: Authorization {
+                wave: Wave { zone: ZONE, color },
+                target: NEW,
+                until_us: u64::MAX,
+            },
+            release: Release {
+                id: 1,
+                target: NEW,
+                configuration: [0x22; 32],
+                policy: 1,
+                colors: vec![color],
+                formats: vec![(OLD, writing((2, 4))), (NEW, writing((2, 7)))],
+            },
+        };
+        cell.zone.phased(start).unwrap();
+        let waits = |number: u64| match number == standby {
+            true => vec![VolumeEntry {
+                shard: record.shard,
+                named: Some(true),
+                phase: Some(Phase::Standby),
+                ..bare(record.active.as_str(), RecordedRole::Standby)
+            }],
+            false => Vec::new(),
+        };
+        let survey = cell.survey_of(waits);
+        cell.actuate(&survey);
+        let outcome = cell.zone.deployed().unwrap();
+        assert_eq!(outcome.decisions, [Decision::Accepted]);
+        let read = (outcome.state, outcome.reason, outcome.admitted.len());
+        assert_eq!(read, answer, "the standby's build writes {standby_build:?}");
+    }
+}
+
 #[path = "deploy_pair.rs"]
 mod pair;
