@@ -9648,5 +9648,32 @@ fn a_fill_that_a_refused_publication_ended_takes_no_lend_and_sends_no_command() 
     drop(packets);
 }
 
+#[test]
+fn a_fill_that_a_refused_publication_ended_counts_no_piece() {
+    use super::publication::Kept;
+    let (storage, buffers) = sixteen_chunk_storage();
+    let (mut dev, mut fill, payload, packets, _pieces) =
+        sixteen_begun(&storage, &buffers, 36, SIXTEEN.0);
+    let first = fill.lends(&dev.volume).unwrap();
+    let mut kept = Kept::Nothing;
+    let refused = fill.publish_keeping(
+        &mut dev.volume,
+        (u64::MAX, None),
+        TRIES,
+        &mut budget(),
+        &mut kept,
+    );
+    assert!(
+        refused.err() == Some(FillPublishError::Incomplete) && kept == Kept::Nothing,
+        "premise: a fill with one piece owed refuses its publication and ends"
+    );
+    let checksum = Crc32c::detect().checksum(&payload[..first]);
+    assert!(
+        !fill.verified(0, checksum),
+        "the ended fill counts no piece"
+    );
+    drop(packets);
+}
+
 #[path = "writable_parts_tests.rs"]
 mod parts;
