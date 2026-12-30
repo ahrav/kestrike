@@ -434,7 +434,7 @@ fn a_settled_listing_run_ends_at_its_first_run_that_fails_and_starts_no_further_
     let read = |failing: &str, run: &str| {
         let noted = scratch.join(format!("{failing}-{run}"));
         let path = noted.to_str().expect("premise: the scratch path is UTF-8");
-        let args = ["-c", COUNTED, "ip", path, run, failing];
+        let args = ["-c", COUNTED, "ip", path, run, failing, "-batch", "-"];
         let answer = (SysfsKernel.start_settled_listing("sh", &args, None))
             .and_then(|started| started.feed("route show\n").finish())
             .map_err(|error| error.kind());
@@ -466,6 +466,92 @@ fn a_settled_listing_run_ends_at_its_first_run_that_fails_and_starts_no_further_
         "(the answer, the tool's runs) for the sentence, the status and the byte on the first and \
          on the second run, and for a tool that fails on none"
     );
+    assert_eq!(children(), before, "each tool is reaped");
+    fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
+}
+
+/// A settled listing run starts a program that holds no `-batch -` once
+/// for each command of its input, the command's words behind the
+/// program's arguments and nothing on its standard input, and a run's
+/// output is those processes' outputs in the commands' order. The
+/// stand-in notes its start, prints its arguments behind the notes' path
+/// and then the count of bytes its standard input held. Fed a capture's
+/// three IPv4 commands it is started three times a run, six times for
+/// the two runs that settle, none of them at the settled run's own
+/// start, and each start reads an empty input. A runner that fed the
+/// commands to one process would print one line of arguments and the
+/// input's length.
+///
+/// A process that fails ends the read, and none is started behind it:
+/// with the second command failing, the read fails behind two starts.
+///
+/// The same stand-in under arguments that end in `-batch -` is one
+/// process a run, started with the settled run and fed the whole input,
+/// as a capture's IPv6 program is.
+///
+/// A run of a program with no batch that is dropped ahead of its feed, or
+/// behind its feed and ahead of its finish, has started no process.
+#[test]
+fn a_settled_listing_run_of_a_program_with_no_batch_starts_one_process_a_command() {
+    const ARGUMENTS: &str = "echo run >> \"$1\"; shift; \
+         case \"$*\" in *fail*) exit 3 ;; esac; \
+         printf '%s|' \"$@\"; echo; fed=$(cat; echo x); echo \"$(( ${#fed} - 1 ))\"";
+    const COMMANDS: &str = "route show table all dev ens6 \nroute show table all \nrule show \n";
+    let scratch = std::env::temp_dir().join(format!("settled-commands-{}", std::process::id()));
+    fs::create_dir_all(&scratch).expect("premise: the scratch directory is made");
+    let before = children();
+    let read = |name: &str, options: &[&str], input: &str| {
+        let noted = scratch.join(name);
+        let path = noted.to_str().expect("premise: the scratch path is UTF-8");
+        let args: Vec<&str> = ["-c", ARGUMENTS, "ip", path]
+            .into_iter()
+            .chain(options.iter().copied())
+            .collect();
+        let started = (SysfsKernel.start_settled_listing("sh", &args, None))
+            .expect("premise: the settled run starts");
+        let at_the_start = children().len() - before.len();
+        let answer = started.feed(input).finish().map_err(|error| error.kind());
+        (at_the_start, answer, noted_runs(&noted))
+    };
+    let one = "-4|-o|route|show|table|all|dev|ens6|\n0\n\
+               -4|-o|route|show|table|all|\n0\n\
+               -4|-o|rule|show|\n0\n";
+    assert_eq!(
+        read("commands", &["-4", "-o"], COMMANDS),
+        (0, Ok(one.to_owned()), Some(6)),
+        "a program with no batch: (processes behind the start, the answer, the tool's starts)"
+    );
+    assert_eq!(
+        read(
+            "failing",
+            &["-4", "-o"],
+            "route show \nrule fail \nrule show \n"
+        ),
+        (0, Err(io::ErrorKind::Other), Some(2)),
+        "a second command that fails: (processes behind the start, the answer, the tool's starts)"
+    );
+    let batch = format!("-6|-batch|-|\n{}\n", COMMANDS.len());
+    assert_eq!(
+        read("batch", &["-6", "-batch", "-"], COMMANDS),
+        (1, Ok(batch), Some(2)),
+        "a batch: (processes behind the start, the answer, the tool's starts)"
+    );
+    for fed in [false, true] {
+        let noted = scratch.join(format!("dropped-{fed}"));
+        let path = noted.to_str().expect("premise: the scratch path is UTF-8");
+        let args = ["-c", ARGUMENTS, "ip", path, "-4", "-o"];
+        let started = (SysfsKernel.start_settled_listing("sh", &args, None))
+            .expect("premise: the settled run starts");
+        match fed {
+            true => drop(started.feed(COMMANDS)),
+            false => drop(started),
+        }
+        assert_eq!(
+            (children() == before, noted_runs(&noted)),
+            (true, None),
+            "a run dropped unfinished, fed {fed}: (no process is left, the tool's starts)"
+        );
+    }
     assert_eq!(children(), before, "each tool is reaped");
     fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
 }
@@ -587,7 +673,7 @@ fn a_settled_listing_run_takes_its_census_in_its_feed_and_behind_each_run() {
                 reading(taken.get() - 1)
             });
             let kernel = SysfsKernel;
-            let args = ["-c", tool, "ip", path, gate];
+            let args = ["-c", tool, "ip", path, gate, "-batch", "-"];
             let started = (kernel.start_settled_listing("sh", &args, Some(census)))
                 .expect("premise: the tool starts");
             let from = Instant::now();

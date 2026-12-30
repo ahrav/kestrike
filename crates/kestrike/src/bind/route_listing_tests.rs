@@ -165,6 +165,38 @@ fn a_capture_s_ipv6_read_of_iproute2_6_2_0_and_6_10_0_is_three_json_arrays_of_on
     assert_eq!(began, [first], "one process read the three listings");
 }
 
+/// A capture's IPv4 program holds no batch. `ip` asks the kernel for a
+/// strict route listing, which walks no route's cached exceptions, only
+/// for a command of its arguments, so the program is started as
+/// `ip -4 -o` alone, and its listings, the device's routes, every route
+/// of the host and the rules, are its three commands in that order, each
+/// a process's of the system kernel. A capture whose IPv4 program was a
+/// batch, in whole or for its rules alone, would start `ip` under
+/// `-batch`.
+#[test]
+fn a_capture_s_ipv4_read_is_three_commands_of_a_program_that_holds_no_batch() {
+    let (fixture, kernel) = host6();
+    let state = fixture.host.net_state(&kernel, "ens6");
+    assert!(state.is_ok(), "{state:?}");
+    let starts = kernel.starts.borrow();
+    let started: Vec<&String> = (starts.iter())
+        .filter(|start| start.starts_with("ip -4"))
+        .collect();
+    assert_eq!(started, ["ip -4 -o"]);
+    let runs = kernel.runs.borrow();
+    let ipv4: Vec<&String> = (runs.iter())
+        .filter(|run| run.starts_with("ip -4"))
+        .collect();
+    assert_eq!(
+        ipv4,
+        [
+            "ip -4 -o route show table all dev ens6",
+            "ip -4 -o route show table all",
+            "ip -4 -o rule show"
+        ]
+    );
+}
+
 /// A name holds its text whole. A device named `nexthop`, `dev`, `metric`
 /// or `table` and a program's annotation that spells a next hop on the
 /// ENI are each one string of one member: a route of such a device, and a

@@ -392,7 +392,7 @@ impl Torn {
         let noted = noted
             .to_str()
             .expect("premise: the fixture's path is UTF-8");
-        let args = ["-c", TORN, "ip", noted, self.line, self.runs];
+        let args = ["-c", TORN, "ip", noted, self.line, self.runs, "-batch", "-"];
         match settled {
             true => RUNNER.start_settled_listing("sh", &args, None),
             false => RUNNER.start_listing("sh", &args, None),
@@ -441,7 +441,9 @@ impl Torn {
             None => without(listing, self.line),
         };
         fs::write(&torn, replaced).expect("premise: the torn arrays are written");
-        let args = ["-c", TORN6, "ip", &noted, &whole, &torn, self.runs];
+        let args = [
+            "-c", TORN6, "ip", &noted, &whole, &torn, self.runs, "-batch", "-",
+        ];
         match settled {
             true => RUNNER.start_settled_listing("sh", &args, census),
             false => RUNNER.start_listing("sh", &args, None),
@@ -2878,7 +2880,7 @@ fn settled_answer(runs: &[&str], census: Option<Box<Census<'_>>>) -> (io::Result
             .to_owned()
     };
     let (noted_at, printed_at) = (text(&noted), text(&printed));
-    let args = ["-c", SCRIPTED, "ip", &noted_at, &printed_at];
+    let args = ["-c", SCRIPTED, "ip", &noted_at, &printed_at, "-batch", "-"];
     let answer = (RUNNER.start_settled_listing("sh", &args, census))
         .expect("premise: the stand-in starts")
         .feed(SHOWS6)
