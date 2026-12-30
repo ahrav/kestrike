@@ -8,6 +8,7 @@ use super::{
 use crate::host::Exit;
 use crate::host::config::Config;
 use crate::host::recover::Role;
+use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 use crate::net::{FragmentGeometry, GET_WINDOW, Kind, UploadOutcome};
 use crate::storage::CacheVersion;
 
@@ -34,9 +35,10 @@ impl Uploaded {
     }
 }
 
-/// One client uploads an object of `body` bytes. A datagram of port `p` arrives `lag[p]` rounds late, and port
-/// `dead` loses each of its datagrams. The client polls until it has sent every datagram that is due in a round.
-fn uploaded(body: usize, lag: [u64; 8], dead: Option<u16>) -> Uploaded {
+/// One client uploads an object of `body` bytes. A datagram of port `p` arrives `lag[p]` rounds late, port `dead`
+/// loses each of its datagrams, and the first send of each fragment of `lost` is lost. The client polls until it has
+/// sent every datagram that is due in a round.
+fn uploaded(body: usize, lag: [u64; 8], dead: Option<u16>, lost: std::ops::Range<u32>) -> Uploaded {
     let config = Config {
         endpoint: crate::net::owner_tests::OWNER.endpoint,
         volume_iops: Some(32_000),
@@ -59,7 +61,13 @@ fn uploaded(body: usize, lag: [u64; 8], dead: Option<u16>) -> Uploaded {
         }
         let client = &mut round.clients[0];
         if rounds == BEGIN {
-            round.nets[0].borrow_mut().part_flows(lag, dead);
+            let data = Selector::All(vec![Selector::Kind(Kind::PutData), Selector::Toward(1)]);
+            let rule = Rule::new(data, Effect::Drop).window(lost.start, lost.len() as u32);
+            let chain = Chain::new(vec![rule], &[1], &MANIFEST);
+            let mut net = round.nets[0].borrow_mut();
+            net.set_rules(chain.expect("a chain within the manifest"));
+            net.part_flows(lag, dead);
+            drop(net);
             let begun = client.put(object_key(1), CacheVersion(0), round.now, 2_000_000);
             id = Some(begun.expect("an active session"));
         }
@@ -102,7 +110,7 @@ fn uploaded(body: usize, lag: [u64; 8], dead: Option<u16>) -> Uploaded {
 #[test]
 fn an_upload_of_31_fragments_leaves_over_eight_ports_and_is_sent_once_where_the_flows_reorder_it() {
     for lag in [[0; 8], [0, 4, 1, 3, 2, 4, 0, 3], [3, 0, 0, 0, 0, 0, 0, 0]] {
-        let seen = uploaded(LARGEST, lag, None);
+        let seen = uploaded(LARGEST, lag, None, 0..0);
         assert_eq!(seen.outcome, Some(UploadOutcome::Published), "{lag:?}");
         for index in 0..31 {
             let own = (index % 8) as u16;
@@ -117,7 +125,7 @@ fn an_upload_of_31_fragments_leaves_over_eight_ports_and_is_sent_once_where_the_
 #[test]
 fn an_upload_whose_flow_is_dead_is_published_by_resends_from_the_next_port() {
     for dead in 1..8_u16 {
-        let seen = uploaded(LARGEST, [0; 8], Some(dead));
+        let seen = uploaded(LARGEST, [0; 8], Some(dead), 0..0);
         assert_eq!(seen.outcome, Some(UploadOutcome::Published), "port {dead}");
         for index in (0..31).filter(|index| index % 8 == u32::from(dead)) {
             let ports = seen.ports(index);
@@ -132,7 +140,7 @@ fn an_upload_whose_flow_is_dead_is_published_by_resends_from_the_next_port() {
 
 #[test]
 fn an_upload_of_one_fragment_leaves_whole_from_its_slot_s_port() {
-    let seen = uploaded(8_192, [0, 9, 9, 9, 9, 9, 9, 9], None);
+    let seen = uploaded(8_192, [0, 9, 9, 9, 9, 9, 9, 9], None, 0..0);
     assert_eq!(seen.outcome, Some(UploadOutcome::Published));
     let whole = [
         (Kind::PutBegin, 0, 0),
@@ -140,4 +148,29 @@ fn an_upload_of_one_fragment_leaves_whole_from_its_slot_s_port() {
         (Kind::PutData, 0, 0),
     ];
     assert_eq!(seen.left, whole);
+}
+
+/// Below nine fragments, and among the last eight, no later fragment of a lost one's port exists.
+#[test]
+fn a_lost_fragment_goes_again_alone() {
+    let one = |at: u32| at..at + 1;
+    for (count, losses) in [
+        (3, vec![one(0), one(1), one(2), 0..2]),
+        (9, vec![one(0), one(4), one(8), 1..3]),
+        (30, vec![one(0), one(12), one(22), one(29), 26..28]),
+    ] {
+        for lost in losses {
+            let seen = uploaded(count * 8_192 - 1_000, [0; 8], None, lost.clone());
+            assert_eq!(
+                seen.outcome,
+                Some(UploadOutcome::Published),
+                "{lost:?} of {count}"
+            );
+            let sends: Vec<usize> = (0..count as u32).map(|at| seen.ports(at).len()).collect();
+            let once: Vec<usize> = (0..count as u32)
+                .map(|at| 1 + usize::from(lost.contains(&at)))
+                .collect();
+            assert_eq!(sends, once, "{lost:?} of {count}");
+        }
+    }
 }

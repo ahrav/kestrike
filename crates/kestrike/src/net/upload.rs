@@ -213,6 +213,8 @@ pub struct Upload {
     /// The count starts at admission and resets on prepare, READY, ACK, PUT AUTHORITY matching the upload's serial in `Prepared`, full receipt or cancel. It counts staged control frames, including the first send, and subtracts frames the transport leaves untaken. Its 64-bit width accommodates the first send plus `u32::MAX` resends.
     sends: u64,
     retry_us: u64,
+    /// The least end of a gap's wait among the held fragments, or `u64::MAX`.
+    gap_us: u64,
     deadline_us: u64,
     outcome: Option<UploadOutcome>,
 }
@@ -327,7 +329,9 @@ impl Upload {
     fn timer(&self) -> Option<u64> {
         match self.outcome {
             Some(_) => None,
-            None if self.waits() && !self.due => Some(self.retry_us.min(self.deadline_us)),
+            None if self.waits() && !self.due => {
+                Some(self.retry_us.min(self.gap_us).min(self.deadline_us))
+            }
             None => Some(self.deadline_us),
         }
     }
@@ -384,8 +388,10 @@ pub struct SourceSlot<'a> {
     /// Neighbors in the holder's chain; `next` alone links a free slot into the free list.
     prev: Option<u32>,
     next: Option<u32>,
-    /// The time before which a receipt mask naming this fragment as a hole resends nothing.
+    /// The time before which a receipt mask naming this fragment as a hole resends nothing, unless it shows a loss while `gap` is set.
     guard_us: u64,
+    /// Whether `guard_us` ends a gap's wait. The fragment is due from then on.
+    gap: bool,
     /// Whether the held fragment waits for a send.
     due: bool,
     /// The sends that took the held fragment's frame, at most `u8::MAX`.
@@ -404,6 +410,7 @@ impl<'a> SourceSlot<'a> {
             prev: None,
             next: None,
             guard_us: 0,
+            gap: false,
             due: false,
             sends: 0,
             crc: 0,
@@ -412,6 +419,18 @@ impl<'a> SourceSlot<'a> {
 
     pub(super) fn crc(&self) -> u32 {
         self.crc
+    }
+
+    fn repeat(&mut self, now_us: u64, retry_us: u64) {
+        self.due = true;
+        self.gap = false;
+        self.guard_us = now_us.saturating_add(retry_us);
+    }
+
+    fn end_gap(&mut self) {
+        if std::mem::take(&mut self.gap) {
+            self.guard_us = 0;
+        }
     }
 
     /// The sends of the held fragment ahead of the one that took it last.
@@ -669,6 +688,7 @@ impl<'a> UploadCore<'a> {
                 handed: false,
                 sends: 0,
                 retry_us: now_us,
+                gap_us: u64::MAX,
                 deadline_us: now_us.saturating_add(wait_us),
                 outcome: None,
             })
@@ -837,6 +857,7 @@ impl<'a> UploadCore<'a> {
         slot.prev = after;
         slot.next = before;
         slot.guard_us = 0;
+        slot.gap = false;
         slot.due = true;
         slot.sends = 0;
         slot.crc = sum;
@@ -870,6 +891,7 @@ impl<'a> UploadCore<'a> {
         let slot = id.slot();
         if upload.handed {
             upload.cancelled = true;
+            upload.gap_us = u64::MAX;
             upload.due = true;
             upload.sends = 0;
             self.marked.set(slot);
@@ -1255,10 +1277,13 @@ impl<'a> UploadCore<'a> {
                 } else {
                     0
                 };
+                if mask_at_base {
+                    upload.gap_us = u64::MAX;
+                }
                 if named > 0 {
                     let mut at = upload.first;
                     while let Some(here) = at {
-                        let slot = &self.slots[here as usize];
+                        let slot = &mut self.slots[here as usize];
                         let index = slot.index();
                         at = slot.next;
                         if index < base {
@@ -1268,24 +1293,27 @@ impl<'a> UploadCore<'a> {
                         if rel > named {
                             break;
                         }
-                        let hole = rel == 0 || mask & 1 << (rel - 1) == 0;
-                        // A later receipt on the same flow lets a hole bypass the `GAP_WAIT_US` wait; `slot.guard_us` still applies.
-                        let later = mask.checked_shr(rel + FLOWS - 1).unwrap_or(0);
-                        if hole && later & OWN_FLOW == 0 {
-                            let wait_us = now_us.saturating_add(GAP_WAIT_US);
-                            upload.retry_us = upload.retry_us.min(wait_us);
+                        if rel > 0 && mask & 1 << (rel - 1) != 0 {
+                            slot.end_gap();
                             continue;
                         }
-                        if hole && now_us >= slot.guard_us {
-                            let slot = &mut self.slots[here as usize];
-                            slot.due = true;
-                            slot.guard_us = now_us.saturating_add(retry_us);
+                        // A later fragment of the hole's own flow shows a loss. Any other hole first waits `GAP_WAIT_US`.
+                        let later = mask.checked_shr(rel + FLOWS - 1).unwrap_or(0);
+                        let lost = later & OWN_FLOW != 0;
+                        if !lost && !slot.gap && now_us >= slot.guard_us {
+                            slot.gap = true;
+                            slot.guard_us = now_us.saturating_add(GAP_WAIT_US);
+                        }
+                        if now_us >= slot.guard_us || (lost && slot.gap) {
+                            slot.repeat(now_us, retry_us);
                             if upload
                                 .cursor
                                 .is_none_or(|cursor| self.slots[cursor as usize].index() > index)
                             {
                                 upload.cursor = Some(here);
                             }
+                        } else if slot.gap {
+                            upload.gap_us = upload.gap_us.min(slot.guard_us);
                         }
                     }
                 }
@@ -1418,6 +1446,7 @@ impl<'a> UploadCore<'a> {
                 } else {
                     upload.due = true;
                     upload.retry_us = now_us.saturating_add(retry_us);
+                    upload.gap_us = u64::MAX;
                     self.marked.set(slot as u16);
                     // A retry in `Ready` resends every held fragment the receipt has not passed, with the PREPARE it queued.
                     upload.lead = upload.phase == Phase::Ahead;
@@ -1427,6 +1456,7 @@ impl<'a> UploadCore<'a> {
                             let held = &mut self.slots[here as usize];
                             if held.index() >= upload.base {
                                 held.due = true;
+                                held.end_gap();
                             }
                             at = held.next;
                         }
@@ -1434,6 +1464,24 @@ impl<'a> UploadCore<'a> {
                         self.mark_data(slot as u16, upload);
                     }
                 }
+            } else if now_us >= upload.gap_us {
+                // The receipt named the other fragments, so the holes alone go again.
+                upload.gap_us = u64::MAX;
+                let mut at = upload.first;
+                while let Some(here) = at {
+                    let held = &mut self.slots[here as usize];
+                    at = held.next;
+                    if !held.gap || held.index() < upload.base {
+                        continue;
+                    }
+                    if now_us >= held.guard_us {
+                        held.repeat(now_us, retry_us);
+                    } else {
+                        upload.gap_us = upload.gap_us.min(held.guard_us);
+                    }
+                }
+                upload.cursor = first_due(&self.slots, upload.first);
+                self.mark_data(slot as u16, upload);
             }
             if !upload.undecided() {
                 self.pending |=
