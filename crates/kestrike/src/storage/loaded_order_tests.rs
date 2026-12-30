@@ -237,7 +237,7 @@ fn a_reader_of_the_newest_97_in_100_keeps_its_keys_behind_two_restarts() {
             .all(|(half, &missed)| missed <= most(half)),
         "restarts stand ahead of the third and the fourth half round, of 190,000 reads each: {missed:?} missed. A load \
          that links its members by slot puts keys of the list at the tail. A rule that is silent for a sixteenth of a \
-         round lets the hand take 1,250 keys, more than the 600 places that the list leaves, and it does not heal"
+         round leaves the hand alone for 1,250 fills, and it takes over 700 keys of the list"
     );
 }
 

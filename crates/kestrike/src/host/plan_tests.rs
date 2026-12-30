@@ -11680,19 +11680,19 @@ fn a_put_at_the_cap_as_the_first_request_behind_a_restart_is_published_and_read_
     );
 }
 
+/// The objects of the pool, the residents that each fill took, the refusals, whether each fill is found at the end, and
+/// the most units that the pool stood short.
+type Fills = (usize, Vec<u64>, u32, Vec<bool>, u64);
+
 /// `seed` selects the key set for the same pool and fill workload.
-fn fills_behind_the_pool(bodies: &[usize], seed: u64) -> (usize, Vec<u64>, u32, Vec<bool>, u64) {
+fn fills_behind_the_pool(bodies: &[usize], seed: u64) -> Fills {
     let (behind, _) = pool_behind_its_fills(bodies, seed, false);
     behind
 }
 
 /// [`fills_behind_the_pool`], and where `whole` is set, whether each object of the pool is found behind the fills, in
 /// the order in which the pool was written.
-fn pool_behind_its_fills(
-    bodies: &[usize],
-    seed: u64,
-    whole: bool,
-) -> ((usize, Vec<u64>, u32, Vec<bool>, u64), Vec<bool>) {
+fn pool_behind_its_fills(bodies: &[usize], seed: u64, whole: bool) -> (Fills, Vec<bool>) {
     // A clock that stands gives every object of a tenure one reading, which a load takes for one age.
     CLOCK.set(Some(0));
     let seeded = |index: u32| {
