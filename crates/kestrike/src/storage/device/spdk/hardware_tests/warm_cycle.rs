@@ -31,6 +31,7 @@ use crate::exact_child::{self, ExactChild, Outcome};
 use crate::native::{ArenaRegistration, DmaPolicy, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::close_and_release;
+use crate::storage::warm_cycle::tail_kills::{End, Ends, Left, first, second};
 use crate::storage::warm_cycle::{
     Captured, Fault, Patience, Rig, RigVolume, Treatment, after, arena_on, before, judge,
     kill_witness, persisted, reset_witness, residuals, witness,
@@ -267,4 +268,135 @@ fn the_killed_owners_child_writes_its_checkpoint() {
     };
     before(&mut rig, authority);
     unreachable!("the killed owner's fault parks until the parent's SIGKILL");
+}
+
+const TAIL_CASE: &str = "storage::device::spdk::hardware_tests::warm_cycle::kills_and_a_stop_with_a_shared_page_open_reopen_on_a_local_drive";
+const TAIL_WRITER: &str =
+    "storage::device::spdk::hardware_tests::warm_cycle::the_shared_page_s_writer_ends_as_told";
+const TAIL_READER: &str =
+    "storage::device::spdk::hardware_tests::warm_cycle::the_shared_page_s_reader_reopens_the_drive";
+const TAIL_END: &str = "KESTRIKE_TAIL_END";
+const TAIL_LEFT: &str = "KESTRIKE_TAIL_LEFT";
+const TAIL_ROUNDS: &str = "KESTRIKE_TAIL_ROUNDS";
+const TAIL_ROUNDS_MOST: u32 = 1_000;
+
+fn told_end() -> End {
+    let word = std::env::var(TAIL_END).expect("the parent names the end");
+    End::named(&word).expect("an end of the shared page's cycle")
+}
+
+fn tail_tenure(body: impl FnOnce(&mut Spdk<'_, '_>, ServingAuthority)) {
+    let (mut lock, env) = bound();
+    let mapped = lock.mappings().expect("the locked mappings").nvme;
+    let kind = mapped.expect("an NVMe entry").kind;
+    assert_eq!(
+        kind,
+        crate::bind::DeviceKind::Nvme,
+        "a local NVMe drive alone"
+    );
+    let _label = crate::storage::device::assume_label(kind);
+    let authority = crate::soak::tenure_authority(&mut lock);
+    let arena = arena_on(TestPlatform::linux());
+    let mut rig = Spdk {
+        lock: &lock,
+        env: &env,
+        arena: &arena,
+        registration: None,
+        fault: Fault::ProcessDeath,
+    };
+    body(&mut rig, authority);
+    drop(rig);
+    finish(env, arena);
+}
+
+fn tail_reports(child: ExactChild, until: Instant) -> Vec<String> {
+    match child.finish(until) {
+        Outcome::Completed { reports } => reports,
+        other => panic!("a child of the shared page's cycle failed: {other:?}"),
+    }
+}
+
+fn tail_cycle(end: End) -> Ends {
+    let word = std::ffi::OsString::from(end.word());
+    let mut child = ExactChild::spawn(TAIL_WRITER, &[(TAIL_END, &word)]).expect("the writer");
+    let until = Instant::now() + CHILD_DEADLINE;
+    let left = if end == End::Stop {
+        tail_reports(child, until)
+            .iter()
+            .find_map(|line| Left::parse(line))
+    } else {
+        let left =
+            std::iter::from_fn(|| child.next_report(until)).find_map(|line| Left::parse(&line));
+        let outcome = child.kill();
+        let killed = matches!(
+            outcome,
+            Outcome::Crashed {
+                signal: libc::SIGKILL,
+                ..
+            }
+        );
+        assert!(
+            killed,
+            "{}: the writer died by SIGKILL: {outcome:?}",
+            end.word()
+        );
+        left
+    };
+    let left = left.expect("the writer stated what it left");
+    let line = std::ffi::OsString::from(left.line());
+    let env = [(TAIL_END, word.as_os_str()), (TAIL_LEFT, line.as_os_str())];
+    let child = ExactChild::spawn(TAIL_READER, &env).expect("the reader");
+    let reports = tail_reports(child, Instant::now() + CHILD_DEADLINE);
+    let ends = reports.iter().find_map(|line| Ends::parse(line));
+    ends.expect("the reader stated what it read")
+}
+
+#[test]
+#[ignore = "needs a local NVMe drive whose content may be lost, on a host with an IOMMU, bound by kestrike-bind and named by KESTRIKE_MAPPINGS; KESTRIKE_TAIL_ROUNDS states the rounds, 5 where unset"]
+fn kills_and_a_stop_with_a_shared_page_open_reopen_on_a_local_drive() {
+    let rounds = std::env::var(TAIL_ROUNDS).map_or(Ok(5), |word| word.parse::<u32>());
+    let rounds = rounds.expect("a whole number of rounds");
+    assert!(
+        (1..=TAIL_ROUNDS_MOST).contains(&rounds),
+        "1 to {TAIL_ROUNDS_MOST} rounds"
+    );
+    let mut all = Ends::default();
+    for end in End::ALL {
+        let mut of_end = Ends::default();
+        for _ in 0..rounds {
+            of_end.add(tail_cycle(end));
+        }
+        eprintln!("tail-kills: {}: {}", end.word(), of_end.line());
+        all.add(of_end);
+    }
+    let whole = all.held() && all.ends == u64::from(rounds) * End::ALL.len() as u64;
+    let verdict = if whole { "held" } else { "FAILED" };
+    eprintln!("TAIL-KILLS {verdict} {}", all.line());
+    assert!(whole, "{TAIL_CASE}: {}", all.line());
+}
+
+#[test]
+fn the_shared_page_s_writer_ends_as_told() {
+    if !exact_child::is_child(TAIL_WRITER) {
+        return;
+    }
+    let end = told_end();
+    tail_tenure(|rig, authority| {
+        first(rig, authority, end, |left| {
+            exact_child::report(&left.line())
+        });
+    });
+}
+
+#[test]
+fn the_shared_page_s_reader_reopens_the_drive() {
+    if !exact_child::is_child(TAIL_READER) {
+        return;
+    }
+    let end = told_end();
+    let left = std::env::var(TAIL_LEFT).expect("the parent states what the writer left");
+    let left = Left::parse(&left).expect("a line of the writer");
+    tail_tenure(|rig, authority| {
+        exact_child::report(&second(rig, authority, left, end).line());
+    });
 }

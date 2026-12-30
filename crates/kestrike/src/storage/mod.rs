@@ -1110,6 +1110,12 @@ mod visited_tests;
 mod volume;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::activation;
+#[cfg(all(
+    any(test, feature = "measure"),
+    target_os = "linux",
+    target_pointer_width = "64"
+))]
+pub(crate) use volume::{TailTally, take_tail_tally};
 #[cfg(all(test, not(loom), target_os = "linux", target_pointer_width = "64"))]
 mod litmus_tests;
 #[cfg(all(

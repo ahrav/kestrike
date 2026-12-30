@@ -1697,6 +1697,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             lost
         };
         let ending = if lost { Ending::Failed } else { ending };
+        #[cfg(test)]
+        let ending = match self.runs[index as usize].page.is_some() && super::tail::FAIL_PAGE.get()
+        {
+            true => Ending::Device,
+            false => ending,
+        };
         self.write_strayed |= ending != Ending::Written;
         if self.end_run(index, ending) {
             self.report.writes_done += 1;

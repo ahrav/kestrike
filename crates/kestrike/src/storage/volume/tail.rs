@@ -19,6 +19,55 @@ use super::attach::Volume;
 use super::write::{Ending, Member, Run, RunState, WriteSet};
 use crate::failover::serving::Token;
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Tally {
+    pub(crate) rows: [u64; TAIL_ROWS as usize + 1],
+    pub(crate) full: u64,
+    pub(crate) timed: u64,
+    pub(crate) stopped: u64,
+    pub(crate) sent_early: u64,
+    pub(crate) failed: u64,
+    pub(crate) answered_ahead: u64,
+    pub(crate) waited: u64,
+    pub(crate) no_place: u64,
+    pub(crate) list_full: u64,
+    pub(crate) listed_most: u64,
+}
+
+impl Tally {
+    const NONE: Self = Self {
+        rows: [0; TAIL_ROWS as usize + 1],
+        full: 0,
+        timed: 0,
+        stopped: 0,
+        sent_early: 0,
+        failed: 0,
+        answered_ahead: 0,
+        waited: 0,
+        no_place: 0,
+        list_full: 0,
+        listed_most: 0,
+    };
+}
+
+thread_local! {
+    static TALLY: std::cell::RefCell<Tally> = const { std::cell::RefCell::new(Tally::NONE) };
+}
+
+fn tallied(count: impl FnOnce(&mut Tally)) {
+    TALLY.with_borrow_mut(count);
+}
+
+#[cfg(any(test, feature = "measure"))]
+pub(crate) fn take_tally() -> Tally {
+    TALLY.replace(Tally::NONE)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static FAIL_PAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 const ANSWERED_ROOM: usize = 4 * TAIL_ROWS as usize;
 pub(super) const RECORD_WAIT_US: u64 = 50_000;
 const LEAVE_WORK: usize = 1 << 12;
@@ -303,6 +352,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return;
         };
         let at = (page.start - run.start) as usize;
+        let timed = self.tails.now_us >= page.since_us.saturating_add(self.page_wait_us);
+        tallied(|tally| {
+            let reason = match (page.rows.is_full(), self.tails.leaves, timed) {
+                (true, ..) => &mut tally.full,
+                (_, true, _) => &mut tally.stopped,
+                (.., true) => &mut tally.timed,
+                _ => &mut tally.sent_early,
+            };
+            *reason += 1;
+        });
         let identity = page_identity(page.place, self.session);
         let bytes = &mut buffer.bytes_mut()[at..at + IO_UNIT];
         page.rows.seal(self.crc, &identity, bytes);
@@ -357,12 +416,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             && progress.outstanding_commands == 1
             && !progress.failed;
         let departed = fill::ended(record.attempt.load(Ordering::Relaxed), record.serial);
-        if self.page_wait_us == 0
-            || !row_alone
-            || departed
-            || self.tails.answered.len() >= ANSWERED_ROOM
-            || !self.storage.pool().kept().has_place(id.slot_index())
-        {
+        if self.page_wait_us == 0 || !row_alone || departed {
+            return;
+        }
+        if self.tails.answered.len() >= ANSWERED_ROOM {
+            tallied(|tally| tally.list_full += 1);
+            return;
+        }
+        if !self.storage.pool().kept().has_place(id.slot_index()) {
+            tallied(|tally| tally.no_place += 1);
             return;
         }
         let row = |run: &mut Run<'a>| {
@@ -393,6 +455,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             held: None,
             fate: Fate::Open,
         });
+        let listed = self.tails.answered.len() as u64;
+        tallied(|tally| tally.listed_most = tally.listed_most.max(listed));
     }
 
     pub(in crate::storage) fn hold_answered(&mut self, right: ReadRight<'s, P>, fingerprint: u64) {
@@ -474,6 +538,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     pub(super) fn end_page(&mut self, page: Page, ending: Ending) {
         let landed = ending == Ending::Written;
+        let rows = page.rows.rows();
+        let of_page =
+            |entry: &&Answered<'s, P>| entry.place == page.place && entry.fate == Fate::Open;
+        let ahead = self.tails.answered.iter().filter(of_page).count() as u64;
+        tallied(|tally| {
+            tally.rows[usize::from(rows)] += 1;
+            tally.failed += u64::from(!landed);
+            tally.answered_ahead += ahead;
+            tally.waited += u64::from(rows) - ahead;
+        });
         let places = self.storage.pool().tail_places();
         let Tails {
             answered,

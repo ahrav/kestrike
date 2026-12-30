@@ -272,6 +272,8 @@ mod suffix_retry_tests;
 #[cfg(test)]
 mod suffix_rewrite_tests;
 mod tail;
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use tail::{Tally as TailTally, take_tally as take_tail_tally};
 #[cfg(test)]
 mod tail_tests;
 #[cfg(test)]

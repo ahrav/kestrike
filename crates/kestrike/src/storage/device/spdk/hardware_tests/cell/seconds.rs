@@ -61,6 +61,7 @@ pub(crate) struct Commands {
     pub(crate) timed: u64,
     pub(crate) sum_us: u64,
     pub(crate) longest_us: u64,
+    pub(crate) bytes: u64,
 }
 
 impl Commands {
@@ -77,6 +78,7 @@ impl Commands {
             "timed": self.timed,
             "mean_us": self.sum_us.checked_div(self.timed),
             "longest_us": timed.then_some(self.longest_us),
+            "bytes": self.bytes,
         })
     }
 }
@@ -108,6 +110,7 @@ const NONE: Commands = Commands {
     timed: 0,
     sum_us: 0,
     longest_us: 0,
+    bytes: 0,
 };
 
 /// The reads and the writes of the thread's phase, or of its last phase behind that one's end.
@@ -394,7 +397,10 @@ impl Out {
     ) -> bool {
         let open = self.open(depth);
         if open {
-            counted(kind, |commands| commands.count += 1);
+            counted(kind, |commands| {
+                commands.count += 1;
+                commands.bytes = commands.bytes.saturating_add(u64::from(bytes));
+            });
             self.table.put(Sent {
                 token: token.raw(),
                 at_us: NOW.get(),

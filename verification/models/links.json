@@ -431,7 +431,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "Some(Stage::Ready(fill)) if put.consumed == put.count() =>", "digest": "7001832ce92bb2328c975a9d5e1a8b5630c7bba0beb371e1764d6ad6b58f4bf6"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "2b39fb2f01456ea5dff9386f87985ff144017399be966e1e3fec1e8138526391"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_run(&mut self, index: u32, ending: Ending)", "digest": "76222bff2aa944fb9bebb800d09bed8e7666575de58e7bc64cd501535e2ccc02"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_run(&mut self, index: u32, ending: Ending)", "digest": "791d68d6e84ed43eda29bf4998cee7c275ffd47ea54a166f788d5856fa78793d"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn end_run(&mut self, index: u32, ending: Ending) -> bool", "digest": "66e5cca1ed341f82d2fd16a515e67a3096c362415a8f25f320a47e24b0dcdba2"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn end_member(", "digest": "dfcbdf64b6387ed9ebc7447b510c246a26df3d625848d88a6bf24d6cfd9df067"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn refuse_members(&mut self, index: u32, refusal: Refusal)", "digest": "b915c73522e4c21df2607ddedbf3bc0165c490e7048340e9b9287570fa1c7ee6"},
@@ -467,7 +467,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn apply(&mut self, terminal: Terminal<'a>, now: u64)", "digest": "b8a60733dc35faa1f9586d3e53203d8c782317231aefd19713325acd8447b942"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "2b39fb2f01456ea5dff9386f87985ff144017399be966e1e3fec1e8138526391"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_run(&mut self, index: u32, ending: Ending)", "digest": "76222bff2aa944fb9bebb800d09bed8e7666575de58e7bc64cd501535e2ccc02"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_run(&mut self, index: u32, ending: Ending)", "digest": "791d68d6e84ed43eda29bf4998cee7c275ffd47ea54a166f788d5856fa78793d"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn end_run(&mut self, index: u32, ending: Ending) -> bool", "digest": "66e5cca1ed341f82d2fd16a515e67a3096c362415a8f25f320a47e24b0dcdba2"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn end_member(", "digest": "dfcbdf64b6387ed9ebc7447b510c246a26df3d625848d88a6bf24d6cfd9df067"},
         {"path": "crates/kestrike/src/storage/volume/following.rs", "quote": "pub(super) fn apply_following(&mut self, terminal: Terminal<'a>)", "digest": "ccb77e390bd4a3bbf25bab5c4e2d75d4ab515ee084e72386e25a6f890f10399e"}
@@ -820,7 +820,7 @@
         {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "pub fn submit_write_list(", "digest": "04bd9928262462a279a0c687a0dedfab928a08129be86b522b171e7814f40782"},
         {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn apply(&mut self, terminal: Terminal<'a>, now: u64)", "digest": "b8a60733dc35faa1f9586d3e53203d8c782317231aefd19713325acd8447b942"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "2b39fb2f01456ea5dff9386f87985ff144017399be966e1e3fec1e8138526391"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_run(&mut self, index: u32, ending: Ending)", "digest": "76222bff2aa944fb9bebb800d09bed8e7666575de58e7bc64cd501535e2ccc02"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_run(&mut self, index: u32, ending: Ending)", "digest": "791d68d6e84ed43eda29bf4998cee7c275ffd47ea54a166f788d5856fa78793d"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn end_run(&mut self, index: u32, ending: Ending) -> bool", "digest": "66e5cca1ed341f82d2fd16a515e67a3096c362415a8f25f320a47e24b0dcdba2"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn end_member(", "digest": "dfcbdf64b6387ed9ebc7447b510c246a26df3d625848d88a6bf24d6cfd9df067"}
       ],

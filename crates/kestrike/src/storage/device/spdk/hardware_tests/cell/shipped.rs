@@ -845,7 +845,33 @@ impl Passed {
 
 fn commands_stated() -> serde_json::Value {
     let [reads, writes] = super::seconds::commands().map(|kind| kind.stated());
-    serde_json::json!({"reads": reads, "writes": writes})
+    let tail_page = tail_page_stated(&crate::storage::take_tail_tally());
+    serde_json::json!({"reads": reads, "writes": writes, "tail_page": tail_page})
+}
+
+fn tail_page_stated(tally: &crate::storage::TailTally) -> serde_json::Value {
+    let closed = (0u64..).zip(tally.rows).filter(|(_, pages)| *pages > 0);
+    let pages: u64 = tally.rows.iter().sum();
+    let rows: u64 = (0u64..).zip(tally.rows).map(|(rows, pages)| rows * pages).sum();
+    serde_json::json!({
+        "pages": pages,
+        "counted_at": "the page's end, so the rows and the fills of a phase part by a page at each edge",
+        "rows": rows,
+        "rows_a_page_x100": (100 * rows).checked_div(pages),
+        "pages_by_rows": closed.map(|(rows, pages)| [rows, pages]).collect::<Vec<_>>(),
+        "sent": {
+            "full": tally.full,
+            "at_250_us": tally.timed,
+            "at_a_stop": tally.stopped,
+            "early": tally.sent_early,
+        },
+        "fills_answered_ahead": tally.answered_ahead,
+        "fills_that_waited_for_their_page": tally.waited,
+        "waited_with_no_kept_place": tally.no_place,
+        "waited_with_the_list_full": tally.list_full,
+        "answered_at_once_most": tally.listed_most,
+        "pages_failed": tally.failed,
+    })
 }
 
 /// The commands that the owner had given the device and not seen end.
@@ -1662,6 +1688,7 @@ where
                         placed(phase as usize - 1, standing(owner), &mut stood.borrow_mut());
                     }
                     if asked != 0 {
+                        let _ = crate::storage::take_tail_tally();
                         super::seconds::begin();
                     }
                     if let Some(held_back) = held_back.borrow_mut().as_mut() {

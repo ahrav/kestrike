@@ -1023,6 +1023,15 @@ fn free_slots(slots: usize, keys: usize, share: usize, kept: usize) -> Option<us
         .map(|(spare, floor)| spare.max(floor))
 }
 
+thread_local! {
+    static SHARED_TAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(any(test, feature = "measure"))]
+pub(crate) fn share_tails(on: bool) {
+    SHARED_TAILS.set(on);
+}
+
 /// `keeping` reserves two pages beyond `total` and sizes `volume.kept_tails` at one place per `KEPT_PLACE_BYTES` of remaining budget, capped at `storage.volume().slot_count`. It returns the candidate only if the count is positive, the configuration validates, and the engine budget accepts the recomputed charge including `index`; otherwise it returns `(configured, storage)`.
 pub(crate) fn keeping(
     configured: StorageConfig,
@@ -1521,7 +1530,7 @@ impl Plan {
             // one the storage holds objects of one extent and refuses a fill of more at its reservation.
             block_roots: 0,
             kept_tails: 0,
-            shared_tails: false,
+            shared_tails: kind == crate::bind::DeviceKind::Nvme && SHARED_TAILS.get(),
             reserve_units: RESERVE_UNITS,
             record: RecordConfig { chunk_len: CHUNK },
             nodes: node_zero(),

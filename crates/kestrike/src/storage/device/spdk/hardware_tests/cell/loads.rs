@@ -1392,6 +1392,21 @@ impl Stated {
         if let Some((rate, _)) = self.pace.even() {
             stated["stated_rate"] = json!(rate);
         }
+        let stored: u64 = self.fills.iter().map(|times| times.count() as u64).sum();
+        let of = |entry: &Value, path: [&str; 2]| entry[path[0]][path[1]].as_u64();
+        let spent = work["busy_ns"].as_u64();
+        let (writes, bytes) = (
+            of(&stated["commands"], ["writes", "count"]),
+            of(&stated["commands"], ["writes", "bytes"]),
+        );
+        let share = |sum: Option<u64>, by: u64| sum.map(|sum| (by * sum).checked_div(stored));
+        stated["a_fill"] = json!({
+            "fills_stored": stored,
+            "writes_x100": share(writes, 100),
+            "written_bytes": share(bytes, 1),
+            "owner_thread_ns": share(spent, 1),
+            "counts": "each write and each busy nanosecond of the phase, the journal's and its gets' among them",
+        });
         stated["thread"] = work;
         if self.pace == (Pace::Given { flood: true }) {
             let [gets, fills] = self.flood.map(|(late, judged)| json!([late, judged]));

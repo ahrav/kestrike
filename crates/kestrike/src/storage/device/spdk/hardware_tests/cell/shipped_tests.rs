@@ -290,6 +290,11 @@ fn load() -> Load {
 }
 
 fn load_of(keys: u64) -> Load {
+    load_in(keys, CLASSES.to_vec())
+}
+
+fn load_in(keys: u64, classes: Vec<Class>) -> Load {
+    let of = classes.len() as u64;
     let rows = |op| {
         let row = |key| Row {
             offset_us: None,
@@ -297,7 +302,7 @@ fn load_of(keys: u64) -> Load {
                 op,
                 key,
                 version: 1,
-                class: (key % 2) as usize,
+                class: (key % of) as usize,
             },
         };
         (0..keys).map(row).collect::<Vec<_>>()
@@ -307,7 +312,7 @@ fn load_of(keys: u64) -> Load {
     Load::new(
         &laid,
         &asked,
-        CLASSES.to_vec(),
+        classes,
         pool,
         Compare::Whole,
         late_ns(DeviceKind::Nvme),
@@ -459,6 +464,52 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
             .iter()
             .find(|(name, member)| &record[*name] != *member);
         assert_eq!(changed, None, "a member of the run took the life's place");
+    }
+}
+
+#[test]
+fn a_life_with_shared_pages_counts_each_page_and_its_warm_life_serves_every_fill() {
+    const LAID: u64 = 400;
+    const FILLS: u64 = 200;
+    let kind = DeviceKind::Nvme;
+    let _supplied = crate::storage::device::assume_supplies(kind);
+    let turned = asked(&words(&product())).expect("the words read");
+    let turned = turned.expect("the product's owner is named");
+    crate::host::plan::share_tails(true);
+    let mut ground = ground(kind, 0);
+    crate::host::plan::share_tails(false);
+    let class = Class {
+        metadata: 0,
+        body: 4_096,
+    };
+    let mut load = load_in(LAID, vec![class]);
+    let (ahead, behind) = restarted(FILLS);
+    for (incarnation, asks) in [(1, &ahead[..]), (2, &behind[..])] {
+        let mut tenure = lived(&mut ground, incarnation, &mut load, (asks, false));
+        assert_eq!(tenure.cut, None, "{:?}", tenure.report);
+        let report = tenure.report.clone().expect("the owner's report");
+        logged(&report, &mut tenure.phases);
+        load.stopped(report.evicted_behind("held", &tenure.phases));
+        let record = said(&turned, (incarnation, None, BOOT), tenure);
+        assert_eq!(record["exit"], 0, "{record}");
+        for phase in record["phases"].as_array().expect("the phases") {
+            let of = |path: &str| phase.pointer(path).and_then(serde_json::Value::as_u64);
+            let of = |path: &str| of(path).unwrap_or_else(|| panic!("{path}: {phase}"));
+            let page = |name: &str| of(&format!("/commands/tail_page/{name}"));
+            let sent = |name: &str| of(&format!("/commands/tail_page/sent/{name}"));
+            let stored = of("/a_fill/fills_stored");
+            println!("{incarnation} {}: {} {}", phase["phase"], phase["a_fill"], phase["commands"]);
+            assert!(page("rows").abs_diff(stored) <= 64, "a page an edge: {phase}");
+            if stored == 0 {
+                continue;
+            }
+            assert_eq!(page("pages_failed"), 0, "{phase}");
+            let ends = ["full", "at_250_us", "at_a_stop", "early"].map(sent);
+            assert_eq!(ends.iter().sum::<u64>(), page("pages"), "{phase}");
+            let ahead = page("fills_answered_ahead");
+            assert_eq!(ahead + page("fills_that_waited_for_their_page"), page("rows"));
+            assert!(ahead > 0, "{phase}");
+        }
     }
 }
 

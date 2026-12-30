@@ -44,6 +44,7 @@ const BESIDE_A_PEER: usize = 2;
 
 /// The words of a run of the shipped owner beside those of the measure command.
 pub(super) struct Turned {
+    shared_tails: bool,
     store_ms: u64,
     listing_ms: u64,
     sends: u64,
@@ -148,6 +149,7 @@ impl Turned {
         seats: Seats,
         of: Option<(u8, u8)>,
     ) -> Result<Plan, String> {
+        crate::host::plan::share_tails(self.shared_tails);
         let plan = match of {
             Some(of) => Plan::of_owner(sizes, mapped, placed, seats, self.store_ms, of),
             None => Plan::of(sizes, mapped, placed, seats, self.store_ms),
@@ -216,6 +218,7 @@ const PEER: &str = "PEER";
 const WATCH: &str = "WATCH";
 const LAID: &str = "LAID";
 const CHANGED: &str = "CHANGED_BYTE";
+const SHARED: &str = "SHARED_TAILS";
 /// What each phase of a run with the word `CHANGED_BYTE` states where nothing else failed it.
 pub(super) const NO_ROW: &str = "no row: the run changes one byte of a laid body";
 const SERIAL: &str = "ADMITTED_SERIAL";
@@ -224,7 +227,8 @@ const HOSTS: &str = "ATTACHED_HOSTS";
 const KINDS: &str = "the cell starts it on the kinds ebs, nvme and hdd alone";
 const NO_OWNER: &str = "the product's owner starts in a lab build of this program alone";
 
-const OWN: [&str; 22] = [
+const OWN: [&str; 23] = [
+    SHARED,
     STORE,
     LISTING,
     SENDS,
@@ -494,6 +498,11 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
             None => LaidLines::Cache,
             Some(said) => LaidLines::worded(&said)
                 .ok_or_else(|| Reader::refused(LAID, &said, LaidLines::RULE))?,
+        },
+        shared_tails: match reader.set(SHARED)?.as_deref() {
+            None | Some("on") => super::shipped::STARTS,
+            Some("off") => false,
+            Some(other) => return Err(Reader::refused(SHARED, other, "on or off")),
         },
         turn_cpu: turn_cpu(var)?,
         watch: match reader.set(WATCH)? {

@@ -247,17 +247,19 @@ fn a_phase_counts_the_commands_the_driver_took_and_times_those_it_ended_by_their
         timed: 3,
         sum_us: 4_000 + 4_000 + 2_000,
         longest_us: 4_000,
+        bytes: 3 * UNIT as u64,
     };
     let writes = Commands {
         count: 3,
         timed: 2,
         sum_us: 2_000 + 1_000,
         longest_us: 2_000,
+        bytes: 3 * UNIT as u64,
     };
     assert_eq!(seconds::commands(), [reads, writes]);
-    let stated = serde_json::json!({"count": 3, "timed": 3, "mean_us": 3_333, "longest_us": 4_000});
+    let stated = serde_json::json!({"count": 3, "timed": 3, "mean_us": 3_333, "longest_us": 4_000, "bytes": 3 * UNIT});
     assert_eq!(reads.stated(), stated);
-    let none = serde_json::json!({"count": 0, "timed": 0, "mean_us": null, "longest_us": null});
+    let none = serde_json::json!({"count": 0, "timed": 0, "mean_us": null, "longest_us": null, "bytes": 0});
     seconds::begin();
     assert_eq!(
         seconds::commands().map(|kind| kind.stated()),

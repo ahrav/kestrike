@@ -89,6 +89,10 @@ use crate::index::ShardIndex;
 #[cfg(test)]
 use crate::net::ownership::ShardGeneration;
 
+#[cfg(test)]
+#[path = "tail_kills_tests.rs"]
+pub(crate) mod tail_kills;
+
 /// Tenure one fills objects `1..=OBJECTS`, keyed [`key`].
 #[cfg(test)]
 pub(crate) const OBJECTS: u8 = 24;

@@ -424,6 +424,8 @@ words of a run under product:
                                     is refused beside several owners
     KESTRIKE_CELL_ANSWERS           an existing directory with no entry life-1 or life-2: each life makes its
                                     own there and writes one file of answers a phase
+    KESTRIKE_CELL_SHARED_TAILS      on, which an unset variable reads, or off: whether an owner of a local NVMe drive
+                                    writes the last 1 to 128 bytes of a record into a page that records share
     KESTRIKE_CELL_ZEROED            a count that the record repeats as zeroed_prefix_bytes
     KESTRIKE_CELL_BESIDE_RELEASE    a JSON value that the record repeats as beside_release
 The kinds' measure command moves its thread to the processor that KESTRIKE_CELL_TURN_CPU names, 0 to 127, ahead of
