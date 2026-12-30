@@ -9127,6 +9127,7 @@ fn a_driver_that_keeps_48_of_192_commands_serves_with_the_counts_of_48_over_the_
 /// An owner over a volume with no stated rate runs 8 reads in a table of 16 and no checking thread. One that asked
 /// a table of 192 over a driver that keeps 48 runs the counts of 48: 34 reads and 11 writes beside the metadata
 /// command and the two reservation commands. Bounds taken from the plan would state 192 and 128 reads there.
+/// The plan states what it asks, so its bounds equal the owner's at the first start and differ at the second.
 #[test]
 fn an_owner_s_run_bounds_are_its_volume_s_where_no_rate_is_stated_and_where_the_driver_keeps_fewer_commands()
  {
@@ -9145,18 +9146,19 @@ fn an_owner_s_run_bounds_are_its_volume_s_where_no_rate_is_stated_and_where_the_
         assert_eq!(exit, Exit::Stopped);
         let (bounds, checks) = read.expect("a round of the tenure");
         let table = (bounds.table_depth, bounds.read_ops, bounds.write_commands);
-        (table, bounds.queue_pairs, checks)
+        let as_planned = bounds == plan.run_bounds();
+        (table, bounds.queue_pairs, checks, as_planned)
     };
-    let ((depth, reads, _), pairs, checks) = under(&six_keys(), None);
+    let ((depth, reads, _), pairs, checks, as_planned) = under(&six_keys(), None);
     assert_eq!(
-        (depth, reads, pairs, checks),
-        (16, 8, 1, 0),
+        (depth, reads, pairs, checks, as_planned),
+        (16, 8, 1, 0, true),
         "no stated rate"
     );
-    let (table, pairs, checks) = under(&rated(4_000_000), Some(48));
+    let (table, pairs, checks, as_planned) = under(&rated(4_000_000), Some(48));
     assert_eq!(
-        (table, pairs, checks),
-        ((48, 34, 11), 1, 0),
+        (table, pairs, checks, as_planned),
+        ((48, 34, 11), 1, 0, false),
         "a driver of 48"
     );
 }

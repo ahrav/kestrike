@@ -13,6 +13,7 @@
 //! kestrike-inspect owners [--locks <dir>]
 //! kestrike-inspect plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>]
 //!     [--volume-iops <n> --volume-bytes-per-sec <n>]
+//! kestrike-inspect plan --config <file>
 //! kestrike-inspect --version
 //! ```
 //!
@@ -20,8 +21,8 @@
 //! status. Otherwise the first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
 //! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
 //! `bind_words::starts`. `format-set` and `format-compare` run `format_words::set` and `format_words::compare`.
-//! `plan` prints the start plan's figures for an owner's sizing values and its volume's two rates, and exits 1 with
-//! the plan's refusal.
+//! `plan` prints the start plan's figures for an owner's sizing values and its volume's two rates, or the bounds that
+//! the plan of one configuration file asks of its volume, and exits 1 with the plan's refusal.
 //! `owners` prints each running owner of the host's table of owner budgets with its bytes and its processor,
 //! and each ended owner whose start's files stand.
 //! `formats` reads files of the sets `format-set` prints, as the `formats` module states its two words.
@@ -1253,22 +1254,26 @@ mod format_words {
 
 mod plan_word {
     use std::ffi::OsString;
+    use std::path::Path;
     use std::process::ExitCode;
 
+    use kestrike::bind::Mappings;
     use kestrike::failover::records::Layout;
-    use kestrike::host::config::ENGINE_BYTES;
-    use kestrike::host::plan::sizing::Sizing;
+    use kestrike::host::config::{Config, ENGINE_BYTES};
+    use kestrike::host::plan::{Plan, sizing::Sizing};
+    use kestrike::storage::CpuSet;
 
     use super::bind_words::{options, refused, text};
     use super::format_words::put;
 
-    const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--volume-iops <n> --volume-bytes-per-sec <n>]
+    const PLAN: &str = "give plan --config <file>, or plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--volume-iops <n> --volume-bytes-per-sec <n>]
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes, engine_bytes, volume_iops and volume_bytes_per_sec; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key; the two rates are given together or not at all, and without them the plan is of a configuration that omits both keys
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values
   every other key of an owner's configuration is held at the values of an owner of one client, with a registrant_max of 8 and a report_deadline_us of 100000, either of which can move the arena's pages, and the plan is of a volume of kind ebs, with no mapped device: an owner's start plans on the kind its mappings record, so exit 0 judges these values for kind ebs alone
   for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit, which is engine_bytes; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them
   the owner's process takes more of its host's pool than the arena's pages: the native libraries take a share of their own, which is read at a start and is no figure of the plan; step 9 of docs/runbooks/failover/RB-activation.md names the line in which a start prints how far the free pages fell over the arena and that share together
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
+  --config stands alone and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind= and body_check_threads=, the checking threads that the plan asks; an owner whose driver keeps fewer commands runs lower bounds than these
   exit 0: the plan's figures are printed
   exit 1: the plan refuses the sizing
   exit 2: an argument, or an answer that cannot be written";
@@ -1315,6 +1320,34 @@ mod plan_word {
         )
     }
 
+    /// The line of the plan that an owner's start makes of the configuration at `path`: `Err` holds the refusal's
+    /// words and whether the plan is what refused.
+    fn started(path: &OsString) -> Result<String, (bool, String)> {
+        let path = Path::new(path);
+        let config = Config::load(path)
+            .map_err(|refused| (false, format!("--config {path:?}: {refused:?}")))?;
+        let mappings = Mappings::ruled_at(&config.state).map_err(|refused| {
+            (
+                false,
+                format!("the mappings of {:?}: {refused:?}", config.state),
+            )
+        })?;
+        let mapped = (mappings.nvme).ok_or_else(|| {
+            (
+                false,
+                format!("the mappings of {:?} record no volume", config.state),
+            )
+        })?;
+        let plan = Plan::starting(&config, CpuSet::empty(), Some(&mapped))
+            .map_err(|refused| (true, refused.to_string()))?;
+        Ok(format!(
+            "shape={} kind={} body_check_threads={}\n",
+            plan.run_bounds(),
+            mapped.kind,
+            plan.body_checkers()
+        ))
+    }
+
     pub(super) fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         if kestrike::soak::limits_as_errors().is_err() {
             return ExitCode::from(2);
@@ -1327,14 +1360,31 @@ mod plan_word {
             "--engine-bytes",
             "--volume-iops",
             "--volume-bytes-per-sec",
+            "--config",
         ];
         let values = match options(names, args) {
             Ok(values) => values,
             Err(message) => return refused(format!("{message}; {PLAN}")),
         };
-        let [Some(volume), Some(keys), Some(object), engine, iops, bytes] = values else {
+        if let [None, None, None, None, None, None, Some(path)] = &values {
+            return match started(path) {
+                Ok(line) => put("plan", &line, 0),
+                Err((true, refusal)) => put("plan", &format!("{refusal}\n"), 1),
+                Err((false, sentence)) => refused(sentence),
+            };
+        }
+        let [
+            Some(volume),
+            Some(keys),
+            Some(object),
+            engine,
+            iops,
+            bytes,
+            None,
+        ] = values
+        else {
             return refused(format!(
-                "--volume-bytes, --keys-max and --object-bytes are required; {PLAN}"
+                "--volume-bytes, --keys-max and --object-bytes are required, or --config alone; {PLAN}"
             ));
         };
         let rates = match (iops, bytes) {

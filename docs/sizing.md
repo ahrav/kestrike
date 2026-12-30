@@ -116,7 +116,13 @@ alone. Its plan is of a volume of kind `ebs`, with no mapped device. An
 owner's start plans on the kind that its host's mappings file records
 (`Plan::of` in `crates/kestrike/src/host/plan.rs`), whose command table and
 queue pairs are that kind's, so for an owner of kind `nvme` or `hdd` the
-command prints the figures of `ebs`. The kind is its operator's statement of
+command prints the figures of `ebs`. With `--config FILE` in the place of the
+values, the command reads an owner's configuration and the mappings file of its
+state directory, plans as that owner's start does, and prints one line: the
+bounds that the plan asks of the volume (`shape=`), the kind and the checking
+threads. The owner prints the bounds it runs under the same names once it is
+open. They are lower where its driver keeps fewer commands than the plan asks.
+The kind is its operator's statement of
 the device, and an owner reads no volume type: `ebs` states an `io2` volume
 with Multi-Attach, `nvme` an instance drive, and `hdd` the instance's own
 rotating disk or, of the provider's volume types, an `st1` volume alone. A
@@ -897,7 +903,7 @@ renews its window with each one in time, and no cell held such a volume.
 An owner's file may hold the two rates its volume is provisioned for,
 `volume_iops` and `volume_bytes_per_sec`, both or neither, and the loader
 reads them. An owner on an `ebs` volume starts from them, and
-`kestrike-inspect plan`, given the two, plans through the same function
+`kestrike-inspect plan`, given the two or a file by `--config`, plans through the same function
 (`Plan::starting`). An owner on `hdd` or on `nvme` whose file states either key
 is refused at its start, by both keys: the two keys move no count of a plan
 on those kinds, so the start refuses the statement. The rest of this section
