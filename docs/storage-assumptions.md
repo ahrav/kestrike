@@ -592,8 +592,8 @@ The stating places of DEPLOYED-COMPOSITION are HOST-GATE, STANDBY-GATE and the c
   (`crates/kestrike/src/failover/reconcile.rs`) each stand under `#[cfg(kestrike_lab)]`, with the sentence
   "Public visibility makes `#[cfg(kestrike_lab)]` the access boundary:".
   `OperatorRelease` has no lab constructor. Each of the two lab constructors takes a `LabQualification`, whose
-  documentation (`crates/kestrike/src/host/gate.rs`) says what it does not show:
-  "Neither the type nor a lab constructor shows that the key is"
+  documentation (`crates/kestrike/src/host/gate.rs`) says what it does not show: neither the
+  "type nor a lab constructor shows that the key is"
   "this host's own, or that the assignment names the running instance and the volume a sequence serves: the"
   "caller owes both."
 
