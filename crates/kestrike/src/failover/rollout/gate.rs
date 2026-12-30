@@ -2749,16 +2749,27 @@ impl Gate {
         until_us.is_some_and(|until_us| now_us > *until_us)
     }
 
+    /// Whether `action` is a restart of the release that a `Rollback` installed.
+    fn returns(&self, action: &Action) -> bool {
+        (self.way_back()).is_some_and(|back| action.release() == Some(back.release))
+    }
+
     fn time_rolls(&mut self, observation: &Observation<'_>) {
         let until_us = observation.now_us.saturating_add(observation.roll_us);
-        let earlier = std::mem::take(&mut self.rolls);
         let reports = observation.hosts.iter().filter_map(|fact| fact.report);
-        let entries = reports.flat_map(|report| &report.entries);
-        for entry in entries.filter(|entry| entry.roll_active == Some(true)) {
+        let entries: Vec<&VolumeEntry> = (reports.flat_map(|report| &report.entries))
+            .filter(|entry| entry.role != Some(RecordedRole::Standby))
+            .collect();
+        let shown: BTreeSet<Shard> = entries.iter().map(|entry| entry.shard).collect();
+        let mut earlier = std::mem::take(&mut self.rolls);
+        for entry in entries.into_iter().filter(|entry| rolling(entry)) {
             let roll = (entry.shard, entry.tenure);
             let until_us = earlier.get(&roll).copied().unwrap_or(until_us);
             self.rolls.insert(roll, until_us);
         }
+        earlier
+            .retain(|(shard, _), _| !shown.contains(shard) && observation.shard(*shard).is_some());
+        self.rolls.append(&mut earlier);
     }
 
     fn read_starts(&mut self, observation: &Observation<'_>) {
@@ -5302,8 +5313,16 @@ impl Gate {
             let unread = |entry: &VolumeEntry| {
                 entry.roll_active.is_none() && entry.role != Some(RecordedRole::Standby)
             };
+            let up = |record: &ShardRecord| {
+                let entry = owner_entry(report, record);
+                entry.is_some_and(|entry| usable(entry) || rolling(entry))
+            };
+            let unread = || {
+                report.entries.iter().any(unread)
+                    || (observation.owned(fact.host)).any(|record| !up(record))
+            };
             let rolls = report.entries.iter().any(rolling);
-            if report.entries.iter().any(asked) || rolls && report.entries.iter().any(unread) {
+            if report.entries.iter().any(asked) || rolls && unread() {
                 hosts.push(fact.host);
             } else if rolls {
                 own.push(fact.host);
@@ -5497,7 +5516,13 @@ impl Gate {
         }
         let caps = (self.bounds.hosts.get(), self.bounds.handoffs.get());
         let transfer = target(action).is_some();
-        let others = flight.rolls.iter().filter(|rolling| **rolling != host);
+        let past = |other: Host| {
+            let fact = observation.host(other);
+            let mut entries =
+                (fact.and_then(|fact| fact.report).into_iter()).flat_map(|report| &report.entries);
+            !self.returns(action) && entries.any(|entry| self.outlasted(entry, observation.now_us))
+        };
+        let others = (flight.rolls.iter()).filter(|rolling| **rolling != host && !past(**rolling));
         let others = u32::try_from(others.count()).unwrap_or(u32::MAX);
         room(
             pairs,
@@ -5640,7 +5665,7 @@ impl Gate {
         };
         let reporting = || {
             let ends = |entry: &VolumeEntry| {
-                fact.fresh && self.way_back().is_some() && self.outlasted(entry, observation.now_us)
+                fact.fresh && self.returns(action) && self.outlasted(entry, observation.now_us)
             };
             let rolls = |entry: &VolumeEntry| rolling(entry) && !ends(entry);
             let entry = exiting_entry(fact.report?, fact.host, records(observation), rolls)?;
