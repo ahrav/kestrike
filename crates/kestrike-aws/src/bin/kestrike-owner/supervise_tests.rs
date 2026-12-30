@@ -2235,7 +2235,14 @@ fn supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_c
 /// successor that parked before it served, the word ends with status 1 at its first look, behind the line
 /// that names the successor and its custody, with no wait. The supervisor starts no child behind a parked
 /// one, so a word that waited there for a child of the note's volume to serve would wait until its
-/// caller's deadline and name no child. The same end stands where that parked child's `start` line names
+/// caller's deadline and name no child. In the rows of this end the killed child's process has ended, as
+/// the record's `end` line states, and the parked child's runs: a word that asked the killed child's
+/// process in the parked one's place would read no parked child that runs and wait on.
+/// Where the parked successor's process runs no more either and the record does not show its end yet,
+/// the word waits on: the record then shows that end and a later child of the note's volume that serves,
+/// and the word prints that child's line behind two waits, where a word that asked no process and ended
+/// short by the custody line alone would end with status 1 ahead of the restart.
+/// The same end stands where that parked child's `start` line names
 /// another volume than the note's: its supervisor starts no child behind it either, and the line names
 /// the child under its own volume, where a word that read the newest child of the note's volume alone
 /// would find none and wait until its caller's deadline.
@@ -2351,7 +2358,12 @@ fn a_child_that_keeps_its_custody_is_no_child_that_serves_for_start_and_for_supe
     assert_eq!((restarted.ran.len(), restarted.waits), (0, 0));
     let starting = "status volume=vol-0a incarnation=8 at_us=1310 phase=Starting\n";
     std::fs::write(&record, format!("{killed}{starting}{}", custody(8, 1400))).expect("the record");
-    let unserved = stood(&files, &record, &BOUND, &restart);
+    // The record shows the end of the killed child, so its process, 41, runs no more.
+    let ended = Stand {
+        gone: &[41],
+        ..BOUND
+    };
+    let unserved = stood(&files, &record, &ended, &restart);
     assert_eq!(
         (
             unserved.status,
@@ -2361,10 +2373,33 @@ fn a_child_that_keeps_its_custody_is_no_child_that_serves_for_start_and_for_supe
         (Some(1), "", kept("supervised-restart", 8).as_str())
     );
     assert_eq!((unserved.ran.len(), unserved.waits), (0, 0));
+    let unrun = Stand {
+        gone: &[41, 43],
+        appended: &[
+            "end volume=vol-0a incarnation=8 at_us=1500 signal=9 label=none\n",
+            concat!(
+                "start volume=vol-0a incarnation=9 at_us=2500 pid=44 started=15 command=owner run\n",
+                "status volume=vol-0a incarnation=9 at_us=2510 phase=Starting\n",
+                "status volume=vol-0a incarnation=9 at_us=2600 phase=Serving\n",
+            ),
+        ],
+        ..BOUND
+    };
+    std::fs::write(&record, format!("{killed}{}", custody(8, 1400))).expect("the record");
+    let waited = stood(&files, &record, &unrun, &restart);
+    let printed = concat!(
+        "supervised-restart volume=vol-0a killed=7 successor=9 signal_sent_us=180..185 ",
+        "end_seen_us=200 started_us=2500 serving_us=2600 last_status_us=150 first_status_us=2510\n",
+    );
+    assert_eq!(
+        (waited.status, waited.out.as_str(), waited.err.as_str()),
+        (Some(0), printed, "")
+    );
+    assert_eq!((waited.ran.len(), waited.waits), (0, 2));
     let foreign = format!("{killed}{}", custody(8, 1400))
         .replace("vol-0a incarnation=8", "vol-0b incarnation=1");
     std::fs::write(&record, foreign).expect("the record");
-    let other = stood(&files, &record, &BOUND, &restart);
+    let other = stood(&files, &record, &ended, &restart);
     let line = kept("supervised-restart", 1).replace("vol-0a", "vol-0b");
     assert_eq!(
         (other.status, other.out.as_str(), other.err.as_str()),
