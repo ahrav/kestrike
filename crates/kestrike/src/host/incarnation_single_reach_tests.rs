@@ -2108,6 +2108,12 @@ fn parks_on_the_device(
         "{arm}: each report"
     );
     assert_eq!(ran.healthy, [true; LONG_PARK], "{arm}: the host's health");
+    let row = ("device-refused".to_owned(), ("ticket", 1));
+    assert_eq!(
+        ran.fired,
+        BTreeMap::from([row]),
+        "{arm}: the alarm rows over the park's reports"
+    );
     let evidence = evidence_of_an_entry(&after, ran.reported[0][0]).expect(arm);
     let decision = single_reach(&after, &evidence);
     let next = after.generation.get() + 1;
