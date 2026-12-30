@@ -201,7 +201,7 @@ fn the_wave_halts_and_names_each_restarted_owner_that_does_not_come_back_ahead_o
 fn a_host_of_the_build_keeps_each_other_refusal_of_a_restart() {
     type Row = (&'static str, fn(&mut World), Read);
     let held = |reason| (State::Held, Some(reason));
-    let rows: [Row; 12] = [
+    let rows: [Row; 13] = [
         (
             "the owner beside it serves",
             |world| Shape::Starting.returns(world, shard(5)),
@@ -230,6 +230,13 @@ fn a_host_of_the_build_keeps_each_other_refusal_of_a_restart() {
         (
             "no standby named",
             |world| world.records.get_mut(&shard(1)).unwrap().standby = None,
+            UNCOVERED,
+        ),
+        (
+            "a record that no host can complete on",
+            |world| {
+                world.completable.insert(shard(1), Some(false));
+            },
             UNCOVERED,
         ),
         (
