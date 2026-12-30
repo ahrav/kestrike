@@ -625,13 +625,14 @@ pub(super) struct Phase {
     full: [Option<u64>; 3],
     /// The reading at the latest start.
     started: u64,
-    /// Whether every place of a send's kind was taken at its planned instant, or earlier sends of the kind still waited for one.
+    /// Whether every place of a send's kind was taken at its planned instant, or earlier sends of the kind still waited for one. In a bounded phase a fill behind a get also waited where its kind was refused a place behind that instant. Each send due ahead of `offered` waited.
     pub(super) waited: Vec<bool>,
     /// Offer threads share this map. Each key maps to `u64::MAX` during a claimed fill and to `answer.end` after `End::Stored`. Other fill outcomes remove the entry.
     filled: Arc<Mutex<HashMap<[u8; 32], u64>>>,
     most: Option<u32>,
     held: u32,
     until: Option<u64>,
+    /// The sends due ahead of this reading are the backlog of a phase whose clock began ahead of its offer. The thread's first [`Self::admit`] is taken to lie ahead of it.
     offered: u64,
 }
 
@@ -777,8 +778,10 @@ impl Phase {
                     Stand::Leave => self.answers[at] = Some(UNSENT),
                     Stand::Start if self.begun(&mut start, (at, send, kind)) => {
                         let instant = self.begin.saturating_add(send.at);
+                        // Under the one bound a free place goes to a waiting get first, so a fill can start to wait at its get's miss.
+                        let behind = send.behind && self.most.is_some();
                         self.waited[at] = instant < self.offered
-                            || self.full[kind].is_some_and(|full| full <= instant);
+                            || self.full[kind].is_some_and(|full| behind || full <= instant);
                         self.started = now;
                         admitted = true;
                     }
@@ -1506,7 +1509,7 @@ impl loads::Peer for Peer<'_> {
         }
         for (mail, mut phase) in mails.iter_mut().zip(phases.drain(..)) {
             phase.begin = begin;
-            mail.offer = Some(phase.bounded(most, until, now));
+            mail.offer = Some(phase.bounded(most, until, now.saturating_add(LEAD_NS)));
         }
         self.taken = 0;
         Ok(begin)

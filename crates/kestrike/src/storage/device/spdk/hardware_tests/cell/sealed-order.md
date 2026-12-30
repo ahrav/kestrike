@@ -73,6 +73,8 @@ The last record states these differences in `differs`.
 - `restart` and `refill` count from `command_us`. The cell reads it once the owner's memory stands, ahead of the registration of
   that memory and of the owner's first act on the volume. The host-local record is read ahead of it. `begin_us` is read ahead
   of that memory.
-- `restart` sends its first get at the peer's READY, also while the owner's journal is still closed.
+- `restart` sends its first get at the peer's READY, also while the owner's journal is still closed. A get that falls due up to
+  50 ms behind that offer counts among the sends that waited for a place, and so does a fill that waits while gets take each
+  free place of the one bound. `late_by_peer` counts neither.
 - `refill` starts cold because the cell clears the checkpoint's name from the shard record, by the product's own writer. The
   metadata units stay as they are: a blank root area makes an owner on `nvme` or `hdd` refuse its start.
