@@ -38,7 +38,7 @@ use super::measure::{
 };
 use super::owner::{
     Attach, Cut, ENGINE_BUDGET, FORM, OpenRecord, Opened, Refused, Shape, Storages, Turn, cpus,
-    open, startable, warm_reads_peak,
+    open, opened_row, startable,
 };
 use super::pattern::Pattern;
 #[cfg(test)]
@@ -68,6 +68,9 @@ const WITHHELD: [&str; 4] = [
     super::boundary::BOUNDARY,
 ];
 const ARM: &str = "ARM";
+/// The variable whose one value, [`IN_SERVICE`], names the launch that [`in_service`] admits.
+pub(crate) const EXERCISE: &str = "EXERCISE";
+pub(crate) const IN_SERVICE: &str = "volume-in-service";
 const LAUNCHED: [&str; 2] = ["LAUNCH", "STATE_ID"];
 /// `submitted` sets `NO_IOMMU` to `1` in the unit's environment when `no_iommu_allowed()` returns true.
 const NO_IOMMU: &str = "KESTRIKE_ALLOW_NO_IOMMU";
@@ -1736,6 +1739,21 @@ pub(crate) fn owned<P: Into<Parted>>(
     }
 }
 
+/// `in_service` is true where `var` names the exercise `volume-in-service`, whose start opens a volume that a build of the binding file's start form stopped. That build's owner line states no format ID, and this launch alone loads such a line. `start` and the fixture owner call it with the object of their volume's kind.
+///
+/// # Errors
+///
+/// `in_service` refuses another word, and the word on an `owner` of another kind than `ebs`.
+pub(crate) fn in_service(var: Var<'_>, owner: &dyn Owner) -> Result<bool, String> {
+    let Some(word) = Reader(var).set(EXERCISE)? else {
+        return Ok(false);
+    };
+    let rule = "unset, or volume-in-service on a volume of the kind ebs";
+    let named = word == IN_SERVICE && owner.attached(super::binding::KIND).is_ok();
+    Reader::held(EXERCISE, &word, rule, named)?;
+    Ok(true)
+}
+
 /// `Windowed::of` computes the deadline before `open` begins.
 pub(crate) struct Windowed<'c> {
     clock: &'c mut dyn FnMut() -> Option<u64>,
@@ -1743,6 +1761,8 @@ pub(crate) struct Windowed<'c> {
     stop_asked: &'c dyn Fn() -> bool,
     /// The first `turn` starts stop checks for subsequent `admit` calls: each returns `stop-request` if the unit has requested a stop.
     waited: bool,
+    /// The answer of [`in_service`] for this owner's launch; `Windowed::of` sets `false`.
+    pub(crate) in_service: bool,
 }
 
 impl<'c> Windowed<'c> {
@@ -1757,6 +1777,7 @@ impl<'c> Windowed<'c> {
             until_us,
             stop_asked,
             waited: false,
+            in_service: false,
         }
     }
 
@@ -1786,6 +1807,10 @@ impl Attach for Windowed<'_> {
             None => Turn::Cut(Cut::new("clock")),
         }
     }
+
+    fn unstated(&self) -> bool {
+        self.in_service
+    }
 }
 
 fn tenure(
@@ -1793,7 +1818,7 @@ fn tenure(
     (ordinal, lock): (u64, OwnerLock),
     (serial, workload_sha256): (&str, &str),
     shape: &Shape,
-    binder: &dyn Owner,
+    (binder, in_service): (&dyn Owner, bool),
 ) -> bool {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut put);
@@ -1881,9 +1906,10 @@ fn tenure(
     let storages = Storages::default();
     let mut clock = clock_us;
     let mut windowed = Windowed::of(&mut clock, base.limit_s, hand.stop_asked);
+    windowed.in_service = in_service;
     let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut windowed);
     reported(&mut rig.started);
-    let row = record.row(warm_reads_peak(&record, tenure.as_ref()));
+    let row = opened_row(&record, tenure.as_ref());
     let noted = announced_row(base, ordinal, row, workload_sha256);
     let parting = hand.looked();
     let served = tended(&mut rig, tenure, noted.is_ok(), |rig, tenure| {
@@ -1970,8 +1996,12 @@ pub(crate) fn owner_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
 pub(crate) fn owner_with(var: Var<'_>, caller: (u32, (u32, &Host)), kind: Kind<'_>) -> i32 {
     owner_by(var, caller, kind, |exercise, given, binder| {
         let (ordinal, (_, loaded), _) = given;
-        match super::holds::arm(var, exercise, (ordinal, loaded)) {
-            Ok(_hold) => served(exercise, given, binder),
+        let armed = in_service(var, binder).and_then(|in_service| {
+            let hold = super::holds::arm(var, exercise, (ordinal, loaded))?;
+            Ok((hold, in_service))
+        });
+        match armed {
+            Ok((_hold, in_service)) => served(exercise, given, (binder, in_service)),
             Err(reason) => usage(&reason),
         }
     })
@@ -2032,10 +2062,10 @@ pub(crate) fn owner_by(
 fn served(
     exercise: &Exercise,
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
-    binder: &dyn Owner,
+    launch: (&dyn Owner, bool),
 ) -> i32 {
     owner_held(&exercise.base, ordinal, None, |lock| {
-        tenure(exercise, (ordinal, lock), loaded, shape, binder)
+        tenure(exercise, (ordinal, lock), loaded, shape, launch)
     })
 }
 

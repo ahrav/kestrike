@@ -302,6 +302,10 @@ Optional:
   KESTRIKE_CELL_ARM          event, or unset, has check add the event's rule; control has check read the
                              event's inputs and judge the cycle with no rule of 4 to 7; start, the owner,
                              fill and check refuse another word with exit 2, and stop reads no arm
+  KESTRIKE_CELL_EXERCISE     volume-in-service, or unset: the start of that exercise opens a volume of the kind
+                             ebs that a build of the binding file's start form stopped, whose owner line
+                             states no format ID. start and the fixture owner refuse another word, and the
+                             word on a volume of another kind, with exit 2; no other command reads it
   KESTRIKE_CELL_PEER_OPEN, KESTRIKE_CELL_PEER_LEDGER
                              the peer's open record and ledger, with the event successor and no other;
                              a successor takes no peer beside the boundary record of a refused
@@ -499,9 +503,11 @@ that holds none, shuts the warm volume and opens cold as the fallback with the r
 the kind ebs as on nvme and hdd, whose root gate answers that word for another label. The ID states which format
 of the volume wrote the line, and so which run, since each measured run zeroes its device first; the session and
 the checkpoint state which tenure of that format. An owner line without the ID, as an earlier build wrote it,
-opens cold once with the reason Unauthorized, and the clean stop behind it writes a line with the ID. A build of
-the binding file's start form writes no ID and compares none; it loads a line that states one by the line's
-digest, which holds the ID. A load that its root gate or its checkpoint refuses keeps that refusal's reason,
+opens cold once with the reason Unauthorized, and the clean stop behind it writes a line with the ID. The start
+under KESTRIKE_CELL_EXERCISE=volume-in-service alone loads such a line where the device's authorization names it,
+and its open record's member format_id says that the line stated none and gives the ID that the volume read. A
+build of the binding file's start form writes no ID and compares none; it loads a line that states one by the
+line's digest, which holds the ID. A load that its root gate or its checkpoint refuses keeps that refusal's reason,
 whatever ID its volume read. A build ahead of the ID reads a line that states one as no canonical owner line
 and opens cold as the fallback with the reason OwnerFile. The first clean stop creates the device
 directory at the staging name /var/lib/.kestrike-cell.staging.<pid> of its own process, while it holds the lock of
