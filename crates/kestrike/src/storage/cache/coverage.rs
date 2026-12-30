@@ -67,11 +67,15 @@
 //!   write is lost. Over the shard of both formats that this leaves, a later tenure writes its fence to the pages
 //!   of each pass that reads no page of format 1, and withdraws at the pass that reads the refused page, with no
 //!   write of that pass: a withdrawal for a page's placement does not show that the tenure wrote no page. The
-//!   reads of two passes do not add up: a start over a shard that holds a page of format 1
-//!   fences that page only in a pass that reads every page not yet fenced, so a store that answers fewer reads a
-//!   pass than such a shard has unfenced pages holds its start until the start's span ends. Behind held pages such
-//!   a start narrows the pages a pass writes and not the pages it reads: the width bounds how many of the pages it
-//!   read a pass writes, never which pass may write.
+//!   reads of two passes do not add up: a start over a shard that holds a page of format 1 fences that page only in
+//!   a pass that reads every page not yet fenced, so a store that answers fewer reads a pass than such a shard has
+//!   unfenced pages leaves its start unresolved. How that start ends follows the store. Under a store with a clock
+//!   it waits behind each such pass, which it charges to no store call, until [`FENCE_SPAN_US`] has passed with no
+//!   page gained, or [`FENCE_LIMIT_US`] since it began. Under a store with no clock each such pass is charged to
+//!   the start's store calls, `rounds` passes of the shard, and the start ends when they are spent. A read that
+//!   returns another store error than an unavailable one, and a page whose check withdraws, end the start at that
+//!   pass, also where it is the first. Behind held pages such a start narrows the pages a pass writes and not the
+//!   pages it reads: the width bounds how many of the pages it read a pass writes, never which pass may write.
 
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
