@@ -854,7 +854,9 @@ fn judged_in_shares(
 
 /// Each row is a run that is no one whole run of the target, with the count of its shares and the reason
 /// of the join, whose refusal carries the listing's report as it stands. Where a row changes one thing
-/// alone, the rest of it is the credited pair. `z` is no listed test, and the last byte of its digest,
+/// alone, the rest of it is the credited pair. The join counts a target with no line of its own, or with
+/// a `Running` line alone, as one of 0 summaries: the run judge would name an earlier target of the
+/// report ahead of it. `z` is no listed test, and the last byte of its digest,
 /// 0x06, places it in the share 0.
 #[test]
 fn a_run_whose_shares_are_no_partition_of_the_listing_is_refused() {
@@ -865,13 +867,18 @@ fn a_run_whose_shares_are_no_partition_of_the_listing_is_refused() {
     let [half, rest] = [ended(&FIRST, [2, 0, 1, 2]), ended(&SECOND, [2, 0, 0, 3])];
     let share = |outcomes: &[&str], counts| call(TOOLS, outcomes, counts);
     let alone = share(&["a ok"], [1, 0, 0, 3]);
-    let programs = ": the programs target/debug/deps/tools-0123456789abcdef and \
-                    target/debug/deps/tools-fedcba9876543210 are both started for one target";
+    let programs = ": the programs 'target/debug/deps/tools-0123456789abcdef' and \
+                    'target/debug/deps/tools-fedcba9876543210' are both started for one target";
     let [spaced, other_spaced] = ["one", "two"].map(|top| format!("/{top} (x)/deps/tools-00aa"));
     let paths =
-        format!(": the programs {spaced} and {other_spaced} are both started for one target");
+        format!(": the programs '{spaced}' and '{other_spaced}' are both started for one target");
+    let headed = |header: &str, body: &str| format!("     Running {header}\n\n{body}");
+    let opened = |share: &str| format!(": {share} does not open at one `Running` line of its own");
+    let [none, one, of_three] = ["share 0 of 2", "share 1 of 2", "share 0 of 3"].map(opened);
     let rows = [
         // The count of the calls, their programs and their `Running` lines.
+        (String::new(), 2, " produced 0 summaries for 2 shares"),
+        (head.clone(), 2, " produced 0 summaries for 2 shares"),
         (first.clone(), 2, " produced 1 summaries for 2 shares"),
         (
             format!("{first}{second}{second}"),
@@ -887,14 +894,25 @@ fn a_run_whose_shares_are_no_partition_of_the_listing_is_refused() {
             paths.as_str(),
         ),
         (
-            format!("{first}{rest}"),
+            headed("(case).rs (dep/tools-aa)", &half)
+                + &headed("t.rs (case).rs (dep/tools-aa)", &rest),
             2,
-            " has 1 `Running` lines for 2 shares",
+            ": the programs 'dep/tools-aa' and 'case).rs (dep/tools-aa' are both started for one \
+             target",
         ),
         (
-            format!("{head}{first}{second}"),
+            head.clone() + &headed("tests/other suite.rs (alt/tools-bb)", &half) + &second,
             2,
-            " has 3 `Running` lines for 2 shares",
+            ": the programs 'target/debug/deps/tools-0123456789abcdef' and 'Running tests/other \
+             suite.rs (alt/tools-bb)' are both started for one target",
+        ),
+        (format!("{first}{rest}"), 2, one.as_str()),
+        (format!("{head}{first}{second}"), 2, none.as_str()),
+        (format!("{head}{head}{half}{rest}"), 2, none.as_str()),
+        (
+            format!("{head}{first}{second}{}", ended(&[], [0, 0, 0, 5])),
+            3,
+            of_three.as_str(),
         ),
         (
             format!(
@@ -902,12 +920,7 @@ fn a_run_whose_shares_are_no_partition_of_the_listing_is_refused() {
                 ended(&["b ok"], [2, 0, 0, 3])
             ),
             2,
-            " has 3 `Running` lines for 2 shares",
-        ),
-        (
-            format!("{head}{head}{half}{rest}"),
-            2,
-            ": share 1 of 2 does not open at a `Running` line of its own",
+            one.as_str(),
         ),
         (
             format!(
@@ -915,7 +928,7 @@ fn a_run_whose_shares_are_no_partition_of_the_listing_is_refused() {
                 ended(&["b ok"], [2, 0, 0, 3])
             ),
             2,
-            ": share 1 of 2 does not open at a `Running` line of its own",
+            one.as_str(),
         ),
         (
             format!("{first}{second}{head}"),
@@ -926,54 +939,54 @@ fn a_run_whose_shares_are_no_partition_of_the_listing_is_refused() {
         (
             format!("{first}{first}"),
             2,
-            ": no share holds an outcome of a, a test of share 1 of 2",
+            ": no share holds an outcome of 'a', a test of share 1 of 2",
         ),
         (
             format!("{first}{alone}"),
             2,
-            ": no share holds an outcome of b, a test of share 1 of 2",
+            ": no share holds an outcome of 'b', a test of share 1 of 2",
         ),
         (
             format!("{first}{alone}test b ... ok\n"),
             2,
-            ": no share holds an outcome of b, a test of share 1 of 2",
+            ": no share holds an outcome of 'b', a test of share 1 of 2",
         ),
         (
             first.clone() + &share(&["a ok", "b ok", "c ok"], [3, 0, 0, 2]),
             2,
-            ": share 0 of 2 and share 1 of 2 each hold an outcome of c",
+            ": share 0 of 2 and share 1 of 2 each hold an outcome of 'c'",
         ),
         (
             first.clone() + &share(&["a ok", "b ok", "b ok"], [3, 0, 0, 2]),
             2,
-            ": share 1 of 2 holds two outcomes of b",
+            ": share 1 of 2 holds two outcomes of 'b'",
         ),
         (
             share(&["b ok", "c ok", "d ignored", "e ok"], [3, 0, 1, 1])
                 + &share(&["a ok"], [1, 0, 0, 4]),
             2,
-            ": share 0 of 2 holds an outcome of b, a test of share 1 of 2",
+            ": share 0 of 2 holds an outcome of 'b', a test of share 1 of 2",
         ),
         (
             share(&["a ok", "d ignored", "e ok"], [2, 0, 1, 2])
                 + &share(&["b ok", "c ok"], [2, 0, 0, 3]),
             2,
-            ": share 0 of 2 holds an outcome of a, a test of share 1 of 2",
+            ": share 0 of 2 holds an outcome of 'a', a test of share 1 of 2",
         ),
         (
             format!("{second}{first}"),
             2,
-            ": share 0 of 2 holds an outcome of a, a test of share 1 of 2",
+            ": share 0 of 2 holds an outcome of 'a', a test of share 1 of 2",
         ),
         (
             share(&["c ok", "d ignored", "e ok", "z ok"], [3, 0, 1, 1]) + &second,
             2,
-            ": share 0 of 2 holds an outcome of z, which --list lacks",
+            ": share 0 of 2 holds an outcome of 'z', which --list lacks",
         ),
         (
             share(&["c ok", "e ok"], [2, 0, 0, 3]) + &second,
             2,
-            ": share 0 of 2 lacks its ignored test d",
+            ": share 0 of 2 lacks its ignored test 'd'",
         ),
         // Each summary line's own counts, the last three wrong in opposite directions.
         (
@@ -1012,7 +1025,7 @@ fn a_run_whose_shares_are_no_partition_of_the_listing_is_refused() {
 /// The join leaves each of these to the run judge: the refusal is the one that the same outcomes draw as
 /// one whole run, its report with the run's counts among it. The runs hold a failed test, a runnable and
 /// an ignored test that changed places, an exit status above 0, an outcome of each verdict behind the
-/// last summary line, a second summary line of the target outside the shares, and no summary of `tools`.
+/// last summary line and a second summary line of the target outside the shares.
 #[test]
 fn a_partition_of_the_listing_is_refused_by_the_reason_of_one_whole_run() {
     let first = call(TOOLS, &FIRST, [2, 0, 1, 2]);
@@ -1070,7 +1083,6 @@ fn a_partition_of_the_listing_is_refused_by_the_reason_of_one_whole_run() {
             0,
             "other produced 2 summaries",
         ),
-        (other(), other(), 0, "tools produced no summary"),
     ] {
         let refused = judged_in_shares(LISTED, &whole, None, exit);
         let (code, found, _) = refused.as_ref().expect_err("the whole run is refused");
@@ -1115,7 +1127,7 @@ fn a_run_in_three_shares_is_judged_by_the_count_of_three() {
             .map_err(|(code, reason, _)| (code, reason))
     };
     assert_eq!(judged(&a, &abc), report.map_err(|_| unreachable!()));
-    let reason = "tools: share 2 of 3 holds an outcome of a, a test of share 1 of 3";
+    let reason = "tools: share 2 of 3 holds an outcome of 'a', a test of share 1 of 3";
     assert_eq!(judged(&abc, &a), Err((4, reason.to_owned())));
     let rebuilt = share("target/debug/deps/tools-fedcba9876543210", "abc ok");
     let (code, reason) = judged(&a, &rebuilt).expect_err("a third program is refused");
