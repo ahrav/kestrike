@@ -675,10 +675,11 @@ pub struct LaneRoot<'a> {
 }
 
 impl<'a> LaneRoot<'a> {
-    /// `text` is the root's text as [`crate::control_text::lexed`] gives it, with the file's
-    /// interpreter line blank: the walk looks for none. `directory` is the directory its modules
-    /// resolve under, and `source` the root file, which names the root in a fault.
-    pub(crate) fn new(text: &'a str, directory: &'a Path, source: &'a Path) -> Self {
+    /// `text` is the root's text, `directory` the directory its modules resolve under, and
+    /// `source` the root file, which names the root in a fault. A walk reads the text as
+    /// [`crate::control_text::lexed`] gives it; a byte order mark and a carriage return with no line
+    /// feed behind it are the caller's to read.
+    pub fn new(text: &'a str, directory: &'a Path, source: &'a Path) -> Self {
         Self {
             text,
             inserted: &[],
@@ -741,7 +742,7 @@ impl<'a> LaneRoot<'a> {
         }
         let first = Input::Root(
             Root {
-                text: self.text.to_owned(),
+                text: crate::control_text::lexed(self.text.to_owned(), self.source)?,
                 inserted: self.inserted.to_vec(),
                 siblings: self.siblings.cloned(),
             },

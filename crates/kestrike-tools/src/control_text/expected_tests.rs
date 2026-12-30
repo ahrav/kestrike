@@ -648,6 +648,11 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             Unreadable,
         ),
         (
+            "in the tokens of an attribute over several lines, each of which looks like an attribute of its own",
+            "#[doc = stringify!([x]\n#[should_panic(expected = \"decoy\")]\nfn t() {}\n)]\n#[test]\n#[should_panic(expected = \"a text\")]\nfn t() {}\n",
+            Unreadable,
+        ),
+        (
             "in an inner attribute of a body behind a shift and a block in the return type's list",
             "#[test]\nfn t() -> Holder<[u8; 8 >> 1], { 1 }> {\n    #![should_panic]\n}\n",
             Unreadable,
@@ -692,7 +697,7 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
         assert_eq!(said.unwrap_or(NoText), expected, "{what}: {source}");
     }
     // Which rows the reader selects is a part of the answer, so their count is held.
-    assert_eq!((selected, passed_over), (64, 53));
+    assert_eq!((selected, passed_over), (65, 53));
     // The rows of a module. The body of an inline module opens no file, so the compiler discards
     // no line of it, and a body can open with `#!` and a word as the input of a macro that drops
     // the two. The lookup selects no function behind them, since no item starts there. A module file

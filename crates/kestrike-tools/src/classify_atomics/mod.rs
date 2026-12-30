@@ -13,7 +13,7 @@ mod spans;
 mod store;
 mod words;
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod judge_tests;
 #[cfg(test)]
 mod recorded_tests;

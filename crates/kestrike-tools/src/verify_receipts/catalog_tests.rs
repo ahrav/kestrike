@@ -62,6 +62,22 @@ const RUNNERS: &str = concat!(
     "\"${{ github.event_name == 'push' && 'build' || 'heavy' }}\"]\n",
 );
 
+/// A job's architecture is that of its runner's labels. A comment behind them on the line is no
+/// label, and a line whose labels name no architecture establishes none.
+#[test]
+fn a_comment_behind_a_job_s_runner_names_no_architecture() {
+    use super::lane::Arch;
+
+    let arch = |runner: &str| {
+        let script = format!("name: checks\njobs:\n  one:\n    runs-on: {runner}\n");
+        workflow_jobs(&script).unwrap()[0].1.arch
+    };
+    assert_eq!(arch("[self-hosted, arm64] # was x64"), Some(Arch::Aarch64));
+    assert_eq!(arch("ubuntu-24.04\t# was arm64"), None);
+    assert_eq!(arch("[x64#2, \"a # b\", arm64]"), Some(Arch::Aarch64));
+    assert_eq!(arch("[x64, \"a # b\", arm64]"), None);
+}
+
 /// The jobs of [`WORKFLOW`] with the lanes' jobs of [`RUNNERS`].
 fn lane_jobs() -> Vec<(Text, super::catalog::WorkflowJob)> {
     workflow_jobs(&format!("{WORKFLOW}{RUNNERS}")).unwrap()
@@ -5427,6 +5443,33 @@ fn unproved(test: &str, target: &str, problem: &str) -> (String, String) {
          that decide for it: {problem}"
     );
     ("nonexistent-test".to_owned(), reason)
+}
+
+/// The keeper reads a root as the compiler does, without its interpreter line. A comment that the
+/// line opens hides no import of the unit-test attribute below it, so a test placed in the target
+/// that drops it is refused, and the same test is admitted in the target that keeps it. The import's
+/// text on the line alone brings no attribute in: a test of such a root is a test of its own target.
+#[test]
+fn an_interpreter_line_hides_no_unit_test_attribute_of_a_root_and_brings_none_in() {
+    let moved = "net::moved_tests::moved";
+    let mut sources = split_sources("library_unit_test");
+    for (name, text) in &mut sources {
+        match *name {
+            "crates/kestrike/src/lib.rs" | "crates/kestrike/src/net_unit.rs" => {
+                *text = format!("#!/bin/tool /*\n{text}// */\n");
+            }
+            "crates/kestrike/tests/cli.rs" => {
+                *text = format!("#!/bin/tool extern crate unit_test_attribute;\n{text}");
+            }
+            _ => {}
+        }
+    }
+    let judged =
+        |library: &[&str], target, unit: &[&str]| split_judged(&sources, library, (target, unit));
+    let refused = [dropped(moved, "kestrike", "net_unit")];
+    assert_eq!(judged(&[moved], "net_unit", &[]), refused);
+    assert_eq!(judged(&[], "net_unit", &[moved]), []);
+    assert_eq!(judged(&[], "cli", &["words::t"]), []);
 }
 
 /// The census reads a witness where the admission admits its citation: a unit test placed in the

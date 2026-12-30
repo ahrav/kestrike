@@ -61,13 +61,16 @@ fn opens(tail: &str) -> bool {
 
 /// The length of the run of one-line attributes that `item`, the masked code of an item, starts
 /// with, ahead of the line of the `fn` header. An attribute opens with `#[` behind spaces and tabs
-/// and ends the line it opens on with `]`. The run ends ahead of the first line that opens no such
-/// attribute, and of an attribute that runs over several lines.
+/// and ends the line it opens on with the `]` that closes it. The run ends ahead of the first line
+/// that opens no such attribute, and of an attribute that runs over several lines.
 pub(super) fn attribute_run(item: &str) -> usize {
     item.split_inclusive('\n')
         .take_while(|line| {
             let line = line.trim_start_matches([' ', '\t']);
-            line.starts_with("#[") && line.ends_with("]\n")
+            let closed = line.len().checked_sub("]\n".len());
+            line.starts_with("#[")
+                && line.ends_with('\n')
+                && balancing(line.as_bytes(), 0) == closed
         })
         .map(str::len)
         .sum()
@@ -177,11 +180,12 @@ pub(super) fn one_line_start(mask: &str) -> usize {
             let Some(line) = mask[open..].find('\n') else {
                 return start;
             };
-            if bytes[open + line - 1] == b']' {
+            let close = balancing(bytes, open);
+            if close == Some(open + line - 1) {
                 at = open + line + 1;
                 continue;
             }
-            let behind = balancing(bytes, open).and_then(|close| {
+            let behind = close.and_then(|close| {
                 let rest = mask[close..].find('\n')?;
                 Some(close + rest + 1)
             });

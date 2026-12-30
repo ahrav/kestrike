@@ -122,6 +122,23 @@ fn the_census_starts_the_classifier_under_its_limits_on_two_staged_files_it_remo
     assert!(absent(&staged), "{} stands", staged.display());
 }
 
+/// The census removes its two staged files and an empty directory, and no tree: a directory that
+/// stands in the staging directory's place at the classifier's end keeps what it holds.
+#[test]
+fn the_census_removes_no_entry_that_it_did_not_stage() {
+    let scratch = Scratch::new("census-replaced");
+    let replaced = "d=$(dirname \"${9#--catalog=}\")\n\
+        echo \"$d\" > \"$0.place\"\n\
+        mv \"$d\" \"$0.moved\"\n\
+        mkdir \"$d\"\n\
+        echo kept > \"$d/other\"\n";
+    let starts = stand_in(&scratch, &format!("{replaced}{EMPTY}"));
+    assert_eq!(census(&starts, &scratch.0), Ok((vec![], "[]".to_owned())));
+    let place = fs::read_to_string(scratch.0.join("supervisor.place")).expect("the place");
+    let other = Path::new(place.trim_end()).join("other");
+    assert_eq!(fs::read_to_string(other).expect("the entry"), "kept\n");
+}
+
 /// The classifier places a witness by the records it is handed, with the shape check of the
 /// admission, so the staged catalog holds a record that the check admits whole, as the checkout's
 /// first record stands here, and leaves out one that it refuses.

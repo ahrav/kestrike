@@ -553,6 +553,32 @@ fn a_witness_in_a_file_that_the_compiler_leaves_out_is_irrelevant() {
     assert_eq!(found, [(0, vec![]), (1, refused.clone()), (1, refused)]);
 }
 
+/// A record's job runs its test in a job of the workflow. Where the workflow holds no job of that
+/// name, no build runs the test, and the surface whose witness it is draws `irrelevant-witness`,
+/// though the test's target declares it.
+#[test]
+fn a_witness_of_a_job_that_the_workflow_does_not_hold_is_irrelevant() {
+    let corpus = recorded();
+    assert_eq!(standing(&corpus), Ok(()));
+    let named = "a covered surface whose witness asserts what it observes";
+    let row = corpus.rows.iter().find(|row| row.name == named);
+    let row = row.expect("the corpus holds the row");
+    let mut files = row.files.clone();
+    files.push((
+        ".github/workflows/agent-checks.yml".to_owned(),
+        "jobs:\n  other:\n    runs-on: ubuntu-24.04\n".to_owned(),
+    ));
+    let scratch = Scratch::within(scratch_root(), "census-jobless");
+    let top = scratch.0.join("tree");
+    planted(&top, &corpus.base, &files);
+    let (exit, stdout, stderr) = ran(&top, &scratch.0);
+    assert_eq!((exit, &*String::from_utf8_lossy(&stderr)), (1, ""));
+    let given = String::from_utf8(stdout).expect("a document");
+    let gate = Some("storage/gate word".to_owned());
+    let refused = refused(&given).expect("the refusals");
+    assert_eq!(refused, [("irrelevant-witness".to_owned(), gate)]);
+}
+
 /// `sealed` gives the corpus the digest of its own base and rows, so a changed corpus passes the
 /// digest's check and reaches the checks behind it.
 fn sealed(mut corpus: Corpus) -> Corpus {

@@ -676,6 +676,30 @@ fn two_declarations_whose_inner_cfgs_one_build_compiles_are_two_scopes_and_a_fau
     }
 }
 
+/// A root handed over as its file writes it is walked without its interpreter line: the line hides no
+/// inner `cfg` below it, and a test below it is one of the root. A root in which the mask opens a
+/// literal elsewhere than the compiler does is refused with its path.
+#[test]
+fn a_root_as_its_file_writes_it_is_walked_without_its_interpreter_line() {
+    let scratch = Scratch::new("lane-raw-root");
+    let source = scratch.0.join("lib.rs");
+    let test = "#[test]\nfn t() {}\n";
+    let gated = ["", " /*"].map(|end| format!("#!/bin/tool{end}\n#![cfg(any())] // */\n{test}"));
+    let live = format!("#!/bin/tool \"\n{test}");
+    let parted = format!("quiet!(\"a\"r\"b\");\n{test}");
+    for arch in Arch::LANE {
+        for text in &gated {
+            let views = LaneRoot::new(text, &scratch.0, &source).scope_views(&[], arch);
+            assert!(views.unwrap().is_none(), "{text}");
+        }
+        let root = LaneRoot::new(&live, &scratch.0, &source);
+        assert_eq!(root.lane_compiles("t", arch, false), Ok(true));
+        let views = LaneRoot::new(&parted, &scratch.0, &source).scope_views(&[], arch);
+        let fault = views.map(|_| ()).unwrap_err().to_string();
+        assert!(fault.contains(&source.display().to_string()), "{fault}");
+    }
+}
+
 /// An include inside a scope that the build leaves out stays as written whatever its file:
 /// each module here also includes a file that does not stand, and the left-out module's is
 /// neither opened nor refused. The module the build compiles is refused for its first

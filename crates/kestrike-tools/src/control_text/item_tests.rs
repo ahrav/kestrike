@@ -235,7 +235,7 @@ fn an_attribute_run_holds_each_attribute_that_ends_the_line_it_opens_on() {
             "#[test]\n",
             "#[should_panic(\n    expected = \"a] b\"\n)]\nfn t() {}\n",
         ),
-        ("#[doc = stringify!([x]\n", ")]\nfn t() {}\n"),
+        ("", "#[doc = stringify!([x]\n)]\nfn t() {}\n"),
         ("#[test]\n", "#[allow(\n    dead_code\n)] fn t() {}\n"),
         ("", "  #[test] \n\t#[ignore]\nfn t() {}\n"),
         ("", "#[test] // note\nfn t() {}\n"),

@@ -199,10 +199,23 @@ fn read_line(
 }
 
 /// The architecture that `labels`, the value of a job's `runs-on` line, names: the one
-/// architecture whose label of [`RUNNERS`] stands among the labels as a whole word. Labels
+/// architecture whose label of [`RUNNERS`] stands among the labels as a whole word. A comment behind
+/// the labels, from a `#` that a blank stands ahead of outside every quote, is no label. Labels
 /// that name no architecture, or both, name none: such a job's hosts are of no one
 /// architecture the reader can state, as a hosted image's or a matrix expression's.
 fn runner_arch(labels: &str) -> Option<Arch> {
+    let (mut quote, mut ahead) = (None, ' ');
+    let comment = labels.char_indices().find(|&(_, c)| {
+        let opens = c == '#' && quote.is_none() && matches!(ahead, ' ' | '\t');
+        match quote {
+            Some(open) if open == c => quote = None,
+            None if matches!(c, '"' | '\'') => quote = Some(c),
+            _ => {}
+        }
+        ahead = c;
+        opens
+    });
+    let labels = &labels[..comment.map_or(labels.len(), |(at, _)| at)];
     let separators = |c: char| c.is_whitespace() || matches!(c, '[' | ']' | ',' | '"' | '\'');
     let mut named = RUNNERS
         .iter()

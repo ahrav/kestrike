@@ -276,7 +276,8 @@ impl<'a> Reader<'a> {
     /// ends in it with none. The item of such a declaration runs on through
     /// the first block behind it, which is a later item's, and this text holds no part of that
     /// item. Behind macro syntax the end is not known and the item
-    /// stays whole; [`Self::expected_panic_in`] gives the unreadable answer for it.
+    /// stays whole; [`Self::expected_panic_in`] gives the unreadable answer for it. A scope holds
+    /// neither as an item the lookup selects.
     ///
     /// The item is masked on its own, where the reader selected it in the mask of its scope.
     /// The two differ where the item's first line opens with the end of a block comment or of

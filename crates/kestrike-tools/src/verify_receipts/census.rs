@@ -39,12 +39,18 @@ const SHOWN: &str = "bash scripts/tool.sh classify-atomics check";
 /// The bounds of one census: 60 seconds and a document of 1 MiB.
 pub(super) const CENSUS: Limit = Limit::new(NonZeroU32::new(60).unwrap(), 1 << 20);
 
+/// The names of the census's two staged files, each with its option's name and `.json`. No other
+/// entry of the staging directory is removed.
+const INPUTS: [&str; 2] = ["catalog", "inventory"];
+
 impl Witness {
     /// `cited` hands `read` a reader of the tests that the records of `catalog` cite, in the
     /// checkout at `top`, whose declared inventory is `inventory`. The reader gives the text that
-    /// the catalog's admission judges a control of the test against: the function's own text in
+    /// the catalog's admission judges a control of the test against where the test names no expected
+    /// panic text: the function's own text in
     /// the build of the record's lane, from the one place that [`Required::resolved`] gives the
-    /// test, with its comments blank. It is empty for a test that nothing places, for one that
+    /// test, with its comments blank. It is empty for a test that nothing places, for one of a job
+    /// that the workflow does not hold, for one that
     /// its target does not declare as a test and for one whose body holds a `cfg`.
     ///
     /// The method stands on the type that the census's judge takes, so the root of this module,
@@ -67,8 +73,10 @@ impl Witness {
         let declaration = QuintDeclaration::new(top);
         let mut held = Catalog::new(top, &quint, &declaration, inventory, &fuzz, &tests);
         Ok(read(&mut |test, job, module| {
-            let own = jobs.iter().find(|(name, _)| name == job);
-            let runner = own.and_then(|(_, job)| job.arch);
+            let Some((_, own)) = jobs.iter().find(|(name, _)| name == job) else {
+                return Ok(String::new());
+            };
+            let runner = own.arch;
             let resolved = required.resolved(test, job, module);
             let text = held.cited_text(test, job.to_str().unwrap_or_default(), resolved, runner);
             text.map_err(|fault| fault.to_string())
@@ -119,7 +127,7 @@ fn staged(
     inventory: &Value,
 ) -> Result<Ended, Fault> {
     let mut words = vec![OsString::from("check")];
-    for (name, value) in [("catalog", catalog), ("inventory", inventory)] {
+    for (name, value) in INPUTS.into_iter().zip([catalog, inventory]) {
         let path = directory.join(format!("{name}.json"));
         let mut file = OpenOptions::new()
             .write(true)
@@ -156,7 +164,10 @@ fn document(
         .map_err(|error| crash(format!("{SHOWN} cannot start: {error}")))
         .and_then(|directory| {
             let ran = staged(starts, &directory, catalog, inventory);
-            let _ = fs::remove_dir_all(&directory);
+            for name in INPUTS {
+                let _ = fs::remove_file(directory.join(format!("{name}.json")));
+            }
+            let _ = fs::remove_dir(&directory);
             ran
         });
     let handed = terminations.end();

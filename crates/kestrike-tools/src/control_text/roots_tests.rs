@@ -552,6 +552,21 @@ fn a_root_preserves_an_attributed_include_inside_a_macro_definition() {
     assert_eq!(placed_text(&package).unwrap(), Some(read));
 }
 
+/// A sibling that opens with a byte order mark is spliced without it, and an include whose sibling
+/// leaves a block comment open stays as written.
+#[test]
+fn a_sibling_loses_its_byte_order_mark_and_stays_out_with_an_open_comment() {
+    let scratch = Scratch::new("sibling-mark");
+    let source = scratch.0.join("src");
+    fs::create_dir(&source).unwrap();
+    let root = "::core::include!(\"marked.rs\");\n::core::include!(\"open.rs\");\n";
+    fs::write(source.join("lib.rs"), root).unwrap();
+    fs::write(source.join("marked.rs"), "\u{feff}fn t() {}\n").unwrap();
+    fs::write(source.join("open.rs"), "fn u() {}\n/* a note\n").unwrap();
+    let spliced = "fn t() {}\n\n::core::include!(\"open.rs\");\n".to_owned();
+    assert_eq!(placed_text(&scratch.0).unwrap(), Some(("lib.rs", spliced)));
+}
+
 /// Rust decodes the escapes of a cooked string literal, so `include!("a\x2ers")` includes
 /// `a.rs`. `placed_root` refuses a root whose item include has a literal that holds a backslash and
 /// opens no file for it, beside a file whose name is the literal's written spelling.

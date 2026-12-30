@@ -261,7 +261,8 @@ pub(crate) struct Place {
 /// inline modules that enclose it, outermost first and as libtest lists them, and none for a
 /// table at the text's outer depth. A reader follows those modules from the root for one
 /// build and weighs each one's gate, so a table in a module that the build leaves out gives
-/// that build no case.
+/// that build no case. `text` is one that [`lexed`](super::lexed) gave: code on an interpreter line
+/// left in it would be read.
 ///
 /// # Errors
 ///
@@ -820,6 +821,7 @@ mod tests {
             "#![allow(dead_code)]\n",
             "#! [allow(dead_code)]\n",
             "#!\n[allow(dead_code)]\n",
+            "#! /* [ */ [allow(dead_code)]\n",
             "// #!/usr/bin/env run\n",
             "\n#![allow(dead_code)]\n",
         ] {

@@ -152,9 +152,13 @@ fn judged(
 
 /// The committed `inventory` of the checkout at `top` as the selector declares it over the
 /// registry and `catalog`: a test that a record alone lists stands in its job's holder there, and
-/// a placement asks the holders.
+/// a placement asks the holders. An inventory that the selector's schema refuses, as one with two
+/// holders of a job, ends the check with that reason: a declaration takes a checked one.
 pub(super) fn declared(top: &Path, catalog: &Value, inventory: &Value) -> Result<Value, End> {
     let failed = |error: selector::Error| End::Witness(error.to_string());
+    if let Some(problem) = selector::check_inventory(inventory).map_err(failed)? {
+        return Err(End::Witness(format!("malformed inventory: {problem}")));
+    }
     let baseline = match inventory {
         Value::Object(inventory) => match inventory.get("baseline") {
             Some(Value::String(baseline)) => baseline.to_str(),
