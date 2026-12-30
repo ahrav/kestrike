@@ -1040,6 +1040,8 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
             "-",
             "longest-store-call-us",
             "-",
+            "volume",
+            "vol-0123456789abcdef0",
         ]
         .map(str::to_owned);
         let expected: Vec<String> = counts
