@@ -4606,7 +4606,7 @@
             "host::duties::status_tests::a_restart_s_status_names_its_own_tenure_and_counts_from_zero",
             "host::duties::status_tests::a_status_of_a_filling_tenure_counts_each_payload_write_that_ended",
             "host::duties::status_tests::a_write_the_device_ends_with_an_error_counts_once_in_write_errors_and_fires_write_failed_once",
-            "host::duties::status_tests::an_owner_with_no_capture_policy_at_a_chain_at_its_cap_fires_chain_at_cap_alone",
+            "host::duties::status_tests::an_owner_with_no_capture_policy_at_a_chain_at_its_cap_fires_chain_at_cap_and_owner_stalled",
             "host::duties::status_tests::rolling_duties_with_no_capture_policy_start_no_roll_at_their_bound_and_hold_their_standby_s_restart",
             "host::duties::status_tests::store_window_tests::a_denied_owner_s_held_invalidate_ends_its_tenure_with_no_row_fired",
             "host::duties::status_tests::store_window_tests::a_row_fires_while_an_owner_refuses_mutations_behind_refused_store_writes",
