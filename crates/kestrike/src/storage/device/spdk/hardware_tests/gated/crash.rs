@@ -112,7 +112,7 @@
 //!   that end, or a reuse record of the cycle names a hit with other bytes, [`unfinished`] prints a failing
 //!   `RESULT` of the gated check's own and a report that says the
 //!   scan did not finish. One standing exit of 1 stays that exit, with no `RESULT` and no further
-//!   write: the one behind a scan that finished, where the publication of the standing report failed. A
+//!   write: the one behind a scan that finished, where that check could not hand its report on. A
 //!   standing check that exits 2 refused the state directory or an input ahead of every read: the gated check
 //!   then prints no `RESULT`, writes no report and exits 2, whatever a reuse record names.
 //! - LATE-MARKS: a late cycle has three marks on its interrupted start: an armed record that names `late`, the
@@ -2356,8 +2356,8 @@ pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<S
 /// alone. [`changed`] reads whether a reuse
 /// record of the cycle that is its start's own names a hit that a `reuse` read. A reuse record whose evidence
 /// [`changed`] could not read is told and proves no hit here. [`checking`] asks it behind every standing exit
-/// of 1 but one, the failed publication of the standing report, which follows a scan that finished
-/// ([`unpublished`]): behind that one, and behind a standing exit of 2, which is that check's refusal of the
+/// of 1 but one, the one that follows a scan that finished, where the standing check could not hand its report
+/// on ([`unpublished`]): behind that one, and behind a standing exit of 2, which is that check's refusal of the
 /// state
 /// directory or of an input, it is not asked and nothing more is written.
 ///
@@ -2545,19 +2545,22 @@ fn unsent(exercise: &Exercise, start: u64, tapped: &Reads) -> Result<bool, Strin
     Ok(rises && filled(&ledger).iter().any(owed))
 }
 
-/// Whether a standing exit of 1 is the failed publication of the standing report, the one such exit that
-/// [`checking`] judges no further. The standing check publishes its report behind a scan that finished and
+/// Whether a standing exit of 1 came behind a scan that finished, the one such exit that [`checking`] judges
+/// no further. The standing check hands its report to its caller's publisher behind a scan that finished and
 /// behind nothing else, so the exit is that one where the tap saw the scan finish ([`Reads::scanned`]) and the
-/// standing check owed no refill that it did not send ([`unsent`]). Every other exit of 1 of that check came
-/// ahead of its report, whatever end it took. A record that [`unsent`] cannot read is told and proves no
+/// standing check owed no refill that it did not send ([`unsent`]). [`checking`]'s publisher keeps the report
+/// in memory and refuses only a report that is no UTF-8 text, so the standing check fails no publication in
+/// the state directory. The one publication that can fail there is [`checking`]'s own, behind a standing exit
+/// of 0 ([`concluded`]), which exits 1 with no `RESULT` itself. Every other exit of 1 of the standing check
+/// came ahead of its report, whatever end it took. A record that [`unsent`] cannot read is told and proves no
 /// refill owed.
 ///
-/// Limit: between the last answer of its scan and that publication the standing check judges, and a refusal
-/// of that judgment would read as the failed publication here. Its refusals are those of the history, which
+/// Limit: between the last answer of its scan and that hand-over the standing check judges, and a refusal
+/// of that judgment reads as a refused hand-over here. Its refusals are those of the history, which
 /// that check read ahead of its first request and which the rows of its refills keep, and two that the scan's
 /// own answers meet, one answer for each key and each hit in its key's slot. Behind a refused open that no
 /// owner listens behind, the standing check makes no request, and each exit of 1 of it behind that answer
-/// reads as the failed publication.
+/// reads so as well.
 fn unpublished(exercise: &Exercise, start: u64, tapped: &Reads) -> bool {
     let owed = || match unsent(exercise, start, tapped) {
         Ok(owed) => owed,

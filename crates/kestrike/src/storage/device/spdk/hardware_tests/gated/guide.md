@@ -271,11 +271,14 @@ no crash; the reader of the nine reads an empty word and a word of the crash's l
 lists share no word, and a case walks both as they stand and holds each word to exactly one reader. So a
 command arms the writes record or a crash's hold, never both, hands its owner's unit the settings of that one
 reader alone, and ends at that first read for a word of neither list, with the one refusal the table states;
-a timeout given beside a word or a point that arms the writes record is refused: a `start` that is given
+a timeout given beside a word or a point that arms the writes record, or beside a takeover's form, is refused:
+a `start` that is given
 `KESTRIKE_FIS_TIMEOUT_US` and either, under `event`, a word of the nine that this kind takes or, under either
 arm, a point of `KESTRIKE_CELL_POINT` exits 2 ahead of its
 bind, with a line that names the timeout's variable and the word or the point, since the read at a hold is
-specified with no bound.
+specified with no bound. So does a `start` that is given the timeout and a form of `KESTRIKE_CELL_TAKEOVER`,
+with a line that names both variables: the takeover's tenure runs over its recording disk, for which no
+tenure under the timeout is specified, and the owner refuses that pair as well.
 A command that calls the crash exercise's reader by itself, with no such routing ahead of it, refuses a word
 of the nine with that reader's line.
 
@@ -1885,6 +1888,58 @@ rounds over the pattern of 32 keys passes that count, and `start` exits 2 for it
 cycle of `streaming` sets the rounds so that the pattern's acts and the rounds times the refilled keys
 stay at or below the count.
 
+### `settle` and `quiet`
+
+A cycle whose starts carry the instant `late` runs two more cases, `settle` and `quiet` of
+`storage::device::spdk::hardware_tests::gated::late_completion`. One cycle is `wipe`, `prepare`, `start`,
+`fill`, the cell's delay on the volume, `reuse`, `settle`, `kill`, `start`, `reuse`, `quiet`, `check` and
+`stop`. Both starts take `KESTRIKE_FIS_TIMEOUT_US`, the driver's I/O timeout in microseconds, from 200,000 to
+30,000,000, the report threshold of the hardware tests' standing configuration; `late` with no timeout
+exits 2. The late rig registers the driver's timeout report, at that timeout for I/O commands and at the
+standing 30 s for admin commands, where the standing rig registers none, and it changes nothing else of the
+start.
+
+The delay is the cell's act. It writes one line, `DELAY {"start": "<instant>", "latency_ms": N, "end":
+"<instant>"}`, into `cell-delay.<run>.<cycle>` of the state directory, each instant as UTC text
+`YYYY-MM-DDTHH:MM:SS` with an optional fraction of one to nine digits and `Z`. The two cases read those
+instants against the host's wall clock, and one limit on the cell's clock, the command's, bounds their waits.
+Neither sends a fill, a get or an invalidation to the owner's channel, or a command to the device. Each holds
+the state directory once, ahead of its first read, and exits 2 where the directory cannot be held or its
+identity record states another run, cycle or byte count, or a serial that the directory's mappings record
+does not name.
+
+`settle` is started behind the first tenure's `reuse`. `KESTRIKE_CELL_SETTLE` gives it the cycle's form,
+`settled` or `killed`; an unset variable and another word exit 2. It asks the owner of the last start for its
+record, through `cell-ask.<ordinal>`, and publishes `cell-settle.<ordinal>`: the form, the number of the ask
+it took and the SHA-256 of the record that answered it, to which `check` holds the owner's record.
+
+| Form | What `settle` does |
+| --- | --- |
+| `settled` | reads the delay's record, waits until the wall clock reads at or past the delay's end, and then asks for the owner's record, again at most every 100 ms, until one names no command outstanding. It prints `SETTLED <record>` |
+| `killed` | asks once and prints `ASKED <record>`, whatever the record names outstanding, so that `kill`, a later command, lands inside the delay. It reads no delay record and no wall clock, and no record of the cycle shows where the signal landed |
+
+`settle` exits 2 as well where the state directory lacks the entries it reserves, where the last start was not
+armed with `late` and, in the form `settled`, where the delay's record is refused. It exits 1 with no line
+where the last start's open record names no session, where no record answers its ask inside the limit or one
+answers under another session, where the record it took holds no counts of `late` or names a range, and where
+its record or its line cannot be written. In the form `settled` it exits 1 too where the wall clock reads
+short of the delay's end at the limit and where a command stays outstanding there. It exits 0 behind its
+line.
+
+`quiet` is started behind the second tenure's `reuse`, ahead of `check`. It reads the delay's record, returns
+once the wall clock reads at or past the delay's end plus its latency, and prints `QUIET` with the record's
+`end_us` and `latency_ms` and with `at_us`, the reading it returned at. It writes no record. It exits 2 where
+the delay's record is refused, 1 where a clock cannot be read or the wall clock reads short of that instant at
+the limit, and 0 behind its line. Nothing holds the host's clock to the delaying service's, and `quiet`
+observes no completion: its return shows the end of no held command.
+
+Behind a start that was armed with `late`, a read that the owner refuses at its integrity check is judged at
+its first read: the owner answers it in a form that `reuse` and `check` read as a hit with other bytes, so
+`reuse` ends its round there and names the key under `other`, and `check` fails the cycle with `check:1`.
+Behind the volume's own second read the object is evicted, and a later get of the key is a miss, which the
+rule on a filled key that misses judges. So a key under `missed` in a round behind a round or a check that
+named it is that evicted object and no second loss.
+
 ## The point of a crash exercise's kill
 
 A crash exercise names a point of the owner's own writes with `KESTRIKE_CELL_POINT`. The cell sets the
@@ -2095,9 +2150,11 @@ the statement that the volume is kept at its instance's end.
 
 `stop` is the kinds' own case of `storage::device::spdk::hardware_tests::cell::binding::kinds`.
 One cycle is `wipe`, `prepare`, `start`, `fill`, `kill`, the host's restart where `kill` printed `CUSTODY`,
-`start`, `reuse`, `check` and `stop`. The crash's word is one of the three instants of
+`start`, `reuse`, `check` and `stop`. The crash's word is one of the four instants of
 `KESTRIKE_CELL_INSTANT` or a point of `KESTRIKE_CELL_POINT`, set as "The crash exercise's cases" and "The
-point of a crash exercise's kill" state. A word of a state of the write path exits 2 at `start` and at
+point of a crash exercise's kill" state. Of the four, `late` runs on no such disk: it counts against
+`KESTRIKE_FIS_TIMEOUT_US`, and a start under that timeout is refused there with `io-timeout`, since the cache's
+own connect starts the driver of a disk that one host reaches. A word of a state of the write path exits 2 at `start` and at
 `owner`: those states are read on the network disk alone.
 
 **A start behind a stop.** `stop` gives the disk back to the kernel's driver, which makes the disk's block

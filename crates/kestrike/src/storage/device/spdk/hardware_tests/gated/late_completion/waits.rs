@@ -176,7 +176,8 @@ fn disagreeing(last: u64, record: &Record) -> Option<String> {
 /// land inside the delay; nothing ties the record's counts to the instant of the signal.
 ///
 /// It exits 2 where [`held`] refuses the state directory, which cannot be held or holds no identity record of
-/// the command's run, cycle, device and byte count, where it lacks the entries `settle` reserves of its
+/// the command's run, cycle and byte count whose serial its mappings record names, where it lacks the entries
+/// `settle` reserves of its
 /// scan, where it or the last start's armed record cannot be read, where that start was not armed with `late`
 /// and, in the form `settled`, where the delay's record is refused. In either form it exits 1 where the cell's
 /// clock is unreadable, where the last start's open record names no session, where the ask cannot be placed or
@@ -302,7 +303,8 @@ pub(crate) fn quiet_command(var: Var<'_>) -> i32 {
 /// that hold; its limit runs from the cell's clock as it reads behind the hold, ahead of the record's read.
 ///
 /// It exits 2 where [`held`] refuses the state directory, which cannot be held or holds no identity record of
-/// the command's run, cycle, device and byte count, and where the delay's record is refused, 1 where the
+/// the command's run, cycle and byte count whose serial its mappings record names, and where the delay's
+/// record is refused, 1 where the
 /// cell's clock or the wall clock is unreadable, where the wall clock reads short of the awaited instant, or
 /// first reads it, with the cell's clock at or past the command's limit, and
 /// where the line cannot be written, and 0 behind the line.

@@ -81,8 +81,8 @@ pub(crate) const ASK_PERIOD_US: u64 = 10_000;
 /// The word of a record that answers an ask.
 pub(crate) const ASKED: &str = "asked";
 
-/// The instant of a cycle's kill. The two held instants park the owner; `Streaming` and `Late` leave it serving.
-/// A record holds an instant as its word.
+/// The instant of a cycle's kill. The two held instants park the owner, and a point parks it at the hold of the
+/// writes record; `Streaming` and `Late` leave it serving. A record holds an instant as its word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub(crate) enum Instant {
