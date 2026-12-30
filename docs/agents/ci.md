@@ -1343,9 +1343,15 @@ the table's order, and the suite's status. Where the output of a stream that
 is not the last holds a byte and ends at no line feed, the tool writes one
 line feed behind it, on standard output and in the judged text alike and
 ahead of the stream's standard-error section, so the next stream's first line
-starts at a line's start; the joins between the calls of one stream and the
-joins inside each listing's file stay as the calls wrote them, so a call's
-open last line there stands on one line with the next call's first bytes. A listing holds the targets of
+starts at a line's start. The calls of one stream, and the two calls of a
+listing, share one file, and between two of them the tool writes one line feed
+into that file, behind the read of the one call's end and ahead of the start
+of the next, where the file holds a byte and its last byte is no line feed: a
+call's open last line does not stand on one line with the next call's first
+bytes. The join of the build step's two calls, which is printed and not
+judged, stays as they wrote it. The tool looks at the file's last byte once: a
+process that an ended call left running and that holds the file can write
+behind that look. A listing holds the targets of
 `kestrike-tools` first. Where every stream passes and the judge credits the
 run, its report is one command's, and the closing line is where the two
 listings' statuses are too. A run that the judge refuses is refused under

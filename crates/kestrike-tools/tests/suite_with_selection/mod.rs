@@ -2503,6 +2503,139 @@ fn a_stream_s_text_that_ends_at_no_line_end_gets_one_line_feed_ahead_of_the_next
     assert_eq!(sorted_steps(&case.checked()), whole());
 }
 
+/// One line feed stands between two calls of one stream where the first of them leaves its last line
+/// open. The calls of a stream write into one file, and the judge reads `Terminated` as a cancel or
+/// timeout marker only where it is a line by itself: a call that ends with that word and no line end
+/// would hand it to the judge on one line with the next call's first bytes, a line the judge passes
+/// over, and the run would be credited. This run passes otherwise: every call ends 0, both listings
+/// are whole and every listed test is reported. The first call of the row `library` writes the word
+/// behind its last summary, and the row's second call opens with a line of Cargo's that is no header
+/// and no outcome. The judge refuses the run for the marker, and each stream's status stays 0.
+///
+/// The first call of the last stream ends at a carriage return, which is no line feed, so one stands
+/// behind it as well; the last stream's last call leaves its last line open, and nothing follows it.
+/// Standard output holds those two line feeds beside the calls' texts and the report, and the file the
+/// tool hands the judge, which the first listing call copies for the case, holds them beside the
+/// streams' texts. A tool that writes no line feed between two calls credits the run; one that takes
+/// a carriage return for the end of a line, or that ends the last line of a file's last call, holds
+/// another text.
+#[test]
+fn a_call_that_leaves_its_last_line_open_gets_one_line_feed_ahead_of_its_stream_s_next_call() {
+    let case = Case::new();
+    let mut planned = passing();
+    let kept = case.dir.join("judged");
+    planned.step("list-tools").keep = Some(kept.clone());
+    let terminated = "Terminated";
+    let finished = "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s\n";
+    planned
+        .step("library")
+        .chunks
+        .push(out(terminated.to_owned()));
+    planned
+        .step("library-doc")
+        .chunks
+        .insert(0, err(finished.to_owned()));
+    planned.step("others").chunks.push(out("\r".to_owned()));
+    let summary = "finished in 0.00s";
+    let last = planned.step("others-doc").chunks.last_mut();
+    let last = last.expect("the last call reports its doc tests");
+    last.text = last.text.trim_end().to_owned();
+    assert!(last.text.ends_with(summary), "{}", last.text);
+    let ended = case.judged(&planned, &[]);
+    // The report stands behind the open last line of the last stream's text.
+    let (_, reported) = ended
+        .out
+        .rsplit_once(summary)
+        .expect("the report follows the last summary");
+    let judged = parse(reported.trim()).expect("the judge's report is JSON");
+    assert_eq!(
+        field(&judged, &["credited"]),
+        &Value::Bool(false),
+        "the judge credited a run whose text holds the marker"
+    );
+    assert_eq!(ended.code, 4, "{}", ended.err);
+    let reason = word(field(&judged, &["reason"]));
+    assert!(
+        reason.starts_with("cancel or timeout marker: ") && reason.contains(terminated),
+        "{reason}"
+    );
+    let closed = closing(4, [0, 0, 0, 4]);
+    assert!(ended.err.ends_with(&closed), "{}", ended.err);
+    let streams = [
+        planned.text(&["tools", "library"]),
+        planned.text(&["library-doc", "others"]),
+        planned.text(&["others-doc"]),
+    ]
+    .join("\n");
+    assert!(streams.contains(&format!("\n{terminated}\n{finished}")));
+    let report = format!("{}\n", reported.trim());
+    assert!(
+        ended.out == planned.text(&BUILD) + &streams + &report,
+        "standard output holds the calls' texts, one line feed at each of the two joins, and the report"
+    );
+    let judged_text = fs::read_to_string(kept).expect("the listing call copied the judged text");
+    assert!(
+        judged_text == streams,
+        "the judged text holds the calls' texts and one line feed at each of the two joins"
+    );
+    assert_eq!(sorted_steps(&ended.records), whole());
+}
+
+/// One line feed stands between the two calls of a listing where the first of them leaves its last
+/// line open. The calls of a listing write into one file, and the judge reads a test, a footer and a
+/// header each as a line by itself. In this run, which passes otherwise, the first call of each listing
+/// ends its last footer with no line end, and the second call's first header follows. The judge credits
+/// the run and the tool ends 0. A tool that writes no line feed there hands the judge the footer and the
+/// header as one line, which is neither, and the judge refuses a sound run.
+#[test]
+fn a_listing_s_call_that_leaves_its_footer_open_gets_one_line_feed_ahead_of_the_next_call() {
+    let case = Case::new();
+    let mut planned = passing();
+    for step in ["list-tools", "ignored-tools"] {
+        let footer = planned.step(step).chunks.last_mut().expect("a footer");
+        footer.text = footer.text.trim_end().to_owned();
+        assert!(footer.text.ends_with(" benchmarks"), "{}", footer.text);
+    }
+    let ended = case.judged(&planned, &[]);
+    assert_eq!(
+        field(&report(&planned, &ended.out), &["credited"]),
+        &Value::Bool(true),
+        "the judge refused a sound run: {}",
+        ended.err
+    );
+    assert_eq!(ended.code, 0, "{}", ended.err);
+    assert!(ended.err.ends_with(&closing(0, [0; 4])), "{}", ended.err);
+    assert_eq!(sorted_steps(&ended.records), whole());
+}
+
+/// A line feed between two calls that cannot be written is a fault: the tool ends 1 behind a line that
+/// names the calls' file, and starts no further call of that stream and no listing. The tool runs under
+/// a soft file size limit, and the first call of the row `library` writes as many bytes as the limit
+/// with no line feed among them, so the line feed behind them alone passes the limit; the other calls
+/// write nothing. A tool that drops the error of that write starts the row's second call.
+#[test]
+fn a_line_feed_between_two_calls_that_cannot_be_written_ends_the_tool_1_behind_the_file_s_name() {
+    let case = Case::new();
+    let mut planned = plan(&[], &[], 0);
+    let limit = usize::try_from(FILE_LIMIT).expect("the limit is a length");
+    planned.step("library").chunks.push(out("z".repeat(limit)));
+    let ended = case.ended(case.start_after(&planned, Stdio::piped(), limit_file_size));
+    assert_eq!(ended.code, 1, "{}", ended.err);
+    assert_eq!(
+        ended.err,
+        format!(
+            "suite-with-selection: cannot write {}/library.txt: File too large (os error 27)\n",
+            ended.work()
+        )
+    );
+    let started = steps(&ended.records);
+    let behind = ["library-doc", LIST[0], IGNORED[0]];
+    assert!(
+        !started.iter().any(|step| behind.contains(&step.as_str())),
+        "{started:?}"
+    );
+}
+
 /// The guard of a case that writes to the file a runner word names and starts the word's binary:
 /// `guarded` appends `line` to the file `expected` only where the words `runner` of the runner word
 /// are the case's own and `expected` stands where a run of the case's tool keeps the first stream's
