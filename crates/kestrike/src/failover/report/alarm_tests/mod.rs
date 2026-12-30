@@ -289,7 +289,9 @@ impl Contract {
             zero_based,
             arrays,
             saturating,
-            schema: contract["schema"].as_u64(),
+            schema: contract["reads"][1]
+                .as_u64()
+                .or(contract["schema"].as_u64()),
         }
     }
 
@@ -2780,7 +2782,7 @@ fn each_planted_row_fails_validation() {
         ),
         ("head", "record or version", &|c| c["version"] = 2.into()),
         ("head", "report contract schema", &|c| {
-            c["contracts"]["report"]["schema"] = 16.into()
+            c["contracts"]["report"]["schema"] = 17.into()
         }),
         (first_row, "no history nothing", &|c| {
             c["rows"][0]["control"] = "nothing".into();
@@ -3097,10 +3099,10 @@ fn each_planted_row_fails_validation() {
         ),
         (
             "read-failed-byte",
-            "label 16 outside the table of schema",
+            "label 17 outside the table of schema",
             &|c| {
                 let at = row_at(c, "read-failed-byte");
-                c["rows"][at]["guard"][0]["in"] = json!([16]);
+                c["rows"][at]["guard"][0]["in"] = json!([17]);
             },
         ),
         (
@@ -3607,9 +3609,9 @@ fn a_report_of_schema_13_or_14_fires_the_wide_row_once_a_rise_past_254_and_no_by
     };
     let catalog = catalog();
     let times = |id: &str, steps: &[controls::Step]| firing_times(&row(&catalog, id), steps).0;
-    for schema in [13_u16, 14, 15] {
+    for schema in [13_u16, 14, 15, 16] {
         let failed = |read: u32, write: u32| match schema {
-            13 | 14 => controls::Step::Wide {
+            13..=15 => controls::Step::Wide {
                 schema,
                 host: 1,
                 state: Box::new(controls::host_state()),

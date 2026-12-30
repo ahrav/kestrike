@@ -6,7 +6,6 @@ use super::capture_tests::{capture_duties_under, policy_every, shard_record};
 use super::tests::{TEST_VIEW_US as VIEW_US, periods, records};
 use super::{Duties, Linked, Open, STATUS_US};
 use crate::failover::records::{MAX_CHAIN, Suffix};
-use crate::failover::report::tests::as_written;
 use crate::failover::report::{Observed, Phase, RecoveryStatus, VolumeEntry};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Event, State};
@@ -100,7 +99,7 @@ fn a_serving_tenure_s_status_states_the_gets_it_refused_ahead_of_its_end() {
             refusing_two_gets(|| stated.borrow().contains(&both)),
             |owner, now| {
                 let exit = duties.turn(owner, now);
-                if let Some(status) = link.status.take()
+                if let Some(status) = link.status.take().map(|status| received(&status))
                     && let Some(entry) = status.entry
                 {
                     let mut stated = stated.borrow_mut();
@@ -182,12 +181,8 @@ fn a_serving_status_carries_the_entry_the_owner_builds_over_the_duties_values() 
         assert_eq!(status.entry, entry, "the status entry is the owner's entry");
         let entry: VolumeEntry = entry.unwrap();
         let wire = VolumeEntry::decode(&entry.encode().unwrap()).unwrap();
-        assert_eq!(wire, as_written(entry));
-        let sent = Status {
-            entry: status.entry.map(as_written),
-            ..status
-        };
-        assert_eq!(received(&status), sent);
+        assert_eq!(wire, entry);
+        assert_eq!(received(&status), status);
         assert_eq!(
             entry.roll_due,
             Some(false),
@@ -721,7 +716,7 @@ fn a_status_counts_the_frames_of_another_version_and_no_other_drop() {
 fn count_bytes(status: &Status) -> [u8; 25] {
     let mut bytes = vec![0; crate::host::link::STATUS_LEN];
     let len = encode_status(status, &mut bytes).unwrap();
-    bytes[len - 157..len - 132].try_into().unwrap()
+    bytes[len - 185..len - 160].try_into().unwrap()
 }
 
 /// `got` sends one GET for each object in `objects` after the previous GET's answer. It returns the client's

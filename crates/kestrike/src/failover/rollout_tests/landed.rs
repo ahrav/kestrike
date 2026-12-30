@@ -36,8 +36,8 @@ const LANDED: &[Row] = &[
     ("Frame", (5, 5), (5, 5)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
-    ("Link", (10, 16), (15, 15)),
-    ("Report", (9, 15), (14, 14)),
+    ("Link", (10, 17), (16, 16)),
+    ("Report", (9, 16), (15, 15)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -69,8 +69,8 @@ const TABLE: &[Row] = &[
     ("Frame", (5, 5), (5, 5)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
-    ("Link", (10, 16), (16, 16)),
-    ("Report", (9, 15), (15, 15)),
+    ("Link", (10, 17), (17, 17)),
+    ("Report", (9, 16), (16, 16)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -175,7 +175,7 @@ const MAPPINGS_WRITER: Versions = Versions {
     writes: (5, 5),
 };
 
-const BREAKS: [Break; 44] = [
+const BREAKS: [Break; 46] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -644,6 +644,36 @@ const BREAKS: [Break; 44] = [
             work: "format-step-migrations",
         },
     },
+    Break {
+        family: "Link",
+        change: "unanswered-commands-and-refused-gets-in-the-entry",
+        migration: Migration::Owed {
+            before: Versions {
+                reads: (10, 17),
+                writes: (16, 16),
+            },
+            after: Versions {
+                reads: (10, 17),
+                writes: (17, 17),
+            },
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Report",
+        change: "unanswered-commands-refused-gets-and-second-owners",
+        migration: Migration::Owed {
+            before: Versions {
+                reads: (9, 16),
+                writes: (15, 15),
+            },
+            after: Versions {
+                reads: (9, 16),
+                writes: (16, 16),
+            },
+            work: "format-step-migrations",
+        },
+    },
 ];
 
 fn named(name: &str) -> Option<Family> {
@@ -801,18 +831,18 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
     };
     let (link, report) = (Family::Link, Family::Report);
     let written = current.versions(link).writes.0;
-    assert_eq!(current.versions(link), reads(written - 6, written, written));
-    assert_eq!(current.versions(report), reads(9, 15, 15));
+    assert_eq!(current.versions(link), reads(written - 7, written, written));
+    assert_eq!(current.versions(report), reads(9, 16, 16));
     let with = |link: Versions, report: Versions| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
         rows[Family::Link.position()] = link;
         rows[Family::Report.position()] = report;
         FormatSet::new(rows).unwrap()
     };
-    let one_form = with(Versions::one(written - 6), Versions::one(9));
-    let readers = with(Versions::one(written - 6), reads(9, 10, 9));
+    let one_form = with(Versions::one(written - 7), Versions::one(9));
+    let readers = with(Versions::one(written - 7), reads(9, 10, 9));
     let writers = with(
-        reads(written - 6, written - 5, written - 5),
+        reads(written - 7, written - 6, written - 6),
         reads(9, 10, 10),
     );
     let sealing_12 = with(reads(10, 13, 13), reads(9, 12, 12));
@@ -821,6 +851,8 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
     let reading_14 = with(reads(10, 15, 14), reads(9, 14, 13));
     let sealing_14 = with(reads(10, 15, 15), reads(9, 14, 14));
     let reading_15 = with(reads(10, 16, 15), reads(9, 15, 14));
+    let sealing_15 = with(reads(10, 16, 16), reads(9, 15, 15));
+    let reading_16 = with(reads(10, 17, 16), reads(9, 16, 15));
     for (present, target, rollback) in [
         (&one_form, &readers, false),
         (&readers, &one_form, true),
@@ -838,6 +870,8 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
         &sealing_13,
         &reading_14,
         &sealing_14,
+        &reading_15,
+        &sealing_15,
     ] {
         assert_eq!(
             compatible(earlier, &current, false),
@@ -850,10 +884,10 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
         );
     }
     for rollback in [false, true] {
-        assert_eq!(compatible(&reading_15, &current, rollback), Ok(()));
-        assert_eq!(compatible(&current, &reading_15, rollback), Ok(()));
+        assert_eq!(compatible(&reading_16, &current, rollback), Ok(()));
+        assert_eq!(compatible(&current, &reading_16, rollback), Ok(()));
     }
-    for earlier in [Versions::one(written - 6), writers.versions(link)] {
+    for earlier in [Versions::one(written - 7), writers.versions(link)] {
         let level = with(earlier, current.versions(report));
         assert_eq!(compatible(&level, &current, false), Ok(()));
         assert_eq!(compatible(&current, &level, true), Ok(()));

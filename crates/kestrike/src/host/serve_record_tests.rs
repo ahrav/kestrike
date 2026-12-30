@@ -1792,7 +1792,7 @@ fn a_holder_volume_entry_carries_the_label_beside_absent_reservation_report_fiel
         );
         assert_eq!(
             entry.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
-            Ok(crate::failover::report::tests::as_written(entry))
+            Ok(entry)
         );
     });
 }

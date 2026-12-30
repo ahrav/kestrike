@@ -46,18 +46,6 @@ pub(crate) fn known(used: u64, limit: u64) -> Gauge {
     }
 }
 
-pub(crate) fn as_written(entry: VolumeEntry) -> VolumeEntry {
-    let get_refusals = if SCHEMA < 16 {
-        GetRefusals::UNAVAILABLE
-    } else {
-        entry.get_refusals
-    };
-    VolumeEntry {
-        get_refusals,
-        ..entry
-    }
-}
-
 pub(crate) fn unavailable_headroom() -> Headroom {
     Headroom {
         ram: Gauge::Unavailable,
@@ -355,6 +343,15 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
             instance_throughput_us: 34_000,
         }),
         grown_bytes: Some(1 << 40),
+        unanswered: Some(35),
+        get_refusals: GetRefusals {
+            busy: Some(36),
+            peer: Some(37),
+            table: Some(38),
+            reads: Some(39),
+            deadline: Some(40),
+            followers: Some(41),
+        },
         ..bare("vol-0a", RecordedRole::Owner)
     };
     (host, vec![entry])
@@ -498,7 +495,7 @@ fn body(writer: &Writer, host: &HostState, entries: &[VolumeEntry], sealed_at_us
         sealed_at_us,
         next_due: 0,
     };
-    writer.encode(host, entries, slot)
+    writer.encode(host, entries, &[], slot)
 }
 
 /// The body `report` encodes to.
@@ -767,7 +764,7 @@ fn entry_view(e: &VolumeEntry) -> Value {
             "free_units": gauge(e.holdings.free_units), "slots_floor": e.holdings.slots_floor,
         },
     });
-    let p = e.put_refusals;
+    let (p, g) = (e.put_refusals, e.get_refusals);
     let latest = json!({
         "connect_us": e.connect_us,
         "put_refusals": {
@@ -781,6 +778,11 @@ fn entry_view(e: &VolumeEntry) -> Value {
             "instance_iops_us": x.instance_iops_us, "instance_throughput_us": x.instance_throughput_us,
         })),
         "grown_bytes": e.grown_bytes,
+        "unanswered": e.unanswered,
+        "get_refusals": {
+            "busy": g.busy, "peer": g.peer, "table": g.table, "reads": g.reads, "deadline": g.deadline,
+            "followers": g.followers,
+        },
     });
     let mut view = authority;
     for part in [recovery, counts, latest] {
@@ -821,6 +823,10 @@ pub(crate) fn view(report: &HostReport) -> Value {
         "other_version_statuses": report.host.other_version_statuses,
         "unstarted_owners": report.host.unstarted_owners,
         "entries": report.entries.iter().map(entry_view).collect::<Vec<_>>(),
+        "second_owners": report.second_owners.iter().map(|second| json!({
+            "entry": second.entry, "ranges": second.ranges, "index": second.index,
+            "reading": entry_view(&second.reading),
+        })).collect::<Vec<_>>(),
     })
 }
 
@@ -1056,7 +1062,7 @@ fn assert_labels_match(
 
 /// The count fields of the contract and the reset identity their field documentation gives each: the writer boot for
 /// the sequence, the detector's nominations and the recovery attempts, and the tenure for the other entry counts.
-const COUNTS: [(&str, &str); 32] = [
+const COUNTS: [(&str, &str); 39] = [
     ("sequence", "writer.boot"),
     ("detector.nominations", "writer.boot"),
     ("other_version_frames", "writer.boot"),
@@ -1089,6 +1095,13 @@ const COUNTS: [(&str, &str); 32] = [
     ("entries.put_refusals.client", "tenure"),
     ("entries.put_refusals.other", "tenure"),
     ("entries.store_silent", "tenure"),
+    ("entries.unanswered", "tenure"),
+    ("entries.get_refusals.busy", "tenure"),
+    ("entries.get_refusals.peer", "tenure"),
+    ("entries.get_refusals.table", "tenure"),
+    ("entries.get_refusals.reads", "tenure"),
+    ("entries.get_refusals.deadline", "tenure"),
+    ("entries.get_refusals.followers", "tenure"),
 ];
 
 /// `base` with each value of each recovery-part table in turn.
@@ -1199,11 +1212,11 @@ fn recovery_labelled(base: VolumeEntry) -> Vec<VolumeEntry> {
 /// The value the bytes of wire-table `row` read in `scope`, a case's report view or one of its entry views, checked
 /// against the view: a row under a null field holds zero bytes, and every other row reads the view's value at its
 /// field by the row's encoding.
-fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, entries: usize) {
+fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value) {
     let field = row["field"].as_str().unwrap();
     let encoding = row["encoding"].as_str().unwrap();
     let width = match encoding {
-        "u8" | "known_u8" | "count" | "zero" | "label" | "flags" | "known_flags" | "presence"
+        "u8" | "known_u8" | "count" | "label" | "flags" | "known_flags" | "presence"
         | "presence_bits" | "account" => Some(1),
         "u16" | "known_u16" => Some(2),
         "u32" | "known_u32" | "magic" => Some(4),
@@ -1219,7 +1232,9 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
         "{field}: {encoding} is {width:?} bytes"
     );
     let at = |path: &str| {
-        let path = path.strip_prefix("entries.").unwrap_or(path);
+        let path = (path.strip_prefix("entries."))
+            .or(path.strip_prefix("second_owners."))
+            .unwrap_or(path);
         path.split('.').try_fold(scope, |value, key| value.get(key))
     };
     let mut above = std::iter::successors(field.rsplit_once('.'), |(parent, _)| {
@@ -1247,7 +1262,6 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
     };
     let got = match encoding {
         "magic" => return assert_eq!(bytes, MAGIC),
-        "zero" => return assert_eq!(bytes, [0]),
         "zeros" => return assert!(bytes.iter().all(|&byte| byte == 0), "{field}"),
         "account" => {
             let witness = row["witness"].as_str().unwrap();
@@ -1261,7 +1275,10 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
             unknown if unknown == u64::from(u32::MAX) => Value::Null,
             count => json!(count),
         },
-        "count" => return assert_eq!(usize::from(bytes[0]), entries),
+        "count" => {
+            let listed = at(field).and_then(Value::as_array).map(Vec::len);
+            return assert_eq!(Some(usize::from(bytes[0])), listed, "{field}");
+        }
         "presence" => {
             return assert_eq!(
                 bytes,
@@ -1357,7 +1374,7 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
         "present_u64" if at(field) == Some(&Value::Null) => {
             return assert_eq!(bytes, [0; 8], "{field}");
         }
-        "u16" | "u32" | "u64" | "present_u64" => json!(be(bytes)),
+        "u8" | "u16" | "u32" | "u64" | "present_u64" => json!(be(bytes)),
         "hex" => json!(hex(bytes)),
         "volume" => {
             let len = usize::from(bytes[0]);
@@ -1388,6 +1405,31 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
         other => panic!("{field}: no encoding {other}"),
     };
     assert_eq!(at(field), Some(&got), "{field}");
+}
+
+#[test]
+fn the_contract_s_volume_of_two_owners_reads_as_its_view_and_reseals_to_its_bytes() {
+    let contract = contract();
+    let case = &contract["cases"]["volume-of-two-owners"];
+    let bytes = unhex(case["bytes"].as_str().unwrap());
+    let report = Reader::default().accept(&bytes, key_of).unwrap();
+    let (host, entries) = owner_serving();
+    let second = SecondOwner {
+        entry: 0,
+        ranges: 2,
+        index: 1,
+        reading: VolumeEntry {
+            shard: Shard::new(entries[0].shard.get() + 1).unwrap(),
+            unanswered: Some(7),
+            ..entries[0]
+        },
+    };
+    assert_eq!((report.host, &report.entries), (host, &entries));
+    assert_eq!(report.second_owners, [second]);
+    assert_eq!(view(&report), case["report"]);
+    let mut writer = writer(report.sequence);
+    let resealed = writer.seal_owners(&host, &entries, &[second], SEALED, 0);
+    assert_eq!(resealed.unwrap(), bytes);
 }
 
 /// The decoder refuses a volume field whose length byte counts the digits alone, so the contract's identity rule
@@ -1442,6 +1484,7 @@ fn assert_wire_table(contract: &Value) {
     ] {
         assert_eq!(width(part), len, "the {part} rows tile the {part}");
     }
+    assert_eq!(width("second_owner") + ENTRY_LEN - VOLUME, SECOND_LEN);
     let mut named = BTreeSet::new();
     for row in ["header", "host", "entry"].into_iter().flat_map(rows) {
         named.insert(row["field"].as_str().unwrap().to_owned());
@@ -1487,19 +1530,26 @@ fn assert_wire_table(contract: &Value) {
 /// and its tag is the HMAC of its body under the fixture's report key.
 fn assert_wire_report(contract: &Value, bytes: &[u8], view: &Value, name: &str) {
     let rows = |part: &str| contract["wire"][part].as_array().unwrap().clone();
-    let count = view["entries"].as_array().unwrap().len();
     let mut at = 0;
-    let mut read = |part: &str, scope: &Value| {
-        for row in rows(part) {
+    let mut read = |rows: &[Value], scope: &Value| {
+        for row in rows {
             let len = row["bytes"].as_u64().unwrap() as usize;
-            assert_wire_row(contract, &row, &bytes[at..at + len], scope, count);
+            assert_wire_row(contract, row, &bytes[at..at + len], scope);
             at += len;
         }
     };
-    read("header", view);
-    read("host", view);
+    read(&rows("header"), view);
+    read(&rows("host"), view);
+    let entry_rows = rows("entry");
     for entry in view["entries"].as_array().unwrap() {
-        read("entry", entry);
+        read(&entry_rows, entry);
+    }
+    assert_eq!(entry_rows[0]["field"], "entries.volume");
+    for second in view["second_owners"].as_array().unwrap() {
+        read(&rows("second_owner"), second);
+        read(&entry_rows[1..], &second["reading"]);
+        let own = &view["entries"][second["entry"].as_u64().unwrap() as usize];
+        assert_eq!(second["reading"]["volume"], own["volume"], "{name}");
     }
     assert_eq!(at + TAG_LEN, bytes.len(), "{name}");
     let tag = hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, &bytes[..at]]);
@@ -1565,6 +1615,7 @@ fn fields_and_fixtures() {
     let contract = contract();
     let nullable = contract["nullable"].as_array().unwrap();
     assert_eq!(contract["schema"], json!(SCHEMA));
+    assert_eq!(contract["reads"], json!([READS.0, READS.1]));
     let layout = &contract["layout"];
     for (name, value) in [
         ("header", HEADER_LEN),
@@ -1579,6 +1630,9 @@ fn fields_and_fixtures() {
         ("entry_connect", CONNECT),
         ("entry_uploads", UPLOAD_COUNTS),
         ("entry_device", DEVICE_COUNTS),
+        ("entry_unanswered", UNANSWERED),
+        ("entry_gets", GET_COUNTS),
+        ("second_owner", SECOND_LEN),
         ("tag", TAG_LEN),
         ("max_entries", MAX_ENTRIES),
         ("max_len", report_len(MAX_ENTRIES, SCHEMA).unwrap()),
@@ -2104,7 +2158,7 @@ fn fields_and_fixtures() {
         );
         assert_eq!(
             entry.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
-            Ok(as_written(entry))
+            Ok(entry)
         );
         assert_eq!(
             (authority.tenure.0, authority.withdrawal),
@@ -2457,9 +2511,7 @@ mod field_by_field {
             .filter(|sequence| *sequence >= 1)
             .ok_or(ReportError::Field)?;
         let sealed_at_us = r.u64()?;
-        if r.take::<2>()?[1] != 0 {
-            return Err(ReportError::Flag);
-        }
+        let [_, seconds] = r.take()?;
         let build = BuildIdentity {
             era: r.u32()?,
             digest: flagged(r.u8()?, r.take()?)?,
@@ -2524,9 +2576,44 @@ mod field_by_field {
                 other_version_statuses,
                 unstarted_owners,
             },
+            second_owners: take_seconds(&mut r, seconds, &entries)?,
             entries,
-            second_owners: Vec::new(),
         })
+    }
+    fn take_seconds(
+        r: &mut Bytes<'_>,
+        count: u8,
+        entries: &[VolumeEntry],
+    ) -> Result<Vec<SecondOwner>, ReportError> {
+        let refused = |refusal| Err(ReportError::SecondOwner(refusal));
+        let mut shards: BTreeSet<u32> = entries.iter().map(|entry| entry.shard.get()).collect();
+        let mut seconds: Vec<SecondOwner> = Vec::new();
+        for _ in 0..count {
+            let (entry, ranges, index) = (r.u8()?, r.u8()?, r.u8()?);
+            let Some(own) = entries.get(usize::from(entry)) else {
+                return refused(SecondOwnerRefusal::Entry);
+            };
+            match seconds.last() {
+                Some(before) if before.entry >= entry => return refused(SecondOwnerRefusal::Order),
+                _ if ranges != 2 => return refused(SecondOwnerRefusal::Ranges),
+                _ if index != 1 => return refused(SecondOwnerRefusal::Index),
+                _ => {}
+            }
+            let behind = r.take::<{ ENTRY_LEN - VOLUME }>()?;
+            let shard = u32::from_be_bytes([behind[0], behind[1], behind[2], behind[3]]);
+            if !shards.insert(shard) {
+                return refused(SecondOwnerRefusal::Shard);
+            }
+            let whole = [&own.volume.field()[..], &behind[..]].concat();
+            let reading = take_entry(&mut Bytes(&whole))?;
+            seconds.push(SecondOwner {
+                entry,
+                ranges,
+                index,
+                reading,
+            });
+        }
+        Ok(seconds)
     }
     fn take_entry(r: &mut Bytes<'_>) -> Result<VolumeEntry, ReportError> {
         let volume = VolumeId::from_field(&r.take()?).ok_or(ReportError::Field)?;
@@ -2806,6 +2893,10 @@ mod field_by_field {
             (0, 0) => None,
             _ => return Err(ReportError::Flag),
         };
+        let (unanswered, busy) = (wide(r.u32()?), wide(r.u32()?));
+        let (peer, table) = (wide(r.u32()?), wide(r.u32()?));
+        let (reads, deadline) = (wide(r.u32()?), wide(r.u32()?));
+        let followers = wide(r.u32()?);
         Ok(VolumeEntry {
             volume,
             shard,
@@ -2883,8 +2974,15 @@ mod field_by_field {
             store_silent,
             exceeded,
             grown_bytes,
-            unanswered: None,
-            get_refusals: GetRefusals::UNAVAILABLE,
+            unanswered,
+            get_refusals: GetRefusals {
+                busy,
+                peer,
+                table,
+                reads,
+                deadline,
+                followers,
+            },
         })
     }
     fn take_exit(r: &mut Bytes<'_>) -> Result<Option<Exit>, ReportError> {
@@ -2986,9 +3084,9 @@ fn mac_and_bounds() {
         flipped[at] ^= 1;
         let expected = match at {
             0..4 => ReportError::Magic,
-            4 => ReportError::Schema { found: 0x010f },
-            5 => ReportError::Length,
-            _ if at == HEADER_LEN - 2 => ReportError::Length,
+            4 => ReportError::Schema { found: 0x0110 },
+            5 => ReportError::Schema { found: 17 },
+            _ if at == HEADER_LEN - 2 || at == HEADER_LEN - 1 => ReportError::Length,
             _ => ReportError::Tag,
         };
         let refused = Reader::default().accept(&flipped, key_of);
@@ -3128,7 +3226,11 @@ fn mac_and_bounds() {
     };
     let (full, bare) = (&full[..], &bare[..]);
     let rules: [(&[u8], Edit, ReportError); 49] = [
-        (full, Box::new(|b| b[HEADER_LEN - 1] = 1), ReportError::Flag),
+        (
+            full,
+            Box::new(|b| b[HEADER_LEN - 1] = 1),
+            ReportError::Length,
+        ),
         (full, Box::new(u64_at(30, 0)), ReportError::Field),
         (full, Box::new(|b| b[52] = 2), ReportError::Flag),
         (bare, Box::new(|b| b[53] = 1), ReportError::Flag),
@@ -3399,10 +3501,7 @@ fn report_grants_no_authority() {
             let observed = [Observed::UNAVAILABLE, filled][(cycle % 2) as usize];
             let entry = scene.owner.report_entry(at, &observed).unwrap();
             let sealed = writer.seal(&state, &[entry], at, at).unwrap();
-            assert_eq!(
-                reader.accept(&sealed, key_of).unwrap().entries,
-                [as_written(entry)]
-            );
+            assert_eq!(reader.accept(&sealed, key_of).unwrap().entries, [entry]);
             let claimed = VolumeEntry {
                 volume: entry.volume,
                 shard: entry.shard,
@@ -4749,6 +4848,15 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
                 instance_throughput_us: u64::MAX,
             }),
             grown_bytes: Some(u64::MAX),
+            unanswered: Some(COUNT_MOST),
+            get_refusals: GetRefusals {
+                busy: Some(COUNT_MOST),
+                peer: Some(COUNT_MOST),
+                table: Some(COUNT_MOST),
+                reads: Some(COUNT_MOST),
+                deadline: Some(COUNT_MOST),
+                followers: Some(COUNT_MOST),
+            },
             ..*entry
         })
         .collect();
@@ -4758,6 +4866,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
         (13, RecoveryCheck::Window),
         (14, RecoveryCheck::GeometryMismatch),
         (15, RecoveryCheck::GeometryMismatch),
+        (16, RecoveryCheck::GeometryMismatch),
     ] {
         let widest: Vec<VolumeEntry> = (widest.iter())
             .map(|entry| VolumeEntry {
@@ -4771,13 +4880,14 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
         let slot = (u64::MAX - 1, u64::MAX);
         use super::form_tests::sealed_as;
         let (sealed, len) = match schema {
-            15 => (sealed_as::<ENTRY_15>(15, id, &host, &widest, slot), MAX_LEN),
+            16 => (sealed_as::<ENTRY_16>(16, id, &host, &widest, slot), MAX_LEN),
+            15 => (sealed_as::<ENTRY_15>(15, id, &host, &widest, slot), 89_579),
             _ => (
                 sealed_as::<ENTRY_13>(schema, id, &host, &widest, slot),
                 78_562,
             ),
         };
-        assert_eq!((sealed.len(), MAX_LEN), (len, 89_579), "schema {schema}");
+        assert_eq!((sealed.len(), MAX_LEN), (len, 93_163), "schema {schema}");
         let report = Reader::default().accept(&sealed, key_of).unwrap();
         let expected = HostReport {
             schema,
@@ -4786,7 +4896,10 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
                 ..host
             },
             entries: match schema {
-                15 => widest,
+                16 => widest,
+                15 => (widest.into_iter())
+                    .map(super::form_tests::fifteenth)
+                    .collect(),
                 _ => (widest.into_iter())
                     .map(super::form_tests::fourteenth)
                     .collect(),
@@ -7322,10 +7435,10 @@ fn answers() -> (String, [usize; 3]) {
 }
 
 const ANSWERS: (u16, u16, u16, &str) = (
-    15,
-    15,
     16,
-    "cfa52b78ff7711194a8d99d67230d5db66a59e0d5580986df9fc0229452f1d0c",
+    16,
+    17,
+    "823c3fa1a7b73e2a48166c23ba6babfe2ad1d28cf803925ae1475afffffdd4e0",
 );
 
 #[test]
@@ -7399,8 +7512,8 @@ pub(crate) fn tables_digest(contract: &Value) -> String {
 }
 
 const TABLES: (u16, &str) = (
-    15,
-    "c471188377e587b5f52665f5a6c43af13bfd5b70c4948e9f78e36956dc31e058",
+    16,
+    "ef14208d0d00290c4f8c72d1856dc8ff6d35946c65bdb626d47be650afad9f1f",
 );
 
 #[test]
@@ -7427,36 +7540,35 @@ fn the_label_tables_and_the_wire_table_change_only_with_the_schema() {
     );
 }
 
-/// `HELD` pins each contract label table in seven columns, one per schema from 9 through 15.
 /// A pin holds the table's label count and the first eight bytes of the SHA-256 of its label names in code order.
 /// In the SHA-256 input, one line feed follows each name.
 #[rustfmt::skip]
-const HELD: [(&str, [(usize, &str); 7]); 25] = [
-    ("role", [(4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837")]),
-    ("volume_state", [(5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6")]),
-    ("serving", [(5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947")]),
-    ("withdrawal", [(18, "c520ec7fd1287cad"), (18, "c520ec7fd1287cad"), (19, "982c94f2389d701c"), (19, "982c94f2389d701c"), (19, "982c94f2389d701c"), (19, "982c94f2389d701c"), (19, "982c94f2389d701c")]),
-    ("refusal", [(11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005")]),
-    ("enumeration", [(6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424")]),
-    ("watermark", [(6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8")]),
-    ("exit", [(15, "f9499377ca779dfa"), (16, "e46a93d4c76480c3"), (16, "e46a93d4c76480c3"), (17, "5a6056551e9ba34a"), (17, "5a6056551e9ba34a"), (17, "5a6056551e9ba34a"), (17, "5a6056551e9ba34a")]),
-    ("registrants", [(10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c")]),
-    ("hold", [(4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d")]),
-    ("readiness", [(7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317")]),
-    ("metadata", [(16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067")]),
-    ("load_refusal", [(12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b")]),
-    ("load_cause", [(3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799")]),
-    ("clock_class", [(4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f")]),
-    ("recovery.kind", [(4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f")]),
-    ("recovery.outcome", [(3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76")]),
-    ("recovery.check", [(48, "fb8350552233cde3"), (48, "fb8350552233cde3"), (48, "fb8350552233cde3"), (48, "fb8350552233cde3"), (48, "fb8350552233cde3"), (49, "346eda700a7e53b2"), (49, "346eda700a7e53b2")]),
-    ("recovery.next", [(4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb")]),
-    ("recovery.store", [(13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff")]),
-    ("phase", [(8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7")]),
-    ("ended", [(8, "968a224afc16ccd7"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea")]),
-    ("retention.first_damage", [(5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d")]),
-    ("health", [(2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9")]),
-    ("clock", [(2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4")]),
+const HELD: [(&str, [(usize, &str); 8]); 25] = [
+    ("role", [(4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837")]),
+    ("volume_state", [(5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6")]),
+    ("serving", [(5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947")]),
+    ("withdrawal", [(18, "c520ec7fd1287cad"), (18, "c520ec7fd1287cad"), (19, "982c94f2389d701c"), (19, "982c94f2389d701c"), (19, "982c94f2389d701c"), (19, "982c94f2389d701c"), (19, "982c94f2389d701c"), (19, "982c94f2389d701c")]),
+    ("refusal", [(11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005")]),
+    ("enumeration", [(6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424")]),
+    ("watermark", [(6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8")]),
+    ("exit", [(15, "f9499377ca779dfa"), (16, "e46a93d4c76480c3"), (16, "e46a93d4c76480c3"), (17, "5a6056551e9ba34a"), (17, "5a6056551e9ba34a"), (17, "5a6056551e9ba34a"), (17, "5a6056551e9ba34a"), (17, "5a6056551e9ba34a")]),
+    ("registrants", [(10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c")]),
+    ("hold", [(4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d")]),
+    ("readiness", [(7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317")]),
+    ("metadata", [(16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067")]),
+    ("load_refusal", [(12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b")]),
+    ("load_cause", [(3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799")]),
+    ("clock_class", [(4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f")]),
+    ("recovery.kind", [(4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f")]),
+    ("recovery.outcome", [(3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76")]),
+    ("recovery.check", [(48, "fb8350552233cde3"), (48, "fb8350552233cde3"), (48, "fb8350552233cde3"), (48, "fb8350552233cde3"), (48, "fb8350552233cde3"), (49, "346eda700a7e53b2"), (49, "346eda700a7e53b2"), (49, "346eda700a7e53b2")]),
+    ("recovery.next", [(4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb")]),
+    ("recovery.store", [(13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff")]),
+    ("phase", [(8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7")]),
+    ("ended", [(8, "968a224afc16ccd7"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea")]),
+    ("retention.first_damage", [(5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d")]),
+    ("health", [(2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9")]),
+    ("clock", [(2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4")]),
 ];
 
 /// `label_digest` returns the digest that [`HELD`] pins for `names`.
@@ -7523,8 +7635,8 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
     let contract = contract();
     assert_eq!(
         (READS, SCHEMA, link::READS, link::VERSION),
-        ((9, 15), 15, (10, 16), 16),
-        "HELD states schemas 9 to 15, which statuses of link versions 10 to 16 carry"
+        ((9, 16), 16, (10, 17), 17),
+        "HELD states schemas 9 to 16, which statuses of link versions 10 to 17 carry"
     );
     let listed = contract["labels"].as_object().unwrap().keys();
     assert_eq!(
@@ -7571,7 +7683,8 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
             11 => sealed_as::<ENTRY_11>(form.0, form.1, form.2, form.3, form.4),
             12 => sealed_as::<ENTRY_12>(form.0, form.1, form.2, form.3, form.4),
             13 | 14 => sealed_as::<ENTRY_13>(form.0, form.1, form.2, form.3, form.4),
-            _ => sealed_as::<ENTRY_15>(form.0, form.1, form.2, form.3, form.4),
+            15 => sealed_as::<ENTRY_15>(form.0, form.1, form.2, form.3, form.4),
+            _ => sealed_as::<ENTRY_16>(form.0, form.1, form.2, form.3, form.4),
         };
         let first = HEADER_LEN + host_len(schema).unwrap();
         let host = first.min(ENTRY);
@@ -7649,10 +7762,10 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
         let mut planted = contract.clone();
         let labels = planted["labels"][table].as_array_mut().unwrap();
         labels.push("a-later-label".into());
-        let (held, found) = (pins[6].0, pins[6].0 + 1);
+        let (held, found) = (pins[7].0, pins[7].0 + 1);
         let refusal = format!(
-            "`{table}` lists {found} labels where schema 15 holds {held}; a label joins a table under a new number \
-             alone: the report takes schema 16 and the link version 17, and `Tables::at` and `HELD` state each \
+            "`{table}` lists {found} labels where schema 16 holds {held}; a label joins a table under a new number \
+             alone: the report takes schema 17 and the link version 18, and `Tables::at` and `HELD` state each \
              table at that schema"
         );
         assert_eq!(pinned(&planted), Err(refusal));

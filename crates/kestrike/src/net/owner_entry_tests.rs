@@ -8,7 +8,7 @@ use super::owner_tests::{OWNER, key, payload, wide_key};
 use super::put_tests::{Scene, fenced_coverage, request, scene, scene_over, versions};
 use crate::failover::attachments::Mismatch;
 use crate::failover::records::{CoveragePage, ShardRecord, VolumeId, VolumeRecord, VolumeState};
-use crate::failover::report::tests::{as_written, known};
+use crate::failover::report::tests::known;
 use crate::failover::report::{
     Backlog, Captures, Coverage, Enumeration, Gauge, GetRefusals, Hold, Observed, PutRefusals,
     Recovery, RecoveryKind, RecoveryStatus, StoreOutcomes, VolumeEntry, Watermark, Withdrawal,
@@ -43,8 +43,8 @@ pub(super) fn entry(scene: &Scene<'_, '_>, now: u64, observed: &Observed) -> Vol
     let entry = scene.owner.report_entry(now, observed).unwrap();
     assert_eq!(
         entry.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
-        Ok(as_written(entry)),
-        "the entry encodes and decodes to what its schema carries"
+        Ok(entry),
+        "the entry encodes and decodes to itself"
     );
     entry
 }
@@ -115,6 +115,15 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
             (full.connect_us, full.store_silent),
             (Some(118_000), Some(7))
         );
+        let none = GetRefusals {
+            busy: Some(0),
+            peer: Some(0),
+            table: Some(0),
+            reads: Some(0),
+            deadline: Some(0),
+            followers: Some(0),
+        };
+        assert_eq!((full.unanswered, full.get_refusals), (None, none));
         let parts = |entry: &VolumeEntry| {
             (
                 entry.enumeration,

@@ -350,10 +350,7 @@ fn cold_entry(
     assert!(!entry.held_load(), "the cold tenure is no held load");
     let encoded = entry.encode().expect("the entry encodes");
     let decoded = crate::failover::report::VolumeEntry::decode(&encoded);
-    assert_eq!(
-        decoded,
-        Ok(crate::failover::report::tests::as_written(entry))
-    );
+    assert_eq!(decoded, Ok(entry));
     entry
 }
 

@@ -7353,8 +7353,8 @@ fn owner_entry(world: &World, serving: &mut Serving<'_>) -> crate::failover::rep
         .expect("an entry once the view names the volume");
     assert_eq!(
         entry.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
-        Ok(crate::failover::report::tests::as_written(entry)),
-        "the entry encodes and decodes to what its schema carries"
+        Ok(entry),
+        "the entry encodes and decodes to itself"
     );
     entry
 }
