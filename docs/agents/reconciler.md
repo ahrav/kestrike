@@ -905,12 +905,17 @@ with that one attach event, starts the debt for a shard of shared reach
 where the loop holds no entry of the volume for that host: a survey
 starts none for a shard of single reach, and an entry that names the host
 stays as it stands, past its bound as well. The restart read starts the
-debt where it reads that record of a due volume: for a listed shard of
-shared reach where its reread of the receipt names the volume as created
-or fails, which can be in the tick the write landed in; for an omitted
-shard of shared reach where the pass's read of its records shows a
-pending receipt that names the volume as created; and for a shard whose
-records are unread. The loop's own attach record write starts the debt
+debt in one of two ways, each from a due volume whose record reads as
+the loop admits it for a debt and names a shard. Where the directory
+omits that shard, the pass reads the shard's records, and for a shard of
+shared reach that read starts the debt of the volume that its pending
+receipt names as created, where that volume's record reads so, whether
+or not that volume was due. Where the shard's records count as unread
+for the due volume, that volume's own record starts its debt: for a
+listed shard of shared reach where the pass's reread of the receipt
+names the volume as created or fails, which can be in the tick the write
+landed in, and for a shard, listed or omitted, whose records failed to
+read. The loop's own attach record write starts the debt
 where it returns `Ok` with no write, over the identical event of the
 second reconciler. A write
 that reaches none of these three, as where the record is rejected or
