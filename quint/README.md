@@ -10673,6 +10673,10 @@ listing's settle period are outside them. The cases of
 over the simulated store with `Reconciler::seal`, `Reconciler::flip_to`,
 `Fresh::run`, the restart sequence and the coverage fence.
 
+The module's shard record holds no standby. The seal's refusal over a
+record that names one is `overtaken.qnt`'s, and no single search holds the
+seal's order against the first owner's fence and that rule together.
+
 ### Replay against the reconciler
 
 `crates/kestrike/src/failover/unfenced_replay_tests.rs` replays the traces
