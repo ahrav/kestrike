@@ -4661,15 +4661,21 @@ fn a_longer_body_s_fragments_go_to_the_checking_thread_behind_its_last_write_com
 
 /// Four fragments of a long body a turn beside uploads that have begun. With four uploads live, the checking thread
 /// gets the fragments behind the body's last write command. With five, each turn hands its own over as it took them, so
-/// a closed load of many bodies gets its acknowledgments as fast as its fragments are checked. A form without the count
-/// of uploads holds them in both.
+/// a closed load of many bodies gets its acknowledgments as fast as its fragments are checked. So does each turn of an
+/// owner whose kind holds none, with the body alone. A form without the count of uploads holds them in all three.
 #[test]
 fn a_fifth_upload_ends_the_hold_of_a_longer_body_s_fragments() {
-    for (beside, expected) in [
-        (3, vec![(4, true)]),
-        (4, (1..=4).map(|turn| (turn, false)).collect()),
+    let at_once = || (1..=4).map(|turn| (turn, false)).collect();
+    for (held_uploads, beside, expected) in [
+        (4, 3, vec![(4, true)]),
+        (4, 4, at_once()),
+        (0, 0, at_once()),
     ] {
-        scene_granting(EIGHT_WHOLE, (16, 1), |mut scene| {
+        let config = OwnerConfig {
+            held_uploads,
+            ..EIGHT_WHOLE
+        };
+        scene_granting(config, (16, 1), |mut scene| {
             let object = payload(125_000, 4612);
             for n in 0..beside {
                 scene.begin(PEER, request(n, 1), 10 + n as u8);
@@ -4681,7 +4687,10 @@ fn a_fifth_upload_ends_the_hold_of_a_longer_body_s_fragments() {
                     inject(scene, upload, &object, 4 * turn - 4..4 * turn);
                 }
             });
-            assert_eq!(handed, expected, "{beside} uploads beside the body");
+            assert_eq!(
+                handed, expected,
+                "{beside} uploads beside the body of an owner that holds beside {held_uploads}"
+            );
         });
     }
 }
