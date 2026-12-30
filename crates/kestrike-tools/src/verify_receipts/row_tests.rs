@@ -41,6 +41,7 @@ use crate::json::{self, Text, Value};
 use crate::measurement_frame::tracked_tree::{self, environ, git, repository};
 use crate::ownership::foreign_toolchain_paths;
 use crate::paths::tests::Scratch;
+use crate::python::hexdigest;
 use crate::temp_dir::make_temp_dir;
 
 /// An inventory of three packages: one with a library, a binary and an integration test, one
@@ -1060,12 +1061,16 @@ impl Arm for Stating {
         true
     }
 
+    /// The search stands behind the read of the saved receipt, and here it puts another
+    /// receipt in that one's place.
     fn search(
         &self,
-        _evidence: &Path,
+        evidence: &Path,
         _receipt: &Value,
         clean_tree: bool,
     ) -> Result<Option<String>, Fault> {
+        let saved = evidence.join("receipt.json");
+        fs::write(saved, "a receipt of another run").expect("the receipt is replaced");
         let road = match clean_tree {
             true => CLEAN,
             false => STORED,
@@ -1099,6 +1104,11 @@ impl Arm for Stating {
     }
 }
 
+/// `live` asks the arm's search and tells it whether the run stood in a clean copy. Beside the
+/// verdict it gives the digest of the saved receipt that it judged, of a stored run and of one
+/// from a clean tree, whose evidence goes with its copy: the two lane runs of the case leave equal receipts, and
+/// the search replaces each behind its read. The case refuses a digest of a later read and one
+/// that a clean-tree run takes of anything else than its receipt.
 #[test]
 fn a_judgment_asks_the_arm_s_search_and_says_whether_the_run_stood_in_a_clean_copy() {
     let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1154,18 +1164,20 @@ fn a_judgment_asks_the_arm_s_search_and_says_whether_the_run_stood_in_a_clean_co
     };
     let stated = |stored: Option<&Path>| {
         live(&run, &Stating, stored, &[], false)
-            .map(|(verdict, _)| (verdict.outcome.exit(), verdict.detail))
+            .map(|(verdict, saved)| (verdict.outcome.exit(), verdict.detail, saved))
             .map_err(|refused| refused.reason().to_string())
     };
     let stored = Scratch::new("row-search-stored");
     lane_run(&run, &stored.0).expect("the lane's receipt step saves the run's receipt");
+    let saved = fs::read(stored.0.join("receipt.json")).expect("the saved receipt reads");
+    let saved = Some(hexdigest(&saved));
     let unmet = "kestrike lib: loom missing-result: a::test_the_run_lacks has no ok outcome under the target \
                  kestrike of the lane's run";
     assert_eq!(
         stated(Some(&stored.0)),
-        Ok((1, format!("{unmet}; {STORED}")))
+        Ok((1, format!("{unmet}; {STORED}"), saved.clone()))
     );
-    assert_eq!(stated(None), Ok((1, format!("{unmet}; {CLEAN}"))));
+    assert_eq!(stated(None), Ok((1, format!("{unmet}; {CLEAN}"), saved)));
     let copies = fs::read_dir(&scratch.0).expect("the temporary directory lists");
     assert_eq!(copies.count(), 0, "the run leaves no scratch copy");
 }

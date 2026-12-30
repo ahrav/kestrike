@@ -929,11 +929,13 @@ fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it()
 
 /// The admission answers from the upload step whose artifact name opens with the Quint
 /// upload's words. Each row plants a step ahead of that one which lists the shards directory
-/// under a name that only ends in those words, and the answer stays the no of the real step,
+/// behind another text than the key `name:` and those words, and the answer stays the no of the real step,
 /// which lists `receipt.json` alone; a workflow that holds the planted step alone has no
-/// upload step of the form the admission reads. The first row refuses a pattern that answers
-/// from the first step whose name holds the words, and the second one that takes a blank
-/// ahead of the words for the start of the name.
+/// upload step of the form the admission reads. The first four rows hold a name that only ends in
+/// the words, behind a `-` or a blank, folded and on the key's line: they refuse a pattern that
+/// takes the words anywhere in a name, or behind a blank, in either form. The last two hold the
+/// words behind another key, and in a comment: they refuse a pattern that asks nothing of what
+/// stands ahead of the key.
 #[test]
 fn the_admission_answers_from_the_upload_step_whose_name_opens_with_the_quint_upload_s_words() {
     let scratch = Scratch::new("verify-receipts-admit");
@@ -943,14 +945,23 @@ fn the_admission_answers_from_the_upload_step_whose_name_opens_with_the_quint_up
     let no_step = "Crash: the committed workflow holds no evidence-quint upload step of the shape this checkout reads";
     let listed = "            ${{ steps.prepare.outputs.path }}/shards\n";
     let mut differing = Vec::new();
-    for name in ["backup-evidence-quint-", "backup evidence-quint-"] {
-        let planted = AHEAD_OF_LIST.replace("evidence-quint-", name) + listed;
+    for named in [
+        "name: >-\n            backup-evidence-quint-",
+        "name: >-\n            backup evidence-quint-",
+        "name: backup-evidence-quint-",
+        "name: backup evidence-quint-",
+        "artifact-name: evidence-quint-",
+        "# name: evidence-quint-",
+    ] {
+        let planted = AHEAD_OF_LIST.replace("name: >-\n            evidence-quint-", named);
+        assert_ne!(planted, AHEAD_OF_LIST);
+        let planted = planted + listed;
         for (behind, wanted) in [(real.as_str(), Ok(false)), (BEHIND_LIST, Err(no_step))] {
             fs::write(&workflow, planted.clone() + behind).expect("the workflow is written");
             let said = quint_shards_uploaded(&scratch.0).map_err(|fault| fault.to_string());
             if said != wanted.map_err(str::to_owned) {
                 differing.push(format!(
-                    "a step named {name:?} answers {said:?}, not {wanted:?}"
+                    "a step with {named:?} answers {said:?}, not {wanted:?}"
                 ));
             }
         }
