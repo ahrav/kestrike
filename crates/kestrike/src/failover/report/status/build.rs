@@ -19,7 +19,8 @@
 //!   serving for a shard at a tenure below the shard record's `(g, 2E)` is stale once per host and shard, and counts
 //!   once it has been observed stale for longer than the fresh window, so a predecessor's last report from before a
 //!   takeover or a restart ages out before it counts. The time observed ends at the last tick whose fresh report of
-//!   the host showed the claim.
+//!   the host showed the claim. A counted claim keeps its count and its observed time on each tick that holds the
+//!   host's report past the fresh window while the host's verdict reads live, unknown or conflict.
 //! - Every shard outside the served class takes an exception row, and so does a served shard whose standby is past
 //!   its target, so an operator can name each shard with no standby ([`ExceptionRow::admits`]).
 //! - LOST-CARRIED: the [`Memory`] keeps, per shard, the active volume whose judgement last read lost. While the
@@ -723,9 +724,9 @@ impl<'a> Builder<'a> {
         since
     }
 
-    /// For an unread shard, the builder preserves a stale claim's original `since` when its host view is missing or
-    /// a serving claim matches its host and tenure. A matching claim moves the claim's `seen` to this tick, and a
-    /// missing host view preserves `seen`.
+    /// For an unread shard, the builder preserves a stale claim's original `since` when its host view is missing, a
+    /// serving claim matches its host and tenure, or [`Builder::outlasts`] holds for it. A matching claim moves the
+    /// claim's `seen` to this tick, and the other two preserve `seen`.
     fn carry_stale(&mut self, shard: Shard) {
         let (Some(first), Some(last)) = (Host::new(1), Host::new(u64::MAX)) else {
             return;
@@ -735,10 +736,18 @@ impl<'a> Builder<'a> {
         for (key, claim) in self.memory.stale.range((shard, first)..=(shard, last)) {
             if claims.contains(&(key.1, claim.held)) {
                 self.unread_stale.insert(*key, Claim { seen, ..*claim });
-            } else if !self.hosts.contains_key(&key.1) {
+            } else if !self.hosts.contains_key(&key.1) || self.outlasts(key.1, claim) {
                 self.unread_stale.insert(*key, *claim);
             }
         }
+    }
+
+    /// `outlasts` is true for a counted `claim` of `host` on a tick that holds the host's report past the fresh
+    /// window under a verdict of live, unknown or conflict.
+    fn outlasts(&self, host: Host, claim: &Claim) -> bool {
+        let counted = claim.seen.saturating_sub(claim.since) > self.clock.fresh_us;
+        let quiet = |seen: &Seen| seen.fresh.is_none() && seen.verdict != HostEvidence::Lost;
+        counted && self.hosts.get(&host).is_some_and(quiet)
     }
 
     /// Under ONE-CLASSIFICATION, a fixed survey class takes precedence. For a lost owner, the shard's class is
@@ -822,6 +831,15 @@ impl<'a> Builder<'a> {
             let since = kept.map_or(seen, |claim| claim.since);
             if self.stale.get(&key).is_none_or(|other| since < other.since) {
                 self.stale.insert(key, Claim { held, since, seen });
+            }
+        }
+        let (Some(first), Some(last)) = (Host::new(1), Host::new(u64::MAX)) else {
+            return;
+        };
+        let kept = (self.memory.stale).range((record.shard, first)..=(record.shard, last));
+        for (key, claim) in kept {
+            if claim.held < current && self.outlasts(key.1, claim) {
+                self.stale.entry(*key).or_insert(*claim);
             }
         }
     }
