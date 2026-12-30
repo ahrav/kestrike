@@ -8793,6 +8793,7 @@
             "storage::device::spdk::reach_tests::incarnation::history::negative_control_a_read_that_compares_no_identity_answers_another_key_s_bytes",
             "storage::device::spdk::reach_tests::incarnation::history::negative_control_a_replay_that_drops_each_insert_loses_durable_objects_behind_the_cut",
             "storage::device::spdk::reach_tests::incarnation::negative_control_a_disk_that_loses_its_bytes_behind_the_stop_gives_no_warm_hit",
+            "storage::device::spdk::reach_tests::incarnation::start_commands::a_warm_start_of_a_whole_device_sends_the_hand_worked_commands_on_each_kind_and_length_of_name",
             "storage::device::spdk::reach_tests::negative_control_a_device_lock_under_another_host_root_lets_the_second_open_through",
             "storage::device::spdk::reach_tests::negative_control_a_volume_that_skips_its_release_admits_the_read_of_step_b",
             "storage::device::spdk::reach_tests::nvme_on_1d0f_cd01_attaches_with_all_four_supplies_and_a_device_other_than_the_recorded_one_is_refused",

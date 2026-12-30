@@ -31163,11 +31163,12 @@
       "job": "workspace",
       "tests": [
         "storage::device::spdk::record_tests::every_read_and_write_carries_its_exact_byte_range_to_spdk",
-        "storage::device::spdk::record_tests::a_preflight_refusal_reaches_no_native_call"
+        "storage::device::spdk::record_tests::a_preflight_refusal_reaches_no_native_call",
+        "storage::device::spdk::reach_tests::incarnation::start_commands::a_warm_start_of_a_whole_device_sends_the_hand_worked_commands_on_each_kind_and_length_of_name"
       ],
       "controls": [],
-      "no_control": "The failing form is stored source patch i9-slice-base, which starts a command without the device slice's base. On Linux aarch64 at 978a228abd9f51e79d1f159c4065e63dfaa80d15, the unchanged main case storage::device::spdk::record_tests::every_read_and_write_carries_its_exact_byte_range_to_spdk passed unpatched and failed with the patch at crates/kestrike/src/storage/device/spdk/record_tests.rs:452: the logged LBA was 28,672 instead of (base + start) / sector, 32,768.",
-      "reference": "the Scripted fixture's submit argument log against the case's own requested-range ledger, checked by division and wide products; the I/O flags are the literal 0 the Spdk wrapper passes, outside what the Native trait carries"
+      "no_control": "The failing form is stored source patch i9-slice-base, which starts a command without the device slice's base. On Linux aarch64 at 978a228abd9f51e79d1f159c4065e63dfaa80d15, the unchanged main case storage::device::spdk::record_tests::every_read_and_write_carries_its_exact_byte_range_to_spdk passed unpatched and failed with the patch at crates/kestrike/src/storage/device/spdk/record_tests.rs:452: the logged LBA was 28,672 instead of (base + start) / sector, 32,768. The warm start's case failed on Linux aarch64 under three source patches of one run each, kept by no commit: a base of one 4 KiB unit under a whole nvme drive, a second read of root slot B, and slot B read ahead of slot A.",
+      "reference": "the Scripted fixture's submit argument log against the case's own requested-range ledger, checked by division and wide products; the I/O flags are the literal 0 the Spdk wrapper passes, outside what the Native trait carries; for the warm start of a whole device of each kind, the commands worked by hand from the layout of the case's storage and the order of the start, over a plan's driver configuration and with one maintenance buffer, up to the first hit"
     },
     {
       "id": "spdk-native-refusal-restores-custody",
