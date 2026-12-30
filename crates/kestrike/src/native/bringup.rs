@@ -103,7 +103,8 @@
 //!   once a start whose bring-up returns ([`Custody`]).
 //! - One start per process: a start reserves the process's one environment
 //!   through the environment's own latch ahead of the arena's stage, so a
-//!   start in a process whose latch is set, by an earlier start's
+//!   start that passed the inventory's check, the value check and its
+//!   caller's claim in a process whose latch is set, by an earlier start's
 //!   environment or by a start that holds its reservation at that moment,
 //!   returns [`StartError::Second`] and reaches no stage. The environment's
 //!   stage spends the reservation once its configuration checks pass. A
@@ -134,6 +135,14 @@
 //!   with no role, so this check is what keeps an owner's controller off a
 //!   client's list and out of the probe. A stage that brings its device is
 //!   held to no such rule.
+//! - After the inventory's check and the role's, the coordinator calls
+//!   [`DataplaneConfig::check_values`] before the caller's claim and the
+//!   reservation: a start whose reserve, payload descriptor count or batch
+//!   the check refuses returns [`StartError::Value`] with nothing acquired.
+//!   When the coordinator takes the reservation itself, it calls the check
+//!   before reading the process's latch, so the start returns `Value` in a
+//!   process whose latch is set as well. A caller that already holds the
+//!   reservation handles a second start before invoking the coordinator.
 //! - The start's DMA policy is held to the host's posture ahead of the
 //!   arena. Behind the inventory's check, the caller's claim, the
 //!   reservation, the core's read and the arena configuration's
@@ -244,6 +253,8 @@ use crate::storage::{
 /// What one start is configured with, beside its arguments. The value is
 /// plain: [`BufferConfig::validate`] checks the arena's part, and every other
 /// field reaches the stage that uses it as given.
+/// [`check_values`](Self::check_values) rejects an invalid configuration
+/// value before the first stage begins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DataplaneConfig<'a> {
     /// The arena's pools with their page size and nodes: the packet kinds,
@@ -277,6 +288,41 @@ pub struct DataplaneConfig<'a> {
     pub teardown: Duration,
     /// Each peer's address and base UDP port, in [`PeerId`](crate::net::PeerId) order.
     pub peers: &'a [(Ipv4Addr, u16)],
+}
+
+/// Each variant identifies the field that failed [`DataplaneConfig::check_values`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueError {
+    /// The reserve is at or above the positive count of the arena's packet receive pool, which the view's stage would refuse.
+    Reserve,
+    /// The payload pool is given no descriptor, which its stage would refuse.
+    Descriptors,
+    /// The batch is zero, which the burst's stage would refuse.
+    Batch,
+}
+
+impl DataplaneConfig<'_> {
+    /// The view requires `reserve` below the count of the arena's `PacketReceive` pool, the payload pool requires `descriptors > 0`, and the burst stage requires `batch > 0`.
+    /// When the first `PacketReceive` pool has count zero or the arena has no `PacketReceive` pool, `check_values` proceeds to `descriptors` regardless of `reserve`.
+    ///
+    /// # Errors
+    ///
+    /// If multiple fields fail, `check_values` reports the first in this order: `reserve`, `descriptors`, `batch`.
+    pub fn check_values(&self) -> Result<(), ValueError> {
+        let mut pools = self.arena.pools.iter();
+        let receive = pools.find(|pool| pool.kind == PoolKind::PacketReceive);
+        let receive = receive.map_or(0, |pool| pool.count);
+        if receive != 0 && self.reserve >= receive {
+            return Err(ValueError::Reserve);
+        }
+        if self.descriptors == 0 {
+            return Err(ValueError::Descriptors);
+        }
+        if self.batch == 0 {
+            return Err(ValueError::Batch);
+        }
+        Ok(())
+    }
 }
 
 /// An acquisition stage, in the order a start runs them.
@@ -366,6 +412,13 @@ pub enum StartError<E> {
     /// The caller's stage refused its claim of its device, as where the PCI pair at the recorded address is not
     /// the recorded one; no stage ran, this start reserved nothing and the environment was given no address.
     CallerClaim(E),
+    /// A value [`DataplaneConfig::check_values`] refuses: a reserve at or above the positive count of the arena's
+    /// receive pool, zero payload
+    /// descriptors or a batch of zero. The check runs behind the inventory's and the role's and ahead of the caller's
+    /// claim; no stage ran. On value failure, the start returns before reading the process's reservation and drops any
+    /// caller-supplied reservation unspent. A corrected retry returns [`Second`](Self::Second) if another start
+    /// holds or has spent the process's reservation.
+    Value(ValueError),
     /// Another start of the process holds or spent its one environment; no stage ran.
     Second,
     /// The calling thread's core is unreadable; no stage ran.
@@ -453,17 +506,18 @@ pub enum StartError<E> {
 }
 
 impl<E> StartError<E> {
-    /// The stage the error belongs to: `None` for a stale inventory, an
-    /// inventory the caller's role refuses, a
-    /// refused claim of the caller's stage, a second start, an unreadable
-    /// core and a DMA policy that admits no address mode, which belong to
-    /// none. An invalid arena configuration belongs to the arena's stage,
-    /// though it is refused ahead of that stage's call.
+    /// `stage()` returns `None` for a stale inventory, an inventory the
+    /// caller's role refuses, a refused value, a refused claim of the
+    /// caller's stage, a second start, an unreadable core, or a DMA policy
+    /// that admits no address mode. An
+    /// invalid arena configuration belongs to the arena's stage, though it
+    /// is refused ahead of that stage's call.
     /// `stage()` returns `None` for [`StartError::BootMark`] because boot-mark refusal precedes the arena stage.
     pub fn stage(&self) -> Option<Stage> {
         Some(match self {
             Self::Inventory(_)
             | Self::Role(_)
+            | Self::Value(_)
             | Self::CallerClaim(_)
             | Self::Second
             | Self::Core
@@ -580,7 +634,7 @@ pub struct Held<E> {
 /// A release that ran to its end: its stages, in order, the arena's unmap
 /// last where an arena was mapped. Empty for a start that acquired nothing:
 /// a stale inventory, an inventory the caller's role refuses, a refused
-/// claim of the caller's stage, a second
+/// value, a refused claim of the caller's stage, a second
 /// start, an unreadable core, an invalid configuration, a DMA policy that
 /// admits no address mode, and an arena stage that failed with its rollback
 /// complete.
@@ -641,6 +695,8 @@ pub trait CallerStage<P: Platform> {
     /// The default claims nothing. A stage that claims nothing leaves the inventory's addresses on the
     /// environment's list as they are: a client's stage attaches no controller, and a stage that attaches one
     /// without this claim has its address given to the environment with no look at its pair ahead of it.
+    /// The coordinator calls `claim` after the inventory check and [`DataplaneConfig::check_values`] and before
+    /// the first acquisition.
     /// A start can end behind a claim that succeeded with neither the stage's stop nor its detach called: each
     /// refusal between the claim and the stage's attach returns with the claim as the stage holds it, so a
     /// stage that is given to a later start reuses what it claimed or drops it first.
@@ -1521,12 +1577,18 @@ impl<P: Platform> Stages<P> for Native {
 /// [`StartError::Inventory`] before anything else; a start whose `caller`
 /// brings no device beside the port, over an inventory that records a
 /// storage controller or no network interface, returns
-/// [`StartError::Role`] behind that check; a caller's stage whose
+/// [`StartError::Role`] behind that check; a start whose reserve,
+/// payload descriptor count or batch
+/// [`DataplaneConfig::check_values`] refuses returns
+/// [`StartError::Value`] behind both, with the caller's claim not
+/// asked; a caller's stage whose
 /// claim of its device refuses returns [`StartError::CallerClaim`] behind
 /// those checks and before any stage, so the environment is given no address;
 /// and a second start in
 /// the process, one that overlaps a start still under way included, returns
-/// [`StartError::Second`] before any stage. A start whose DMA policy admits
+/// [`StartError::Second`] behind the inventory's check, the role's, the
+/// value check and the caller's claim, and before any stage. A start whose
+/// DMA policy admits
 /// no address mode on the host's posture returns [`StartError::Dma`] behind
 /// those checks and before any stage, with its reservation of the process's
 /// one environment given back, so a later start in the process is no second
@@ -1688,7 +1750,8 @@ pub fn short_pool<R, E>(
 /// answers a second start ahead of what it builds for itself; the
 /// bring-up then uses that reservation and takes none of its own. A
 /// reservation handed over is given back where the start ends ahead of its
-/// use: at a stale inventory, at the role's refusal or at a refused claim.
+/// use: at a stale inventory, at the role's refusal, at a refused value or
+/// at a refused claim.
 ///
 /// With [`MarkKeeper::Start`], `run` uses `mark` to write the boot mark before the arena stage maps device memory. With `None`, the caller manages the boot mark.
 ///
@@ -1733,6 +1796,10 @@ where
         && let Err(lines) = client_inventory(mappings)
     {
         return unstarted(StartError::Role(lines));
+    }
+    // On value failure, this start drops any caller-supplied reservation unspent and returns before the caller's claim, the reservation read, and the first stage. A corrected retry returns `Second` if another start holds or has spent the process's reservation.
+    if let Err(error) = config.check_values() {
+        return unstarted(StartError::Value(error));
     }
     // The caller's claim stands ahead of the reservation, the arena and the environment, whose initialization is
     // given the inventory's addresses. What that initialization does to an allowed NVMe function is the pinned

@@ -271,7 +271,7 @@ mod wire_tests;
 pub use bringup::several::{DriveStage, LentDrive, SeveralEnded, Stays, bring_up_several};
 pub use bringup::{
     CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, MarkKeeper, Release,
-    ReleaseReport, ReleaseStage, Returned, Stage, StartError, bring_up, short_pool,
+    ReleaseReport, ReleaseStage, Returned, Stage, StartError, ValueError, bring_up, short_pool,
 };
 #[cfg(test)]
 pub(crate) use bringup::{Native, Stages, run};

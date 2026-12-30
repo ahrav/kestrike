@@ -1,6 +1,7 @@
 //! ```text
 //! kestrike-end-to-end measure SETTINGS [OWNER_INSTALL OWNER_COMMIT]
 //! kestrike-end-to-end load SETTINGS [OWNER_INSTALL OWNER_COMMIT]
+//! kestrike-end-to-end --version | -V
 //! ```
 //!
 //! The end-to-end benchmark's program: the measuring driver, run over a hosted client. This
