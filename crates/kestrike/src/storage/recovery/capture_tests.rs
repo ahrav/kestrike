@@ -2412,7 +2412,7 @@ fn production_fill_publishes_under_a_poisoned_capture_mutex() {
 fn a_poisoned_capture_mutex_ends_the_hold_of_the_pass_it_abandons() {
     use super::super::publication_tests::{DEADLINE, filled, ready_with};
     use super::super::volume_fixture::{Device, arena_with};
-    use crate::storage::FillPublishError;
+    use crate::storage::{FillPublishError, SuffixShort};
     let tenure = (crate::net::ownership::Shard::new(7).unwrap(), 2);
     for walk in [false, true] {
         let s = ready_with(4, 16, 8);
@@ -2445,7 +2445,7 @@ fn a_poisoned_capture_mutex_ends_the_hold_of_the_pass_it_abandons() {
                 Ok(()),
                 Err(CaptureError::Released),
                 Ok(2),
-                Err(FillPublishError::History)
+                Err(FillPublishError::History(SuffixShort::Unopened))
             ),
             "premise: a fill released the first pass and the second pass refuses a fill while it holds the suffix"
         );

@@ -3879,7 +3879,7 @@ fn a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles() {
                     }
                     tick_fills(storage, now);
                     match fill(owner, storage, &mut filling, (n, &content(n, n))) {
-                        Some(Err(FillPublishError::History)) => refused.push(behind),
+                        Some(Err(FillPublishError::History(_))) => refused.push(behind),
                         Some(Ok(())) => recorded.set(log_open(storage)),
                         Some(Err(other)) => panic!("the FILL of object {n}: {other:?}"),
                         None => return exit,
@@ -3980,7 +3980,7 @@ fn a_cold_open_under_a_time_ceiling_already_due_serves_the_owed_publication_and_
                     tick_fills(storage, now);
                     match fill(owner, storage, &mut filling, (n, &content(n, n))) {
                         Some(Ok(())) => recorded.set(log_open(storage)),
-                        Some(Err(FillPublishError::History)) => {}
+                        Some(Err(FillPublishError::History(_))) => {}
                         Some(Err(other)) => panic!("the FILL of object {n}: {other:?}"),
                         None => return exit,
                     }
