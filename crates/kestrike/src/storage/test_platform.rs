@@ -51,6 +51,7 @@ pub(crate) enum Op {
     MapHuge(HugepageSize),
     AdviseHuge,
     AdviseNormal,
+    AdviseDontFork,
     Bind,
     Protect,
     Populate,
@@ -518,6 +519,18 @@ unsafe impl Platform for TestPlatform {
         match self.backing {
             // SAFETY: forwarded unchanged from a caller holding the same guarantee.
             Backing::Linux(linux) => unsafe { linux.advise_normal_pages(base, len) },
+            Backing::Heap { .. } => Ok(()),
+        }
+    }
+
+    unsafe fn advise_dont_fork(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode> {
+        self.record(Op::AdviseDontFork, None, base.as_ptr() as usize, len)?;
+        match self.backing {
+            // SAFETY: forwarded unchanged from a caller holding the same guarantee.
+            Backing::Linux(linux) => unsafe { linux.advise_dont_fork(base, len) },
+            // The heap backing gives the kernel no advice, so its range stays
+            // in a forked copy: this `Ok` places the call and its range in the
+            // log and shows no exclusion.
             Backing::Heap { .. } => Ok(()),
         }
     }
