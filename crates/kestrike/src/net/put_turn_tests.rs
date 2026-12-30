@@ -8,7 +8,7 @@ use super::frame::{FLAGS_AT, Header, Kind, PUT_AHEAD, Status};
 use super::geometry::FRAGMENT_LEN;
 use super::owner::{
     DrainStage, DropReason, HAND_OVER_AT, HOLD_VERDICTS, MAINTAIN_PASS_PREPARES,
-    MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US, MAINTAIN_REST_US, OwnerConfig, RUNS, Step, TURN_STEPS,
+    MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US, MAINTAIN_REST_US, OwnerConfig, Step, TURN_STEPS,
     VERDICTS_A_TURN,
 };
 use super::owner_hit_checks_tests::wrongly_tagged;
@@ -2445,11 +2445,11 @@ fn a_run_ends_where_the_pool_has_no_more_room_for_data() {
                 .collect();
             let before = scene.owner.report();
             ask_too(&mut scene, beside_a_get);
-            RUNS.set(0);
             inject(&mut scene, upload, &object, 0..4);
             scene.turns(1);
-            assert_eq!(RUNS.get(), 1, "beside a GET {beside_a_get}");
             let after = scene.owner.report();
+            let by_run = after.run_fragments - before.run_fragments;
+            assert_eq!(by_run, 2, "beside a GET {beside_a_get}");
             let declined = after.dropped_by[DropReason::Declined as usize];
             let refused = declined - before.dropped_by[DropReason::Declined as usize];
             let handled = after.handled - before.handled - u64::from(beside_a_get);
