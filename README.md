@@ -78,6 +78,47 @@ a record stands, the command ends by recording the install's lineage in it, a
 tracked file; where none does, the command exits 1 at that last step with the
 install already under `PREFIX`.
 
+The repository ships seven records. Three serve AArch64: an install built on
+Neoverse V1 (Graviton3), one built on Neoverse V2 or V3 (Graviton4 and
+Graviton5), and a sanitized one (`--enable-asan`) of the latter. Four serve
+x86-64: the portable install, built with `--target-arch=x86-64-v2`, plain and
+sanitized, whose records every x86-64 host's portable install meets, and the
+`-march=native` install, plain and sanitized, whose records hold the headers
+of the one CPU they were taken on. A record's header digest also covers what
+DPDK's configuration found on the build host, which it writes into the
+installed `rte_build_config.h`. Each record's host held libnuma with
+`numaif.h`, `execinfo.h`, `linux/userfaultfd.h` and the pkg-config metadata
+of OpenSSL, and on a host that lacks one the command ends ahead of its clone
+with a line that names what is missing. The configuration also looks for
+libfdt, libarchive, libbsd, jansson and libpcap, which no part of the install
+uses; a patch of `crates/spdk-sys/native/patches/` gives it "not found" for
+each on every host, so their development files change no install.
+
+The records turn an install down in two ways, and `cargo build` refuses the
+same install with the same routes on. No record names the install's target
+and core, as on Graviton2 or for another `--target-arch`: the command's last
+step exits 1 and names the missing record. Or the record the install selects
+holds another header digest, as a `-march=native` build does on another
+x86-64 CPU than the record's: the last step exits 1 with both digests. From
+there two routes go on:
+
+- Build again into a new, empty prefix, with what the record's host had: on
+  x86-64 `crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2`,
+  the portable install, and on any host the development files named above.
+  The command takes no prefix that holds an entry, so the refused install
+  stays where it is; set `SPDK_PKG_CONFIG_PATH` to the new prefix's
+  `lib/pkgconfig`.
+- Record the install as it stands, in a private checkout: a clone of your own
+  on that host, from which you build. There
+  `SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig crates/spdk-sys/regenerate.sh`
+  and then `crates/spdk-sys/native/install.sh record PREFIX` write the
+  install's record and its generated output, beside the shipped records or in
+  the place of the one its flags name, and the crate's build and tests accept
+  that record as they accept a shipped one. `regenerate.sh` runs on Amazon
+  Linux 2023 with the programs its head comment names. The change stays in
+  that checkout: every other checkout holds the shipped records and builds
+  against the installs they serve.
+
 ```sh
 cargo build --locked --release -p kestrike-c           # target/release/libkestrike_c.so
 cargo build --locked --release -p kestrike --bins      # target/release/kestrike-bind, kestrike-client, kestrike-inspect, kestrike-record, kestrike-soak
