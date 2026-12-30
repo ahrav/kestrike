@@ -1,7 +1,7 @@
 //! [`Clock`], a monotonic clock that a case moves: by a sleep, by the time a reply or a case's wait
 //! takes, and by a step at each reading, which is zero until the case sets one.
 //!
-//! A patient clock's sleeps also pass on the system's clock. A reading returns the clock's time and
+//! A patient clock's pauses also pass on the system's clock. A reading returns the clock's time and
 //! then moves it by the step. With no step, a reading at a
 //! deadline stays at that deadline, so a loop that leaves only on a reading past its deadline needs a
 //! step to end. A sleep, a call and a wait each move the clock through [`Clock::pass`], which reads
@@ -64,10 +64,11 @@ impl Clock {
         clock
     }
 
-    /// The clock, whose sleeps from now on also pass on the system's clock, so a wait for a lock that
+    /// The clock, whose pauses from now on also pass on the system's clock, so a wait for a lock that
     /// a child forked by another case holds for a moment gets the time the real wait gets. A patient
-    /// sleep reads the record first, then sleeps on the system's clock for its length or the
-    /// observer's retry pause, whichever is shorter; the fake time passes by the whole length.
+    /// pause reads the record first, then sleeps on the system's clock for its length or the
+    /// observer's retry pause, whichever is shorter; the fake time passes by the whole length. A
+    /// patient sleep reads the record first and passes on this clock alone.
     pub(crate) fn patient(self) -> Self {
         self.0.patient.set(true);
         self
@@ -219,6 +220,39 @@ impl Clock {
         self.0.now.set(end);
         record.read()
     }
+
+    /// Moves the clock by `length` as a sleep does, and where the clock is patient reads the record
+    /// first and then sleeps `real` on the system's clock.
+    ///
+    /// # Panics
+    ///
+    /// At the 10,000th sleep of zero in a row at one time: a loop that polls toward a deadline the
+    /// clock stands at needs [`Clock::step`] to end.
+    fn slept(
+        &self,
+        record: &mut Record<'_>,
+        length: Duration,
+        real: Duration,
+    ) -> Result<(), Interrupted> {
+        let still = if length.is_zero() && self.0.still.get().0 == self.now() {
+            self.0.still.get().1 + 1
+        } else {
+            u32::from(length.is_zero())
+        };
+        self.0.still.set((self.now(), still));
+        assert!(
+            still < 10_000,
+            "10,000 sleeps of zero at one time: set Clock::step so readings move the clock"
+        );
+        self.0.sleeps.borrow_mut().push(length);
+        if self.0.patient.get() {
+            record.read()?;
+            if !real.is_zero() {
+                std::thread::sleep(real);
+            }
+        }
+        self.pass(record, length)
+    }
 }
 
 impl Clocks for Clock {
@@ -247,25 +281,20 @@ impl Clocks for Clock {
 
     /// # Panics
     ///
-    /// At the 10,000th sleep of zero in a row at one time: a loop that polls toward a deadline the
-    /// clock stands at needs [`Clock::step`] to end.
+    /// As [`Clock::slept`] does.
     fn sleep(&mut self, record: &mut Record<'_>, length: Duration) -> Result<(), Interrupted> {
-        let still = if length.is_zero() && self.0.still.get().0 == self.now() {
-            self.0.still.get().1 + 1
-        } else {
-            u32::from(length.is_zero())
-        };
-        self.0.still.set((self.now(), still));
-        assert!(
-            still < 10_000,
-            "10,000 sleeps of zero at one time: set Clock::step so readings move the clock"
-        );
-        self.0.sleeps.borrow_mut().push(length);
-        if self.0.patient.get() {
-            record.read()?;
-            std::thread::sleep(length.min(kestrike_tools::hardware_host::POLL));
-        }
-        self.pass(record, length)
+        self.slept(record, length, Duration::ZERO)
+    }
+
+    /// # Panics
+    ///
+    /// As [`Clock::slept`] does.
+    fn pause(&mut self, record: &mut Record<'_>, length: Duration) -> Result<(), Interrupted> {
+        self.slept(
+            record,
+            length,
+            length.min(kestrike_tools::hardware_host::POLL),
+        )
     }
 }
 

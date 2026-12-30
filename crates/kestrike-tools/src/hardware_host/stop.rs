@@ -280,7 +280,7 @@ pub fn stopped(
             return group_running(pgid, proc).map_err(StopError::Processes);
         }
         clocks
-            .sleep(&mut record, POLL)
+            .pause(&mut record, POLL)
             .map_err(StopError::Interrupted)?;
     }
 }

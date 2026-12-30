@@ -25,6 +25,17 @@ pub trait Clocks {
     ///
     /// The signal the record raised.
     fn sleep(&mut self, record: &mut Record<'_>, length: Duration) -> Result<(), Interrupted>;
+
+    /// Sleeps `length` between two looks at what another process holds or ends: a lock, the
+    /// members of a group. A test's clock can give this sleep the system's time and let its other
+    /// sleeps pass on its own time alone. The default is [`Clocks::sleep`].
+    ///
+    /// # Errors
+    ///
+    /// The signal the record raised.
+    fn pause(&mut self, record: &mut Record<'_>, length: Duration) -> Result<(), Interrupted> {
+        self.sleep(record, length)
+    }
 }
 
 /// The system's clocks, and the sleep of [`host_stop::sleep`].

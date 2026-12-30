@@ -596,7 +596,7 @@ impl Observer {
                         });
                     }
                     clocks
-                        .sleep(record, POLL)
+                        .pause(record, POLL)
                         .map_err(ObserverError::Interrupted)?;
                 }
                 Err(TryLockError::Error(error)) if error.kind() == io::ErrorKind::Interrupted => {}
