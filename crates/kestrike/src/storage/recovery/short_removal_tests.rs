@@ -279,6 +279,27 @@ fn a_reader_of_the_kinds_up_to_a_move_takes_a_block_with_a_short_removal_for_dam
 }
 
 #[test]
+fn a_removal_of_the_highest_allocation_that_stands_alone_in_its_log_takes_nothing() {
+    let x = earlier(wide(0, 0, 1));
+    let highest = CaptureEntry {
+        allocation: u64::MAX,
+        ..x.clone()
+    };
+    for write in FORMS {
+        for (what, records) in [
+            ("a long one", vec![long(&highest)]),
+            ("a short one", vec![short(&highest)]),
+            ("one of each form", vec![long(&highest), short(&highest)]),
+        ] {
+            let read = whole(write, &records, std::slice::from_ref(&x));
+            assert_eq!(read.standing, std::slice::from_ref(&x), "{write:?}: {what}");
+            let named = read.report.excluded.len() + read.report.short.len();
+            assert_eq!(named, records.len(), "{write:?}: {what}");
+        }
+    }
+}
+
+#[test]
 fn a_long_removal_whose_key_or_version_is_not_the_entry_s_removes_nothing() {
     let (x, a) = (earlier(wide(0, 0, 1)), wide(2, 16, 1));
     let of = |entry: &CaptureEntry, edit: fn(&mut CaptureEntry)| {

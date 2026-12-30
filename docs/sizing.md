@@ -535,7 +535,7 @@ block and 10,924,584 bytes. A publication past the slots stands where a
 takeover's load left an expired entry out: the next tenure fills that slot
 again and writes no removal. A removal that names its entry by allocation and
 session alone takes 9 or 17 bytes of the payload and no charge of its own: it
-holds 56 bytes until the replay ends and 16 from then on, so each log of such
+holds 56 bytes until the replay ends and 20 from then on, so each log of such
 removals that an owner can write stays below the same count. A suffix whose standing records pass that count
 is no owner's, and the start refuses it `Entries` with the cause `Limit`.
 
