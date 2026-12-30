@@ -1,5 +1,5 @@
-//! `scan` reads a Rust text in one forward pass over its bytes and gives the table that the walk over
-//! `proc-macro2`'s parse gives for it, or `None` for a text it leaves to that walk.
+//! `scan` places the tokens of a Rust text in one forward pass over its bytes and gives the table that the
+//! walk over `proc-macro2`'s parse gives for the text, or `None` for a text it leaves to that walk.
 //!
 //! The pass holds one cursor and one line count. It places each token by the bytes it stands on, writes
 //! each entry once in source order and writes a group's close bracket where it reaches it. It builds no
@@ -10,14 +10,22 @@
 //! - THE SCAN DECLINES WHAT IT DOES NOT PLACE AS THE WALK DOES: `scan` returns `None` for every text the
 //!   walk refuses, so each refusal keeps the walk's line and reason, and for each form listed below, whose
 //!   reading rests on a rule this pass does not hold. A table it returns is the walk's table.
-//! - The forms it declines: a carriage return anywhere; a byte order mark, an interpreter line or a
-//!   frontmatter fence at the head; a character outside ASCII that stands outside a comment, a string, a
-//!   raw string and a character literal; an exponent with no digit directly behind its `e` or its
-//!   sign, a fraction or an exponent behind a base prefix, and a digit its base does not hold; a literal
-//!   with a suffix behind its close quote; an escape other than the ones a literal of its kind takes,
-//!   and a NUL in a C string; an identifier directly before `#`, `"` or `'` that opens no raw
-//!   identifier and no literal; a lifetime directly before `'` or `#`; a `#` directly before `#` or `"`;
-//!   a comment, a literal or a group that does not close, and a close bracket without its partner.
+//! - The forms it declines:
+//!   - a text of `LIMIT` bytes or more, a carriage return anywhere, and at the head a byte order mark,
+//!     an interpreter line or a frontmatter fence;
+//!   - a character that opens no token: a backslash, a backquote or a control character that is no white
+//!     space, and a character outside ASCII wherever it stands outside a comment, a character literal
+//!     and a string that is no byte string;
+//!   - a number with an exponent that has no digit directly behind its `e` or its sign, with a fraction
+//!     or an exponent behind a base prefix, with a digit its base does not hold, or with a base prefix
+//!     and no digit;
+//!   - a quoted literal with a suffix behind its close quote, with an escape other than the ones its
+//!     kind takes, with a NUL in a C string, with more than 255 hashes, or with a control character or
+//!     a bare quote as the character of a character or a byte literal;
+//!   - an identifier directly before `#`, `"` or `'` that opens no raw identifier and no literal, a raw
+//!     identifier of `_`, `crate`, `self`, `Self` or `super`, and a lifetime directly before `'` or `#`;
+//!   - a `#` directly before `#` or `"`;
+//!   - a comment, a literal or a group that does not close, and a close bracket without its partner.
 
 use std::ops::Range;
 
@@ -72,7 +80,8 @@ struct Pass<'a> {
     entries: Vec<Entry>,
     /// Each open group's entry, with the group and the count of places of the frame that holds it.
     open: Vec<(usize, Option<usize>, usize)>,
-    /// The innermost open group, and the count of entries it holds directly so far.
+    /// The innermost open group, or none at the top, and the count of entries that the group or the top
+    /// holds directly so far.
     group: Option<usize>,
     places: usize,
     /// 1 plus the count of line feeds before the cursor.
