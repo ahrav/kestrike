@@ -1147,7 +1147,19 @@ fn a_whole_upload_sent_ahead_whose_write_waits_for_a_later_turn_draws_no_ready_a
                 scene.inject(peer, &lengths);
                 scene.inject_edited(peer, &data, &body, |_| {});
             }
-            scene.turns(20);
+            let mut order = Vec::new();
+            for _ in 0..20 {
+                scene.turns(1);
+                let shown = sets.map(|(.., name)| name);
+                let shown = shown.into_iter().filter(|name| scene.visible(*name));
+                let new: Vec<_> = shown.filter(|name| !order.contains(name)).collect();
+                order.extend(new);
+            }
+            assert_eq!(
+                order,
+                [5, 6, 7, 8],
+                "one command a turn, in the order of the BEGINs"
+            );
             let put = scene.owner.put_report();
             assert_eq!(put.published, 4);
             assert!(
