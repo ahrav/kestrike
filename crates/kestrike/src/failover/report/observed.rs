@@ -7,9 +7,9 @@
 //! [`Owner::report_entry`]: crate::net::owner::Owner::report_entry
 
 use super::{
-    Backlog, Captures, DISPUTED_MOST, Damage, EXPIRED_MOST, Enumeration, Gauge, Hold, Holdings,
-    PutRefusals, RecoveryStatus, RecoveryTimes, Registrants, Retention, StoreOutcomes, Watermark,
-    wide_count,
+    Backlog, Captures, DISPUTED_MOST, Damage, EXPIRED_MOST, Enumeration, Exceeded, Gauge, Hold,
+    Holdings, PutRefusals, RecoveryStatus, RecoveryTimes, Registrants, Retention, StoreOutcomes,
+    Watermark, wide_count,
 };
 use crate::failover::attachments::Mismatch;
 use crate::net::PutReport;
@@ -17,8 +17,8 @@ use crate::storage::checkpoint::UnitDamage;
 use crate::storage::portable::{Absent, AbsentCounts};
 use crate::storage::store::{Alarm, Tallied, Tally};
 use crate::storage::{
-    DomainReport, HoldState, RecoveryPhase, RecoveryReport, RegistrantJudgment, SuffixBacklog,
-    VolumeReport,
+    DomainReport, EbsCounters, HoldState, RecoveryPhase, RecoveryReport, RegistrantJudgment,
+    SuffixBacklog, VolumeReport,
 };
 
 /// The driver's part of one owner's entry.
@@ -208,6 +208,17 @@ impl Holdings {
             free_slots: Some(wide_count(domain.free_slots as u64)),
             free_units: Gauge::known(domain.free_units, payload_units),
             slots_floor: Some(domain.free_slots <= domain.min_free_slots),
+        }
+    }
+}
+
+impl Exceeded {
+    pub fn of(counters: &EbsCounters) -> Self {
+        Self {
+            volume_iops_us: counters.volume_exceeded_iops_us,
+            volume_throughput_us: counters.volume_exceeded_throughput_us,
+            instance_iops_us: counters.instance_exceeded_iops_us,
+            instance_throughput_us: counters.instance_exceeded_throughput_us,
         }
     }
 }

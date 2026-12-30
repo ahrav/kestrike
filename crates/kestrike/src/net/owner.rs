@@ -3221,9 +3221,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     ) -> Option<crate::failover::report::VolumeEntry> {
         use crate::failover::records::MAX_ATTACHED;
         use crate::failover::report::{
-            Backlog, Coverage, ExitTracker, Gauge, Hold, Holdings, Metadata, Pressure, PutRefusals,
-            Recovery, RecoveryIo, RecoveryTimes, Refusal, Registrants, StoreOutcomes, VolumeEntry,
-            Watermark, Withdrawal,
+            Backlog, Coverage, Exceeded, ExitTracker, Gauge, Hold, Holdings, Metadata, Pressure,
+            PutRefusals, Recovery, RecoveryIo, RecoveryTimes, Refusal, Registrants, StoreOutcomes,
+            VolumeEntry, Watermark, Withdrawal,
         };
         let recorded = self.ownership_view.recorded()?;
         let recovery = self.volume.recovery_record();
@@ -3233,6 +3233,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let metadata = self.volume.metadata_outcome();
         let census = self.coverage.as_ref().and_then(Fencing::census);
         let puts = self.put.report();
+        let device = self.volume.report();
         let gauge = |used: usize, limit: usize| Gauge::known(used as u64, limit as u64);
         let cold = metadata == crate::storage::MetadataOutcome::Open && !self.volume.warm_decided();
         let attach = self.volume.tenure().target();
@@ -3354,8 +3355,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             store_silent: observed
                 .store_silent
                 .map(crate::failover::report::wide_count),
-            exceeded: None,
-            grown_bytes: None,
+            exceeded: device.statistics.as_ref().map(Exceeded::of),
+            grown_bytes: device.notes.grown.map(|grown| grown.now),
         })
     }
 
