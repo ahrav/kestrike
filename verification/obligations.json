@@ -34818,6 +34818,27 @@
       "reference": "quint/tenure.qnt freshReport and freshWrite, with freshWrite under restartStep at BOUND 15; freshReport stands for the host ID, Register, Acquire and fresh Report as one step, and the activation record, Confirm and page fences as the first medium write"
     },
     {
+      "id": "tenure-mark-in-doubt-settles-model",
+      "property": "TAKEOVER-FENCE; SettledMarkNeverLands; TakeoverBehindFence",
+      "transition": "the takeover fence's detach of a host (fenceDetach), its mark as an exact-version write of the volume record whose commit is acknowledged or stays open (markSend), that write's later landing (markLand), a detached host that the provider lists again (relist) and the loop's write-back of the record (settleMark), beside the named standby's takeover, in the tenure model under markStep",
+      "invariant": "no mark write lands behind the loop's write-back of its volume record (SettledMarkNeverLands): a mark whose reply was lost stays out and lands only while the loop still owes the record a write-back, which the loop runs ahead of every other step of its next actuation and a restarted loop once behind its start, and the write-back's commit or its refusal leaves the stored version later than the one the mark asked for (markInDoubtSettlesAheadOfTheLoopsNextStep, witnessMarkSettled); a loop that goes on with no write-back lets the write land behind it (goes-on-with-no-write-back); safety, with TakeoverBehindFence, MarkFollowsEnd and FenceUnderEnrolledStandby, and EndedGrantsNothing, EndOrder and EndedHoldsNoRole hold over the schedule, in which a mark is sent only while the listing shows neither its host nor a marked host; a mark in doubt that lands ahead of the write-back beside a host that lists again stays possible (witnessMarkLandsOverRelisting): where it is the fence's last write it completes the set, the standby's takeover CAS is submitted beside the listed host, and the takeover's Preempt-and-Abort removes that host's registration (lateLastMarkOverARelistingMeetsTheTakeoversPreempt). LIMITS: the model takes for granted of the store that a write conditioned on a version fails once the stored version moved; one loop acts, and two loops that actuate at once stand outside the rule; one mark write is out at a time; the schedule ends no entry while a mark is out and takes the write-back for such a write, which moves the version the same way; a gone write in doubt, which the code settles by the same write-back, is no step of the model; the search is cut at its bound, and every other schedule takes the detach, its listings and the mark in one step with the mark acknowledged",
+      "job": "quint",
+      "tests": [
+        "tenure-mark-safety",
+        "tenure-reach-witnessMarkLandsOverRelisting",
+        "tenure-reach-witnessMarkSettled",
+        "tenure-run-markInDoubtSettlesAheadOfTheLoopsNextStep",
+        "tenure-run-lateLastMarkOverARelistingMeetsTheTakeoversPreempt"
+      ],
+      "controls": [
+        {
+          "test": "tenure-run-markInDoubtSettlesAheadOfTheLoopsNextStep-goes-on-with-no-write-back",
+          "violation": "violation SettledMarkNeverLands"
+        }
+      ],
+      "reference": "quint/tenure.qnt fenceDetach, markSend, markLand, relist and settleMark under markStep at BOUND 24, which cuts the search nine turns behind the longest run of a mark in doubt, with each run at its recipe length; the cases are the rows of crates/kestrike-tools/src/quint_check/tenure/doubt.rs, and each checks markSafety, the conjunction of safety with EndedGrantsNothing, EndOrder, EndedHoldsNoRole and SettledMarkNeverLands; the code's write-back is Reconciler::settle_mark, which the loop's actuation calls ahead of its steps for each volume whose mark or gone write left its commit open"
+    },
+    {
       "id": "tenure-no-epoch-reuse-model",
       "property": "T7; NoEpochReuse",
       "transition": "attempt-counter bumps, further asks of a throttled bump, takeover compare-and-swaps, timeouts in both commit arms and flips of one shard record in the tenure model, under the cross-host schedules, the restart schedules and the takeover schedules",
