@@ -2,20 +2,19 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::{
     Boundary, Cause, Check, Connect, Ended, Exit, Fencer, Inputs, RecoveryKind, RecoveryRefusal,
-    RecoveryStatus, Rerun, Role, ServingClock, Sources, Tenure, concluded, contain, finish,
-    fresh_class, inputs, reserved, restart, restart_exit, soured, survey, taken, time_namespace,
-    unsequenced,
+    RecoveryStatus, Rerun, Role, ServingClock, Sources, Tenure, concluded, contain, finish, inputs,
+    reserved, restart, restart_exit, soured, survey, taken, time_namespace, unsequenced,
 };
 use crate::failover::attachments::ControlPlane;
 use crate::failover::evidence::Pair;
 use crate::failover::fresh;
 use crate::failover::identity::Split;
 use crate::failover::records::{Ancestry, Follow, ShardRecord, VolumeRecord};
-use crate::failover::restart::{LocalSource, THROTTLE_HOLDS};
+use crate::failover::restart::{Failed, LocalSource, THROTTLE_HOLDS};
 use crate::host::gate::HostGate;
 use crate::net::ownership::Shard;
 use crate::storage::store::{Client, Key, Leading, Refusal, Store, StoreError, WatermarkLog};
-use crate::storage::{Disk, Platform};
+use crate::storage::{Disk, IO_UNIT, Platform, Unwritten};
 
 const LAID_ROUNDS: usize = 4;
 
@@ -67,6 +66,17 @@ pub enum Unsplit {
     Standby,
     Count,
     Record(u8, StoreError),
+    Used(u8, Unwritten),
+    Unread(u8, Failed),
+}
+
+impl Unsplit {
+    fn exit(&self) -> Exit {
+        match self {
+            Self::Unread(..) => Exit::Rerun(Rerun::Unactivated),
+            _ => Exit::Fault(self.to_string()),
+        }
+    }
 }
 
 impl std::fmt::Display for Unsplit {
@@ -95,6 +105,14 @@ impl std::fmt::Display for Unsplit {
             Self::Record(range, error) => {
                 write!(f, "split volume: the record of range {range}: {error:?}")
             }
+            Self::Used(range, held) => write!(
+                f,
+                "split volume: range {range} has no tenure in its record's generation, and its root slots \
+                 hold it back: {held:?}. A range that lost its record needs a new volume"
+            ),
+            Self::Unread(range, failed) => {
+                write!(f, "split volume: the root slots of range {range}: {failed:?}")
+            }
         }
     }
 }
@@ -102,6 +120,7 @@ impl std::fmt::Display for Unsplit {
 #[derive(Debug, Clone, Copy)]
 pub struct Ranges<'r> {
     pub count: u8,
+    pub length: u64,
     pub followers: &'r [Shard],
 }
 
@@ -166,9 +185,9 @@ where
         let admitted = ranges.admits(role, &record).map_err(|why| why.to_string());
         let vetted = admitted.and_then(|()| vet(client, role, &volume, &record));
         vetted.map_err(Exit::Fault)?;
-        Ok((role == Role::Fresh, record))
+        Ok((role == Role::Fresh, record, volume.layout.units))
     });
-    let (first, record) = match ahead.unwrap_or(Err(Exit::Rerun(Rerun::Unwound))) {
+    let (first, record, units) = match ahead.unwrap_or(Err(Exit::Rerun(Rerun::Unwound))) {
         Ok(read) => read,
         Err(exit) => return Err(unsequenced(fencer, (), exit, None)),
     };
@@ -188,38 +207,26 @@ where
             refusals,
         };
         let dated = (&mut *recovery, now_us);
-        reserved(
-            (first, inputs, &[]),
-            sources,
-            &mut fencer,
-            dated,
-            &mut bumped,
-        )
+        let began = (first, inputs, &[][..]);
+        let boundary = reserved(began, sources, &mut fencer, dated, &mut bumped)?;
+        bumped = true;
+        for (range, shard) in (1..).zip(ranges.followers) {
+            let split = ranges.split(range).ok_or(Unsplit::Count);
+            let base = range as u64 * (ranges.length / IO_UNIT as u64);
+            let laid = split.and_then(|split| {
+                laid(client, &record, (*shard, split), || {
+                    let first = boundary.session().first_of_generation();
+                    fencer.used(boundary.fenced(), (base, units), first)
+                })
+            });
+            laid.map_err(|why| (why.exit(), None))?;
+        }
+        Ok(boundary)
     });
     let acquired = acquired.unwrap_or(Err((Exit::Rerun(Rerun::Unwound), None)));
     let of = |boundary: &Boundary| (boundary.session().target(), boundary.lineage());
     let (boundary, mut disk) = concluded(acquired, of, fencer, recovery)
         .map_err(|ended| Box::new(Ended { bumped, ..*ended }))?;
-    let laid = contain(|| {
-        (ranges.followers.iter().enumerate()).try_for_each(|(above, shard)| {
-            let range = ranges.split(above + 1).ok_or(Unsplit::Count)?;
-            laid(client, &record, *shard, range)
-        })
-    });
-    let refused = match laid {
-        Ok(Ok(())) => None,
-        Ok(Err(why)) => Some(Exit::Fault(why.to_string())),
-        Err(_) => Some(Exit::Rerun(Rerun::Unwound)),
-    };
-    if let Some(exit) = refused {
-        return Err(Box::new(Ended {
-            exit,
-            device: super::Release::Driver(disk),
-            refusal: None,
-            cause: None,
-            bumped: true,
-        }));
-    }
     disk.admit_medium(boundary.fenced());
     Ok(Lead {
         disk,
@@ -236,10 +243,16 @@ where
 fn laid<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     leader: &ShardRecord,
-    shard: Shard,
-    range: Split,
+    (shard, range): (Shard, Split),
+    used: impl FnOnce() -> Result<Option<Unwritten>, Failed>,
 ) -> Result<(), Unsplit> {
     let failed = |error| Unsplit::Record(range.index(), error);
+    let mut used = Some(used);
+    let mut unused = || match used.take().map(|used| used()) {
+        None | Some(Ok(None)) => Ok(()),
+        Some(Ok(Some(held))) => Err(Unsplit::Used(range.index(), held)),
+        Some(Err(error)) => Err(Unsplit::Unread(range.index(), error)),
+    };
     let first = ShardRecord {
         shard,
         attempts: 0,
@@ -257,14 +270,17 @@ fn laid<S: Store, L: WatermarkLog>(
     for _ in 0..LAID_ROUNDS {
         match client.read::<ShardRecord>(Key::Shard(shard)) {
             Ok(read) => {
-                let held = read.value().follow;
+                let held = read.value();
                 let own = |held: &Follow| held.leader == leader.shard && held.range == range;
-                return match held.as_ref().is_some_and(own) {
+                if !held.follow.as_ref().is_some_and(own) {
+                    return Err(Unsplit::Range(range.index(), held.follow));
+                }
+                return match held.attempts > 0 && held.generation == leader.generation {
                     true => Ok(()),
-                    false => Err(Unsplit::Range(range.index(), held)),
+                    false => unused(),
                 };
             }
-            Err(StoreError::Absent) => {}
+            Err(StoreError::Absent) => unused()?,
             Err(error) => return Err(failed(error)),
         }
         match client.again(THROTTLE_HOLDS, |client| client.create_shard(first)) {
@@ -322,7 +338,6 @@ where
                 let restart = inputs::restart(&leads, &[]);
                 let followed = restart.follow(client, (shard, &leading), own, &mut fencer);
                 let restarted = followed.map_err(unopened)?;
-                looked(inputs, &restarted, &mut fencer)?;
                 Boundary::Restarted(Box::new(restarted))
             }
         };
@@ -334,24 +349,6 @@ where
     finish(acquired, fencer, recovery).map_err(|ended| match sour {
         true => super::unwound(*ended),
         false => ended,
-    })
-}
-
-fn looked(
-    inputs: &Inputs,
-    restarted: &restart::Restarted,
-    device: &mut impl fresh::Device,
-) -> Result<(), super::Unacquired> {
-    let session = restarted.session();
-    if session.target().attempts > 1 {
-        return Ok(());
-    }
-    let place = (restarted.layout().units, session);
-    let looked = inputs::fresh(inputs).look(device, restarted.fenced(), place);
-    looked.map_err(|refused| {
-        let exit = fresh_class(&refused.check, &refused.check);
-        let class = RecoveryRefusal::from(&refused);
-        (exit, Some((class, Cause::Fresh(refused.check))))
     })
 }
 

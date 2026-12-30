@@ -493,13 +493,16 @@ pub(crate) enum Decision {
 /// Decides the bootstrap from the probes of slots A and B, refusing in this order: an unreadable slot, A first; a volume of another format ([`foreign`]); an unsupported version, A first; a recorded layout naming another block length or prefix; two format IDs; tied roots; a valid root at or above `session`.
 /// With one valid slot or two, the RESET adopts the highest valid root's format ID, writes under `session`, and writes first to the slot without the highest root, or to A when both hold the same root.
 pub(crate) fn decide(a: &Probed, b: &Probed, session: &Session) -> Decision {
+    decide_at(a, b, session.get())
+}
+
+pub(super) fn decide_at(a: &Probed, b: &Probed, session: u64) -> Decision {
     let (format, x, y) = match validate(a, b) {
         Err(outcome) => return Decision::Refused(outcome),
         Ok(None) => return Decision::Unformatted,
         Ok(Some(pair)) => pair,
     };
     let (p, q) = (ordinal(x), ordinal(y));
-    let session = session.get();
     if p.into_iter().chain(q).any(|(root, _)| root >= session) {
         return Decision::Refused(MetadataOutcome::StaleSession);
     }

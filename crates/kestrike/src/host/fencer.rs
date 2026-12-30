@@ -75,7 +75,7 @@ use crate::storage::{
     BufferArena, Classification, CommandTable, CommandToken, Crc32c, DeviceRange, Disk,
     EngineBudget, Fenced, IO_UNIT, LineagePreempt, Platform, PoolKind, ReportError,
     ReservationCommand, ReservationLimits, SelfPreempt, ServingClock, Session, Terminal, Unwritten,
-    contain, first_look,
+    contain, first_look, used_range,
 };
 
 #[cfg(test)]
@@ -740,6 +740,27 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             None => Step::Read(range),
         };
         self.run(step).map(|(_, ended)| ended)
+    }
+
+    pub(super) fn used(
+        &mut self,
+        fenced: &Fenced,
+        (base, units): (u64, u64),
+        first: u64,
+    ) -> Result<Option<Unwritten>, Failed> {
+        let State::Ready { table, .. } = &self.state else {
+            return Err(Failed(None));
+        };
+        let facts = table.attach_facts().cloned().ok_or(Failed(None))?;
+        used_range(
+            Crc32c::detect(),
+            (&facts, units),
+            first,
+            |unit| match self.fenced_unit(fenced, base + unit, None)? {
+                Ended::Read(bytes) => Ok(bytes),
+                Ended::Done => Err(Failed(None)),
+            },
+        )
     }
 
     /// `look` submits one single-unit read command under `fenced` for each guard read.

@@ -507,6 +507,7 @@ fn a_led_volume_splits_and_each_range_opens_by_one_report_on_its_own_queue_pair(
         (&host, &time),
         Ranges {
             count: 2,
+            length: Split::new(2, 0).unwrap().span(entry.capacity).unwrap().1,
             followers: &[second],
         },
         &inputs,

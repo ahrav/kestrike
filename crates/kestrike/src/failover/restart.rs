@@ -603,6 +603,7 @@ impl Restarted {
     }
 
     /// The layout of the volume record the sequence judged, which the tenure's attach binds.
+    #[cfg(test)]
     pub(crate) fn layout(&self) -> Layout {
         self.layout
     }
@@ -640,6 +641,7 @@ impl Restarted {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn fenced(&self) -> &Fenced {
         &self.fenced
     }

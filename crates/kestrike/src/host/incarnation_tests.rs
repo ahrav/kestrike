@@ -2485,13 +2485,29 @@ fn leading(world: &World) -> SplitPart {
         }),
         ..record
     });
+    let second = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let opened = |record: ShardRecord| ShardRecord {
+        shard: second,
+        attempts: 1,
+        checkpoint: None,
+        cut: 0,
+        ancestry: Default::default(),
+        follow: Some(Follow {
+            leader: record.shard,
+            range: Split::new(2, 1).unwrap(),
+            under: 1,
+        }),
+        ..record
+    };
+    crate::storage::store_tests::seed_shard(&world.store, opened(shard_now(&world.store)));
     let ((disk, _control), arena) = (world.driver(), arena_with(16, 9));
     let (steps, mut status) = (Ticking::default(), RecoveryStatus::NO_ATTEMPT);
     let led = lead(
         (&HostGate::qualified(), &Source::INITIAL),
         Ranges {
             count: 2,
-            followers: &[crate::net::ownership::Shard::new(shard().get() + 1).unwrap()],
+            length: crate::storage::volume_fixture::MEDIA / 2,
+            followers: &[second],
         },
         &inputs(),
         |_, _, _, _| Ok(()),

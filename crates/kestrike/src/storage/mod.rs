@@ -1394,9 +1394,9 @@ pub(crate) use recovery::label_tests::Reset as LabelIgnored;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::label_tests::Reset as RootPlant;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use recovery::look::first as first_look;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use recovery::look::{HeldBack, Unwritten};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::look::{first as first_look, used as used_range};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::suffix::BOUND_VERSION as SUFFIX_BOUND_VERSION;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

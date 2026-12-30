@@ -188,6 +188,7 @@ impl World {
             (&HostGate::qualified(), &Source::INITIAL),
             Ranges {
                 count: 2,
+                length: MEDIA,
                 followers: &shards()[1..],
             },
             &inputs(),
@@ -437,7 +438,10 @@ impl World {
             ..self
         };
         seed_shard(&world.store, edit(leads()));
-        let volume = fresh_tests::volume_record();
+        let volume = VolumeRecord {
+            layout: layout(),
+            ..fresh_tests::volume_record()
+        };
         let key = Key::Volume(volume.volume);
         client(&world.store)
             .create::<VolumeRecord>(key, volume)
@@ -572,8 +576,12 @@ fn a_record_of_range_1_that_follows_another_leader_ends_the_start_before_a_range
 }
 
 #[test]
-fn a_used_range_whose_record_was_lost_opens_nothing_and_takes_no_write() {
-    let world = World::new();
+fn a_used_range_whose_record_was_lost_stays_shut_at_every_later_start() {
+    let generation = |g| crate::net::ownership::ShardGeneration::new(g).unwrap();
+    let world = World::new().led_by(|record| ShardRecord {
+        generation: generation(2),
+        ..record
+    });
     assert_eq!(life(&world, None, &[1, 2, 3]), Ok(true));
     let lost = shards()[1];
     let kept = {
@@ -598,11 +606,43 @@ fn a_used_range_whose_record_was_lost_opens_nothing_and_takes_no_write() {
         kept
     };
     *world.store.0.borrow_mut() = kept;
-    let lead = world.lead(&Fuse::default()).expect("the holder's start");
-    assert_eq!(world.record(1).map(|record| record.attempts), Some(0));
-    let opened = world.open(&lead, 1).map(drop);
-    assert_eq!(opened, Err((Exit::Rerun(Rerun::Unactivated), 0)));
-    assert!(world.open(&lead, 0).is_ok(), "range 0 keeps its own");
+    let used = || world.media.borrow()[MEDIA as usize..].to_vec();
+    let bytes = used();
+    let shut = |record: Option<ShardRecord>| {
+        for start in 0..3 {
+            match world.lead(&Fuse::default()).map(drop) {
+                Err(Exit::Fault(why)) => assert!(why.contains("range 1 has no tenure"), "{why}"),
+                other => panic!("start {start}: {other:?}"),
+            }
+            assert_eq!(world.record(1), record, "start {start}");
+            assert!(used() == bytes, "start {start} wrote to range 1");
+        }
+    };
+    shut(None);
+    let unfollowed = ShardRecord {
+        shard: lost,
+        follow: Some(Follow {
+            leader: shard(),
+            range: Split::new(2, 1).unwrap(),
+            under: 0,
+        }),
+        generation: generation(2),
+        ..leads()
+    };
+    let of_another_generation = ShardRecord {
+        generation: generation(1),
+        attempts: 1,
+        follow: unfollowed
+            .follow
+            .map(|follow| Follow { under: 1, ..follow }),
+        ..unfollowed
+    };
+    let kept = world.store.0.borrow().clone();
+    for record in [unfollowed, of_another_generation] {
+        *world.store.0.borrow_mut() = kept.clone();
+        seed_shard(&world.store, record);
+        shut(Some(record));
+    }
 }
 
 #[test]

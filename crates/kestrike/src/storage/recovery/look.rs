@@ -160,6 +160,26 @@ impl HeadSlots {
     }
 }
 
+pub(crate) fn used<E>(
+    crc: Crc32c,
+    (facts, units): (&AttachFacts, u64),
+    first: u64,
+    mut read: impl FnMut(u64) -> Result<Vec<u8>, E>,
+) -> Result<Option<Unwritten>, E> {
+    let Some(area) = area(facts, units) else {
+        return Ok(Some(Unwritten::Area));
+    };
+    let mut slot = |slot: Slot| -> Result<Probed, E> {
+        let bytes = slot_bytes(&area, slot, &mut read)?;
+        Ok(probed(crc, &area, slot, &bytes))
+    };
+    let (a, b) = (slot(Slot::A)?, slot(Slot::B)?);
+    Ok(match root::decide_at(&a, &b, first) {
+        Decision::Refused(outcome) => Some(Unwritten::Roots(outcome)),
+        Decision::Reset { .. } | Decision::Unformatted => None,
+    })
+}
+
 pub(crate) fn first<E>(
     crc: Crc32c,
     (facts, units): (Option<&AttachFacts>, u64),

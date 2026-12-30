@@ -141,6 +141,10 @@ impl Session {
         session_of(self.generation.get() as u32, self.epoch.get())
     }
 
+    pub(crate) fn first_of_generation(&self) -> u64 {
+        session_of(self.generation.get() as u32, FIRST_EPOCH)
+    }
+
     pub fn generation(&self) -> ShardGeneration {
         self.generation
     }
@@ -167,6 +171,8 @@ impl Session {
         self.shard
     }
 }
+
+const FIRST_EPOCH: u32 = 2;
 
 /// The activated epoch `2n + 2` of attempt `n`, or `None` past [`ActivatedEpoch::MAX`].
 fn activated(n: u32) -> Option<ActivatedEpoch> {
