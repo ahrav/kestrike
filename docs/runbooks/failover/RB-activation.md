@@ -94,9 +94,7 @@ so it stands in the unit's journal. `views=` counts the reads of the shard and v
 10 ms. The other five are read once, by the owner's shutdown, behind the tenure's last fill, and read `none` where the
 owner did not shut down: `following_reads=`, the reads that an owner of an `hdd` device on a network volume sends on its own
 behind a short GET; `kept_reads=`, the read commands that took a record's last bytes from memory; `undated_fills=`, the
-published fills to which the clock gave no durable deadline; `journal_waits=`, the times a PUT waited for the journal's room;
-and `page_waits=`, the fills on a local drive that waited for the write of a shared tail page, because 256 answered fills
-stood ahead of theirs.
+published fills to which the clock gave no durable deadline; `journal_waits=`, the times a PUT waited for the journal's room; and `page_waits=`, the fills on a local drive that waited for the write of a shared tail page, because 256 answered fills stood ahead of theirs.
 
 `systemctl stop kestrike-owner@NAME` asks the owner to end. Ahead of the next start, read the printed end and hold it to
 the start that ran in this boot, by its incarnation and a time behind that start's: a later boot can count from the same
