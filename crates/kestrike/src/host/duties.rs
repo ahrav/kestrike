@@ -123,7 +123,7 @@
 //!
 //! A step applies each end the store committed to the log under one try of the capture mutex on the lane thread,
 //! and a try that finds the mutex held leaves the log's end below the store's. The duties keep such ends owed
-//! (`owed`): the certified and the reserved end that a committed read of the shard record holds for the tenure's
+//! (`owed_ends`): the certified and the reserved end that a committed read of the shard record holds for the tenure's
 //! suffix, each a maximum over what is owed already. Three adoptions set them: a step that lost an apply and
 //! returned its committed read; a roll's acknowledged certify, whose read holds the certified end; and, behind a
 //! step that lost an apply and returned a refusal, the next view's read that the duties take for their read. While
@@ -561,12 +561,12 @@ pub struct Duties<'l, S, L, P: Platform> {
     /// The certified and the reserved end that a committed read of the shard record holds for the tenure's suffix
     /// and that the log may lack, each a maximum over what is owed already. [`Duties::owe`] sets them and
     /// [`Duties::land`] alone clears them.
-    owed: Option<(u64, u64)>,
+    owed_ends: Option<(u64, u64)>,
     /// A step lost an apply behind a commit and returned a refusal, so it handed back no committed read: the next
     /// view's read that the duties take for their read supplies the owed ends.
-    owed_read: bool,
+    owed_from_view: bool,
     /// The last step adopted lost its sample, so the next step goes out whatever [`Duties::needed`] reads.
-    sampling: bool,
+    sample_lost: bool,
     suffix_seen: u64,
     step_from: Option<(Version, bool)>,
     #[cfg(test)]
@@ -710,9 +710,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             step_at: 0,
             need_at: 0,
             step_retried: false,
-            owed: None,
-            owed_read: false,
-            sampling: false,
+            owed_ends: None,
+            owed_from_view: false,
+            sample_lost: false,
             suffix_seen: 0,
             step_from: None,
             #[cfg(test)]
@@ -821,7 +821,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if !matches!(self.open, Open::Opened | Open::Stopped) {
             self.advance(owner, now);
         }
-        if let Some(owed) = self.owed {
+        if let Some(owed) = self.owed_ends {
             self.land(owner, owed);
         }
         // A queued View runs ahead of every other job, so no elective read is submitted while the withdrawn owner's
@@ -1126,12 +1126,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 if lost.continuation > 0 || lost.certification > 0 || lost.extension > 0 {
                     match &stepped {
                         Ok(read) => self.owe(owner, read.value()),
-                        Err(_) => self.owed_read = true,
+                        Err(_) => self.owed_from_view = true,
                     }
                 }
                 self.stepped(possible, stepped, due);
-                self.sampling = lost.sample > 0;
-                if self.sampling {
+                self.sample_lost = lost.sample > 0;
+                if self.sample_lost {
                     // A missed sample invalidates `suffix_seen`.
                     self.need_at = 0;
                     self.suffix_seen = !self.lane.storage().suffix_stamp();
@@ -1160,7 +1160,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Done::Certify {
                 possible,
                 certified,
-                ..
             } => {
                 let ended = write_withdrew(owner, &certified, now);
                 if let Ok(read) = &certified {
@@ -1423,7 +1422,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     // write, only where it names a checkpoint the tenure may run over.
                     None | Some(Judged::Base) => match self.names_own(owner, shard.value()) {
                         true => {
-                            if std::mem::take(&mut self.owed_read) {
+                            if std::mem::take(&mut self.owed_from_view) {
                                 self.owe(owner, shard.value());
                             }
                             self.read = Some(shard);
@@ -1724,8 +1723,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let session = owner.tenure().get();
         let last = record.ancestry.as_slice().last();
         if let Some(own) = last.filter(|last| last.session == session) {
-            let (certified, reserved) = self.owed.unwrap_or_default();
-            self.owed = Some((certified.max(own.certified), reserved.max(own.end)));
+            let (certified, reserved) = self.owed_ends.unwrap_or_default();
+            self.owed_ends = Some((certified.max(own.certified), reserved.max(own.end)));
         }
     }
 
@@ -1734,11 +1733,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// debt once both stand in the log. The ends are of the owner's tenure, which these duties serve from their
     /// making to their drop, and only that tenure's opened log on the storage attached under it takes them. A log
     /// that opened and is not of that pair ends the debt with nothing raised. A log that never opened, and a
-    /// storage attached under another pair, raise nothing and keep it. The log raises its certified end no further
-    /// than its durable prefix (`SuffixLog::certified`), so a continuation's cut stays owed until its blocks are
-    /// written. A try that finds the mutex held leaves the debt for the next turn and counts in the pool's count
-    /// of lost tries; a storage in finalization is not tried and keeps it; a poisoned mutex, which stays poisoned,
-    /// ends it.
+    /// storage attached under another pair, raise nothing and keep it. The closure reads the storage's attached pair
+    /// only for a log that opened under the tenure's pair, which keeps its packer, so it runs under the counted
+    /// entry (`Storage::with_suffix_counted`), whose packing of an unused log changes none that this test refuses.
+    /// The log raises its certified end no further than its durable prefix (`SuffixLog::certified`), so a
+    /// continuation's cut stays owed until its blocks are written. It raises its reserved end no further than its
+    /// capacity (`SuffixLog::extend`), so a reserved end above the capacity stays owed until a step's sample raises
+    /// the capacity to it. A try that finds the mutex held leaves the debt for the next turn and counts in the
+    /// pool's count of lost tries; a storage in finalization is not tried and keeps it; a poisoned mutex, which
+    /// stays poisoned, ends it.
     #[inline(never)]
     fn land<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
@@ -1755,17 +1758,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 return false;
             }
             let held = log.recorded();
+            // `extend` clears the log's `asked`, so an end that stands is not extended again.
             if held.end < reserved {
                 log.extend(reserved);
             }
-            if held.certified < certified {
-                log.certified(certified);
-            }
+            log.certified(certified);
             let held = log.recorded();
             held.certified >= certified && held.end >= reserved
         });
         if matches!(stands, Ok(true) | Err(CaptureError::Poisoned)) {
-            self.owed = None;
+            self.owed_ends = None;
         }
     }
 
@@ -1863,12 +1865,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             return;
         };
         let early = now < self.step_at;
-        if early && !self.sampling && !self.needed() {
+        if early && !self.sample_lost && !self.needed() {
             return;
         }
         // A step sent for a lost sample went out for no need of the log, so one that finds no work is no idle early
         // step: `stepped` then leaves the steps by need standing.
-        self.step_from = Some((read.version(), early && !self.sampling));
+        self.step_from = Some((read.version(), early && !self.sample_lost));
         let job = Job::Step {
             possible: self.take_set(),
             read,

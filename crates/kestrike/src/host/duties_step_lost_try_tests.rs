@@ -396,7 +396,7 @@ fn certification_lost(held: u32, then: Then) -> (Seen, Vec<usize>, LostTries) {
                     pool.push(storage.capture_lost() - before);
                 }
                 if then == Then::Drops && behind == held {
-                    duties.owed = None;
+                    duties.owed_ends = None;
                 }
                 lane = owner.report().lane_lost;
                 if due && armed.get().is_none() {
