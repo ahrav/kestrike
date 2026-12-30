@@ -908,8 +908,10 @@ them.
 - **Deviation:** a stop command that has not returned at its Timeout: interrupt the command, which leaves the
   stop job with the service manager, read `systemctl is-active kestrike-reconciler` and the unit's jobs, write no
   `held` line, release the lock with `exec 8<&-` and leave the unit disabled. This run's `hold` line stands, so
-  each start that reads the holds waits. The unit is not shown stopped; the later read of the Action takes the
-  lock again. A unit already exited 3: leave it stopped. A reconciler whose configuration names the table
+  each start that reads the holds waits. The unit is not shown stopped yet. At the later read of the Action take
+  the lock again and give the stop command once more: it exits 0 at once on a unit that the service manager has
+  ended meanwhile, and the `held` line follows it as the Action states. Where it does not return inside a second
+  Timeout, the unit is not shown stopped. A unit already exited 3: leave it stopped. A reconciler whose configuration names the table
   cannot be shown stopped: the fleet is not shown closed (step R3). The same statement goes for a unit whose
   lock was not taken inside the Timeout, on which this run made no act; for a unit whose `disable` is not shown written out, because its
   `sync` failed or a read behind it did not print `disabled`, where a boot of that host ahead of the reopen
