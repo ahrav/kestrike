@@ -966,6 +966,10 @@ native_identity() {
   local includedir=$INCLUDEDIR libdir flags cflags libs roots line normalized sanitizer stored records=() output compilers archives
   local configure_sha configure_keys measured lineage installs targets=() forms i status=0 found=0 linked nuls rows
   local returned=0
+  # `line` below joins the install's flags by the first byte of IFS. Under a value a start-up file left, as a
+  # comma, the lane would compare a line of another form than the crate's build writes and select a record of
+  # that form, which the build matches with no install. The function joins under a value of its own.
+  local IFS=$' \t\n'
   libdir=$(native_pc --variable=libdir libdpdk 2>"$EVIDENCE/pkg-config.txt") \
     || fail "DPDK pkg-config: $(cat "$EVIDENCE/pkg-config.txt")"
   flags=$(native_pc --cflags libdpdk spdk_nvme spdk_env_dpdk 2>"$EVIDENCE/pkg-config.txt") \

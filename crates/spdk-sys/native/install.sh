@@ -166,7 +166,12 @@
 #       reads and writes the checkout it was started in.
 #   S5  BASH_ENV itself, which stays set. Each start of the tool
 #       `native-install` runs without it.
-#   S6  Everything else: a function or an alias under a name the script
+#   S6  IFS. Any value: `record` and `normalize` join the words of a
+#       target line and part a line into words under a local IFS of a
+#       space, a tab and a line feed, so the join is by single spaces, as
+#       the crate's build joins an install's flags (select.rs, flags_line),
+#       and the parting at blanks.
+#   S7  Everything else: a function or an alias under a name the script
 #       calls, a trap, another option, another variable of the shell, a name
 #       a function declares `local` under the option `localvar_inherit`, and
 #       an attribute on a name of the caller's that the script reads or
@@ -354,6 +359,8 @@ measure() (
 
 normalize_include_root() {
   local token tokens out=() replaced=
+  # Row S6. The `read` parts the line at the bytes of IFS, and the join below is by its first byte.
+  local IFS=$' \t\n'
   read -r -a tokens <<<"$1"
   for token in "${tokens[@]}"; do
     if [ -z "$replaced" ] && [[ $token == -I* && $token != -Inative ]]; then
@@ -374,6 +381,8 @@ record() (
   local root resolved snapshot
   local digest=(native/header-digest.sh)
   local build=$prefix/share/spdk-sys/build.txt
+  # Row S6. `line` below joins the install's flags by the first byte of IFS.
+  local IFS=$' \t\n'
   # When `held` is nonempty, `record` requires `prefix` to name the directory the build installed into before
   # reading `build` and again before writing `install`.
   [ -z "$held" ] || [ "$("${TOOL[@]}" identity "$prefix")" = "$held" ] \

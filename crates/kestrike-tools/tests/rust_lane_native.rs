@@ -860,6 +860,50 @@ fn preflight_reads_a_record_whose_lines_a_carriage_return_and_a_line_feed_end() 
     );
 }
 
+/// `native_identity` joins its install's flags into the line it selects a record by, under an
+/// `IFS` of its own. Under a start-up file that sets `IFS` to a comma, a lane that joined by
+/// that value compared a line whose flags commas join, and selected a record of that line,
+/// which the crate's build matches with no install, and named its lineage. The lane selects no
+/// record for that one and names no lineage, and under the same file it selects the record
+/// whose flags single spaces part.
+#[test]
+fn preflight_joins_its_install_s_flags_under_an_ifs_of_its_own() {
+    let set = measured_install(&ARCHIVES);
+    let (lane, machine, lineage) = (&set.lane, &set.machine, &set.lineage);
+    let startup = lane.path("startup.sh");
+    written(&startup, "IFS=,\n");
+    let startup = startup.to_str().expect("the scratch path is UTF-8");
+    let pins = [("BASH_ENV", Some(startup))];
+    let (root, record, evidence) = preflight_tree(lane, machine, lineage, None);
+    let own = String::from_utf8(bytes(&record)).expect("the record is text");
+    let (target, rest) = own.split_once('\n').expect("the record holds lines");
+    let (ahead, flags) = target.split_once("Flags: ").expect("the line holds flags");
+    let flags = flags.strip_suffix(" -Inative").expect("the flags end");
+    let joined = flags.replace(' ', ",");
+    written(&record, format!("{ahead}Flags: {joined} -Inative\n{rest}"));
+    let step = preflight_run(lane, &root, &pins);
+    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    let row = "a record whose flags commas join";
+    let failure = kept(&evidence.join("failure.txt"), &step, row);
+    assert!(
+        failure.contains("0 install records name `"),
+        "{failure}{}",
+        step.stderr
+    );
+    assert!(
+        absent(&evidence.join("native.txt")),
+        "the lane named the lineage of a record the build matches with no install"
+    );
+    let (step, record, evidence) = preflight_under(lane, machine, lineage, None, &pins);
+    let native = kept(
+        &evidence.join("native.txt"),
+        &step,
+        "a record of single spaces",
+    );
+    let line = format!("- install record lineage {}", hexdigest(&bytes(&record)));
+    assert!(native.contains(&line), "{native}");
+}
+
 #[test]
 fn preflight_ends_at_a_count_of_the_record_s_nul_bytes_that_fails() {
     let set = measured_install(&ARCHIVES);
@@ -3205,6 +3249,59 @@ fn record_reads_a_record_s_header_digest_as_the_build_reads_it() {
     let step = recorder.run(None);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     assert!(step.stdout.contains("wrote the lineage of "), "{step:?}");
+}
+
+/// `record` joins its install's flags into a target line and `normalize` parts a line into
+/// words, each under an `IFS` of its own. Under a start-up file that sets `IFS` to a comma, a
+/// script that joined and parted by that value compared a line whose flags commas join: it
+/// took a record of that line, which the crate's build matches with no install, and wrote the
+/// lineage into it. `record` refuses that record with both lines and keeps it, and writes the
+/// lineage into the record whose flags single spaces part; `normalize` gives a line of single
+/// spaces the form it gives without the file.
+#[test]
+fn record_joins_and_parts_a_target_line_under_an_ifs_of_its_own() {
+    let recorder = Recorder::new();
+    recorder.receipt();
+    let lane = &recorder.lane;
+    let startup = lane.path("startup.sh");
+    written(&startup, "IFS=,\n");
+    let started = |words: &[&OsStr]| {
+        asked_over(lane, &recorder.install.join("lib/pkgconfig"));
+        let mut command = lane.command("bash");
+        command
+            .arg(&recorder.script)
+            .args(words)
+            .env("BASH_ENV", &startup);
+        lane.run(command)
+    };
+    let record = [OsStr::new("record"), recorder.install.as_os_str()];
+    let behind = format!("{OLD}{}", Recorder::gone());
+    let root = recorder.install.join("include");
+    let own = format!(
+        "-I{} -include rte_config.h -march=stub -mrtm",
+        root.display()
+    );
+    let (target, rest) = recorder.head.split_once('\n').expect("the head's lines");
+    let (ahead, _) = target.split_once("Flags: ").expect("the line's flags");
+    let joined = format!("{ahead}Flags: {} -Inative", own.replace(' ', ","));
+    let spaced = format!("{ahead}Flags: {own} -Inative");
+    written(&recorder.record, format!("{joined}\n{rest}{behind}"));
+    let before = bytes(&recorder.record);
+    let reason = format!("records `{joined}`, not this install's `{spaced}`");
+    refused(&started(&record), &reason);
+    assert!(
+        bytes(&recorder.record) == before,
+        "the refusal changed the record"
+    );
+    written(&recorder.record, format!("{}{behind}", recorder.head));
+    let step = started(&record);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert!(step.stdout.contains("wrote the lineage of "), "{step:?}");
+    let step = started(&[OsStr::new("normalize"), OsStr::new(&spaced)]);
+    let form =
+        format!("{ahead}Flags: -I<includedir> -include rte_config.h -march=stub -mrtm -Inative\n");
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert_eq!(step.stdout, form, "{}", step.stderr);
 }
 
 #[test]
