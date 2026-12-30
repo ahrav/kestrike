@@ -1136,19 +1136,24 @@ own.
 own: half of an even share of the owner's gets, rounded up. No other client
 takes them, also while their client is quiet. Every other get is common: a
 client that holds its own gets takes a common one while one is free, and the
-place is free again once the get that held it has ended. A finished hit keeps
-its place until its client's receipt or that client's next get, and a hit of
-one fragment, 8 KiB at the most, gives it to the next get that would else be
-refused. A finished hit of two fragments or more keeps it, for up to 500
+place is free again once the get that held it has ended. A get that finds no
+place waits at the owner for one that ends, ahead of each get that comes later,
+where its client has fewer gets waiting than gets that read or still leave the
+card. The client's first repeat, 3 ms behind the send, ends that wait: the owner
+refuses the get then with status 7. One past that count is refused at once, and
+so is each further get of a client whose gets all wait behind a fill. A finished
+hit keeps its place until its client's receipt or that client's next get, and a
+hit of one fragment, 8 KiB at the most, gives it to the next get that would else
+be refused. A finished hit of two fragments or more keeps it, for up to 500
 microseconds where its client is not held up. Hits of 8,076, 8,192, 15,743 and
 241,059 bytes in equal shares, at nine tenths of 4,194,304,000 bytes a second,
 hold 14 of 128 places so at the most: a figure worked out and not measured. At
 64,000 operations each of five clients holds 13 gets of its own and 63 are
 common, so one client reaches 76. Of two busy clients the one that asks first
-takes the common gets, and the slower one keeps its own 13 at the least.
-Clients that each stay at an even share, 25 of 128 gets, are refused none. An
-owner's one client holds every get. The puts are divided evenly and rounded
-down: each of the five holds 6, and 2 belong to no client.
+takes the common gets, and the slower one keeps its own 13 at the least. Clients
+that each stay at an even share, 25 of 128 gets, are refused none. An owner's
+one client holds every get. The puts are divided evenly and rounded down: each
+of the five holds 6, and 2 belong to no client.
 
 An owner's one client holds every get, over one session, and half the puts.
 
@@ -1162,8 +1167,9 @@ operations wait at the client, and each ends by its deadline. The owner holds a 
 and its puts on places apart: 2 places for the gets of each of two
 clients beside 4 common ones, 8 for the gets of an owner's one client, and 2 for a client's
 puts. The owner holds 4 puts in all, so two clients that each hold 2 fill
-that cap. A get past its client's own places that finds no common one ends in pressure with
-status 7, whatever its client's puts hold. A put past its client's places waits at the client,
+that cap. A get past its client's own places that finds no common one waits for a place or ends
+in pressure with status 7, as the section above says, whatever its client's puts hold. A put
+past its client's places waits at the client,
 since the owner's READY states their count. Toward an owner on `hdd`, which states none, and at
 a client of an earlier build it ends `Failed` with status 7. A get
 that ended keeps its place until the owner's port has returned the buffers
@@ -1736,8 +1742,9 @@ plan add 4,194,304 bytes to an owner's arena, and 12,582,912 to those of three
 owners of one drive.
 
 A drive that stops or slows costs the owner hits by that same count.
-While it answers no command, 168 hits wait for it and each further one is
-refused at once (status 7), so no queue stands behind the stop. In runs
+While it answers no command, 168 hits wait for it. At most as many again wait
+for a place, each for 3 ms, and are refused then (status 7), and each further
+one is refused at once, so no queue stands behind the stop. In runs
 on a simulated drive the 99th percentile of the hits was back 10 to 20 ms behind
 a stop of 0.1 to 2 s. While it answers each command in a time `t`, the owner
 serves at most 168 hits in each `t`: 98,800 a second at 1.7 ms and 70,000 at 2.4.
