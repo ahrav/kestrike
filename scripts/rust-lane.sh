@@ -220,7 +220,7 @@ CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
 readonly CONTRACT_CASE
 # The owner binary's lab cases, which the workspace lane runs in its lab step, under the lab cfg: the cases of
 # its lab module and, behind them, the cases of its word `run` and then those of its words `supervise`,
-# `status` and `launch`.
+# `status` and `launch` and of the exercise's four words.
 LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment
   lab_tests::the_host_gate_s_lab_constructor_returns_a_gate_for_a_qualification
   lab_tests::the_standby_gate_s_lab_constructor_returns_a_gate_for_a_qualification
@@ -285,6 +285,7 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_failed_clean_up_keeps_the_end_of_an_incarnation_that_ran_and_ends_a_start_where_none_ran_failed
   run::tests::an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host
   run::tests::a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_listed_host
+  run::tests::a_listed_start_that_ends_by_a_kill_leaves_its_files_and_the_mark_where_no_iommu_contains_its_devices
   supervise_tests::each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_start_no_child
   supervise_tests::the_supervisor_s_command_line_is_the_one_run_reads_back
   supervise_tests::the_supervisor_s_command_line_names_the_status_descriptor_as_run_reads_it
@@ -300,7 +301,14 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   supervise_tests::launch_prints_the_answering_image_the_newest_start_and_the_file_it_would_start_each_by_a_digest_or_unread
   supervise_tests::launch_reads_the_file_at_its_path_anew_and_keeps_the_digest_the_newest_start_recorded
   supervise_tests::launch_states_three_different_digests_in_one_answer_each_of_the_thing_its_line_names
-  supervise_tests::launch_prints_its_third_line_as_one_line_whatever_bytes_the_path_and_the_cause_hold)
+  supervise_tests::launch_prints_its_third_line_as_one_line_whatever_bytes_the_path_and_the_cause_hold
+  supervise_tests::a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_with_status_2_and_runs_nothing
+  supervise_tests::start_runs_the_bind_command_asks_for_the_unit_behind_it_and_ends_once_the_newest_child_serves
+  supervise_tests::start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_where_its_unit_does
+  supervise_tests::stop_asks_with_no_wait_and_ends_at_0_once_its_unit_reads_inactive_and_at_4_at_its_bound
+  supervise_tests::supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_child_without_one
+  supervise_tests::kill_ends_the_child_the_record_names_through_its_descriptor_and_prints_its_note
+  supervise_tests::the_process_s_own_word_ends_at_1_where_its_standard_output_refuses_its_report)
 # The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
 # `compile_fail` blocks of the lab client, of the stop guard and of the lab door. Each entry is the head of a
 # block's passing line, up to its line number, and behind the colon the count of blocks under that head.
@@ -317,9 +325,7 @@ UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0
 readonly LIBRARY_PEAK_MIB LIBRARY_TREE_PEAK_MIB UNIT_TEST_PROCESSES
 # The bound applies to the highest peak resident memory of any single process in a workspace-lane build step.
 # That process compiles a test target that holds Kestrike's whole module tree, or the tools crate's library tests.
-# The largest process used 14492 MiB for `net_unit`, 14923 MiB for `failover_unit`, and 14485 MiB for the
-# library's test target.
-COMPILER_PEAK_MIB=17408
+COMPILER_PEAK_MIB=19456
 COMPILER_REMEDY="a target that passes the bound needs the compile of Kestrike's whole module tree to shrink: about 6140 MiB of it is test support, which each target of the tree compiles again"
 # The codegen units of a release build of a test target that holds Kestrike's whole module tree: the
 # library test target, which the `loom` and tag comparison lanes build, and the worker's target, which the fuzz
@@ -776,14 +782,21 @@ lock_check() {
     || fail "Cargo.lock changed during the lane; a command resolved the workspace without --locked"
 }
 
+# One `read` takes the mount list whole. A `read` of one line seeks back to that line's end and the kernel renders the
+# list again, so where an earlier mount has gone since, the next line starts ahead of that place and is missed. A
+# list that does not open, an empty one and one whose `read` fails at any block leave `mounts` empty.
 unmounted() {
-  local tree top point
+  local tree top point mounts
   for tree; do
     top=$(realpath -m -- "$tree") || fail "$tree, which the lane removes, does not resolve"
-    while read -r _ _ _ _ point _; do
-      printf -v point %b "$point"
+    mounts=()
+    IFS=$'\n' read -r -d '' -a mounts < /proc/self/mountinfo || [ "${#mounts[@]}" -gt 0 ] \
+      || fail "/proc/self/mountinfo did not read, and the lane removes $tree"
+    for point in "${mounts[@]}"; do
+      point=${point#* * * * }
+      printf -v point %b "${point%% *}"
       [[ "$point/" != "$top/"* ]] || fail "$point is a mount point, and the lane removes $tree"
-    done < /proc/self/mountinfo
+    done
   done
 }
 

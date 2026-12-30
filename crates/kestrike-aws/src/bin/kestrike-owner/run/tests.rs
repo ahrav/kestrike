@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use kept_threads::child::{self, ExactChild, Launch, Launched};
 use kestrike::bind::supervise::frames;
 use kestrike::bind::{
-    Custody, DeviceKind, Host, Metadata, NvmeBinding, OwnerBudgets, OwnerLock, Seating,
+    Custody, DeviceKind, HeldStart, Host, Metadata, NvmeBinding, OwnerBudgets, OwnerLock, Seating,
 };
 use kestrike::failover::assignment::Content;
 use kestrike::failover::records::{CoveragePage, NamedCheckpoint, Namespace, VolumeId};
@@ -47,8 +47,8 @@ use kestrike::host::plan::{self, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::{Exit, Refusal, Rerun};
 use kestrike::native::{
-    Cause, DataplaneError, DmaObserved, Ended, EnvError, Held, OpenRoad, OpenRoads, PinError,
-    PinStep, PortError, RegistrationError, RegistrationStep, ReleaseReport, ReleaseStage,
+    Cause, DataplaneError, DmaObserved, DmaPolicy, Ended, EnvError, Held, OpenRoad, OpenRoads,
+    PinError, PinStep, PortError, RegistrationError, RegistrationStep, ReleaseReport, ReleaseStage,
     StartError, Supervisor,
 };
 use kestrike::net::ownership::{Shard, ShardGeneration};
@@ -61,7 +61,8 @@ use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{Lines, kept_panic, panicked, quiet_panics, tell};
 use super::start::{
-    Seated, Start, Words, cleaned, closed, finished, guarded, left, mapped, on, permits_format,
+    Seated, Start, Words, cleaned, closed, finished, guarded, held_under, left, mapped, on,
+    permits_format,
 };
 use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{
@@ -80,8 +81,7 @@ const USAGE: &str = concat!(
     "  0  the incarnation ended stopped, as a stop request ends a tenure or a park; a stop request inside ",
     "a bring-up ends it held, with status 4\n",
     "  1  the start ended short behind an accepted configuration and key file: the run's line says where, ",
-    "and says that the start's files and the mark of the boot stay where a device was left in reach of ",
-    "memory\n",
+    "and says what the next start does where a device was left in reach of memory\n",
     "  2  the command line, the configuration, the key file or a value the start is planned from is ",
     "refused\n",
     "  3  the incarnation ended, or left its park, for a cause the next one resolves from the records\n",
@@ -106,8 +106,8 @@ const USAGE: &str = concat!(
     "  11  the serving tenure ended as planned: a roll at its bound, a restart request, or a transfer that ",
     "left the records naming the tenure; the next incarnation resolves its role from the records\n",
     "  13  a stop of a device was not proven on a host that may run without an IOMMU, inside the ",
-    "incarnation's stop, at a deadline or behind an unwind: the start's files and the mark of the boot ",
-    "stay, and the next start proves the devices quiet or asks for a reboot of the host\n",
+    "incarnation's stop, at a deadline or behind an unwind: a next start that finds the mark of the boot ",
+    "proves the devices quiet or asks for a reboot of the host, and one that finds none goes on\n",
     "  behind a start or a stop that leaves a device unproven on a host with an IOMMU the process does ",
     "not end: it keeps its custody, and its line asks for its end",
 );
@@ -306,6 +306,7 @@ struct Ran {
     out: String,
     cpus: [CpuSet; 2],
     writer_cpus: Option<CpuSet>,
+    postures: u32,
 }
 
 fn seated((recovery, processor): (CpuSet, u32)) -> Result<Seated, String> {
@@ -330,6 +331,22 @@ fn unpaged(direct: Vec<u8>) -> String {
 
 /// One run of `line` on a thread of its own, on a host whose boot reads as `boot`.
 fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
+    ran_on(line, boot, UNCONTAINED)
+}
+
+const fn posture(guest_iommu: Option<bool>, vfio_no_iommu: Option<bool>) -> DmaObserved {
+    DmaObserved {
+        guest_iommu,
+        vfio_no_iommu,
+        movable: None,
+    }
+}
+
+const CONTAINED: DmaObserved = posture(Some(true), Some(false));
+const UNCONTAINED: DmaObserved = posture(Some(false), Some(true));
+const UNREAD: DmaObserved = posture(None, Some(false));
+
+fn ran_on(line: &[&str], boot: Option<&str>, observed: DmaObserved) -> Ran {
     let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
     let run = || {
         let before = CpuSet::current().expect("the thread's affinity mask");
@@ -337,6 +354,7 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
         let (out, err) = (Kept::default(), Kept::default());
         let identity = || boot.map(|boot| ("i-0123456789abcdef0".to_owned(), boot.to_owned()));
         let handoffs = || patient(out.clone(), err.clone());
+        let readings = Cell::new(0);
         let start = Start {
             host: &host,
             identity: &identity,
@@ -345,6 +363,10 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
             mapped: &|config| mapped(&config.state),
             memory: &|| Ok(BUDGETS),
             entered: &|_, _, _, sample| seated(sample),
+            posture: &|| {
+                readings.set(readings.get() + 1);
+                observed
+            },
             locks: Path::new(kestrike::bind::DEVICE_LOCKS),
             err: &mut direct,
             lines: &handoffs,
@@ -358,6 +380,7 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
             out: out.text(),
             cpus: [before, behind],
             writer_cpus: err.writer_cpus(),
+            postures: readings.get(),
         }
     };
     std::thread::scope(|scope| scope.spawn(run).join().expect("the run's thread"))
@@ -653,6 +676,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
             mapped: &|config| mapped(&config.state),
             memory: &|| Ok(BUDGETS),
             entered: &|_, _, _, sample| seated(sample),
+            posture: &|| UNCONTAINED,
             locks: Path::new(kestrike::bind::DEVICE_LOCKS),
             err: &mut direct,
             lines: &handoffs,
@@ -723,6 +747,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
                 mapped: &|config| mapped(&config.state),
                 memory: &memory,
                 entered: &|_, _, _, sample| seated(sample),
+                posture: &|| UNCONTAINED,
                 locks: Path::new(kestrike::bind::DEVICE_LOCKS),
                 err: &mut direct,
                 lines: &handoffs,
@@ -917,6 +942,7 @@ fn planned_run(config: &Path, stub: Option<NvmeBinding>, available: u64) -> (u8,
             mapped: &read,
             memory: &memory,
             entered: &|_, _, _, sample| seated(sample),
+            posture: &|| UNCONTAINED,
             locks: Path::new(kestrike::bind::DEVICE_LOCKS),
             err: &mut direct,
             lines: &handoffs,
@@ -950,6 +976,7 @@ fn several_run(
                 let said = vec!["body checks: what the seat lacks".to_owned()];
                 seated(sample).map(|seat| Seated { said, ..seat })
             },
+            posture: &|| UNCONTAINED,
             locks,
             err: &mut direct,
             lines: &handoffs,
@@ -1051,6 +1078,7 @@ fn a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records()
                 mapped: &|config| mapped(&config.state),
                 memory: &|| Ok(BUDGETS),
                 entered: &|_, _, _, sample| seated(sample),
+                posture: &|| UNCONTAINED,
                 locks: Path::new(kestrike::bind::DEVICE_LOCKS),
                 err: &mut direct,
                 lines: &|| Err(io::Error::other("no handoff")),
@@ -2366,6 +2394,10 @@ impl Store for Unreachable {
     fn namespace(&self) -> Namespace {
         Namespace::new([7; 16]).expect("a namespace")
     }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// A watermark log that holds an empty watermark and takes every record.
@@ -2860,9 +2892,9 @@ fn unprotected() {
 }
 
 /// The lab build prints a newline-terminated refusal and exits with status 2 when it rejects the first argument.
-/// It prints the same line for `format-set` with a word behind it. The line names eight of the nine lab words
+/// It prints the same line for `format-set` with a word behind it. The line names twelve of the thirteen lab words
 /// and not `format-set`.
-const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status and launch, and this command line opens with none of them\n";
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart and stop, and this command line opens with none of them\n";
 
 /// What the binary's entry answers for `line`, and what it writes to standard error while a pipe of the
 /// child's own stands in that stream's place.
@@ -2903,7 +2935,8 @@ fn full_device() -> std::fs::File {
 /// the lab line and the lab build's refusal. For `reset` with no further word it is the same status and,
 /// behind the lab line, the lab module's usage and no refusal: the status alone does not tell a word that
 /// its module answered from a command line the entry refused. Every lab word but `format-set` takes a
-/// configuration. For each of the lab words in its full
+/// configuration. For each of eight of the lab words, `init`, `reset`, `retire`, `abandon`, `supervise`,
+/// `status`, `launch` and `run`, in its full
 /// form over a configuration that a relative path names, which the loader refuses ahead of any open, it is
 /// again that status and, behind the lab line, the word's own line on the refused configuration and no
 /// other: the entry hands the word's module the whole command line. The form of `run` is sent once more
@@ -3233,6 +3266,7 @@ fn termed() {
         mapped: &|config| mapped(&config.state),
         memory: &|| Ok(BUDGETS),
         entered: &|_, _, _, sample| seated(sample),
+        posture: &|| UNCONTAINED,
         locks: Path::new(kestrike::bind::DEVICE_LOCKS),
         err: &mut direct,
         lines: &handoffs,
@@ -3322,8 +3356,9 @@ fn a_failed_clean_up_keeps_the_end_of_an_incarnation_that_ran_and_ends_a_start_w
     );
 }
 
-const LEFT_WORDS: &str = "this process ends with its files left in the hugepage pool and the mark of this boot in \
-                          place: this owner's next start proves the devices quiet, or asks for a reboot of the host";
+const LEFT_WORDS: &str = "this process ends and removes nothing more: this owner's next start proves the devices \
+                          quiet or asks for a reboot of the host where it finds the mark of this boot, and goes \
+                          on where it finds none";
 
 /// Each end with no proven stop of a device, on a listed host.
 #[test]
@@ -3392,12 +3427,15 @@ fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host()
             End::Cycle,
         ),
     ];
+    let reset = "a device is left in reach of memory; no start follows until an operator has made the reset; ";
     for (what, bring_up, end) in rows {
         let unwinds = || std::panic::resume_unwind(Box::new("a stage's panic"));
         match left(true, || bring_up.unwrap_or_else(unwinds)) {
             Custody::Left(((ended, line), _)) => {
                 assert_eq!(ended, end, "{what}: {line}");
                 assert!(line.ends_with(LEFT_WORDS), "{what}: {line}");
+                let resets = line.ends_with(&format!("{reset}{LEFT_WORDS}"));
+                assert_eq!(resets, end == End::Cycle, "{what}: {line}");
             }
             _ => panic!("{what}: no end that leaves its files"),
         }
@@ -3459,6 +3497,10 @@ fn leaving() {
             "the stop request stands"
         );
         match row.as_str() {
+            "late" => {
+                files.clear_released().expect("the files' removal");
+                return Custody::Released(());
+            }
             "controller" => unproven.hold("the controller's stop stayed unproven"),
             "twice" => {
                 let second = unproven.clone();
@@ -3469,7 +3511,16 @@ fn leaving() {
         }
         unreachable!("the process has ended")
     };
-    let _ = guarded(&mut lock, Some(BOOT), true, up);
+    let ended = guarded(&mut lock, Some(BOOT), true, up);
+    assert!(
+        matches!(ended, Ok((Custody::Released(()), None))),
+        "the owner's thread removed its files and lifted the mark"
+    );
+    let late = Unproven::of(true, &lines.err);
+    std::thread::spawn(move || Parked(late).contain());
+    loop {
+        std::thread::park();
+    }
 }
 
 /// The card's stop, by the supervisor's containment, and the controller's stop, by the tenure's own hold, on a listed host.
@@ -3480,12 +3531,17 @@ fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_l
     }
     let card = "a stop of the dataplane stayed unproven or passed its deadline";
     let rows = [
-        ("card", Some(card)),
-        ("twice", Some(card)),
-        ("controller", Some("the controller's stop stayed unproven")),
-        ("unread", None),
+        ("late", Some(card), None),
+        ("card", Some(card), Some(BOOT)),
+        ("twice", Some(card), Some(BOOT)),
+        (
+            "controller",
+            Some("the controller's stop stayed unproven"),
+            Some(BOOT),
+        ),
+        ("unread", None, Some(BOOT)),
     ];
-    for (row, why) in rows {
+    for (row, why, marked) in rows {
         let (files, state, _) = lab_host(&format!("run-left-{row}"), None);
         let env = [
             ("LEFT_ROW", std::ffi::OsStr::new(row)),
@@ -3509,10 +3565,167 @@ fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_l
         let _locks = locking();
         let lock = OwnerLock::acquire(&state).expect("the ended owner's lock");
         let mark = std::fs::read_to_string(state.join(MARK)).ok();
-        assert_eq!(mark.as_deref(), Some(BOOT), "{row}: the mark stands");
+        assert_eq!(mark.as_deref(), marked, "{row}: the mark");
         let standing = lock.held_standing(&files).expect("the owner's files");
-        assert_eq!(standing.held.files, 1, "{row}: {standing}");
+        assert_eq!(
+            standing.held.files,
+            u64::from(marked.is_some()),
+            "{row}: {standing}"
+        );
         drop(lock);
+        removed([files, state]);
+    }
+}
+
+const POSED_CASE: &str = "run::tests::a_listed_start_that_ends_by_a_kill_leaves_its_files_and_the_mark_where_no_iommu_contains_its_devices";
+
+const POSED: [(&str, DmaObserved, bool); 4] = [
+    ("contained", CONTAINED, true),
+    ("contained-unproven", CONTAINED, true),
+    ("uncontained", UNCONTAINED, false),
+    ("unread", UNREAD, false),
+];
+
+fn posing() {
+    one_case_child();
+    let path = |name| PathBuf::from(std::env::var_os(name).expect("the case's directory"));
+    let row = std::env::var("POSED_ROW").expect("the case's row");
+    let (_, observed, _) = POSED
+        .into_iter()
+        .find(|(name, ..)| *name == row)
+        .expect("a row");
+    let (state, pool) = (path("POSED_STATE"), path("POSED_POOL"));
+    let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let lines = patient(io::sink(), io::sink()).expect("the handoffs");
+    let up = |_: &mut OwnerLock, files: Option<Arc<HeldStart>>| {
+        if let Some(files) = files.as_deref() {
+            let made = files.directory().expect("the start's directory");
+            std::fs::write(made.path().join("arena"), [7; 16]).expect("a file of the start");
+        }
+        let unproven = Unproven::of(files.is_some(), &lines.err);
+        let said = match row.as_str() {
+            "contained-unproven" => {
+                let (said, saying) = io::pipe().expect("a pipe");
+                let _said = swapped(saying.as_fd(), io::stderr().as_fd());
+                std::thread::spawn(move || Parked(unproven).contain());
+                let mut line = String::new();
+                let read = io::BufReader::new(&said).read_line(&mut line);
+                read.expect("the kept process's line");
+                line.trim_end().to_owned()
+            }
+            _ => "under the mark's rule".to_owned(),
+        };
+        child::report(&said);
+        loop {
+            std::thread::park();
+        }
+    };
+    let listed = observed.listed(DmaPolicy {
+        allow_no_iommu: true,
+    });
+    let _ = held_under(&mut lock, Some(BOOT), listed, &pool, up);
+}
+
+#[test]
+fn a_listed_start_that_ends_by_a_kill_leaves_its_files_and_the_mark_where_no_iommu_contains_its_devices()
+ {
+    if child::is_child(POSED_CASE) {
+        return posing();
+    }
+    let refused = "kestrike-owner: run: cell-unstopped holds this boot's id: a process may have taken this \
+                   state directory's device in this boot, and no proof of a quiet controller lifts the mark: \
+                   the mapped device entry carries no mark of the instance its bind bound";
+    let reboot = "; reboot the host before the next start\n";
+    for (row, observed, contained) in POSED {
+        let (files, state, config) = keyed_host(&format!("run-posed-{row}"));
+        let pool = format!("hugepages={}\n", files.display());
+        let config = changed(&config, "listed.conf", "no_iommu=0\n", "no_iommu=1\n");
+        let config = changed(&config, "posed.conf", "hugepages=/dev/hugepages\n", &pool);
+        let env = [
+            ("POSED_ROW", std::ffi::OsStr::new(row)),
+            ("POSED_STATE", state.as_os_str()),
+            ("POSED_POOL", files.as_os_str()),
+        ];
+        let mut killed = ExactChild::spawn_through(alone, POSED_CASE, &env).expect("the child");
+        let said = killed.next_report(Instant::now() + Duration::from_secs(60));
+        let outcome = killed.kill();
+        assert!(
+            matches!(
+                outcome,
+                child::Outcome::Crashed {
+                    signal: libc::SIGKILL,
+                    ..
+                }
+            ),
+            "{row}: the start runs until its kill: {outcome:?}"
+        );
+        let custody = "kestrike-owner: run: a stop of the dataplane stayed unproven or passed its deadline; \
+                       the process keeps its custody: the host's IOMMU contains its devices, so end the \
+                       process";
+        let expected = match row {
+            "contained-unproven" => custody,
+            _ => "under the mark's rule",
+        };
+        assert_eq!(said.as_deref(), Some(expected), "{row}: {outcome:?}");
+
+        let _locks = locking();
+        let mark = || std::fs::read_to_string(state.join(MARK)).ok();
+        let standing = || {
+            let lock = OwnerLock::acquire(&state).expect("the ended owner's lock");
+            let standing = lock.held_standing(&files).expect("the owner's files");
+            standing.held.files
+        };
+        let left = match contained {
+            true => (None, 0),
+            false => (Some(BOOT.to_owned()), 1),
+        };
+        assert_eq!((mark(), standing()), left, "{row}: behind the kill");
+
+        let next = |boot| {
+            let ran = ran_on(&line(&config, "2", "none"), boot, observed);
+            assert_eq!(
+                ran.postures,
+                u32::from(ran.status != 10),
+                "{row}: {}",
+                ran.err
+            );
+            (ran.status, ran.err)
+        };
+        let (status, lines) = next(Some(BOOT));
+        match contained {
+            true => assert!(
+                status == 1 && lines.starts_with(UNSTARTED),
+                "{row}: the next start goes on: {status}: {lines}"
+            ),
+            false => assert!(
+                status == 10 && lines.starts_with(refused) && lines.ends_with(reboot),
+                "{row}: {status}: {lines}"
+            ),
+        }
+        assert_eq!((mark(), standing()), left, "{row}: behind the next start");
+
+        std::fs::write(state.join(MARK), BOOT).expect("a mark that another build left");
+        let (status, lines) = next(Some(BOOT));
+        assert!(
+            status == 10 && lines.starts_with(refused) && lines.ends_with(reboot),
+            "{row}: {status}: {lines}"
+        );
+        std::fs::remove_file(state.join(MARK)).expect("the mark's removal");
+
+        let unread = match contained {
+            true => {
+                "the host's instance and boot cannot be read, so the mappings are held to no boot"
+            }
+            false => {
+                "the host's boot id cannot be read, so no mark of the boot is laid, and this host may run \
+                 without an IOMMU"
+            }
+        };
+        let (status, lines) = next(None);
+        assert!(
+            status == 1 && lines.contains(unread),
+            "{row}: {status}: {lines}"
+        );
         removed([files, state]);
     }
 }

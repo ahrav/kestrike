@@ -6900,7 +6900,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             "a shard number of zero",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--shard", "0")])),
             "unstarted",
-            "Config(Slots)",
+            "the start failed: --shard 0 is no shard number: Config(Slots)",
         ),
         (
             "a base port whose last source port is past the port numbers",
@@ -6967,13 +6967,13 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
     for (bound, words, failed, refusal) in rows {
         let state = scratch("refused");
         let (kind, start) = words(&state);
-        // The words' own configuration is what the checks refuse, by the refusal the start then writes.
+        // The words' own configuration is what the checks refuse, by the refusal the start then writes: the row's text from its `Config(` on, behind whatever the start's line says ahead of it.
+        let named = refusal.find("Config(").map(|at| &refusal[at..]);
+        let named = named.expect("the row names a refusal of the configuration");
         let checked = start.hosted(&credential()).validate().err();
         let checked = checked.map(|refused| format!("Config({refused:?})"));
         assert!(
-            checked
-                .as_ref()
-                .is_some_and(|named| named.starts_with(refusal)),
+            checked.as_ref().is_some_and(|read| read.starts_with(named)),
             "{bound}: {checked:?}"
         );
         let two = [free(10), free(10)];
