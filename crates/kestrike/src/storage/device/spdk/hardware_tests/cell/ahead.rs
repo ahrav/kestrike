@@ -1513,8 +1513,8 @@ impl<'e> Ahead<'e> {
             return Ok(false);
         };
         let waits = |flight: &Flight| match &flight.work {
-            Work::Put(put) if put.step == Step::Begin => {
-                put.lead > 0 || !self.port.timed_left(put.behind)
+            Work::Put(put) => {
+                put.step == Step::Begin && put.lead > 0 || !self.port.timed_left(put.behind)
             }
             _ => false,
         };

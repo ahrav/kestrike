@@ -1570,18 +1570,12 @@ fn a_fill_of_three_fragments_hands_its_window_over_behind_its_prepare_at_the_ins
                 assert_eq!((fill.written_ahead, fill.ahead), (0, [0; 3]), "{row}");
                 let hit = scene.answered(&[send(Op::Get, key, 0)])[0];
                 assert_eq!(hit.end_kind, End::Hit, "{row}");
-                let seen = scene.seen.borrow();
-                let begun = seen.iter().rev();
-                let mut begun = begun.filter(|(frame, _)| frame.kind == Kind::PutBegin);
-                let own = begun.next().expect("the fill's BEGIN").0.request;
-                let frames: Vec<_> = (seen.iter())
-                    .filter(|(frame, _)| frame.request == own)
+                let frames: Vec<_> = (scene.seen.borrow().iter())
                     .map(|(frame, _)| (frame.kind, frame.flags, frame.grant, frame.index))
                     .filter(|frame| {
                         matches!(frame.0, Kind::PutBegin | Kind::PutPrepare | Kind::PutData)
                     })
                     .collect();
-                drop(seen);
                 let flag = u8::from(ahead > 0);
                 let from = frames.iter().position(|frame| frame.0 == Kind::PutData);
                 let (lead, data) = frames.split_at(from.expect("the fill's fragments"));
@@ -1613,6 +1607,83 @@ fn a_fill_of_three_fragments_hands_its_window_over_behind_its_prepare_at_the_ins
             );
         });
     }
+}
+
+#[test]
+fn a_window_waits_for_its_prepare_where_the_watcher_stands_still_behind_the_begin() {
+    let asked = Asked {
+        rings: (64, 64),
+        prepares: Prepares::Window,
+        ahead: (1, 2),
+        ..PLAIN
+    };
+    let bodies = bodies();
+    let _turns = loads::turns::begin(asked.step_ns);
+    ground(asked, |mut ground| {
+        let mut far = Far::over(Arc::clone(&ground.rings));
+        let mut watcher = far.watcher(ground.wire.bounds().0);
+        let [port, _other] = far.ports;
+        let mut session = Ahead::new(
+            (0, port),
+            &ground.wire,
+            (&bodies, &CLASSES),
+            asked.lines,
+            (asked.prepares, asked.ttl_ms),
+        )
+        .expect("a session");
+        let clock = || loads::clock().expect("the scene's clock reads");
+        let kinds = |ground: &Ground<'_, '_, '_>| -> Vec<Kind> {
+            let seen = ground.seen.borrow();
+            seen.iter().map(|(frame, _)| frame.kind).collect()
+        };
+        let begun = Instant::now();
+        while !session.active() {
+            session.greet(clock());
+            watcher.round(&loads::clock);
+            ground.owner.poll(clock() / 1_000);
+            session.receive().expect("the session stands");
+            assert!(begun.elapsed() < PATIENCE, "the session opens");
+        }
+        ground.seen.borrow_mut().clear();
+        let now = clock();
+        assert!(session.start((0, send(Op::Fill, 1, 0)), LARGE_PUTS, (now, now)));
+        session
+            .flush(now)
+            .expect("the BEGIN and the PREPARE are laid");
+        let reads = Cell::new(0);
+        watcher.round(&|| {
+            reads.set(reads.get() + 1);
+            if reads.get() > 2 {
+                Some(0)
+            } else {
+                loads::clock()
+            }
+        });
+        for _ in 0..20 {
+            ground.owner.poll(clock() / 1_000);
+            session.receive().expect("the session stands");
+            session.data().expect("the session stands");
+        }
+        assert_eq!(
+            kinds(&ground),
+            [Kind::PutBegin],
+            "premise: the PREPARE waits"
+        );
+        for _ in 0..20 {
+            watcher.round(&loads::clock);
+            ground.owner.poll(clock() / 1_000);
+            session.receive().expect("the session stands");
+            session.data().expect("the session stands");
+        }
+        let seen = kinds(&ground);
+        let first = [
+            Kind::PutBegin,
+            Kind::PutPrepare,
+            Kind::PutData,
+            Kind::PutData,
+        ];
+        assert_eq!(seen.get(..4), Some(&first[..]), "{seen:?}");
+    });
 }
 
 #[test]
