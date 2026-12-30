@@ -1,7 +1,9 @@
 //! `kestrike-owner` in a default build refuses every invocation: it exits 2 with its one refusal line on standard
 //! error, prints nothing on standard output and creates no entry in the directory it was started in and named.
 //! Where its standard error refuses the line, as a file at its size limit does, it exits 2 as well and the line
-//! is not written. The cases start the built binary through `CARGO_BIN_EXE_kestrike-owner`.
+//! is not written. The cases start the built binary through `CARGO_BIN_EXE_kestrike-owner`. A default build
+//! opens no table: one case reads that binary's bytes and finds no name that a client of the store's table
+//! carries into an executable.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
 use std::fs;
@@ -81,8 +83,8 @@ mod refusal {
 
     /// A default build asked to serve, to initialize, for its format set or for nothing exits 2 with the
     /// refusal alone on standard error and nothing on standard output, and the empty state directory it was
-    /// started in, and named, stays empty. The twelve command lines a lab build answers, `init --config FILE`,
-    /// `reset --config FILE`, `retire --config FILE --shard ID --volume ID`,
+    /// started in, and named, stays empty. The thirteen command lines a lab build answers, `init --config FILE`,
+    /// `reset --config FILE`, `reset --config FILE fresh`, `retire --config FILE --shard ID --volume ID`,
     /// `abandon --config FILE --shard ID --volume ID --others N`,
     /// `run --config FILE --incarnation N --ended LABEL --takeover STATE`,
     /// `supervise --config FILE`, `status --config FILE`, `format-set`, `start --config FILE -- BIND-PROGRAM`,
@@ -105,11 +107,12 @@ mod refusal {
             "--takeover",
             "unsettled",
         ];
-        let invocations: [&[&str]; 19] = [
+        let invocations: [&[&str]; 20] = [
             &["owner", "run", named],
             &["owner", "init", named],
             &["init", "--config", named],
             &["reset", "--config", named],
+            &["reset", "--config", named, "fresh"],
             &[
                 "retire", "--config", named, "--shard", "1", "--volume", "vol-0a",
             ],
@@ -186,6 +189,48 @@ mod refusal {
         fs::remove_file(&refusing).unwrap();
         fs::remove_dir(&aside).unwrap();
         fs::remove_dir(&state).unwrap();
+    }
+
+    /// The names a client of the store's table carries into an executable that reaches it: the action of the
+    /// table's open, the service's signing name, and the suffix of its endpoint's host.
+    const TABLE_NAMES: [&str; 3] = ["DescribeTable", "dynamodb", "amazonaws.com"];
+
+    /// The names of [`TABLE_NAMES`] that stand in `bytes`.
+    fn table_names(bytes: &[u8]) -> Vec<&'static str> {
+        let held = |name: &&str| {
+            let mut windows = bytes.windows(name.len());
+            windows.any(|window| window == name.as_bytes())
+        };
+        TABLE_NAMES.into_iter().filter(held).collect()
+    }
+
+    /// A default build opens no table: its executable holds none of the names a client of the store's table
+    /// carries ([`TABLE_NAMES`]), so it holds no code that opens one. The lab build's words, whose module
+    /// `table` builds that client, stand under the lab cfg, and a default build's `main` calls none of them. A
+    /// default build that compiled the table's open into a word it answers would carry the three names. The
+    /// case reads the bytes of the built executable and starts no process.
+    #[test]
+    fn a_default_build_s_executable_holds_no_name_of_the_store_table_s_client() {
+        let executable = fs::read(env!("CARGO_BIN_EXE_kestrike-owner")).unwrap();
+        assert!(executable.len() > 4096, "the built executable");
+        assert_eq!(table_names(&executable), Vec::<&str>::new());
+    }
+
+    /// The search fails for an executable that holds a name of the table's client: over bytes that hold one
+    /// name between others it answers that name, over bytes that hold all three it answers each, and over
+    /// bytes that hold each name cut short by its last byte it answers none.
+    #[test]
+    fn the_search_of_an_executable_finds_each_name_of_the_table_s_client_its_bytes_hold() {
+        let violation = "an executable that holds a name of the table's client";
+        for name in TABLE_NAMES {
+            let bytes = [&b"\x7fELF\0ahead\0"[..], name.as_bytes(), b"\0behind"].concat();
+            assert_eq!(table_names(&bytes), [name], "{violation}: {name}");
+        }
+        let all = TABLE_NAMES.join("\0");
+        assert_eq!(table_names(all.as_bytes()), TABLE_NAMES, "{violation}");
+        let cut: Vec<&str> = TABLE_NAMES.map(|name| &name[..name.len() - 1]).to_vec();
+        let none = Vec::<&str>::new();
+        assert_eq!(table_names(cut.join("\0").as_bytes()), none);
     }
 
     /// The check of the refusal fails for a program that answers: one that prints a form line on standard
