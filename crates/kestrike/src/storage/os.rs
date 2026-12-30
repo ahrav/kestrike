@@ -89,24 +89,17 @@ impl HugepageSize {
 /// [`map_held_hugepages`](Self::map_held_hugepages) result must be live,
 /// page-aligned and, in its address range, disjoint from every other
 /// unreleased mapping this implementation handed out, and exactly `len` bytes
-/// long where the
-/// hugepage size of `file` is the `size` named. That is the caller's to hold,
-/// as `BufferArena::initialize_held` requires it of the held directory ahead
-/// of the call: `LinuxPlatform` holds `len` to `size` and reads no page size
-/// of `file`. Over a file of larger pages, for a `len` of no whole number of
-/// them, the kernel rounds the mapping up; that method then returns the code
-/// of the dump advice that the kernel refuses over `len`, with no base and
-/// the rounded mapping still mapped. The result need not be private or
-/// zero-filled: a shared mapping of a file holds the file's bytes. Its
-/// disjointness is of address ranges alone: two held mappings of one file
+/// long where the hugepage size of `file` is the `size` named. That is the
+/// caller's to hold, as `BufferArena::initialize_held` requires it of the held
+/// directory ahead of the call: `LinuxPlatform` holds `len` to `size` and
+/// reads no page size of `file`. Over a file of larger pages, for a `len` of
+/// no whole number of them, the kernel rounds the mapping up; that method then
+/// returns the code of the dump advice that the kernel refuses over `len`,
+/// with no base and the rounded mapping still mapped. The result need not be
+/// private or zero-filled: a shared mapping of a file holds the file's bytes.
+/// Its disjointness is of address ranges alone: two held mappings of one file
 /// stand at disjoint ranges and share the file's bytes, so a write through
 /// one is read through the other.
-///
-/// Those three methods are the permitted sources of a mapping. Where a
-/// method's safety section names a mapping from
-/// [`map_hugepages`](Self::map_hugepages), directly or by reference to
-/// another method's section, a mapping from
-/// [`map_held_hugepages`](Self::map_held_hugepages) meets it as well.
 ///
 /// A safe `impl` does not compile:
 ///
@@ -347,8 +340,9 @@ pub unsafe trait Platform: Sync {
     /// # Safety
     ///
     /// `base` and `len` are the original base and full extent of a live
-    /// mapping from [`map_inaccessible`](Self::map_inaccessible) or
-    /// [`map_hugepages`](Self::map_hugepages).
+    /// mapping from [`map_inaccessible`](Self::map_inaccessible),
+    /// [`map_hugepages`](Self::map_hugepages) or
+    /// [`map_held_hugepages`](Self::map_held_hugepages).
     ///
     /// # Errors
     ///
@@ -365,7 +359,8 @@ pub unsafe trait Platform: Sync {
     /// `base..base + len` is a page-aligned range inside a live, readable and
     /// writable mapping from [`map_inaccessible`](Self::map_inaccessible), or
     /// a range of whole hugepages inside one from
-    /// [`map_hugepages`](Self::map_hugepages).
+    /// [`map_hugepages`](Self::map_hugepages) or
+    /// [`map_held_hugepages`](Self::map_held_hugepages).
     ///
     /// # Errors
     ///
@@ -385,8 +380,9 @@ pub unsafe trait Platform: Sync {
     /// # Safety
     ///
     /// `base..base + len` is a page-aligned range inside a live mapping from
-    /// [`map_inaccessible`](Self::map_inaccessible) or
-    /// [`map_hugepages`](Self::map_hugepages).
+    /// [`map_inaccessible`](Self::map_inaccessible),
+    /// [`map_hugepages`](Self::map_hugepages) or
+    /// [`map_held_hugepages`](Self::map_held_hugepages).
     ///
     /// # Errors
     ///
