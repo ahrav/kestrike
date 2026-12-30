@@ -2161,8 +2161,10 @@ const REMOVALS: [(&str, bool, RecordStep, bool); 4] = [
 /// mount at `over`, so that no mount of the thread's namespace covers `over` while the mount of the
 /// namespace it left stands. Returns a descriptor of the namespace it left: a mount namespace that no task
 /// and no descriptor holds is torn down, and its mounts with it. The copy is of the same user namespace, so
-/// its mounts are not locked, and the bind is private, so its unmount reaches no other namespace.
+/// its mounts are not locked, and the bind is private, so its unmount reaches no other namespace. The move
+/// belongs in the forked copy of a one-case child, as the copy's first namespaces do.
 fn apart_from(over: &Path) -> Result<fs::File, i32> {
+    crate::exact_child::child_only();
     let left = fs::File::open("/proc/self/ns/mnt").map_err(|_| NO_NAMESPACE)?;
     let over = CString::new(over.as_os_str().as_bytes()).map_err(|_| NO_NAMESPACE)?;
     // SAFETY: `unshare` takes its flags by value, and `over` is NUL-terminated and outlives the call of
