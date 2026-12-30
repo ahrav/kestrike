@@ -677,7 +677,8 @@ fn a_should_panic_of_an_unread_form_refuses_its_control_whatever_the_violation()
     let reason = "missing-violation: the expected panic text of m::conditional is unreadable: \
                   should_panic stands in another form than one #[should_panic] or one \
                   #[should_panic(expected = \"<text>\")], or differs between the places of the \
-                  function";
+                  function, or macro syntax hides where the function's body opens, or the \
+                  interpreter line of the file changes how the text below it reads";
     for violation in ["a text under a condition", "never"] {
         assert_eq!(
             violations(&[("m::conditional", violation)]),
