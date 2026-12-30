@@ -43,6 +43,7 @@ fn offered(each: usize, rest_us: u64, seconds: u64) -> Offered {
             return;
         }
         let from = *from.get_or_insert(rounds);
+        volume.blank_behind(&plan.layout(), round.now);
         if rounds > from && (rounds - from).is_multiple_of(SECOND) {
             seen.published.push(std::mem::take(&mut current));
             if seen.published.len() as u64 == seconds {
@@ -91,7 +92,7 @@ fn offered(each: usize, rest_us: u64, seconds: u64) -> Offered {
 #[test]
 fn an_owner_whose_large_places_are_held_publishes_1_000_a_second_beside_offers_repeated_at_once() {
     super::on_threads([32, 64, 132], |each| {
-        let _memory = super::holding_mib(770);
+        let _memory = super::holding_mib(470);
         let seen = offered(each, 0, 1);
         assert!(
             seen.published.iter().all(|published| *published >= 1_000),
