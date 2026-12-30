@@ -167,12 +167,7 @@ impl Composed<'_> {
                             now_us: &mut now_us,
                             park: &mut || std::thread::sleep(PARK),
                         };
-                        match driven_on_linux(
-                            &process,
-                            (lent.registrations, asked),
-                            pace,
-                            lent.drive,
-                        ) {
+                        match driven_on_linux(&process, asked, pace, lent) {
                             Ok(ran) => ran,
                             Err(refused) => unproven
                                 .hold(&format!("the owners' loop did not start: {refused:?}")),

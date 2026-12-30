@@ -1595,7 +1595,13 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
         checks: 0,
         bind: &bind,
     };
-    let admitted = several.admitted(host, &locks, &seating, Ok(()));
+    let admitted = several.admitted(
+        host,
+        &locks,
+        &seating,
+        Ok(()),
+        crate::host::several::tests::UNCONTAINED,
+    );
     let admitted = admitted.unwrap_or_else(|unfit| panic!("the host holds two owners: {unfit}"));
     let cards = carded(&several, &dir);
     let places = Places::new(host, &locks, 2);
@@ -1624,6 +1630,7 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
         controller: None,
         bind: &bind,
         frames: &frames,
+        ground: Contained::of(ground.no_iommu),
         held: ground.held,
         ports: &ports,
         serves: &serves,
@@ -1871,6 +1878,7 @@ fn an_owner_whose_first_plan_is_refused_behind_its_entry_leaves_the_host_s_table
         controller: None,
         bind: &bind,
         frames: &frames,
+        ground: crate::host::several::Ground::Iommu,
         held: None,
         ports: &ports,
         serves: &serves,
@@ -2375,6 +2383,7 @@ fn an_owner_s_directory_that_became_a_link_refuses_the_owner_s_next_start_by_nam
         controller: None,
         bind: &|_| Ok(None),
         frames: &frames,
+        ground: crate::host::several::Ground::Iommu,
         held: None,
         ports: &ports,
         serves: &serves,

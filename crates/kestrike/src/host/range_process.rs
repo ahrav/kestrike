@@ -12,7 +12,7 @@ use super::several_start::Readied;
 use super::supervise::Policy;
 use super::time_namespace::Source;
 use crate::bind::Host;
-use crate::native::{Asked, Registrations, SeveralEnded, Stays};
+use crate::native::{Asked, LentDrive, SeveralEnded, Stays};
 use crate::storage::device::Native;
 use crate::storage::{Drive, LinuxPlatform};
 
@@ -71,6 +71,7 @@ where
         controller: process.controller,
         bind: process.bind,
         frames,
+        ground: ready.admitted().ground(),
         held: ready.held(),
         ports: process.ports,
         serves: process.serves,
@@ -97,9 +98,9 @@ where
 
 pub fn driven_on_linux<'l, N, Q, S>(
     process: &Process<'_, Q, S>,
-    (registrations, supervisor): (&Registrations, Arc<Asked>),
+    supervisor: Arc<Asked>,
     pace: Pace<'_>,
-    drive: Drive<'l, N>,
+    lent: LentDrive<'_, 'l, N>,
 ) -> Result<(Ran<Drive<'l, N>>, Over), Unstarted>
 where
     N: Native,
@@ -107,8 +108,8 @@ where
     Q::Refusal: Debug,
     S: Serves<LinuxPlatform, N, Q>,
 {
-    let frames = unsafe { Linux::new(registrations, supervisor) };
-    driven(process, &frames, pace, drive)
+    let frames = unsafe { Linux::new(lent.registrations, supervisor) };
+    driven(process, &frames, pace, lent.drive)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -7,7 +7,10 @@ use crate::bind::fixture::Live;
 use crate::bind::record_step::{RecordStep, SCRIPT};
 use crate::bind::{HeldRanges, ScratchStart};
 use crate::host::owners::{Over, Ran};
-use crate::host::several::{self, tests::admitted};
+use crate::host::several::{
+    self,
+    tests::{UNCONTAINED, admitted_listed},
+};
 use crate::host::several_start::{self, Cards, tests::World};
 use crate::native::bringup::several::{
     DriveStage, LentDrive, SeveralEnded, Stays, bring_up_several, run,
@@ -145,6 +148,7 @@ where
             drive: given.drive,
             cards: &Cards::stated(given.lock, given.owners),
             held: given.held,
+            observed: UNCONTAINED,
             laid,
         },
         process.supervisor.clone(),
@@ -223,7 +227,7 @@ fn a_drive_that_ran_ends_behind_the_reset_of_functions_no_owner_attached_and_a_k
             owners: &owners,
             lock: &setup.lock,
             lines: &lines,
-            admitted: admitted(drives::OWNERS),
+            admitted: admitted_listed(drives::OWNERS),
             lays: true,
             held: Some(&held),
         };
@@ -339,7 +343,7 @@ fn each_refused_step_releases_in_one_order_what_the_steps_ahead_of_it_took_and_s
             owners: &owners,
             lock: &lock,
             lines: &lines,
-            admitted: admitted(2),
+            admitted: admitted_listed(2),
             lays: true,
             held: None,
         };
@@ -401,7 +405,7 @@ fn a_function_whose_reset_is_not_shown_keeps_the_memory_and_the_mark_and_the_oth
             owners: &owners,
             lock: &lock,
             lines: &lines,
-            admitted: admitted(2),
+            admitted: admitted_listed(2),
             lays: true,
             held: None,
         };
@@ -469,7 +473,7 @@ fn a_release_step_that_refuses_keeps_the_arena_and_the_mark_and_runs_no_later_st
             owners: &owners,
             lock: &lock,
             lines: &lines,
-            admitted: admitted(2),
+            admitted: admitted_listed(2),
             lays: true,
             held: None,
         };
@@ -508,7 +512,7 @@ fn an_environment_that_fails_behind_its_probe_keeps_the_process_and_the_mark() {
             owners: &owners,
             lock: &lock,
             lines: &lines,
-            admitted: admitted(2),
+            admitted: admitted_listed(2),
             lays: true,
             held: None,
         };
@@ -571,7 +575,7 @@ fn a_start_that_is_not_admitted_or_laid_no_mark_reaches_no_device_and_takes_no_m
             owners: &owners,
             lock: &lock,
             lines: &lines,
-            admitted: admitted(count),
+            admitted: admitted_listed(count),
             lays: refusal.is_some(),
             held: None,
         };

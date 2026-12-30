@@ -26,8 +26,8 @@ use crate::bind::{
 use crate::failover::records::delta_blocks;
 use crate::failover::report::Ended;
 use crate::native::{
-    ArenaRegistration, Dataplane, DeviceStopped, RegistrationError, Retained, Returned,
-    Unregistered, Watchdog,
+    ArenaRegistration, Dataplane, DeviceStopped, DmaObserved, RegistrationError, Retained,
+    Returned, Unregistered, Watchdog,
 };
 use crate::storage::device::{Native, serves_kind};
 use crate::storage::{
@@ -209,6 +209,7 @@ impl Several {
         locks: &Path,
         seating: &Seating<'_>,
         rings: Result<(), String>,
+        observed: DmaObserved,
     ) -> Result<Admitted, Unfit> {
         rings.map_err(Unfit::Rings)?;
         let cost = self.cost()?;
@@ -226,7 +227,12 @@ impl Several {
         }
         OwnerBudgets::admits(host, locks, cost.owners, cost.budgets, &seating)
             .map_err(Unfit::Host)?;
-        Ok(Admitted { cost })
+        let first = self.owners.first().map(|planned| planned.plan.dataplane());
+        let listed = first.is_some_and(|dataplane| observed.listed(dataplane.dma));
+        Ok(Admitted {
+            cost,
+            ground: Ground::of(listed),
+        })
     }
 
     /// Lays the ranges' directories of a process whose devices can reach memory without an IOMMU. `laid` is the
@@ -240,11 +246,13 @@ impl Several {
         lock: &OwnerLock,
         pool: &Path,
         laid: Option<&BootMark>,
+        ground: Ground,
     ) -> Result<Option<HeldRanges>, String> {
-        let first = self.owners.first().map(|planned| planned.plan.dataplane());
-        let Some(first) = first.filter(|dataplane| dataplane.dma.allow_no_iommu) else {
+        if ground == Ground::Iommu {
             return Ok(None);
-        };
+        }
+        let first = self.owners.first().map(|planned| planned.plan.dataplane());
+        let first = first.ok_or("the process plans no owner")?;
         laid.ok_or("the process laid no mark of the boot ahead of its ranges' directories")?;
         let page = u64::try_from(first.arena.hugepage.bytes()).unwrap_or(u64::MAX);
         let ranges = u32::try_from(self.owners.len()).ok();
@@ -285,23 +293,23 @@ impl Several {
                 admitted: admitted.cost.owners,
             });
         }
-        bodies(owners, owner, self.ground(), said).map_err(Unstarted::Time)
-    }
-
-    pub fn ground(&self) -> Ground {
-        let first = self.owners.first().map(|planned| planned.plan.dataplane());
-        Ground::of(first.is_some_and(|dataplane| dataplane.dma.allow_no_iommu))
+        bodies(owners, owner, admitted.ground, said).map_err(Unstarted::Time)
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Admitted {
     cost: Cost,
+    ground: Ground,
 }
 
 impl Admitted {
     pub fn cost(&self) -> Cost {
         self.cost
+    }
+
+    pub fn ground(&self) -> Ground {
+        self.ground
     }
 }
 

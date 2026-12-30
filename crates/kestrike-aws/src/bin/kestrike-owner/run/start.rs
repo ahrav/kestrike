@@ -673,6 +673,7 @@ impl Start<'_> {
             seating,
             pool,
             shown,
+            observed: (self.posture)(),
             rings,
             gate,
         };

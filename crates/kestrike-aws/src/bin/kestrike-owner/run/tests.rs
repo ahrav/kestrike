@@ -344,7 +344,7 @@ const fn posture(guest_iommu: Option<bool>, vfio_no_iommu: Option<bool>) -> DmaO
 }
 
 const CONTAINED: DmaObserved = posture(Some(true), Some(false));
-const UNCONTAINED: DmaObserved = posture(Some(false), Some(true));
+pub(super) const UNCONTAINED: DmaObserved = posture(Some(false), Some(true));
 const UNREAD: DmaObserved = posture(None, Some(false));
 
 fn ran_on(line: &[&str], boot: Option<&str>, observed: DmaObserved) -> Ran {

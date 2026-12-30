@@ -31,6 +31,7 @@ use super::several::{Admitted, Ground, Several, Unfit};
 use crate::bind::{
     BootMark, HeldDirectory, HeldRanges, Host, Mappings, NvmeBinding, OwnerLock, Seating,
 };
+use crate::native::DmaObserved;
 
 /// What the steps read beside the plans.
 pub struct Site<'a> {
@@ -46,6 +47,7 @@ pub struct Site<'a> {
     pub pool: &'a Path,
     /// The host's instance and boot, or `None` where they do not read.
     pub shown: Option<(&'a str, &'a str)>,
+    pub observed: DmaObserved,
     /// Whether the linked driver keeps a card's rings ([`rings_kept`](crate::native::rings_kept)).
     pub rings: Result<(), String>,
     /// Whether the build serves the drive ([`gated`](super::several::gated)).
@@ -64,6 +66,7 @@ pub struct Readied {
     /// A bring-up took the parts, so what stands of the mark and of the files is that one's end's to judge.
     spent: Cell<bool>,
     held: Option<HeldRanges>,
+    observed: DmaObserved,
     earlier: Option<String>,
 }
 
@@ -74,6 +77,7 @@ pub(crate) struct Given<'r> {
     pub(crate) drive: &'r Mappings,
     pub(crate) cards: &'r Cards,
     pub(crate) held: Option<&'r HeldRanges>,
+    pub(crate) observed: DmaObserved,
     pub(crate) laid: Option<BootMark>,
 }
 
@@ -113,6 +117,7 @@ impl Readied {
             drive: &self.drive,
             cards: &self.cards,
             held: self.held.as_ref(),
+            observed: self.observed,
             laid: self.laid.take(),
         })
     }
@@ -319,9 +324,15 @@ pub fn readied(
         let earlier = earlier.iter();
         earlier.fold(ended, |ended, earlier| ended.and(earlier))
     };
-    let admitted = several.admitted(site.host, site.locks, &site.seating, site.rings);
+    let admitted = several.admitted(
+        site.host,
+        site.locks,
+        &site.seating,
+        site.rings,
+        site.observed,
+    );
     let admitted = admitted.map_err(|unfit| behind(failed(unfit.to_string())))?;
-    let laid = match (several.ground(), boot) {
+    let laid = match (admitted.ground(), boot) {
         (Ground::Iommu, _) => None,
         (Ground::Files, Some(boot)) => {
             let laid = lock.lay_boot_mark(boot);
@@ -338,7 +349,7 @@ pub fn readied(
     let taken = || {
         let drive = driven(&lock, site.mapped, site.shown).map_err(failed)?;
         let cards = Cards::read(several, &lock, site.shown)?;
-        let held = several.held(&lock, site.pool, laid.as_ref());
+        let held = several.held(&lock, site.pool, laid.as_ref(), admitted.ground());
         Ok((drive, cards, held.map_err(failed)?))
     };
     match taken() {
@@ -350,6 +361,7 @@ pub fn readied(
             laid: Cell::new(laid),
             spent: Cell::new(false),
             held,
+            observed: site.observed,
             earlier,
         }),
         Err::<_, Unreadied>(ended) => {

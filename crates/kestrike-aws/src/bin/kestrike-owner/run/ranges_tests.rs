@@ -15,7 +15,8 @@ use super::super::hold::Unproven;
 use super::super::lines::Lines;
 use super::super::start::{Start, finished};
 use super::super::tests::{
-    Kept, RUNS, Unread, alone, changed, keyed_host, line, one_case_child, patient, words,
+    Kept, RUNS, UNCONTAINED, Unread, alone, changed, keyed_host, line, one_case_child, patient,
+    words,
 };
 use super::{closed, contained};
 use crate::lab_tests::{BOOT, INSTANCE, identity_host, locking, mapping, record, snapshot};
@@ -149,6 +150,7 @@ struct World {
     table: PathBuf,
     drive: NvmeBinding,
     standing: u32,
+    observed: DmaObserved,
 }
 
 impl World {
@@ -179,6 +181,7 @@ impl World {
         let standing = standing.cpus().next().expect("a processor");
         Self {
             standing: standing as u32,
+            observed: UNCONTAINED,
             table: files.join("table"),
             host,
             trees,
@@ -210,7 +213,7 @@ impl World {
                 mapped: &|_| Ok(self.drive.clone()),
                 memory: &|| unreachable!("the table asks for the memory of several owners"),
                 entered: &|_, _, _, _| unreachable!("the road of one owner"),
-                posture: &|| DmaObserved::of_host(),
+                posture: &|| self.observed,
                 locks: &self.table,
                 err: &mut direct,
                 lines: &handoffs,
@@ -322,5 +325,32 @@ fn a_run_that_stands_on_the_processor_of_another_owner_is_refused_by_that_proces
         status == 1 && last.starts_with(refused),
         "control: behind the other owner's end: {status}: {lines}"
     );
+    world.removed();
+}
+
+#[test]
+fn a_file_that_admits_no_iommu_on_a_host_whose_iommu_contains_the_devices_lays_no_mark_and_no_directory()
+ {
+    let _locks = locking();
+    let mut world = World::new("run-ranges-contained");
+    let listed = changed(&world.config, "listed.conf", "no_iommu=0\n", "no_iommu=1\n");
+    world.config = listed;
+    let laid = "kestrike-owner: run: the ranges' directories under the hugepage pool ";
+    let raised = "kestrike-owner: run: the start of the owners is refused: Inventory(";
+    let contained = DmaObserved {
+        guest_iommu: Some(true),
+        vfio_no_iommu: Some(false),
+        ..UNCONTAINED
+    };
+    for (observed, ends) in [(UNCONTAINED, laid), (contained, raised)] {
+        world.observed = observed;
+        let (status, lines, _) = world.ran(true);
+        let last = lines.lines().last().unwrap_or_default();
+        assert!(
+            status == 1 && last.starts_with(ends),
+            "{observed:?}: {status}: {lines}"
+        );
+        world.given_back();
+    }
     world.removed();
 }

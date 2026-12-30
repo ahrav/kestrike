@@ -23,7 +23,7 @@ use crate::bind::{
     BootMark, BootMarkRefusal, HeldRanges, HeldStart, Mappings, NodePages, OwnerLock,
 };
 use crate::host::owners::Ran;
-use crate::host::several::{self, Closed};
+use crate::host::several::{self, Closed, Ground};
 use crate::host::several_start::{Given, Readied};
 use crate::native::dataplane::DataplaneError;
 use crate::native::dma::{DmaObserved, DmaReport};
@@ -141,12 +141,13 @@ where
             unreturned: None,
         };
     };
-    if config.dma.allow_no_iommu && given.held.is_none() {
+    if given.admitted.ground() == Ground::Files && given.held.is_none() {
         let (lock, laid) = Laid::of(given);
         return unstarted(StartError::Unheld, (lock, laid));
     }
     let mut stages = Native {
         held: library(given.held),
+        observed: Some(given.observed),
         ..Native::default()
     };
     run(
@@ -187,7 +188,7 @@ where
     let (admitted, drive, owners) = (given.admitted, given.drive, given.cards.records());
     let owners = owners.as_slice();
     let (lock, mut laid) = Laid::of(given);
-    if config.dma.allow_no_iommu && laid.mark.is_none() {
+    if admitted.ground() == Ground::Files && laid.mark.is_none() {
         let unlaid = "the start laid no mark of the boot, and this host may run without an IOMMU";
         return unstarted(StartError::BootMark(unlaid.to_owned()), (lock, laid));
     }
@@ -269,7 +270,7 @@ where
         mappings: drive,
         supervisor,
         lines: Some(lines),
-        contained: observed.frames() == Some(false),
+        contained: observed.contained(),
         ran: Vec::new(),
         platform: PhantomData,
     };
