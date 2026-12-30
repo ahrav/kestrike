@@ -2243,11 +2243,15 @@ fn a_four_owner_broad_run_heals_every_phase() {
 
 /// The stale-read control's violation reaches the bundle as a violating
 /// terminal whose violation record names the freshness rule, and the
-/// wrong-owner control's as one whose record names the routing rule;
-/// neither counts. The drivers route a probe by the planted key function
-/// too, so no wrong-owner root of two owners or more ends unsuccessful.
+/// wrong-owner control's as one whose record names the routing rule. A
+/// control's run whose plant takes no effect reaches the bundle as an
+/// unsuccessful terminal under the no-effect rule. None of the three
+/// counts. The drivers route a probe by the planted key function
+/// too, so no wrong-owner root of two owners or more ends unsuccessful,
+/// and the run without effect is the first stale-read root of 1 to 8 that
+/// names the no-effect rule.
 #[test]
-fn control_bundles_record_their_violation() {
+fn control_bundles_record_their_violation_or_unsuccessful_terminal() {
     let traced_at = |name: &str, root: u64| {
         let manifest = raised(manifest(name, root));
         let closed = traced(admit(&manifest).unwrap(), Vec::new());
@@ -2280,6 +2284,16 @@ fn control_bundles_record_their_violation() {
             "the {name} bundle names its rule"
         );
     }
+    let idle = (1..=8)
+        .map(|root| traced_at("cluster-stale-read", root))
+        .find(|loaded| unsuccessful_rule(loaded).as_deref() == Some(super::NO_EFFECT))
+        .expect("the premise: the plant of a stale-read root of 1 to 8 takes no effect");
+    assert_eq!(outcome(&idle), Some(Outcome::Unsuccessful));
+    assert!(!idle.terminal.counts());
+    assert_eq!(
+        idle.violation, None,
+        "a run without effect records no violation"
+    );
 }
 
 /// Admission accepts a cluster profile only with its base scenario: an
@@ -3224,7 +3238,9 @@ fn a_routed_incomplete_read_of_another_owners_upload_fails_the_history_check() {
 
 /// Every workload code a cluster candidate carries names its operation
 /// in the narrative's cluster world, beside the candidate's cell, client,
-/// argument, key and slot.
+/// argument, key and slot. Codes 5 and 6 are written by no run of this
+/// generator version, and a bundle recorded before it carries them: the
+/// narrative names them `prepare` and `supply`.
 #[test]
 fn every_cluster_candidate_names_its_operation() {
     use super::{
@@ -3237,6 +3253,8 @@ fn every_cluster_candidate_names_its_operation() {
         (CLIENT_POLL, "client-poll"),
         (SERVICE, "service"),
         (READ, "read"),
+        (5, "prepare"),
+        (6, "supply"),
         (OUTCOME, "outcome"),
         (PROBE, "probe"),
         (COVER, "cover"),
@@ -3356,6 +3374,9 @@ fn cluster_observations(profile: &str, root: u64) -> [u64; 11] {
 /// refusal for each operation `acted` counts as refused at 0, a count for
 /// owner polls, service and coverage writes, a client poll's packed
 /// received and sent counts, and a collected upload outcome as its number.
+/// The outcomes of codes 5 and 6, the prepare and the supply of a bundle
+/// recorded before this generator version, read as a refusal at 0 and as
+/// their number above it.
 #[test]
 fn every_cluster_outcome_names_its_producers_meaning() {
     use super::{
@@ -3364,7 +3385,7 @@ fn every_cluster_outcome_names_its_producers_meaning() {
     };
     use crate::net::world_tests::narrate::{World, tests::turn_line};
     let line = |code, outcome| turn_line(World::Cluster, candidate(code, 1, 0, 0, 3, 2).0, outcome);
-    for code in [READ, OUTCOME, PROBE, GET, PUT, INVALIDATE, CANCEL] {
+    for code in [READ, 5, 6, OUTCOME, PROBE, GET, PUT, INVALIDATE, CANCEL] {
         assert!(
             line(code, REFUSED).ends_with(" outcome=refused"),
             "{}",
@@ -4049,10 +4070,15 @@ fn an_acknowledged_invalidation_fails_a_later_read_of_its_versions() {
 }
 
 /// An invalidate's acknowledgment raises its key's floor however many
-/// invalidates client 0 submitted after it. Client 0 submits the
-/// invalidate of key 0 and then 64 of key 1 at one time, which its driver
-/// sends one behind the other, and the turn that takes an acknowledgment
-/// raises its key's floor past the version it named.
+/// invalidates client 0 submitted after it, and each of those reaches the
+/// owner. Client 0 submits the invalidate of key 0 and then 64 of key 1 at
+/// one time. Its driver offers an invalidate of one key and interval only
+/// behind the ending of the one before it, so the 64 leave one behind the
+/// other, and the turn that takes an acknowledgment raises its key's floor
+/// past the version it named. An owner acknowledges an INVALIDATE by the
+/// request field of its frame, so the 65 acknowledgments the checker
+/// counts are 65 INVALIDATEs on the wire. A driver that accepted the 64
+/// submits and sent the first alone would raise both floors and count two.
 #[test]
 fn an_acknowledgment_raises_its_floor_after_64_later_invalidates() {
     let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
@@ -4085,9 +4111,13 @@ fn an_acknowledgment_raises_its_floor_after_64_later_invalidates() {
                 &mut checker,
                 subject(now),
                 |_| true,
-                |_, checker| (checker.floor(0), checker.floor(1)) == (1, 1),
+                |_, checker| checker.reached.invalidated == 65,
             );
             assert_eq!(checker.first.get(), None);
+            assert_eq!(
+                checker.reached.invalidated, 65,
+                "the owner acknowledged the first INVALIDATE and each of the 64 behind it"
+            );
             assert_eq!(
                 (checker.floor(0), checker.floor(1)),
                 (1, 1),
