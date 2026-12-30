@@ -1935,7 +1935,9 @@ impl Record for CoveragePage {
     fn succeeds(&self, prior: &Self) -> Result<(), SuccessorRule> {
         self.fences(prior)?;
         // A format states the page of the shard a key lies on, so a page that names another format than the one it
-        // replaces blocks other keys, whatever its saturation and its entries read.
+        // replaces can block other keys than that one did, whatever its saturation and its entries read. The rule
+        // reads no key and refuses every change of format, also between two empty pages, which block no key under
+        // either format.
         first_change(&[(self.format != prior.format, SuccessorRule::Blocked)])
     }
 }
