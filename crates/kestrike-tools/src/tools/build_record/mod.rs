@@ -1,11 +1,11 @@
 //! The tool `build-record`: `write` makes one release build of the seven programs a release
 //! ships and writes one record of it, which names each output by the SHA-256 of its file, with
-//! the commit the build was made from and the format set that each output printed. [`command`]
-//! holds the words, the help and the order of the checks; [`checkout`] reads the commit and
-//! the tracked files; [`outputs`] drives the builds and takes each output from Cargo's
-//! messages; [`prints`] starts each output for its revision and its set; [`record`] writes the
-//! record's text. The inspector's word `kestrike-inspect formats built` reads the record and
-//! holds laid files to it.
+//! the commit the build was made from and the format set that each output but the owner's
+//! printed. [`command`] holds the words, the help and the order of the checks; [`checkout`]
+//! reads the commit and the tracked files; [`outputs`] drives the builds and takes each output
+//! from Cargo's messages; [`prints`] starts each output for its revision and its set;
+//! [`record`] writes the record's text. The inspector's word `kestrike-inspect formats built`
+//! reads the record and holds laid files to it.
 //!
 //! Invariants owned by this tool:
 //!
@@ -20,7 +20,8 @@
 //!   the run writes no record. The default owner prints no set and is seen to refuse the
 //!   word; the record gives it the inspector's print under both digests and says so.
 //! - NO BYTE OF CARGO'S OUTPUT: no line of the tool holds a byte that Cargo, Git or an output
-//!   printed, apart from a commit's name.
+//!   printed, apart from a commit's name and from the lines of the screen of a shaped build,
+//!   which name the variables and the entries of Cargo's configuration that it refuses.
 
 pub const NAME: &str = "build-record";
 

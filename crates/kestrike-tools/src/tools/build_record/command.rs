@@ -1,7 +1,8 @@
 //! The tool's words and its end: `write`, and the help. `write` refuses, in this order, the
 //! command line, the directory's path, an ignored SIGCHLD, an environment or a Cargo
-//! configuration that shapes a build, and the checkout. Then it makes the directory, builds,
-//! reads the checkout again, takes the outputs and their prints, and writes the record last.
+//! configuration that shapes a build, and the checkout. Then it makes the directory, builds and
+//! takes each output with its digest, reads the checkout again, starts the outputs for their
+//! prints, and writes the record last.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder};
@@ -23,8 +24,8 @@ Makes one release build of the seven programs a release ships and writes one rec
 kestrike-bind, kestrike-client, kestrike-inspect, kestrike-record and kestrike-soak of the
 package kestrike, kestrike-owner of kestrike-aws and kestrike-reconciler of its own package.
 The record names each output by the SHA-256 of its file, with the commit the build was made
-from and the format set each output printed. kestrike-inspect formats built reads the record
-and holds laid files and captured prints to it.
+from and the format set that each output but the owner's printed. kestrike-inspect formats
+built reads the record and holds laid files and captured prints to it.
 
 write runs these steps in the checkout the tool is started for:
   1. It refuses a DIRECTORY that is no absolute UTF-8 path, holds a . or a .. component or a
@@ -41,16 +42,18 @@ write runs these steps in the checkout the tool is started for:
      with DIRECTORY as the target directory and as the build directory and the commit as
      KESTRIKE_SOURCE_REVISION. Each package has a build of its own, so each program gets the
      features of its own package's default build.
-  5. It makes both reads of the checkout again.
-  6. It takes, for each program, the one executable that Cargo's messages name as compiled by
+  5. It takes, for each program, the one executable that Cargo's messages name as compiled by
      this build, inside DIRECTORY, and computes its SHA-256.
+  6. It makes both reads of the checkout again.
   7. It starts each output but the owner's by its path, with an empty environment and no
      standard input: with --version, which answers at status 0 with the program's name and
      the commit first, and with format-set, which prints a set at status 0 under the digest
-     of step 6. The six sets hold equal rows. It starts the owner's output once, with
+     of step 5. The six sets hold equal rows. It starts the owner's output once, with
      format-set, and requires the refusal of a default build: status 2 and an empty standard
      output.
-  8. It writes DIRECTORY/build-record as a new file and prints
+  8. It writes the record's text to a new file, DIRECTORY/build-record.writing, links that
+     file at DIRECTORY/build-record, a name at which no entry may stand, removes the first
+     name and prints
        build-record-sha256=DIGEST path=DIRECTORY/build-record
 
 The record's lines, each ended by a line feed:
@@ -73,20 +76,33 @@ owner's output answers format-set otherwise than a default build, as a lab build
 Exit 2 with one line on standard error: other words than the two forms above, with this
 text; a refused DIRECTORY, an ignored SIGCHLD, an environment or a configuration that shapes
 the build; a Git or a Cargo that does not start or fails, where the line gives its status and
-no byte of its output; a DIRECTORY that is not made; or a record that is not written. Where
-standard output or standard error refuses a line, the exit status is 120 in the place of the
-status above.
+no byte of its output; a DIRECTORY that is not made; or a record that is not written. Of the
+ends of step 3's first read, the one that Git gives for a branch with no commit, status 1 and
+no output, is the refusal of exit 1; every other end without a commit's name is Git's
+failure, over a .git that is no repository as by a signal. Where standard output or standard
+error refuses a line, the exit status is 120 in the place of the status above.
 
 A record shows what this run did on this host. It does not show:
   - who wrote it. The record holds no signature: a file of this form can be written by hand,
     and a reader trusts the place it took the record from.
   - the toolchain, the native install or the host of the build, none of which it names.
-  - a file that changed and changed back while Cargo ran, and an entry that the index marks
-    assume-unchanged or skip-worktree, which Git's status passes over.
+  - what the run hands Cargo from its caller's environment beyond what step 2 refuses: a
+    toolchain that RUSTUP_TOOLCHAIN selects, the native install that SPDK_PKG_CONFIG_PATH
+    names and CARGO_INCREMENTAL among them.
+  - Git's own configuration of the checkout, by which the two reads can compare other files
+    than the build reads: a work tree named elsewhere, a file-system monitor, a clean filter.
+  - a file that changed and changed back while Cargo ran, an untracked file that a build
+    script reads, and an entry that the index marks assume-unchanged or skip-worktree, which
+    Git's status passes over.
+  - a process of the same user that changes DIRECTORY during the run.
   - what an output does. A set is what the output printed about itself under its own digest.
 The run waits for Cargo and for each output it starts and sets no limit of its own: an output
-that hangs holds the run. A run that ends otherwise than at status 0 leaves DIRECTORY with
-what Cargo built and no record.";
+that hangs holds the run. A run that ends at status 1, or at status 2 ahead of step 8, leaves
+DIRECTORY, where it was made, with what Cargo built and no record. The name build-record
+stands only behind a whole write: a write that fails ends 2 and can leave
+build-record.writing, with a part of the text or with all of it, and where the removal alone
+failed the whole record stands beside it. A run that ends at status 120 behind a written
+record, where standard output refused the record's line, leaves the record whole.";
 
 /// The directory `given` names for the build, where the run takes the path: absolute UTF-8
 /// with no `.` or `..` component and no brace, at which no entry stands.

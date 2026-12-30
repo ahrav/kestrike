@@ -4832,14 +4832,16 @@ fn format_set_of_an_inspector_that_cannot_read_its_file_prints_no_set_and_ends_2
 
 /// The three words of `kestrike-inspect formats`, over fixture files of sets that each case writes into a
 /// directory of its own, and for the word `built` over the fixture of a build record. Every run is held to
-/// leaving that directory as it stood.
+/// leaving that directory as it stood, but for the runs of the case that gives a pipe as a word's file, the
+/// record of `built` among them, which skips the listing.
 mod formats {
     use std::ffi::OsStr;
     use std::fs;
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Read};
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output, Stdio};
+    use std::time::{Duration, Instant};
 
     use super::clock_probe::listing;
     use super::{ended, fifo, scratch, status, the_limit_s_signal_ends_a_write_to};
@@ -5753,14 +5755,18 @@ family=SuffixBound reads=1-2 writes=2-2
     /// opens such a file for writing all the same, as the superuser does, the run judges nothing of the
     /// access, and the case fails where `KESTRIKE_REQUIRE_BODY` is set. The
     /// owner's line keeps the record's `because=it-prints-none` and the digest of the inspector, whose set
-    /// stands for it.
+    /// stands for it. The binder's capture is given a second time: it gets a verdict line of its own, and
+    /// the last line counts the record's six sets as with one capture of each, where a `built` that counted
+    /// the captures in the place of the record's sets that an equal capture states would print 7 of 6.
     #[test]
     fn built_ends_0_twice_with_equal_lines_where_every_laid_file_and_every_capture_is_equal() {
         let files = Files::new("built-equal");
         let record = lay(&files);
-        let captures: Vec<String> = printing().map(|name| format!("{name}.set")).collect();
+        let given: Vec<&str> = printing().chain(["kestrike-bind"]).collect();
+        let captures: Vec<String> = given.iter().map(|name| format!("{name}.set")).collect();
         let captures: Vec<&OsStr> = captures.iter().map(OsStr::new).collect();
-        let equal: String = printing()
+        let equal: String = given
+            .iter()
             .map(|name| format!("executable-sha256={} equal\n", sha256sum(&fixture(name))))
             .collect();
         let whole = report(
@@ -5852,12 +5858,49 @@ family=SuffixBound reads=1-2 writes=2-2
         );
     }
 
+    /// The end of `command` with its two streams. A thread reads each stream while the child runs, so the
+    /// child waits at neither, and the wait for its end is bounded at sixty seconds, which leaves room for
+    /// a loaded host: a child that still runs then is killed and the case fails. The bound holds an open
+    /// that waits for a pipe's writer.
+    fn ended_while_read(mut command: Command) -> Output {
+        let mut child = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let reader = |mut stream: Box<dyn Read + Send>| {
+            std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                stream.read_to_end(&mut bytes).map(|_| bytes)
+            })
+        };
+        let stdout = reader(Box::new(child.stdout.take().unwrap()));
+        let stderr = reader(Box::new(child.stderr.take().unwrap()));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the command waited at a pipe: {command:?}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        Output {
+            status,
+            stdout: stdout.join().unwrap().unwrap(),
+            stderr: stderr.join().unwrap().unwrap(),
+        }
+    }
+
     /// `built` judges every output where one has no laid file and a pipe with no writer stands at another's
     /// path: the first reads `missing`, the second `unread` with its path, each other output reads `equal`
-    /// behind them, and the run ends 1 inside the ten seconds of [`ended`]. A `built` that stopped at the
-    /// first output it could not judge would print no line behind it, and one that opened a laid file as a
-    /// regular file is opened would wait at the pipe for a writer. The pipe stands in a directory of its
-    /// own, and the run is held to leaving the case's directory as it stood.
+    /// behind them, and the run ends 1 inside the sixty seconds of [`ended_while_read`]. A `built` that
+    /// stopped at the first output it could not judge would print no line behind it, and one that opened a
+    /// laid file as a regular file is opened would wait at the pipe for a writer. The pipe stands in a
+    /// directory of its own, and the run is held to leaving the case's directory as it stood.
     #[test]
     fn built_judges_every_output_where_one_has_no_laid_file_and_a_pipe_stands_at_another_s_path() {
         let files = Files::new("built-missing");
@@ -5881,7 +5924,7 @@ family=SuffixBound reads=1-2 writes=2-2
             .args(built(&laid, &[]))
             .stdin(Stdio::null());
         let before = listing(&files.0);
-        let output = ended(command).unwrap();
+        let output = ended_while_read(command);
         assert_eq!(listing(&files.0), before, "the run changed the directory");
         let verdict = |name: &str| match name {
             "kestrike-inspect" => "missing".to_owned(),
@@ -5972,13 +6015,19 @@ family=SuffixBound reads=1-2 writes=2-2
     /// form, by the record's line: a line that is no line of a record in its place, the form line, an output
     /// line, a set's form line and a row among them, and an output that states `because=` for its own print;
     /// a revision with `-dirty`, in upper case or of 39 digits; an output's name out of the names' order; a
-    /// name and a digest that two outputs share; an output whose set the record does not hold, and one that
-    /// takes another file's set with no `because=`; a set that no output prints, a second set of one digest
-    /// and a set with no row; and a row whose range runs high to low or whose family stands twice in its
-    /// set. Each record is the fixture with one line changed, but for the set with no row, which is the
-    /// fixture cut behind its last digest line. A capture that its reader refuses ends 2 as well, with that
-    /// reader's line. The laid files are whole in each run, so a `built` that judged them beside a record
-    /// it should refuse would print lines.
+    /// name and a digest that two outputs share; an output that takes another file's set with no
+    /// `because=`; an owner's line that names a digest of no output, or the binder's, where the form names
+    /// the inspector's, and one that names the owner's own; another output than the owner that states
+    /// `because=` with the inspector's digest; a
+    /// set that no output prints, here one under the owner's digest, a second set of one digest and a set
+    /// with no row; and a row whose range runs high to low or whose family stands twice in its set. Each
+    /// record is the fixture with one line changed, but for three that are the fixture cut: behind its last
+    /// digest line, for the set with no row, and ahead of its last set, the soak program's, for an output
+    /// whose set the record does not hold and, with that output's line changed as well, for one that takes
+    /// the inspector's set with a `because=`. A reader that let any output take any printed set would read
+    /// the owner's line with the binder's digest and the last of the cuts as records. A capture that its
+    /// reader refuses ends 2 as well, with that reader's line. The laid files are whole in each run, so a
+    /// `built` that judged them beside a record it should refuse would print lines.
     #[test]
     fn built_ends_2_with_no_line_for_a_record_that_is_not_of_its_form_and_for_a_refused_capture() {
         let files = Files::new("built-refused");
@@ -6060,7 +6109,13 @@ family=SuffixBound reads=1-2 writes=2-2
                     "{} {because}",
                     output("kestrike-owner", &owner, &"a".repeat(64))
                 ),
-                "line 6 names a set that the record does not hold".to_owned(),
+                "line 6 takes the set of another file than kestrike-inspect".to_owned(),
+            ),
+            (
+                6,
+                "output=kestrike-owner ",
+                format!("{} {because}", output("kestrike-owner", &owner, &binder)),
+                "line 6 takes the set of another file than kestrike-inspect".to_owned(),
             ),
             (
                 6,
@@ -6069,9 +6124,21 @@ family=SuffixBound reads=1-2 writes=2-2
                 "line 6 takes another file's set with no because=".to_owned(),
             ),
             (
+                6,
+                "output=kestrike-owner ",
+                output("kestrike-owner", &owner, &owner),
+                "line 6 gives kestrike-owner a set of its own print".to_owned(),
+            ),
+            (
                 9,
                 "output=kestrike-soak ",
                 format!("{} {because}", output("kestrike-soak", &soak, &inspector)),
+                "line 9 states because= for an output other than kestrike-owner".to_owned(),
+            ),
+            (
+                151,
+                "executable-sha256=",
+                format!("executable-sha256={owner}"),
                 "line 150 opens a set that no output of the record prints".to_owned(),
             ),
             (
@@ -6115,6 +6182,22 @@ family=SuffixBound reads=1-2 writes=2-2
         assert_eq!(
             files.said(&words),
             refused("\"changed\": line 150 opens a set with no row")
+        );
+        assert_eq!(cut[149], "format-set=1", "premise: the last set opens");
+        let unheld = cut[..149].join("\n") + "\n";
+        files.write("changed", &unheld);
+        assert_eq!(
+            files.said(&words),
+            refused("\"changed\": line 9 names a set that the record does not hold")
+        );
+        let taking = format!("{} {because}", output("kestrike-soak", &soak, &inspector));
+        files.write(
+            "changed",
+            &with_line(&unheld, 9, "output=kestrike-soak ", &taking),
+        );
+        assert_eq!(
+            files.said(&words),
+            refused("\"changed\": line 9 states because= for an output other than kestrike-owner")
         );
         let capture = files.write("refused.set", "release=1\n");
         assert_eq!(

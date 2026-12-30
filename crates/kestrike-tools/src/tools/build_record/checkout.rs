@@ -16,7 +16,7 @@ use crate::git::spawned;
 pub(super) enum Source {
     /// The commit's full name, where no tracked file differs from it.
     Commit(String),
-    /// The repository names no commit.
+    /// The checked-out branch has no commit.
     Uncommitted,
     /// A tracked file differs from the commit of this name.
     Differing(String),
@@ -52,22 +52,33 @@ fn git(environ: &Environ, top: &Path, words: &[&str]) -> Result<Output, String> 
 }
 
 /// The commit of the checkout at `top` and whether its tracked files are that commit's, by
-/// `git rev-parse --verify HEAD` and by `git status --porcelain --untracked-files=no` with
-/// replacement refs and optional locks off.
+/// `git rev-parse --verify --quiet HEAD` and by `git status --porcelain --untracked-files=no`
+/// with replacement refs and optional locks off. Under `--quiet` Git ends the first read at
+/// status 1 with no output for a branch that has no commit, and that one end is
+/// [`Source::Uncommitted`]: a `.git` that is no repository ends it at status 128, and that
+/// end, a signal's and every other are Git's failure.
 ///
 /// # Errors
 ///
-/// The sentences of [`git`], one for a first read that ends at status 0 with no commit's name,
-/// and one for a status read that ends otherwise than at status 0.
+/// The sentences of [`git`]; one with Git's status for a first read that ends otherwise than
+/// at status 0 or at status 1 with no output; one for a first read that ends at status 0 with
+/// no commit's name; and one for a status read that ends otherwise than at status 0.
 pub(super) fn read(environ: &Environ, top: &Path) -> Result<Source, String> {
-    let named = git(environ, top, &["rev-parse", "--verify", "HEAD"])?;
-    if !named.status.success() {
-        return Ok(Source::Uncommitted);
+    let named = git(environ, top, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
+    match named.status.code() {
+        Some(0) => {}
+        Some(1) if named.stdout.is_empty() => return Ok(Source::Uncommitted),
+        _ => {
+            return Err(format!(
+                "git rev-parse --verify --quiet HEAD ended with {}",
+                named.status
+            ));
+        }
     }
     let commit = String::from_utf8_lossy(&named.stdout);
     let commit = commit.strip_suffix('\n').unwrap_or(&commit);
     if !names_commit(commit) {
-        return Err("git rev-parse --verify HEAD printed no commit's full name".to_owned());
+        return Err("git rev-parse --verify --quiet HEAD printed no commit's full name".to_owned());
     }
     let words = [
         "--no-replace-objects",

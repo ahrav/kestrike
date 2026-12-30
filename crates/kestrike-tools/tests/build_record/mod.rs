@@ -1,12 +1,13 @@
 #![cfg(target_os = "linux")]
 //! The cases of the tool `build-record` over a scratch repository and a stand-in `cargo`. Each
-//! case starts the built binary for a repository of one commit, which fixed names, dates and
-//! content determine, with an environment of its own: a `PATH` whose first directory holds the
-//! stand-in, and a home that holds no file. The stand-in lays the programs of the fixture
-//! `crates/kestrike/tests/support/build_record/`, small scripts that answer the two words the
-//! writer starts an output with, so no case builds a program or starts a real owner. The
-//! fixture's `record` is written by hand: its digests are what `sha256sum` prints for the
-//! scripts, and the whole run is held to it byte for byte.
+//! case but the last starts the built binary for a repository of one commit, which fixed names,
+//! dates and content determine, with an environment of its own: a `PATH` whose first directory
+//! holds the stand-in, and a home that holds no file. The last case starts no writer: it holds
+//! the names of the fixture's outputs to the binary targets that Cargo lists. The stand-in lays
+//! the programs of the fixture `crates/kestrike/tests/support/build_record/`, small scripts
+//! that answer the two words the writer starts an output with, so no case builds a program or
+//! starts a real owner. The fixture's `record` is written by hand: its digests are what
+//! `sha256sum` prints for the scripts, and the whole run is held to it byte for byte.
 
 use std::ffi::OsString;
 use std::fs;
@@ -35,8 +36,9 @@ const NAMES: [&str; 7] = [
     "kestrike-soak",
 ];
 
-/// The commit of the scratch repository, which each script of the fixture states for
-/// `--version` and the fixture's record names as its source revision.
+/// The commit of the scratch repository, which each script of the fixture but the owner's
+/// states for `--version` and the fixture's record names as its source revision. The owner's
+/// script refuses every command line and states no revision.
 const COMMIT: &str = "4203e75750356301cee51d23affda72c71fe6414";
 
 /// The stand-in for Cargo. It notes the words of each start and answers the configuration read
@@ -243,7 +245,11 @@ fn no_set(name: &str) -> String {
 }
 
 /// The whole run writes the fixture's record byte for byte, as a new file in a directory of
-/// mode 0700 that it made, and prints the record's SHA-256 and its path. The stand-in ends 101
+/// mode 0700 that it made, and prints the record's SHA-256 and its path. The directory's mode
+/// is compared under the mask 0o777, since a parent directory can hand its group down to a
+/// directory made in it. The directory lists the record and the stand-in's `release` alone: a
+/// writer that left the name under which it wrote the text would list a third entry. The
+/// stand-in ends 101
 /// for a build that is not given the repository's commit as its revision or the directory as
 /// its build directory, so a writer that gave a build no revision would end 2 here. The words
 /// the stand-in noted are the configuration read and one build for each package, each program
@@ -273,7 +279,13 @@ fn a_whole_run_writes_the_fixture_s_record_byte_for_byte_and_prints_its_digest_a
     assert_eq!(case.written(), (Some(0), line, String::new()));
     assert_eq!(case.record(), Some(expected.into_bytes()));
     let made = fs::metadata(case.path("built")).expect("the build's directory stands");
-    assert_eq!(made.permissions().mode() & 0o7777, 0o700);
+    assert_eq!(made.permissions().mode() & 0o777, 0o700);
+    let listed = fs::read_dir(case.path("built")).expect("the build's directory lists");
+    let mut listed: Vec<OsString> = listed
+        .map(|entry| entry.expect("an entry reads").file_name())
+        .collect();
+    listed.sort_unstable();
+    assert_eq!(listed, ["build-record", "release"]);
     let build = "build --locked --release --message-format=json";
     let kernel = "--bin kestrike-bind --bin kestrike-client --bin kestrike-inspect --bin \
                   kestrike-record --bin kestrike-soak";
@@ -286,20 +298,28 @@ fn a_whole_run_writes_the_fixture_s_record_byte_for_byte_and_prints_its_digest_a
     assert_eq!(case.words(), Some(words.to_vec()));
 }
 
-/// An output whose print states the digest of another output's file is refused, and no record
-/// is written: the client's stand-in sums the binder's file in the place of its own. A writer
-/// that took an output's digest from the output's own print would bind the client's name to
-/// the binder's digest and write the record.
+/// An output whose print states the digest of another file is refused, and no record is
+/// written: the client's stand-in sums the rows that the stand-in lays beside it, a file that
+/// is no output and whose digest no output of the run prints, in the place of its own. A
+/// writer that took an output's digest from the output's own print would bind the client's
+/// name to that digest and write the record. The premise holds the rows' digest, as
+/// `sha256sum` prints it, apart from every digest of the fixture's record.
 #[test]
 fn an_output_that_prints_another_file_s_digest_is_refused_and_no_record_is_written() {
     let case = Case::new("digest");
+    let planted = sha256sum(&fixture().join("rows"));
+    let record = fs::read_to_string(fixture().join("record")).expect("the fixture's record reads");
+    assert!(
+        !record.contains(&planted),
+        "premise: no output of the fixture has the digest of the rows"
+    );
     let own = "/usr/bin/sha256sum \"$0\"";
-    let other = "/usr/bin/sha256sum \"${0%/*}/kestrike-bind\"";
+    let other = "/usr/bin/sha256sum \"${0%/*}/rows\"";
     case.rewrite("kestrike-client", own, other);
     assert_eq!(
         case.written(),
         refused(&[&no_set("kestrike-client")]),
-        "an output prints the digest of another output's file"
+        "an output prints the digest of a file that is no output of the build"
     );
     assert_eq!(case.record(), None);
 }
@@ -367,7 +387,11 @@ fn configuration_read() -> Option<Vec<String>> {
 /// tracked file that changes while Cargo runs or a commit that moves while it runs, behind the
 /// builds and with no record written. The stand-in makes the two changes in its first build. A
 /// writer that read the checkout once, ahead of the build, would write a record for a source
-/// that is not the commit's.
+/// that is not the commit's. A `.git` that is no repository is no checkout without a commit:
+/// Git ends its first read there at status 128, where it ends at status 1 for a branch with no
+/// commit, and the run ends 2 with that status and no `refused:` line, ahead of any build. A
+/// writer that read every failed first read as no commit would refuse that checkout at status
+/// 1.
 #[test]
 fn a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_build_and_behind_it() {
     let bare = Case::uncommitted("bare");
@@ -380,7 +404,14 @@ fn a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_bui
     let differs =
         format!("refused: a tracked file of the checkout differs from the commit {COMMIT}");
     assert_eq!(differing.written(), refused(&[&differs]));
-    for case in [&bare, &differing] {
+    let emptied = Case::new("emptied");
+    fs::remove_dir_all(emptied.path("top/.git")).expect("the repository is removed");
+    fs::create_dir(emptied.path("top/.git")).expect("an empty .git is made");
+    assert_eq!(
+        emptied.written(),
+        fault("git rev-parse --verify --quiet HEAD ended with exit status: 128")
+    );
+    for case in [&bare, &differing, &emptied] {
         assert_eq!(case.words(), configuration_read());
         assert!(!case.path("built").exists(), "no directory is made");
     }

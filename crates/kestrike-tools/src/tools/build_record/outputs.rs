@@ -119,7 +119,8 @@ fn output(program: &'static str, named: &[String], directory: &Path) -> Result<O
 
 /// The outputs of the builds of the checkout at `top` into `directory` at the revision
 /// `commit`, in the order of their names, or the refusals' lines where an output is refused:
-/// one line for each refused program, and one for each two outputs of one digest.
+/// one line for each refused program, and one for each later output whose digest an earlier
+/// output holds.
 ///
 /// # Errors
 ///

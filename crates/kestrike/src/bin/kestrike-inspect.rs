@@ -804,15 +804,16 @@ mod formats {
     //!
     //! Exit status: 0 where `listed` printed its file, where `compare` printed `equal` for each entry of a
     //! printed file that holds one or more, and where `built` read every output's laid file and every
-    //! capture as `equal`; 1 for another verdict; 2 for a refused command line, a file that is
-    //! no regular file, a file that cannot be read as text of at most [`LIMIT`] bytes, a file its reader
-    //! refuses and a report that cannot be written, at the process's file size limit too, where no signal ends
-    //! the run. Each word opens the files it is given for reading and writes to its two standard streams
-    //! alone. A word reads its files whole and refuses them ahead of its first write. `listed` and `compare`
-    //! then write each entry or verdict as they decide it, so they hold no report; `built` holds the lines
-    //! of the record's outputs and of the laid files, which the record's bound and the command line bound,
-    //! and writes each capture's verdict as it decides it. A report that cannot be written can end 2
-    //! behind the lines that were.
+    //! capture as `equal`; 1 for another verdict, the `unread` among them that `built` gives a laid file
+    //! which is no regular file or which is not read whole; 2 for a refused command line, for a file of
+    //! sets or a build record that is no regular file, that cannot be read as text of at most [`LIMIT`]
+    //! bytes or that its reader refuses, and for a report that cannot be written, at the process's file
+    //! size limit too, where no signal ends the run. Each word opens the files it is given for reading and
+    //! writes to its two standard streams alone. A word reads its files whole and refuses them ahead of its
+    //! first write. `listed` and `compare` then write each entry or verdict as they decide it, so they hold
+    //! no report; `built` holds the lines of the record's outputs and of the laid files, which the record's
+    //! bound and the command line bound, and writes each capture's verdict as it decides it. A report that
+    //! cannot be written can end 2 behind the lines that were.
 
     use std::ffi::{OsStr, OsString};
     use std::fs::{File, OpenOptions};
@@ -971,16 +972,23 @@ mod formats {
         //! build-record=1
         //! source-revision=<the commit's full name>
         //! output=<name> executable-sha256=<digest> set-printed-by=<digest>
-        //! output=<name> executable-sha256=<digest> set-printed-by=<digest> because=it-prints-none
+        //! output=kestrike-owner executable-sha256=<digest> set-printed-by=<digest> because=it-prints-none
         //! format-set=1
         //! executable-sha256=<digest>
         //! family=<name> reads=<low>-<high> writes=<low>-<high>
         //! ```
         //!
+        //! The form holds two names, [`OWNER`] and [`INSPECTOR`], as the tool holds them: the line of the
+        //! output named `kestrike-owner` ends in `because=it-prints-none` and names, as the file whose
+        //! print is its set, the digest of the output named `kestrike-inspect`. The line of every other
+        //! output states no `because=` and names the output's own digest twice.
+        //!
         //! The word refuses a record whole, ahead of its first line, that is not of that form: a line that
         //! is no line of a record in its place; a revision that is not 40 or 64 lowercase hexadecimal
         //! digits; an output's name out of the names' order, and a name or a digest that two outputs share;
-        //! an output that takes another file's set with no `because=`, or states one for its own; a set
+        //! an output that takes another file's set with no `because=`, or states one for its own; an
+        //! output other than `kestrike-owner` that states a `because=`; a line of `kestrike-owner` that
+        //! states none, or that names another digest than that of the output `kestrike-inspect`; a set
         //! with no row, a second set of one digest, and a set that is the print of no output, which is one
         //! whose digest is no output's own with that output naming it as its print; and an output whose set
         //! the record does not hold. The sets are read by `print::entries`, with its three refusals.
@@ -1012,6 +1020,14 @@ mod formats {
         use sha2::{Digest, Sha256};
 
         use super::{USAGE, Verdict, entries, file, opened, verdicts};
+
+        /// The name of the output that prints no set, whose line of a record alone takes another file's
+        /// set: `OWNER` of the tool `build-record` (RECORD-FORM).
+        const OWNER: &str = "kestrike-owner";
+
+        /// The name of the output whose print stands in a record for the owner's file: `INSPECTOR` of
+        /// the tool `build-record` (RECORD-FORM).
+        const INSPECTOR: &str = "kestrike-inspect";
 
         /// One output line of a record.
         struct Output<'r> {
@@ -1099,10 +1115,21 @@ mod formats {
                         "line {number} states a digest that an earlier output holds"
                     ));
                 }
-                if !because && stated.own != stated.set {
-                    return Err(format!(
-                        "line {number} takes another file's set with no because="
-                    ));
+                // The names stand in their order, so the inspector's line stands ahead of the owner's.
+                let inspector = outputs.iter().find(|output| output.name == INSPECTOR);
+                let fault = if !because && stated.own != stated.set {
+                    Some("takes another file's set with no because=")
+                } else if stated.name != OWNER {
+                    because.then_some("states because= for an output other than kestrike-owner")
+                } else if !because {
+                    Some("gives kestrike-owner a set of its own print")
+                } else if inspector.is_none_or(|inspector| inspector.own != stated.set) {
+                    Some("takes the set of another file than kestrike-inspect")
+                } else {
+                    None
+                };
+                if let Some(fault) = fault {
+                    return Err(format!("line {number} {fault}"));
                 }
                 head += line.len() + 1;
                 outputs.push(stated);
