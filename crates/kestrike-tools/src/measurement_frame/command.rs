@@ -177,7 +177,8 @@ fn usage(help: &str) -> &str {
 /// verdict's block, with exit 1; a receipt that a clone with both commits wrote
 /// differs in its reasons, and `ticket` refuses it with exit 2. A Git that fails at a lookup, at
 /// the listing of a path's entry or at a read of a blob, with
-/// another end than its answer, ends the command as a fault. The caller
+/// another end than its answer or with an error reported beside it, ends the command as a fault.
+/// The caller
 /// trusts each file a campaign's references name: `report` and `ticket` open each such path their
 /// checks reach as the campaign gives it, a relative path under the process's working directory,
 /// following links. The caller trusts the parent directory of `report`'s `--output` path and each

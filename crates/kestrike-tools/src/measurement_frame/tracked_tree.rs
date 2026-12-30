@@ -170,6 +170,15 @@ pub(crate) fn tracked_tree(root: &Path) {
     planted(root, &environ());
 }
 
+/// `damaged` puts the bytes of the loose object `other` in the place of the loose object `id`, in
+/// the store of `root`, a scratch repository of the case's own that holds both as loose objects.
+/// Git then finds at `id` an object whose bytes have another id.
+pub(crate) fn damaged(root: &Path, id: &str, other: &str) {
+    let loose = |id: &str| root.join(".git/objects").join(&id[..2]).join(&id[2..]);
+    fs::remove_file(loose(id)).expect("the object's file is removed");
+    fs::copy(loose(other), loose(id)).expect("the other object's bytes take its place");
+}
+
 fn planted(root: &Path, environ: &Environ) {
     ran(root, environ, &["init", "--quiet"]);
     ran(root, environ, &["add", "--all"]);

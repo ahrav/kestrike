@@ -136,10 +136,13 @@ impl Sources {
 /// printed, as `resolved` states; it then lists the entry of `path` in the tree of the commit
 /// that lookup printed, with
 /// `ls-tree -z --full-tree <commit> -- :(literal)<path>`. An empty listing at exit 0 is the absent
-/// path. A listing that ends in any other way is a fault: Git lists nothing, at exit 1, below a
-/// tree it cannot read, so a failed listing shows nothing about the path. The frame so reads Git's
-/// answer and not its failure, and it reads the path of the commit it first resolved: a name that
-/// moves or goes between the starts changes nothing of the read. The listing starts without the
+/// path. A listing that ends in any other way, or beside which Git reports an error, is a fault:
+/// Git lists nothing, at exit 1, below a tree it cannot read, so a failed listing shows nothing
+/// about the path. The frame so reads Git's answer and not its failure, and it reads the path of
+/// the commit it first resolved: a name that moves or goes between the starts changes nothing of
+/// the read. An error that Git reports beside exit 0 or exit 1 of a lookup, of the listing or of a
+/// `cat-file` start, a line of its standard error that [`reported`] gives, ends the read as a
+/// fault, with the one line apart that `parsed` states. The listing starts without the
 /// variables of [`git::PATHSPEC_MODES`]: in the literal mode Git reads the magic `:(literal)` as
 /// part of the path's name and lists nothing for a path that stands.
 ///
@@ -156,8 +159,9 @@ impl Sources {
 /// # Errors
 ///
 /// Refusals: `revision '<revision>' names no commit of this repository` for an empty `revision`,
-/// ahead of any start of Git, for one whose lookup Git answers with exit 1, at either start of a
-/// name that holds a colon, and for one whose
+/// ahead of any start of Git, for one whose lookup Git answers with exit 1 and no reported error
+/// but the line of an object of another kind, at either start of a name that holds a colon, and
+/// for one whose
 /// lookup prints anything but one full object id; and, for the blob, `<path> at <revision> is no
 /// readable blob` for an entry of another kind than a blob, as a tree and a submodule's commit
 /// are, for a `cat-file -t` that exits 1 or prints another kind, and for a `cat-file -s` that
@@ -166,7 +170,8 @@ impl Sources {
 ///
 /// Faults: a lookup that ends in any other way than exit 0 or exit 1, a listing that ends in any
 /// other way than exit 0, and a `cat-file` start that ends in any other way than exit 0 or exit
-/// 1, a signal among them, each with the command, `<revision>:<path>` or the lookup, Git's status
+/// 1, a signal among them, and each of the three beside whose exit 0 or exit 1 Git reports an
+/// error, each with the command, `<revision>:<path>` or the lookup, Git's status
 /// and its standard error; a Git that does not start, or whose output cannot be waited for; an
 /// environment of `sources`
 /// that holds a name Git cannot be given; a `revision` that cannot be encoded as an argument and,
@@ -229,7 +234,8 @@ pub fn own_commit(sources: &Sources, id: &Text) -> Result<(), Refusal> {
 /// than with exit 0; three times for an entry that `cat-file -t` does not read as a blob, by its
 /// exit or by its print; twice for a path the commit lacks, for an entry of another kind than a
 /// blob, for a listing off its form and for a listing that fails; once for a nonempty `revision`
-/// that [`own_commit`] refuses or whose lookup fails; and not at all for an empty one.
+/// that [`own_commit`] refuses or whose lookup fails; and not at all for an empty one. A start
+/// beside which Git reports an error is the read's last.
 ///
 /// # Errors
 ///
@@ -255,13 +261,19 @@ fn unnamed(revision: &Text) -> Refusal {
 /// `parsed` is Git's answer to `rev-parse --verify --quiet --end-of-options <lookup>`, for which
 /// Git takes exactly one name: what Git prints, without the white space at both ends, for exit 0,
 /// and `None` for exit 1, Git's negative answer. `lookup` is encoded once. `named` is the lookup
-/// as the caller of the read wrote it, which the fault of a failed Git shows.
+/// as the caller of the read wrote it, which the fault of a failed Git shows. The lookup starts
+/// under `LC_ALL=C`, in the environment of [`unredirected`].
 ///
 /// # Errors
 ///
 /// A `lookup` that cannot be encoded as an argument is a fault ahead of any start. Any end of Git
 /// other than exit 0 and exit 1, a signal among them, is a fault that carries Git's status and its
-/// standard error, so a failing Git does not read as an absent commit.
+/// standard error, so a failing Git does not read as an absent commit. An error that Git reports
+/// beside exit 0 or exit 1, a line of its standard error that [`reported`] gives, is that fault
+/// with that exit: Git ends the lookup of a commit object whose bytes are another's with exit 1
+/// and `error: hash mismatch <id>`, and a search by a message that passed such a commit with exit
+/// 0, an older commit's id and that line. One line beside exit 1 is Git's negative answer and no
+/// error, as [`other_kind`] reads it; a second reported line beside it is a fault.
 fn parsed(sources: &Sources, lookup: &Text, named: &Text) -> Result<Option<Vec<u8>>, Refusal> {
     let name = argument(lookup)?;
     let done = shown(
@@ -269,16 +281,70 @@ fn parsed(sources: &Sources, lookup: &Text, named: &Text) -> Result<Option<Vec<u
         &["rev-parse", "--verify", "--quiet", "--end-of-options"],
         &[name.as_os_str()],
     )?;
-    match done.status.code() {
-        Some(0) => Ok(Some(stripped(&done.stdout).to_vec())),
-        Some(1) => Ok(None),
-        _ => Err(failed("rev-parse", named, &done)),
+    if done.status.code() == Some(1) && other_kind(&done.stderr, name.as_bytes()) {
+        return Ok(None);
+    }
+    let printed = answered("rev-parse", named, &done)?;
+    Ok(printed.then(|| stripped(&done.stdout).to_vec()))
+}
+
+/// `told` is each line of `words`, the standard error of a Git child, that [`reported`] reads as
+/// an error of Git, in the order Git wrote them. Each line is handed to `reported` by itself, so
+/// the rule for such a line stays that function's.
+fn told(words: &[u8]) -> impl Iterator<Item = String> + '_ {
+    words.split(|&byte| byte == b'\n').filter_map(reported)
+}
+
+/// `other_kind` holds where the one error that Git reported in `words` is its line for a readable
+/// object of another kind than a commit at `lookup`, the name Git was given:
+/// `error: <lookup>: expected commit type, but the object dereferences to <kind> type`, with the
+/// kind `tree` or `blob`. Git writes it beside exit 1 for the id of a tree or a blob and for a tag
+/// that ends at one, under `--quiet` as well, and it peels a tag before it compares, so no other
+/// kind stands there. The line of another name, as Git writes for an inner expression of
+/// `lookup`, is none of these.
+fn other_kind(words: &[u8], lookup: &[u8]) -> bool {
+    let mut errors = told(words);
+    let (Some(line), None) = (errors.next(), errors.next()) else {
+        return false;
+    };
+    ["tree", "blob"].iter().any(|kind| {
+        let whole = [
+            b"error: ".as_slice(),
+            lookup,
+            b": expected commit type, but the object dereferences to ",
+            kind.as_bytes(),
+            b" type",
+        ]
+        .concat();
+        line == String::from_utf8_lossy(&whole)
+    })
+}
+
+/// `answered` reads the end of a Git child for which exit 0 is an answer and exit 1 the negative
+/// answer: `Ok(true)` for exit 0 and `Ok(false)` for exit 1, each where Git reported no error.
+/// `command` and `named` are the words of [`failed`].
+///
+/// # Errors
+///
+/// Any other end, a signal among them, is the fault of [`failed`], and so is exit 0 or exit 1
+/// beside a line of standard error that [`reported`] gives: Git then supplied no answer that the
+/// frame takes.
+fn answered(command: &str, named: &Text, done: &Output) -> Result<bool, Refusal> {
+    let answer = match done.status.code() {
+        Some(0) => true,
+        Some(1) => false,
+        _ => return Err(failed(command, named, done)),
+    };
+    match told(&done.stderr).next() {
+        Some(_) => Err(failed(command, named, done)),
+        None => Ok(answer),
     }
 }
 
 /// `failed` is the fault of a Git child that ended in another way than the ends its caller reads
-/// as answers: the command's words, `named`, which is the lookup or `<revision>:<path>` as the
-/// caller of the read wrote it, Git's status, a signal's number negated, and Git's standard error.
+/// as answers, or that reported an error beside such an end: the command's words, `named`, which
+/// is the lookup or `<revision>:<path>` as the caller of the read wrote it, Git's status, a
+/// signal's number negated, and Git's standard error.
 fn failed(command: &str, named: &Text, done: &Output) -> Refusal {
     Refusal::fault(text!(
         "git ",
@@ -358,7 +424,7 @@ fn blob_at(
         &["ls-tree", "-z", "--full-tree"],
         &[commit.as_os_str(), OsStr::new("--"), spec.as_os_str()],
     )?;
-    if listing.status.code() != Some(0) {
+    if !answered("ls-tree", &named, &listing)? {
         return Err(failed("ls-tree", &named, &listing));
     }
     if listing.stdout.is_empty() {
@@ -380,16 +446,12 @@ fn blob_at(
     }
     let blob = OsStr::new(id);
     let kind = shown(sources, &["cat-file", "-t"], &[blob])?;
-    match kind.status.code() {
-        Some(0) if stripped(&kind.stdout) == b"blob" => {}
-        Some(0 | 1) => return Err(at(" is no readable blob")),
-        _ => return Err(failed("cat-file -t", &named, &kind)),
+    if !answered("cat-file -t", &named, &kind)? || stripped(&kind.stdout) != b"blob" {
+        return Err(at(" is no readable blob"));
     }
     let sized = shown(sources, &["cat-file", "-s"], &[blob])?;
-    match sized.status.code() {
-        Some(0) => {}
-        Some(1) => return Err(at(" is no readable blob")),
-        _ => return Err(failed("cat-file -s", &named, &sized)),
+    if !answered("cat-file -s", &named, &sized)? {
+        return Err(at(" is no readable blob"));
     }
     let size_fault = |tail: &str| {
         Refusal::fault(text!(
@@ -411,10 +473,8 @@ fn blob_at(
         return Err(at(&format!(" exceeds {} bytes", sources.blob_limit)));
     }
     let read = shown(sources, &["cat-file", "blob"], &[blob])?;
-    match read.status.code() {
-        Some(0) => {}
-        Some(1) => return Err(at(" cannot be read")),
-        _ => return Err(failed("cat-file blob", &named, &read)),
+    if !answered("cat-file blob", &named, &read)? {
+        return Err(at(" cannot be read"));
     }
     let held = Integer::from(read.stdout.len());
     if held != size {
@@ -492,8 +552,8 @@ pub fn prior_log(sources: &Sources, base: &Text) -> Result<Option<Value>, Refusa
 /// `git --no-replace-objects -c core.useReplaceRefs=false --no-optional-locks -C <root> ls-files -z`,
 /// run by [`command_within`] under the limit of `sources`, in the caller's working directory and in
 /// the environment of [`unredirected`], so it lists the index of the repository Git finds from the
-/// root and a trace that the caller set writes nothing beside the listing, and with `LC_ALL=C`,
-/// under which Git writes the words `error:` and `fatal:` in English. The flag and [`STORED`]
+/// root, a trace that the caller set writes nothing beside the listing, and Git writes the words
+/// `error:` and `fatal:` in English. The flag and [`STORED`]
 /// make Git read each object as the repository stores it, as the reads of a blob do. Until
 /// the call returns, the caller keeps the conditions of [`output_within`](super::child): the call is
 /// the child's only waiter, and SIGCHLD stays at its default disposition or at a handler, with
@@ -535,8 +595,7 @@ pub fn tracked(sources: &mut Sources) -> Result<Arc<Tracked>, Refusal> {
     environ::check(&sources.environ).map_err(|error| unlisted(Text::from(error.to_string())))?;
     startable(OsStr::new("git"))?;
     let limit = sources.limit;
-    let mut environ = unredirected(sources);
-    environ::set(&mut environ, "LC_ALL", "C".into());
+    let environ = unredirected(sources);
     let done = match command_within(&environ, &args, limit)? {
         Ended::Exited(done) => done,
         Ended::Unstarted(error) => return Err(unlisted(Text::from(error.to_string()))),
@@ -619,13 +678,14 @@ pub(super) fn lossy(bytes: &[u8]) -> Text {
 
 /// `unredirected` is the environment that each Git child of the frame starts from: that of
 /// `sources` without the variables of [`git::REPOSITORY_VARIABLES`] and without each variable whose
-/// name opens with `GIT_TRACE`, and with the three targets of [`UNTRACED`] set to `0`. A Git child
-/// that keeps a variable of the first list reads the repository, work tree, index or object store
-/// it names in place of the one it finds from its `-C` directory. A trace that the caller set
-/// writes on the child's standard error, where the name of a directory can put a line that opens
-/// with `error:`, and the frame reads that stream for Git's errors. The listing of a path's entry
-/// starts in this environment without the variables of [`git::PATHSPEC_MODES`], and the listing of
-/// the tracked files in it with `LC_ALL=C`.
+/// name opens with `GIT_TRACE`, with the three targets of [`UNTRACED`] set to `0`, and with
+/// `LC_ALL=C`. A Git child that keeps a variable of the first list reads the repository, work
+/// tree, index or object store it names in place of the one it finds from its `-C` directory. A
+/// trace that the caller set writes on the child's standard error, where the name of a directory
+/// can put a line that opens with `error:`, and the frame reads that stream for Git's errors.
+/// Under `LC_ALL=C` Git writes the words `error:` and `fatal:` in English, which each read of
+/// that stream takes. The listing of a path's entry starts in this environment without the
+/// variables of [`git::PATHSPEC_MODES`].
 fn unredirected(sources: &Sources) -> Environ {
     let mut own = sources.environ.clone();
     for name in git::REPOSITORY_VARIABLES {
@@ -635,6 +695,7 @@ fn unredirected(sources: &Sources) -> Environ {
     for target in UNTRACED {
         environ::set(&mut own, target, "0".into());
     }
+    environ::set(&mut own, "LC_ALL", "C".into());
     own
 }
 

@@ -73,8 +73,15 @@
 //! commit REV resolves to holds no entry at the log's path. The log is read at the commit that REV
 //! first resolved to, so a branch or a tag that moves or goes while `check` runs changes nothing
 //! of the comparison. A Git that fails at the lookup, at the listing or at a read of the blob,
-//! with another end than its answer, ends `check` with exit 2 and no comparison skipped: a tree
-//! that Git cannot read on the way to the log is such a failure, and no base without a log.
+//! with another end than its answer or with an error reported beside it, ends `check` with exit 2
+//! and no comparison skipped: a tree that Git cannot read on the way to the log is such a
+//! failure, and no base without a log.
+//!
+//! The frame holds each reply of Git to the form Git writes and takes no answer from a reply
+//! beside which Git reports an error: such an error ends a read of a commit or of a blob as a
+//! fault, and the listing of the tracked files as its refusal. The frame verifies the object
+//! store and the index no further than the Git commands it starts do, so a store or an index
+//! written off Git's form that Git reads without a word is outside what the frame claims.
 //!
 //! A producer source, and a campaign source that names a path and a symbol, must resolve to a
 //! declaration in the repository. For a Rust file, `crates/source-anchors` lists its items, named

@@ -788,22 +788,35 @@ fn check_reads_its_base_s_log_at_a_tag_s_id_its_name_a_branch_and_head() {
     }
 }
 
-/// `check --base` refuses a base that names a path in a commit, and takes one that names a commit
-/// by its message. The tree's commit holds the log and the files `notes` and `notes^{commit}`,
-/// for which Git's one lookup of `HEAD:notes^{commit}` prints a blob's id. `check --base
+/// `check --base` refuses a base that names a path in a commit, and reads the log of a base that
+/// names a commit by its message. The tree's first commit holds the rewritten log of the recorded
+/// row `a base with a rewritten log` and the files `notes` and `notes^{commit}`, for which Git's
+/// one lookup of `HEAD:notes^{commit}` prints a blob's id; `HEAD` is a second commit, which holds
+/// the inputs' log under a message that the searched text does not match. `check --base
 /// HEAD:notes` exits 2 with the refusal of a revision that names no commit and prints no open
-/// list; `check --base` with `:/` and the commit's message replays the recorded row of a base
-/// with the log. That rejects a check that takes the printed id for the commit, reads no log at
-/// it and skips its comparison.
+/// list. `check --base` with `:/` and the first commit's message gives the recorded refusal of
+/// the rewritten row, and `check --base HEAD` replays the recorded row of a base with the log.
+/// That rejects a check that takes the printed id for the commit, reads no log at it and skips
+/// its comparison, one that skips the comparison at a base found by a message, and one that
+/// reads `HEAD` for such a base.
 #[test]
 fn check_refuses_a_base_that_names_a_path_in_a_commit() {
     let name = "a base with the log";
+    let rewritten = match row("a base with a rewritten log").get("committed") {
+        Some(Value::String(rewritten)) => rewritten.to_string(),
+        other => panic!("the row holds its committed log, not {other:?}"),
+    };
     let tree = tree(&[
-        (LOG, input("log").as_bytes()),
+        (LOG, rewritten.as_bytes()),
         ("notes", b"notes\n"),
         ("notes^{commit}", b"other\n"),
     ]);
-    commit(tree.root(), name);
+    let found = "Hold a rewritten log";
+    let base = commit(tree.root(), found);
+    let head = tree.root().join(LOG);
+    std::fs::remove_file(&head).expect("the committed log is removed");
+    written(&head, input("log").as_bytes());
+    assert_ne!(commit(tree.root(), name), base);
     let mut sources = tree.sources();
     let inputs = Inputs::of(row(name));
     let args = recorded_args(row(name), &inputs.path(), "HEAD:notes");
@@ -817,7 +830,66 @@ fn check_refuses_a_base_that_names_a_path_in_a_commit() {
                 .to_owned(),
         }
     );
-    replayed(name, &mut sources, &format!(":/{name}"));
+    replayed(
+        "a base with a rewritten log",
+        &mut sources,
+        &format!(":/{found}"),
+    );
+    replayed(name, &mut sources, "HEAD");
+}
+
+/// `check --base` ends as a fault at a base that a search by a message finds past a damaged
+/// commit. Two tips hold one message, and the newer's object file, in the case's own store, holds
+/// a third commit's bytes: the fixture's own Git ends the search with exit 0, the older commit's
+/// id and an error on its standard error. `check` exits 2 with the refusal line that holds that
+/// status and those words, and prints no open list. That rejects a check that takes the id
+/// beside the error and compares the older commit's log.
+#[test]
+fn check_ends_as_a_fault_at_a_base_found_by_a_message_past_a_damaged_commit() {
+    use crate::measurement_frame::tracked_tree::{answer, damaged, environ, git, output};
+    let row = row("a base with the log");
+    let tree = tree(&[(LOG, input("log").as_bytes())]);
+    let root = tree.root();
+    let message = "One message of two tips";
+    let older = commit(root, message);
+    git(root, &["branch", "side"]);
+    written(&root.join("newer"), b"newer\n");
+    let newer = commit(root, message);
+    assert_ne!(newer, older);
+    let identity = ["-c", "user.name=case", "-c", "user.email=case@example.com"];
+    let kept = format!("{older}^{{tree}}");
+    let made = ["commit-tree", "-m", "Another message", kept.as_str()];
+    let third = answer(root, &[&identity[..], &made[..]].concat());
+    damaged(root, &newer, &third);
+    let base = format!(":/{message}");
+    let lookup = [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        base.as_str(),
+    ];
+    let searched = output(root, &environ(), &lookup);
+    assert!(
+        searched.status.code() == Some(0)
+            && String::from_utf8_lossy(&searched.stdout).trim() == older
+            && !searched.stderr.is_empty(),
+        "Git prints the older commit at exit 0 and reports an error: {searched:?}"
+    );
+    let mut sources = tree.sources();
+    let inputs = Inputs::of(row);
+    let found = ran(&recorded_args(row, &inputs.path(), &base), &mut sources);
+    assert_eq!(
+        found,
+        Ran {
+            exit: 2,
+            out: String::new(),
+            err: format!(
+                "measurement-frame: refused: git rev-parse of '{base}' exited 0: {}\n",
+                String::from_utf8_lossy(&searched.stderr).trim()
+            ),
+        }
+    );
 }
 
 /// `check --base` ends as a fault at a base below which Git cannot read a tree. The tree's first

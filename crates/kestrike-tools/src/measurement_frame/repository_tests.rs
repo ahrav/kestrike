@@ -12,8 +12,8 @@ use crate::hit_gate::Kind;
 use crate::hit_gate::test_support::top;
 use crate::measurement_frame::test_support::shell_word;
 use crate::measurement_frame::tracked_tree::{
-    annotated, answer, commit, environ, fed, git, git_stand_in, isolated, output, real_git,
-    refused, repository, repository_in, sources, starts, tracked_tree, unread,
+    annotated, answer, commit, damaged, environ, fed, git, git_stand_in, isolated, output,
+    real_git, refused, repository, repository_in, sources, starts, tracked_tree, unread,
 };
 use crate::paths::tests::Scratch;
 use crate::restart::{Start, started_again};
@@ -2337,6 +2337,259 @@ fn each_git_child_of_the_frame_starts_without_the_caller_s_trace_settings() {
     let read = held_show(&reader, &own, &Text::from("one.rs"));
     let listed = tracked(&mut reader);
     assert_eq!(starts(&seen), ["unset unset 0 0 0"; 6]);
+    assert_eq!(read, Ok(Some(b"one\n".to_vec())));
+    assert_eq!(
+        names(&listed.expect("the root's index is listed"), ""),
+        BTreeSet::from([Text::from("one.rs")])
+    );
+}
+
+/// A commit object that holds another commit's bytes is a fault of each read and no absent commit.
+/// Behind the case's last honest read, the second commit's object file in the case's own store
+/// takes the first commit's bytes. The fixture's own Git ends the lookup of `<id>^{commit}` with
+/// exit 1, prints nothing and reports an error, and `own_commit`, `held_show`, `git_show` and
+/// `prior_log` at that id each return the fault with that status and those words. The first
+/// commit still passes. That rejects a reader that takes exit 1 as the negative answer whatever
+/// Git reported, under which a damaged store writes `names no commit` into a receipt.
+#[test]
+fn a_commit_object_that_holds_another_commit_s_bytes_is_a_fault_of_each_read() {
+    let ids = Tagged::new("damaged-commit");
+    let root = &ids.scratch.0;
+    let reader = sources(root);
+    let path = Text::from("verification/measurement/revisions.json");
+    let first = Text::from(ids.first.as_str());
+    let second = Text::from(ids.second.as_str());
+    assert_eq!(own_commit(&reader, &second), Ok(()));
+    damaged(root, &ids.second, &ids.first);
+    let lookup = format!("{second}^{{commit}}");
+    let looked = output(
+        root,
+        &environ(),
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            lookup.as_str(),
+        ],
+    );
+    assert!(
+        looked.status.code() == Some(1)
+            && looked.stdout.is_empty()
+            && reported(&looked.stderr).is_some(),
+        "Git ends the lookup with exit 1, prints nothing and reports an error: {looked:?}"
+    );
+    let fault = (
+        Kind::Fault,
+        format!(
+            "git rev-parse of '{lookup}' exited 1: {}",
+            String::from_utf8_lossy(&looked.stderr).trim()
+        ),
+    );
+    assert_eq!(refused(own_commit(&reader, &second)), fault);
+    assert_eq!(refused(held_show(&reader, &second, &path)), fault);
+    assert_eq!(refused(git_show(&reader, &second, &path)), fault);
+    assert_eq!(refused(prior_log(&reader, &second)), fault);
+    assert_eq!(own_commit(&reader, &first), Ok(()));
+}
+
+/// An error that Git reports beside a lookup's exit is a fault, and a line of another kind is
+/// none. The stand-in ends the commit lookup with exit 1 behind a line that opens with `error:`
+/// and then with `fatal:`: each read returns the fault with exit 1 and the line, and the lookup
+/// is its only start. Git's one line for a readable object of another kind, for the lookup that
+/// Git was given, is the refusal of a revision that names no commit, also behind a line of
+/// another kind; that line beside a second error, and the same words for another lookup, are
+/// faults that carry the whole standard error. A `warning:` line beside exit 1 is the refusal.
+/// With exit 0, a full id and an `error:` line the read is the fault and the id is not taken,
+/// and with exit 0, the id and a `warning:` line the id is taken. That rejects a reader that
+/// takes each exit whatever Git reported, one with no exception for an object of another kind,
+/// one that refuses any standard error, and one that takes the kind's line for any name.
+#[test]
+fn an_error_that_git_reports_beside_a_lookup_s_exit_is_a_fault_and_a_warning_is_none() {
+    let ids = Tagged::new("reported-lookup");
+    let path = Text::from("verification/measurement/revisions.json");
+    let second = Text::from(ids.second.as_str());
+    let named = format!("{second}^{{commit}}");
+    let kind = |lookup: &str| {
+        format!("error: {lookup}: expected commit type, but the object dereferences to tree type")
+    };
+    let (own, other) = (kind(&named), kind("other^{commit}"));
+    let (own, other) = (own.as_str(), other.as_str());
+    let unnamed = (
+        Kind::Refused,
+        format!("revision '{second}' names no commit of this repository"),
+    );
+    let fault = |exit: u8, words: &str| {
+        (
+            Kind::Fault,
+            format!("git rev-parse of '{named}' exited {exit}: {words}"),
+        )
+    };
+    let said = |printed: &str, lines: &[&str], exit: u8| {
+        let lines: Vec<String> = lines.iter().map(shell_word).collect();
+        format!(
+            "*\"^{{commit}}\") {printed} printf '%s\\n' {} >&2; exit {exit};;",
+            lines.join(" ")
+        )
+    };
+    let both = format!("{own}\nerror: broken");
+    let rows: [(&[&str], (Kind, String)); 7] = [
+        (&["error: broken"], fault(1, "error: broken")),
+        (&["fatal: broken"], fault(1, "fatal: broken")),
+        (&[own], unnamed.clone()),
+        (&["hint: a line of another kind", own], unnamed.clone()),
+        (&[own, "error: broken"], fault(1, &both)),
+        (&[other], fault(1, other)),
+        (&["warning: a line that reports no error"], unnamed.clone()),
+    ];
+    for (lines, expected) in rows {
+        let bin = Scratch::new("reported-lookup-bin");
+        let (reader, log) = ids.watched(&bin, &said("", lines, 1));
+        assert_eq!(refused(own_commit(&reader, &second)), expected, "{lines:?}");
+        assert_eq!(
+            refused(held_show(&reader, &second, &path)),
+            expected,
+            "{lines:?}"
+        );
+        assert_eq!(
+            refused(git_show(&reader, &second, &path)),
+            expected,
+            "{lines:?}"
+        );
+        assert_eq!(refused(prior_log(&reader, &second)), expected, "{lines:?}");
+        assert_eq!(logged(&log), vec![ids.lookup(&ids.second); 4], "{lines:?}");
+    }
+    let printed = format!("printf '%s\\n' {second};");
+    let bin = Scratch::new("reported-lookup-bin");
+    let lines = ["error: hash mismatch 1234"];
+    let (reader, log) = ids.watched(&bin, &said(&printed, &lines, 0));
+    let expected = fault(0, "error: hash mismatch 1234");
+    assert_eq!(refused(own_commit(&reader, &second)), expected);
+    assert_eq!(refused(held_show(&reader, &second, &path)), expected);
+    assert_eq!(refused(git_show(&reader, &second, &path)), expected);
+    assert_eq!(refused(prior_log(&reader, &second)), expected);
+    assert_eq!(
+        logged(&log),
+        vec![ids.lookup(&ids.second); 4],
+        "the id beside the error is not taken, so no listing starts"
+    );
+    let bin = Scratch::new("reported-lookup-bin");
+    let lines = ["warning: a line that reports no error"];
+    let (reader, _) = ids.watched(&bin, &said(&printed, &lines, 0));
+    assert_eq!(own_commit(&reader, &second), Ok(()));
+    assert_eq!(
+        held_show(&reader, &second, &path),
+        Ok(Some(committed_log()))
+    );
+    assert_eq!(prior_log(&reader, &second), Ok(Some(parsed_log())));
+}
+
+/// An error that Git reports beside the listing's exit 0, or beside exit 0 or exit 1 of a
+/// `cat-file` start, is a fault, and that start is the read's last. At the listing and at each
+/// `cat-file` start in turn the stand-in runs the real Git, so the reply has its whole form, and
+/// then writes a line that opens with `error:` at exit 0: the read is the fault with the
+/// command, exit 0 and the line, and no later start follows. The same reply beside a `warning:`
+/// line reads the blob. An empty listing at exit 0 beside a `fatal:` line is the fault and no
+/// absent path. Exit 1 of each `cat-file` start beside an `error:` line is the fault, and beside
+/// a `warning:` line the entry's standing refusal. That rejects a reader that takes a reply of
+/// whole form whatever Git reported beside it, and one that refuses any standard error.
+#[test]
+fn an_error_that_git_reports_beside_the_listing_or_a_cat_file_end_is_a_fault_and_that_start_the_last()
+ {
+    let scratch = repository("reported-read", &[("file", b"bytes\n")]);
+    commit(&scratch.0, "Hold one file");
+    let head = Text::from("HEAD");
+    let file = Text::from("file");
+    let real = shell_word(real_git());
+    let read = |answers: &str| {
+        let bin = Scratch::new("reported-read-bin");
+        let log = bin.0.join("git.log");
+        let reader = Sources::new(
+            scratch.0.clone(),
+            scratch.0.clone(),
+            git_stand_in(&bin.0, &log, answers),
+        );
+        (git_show(&reader, &head, &file), logged(&log))
+    };
+    let commands = ["ls-tree", "cat-file -t", "cat-file -s", "cat-file blob"];
+    for (at, command) in commands.into_iter().enumerate() {
+        let beside =
+            |line: &str| format!("*\"{command}\"*) {real} \"$@\"; echo '{line}' >&2; exit 0;;");
+        let (found, starts) = read(&beside("error: late"));
+        assert_eq!(
+            refused(found),
+            (
+                Kind::Fault,
+                format!("git {command} of 'HEAD:file' exited 0: error: late")
+            ),
+            "{command}"
+        );
+        assert_eq!(starts.len(), at + 2, "{command}: {starts:?}");
+        assert!(
+            starts[at + 1].contains(command),
+            "the start that reported the error is the last: {starts:?}"
+        );
+        let (found, starts) = read(&beside("warning: slow"));
+        assert_eq!(found, Ok(Some(b"bytes\n".to_vec())), "{command}");
+        assert_eq!(starts.len(), 5, "{command}: {starts:?}");
+    }
+    let (found, starts) = read("*\"ls-tree\"*) echo 'fatal: late' >&2; exit 0;;");
+    assert_eq!(
+        refused(found),
+        (
+            Kind::Fault,
+            "git ls-tree of 'HEAD:file' exited 0: fatal: late".to_owned()
+        )
+    );
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    let tails = [
+        " is no readable blob",
+        " is no readable blob",
+        " cannot be read",
+    ];
+    for (at, (command, tail)) in commands[1..].iter().zip(tails).enumerate() {
+        let ended = |line: &str| format!("*\"{command}\"*) echo '{line}' >&2; exit 1;;");
+        let (found, starts) = read(&ended("error: late"));
+        assert_eq!(
+            refused(found),
+            (
+                Kind::Fault,
+                format!("git {command} of 'HEAD:file' exited 1: error: late")
+            ),
+            "{command}"
+        );
+        assert_eq!(starts.len(), at + 3, "{command}: {starts:?}");
+        let (found, _) = read(&ended("warning: slow"));
+        assert_eq!(
+            refused(found),
+            (Kind::Refused, format!("file at HEAD{tail}")),
+            "{command}"
+        );
+    }
+}
+
+/// Each Git child whose standard error the frame reads starts under the C locale, in which Git
+/// writes the words `error:` and `fatal:` in English. The `Sources` hold `LC_ALL=de_DE.UTF-8`,
+/// and the reads run through a stand-in that records its own `LC_ALL` at every start and then
+/// runs Git: each of the six starts, the lookup, the listing, the three `cat-file` starts and
+/// `ls-files`, records `C`. That rejects a lookup, a listing of an entry or a `cat-file` started
+/// in the caller's locale, whose translated error would pass as no error.
+#[test]
+fn each_git_child_whose_standard_error_is_read_starts_under_the_c_locale() {
+    let scratch = repository("read-locale", &[("one.rs", b"one\n")]);
+    let own = Text::from(commit(&scratch.0, "Hold one file"));
+    let bin = Scratch::new("read-locale-bin");
+    let (log, seen) = (bin.0.join("git.log"), bin.0.join("seen"));
+    let answers = format!(
+        "*) printf '%s\\n' \"${{LC_ALL-unset}}\" >> {};;",
+        shell_word(&seen)
+    );
+    let mut environ = git_stand_in(&bin.0, &log, &answers);
+    crate::environ::set(&mut environ, "LC_ALL", "de_DE.UTF-8".into());
+    let mut reader = Sources::new(scratch.0.clone(), scratch.0.clone(), environ);
+    let read = held_show(&reader, &own, &Text::from("one.rs"));
+    let listed = tracked(&mut reader);
+    assert_eq!(starts(&seen), ["C"; 6]);
     assert_eq!(read, Ok(Some(b"one\n".to_vec())));
     assert_eq!(
         names(&listed.expect("the root's index is listed"), ""),
