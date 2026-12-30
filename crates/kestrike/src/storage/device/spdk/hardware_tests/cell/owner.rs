@@ -30,7 +30,7 @@ use crate::storage::volume_fixture::fenced;
 use crate::storage::warm_cycle::{Captured, Rig, RigVolume, warmed};
 use crate::storage::{
     BufferArena, CpuSet, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, MetadataOutcome, PlacementConfig,
-    Platform, QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Storage, StorageConfig,
+    QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Storage, StorageConfig,
     ValidatedBufferConfig, WarmSource,
 };
 
@@ -445,9 +445,9 @@ impl Shape {
         volume.metadata_commands = values.metadata_commands;
         super::binding::joined(&mut volume, values.write_join)?;
         if let Some(parts) = self.record.as_ref().and_then(Record::parts) {
-            volume.payload_parts = parts;
+            super::binding::parted(&mut volume, parts);
         }
-        (volume.best_fit, volume.hold_full) = (values.best_fit, values.hold_full);
+        super::binding::fitted(&mut volume, values.best_fit, values.hold_full);
         if values.kept_tails {
             volume.kept_bytes = values.kept_bytes;
         }
@@ -534,7 +534,7 @@ impl Shape {
             format!("storage: {:?}", crate::storage::InitError::Envelope(error))
         })?;
         let validated = match values.kept_tails {
-            true => crate::host::plan::keeping(config, validated, &index, total).1,
+            true => super::binding::kept(config, validated, &index, total),
             false => validated,
         };
         Ok((layout, validated, index))
@@ -1780,10 +1780,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     })();
     match attempt {
         Ok(tenure) => {
-            if let Err(unlocked) = rig.arena().platform().lock_program() {
-                let line = format_args!("cell: the program's pages stay unlocked: {unlocked}");
-                super::said::said(line);
-            }
+            super::binding::lock_program(rig.arena());
             (record, Some(tenure))
         }
         Err(refused) => {
