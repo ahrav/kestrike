@@ -847,6 +847,9 @@ fn a_frame_scanned_from_its_own_packed_datagram_is_parsed_once() {
 /// The tag field of a sealed frame starts where its authenticated bytes end.
 const TAG_AT: usize = super::frame::AUTHENTICATED_LEN;
 
+/// The sequences a session's replay window holds under these scenes' caps: a request's fragments and 1,024 frames beside them, 17 words.
+const REPLAY: u64 = 1_088;
+
 /// A frame sent twice in one datagram is served once: the copy is refused by the session replay window as a
 /// duplicate and counts under `Session` in the packed frame account.
 #[test]
@@ -1499,7 +1502,7 @@ fn a_pending_put_data_group_and_a_stranger_between_packed_datagrams_keep_their_h
         // A group taken at the stranger's datagram would admit the fragment first and leave both hits outside
         // the replay window.
         let header = Header {
-            sequence: hits[1].sequence + 128,
+            sequence: hits[1].sequence + REPLAY,
             ..header
         };
         items.push(Item::Lone(1, scene.sealed(1, &header, &body, |_| {})));
@@ -1516,13 +1519,13 @@ fn a_pending_put_data_group_and_a_stranger_between_packed_datagrams_keep_their_h
     assert_eq!((lone.get_frames, lone.reads), (4, 4));
 }
 
-/// The frames of the replay window list from peer 1: a PUT DATA fragment at sequence `d` and GETs at `d + 127` and
-/// `d + 128`, the fragment first or last.
+/// The frames of the replay window list from peer 1: a PUT DATA fragment at sequence `d` and GETs at
+/// `d + REPLAY - 1` and `d + REPLAY`, the fragment first or last.
 fn across_the_window(fragment_first: bool) -> impl Fn(&mut Scene<'_, '_>) -> Vec<Item> {
     move |scene| {
         let (header, body) = scene.fragment(request(3, 1), 7, &[0x3C; 100], 0);
         let mut items = vec![Item::Lone(1, scene.sealed(1, &header, &body, |_| {}))];
-        for (slot, ahead) in [(0, 127), (1, 128)] {
+        for (slot, ahead) in [(0, REPLAY - 1), (1, REPLAY)] {
             let get = Header {
                 sequence: header.sequence + ahead,
                 ..scene.get(1, request(slot, 1), 1)
@@ -1537,12 +1540,12 @@ fn across_the_window(fragment_first: bool) -> impl Fn(&mut Scene<'_, '_>) -> Vec
 }
 
 /// The check that takes a pending PUT DATA group before a frame that would age it out runs before each frame with
-/// that frame's own sequence. Under the session's replay window of 128 sequences, a fragment at sequence `d` waits
-/// in its group while GETs at `d + 127` and `d + 128` follow it: the first leaves the fragment inside the window,
+/// that frame's own sequence. Under the session's replay window of `REPLAY` sequences, a fragment at sequence `d` waits
+/// in its group while GETs at `d + REPLAY - 1` and `d + REPLAY` follow it: the first leaves the fragment inside the window,
 /// and the group is taken before the second, so the session admits the fragment and counts nothing stale, in every
 /// partition. A check that read a packed datagram's first sequence would admit both GETs first and refuse the
 /// fragment as stale. The control delivers the fragment after both GETs, where the session refuses it as stale:
-/// the window is 128 sequences wide.
+/// the window is `REPLAY` sequences wide.
 #[test]
 fn a_pending_fragment_is_taken_before_the_frame_that_would_age_it_out() {
     let (lone, count) = equal_in_every_partition(config(8), &across_the_window(true));
@@ -1561,20 +1564,20 @@ fn a_pending_fragment_is_taken_before_the_frame_that_would_age_it_out() {
 }
 
 /// A pending PUT DATA group waits for the frames behind it when none of them ages it out. Peer 1 sends a fragment
-/// whose sequence is 128 above the second of the two GETs behind it. The fragment waits in its group while both
+/// whose sequence is `REPLAY` above the second of the two GETs behind it. The fragment waits in its group while both
 /// GETs are admitted and is taken at the end of the receive, so the session counts nothing stale and both hits
 /// start their reads, in every partition. A group taken before the GETs would admit the fragment first and leave
-/// both GETs outside the replay window of 128 sequences.
+/// both GETs outside the replay window of `REPLAY` sequences.
 #[test]
 fn a_pending_fragment_waits_for_the_frames_that_do_not_age_it_out() {
     let (lone, count) = equal_in_every_partition(config(8), &|scene| {
         let gets = [0, 1].map(|slot| scene.get(1, request(slot, 1), 1));
         let (header, body) = scene.fragment(request(3, 1), 7, &[0x3C; 100], 0);
         let header = Header {
-            sequence: gets[1].sequence + 128,
+            sequence: gets[1].sequence + REPLAY,
             ..header
         };
-        assert!(header.sequence - gets[0].sequence >= 128);
+        assert!(header.sequence - gets[0].sequence >= REPLAY);
         let mut items = vec![Item::Lone(1, scene.sealed(1, &header, &body, |_| {}))];
         items.extend(gets.map(|get| Item::Get(1, frame(scene, 1, &get))));
         items
@@ -1591,8 +1594,8 @@ fn a_pending_fragment_waits_for_the_frames_that_do_not_age_it_out() {
 }
 
 /// A pending PUT DATA group is taken between the two frames of a packed datagram when only the second ages it out.
-/// Peer 1 sends a fragment at sequence `g + 128`, then GETs at `g` and `g + 256`. The first GET leaves the fragment
-/// inside the replay window of 128 sequences and is admitted; the group is taken before the second, so the session
+/// Peer 1 sends a fragment at sequence `g + REPLAY`, then GETs at `g` and `g + 2 * REPLAY`. The first GET leaves the fragment
+/// inside the replay window and is admitted; the group is taken before the second, so the session
 /// admits all three and counts nothing stale, in every partition. A group taken when the datagram starts would
 /// leave the first GET stale, and one taken after the datagram would leave the fragment stale.
 #[test]
@@ -1601,11 +1604,11 @@ fn a_pending_fragment_is_taken_between_the_frames_of_a_packed_datagram() {
         let first = scene.get(1, request(0, 1), 1);
         let (header, body) = scene.fragment(request(3, 1), 7, &[0x3C; 100], 0);
         let header = Header {
-            sequence: first.sequence + 128,
+            sequence: first.sequence + REPLAY,
             ..header
         };
         let second = Header {
-            sequence: first.sequence + 256,
+            sequence: first.sequence + 2 * REPLAY,
             ..scene.get(1, request(1, 1), 1)
         };
         let mut items = vec![Item::Lone(1, scene.sealed(1, &header, &body, |_| {}))];
@@ -1668,15 +1671,15 @@ fn a_get_ahead_of_its_copy_is_one_request_in_every_partition() {
     assert_eq!((lone.get_frames, lone.sessions.duplicate), (3, 0));
 }
 
-/// The frames of a straddling list from peer 0: after the session admitted sequence `s + 131`, `count` GETs at
-/// sequences `s + first` up, naming wire slots 0 up under generation 2. Under a replay window of 128 the frames
+/// The frames of a straddling list from peer 0: after the session admitted sequence `s + REPLAY + 3`, `count` GETs at
+/// sequences `s + first` up, naming wire slots 0 up under generation 2. Under a replay window of `REPLAY` the frames
 /// below `s + 4` are stale, and they name a key the owner does not hold; the frames from `s + 4` on name a key it
 /// holds. A stale frame that reached the serve core would draw a `Missing` reply and start no read.
 fn straddling(first: u64, count: u16) -> impl Fn(&mut Scene<'_, '_>) -> Vec<Item> {
     move |scene| {
         let base = scene.get(0, request(0, 1), 1).sequence + 1;
         let newest = Header {
-            sequence: base + 131,
+            sequence: base + REPLAY + 3,
             ..super::window_tests::cancel_frame(scene, 0, request(3, 1))
         };
         scene.inject(0, &newest);
@@ -1695,8 +1698,8 @@ fn straddling(first: u64, count: u16) -> impl Fn(&mut Scene<'_, '_>) -> Vec<Item
     }
 }
 
-/// Four frames at sequences `s + 2` to `s + 5` arrive after the session admitted `s + 131`, under a replay window of
-/// 128: the first two are refused as stale and the last two start their reads, in every partition, with the four
+/// Four frames at sequences `s + 2` to `s + 5` arrive after the session admitted `s + REPLAY + 3`, under a replay window of
+/// `REPLAY`: the first two are refused as stale and the last two start their reads, in every partition, with the four
 /// lone datagrams as the reference.
 #[test]
 fn four_frames_that_straddle_the_replay_window_equal_their_lone_delivery() {
@@ -1708,8 +1711,8 @@ fn four_frames_that_straddle_the_replay_window_equal_their_lone_delivery() {
     assert!(refusals(&lone, 0).is_empty(), "no stale frame was served");
 }
 
-/// Eight frames at sequences `s` to `s + 7` arrive after the session admitted sequence `s + 131`, under a replay
-/// window of 128: the first four are refused as stale and the last four are admitted and start their reads. The
+/// Eight frames at sequences `s` to `s + 7` arrive after the session admitted sequence `s + REPLAY + 3`, under a
+/// replay window of `REPLAY`: the first four are refused as stale and the last four are admitted and start their reads. The
 /// window is consulted for each frame, so a datagram that straddles its edge is cut there. Every partition of the
 /// eight frames into at most four datagrams, the most one receive call takes from a peer, leaves that outcome; the
 /// eight lone datagrams span two receive calls, so this list has no all-lone arm.
@@ -2045,7 +2048,7 @@ fn untouched(
 /// before any request state reads it. The datagram is the two GET frames a real client sent for A and B, joined by
 /// hand; the client completes both. The copy arrives three times: after A's COMPLETE was sent and both requests left
 /// the owner, where the window refuses each frame as a `Duplicate`; after a successor request holds A's wire slot,
-/// `Duplicate` again; and after the session admitted a sequence 128 past the copy's, where the window refuses each
+/// `Duplicate` again; and after the session admitted a sequence `REPLAY` past the copy's, where the window refuses each
 /// frame as `Stale`. Each copy moves the session counter and the packed frame account under `Session` by two and
 /// leaves the serve report, the census, the lookups, the reads and the owner's sent count unchanged.
 #[test]
@@ -2155,9 +2158,9 @@ fn a_copy_of_a_handled_packed_datagram_is_refused_frame_by_frame_at_session_admi
         assert_eq!(scene.owner.census().live(), 1, "the successor is live");
         copy(&mut scene, false);
 
-        // A CANCEL of an idle slot carries a sequence 128 past the copy's second frame.
+        // A CANCEL of an idle slot carries a sequence `REPLAY` past the copy's second frame.
         let later = Header {
-            sequence: newest + 128,
+            sequence: newest + REPLAY,
             ..super::window_tests::cancel_frame(&mut scene, 0, request(3, 1))
         };
         assert_ne!(b >> 48, 3);
