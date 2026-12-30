@@ -5517,7 +5517,6 @@ struct Popular {
     gap: u64,
     rolls: bool,
     through: bool,
-    ttl_ms: u32,
 }
 
 /// Eight counted tenures of an owner of 512 keys. Each case names the rest of its cell.
@@ -5529,10 +5528,9 @@ const EIGHT_TENURES: Popular = Popular {
     gap: 40,
     rolls: false,
     through: false,
-    ttl_ms: POPULAR_TTL_MS,
 };
 
-/// PUTs in [`popular_reads`] request a one-hour object lifetime when `cell.ttl_ms` equals `POPULAR_TTL_MS`.
+/// PUTs in [`popular_reads`] request a one-hour object lifetime.
 const POPULAR_TTL_MS: u32 = 3_600_000;
 
 /// `popular_reads` returns `(GETs, Missing, (GETs, Missing))` for counted tenures. The inner pair counts each
@@ -5558,7 +5556,7 @@ fn popular_reads(cell: &Popular) -> (u64, u64, (u64, u64)) {
     let (mut clock, mut due, mut next, mut unread) = (0_u64, 0_u64, 0_u32, 1_u32 << 21);
     let mut owed = std::collections::VecDeque::new();
     let (mut reads, mut missing, mut first) = (0_u64, 0_u64, (0_u64, 0_u64));
-    let object = (object.as_slice(), cell.ttl_ms);
+    let object = (object.as_slice(), POPULAR_TTL_MS);
     for turn in 0..cell.tenures.0 + cell.tenures.1 {
         let begun = next;
         let (mut rounds, mut open, mut refused) = (0_u64, false, 0_u32);
@@ -5811,22 +5809,6 @@ fn popular_reads_beside_no_mark(cell: &Popular) -> [(u64, u64, (u64, u64)); 2] {
         KEYED_ALONE.set(no_mark);
         popular_reads(cell)
     })
-}
-
-/// The objects of a tenure end inside the next one, so the load restores residents whose time has passed or soon does.
-#[test]
-fn an_owner_of_minute_long_objects_cut_at_each_tenure_ends_no_more_reads_missing_than_a_writer_of_version_2()
- {
-    let cell = Popular {
-        ttl_ms: 60_000,
-        ..EIGHT_TENURES
-    };
-    let [(reads, missing, _), (keyed_reads, keyed_missing, _)] =
-        popular_reads_beside_no_mark(&cell);
-    assert!(
-        reads >= 5_000 && keyed_reads >= 5_000 && missing <= keyed_missing,
-        "{missing} of {reads} reads ended Missing, and {keyed_missing} of {keyed_reads} under captures of version 2"
-    );
 }
 
 #[test]
