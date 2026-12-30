@@ -376,8 +376,12 @@ At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
 allowance is about 8,497 MB, the capture's headroom 3,881,394,861 bytes
 and the sum about 16,673 MB.
 
-The layout follows `keys_max` and no budget, so a start under a changed
-`engine_bytes` opens warm over a volume that the same `keys_max` laid out.
+A start plans by its volume's record (`Plan::recorded` in
+`crates/kestrike/src/host/plan.rs`), so a start under a changed
+`engine_bytes` opens warm over a volume that the same `keys_max` laid out,
+where the changed budget holds the record's layout. A new volume's layout
+follows the budget in one point, the place of the slots of its removals,
+which the end of this section gives.
 On a simulated device, owners of 8,000,000 and of 20,000,000 keys started
 cold, loaded a checkpoint of every key, wrote a checkpoint of their own and
 started warm from it. No device has run an owner above the first table's
@@ -537,9 +541,30 @@ refuses a file that states it, so the line is added behind the build and
 taken out ahead of an earlier one, and a volume of more keys than
 268,435,456 bytes admit has no plan under an earlier build.
 
-State an `engine_bytes` above the least value that holds. The refusal at
-the engine budget prints the charge it asked as `requested`, and that count
-is exact to the byte for the build that printed it. A later build can charge
+State an `engine_bytes` above the charge of the plan that it buys. The
+refusal at the engine budget prints the charge it asked as `requested`, and
+that count is exact to the byte for the build that printed it. It is the
+least value that holds, and it buys the least plan of the sizing: one that
+lays the slots of its removals among its `keys_max` and 64 entries and
+holds the fewest small puts. A larger budget buys a larger plan of the same
+keys, with those slots above the table and with more small puts, and the
+command prints that plan's charge as `charge_bytes` on its line `engine`.
+For 10,004,096 keys of 1,000 bytes on 64 GiB the refusal prints
+1,555,275,104. Under that `engine_bytes` the plan lays 10,004,160 entries,
+rests 10,001,498 objects and holds 26 small puts; from 1,556,163,936 on it
+lays 10,011,176 and rests every key; and under 1,556,188,512 and under
+twice the refusal's count alike it charges 1,556,188,512 and holds 252. So
+run the command again with an `--engine-bytes` of twice the refusal's
+count, and read its `charge_bytes`.
+The command plans a new volume, and its exit status 0 judges that plan:
+under an `engine_bytes` that buys the least plan alone, below
+1,556,163,936, the command exits 0 over that plan's layout, and a plan by a
+volume record of 10,011,176 entries (`Plan::recorded`), as a start makes,
+is refused at the engine budget. So
+where a volume stands, hold the `entries` of the command's line `layout`
+to those of the volume record: where the command prints fewer, its budget
+buys another plan than the volume's.
+A later build can charge
 the same sizing more: two builds of 27 and 28 December 2026 moved the charge
 that the plan's cases hold for one sizing from 268,438,792 to 268,438,800
 and to 268,438,816 bytes, by 8 and by 16 bytes, and a third
@@ -547,8 +572,10 @@ took the 16 bytes off again, and a fourth, which paces the journal's seals,
 added 24, to 268,438,824. An owner whose file states
 the least value of the build before such a move is refused at its next
 start, which ends with status 2, and its supervisor starts it no more. Leave
-1,048,576 bytes above the printed count: that holds 65,536 moves of 16
-bytes, and the host holds that much more for the owner. A build that changes
+1,048,576 bytes above that `charge_bytes`: that holds 65,536 moves of 16
+bytes, and the host holds that much more for the owner. The same room above
+the refusal's count leaves 135,168 bytes above the plan's charge, 8,448
+such moves. A build that changes
 what it charges for an entry moves the charge by that change for each entry,
 which no fixed room holds, and a file that omits the key at the most keys of
 the table above has no room at all. So ahead of a wave the target build's

@@ -666,8 +666,77 @@ fn the_sizing_page_states_the_plan_s_figures() {
          268,438,824",
     );
     let room_bytes = 1_u64 << 20;
+    // The plan of the page's larger owner under each engine budget: the refusal's count buys the least plan, and
+    // the room of an `engine_bytes` is whole above the charge of the plan that a larger budget buys.
+    let larger_charge = {
+        let (volume, keys, object) = (64 * GIB, 10_004_096_u64, 1_000);
+        let under = |engine: u64| Sizing::of(volume, keys, object, engine);
+        let bought = |engine: u64| under(engine).expect("the budget holds a plan");
+        let refusal = under(ENGINE_BYTES).unwrap_err().refusal;
+        let asked = refusal.split_once("requested: ");
+        let asked = asked.and_then(|(_, count)| count.split_once(' '));
+        let asked: u64 = asked.map(|(count, _)| count.parse().unwrap()).unwrap();
+        assert!(under(asked - 1).is_err(), "the least value that holds");
+        let among = |sizing: &Sizing| u64::from(sizing.layout.entries) == keys + 64;
+        let (least, most) = (bought(asked), bought(2 * asked));
+        assert!(
+            among(&least) && !among(&most),
+            "the two places of the slots"
+        );
+        assert_eq!((least.engine_charge as u64, most.rest), (asked, keys));
+        let above = largest(|engine| among(&bought(engine)), asked, 2 * asked) + 1;
+        let charge = most.engine_charge as u64;
+        assert_eq!(
+            [charge, charge + room_bytes].map(|engine| bought(engine).engine_charge as u64),
+            [charge; 2],
+            "the room above the larger plan's charge is whole"
+        );
+        let small = |engine: u64| {
+            let config = configured(volume, keys, object, engine).expect("the sizing configures");
+            planned(&config).shaped().small_puts
+        };
+        let (fewest, all) = (small(asked), small(charge));
+        assert_eq!([above, 2 * asked].map(small), [fewest, all]);
+        assert!(fewest < all, "the small puts of the two plans");
+        page.states(&format!(
+            "For {} keys of {} bytes on 64 GiB the refusal prints {}. Under that `engine_bytes` the plan lays {} \
+             entries, rests {} objects and holds {fewest} small puts; from {} on it lays {} and rests every key; \
+             and under {} and under twice the refusal's count alike it charges {} and holds {all}.",
+            grouped(keys),
+            grouped(object),
+            grouped(asked),
+            grouped(least.layout.entries.into()),
+            grouped(least.rest),
+            grouped(above),
+            grouped(most.layout.entries.into()),
+            grouped(charge),
+            grouped(charge)
+        ));
+        let by_record = |engine: u64, record: &Layout| {
+            let config = configured(volume, keys, object, engine).expect("the sizing configures");
+            Plan::recorded(&config, CpuSet::empty(), None, record)
+        };
+        assert!(by_record(above, &most.layout).is_ok());
+        assert!(by_record(2 * asked, &least.layout).is_ok());
+        let short = by_record(above - 1, &most.layout).map(drop).unwrap_err();
+        assert_eq!(short.keys, ENGINE, "{short}");
+        page.states(&format!(
+            "under an `engine_bytes` that buys the least plan alone, below {}, the command exits 0 over that \
+             plan's layout, and a plan by a volume record of {} entries (`Plan::recorded`), as a start makes, is \
+             refused at the engine budget.",
+            grouped(above),
+            grouped(most.layout.entries.into())
+        ));
+        let left = asked + room_bytes - bought(asked + room_bytes).engine_charge as u64;
+        page.states(&format!(
+            "The same room above the refusal's count leaves {} bytes above the plan's charge, {} such moves.",
+            grouped(left),
+            grouped(left / 16)
+        ));
+        charge
+    };
     page.states(&format!(
-        "Leave {} bytes above the printed count: that holds {} moves of 16 bytes",
+        "Leave {} bytes above that `charge_bytes`: that holds {} moves of 16 bytes",
         grouped(room_bytes),
         grouped(room_bytes / 16)
     ));
@@ -1976,6 +2045,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
         )
     };
     let engine = 1_557_237_088;
+    assert_eq!(
+        engine,
+        larger_charge + room_bytes,
+        "the charge and its room"
+    );
     let small = zone(110, 16 * GIB, 1_831_821, ENGINE_BYTES);
     let large = zone(20, 64 * GIB, 10_004_096, engine);
     page.states(&format!(
