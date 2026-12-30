@@ -58,6 +58,11 @@ const _: () = assert!(WALK_SLOTS_MOST == 410);
 /// Split reads on `hdd` require a first part of at least `RUN_HEAD` bytes.
 pub(crate) const RUN_HEAD: u32 = 32_768;
 
+const _: () = assert!(
+    matches!(AttachShape::whole_beside(DeviceKind::Hdd), Some(5..)),
+    "a large read leaves whole beside five other reads or more"
+);
+
 /// The bounds [`Volume::attach`](crate::storage::Volume::attach) takes from its storage, its arena and its table
 /// depth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1034,6 +1039,13 @@ impl AttachShape {
         match kind {
             DeviceKind::Hdd => Some(RUN_HEAD),
             DeviceKind::Nvme | DeviceKind::Ebs => None,
+        }
+    }
+
+    pub(crate) const fn whole_beside(kind: DeviceKind) -> Option<u32> {
+        match (Self::read_part_bytes(kind), Self::facts(kind).reads) {
+            (Some(_), Some(places)) => Some(places / 2 + 1),
+            _ => None,
         }
     }
 

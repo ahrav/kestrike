@@ -289,6 +289,23 @@ impl Staging {
         (out.count() as u32, self.free.len() as u32)
     }
 
+    pub(crate) fn standing(&self, reads: bool, most: u32) -> u32 {
+        let mut seen = [0; 8];
+        let most = seen.len().min(most as usize);
+        let mut count = 0;
+        for (record, range) in self.records.iter().zip(&self.ranges) {
+            let Record::Accepted { token } = *record else {
+                continue;
+            };
+            let counts = (*range != NO_READ) == reads && !seen[..count].contains(&token);
+            if counts && count < most {
+                seen[count] = token;
+                count += 1;
+            }
+        }
+        count as u32
+    }
+
     pub(crate) fn list(&mut self, index: u32, pieces: impl Iterator<Item = (*mut c_void, u32)>) {
         let first = index as usize * LIST_PIECES;
         let mut count = 0;

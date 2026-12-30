@@ -5477,6 +5477,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
         writes / of(write)
     ));
     page.states(&format!(
+        "A large get that finds {0} other reads at the device leaves as one command. With gets and puts asked without a \
+         limit, an owner on that volume then carried 42.2 MB/s, and 41.0 MB/s with every large get in 8 parts, where \
+         raw carried 42.6. With 3 in the place of {0} the gets at nine tenths stayed in whole commands: 90 of 100 \
+         ended within 23.8 ms, where they end within 7.1.",
+        AttachShape::whole_beside(DeviceKind::Hdd).unwrap()
+    ));
+    page.states(&format!(
         "A warm start reads its checkpoint and its journal in up to {} parts a command.",
         of(AttachShape::part_bytes(DeviceKind::Hdd).unwrap())
     ));

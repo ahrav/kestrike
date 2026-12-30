@@ -2353,8 +2353,13 @@ large get. With gets in 8 parts an owner on that volume stood within 2 in
 100 of raw at the 90th percentile, at half of its rate and at nine tenths.
 The longer parts go first: on that volume when it was full, with gets asked
 without a limit, an owner carried 40.4 MB/s with the longer parts first
-and 17.9 with the shorter ones first, where raw carried 41.9. A warm start
-reads its checkpoint and its journal in up to 4 parts a command.
+and 17.9 with the shorter ones first, where raw carried 41.9. A large get
+that finds 5 other reads at the device leaves as one command. With gets and
+puts asked without a limit, an owner on that volume then carried 42.2 MB/s,
+and 41.0 MB/s with every large get in 8 parts, where raw carried 42.6. With
+3 in the place of 5 the gets at nine tenths stayed in whole commands: 90
+of 100 ended within 23.8 ms, where they end within 7.1. A warm start reads
+its checkpoint and its journal in up to 4 parts a command.
 
 A shorter queue pair takes a write of at most 262,144 bytes as one command,
 and cuts the reads as far as their share of the queue holds them. A queue

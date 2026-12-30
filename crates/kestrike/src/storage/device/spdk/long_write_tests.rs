@@ -567,10 +567,11 @@ fn a_read_goes_in_the_parts_that_stand_free_and_with_none_free_it_is_refused() {
 }
 
 #[test]
-fn eight_reads_and_a_pass_s_read_back_in_eight_parts_fill_a_queue_of_256_entries_beside_29_writes_and_the_journal_s()
+fn nine_reads_beside_29_writes_and_the_journal_s_take_164_of_the_192_commands_of_256_entries_and_none_is_refused()
  {
     let table = format!("{}{}j", "r".repeat(9), "w".repeat(29));
-    let mut whole = vec![parts(&[64; 8]); 9];
+    let mut whole = vec![parts(&[64; 8]); 5];
+    whole.extend(vec![parts(&[512]); 4]);
     whole.extend(vec![parts(&[128; 4]); 29]);
     whole.push(parts(&[512; 4]));
     let of =
@@ -581,8 +582,9 @@ fn eight_reads_and_a_pass_s_read_back_in_eight_parts_fill_a_queue_of_256_entries
         assert_eq!(AttachShape::shares(DeviceKind::Hdd, commands), None);
     }
     let natives = whole.iter().flatten().map(Vec::len).sum::<usize>();
-    assert_eq!(natives, 192, "the commands of 256 entries");
-    let past = of(&format!("{table}w"), 256);
+    assert_eq!(natives, 164, "five reads in eight parts and four whole");
+    let past = of(&format!("{table}{}", "w".repeat(8)), 256);
+    assert_eq!(past[past.len() - 2], parts(&[128; 4]), "the 192nd command");
     assert_eq!(past.last(), Some(&Err(RefusalReason::QueueFull)));
     let shape = AttachShape::expected(DeviceKind::Hdd, 4096);
     let grant = DriverGrant::expected(DeviceKind::Hdd, None);
@@ -689,6 +691,150 @@ fn a_read_whose_fourth_part_of_eight_never_ends_has_no_end_and_the_reads_beside_
     assert_eq!(done.len(), 1, "its one end comes behind the eighth part");
     assert_eq!(done[0].token, TOKEN);
 }
+fn body(disk: &mut SpdkDisk<'_, Scripted>, raw: u64, len: u32, bytes: &mut [u8]) -> Vec<u32> {
+    let (device, memory) = range(0, len, bytes);
+    let before = sent(0).len();
+    // SAFETY: `memory` lies in the test's allocation, which outlives the driver, and the scripted native layer keeps
+    // its address without touching its bytes.
+    let taken = unsafe { disk.submit_read(CommandToken::from_raw(raw), device, memory) };
+    assert_eq!(taken, Ok(()), "read {raw}");
+    sent(before).iter().map(|part| part.2).collect()
+}
+
+const EIGHT: [u32; 8] = [64, 64, 64, 56, 56, 56, 56, 56];
+
+#[test]
+fn a_large_read_beside_four_others_leaves_in_eight_parts_and_beside_five_or_more_as_one_command() {
+    assert_eq!(AttachShape::whole_beside(DeviceKind::Hdd), Some(5));
+    for (name, other) in [("bodies", BODY), ("pages", 4096), ("two-parts", 61_440)] {
+        let mut bytes = backing();
+        let mut disk = hdd(&format!("crowd-{name}"), 48, &mut bytes);
+        for others in 0..8 {
+            let cut = body(&mut disk, 100 + others, BODY, &mut bytes);
+            let owed = if others < 5 {
+                EIGHT.to_vec()
+            } else {
+                vec![472]
+            };
+            assert_eq!(cut, owed, "beside {others} {name}");
+            assert_eq!(disk.staging().standing(true, 8), others as u32 + 1);
+            SCRIPT.with_borrow_mut(|script| {
+                let all = script.queued.len();
+                script.queued.rotate_right(cut.len() % all);
+            });
+            let ended: Vec<_> = pick(&mut disk, cut.len())
+                .iter()
+                .map(|end| end.token)
+                .collect();
+            assert_eq!(ended, [CommandToken::from_raw(100 + others)], "{name}");
+            body(&mut disk, others, other, &mut bytes);
+        }
+    }
+}
+
+#[test]
+fn a_read_counts_once_among_the_others_until_its_last_part_ends_and_a_write_never_does() {
+    let mut bytes = backing();
+    let mut disk = hdd("counts-once", 48, &mut bytes);
+    for raw in 0..5 {
+        assert_eq!(body(&mut disk, raw, BODY, &mut bytes), EIGHT, "read {raw}");
+    }
+    let pages = range(0, BODY, &mut bytes);
+    assert_eq!(write(&mut disk, pages), Ok(()));
+    assert_eq!(disk.staging().standing(false, 8), 1, "the one write");
+    assert_eq!(pick(&mut disk, 7), [], "one part of the first read is out");
+    assert_eq!(
+        body(&mut disk, 5, BODY, &mut bytes),
+        [472],
+        "it counts still"
+    );
+    let ended: Vec<_> = pick(&mut disk, 1)
+        .iter()
+        .map(|end| end.token.raw())
+        .collect();
+    assert_eq!(ended, [0], "the first read ended");
+    assert_eq!(body(&mut disk, 6, BODY, &mut bytes), [472], "five others");
+    assert_eq!(pick(&mut disk, 8).len(), 1, "the second read ended");
+    assert_eq!(pick(&mut disk, 8).len(), 1, "the third read ended");
+    assert_eq!(body(&mut disk, 17, BODY, &mut bytes), EIGHT, "four others");
+}
+
+#[test]
+fn a_full_house_of_eight_reads_takes_43_commands_and_each_read_that_is_out_keeps_the_cut_it_left_in()
+ {
+    let mut bytes = backing();
+    let mut disk = hdd("full-house", 48, &mut bytes);
+    let cuts: Vec<usize> = (0..8)
+        .map(|raw| body(&mut disk, raw, BODY, &mut bytes).len())
+        .collect();
+    assert_eq!(cuts, [8, 8, 8, 8, 8, 1, 1, 1]);
+    assert_eq!(sent(0).len(), 43);
+    assert_eq!(pick(&mut disk, 8).len(), 1, "the first read ended");
+    assert_eq!(body(&mut disk, 8, BODY, &mut bytes), [472], "seven others");
+    let ends: Vec<_> = (0..4).flat_map(|_| pick(&mut disk, 8)).collect();
+    let ended: Vec<u64> = ends.iter().map(|end| end.token.raw()).collect();
+    assert_eq!(ended, [1, 2, 3, 4], "eight ends each, as they left");
+    let ends = pick(&mut disk, 4);
+    let ended: Vec<u64> = ends.iter().map(|end| end.token.raw()).collect();
+    assert_eq!(ended, [5, 6, 7, 8], "one end each");
+    let whole = |end: &Completion| end.status.classify(BODY) == Classification::Success;
+    assert!(ends.iter().all(whole));
+    assert_eq!(
+        body(&mut disk, 9, BODY, &mut bytes),
+        EIGHT,
+        "an idle device"
+    );
+}
+
+#[test]
+fn a_fault_of_a_read_that_left_as_one_command_ends_that_read_alone_with_its_status_beside_a_failed_part()
+ {
+    let mut bytes = backing();
+    let mut disk = hdd("crowd-fault", 48, &mut bytes);
+    for raw in 0..6 {
+        body(&mut disk, raw, BODY, &mut bytes);
+    }
+    SCRIPT.with_borrow_mut(|script| {
+        script.status.extend([0, READ_ERROR]);
+        script.status.extend([0; 38]);
+        script.status.push_back(READ_ERROR);
+    });
+    let ends: Vec<_> = (0..6).flat_map(|_| pick(&mut disk, 8)).collect();
+    let failed = DeviceStatus::Nvme(READ_ERROR);
+    let ended: Vec<_> = (ends
+        .iter()
+        .map(|end| (end.token.raw(), end.status == failed)))
+    .collect();
+    let owed = [
+        (0, true),
+        (1, false),
+        (2, false),
+        (3, false),
+        (4, false),
+        (5, true),
+    ];
+    assert_eq!(
+        ended, owed,
+        "the first read by its part, the sixth by itself"
+    );
+    assert_eq!(
+        body(&mut disk, 6, BODY, &mut bytes),
+        EIGHT,
+        "the same read again"
+    );
+}
+
+#[test]
+fn a_start_s_named_read_keeps_its_four_parts_beside_fifteen_others() {
+    let mut bytes = backing();
+    let mut disk = hdd("start-crowd", 48, &mut bytes);
+    disk.write_lane(Some((2, 0)));
+    for raw in 0..16 {
+        let cut = body(&mut disk, raw, TRANSFER, &mut bytes);
+        assert_eq!(cut, [128; 4], "beside {raw} others");
+    }
+}
+
 #[test]
 fn only_an_hdd_namespace_with_no_boundary_takes_a_write_or_a_read_above_one_transfer() {
     let mut bytes = backing();

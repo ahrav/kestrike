@@ -3183,6 +3183,11 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         refusal(RefusalReason::DeviceGone, code)
     }
 
+    fn crowded(&mut self) -> bool {
+        let most = AttachShape::whole_beside(self.facts.kind);
+        most.is_some_and(|most| self.staging().standing(true, most) == most)
+    }
+
     fn long_bytes(&self) -> u32 {
         let boundary = self.facts.identify.transfer().boundary;
         let hdd = self.facts.kind == DeviceKind::Hdd;
@@ -3233,9 +3238,10 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             return Err(refusal(RefusalReason::InvalidRange, None));
         }
         let (whole, shares) = (device.byte_len(), self.facts.identify.shares());
-        let fine = |word| match word < self.part {
+        let part = self.part;
+        let fine = |word| match word < part {
             true => Cut::fine(whole, word),
-            false => Cut::at_most(whole, self.part),
+            false => Cut::at_most(whole, part),
         };
         let cut = match (data, shares) {
             _ if whole > limits.transfer => Cut::at_most(whole, limits.transfer),
@@ -3244,6 +3250,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
                 Cut::at_most(whole, shares.most(whole, self.part, standing))
             }
             (Data::Read, None) if self.lane.is_some() => Cut::at_most(whole, self.part),
+            (Data::Read, None) if self.crowded() => Cut::at_most(whole, limits.transfer),
             (Data::Read, None) => fine(self.read_part),
             (Data::Write, Some(_)) => Cut::at_most(whole, limits.transfer),
             (Data::Write, None) => fine(self.write_part),
