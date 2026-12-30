@@ -906,6 +906,7 @@ mod survey {
             overdue,
             unserved: None,
             moved: None,
+            range: None,
         }
     }
 
@@ -946,6 +947,7 @@ mod survey {
             replacement: None,
             page_zero: None,
             entries: Vec::new(),
+            follower: None,
             held: false,
             unsent: false,
             unformatted: false,

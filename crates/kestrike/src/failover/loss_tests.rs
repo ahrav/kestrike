@@ -640,6 +640,7 @@ pub(crate) mod single_reach {
                     replacement: None,
                     page_zero: None,
                     entries: Vec::new(),
+                    follower: None,
                     held: false,
                     unsent: false,
                     unformatted: false,

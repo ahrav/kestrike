@@ -215,6 +215,8 @@ pub struct ShardRecords {
     /// Zone hosts report entries for this shard. Ordinary entries identify the host's session on the active volume at
     /// the tenure `(g, 2E)` of the shard record read in the same tick.
     pub entries: Vec<(Host, VolumeEntry)>,
+    /// The owner's reading of range 1 of a split volume, from the report that gives `entries`.
+    pub follower: Option<Box<VolumeEntry>>,
     /// HELD-RESTART-MATCH: whether the record owner's report holds the diagnostic entry
     /// ([`VolumeEntry::held_restart`]) of a restart held after a bump whose reply is unknown, when that host reads
     /// live, for the shard's active volume, at
@@ -582,6 +584,11 @@ fn exit_read(
 }
 
 impl ShardRecords {
+    /// `true` for a whole volume, and for a split volume whose `follower` reading passes `serves`.
+    pub(crate) fn follower_serves(&self, serves: impl Fn(&VolumeEntry) -> bool) -> bool {
+        self.record.ranges() == 1 || self.follower.as_deref().is_some_and(serves)
+    }
+
     pub(crate) fn page(&self) -> Option<PageZero> {
         self.page_zero.and_then(Result::ok)
     }
@@ -1378,6 +1385,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             replacement: None,
             page_zero: None,
             entries,
+            follower: None,
             held,
             unsent,
             unformatted,

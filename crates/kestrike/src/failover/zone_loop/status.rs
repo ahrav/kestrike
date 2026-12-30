@@ -73,6 +73,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::failover::identity::Split;
 use crate::failover::loss::Phase;
 use crate::failover::records::Host;
 use crate::failover::report::status::{Class, positions};
@@ -448,6 +449,8 @@ pub struct ShardStatus {
     pub unserved: Option<Unserved>,
     /// The shard's counted owner changes while it is unserved.
     pub moved: Option<Moved>,
+    /// `range` identifies range 1, the follower of a split volume.
+    pub range: Option<Split>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -78,6 +78,7 @@ fn row(number: u32, state: ShardState, exposure_us: Option<u64>) -> ShardStatus 
         overdue: false,
         unserved: None,
         moved: None,
+        range: None,
     }
 }
 
@@ -125,6 +126,7 @@ fn records(number: u32, active: VolumeRecord, entries: Vec<(Host, VolumeEntry)>)
         replacement: None,
         page_zero: None,
         entries,
+        follower: None,
         held: false,
         unsent: false,
         unformatted: false,
@@ -3673,4 +3675,73 @@ fn a_shard_counted_exhausted_beside_a_parked_owner_stays_counted_while_a_tick_le
             );
         }
     }
+}
+
+fn split(mut records: ShardRecords, follower: Option<VolumeEntry>) -> ShardRecords {
+    records.record.follow = Some(crate::failover::records::Follow {
+        leader: records.record.shard,
+        range: crate::failover::identity::Split::new(2, 0).unwrap(),
+        under: 0,
+    });
+    records.follower = follower.map(Box::new);
+    records
+}
+
+#[test]
+fn a_split_volume_reads_served_only_where_both_ranges_serve() {
+    use crate::failover::report::Refusal;
+    let class = |records: ShardRecords, entry: &(Host, VolumeEntry)| {
+        let live = host_view(11, HostEvidence::Live, Some(reported(11, vec![entry.1])));
+        let shards = [(row(1, ShardState::Protected, None), Some(records))];
+        let fed = [(&live, false)];
+        build_classed(&fed, &shards, none(), &mut Memory::default(), &wide(), 5).1[0]
+    };
+    let serving = owner_entry(1, |_| {});
+    let follower = |change: fn(&mut VolumeEntry)| Some(owner_entry(9, change).1);
+    for (follower, expected) in [
+        (follower(|_| {}), Class::Served),
+        (
+            follower(|e| e.serving = Some(State::Withdrawn)),
+            Class::Withdrawn,
+        ),
+        (
+            follower(|e| e.refusal = Some(Refusal::Clock)),
+            Class::Recovering,
+        ),
+        (follower(|e| e.phase = Some(Phase::Held)), Class::Blocked),
+        (None, Class::Silent),
+    ] {
+        let read = split(records(1, v3(), vec![serving]), follower);
+        assert_eq!(class(read, &serving), expected, "{follower:?}");
+    }
+    let withdrawn = owner_entry(1, |e| e.serving = Some(State::Withdrawn));
+    let read = split(records(1, v3(), vec![withdrawn]), follower(|_| {}));
+    assert_eq!(
+        class(read, &withdrawn),
+        Class::Withdrawn,
+        "the leading range"
+    );
+    let whole = records(1, v3(), vec![serving]);
+    assert_eq!(class(whole, &serving), Class::Served, "a whole volume");
+}
+
+#[test]
+fn the_attempts_budget_reads_a_follower_s_own_counter() {
+    let attempts = |follower: Option<u32>| {
+        let entry = follower.map(|attempts| {
+            let epoch = ActivatedEpoch::new(attempts * 2).unwrap();
+            owner_entry(9, |e| e.tenure = Some((record().generation, epoch))).1
+        });
+        let shards = [(
+            row(1, ShardState::Protected, None),
+            Some(split(records(1, v3(), vec![]), entry)),
+        )];
+        build(&[], &shards, &mut Memory::default(), &wide(), 5)
+            .budgets
+            .attempts
+    };
+    let limit = u64::from(ATTEMPTS_MAX);
+    assert_eq!(attempts(None), known(1, limit));
+    assert_eq!(attempts(Some(7)), known(7, limit));
+    assert_eq!(attempts(Some(1)), known(1, limit));
 }

@@ -354,6 +354,7 @@ use std::sync::Arc;
 
 use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::{InstanceId, Peer};
+use crate::failover::identity::Split;
 use crate::failover::loss::{self, Decision, Evidence, Health, Phase, Receipt, Request, Rows};
 use crate::failover::reconcile::{
     self, Binding, PageZero, ReconcileError, bind_listed, bind_misstated, bind_stated,
@@ -365,6 +366,7 @@ use crate::failover::records::{
     AttachmentEvent, EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair,
     ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
+use crate::failover::report::status::serves;
 use crate::failover::report::{
     ClockTrust, Ended, Gauge, Health as HostHealth, HeldShape, HostReport, Metadata,
     Phase as OwnerPhase, RecordedRole, RecoveryCheck, RecoveryKind, RecoveryOutcome, VolumeEntry,
@@ -815,6 +817,18 @@ fn stands(entry: &VolumeEntry) -> bool {
     entry
         .serving
         .is_some_and(|state| !matches!(state, ServingState::Withdrawn | ServingState::Closed))
+}
+
+pub(super) fn range_named(records: &ShardRecords) -> Option<Split> {
+    let split = records
+        .record
+        .follow
+        .filter(|_| records.record.ranges() > 1)?;
+    let owner = Zone::owner_entry(records)?;
+    let asks = |entry: &VolumeEntry| requests_retirement(entry, records.record.reach);
+    let asked = !asks(owner) && records.follower.as_deref().is_some_and(asks);
+    let out = serves(owner) && !records.follower_serves(serves);
+    Split::new(split.range.count(), 1).filter(|_| asked || out)
 }
 
 /// A recorded-holder hold: a withdrawal for a recorded holder, or a held restart refused `recorded-holder`. A held
@@ -2288,7 +2302,8 @@ impl<'a> Zone<'a> {
             return done(state, blocker);
         }
         let owner = Self::owner_entry(records);
-        if owner.is_some_and(|entry| requests_retirement(entry, record.reach)) {
+        let asks = |entry: &VolumeEntry| requests_retirement(entry, record.reach);
+        if owner.is_some_and(asks) || records.follower.as_deref().is_some_and(asks) {
             return done(
                 ShardState::RetirementRequested,
                 Some(Blocker::RetirementRequested),
@@ -5793,6 +5808,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let window = (self.bounds.fresh_us(), now_us);
         (memory.unserved).survey(&observation, &self.reports, starting, window);
         let mut shards = Vec::with_capacity(plan.shards.len());
+        let named: BTreeMap<Shard, Split> = (observation.zone.iter())
+            .flat_map(|view| &view.shards)
+            .filter_map(|shard| shard.records.as_ref().ok()?.as_ref())
+            .filter_map(|records| Some((records.record.shard, range_named(records)?)))
+            .collect();
         for shard in &plan.shards {
             let protected = shard.protected || shard.state == ShardState::Initial;
             let exposure_us = match shard.state {
@@ -5810,6 +5830,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 overdue: exposure_us.is_some_and(|exposure| exposure > config.standby_target_us),
                 unserved: (memory.unserved).of(shard.shard, self.bounds.unserved_us(), now_us),
                 moved: memory.slots.moved(shard.shard),
+                range: named.get(&shard.shard).copied(),
             });
         }
         let (verdicts, census) = match &observation.zone {

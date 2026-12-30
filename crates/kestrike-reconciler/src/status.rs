@@ -175,6 +175,10 @@ fn shard(status: &ShardStatus, fault: Option<&str>) -> Value {
     let moved =
         (status.moved).map(|moved| json!({ "count": moved.count, "last_us": moved.last_us }));
     row.insert("moved".into(), json!(moved));
+    if let Some(range) = status.range {
+        let named = format!("{} of {}", range.index(), range.count());
+        row.insert("range".into(), json!(named));
+    }
     Value::Object(row)
 }
 

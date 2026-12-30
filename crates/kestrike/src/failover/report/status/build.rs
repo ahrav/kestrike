@@ -10,7 +10,9 @@
 //!   a held restart's diagnostic entry in that report (`observe::held_entry`) is `Blocked`, whatever verdict short of
 //!   lost the owner has, and otherwise its entry decides: held or parked, a held tenure, or an unloadable metadata
 //!   outcome is `Blocked`; a serving entry with no `refusal` is `Served`; withdrawn, closed or closing is
-//!   `Withdrawn`; every other entry is `Recovering`. Every other shard reads `Silent`.
+//!   `Withdrawn`; every other entry is `Recovering`. Every other shard reads `Silent`. Where the owner's entry of a
+//!   split volume reads `Served`, the shard takes the class of the owner's range 1 entry, or `Silent` if that entry is
+//!   missing.
 //! - SERVED-ADMITS-READS: a shard counts as `Served` only where its owner's entry reads serving and its
 //!   [`VolumeEntry::refusal`] is `None`. A serving entry that carries a refusal reads `Blocked` under the held,
 //!   parked and unloadable rules and `Recovering` otherwise, so its shard takes an exception row.
@@ -599,8 +601,10 @@ impl<'a> Builder<'a> {
         {
             count_one(&mut self.part.attaches.closed[closed_at(closed)]);
         }
+        let follower = (records.follower.as_deref()).and_then(|entry| entry.tenure);
+        let attempts = follower.map_or(0, |(_, epoch)| epoch.get() / 2);
         let read = Highest {
-            attempts: u64::from(record.attempts),
+            attempts: u64::from(record.attempts.max(attempts)),
             generation: record.generation.get(),
             lsn: suffix_start(record),
         };
@@ -774,7 +778,11 @@ impl<'a> Builder<'a> {
             return Class::Blocked;
         }
         let entry = records.entries.iter().find(|(host, _)| *host == owner);
-        entry.map_or(Class::Silent, |(_, entry)| entry_class(entry))
+        let class = entry.map_or(Class::Silent, |(_, entry)| entry_class(entry));
+        match class == Class::Served && records.record.ranges() > 1 {
+            true => (records.follower.as_deref()).map_or(Class::Silent, entry_class),
+            false => class,
+        }
     }
 
     fn attaches(&mut self, volume: &VolumeRecord) {

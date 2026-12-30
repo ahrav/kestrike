@@ -340,6 +340,7 @@ mod verification {
             replacement: None,
             page_zero: None,
             entries: vec![entry(record)],
+            follower: None,
             held: kani::any(),
             unsent: kani::any(),
             unformatted: kani::any(),

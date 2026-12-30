@@ -182,6 +182,7 @@ fn unattached(number: u32, owner: u64, standby: Option<u64>, active: VolumeRecor
         replacement: None,
         page_zero: None,
         entries: vec![(record.owner, serves(&record))],
+        follower: None,
         held: false,
         unsent: false,
         unformatted: false,
@@ -14271,4 +14272,66 @@ fn a_split_volume_s_replacement_takes_a_host_with_two_roles_free() {
     assert_eq!(chosen(false, 1), Some(Some(host(12))));
     assert_eq!(chosen(true, 1), Some(None));
     assert_eq!(chosen(true, 2), Some(Some(host(12))));
+}
+
+fn beside(records: ShardRecords, follower: Option<VolumeEntry>) -> ShardRecords {
+    ShardRecords {
+        follower: follower.map(Box::new),
+        ..leads(records)
+    }
+}
+
+fn withdrawn(entry: VolumeEntry, cause: Withdrawal) -> VolumeEntry {
+    VolumeEntry {
+        serving: Some(crate::failover::serving::State::Withdrawn),
+        phase: Some(OwnerPhase::Withdrawn),
+        withdrawal: Some(cause),
+        flip: cause.requests_flip(),
+        ..entry
+    }
+}
+
+/// A follower that asks for its volume's retirement makes the leading shard's row ask, with the follower's range on
+/// it. The row names the range also where the follower alone is out, and names none where the leading range asks too.
+#[test]
+fn a_follower_s_fault_stands_on_the_leading_shard_s_row_with_its_range() {
+    use crate::failover::identity::Split;
+    use crate::failover::zone_loop::plan::range_named;
+    let _split = crate::host::plan::SplitVolumes::admitted();
+    let whole = || records(1, OWNER, Some(12), volume_record());
+    let serving = whole().entries[0].1;
+    let asks = withdrawn(serving, Withdrawal::Attachment);
+    let deposed = withdrawn(serving, Withdrawal::NewerFence);
+    let second = Split::new(2, 1);
+    let asked = (
+        ShardState::RetirementRequested,
+        Some(Blocker::RetirementRequested),
+    );
+    let read = |records: &ShardRecords| {
+        let scene = Scene::new(vec![records.clone()]);
+        (state_of(&scene.plan(), 1), range_named(records))
+    };
+    let (sound, named) = read(&beside(whole(), Some(serving)));
+    assert_ne!(sound, asked);
+    assert_eq!(named, None);
+    assert_eq!(read(&beside(whole(), Some(asks))), (asked, second));
+    assert_eq!(read(&beside(whole(), Some(deposed))), (sound, second));
+    assert_eq!(read(&beside(whole(), None)), (sound, second), "no word");
+    let mut both = beside(whole(), Some(asks));
+    both.entries[0].1 = asks;
+    assert_eq!(read(&both), (asked, None), "the leading range asks too");
+    assert_eq!(read(&whole()), (sound, None), "a whole volume");
+}
+
+#[test]
+fn a_split_volume_counts_as_unserved_while_either_range_is_out() {
+    use crate::failover::zone_loop::unserved::served;
+    let whole = || records(1, OWNER, None, volume_record());
+    let serving = whole().entries[0].1;
+    let out = withdrawn(serving, Withdrawal::NewerFence);
+    let fresh = |_: Host| true;
+    assert!(served(&whole(), fresh));
+    assert!(served(&beside(whole(), Some(serving)), fresh));
+    assert!(!served(&beside(whole(), Some(out)), fresh));
+    assert!(!served(&beside(whole(), None), fresh));
 }

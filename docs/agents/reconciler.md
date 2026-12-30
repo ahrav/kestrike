@@ -4289,7 +4289,11 @@ The files:
   `count`, the owner changes the loop counts for the shard, and `last_us`,
   the loop time of the last one (MOVE-BOUND in
   `crates/kestrike/src/failover/zone_loop/slot.rs`); a document carries
-  `moved` from format 10 on. An `Unobserved` shard's
+  `moved` from format 10 on. A row carries `range` only for a volume that
+  two owner threads split, as `1 of 2`: the follower's range asks for the
+  volume's retirement and the leading range does not, or the leading range
+  serves and the follower's does not. The row itself is the leading shard's.
+  An `Unobserved` shard's
   `error` is the store error for source `Store` (`Unavailable`, the error
   of a read that failed, reads `Unavailable(<fault>)` where every failed
   store read of the tick returned one fault, the word of that tick's

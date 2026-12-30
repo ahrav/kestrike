@@ -484,3 +484,29 @@ fn one_end_counts_once_beside_the_ended_restart_that_a_log_brings_back() {
         assert_eq!(gate.halt(), halt);
     }
 }
+
+/// A split volume ends with both of its ranges at once. The wave counts that as one owner's end, as it counts a
+/// whole volume's, and the volume's second end halts it.
+#[test]
+fn a_split_volume_s_end_counts_one_owner_and_its_second_end_halts_the_wave() {
+    let _split = crate::host::plan::SplitVolumes::admitted();
+    let states = |split: bool| {
+        let (mut gate, mut world, commands) = wave();
+        if split {
+            let record = world.records.get_mut(&shard(1)).unwrap();
+            record.follow = Some(crate::failover::records::Follow {
+                leader: shard(1),
+                range: crate::failover::identity::Split::new(2, 0).unwrap(),
+                under: 0,
+            });
+        }
+        restarted(&mut gate, &mut world, commands, 2);
+        [FAULT, FAULT].map(|end| {
+            starts_again(&mut world, 1, end);
+            let outcome = step(&mut gate, &mut world, Vec::new());
+            (outcome.state, outcome.reason) == HALTED
+        })
+    };
+    assert_eq!(states(false), [false, true]);
+    assert_eq!(states(true), [false, true]);
+}

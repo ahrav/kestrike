@@ -52,6 +52,7 @@ fn row(shard: u32, state: ShardState, blocker: Option<Blocker>) -> ShardStatus {
         overdue: false,
         unserved: None,
         moved: None,
+        range: None,
     }
 }
 
@@ -1519,4 +1520,16 @@ fn the_service_opens_no_deploy_phase_and_calls_no_actuation() {
          zone and holds two histories as cases that fail without the first two parts: two gates of one zone, \
          and a successor whose log is short of an action whose copy left."
     );
+}
+
+#[test]
+fn a_row_names_the_follower_s_range_and_a_whole_volume_s_row_holds_no_such_member() {
+    use kestrike::failover::identity::Split;
+    let mut status = status();
+    status.shards[0].range = Split::new(2, 1);
+    let rendered = document(&status, &part(), &context(StoreAlarm::Clear));
+    let rows = rendered["shards"].as_array().unwrap();
+    assert_eq!(rows[0]["range"], json!("1 of 2"));
+    let named = rows.iter().filter(|row| row.get("range").is_some());
+    assert_eq!(named.count(), 1);
 }

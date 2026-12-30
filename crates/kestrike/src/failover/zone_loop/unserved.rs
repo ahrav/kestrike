@@ -96,8 +96,8 @@ impl Clocks {
     }
 }
 
-fn served(records: &ShardRecords, fresh: impl Fn(Host) -> bool) -> bool {
+pub(super) fn served(records: &ShardRecords, fresh: impl Fn(Host) -> bool) -> bool {
     let owner = records.record.owner;
     let mut entries = records.entries.iter().filter(|(host, _)| *host == owner);
-    fresh(owner) && entries.any(|(_, entry)| serves(entry))
+    fresh(owner) && entries.any(|(_, entry)| serves(entry)) && records.follower_serves(serves)
 }

@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
 use crate::failover::loss::Phase;
-use crate::failover::records::{Ancestry, NamedCheckpoint, Reach, Record, ShardRecord, Suffix};
+use crate::failover::records::{
+    Ancestry, NamedCheckpoint, Reach, Record, ShardRecord, Suffix, VolumeRecord,
+};
 use crate::failover::report::alarm_tests::fired_on_parts;
 use crate::failover::report::status::{CLASSES, Class};
 use crate::failover::report::tests::bare;
@@ -510,6 +512,14 @@ fn a_follower_s_row_takes_no_step_where_a_whole_volume_s_row_owes_one() {
             assert_eq!(steps.is_empty(), member.is_some(), "{case}: {steps:?}");
             if member.is_some() {
                 assert_eq!(written(&cell, &before), [], "{case}");
+                rewrite::<VolumeRecord>(cell.store(), Key::Volume(volume(1)), |record| {
+                    VolumeRecord {
+                        shard: Some(follow.leader),
+                        ..record
+                    }
+                });
+                let named = row(&cell.tick().0, 1).1;
+                assert_eq!(named, Some(Blocker::ForeignVolume), "{case}: its row");
             }
         }
     }
