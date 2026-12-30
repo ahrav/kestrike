@@ -4750,16 +4750,17 @@ fn fired(id: &str, reports: &[HostReport]) -> Vec<Fired> {
     evaluate(&row(&catalog(), id), &inputs, Deltas::ResetAware)
 }
 
-/// Whether `reports` are two or more of one writer boot whose sequence numbers rise by one from each to the
-/// next, so the script read every seal between the first and the last and a count of reports in a row is a
-/// count of seals.
+/// Whether `reports` are two or more of one writer boot from its first seal, whose sequence is 1, with
+/// sequence numbers that rise by one from each to the next: the script read every seal from the
+/// supervision's first to the last it read, and a count of reports in a row is a count of seals.
 fn unbroken(reports: &[HostReport]) -> Result<(), String> {
     let follows = |pair: &[HostReport]| {
         pair[1].writer == pair[0].writer && pair[1].sequence == pair[0].sequence + 1
     };
-    match reports.windows(2).all(follows) {
+    let first = reports.first().is_some_and(|report| report.sequence == 1);
+    match first && reports.windows(2).all(follows) {
         true if reports.len() >= 2 => Ok(()),
-        _ => Err("the file gave no run of reports of one boot with no gap".to_owned()),
+        _ => Err("the file gave no gapless run of one boot's reports from its first".to_owned()),
     }
 }
 
