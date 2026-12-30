@@ -19716,17 +19716,22 @@
       "id": "maintenance-stages-run-in-cycle-order-under-interleaved-callers",
       "property": "u10-maintain-interleaved-callers-starve-no-stage",
       "transition": "rounds of ordinary service, certification and one maintenance call funded with at least the maintenance minimum",
-      "invariant": "each maintenance call funded with at least the maintenance minimum starts at the persisted cursor, which the interleaved service and certification calls leave in place, runs a contiguous run of stages in cycle order from it and persists the stage after the run, so every count stays within one of the others and every stage runs at least rounds / 5 times",
+      "invariant": "each maintenance call funded with at least the maintenance minimum starts at the persisted cursor, which the interleaved service and certification calls leave in place, runs a contiguous run of stages in cycle order from it and persists the stage after the run, or Expiry where that stage is Headroom and the run held Headroom, so every count stays within one of the others and every stage runs at least rounds / 5 times, and a call starts at Headroom only behind one that stopped in front of it. On 2,048 slots with 8 kept free, whose 64 residents in the highest slots have ended, calls that walk 32 slots above the least remove all 64 behind 128 new keys, where a cursor that stays in front of Headroom removes none and evicts 128 living residents",
       "job": "workspace",
       "tests": [
         "storage::maintain_tests::interleaved_callers_do_not_starve_any_stage",
         "storage::maintain_tests::every_start_visits_every_stage_in_cycle_order",
-        "storage::maintain_tests::a_run_cut_short_covers_the_shards_over_consecutive_calls"
+        "storage::maintain_tests::a_run_cut_short_covers_the_shards_over_consecutive_calls",
+        "storage::maintain_tests::behind_a_sweep_that_found_none_each_eviction_follows_a_further_look_for_an_ended_resident"
       ],
       "controls": [
         {
           "test": "storage::maintain_tests::negative_control_a_maintenance_call_that_ignores_the_persisted_cursor_fails_the_start_check",
           "violation": "round 1: the call started away from the persisted cursor"
+        },
+        {
+          "test": "storage::maintain_tests::negative_control_a_cursor_that_stays_in_front_of_headroom_evicts_the_living_beside_the_ended",
+          "violation": "each ended resident left before the last of the living"
         }
       ],
       "reference": "the cycle-order derivation in the interleaved-callers test's documentation; the first call at minimum + 3 runs Fills, Certify and Reclaim on this storage and persists Expiry, and the control's call, which restarts at Fills, fails the start check in the second round"

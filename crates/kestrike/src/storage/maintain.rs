@@ -942,6 +942,9 @@ impl<P: Platform> Storage<P> {
             stage = stage.next();
             cursor.stage.store(stage as usize, Ordering::Relaxed);
         }
+        if stage == MaintainStage::Headroom && report.headroom.ran {
+            (cursor.stage).store(MaintainStage::Expiry as usize, Ordering::Relaxed);
+        }
         // A clean call adds the tables its Fills run covered, one for a
         // storage without an index, and done needs the run to cover every
         // shard; each done starts a new run.
