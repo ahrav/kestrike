@@ -931,7 +931,10 @@ impl<'s, 'a> Engine<'s, 'a> {
         let maintain = |engine: &mut Self, credited: &mut Vec<Option<Credit>>, funded: &mut u32| {
             *funded += 1;
             // The ticks settle the volume's commands before maintenance returns its retirements.
-            engine.device.tick_journal(4);
+            assert!(
+                engine.device.tick_journal(4),
+                "premise: the volume's commands settle within four ticks"
+            );
             if let Ok(Maintained::Open(report)) = engine.storage.maintain(&mut budget())
                 && report.evicted > 0
             {
