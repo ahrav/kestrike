@@ -11,8 +11,10 @@
 //! the run calls `expire`, hands the core the frames of that time, then
 //! calls `tick` and `poll`, as the client's turn expires before it receives
 //! and receives before it ticks. A run reads the
-//! times at which the core sent the watched GET's frame again, the time and
-//! the terminal of its end, which it reads again at every later step, and
+//! time and the kind of each frame the core sent for the watched GET, its
+//! first frame and its CANCEL among them, each of which it holds to the
+//! GET's key, the time and the terminal of its end, which it reads again at
+//! every later step, and
 //! the answers the core counted. Every
 //! expected time is stated from those four waits.
 
@@ -42,13 +44,29 @@ const OTHER_KEY: [u8; 32] = [8; 32];
 /// What a run showed of the watched GET.
 #[derive(Debug, PartialEq, Eq)]
 struct Run {
-    /// The times behind its first frame at which the core sent the GET's
-    /// frame again: a GET before the first fragment, an ACK from it on.
-    sent: Vec<u64>,
+    /// The frames the core sent for the GET, each with its time and its
+    /// kind: its first GET at 0, a GET again before the first fragment, an
+    /// ACK from it on, and the CANCEL of an ending of the reader's own.
+    sent: Vec<(u64, Kind)>,
     /// When the GET ended, with its outcome and its decider.
     ended: Option<(u64, Outcome, Decider)>,
     /// PARKED frames the core counted as restarting a count.
     parked_answers: u64,
+}
+
+/// A history of GET frames at `times`.
+fn gets(times: &[u64]) -> Vec<(u64, Kind)> {
+    times.iter().map(|at| (*at, Kind::Get)).collect()
+}
+
+/// A history of ACK frames at `times`.
+fn acks(times: &[u64]) -> Vec<(u64, Kind)> {
+    times.iter().map(|at| (*at, Kind::Ack)).collect()
+}
+
+/// A history of one CANCEL at `at`.
+fn cancel(at: u64) -> Vec<(u64, Kind)> {
+    vec![(at, Kind::Cancel)]
 }
 
 /// The frames the owner sends in a run, each with its time and the session
@@ -76,6 +94,19 @@ fn fragment(wire: u64, key: [u8; 32]) -> Header {
 /// steps the clock to `until_us`. With `watch_second` the run reads the
 /// second GET's frames and end.
 fn run(wait_us: u64, until_us: u64, frames: Frames, watch_second: bool) -> Run {
+    run_refusing(wait_us, until_us, frames, watch_second, None)
+}
+
+/// [`run`] over a transport that, from the time `refused_from` on, takes
+/// no GET frame of the watched request: the poll's `send` refuses it, and
+/// the frames behind it in that poll with it.
+fn run_refusing(
+    wait_us: u64,
+    until_us: u64,
+    frames: Frames,
+    watch_second: bool,
+    refused_from: Option<u64>,
+) -> Run {
     let crc = crate::storage::Crc32c::detect();
     let pool = crate::net::packet::test_pool(16, 2).expect("the pool fits its budget");
     let releases =
@@ -96,19 +127,12 @@ fn run(wait_us: u64, until_us: u64, frames: Frames, watch_second: bool) -> Run {
     let frames = frames(wires[0], wires[1]);
     let mut sent = Vec::new();
     let mut ended = None;
-    let mut resent = Kind::Get;
     let mut now = 0;
     while now <= until_us {
         client.core.expire(&mut client.requests, now);
         for (_, session, header) in frames.iter().filter(|(at, _, _)| *at == now) {
             match header.kind {
-                Kind::Data => {
-                    let named = (session.peer, session.epoch, header.request, header.key);
-                    if named == (SESSION.peer, SESSION.epoch, wire, key) {
-                        resent = Kind::Ack;
-                    }
-                    deliver_at(&mut client, &pool, crc, *session, header, 0, now);
-                }
+                Kind::Data => deliver_at(&mut client, &pool, crc, *session, header, 0, now),
                 Kind::Parked => client.parked(*session, header),
                 kind => panic!("a run hands DATA and PARKED frames alone: {kind:?}"),
             }
@@ -116,12 +140,18 @@ fn run(wait_us: u64, until_us: u64, frames: Frames, watch_second: bool) -> Run {
         client.tick(now);
         client.check_timers();
         client.poll(now, 8, |ask| {
-            // The watched GET's first frame leaves at 0, so each later GET or ACK is sent again.
-            let again = matches!(ask.header.kind, Kind::Get | Kind::Ack) && now > 0;
-            if again && ask.header.request == wire {
-                assert_eq!(ask.header.kind, resent, "the frame sent again at {now}");
-                sent.push(now);
+            if ask.header.request != wire {
+                return true;
             }
+            let kind = ask.header.kind;
+            if kind == Kind::Get && refused_from.is_some_and(|from| now >= from) {
+                return false;
+            }
+            assert_eq!(
+                ask.header.key, key,
+                "the key of the {kind:?} frame sent at {now}"
+            );
+            sent.push((now, kind));
             true
         });
         if let Some(terminal) = client.core.terminal(&client.requests, watched) {
@@ -148,14 +178,14 @@ fn spent(at: u64) -> Option<(u64, Outcome, Decider)> {
 
 /// The control without a frame: the GET is resent after waits of 1,000,
 /// 2,000 and 4,000 and ends 8,000 behind its last resend, by the reader's
-/// own wait.
+/// own wait, with its CANCEL in the step of its end.
 #[test]
 fn an_unanswered_get_ends_at_its_ladders_end() {
     let unanswered = run(WAIT_US, 40_000, |_, _| Vec::new(), false);
     assert_eq!(
         unanswered,
         Run {
-            sent: vec![1_000, 3_000, 7_000],
+            sent: [gets(&[0, 1_000, 3_000, 7_000]), cancel(15_000)].concat(),
             ended: spent(15_000),
             parked_answers: 0,
         }
@@ -180,12 +210,44 @@ fn a_parked_frame_restarts_the_count_and_keeps_the_doubled_wait() {
         assert_eq!(
             answered,
             Run {
-                sent: vec![1_000, 3_000, 7_000, 15_000, 23_000, 31_000],
+                sent: [
+                    gets(&[0, 1_000, 3_000, 7_000, 15_000, 23_000, 31_000]),
+                    cancel(39_000)
+                ]
+                .concat(),
                 ended: spent(39_000),
                 parked_answers: 1,
             }
         );
     }
+}
+
+/// A resend that the transport refuses spends the count behind an answer:
+/// the count is of retries that fell due, whether or not the transport took
+/// each one's frame. A PARKED frame names the GET at 7,500, behind its
+/// third resend, and from 8,000 on the transport takes no GET frame of it.
+/// The three retries behind the answer fall due at 15,000, 23,000 and
+/// 31,000 and none of their frames leaves; the retry behind the third ends
+/// the GET at 39,000, where the answered GET of the case above ends, and
+/// its CANCEL leaves there. A core that counted a retry only where its
+/// frame left would keep the GET to its deadline.
+#[test]
+fn a_resend_the_transport_refuses_spends_the_count_behind_an_answer() {
+    let refused = run_refusing(
+        WAIT_US,
+        50_000,
+        |wire, _| vec![(7_500, SESSION, parked(wire, KEY))],
+        false,
+        Some(8_000),
+    );
+    assert_eq!(
+        refused,
+        Run {
+            sent: [gets(&[0, 1_000, 3_000, 7_000]), cancel(39_000)].concat(),
+            ended: spent(39_000),
+            parked_answers: 1,
+        }
+    );
 }
 
 /// A PARKED frame at 1,500 names the GET behind its first resend, below the
@@ -205,7 +267,7 @@ fn a_parked_frame_below_the_capped_wait_leaves_the_waits_doubling() {
     assert_eq!(
         answered,
         Run {
-            sent: vec![1_000, 3_000, 7_000, 15_000],
+            sent: [gets(&[0, 1_000, 3_000, 7_000, 15_000]), cancel(23_000)].concat(),
             ended: spent(23_000),
             parked_answers: 1,
         }
@@ -229,7 +291,7 @@ fn an_answered_get_outlasts_its_ladder_at_one_resend_a_wait() {
     assert_eq!(
         answered,
         Run {
-            sent: vec![1_000, 3_000, 7_000, 15_000, 23_000, 31_000, 39_000],
+            sent: gets(&[0, 1_000, 3_000, 7_000, 15_000, 23_000, 31_000, 39_000]),
             ended: None,
             parked_answers: 5,
         }
@@ -260,7 +322,7 @@ fn an_answered_get_ends_at_its_deadline() {
         assert_eq!(
             answered,
             Run {
-                sent: vec![1_000, 3_000, 7_000, 15_000],
+                sent: [gets(&[0, 1_000, 3_000, 7_000, 15_000]), cancel(wait_us)].concat(),
                 ended: Some((wait_us, Outcome::Failed(Status::TimedOut), Decider::Wait)),
                 parked_answers: 4 + u64::from(wait_us > 20_000),
             }
@@ -272,6 +334,10 @@ fn an_answered_get_ends_at_its_deadline() {
 /// count of retries: a GET whose retries since its last progress stand at
 /// the field's end, `u32::MAX`, draws one answer and then resends three
 /// times with none, and the retry behind the third ends it by its own wait.
+/// At that count every wait has the capped length, 8,000: the case steps
+/// its own clock, as a run does, and reads the three resends at 8,000,
+/// 16,000 and 24,000 and the end, with its CANCEL, at 32,000, each of the
+/// four times stated from that wait and none read from the core's timer.
 #[test]
 fn a_get_at_the_retry_counts_end_ends_three_resends_behind_its_last_answer() {
     let releases =
@@ -287,34 +353,26 @@ fn a_get_at_the_retry_counts_end_ends_three_resends_behind_its_last_answer() {
         .seed_attempts(&mut client.requests, id, u32::MAX);
     client.parked(SESSION, &parked(wire, KEY));
     let mut sent = Vec::new();
-    // Three resends and the turn that ends the GET, with one turn to spare.
-    for _ in 0..=ATTEMPTS + 1 {
-        if client.outcome(id).is_some() {
-            break;
-        }
-        assert!(
-            sent.len() <= ATTEMPTS as usize,
-            "a GET at the retry count's end resends {} times behind its last answer and waits on",
-            sent.len()
-        );
-        let due = client.deadline().expect("an undecided GET has a timer");
-        client.tick(due);
+    let mut now = 0;
+    while now < 40_000 {
+        now += STEP;
+        client.tick(now);
         client.check_timers();
-        client.poll(due, 8, |ask| {
-            sent.push(ask.header.kind);
+        client.poll(now, 8, |ask| {
+            sent.push((now, ask.header.kind));
             true
         });
     }
-    let ended =
-        (client.core.terminal(&client.requests, id)).map(|ended| (ended.outcome, ended.decided_by));
+    let ended = (client.core.terminal(&client.requests, id))
+        .map(|ended| (ended.decided_us, ended.outcome, ended.decided_by));
     assert_eq!(
         (ended, sent, client.report().parked_answers),
         (
-            Some((Outcome::Failed(Status::OwnerUnavailable), Decider::Wait)),
-            vec![Kind::Get, Kind::Get, Kind::Get, Kind::Cancel],
+            spent(32_000),
+            [gets(&[8_000, 16_000, 24_000]), cancel(32_000)].concat(),
             1
         ),
-        "the GET's end by its reader's wait, its frames behind the answer and the answers counted"
+        "the GET's end by its reader's wait, its frames behind the answer with their times, and the answers counted"
     );
     assert!(
         client.close(id),
@@ -344,7 +402,7 @@ fn a_parked_frame_of_another_request_key_or_session_changes_nothing() {
     assert_eq!(
         watched,
         Run {
-            sent: vec![1_000, 3_000, 7_000],
+            sent: [gets(&[0, 1_000, 3_000, 7_000]), cancel(15_000)].concat(),
             ended: spent(15_000),
             parked_answers: 1,
         },
@@ -354,7 +412,11 @@ fn a_parked_frame_of_another_request_key_or_session_changes_nothing() {
     assert_eq!(
         named,
         Run {
-            sent: vec![1_000, 3_000, 7_000, 15_000, 23_000, 31_000],
+            sent: [
+                gets(&[0, 1_000, 3_000, 7_000, 15_000, 23_000, 31_000]),
+                cancel(39_000)
+            ]
+            .concat(),
             ended: spent(39_000),
             parked_answers: 1,
         },
@@ -376,7 +438,7 @@ fn a_parked_frame_of_a_decided_get_changes_nothing() {
     assert_eq!(
         late,
         Run {
-            sent: vec![1_000, 3_000, 7_000],
+            sent: [gets(&[0, 1_000, 3_000, 7_000]), cancel(15_000)].concat(),
             ended: spent(15_000),
             parked_answers: 0,
         }
@@ -392,10 +454,16 @@ fn a_parked_frame_of_a_started_get_restarts_its_count_alone() {
             (3_500, SESSION, parked(wire, KEY)),
         ]
     };
+    let bound = [
+        gets(&[0, 1_000]),
+        acks(&[1_500, 2_500, 4_500, 8_500]),
+        cancel(16_500),
+    ]
+    .concat();
     assert_eq!(
         run(WAIT_US, 30_000, started, false),
         Run {
-            sent: vec![1_000, 1_500, 2_500, 4_500, 8_500],
+            sent: bound.clone(),
             ended: spent(16_500),
             parked_answers: 0,
         }
@@ -403,7 +471,12 @@ fn a_parked_frame_of_a_started_get_restarts_its_count_alone() {
     assert_eq!(
         run(WAIT_US, 30_000, answered, false),
         Run {
-            sent: vec![1_000, 1_500, 2_500, 4_500, 8_500, 16_500],
+            sent: [
+                gets(&[0, 1_000]),
+                acks(&[1_500, 2_500, 4_500, 8_500, 16_500]),
+                cancel(24_500)
+            ]
+            .concat(),
             ended: spent(24_500),
             parked_answers: 1,
         }
@@ -424,7 +497,7 @@ fn a_parked_frame_of_a_started_get_restarts_its_count_alone() {
     assert_eq!(
         run(WAIT_US, 30_000, mismatched, false),
         Run {
-            sent: vec![1_000, 1_500, 2_500, 4_500, 8_500],
+            sent: bound,
             ended: spent(16_500),
             parked_answers: 1,
         },
@@ -448,7 +521,12 @@ fn a_start_behind_a_parked_frame_restarts_the_count() {
     assert_eq!(
         answered,
         Run {
-            sent: vec![1_000, 3_000, 7_000, 8_000, 9_000, 11_000, 15_000],
+            sent: [
+                gets(&[0, 1_000, 3_000, 7_000]),
+                acks(&[8_000, 9_000, 11_000, 15_000]),
+                cancel(23_000)
+            ]
+            .concat(),
             ended: spent(23_000),
             parked_answers: 1,
         }
