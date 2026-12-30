@@ -310,7 +310,9 @@ pub(super) struct Seated {
     pub(super) watcher: Option<usize>,
 }
 
-const SEATS_RULE: &str = "one part an owner, parted by semicolons, each <turn>/<lane, recovery and checks>/<peers>, or in every part /<watcher> behind it, with processors and spans as 5-10 parted by commas, and each processor of the run named once, but a watcher's by two owners at most";
+const SEATS_RULE: &str = "one part an owner, parted by semicolons, each <turn>/<lane, recovery and checks>/<peers>, or in every part /<watcher> behind it, with processors and spans as 5-10 parted by commas, and each processor of the run named once, but a watcher's by two owners at most and one whole set for the lane, recovery and checks by four at most";
+/// Hits below a page hand no bytes to the checking threads, so the lanes and the checks of four owners may stand on one set.
+const SET_OWNERS: usize = 4;
 const OWNERS_RULE: &str =
     "2 to 8, beside OWNERS_STATE, OWNERS_SEATS and OWNERS_RECORD and without PLAYS";
 const WATCHERS_RULE: &str =
@@ -352,10 +354,13 @@ impl Seated {
         })
     }
 
+    /// The processors that no other owner may name.
+    fn own(&self) -> impl Iterator<Item = usize> + '_ {
+        std::iter::once(self.turn as usize).chain(self.peers.iter().copied())
+    }
+
     fn named(&self) -> impl Iterator<Item = usize> + '_ {
-        let turn = std::iter::once(self.turn as usize);
-        let others = self.recovery.iter().chain(&self.peers);
-        turn.chain(others.copied())
+        self.own().chain(self.recovery.iter().copied())
     }
 
     /// The threads of this owner over a drive of `kind`, with the run's word for the watcher where its part names none.
@@ -401,11 +406,15 @@ impl Several {
         let mut held = std::collections::BTreeSet::new();
         let seats = seats.filter(|seats| {
             let watched = seats.iter().filter(|seat| seat.watcher.is_some()).count();
+            let mut sets = std::collections::BTreeMap::<&[usize], usize>::new();
+            for seat in seats {
+                *sets.entry(&seat.recovery).or_default() += 1;
+            }
             seats.len() == owners
                 && (watched == 0 || watched == owners)
-                && seats
-                    .iter()
-                    .flat_map(Seated::named)
+                && sets.values().all(|owners| *owners <= SET_OWNERS)
+                && (sets.keys().copied().flatten().copied())
+                    .chain(seats.iter().flat_map(Seated::own))
                     .all(|cpu| held.insert(cpu))
                 && seats.iter().filter_map(|seat| seat.watcher).all(|cpu| {
                     let owners = seats.iter().filter(|seat| seat.watcher == Some(cpu));
