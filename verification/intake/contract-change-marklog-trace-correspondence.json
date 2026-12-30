@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-marklog-trace-correspondence",
+  "kind": "contract-change",
+  "changed": "The invariant of the record marklog-trace-correspondence reads otherwise in one clause: \"so a slot's shard, value and adopted checkpoint are compared with nothing of the model and enter only the comparison of the client's watermark with the one the file loads\" reads \"so a slot's shard, value and adopted checkpoint are not compared as fields with the model. In addition to the watermark check, the replay checks each page slot's shard against the replay's shard and, if a read or crash keeps the same inode across read_all, compares the file's bytes before and after that call\".",
+  "property_action": {
+    "action": "none",
+    "reason": "The added clauses state comparisons that the tests the record cites already make. No test, control, judgment or test outcome changes."
+  }
+}
