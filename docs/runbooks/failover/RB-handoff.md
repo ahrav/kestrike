@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 127 |
+| Revision | 128 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it moved to that standby and the target's warm load ended refused with no request to retire, behind which the target holds with the checkpoint still named and serves nothing, under every recorded cause and under none, unless the cause is `saved` or `limit` and the cold fallback clears the shard record's checkpoint for a cold start of the target's next incarnation (step 4), or that load ended refused with `entries.flip` true, a request to retire that [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request) takes, or it moved to that standby and nothing read gives step 4's service evidence, which is recorded as moved with the service unverified, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. A handoff that the gate released shows that the target serves under the gate's checks (step 4); whether the target serves the bytes stored ahead of the handoff is shown by a read, ahead of any refill of its key, of a key known from ahead of the handoff. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -1145,9 +1145,12 @@
   `fall_back`, module `host::fallback`), each condition of its drop holds
   ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load) lists them) and the drop's one
   exact-version write commits. The shard record's checkpoint, cut and ancestry are then cleared, which a read of the
-  record shows: the refusing incarnation ends held, or as a rerun where it unwound behind the commit. Where the
-  target's next incarnation reaches its bootstrap, that bootstrap is cold: at
-  a higher `E`, on the same volume, with an empty index that refills from the origin. It can still refuse, ahead
+  record shows: the refusing incarnation ends held. Where it unwound behind the commit it ends `Rerun(Unwound)`, and on
+  a lab host no next start follows by itself: the `run` ends with status 9, behind which the supervisor starts no child
+  and the unit stays down until an operator has made the `reset` ([RB-activation](RB-activation.md) states what follows
+  status 9). The `reset` empties the store's records, so no start behind it reads the cleared record or the named
+  checkpoint. Where the target's next incarnation reaches its bootstrap with no `reset` ahead of it, that bootstrap is
+  cold: at a higher `E`, on the same volume, with an empty index that refills from the origin. It can still refuse, ahead
   of its bootstrap or at it: the clear does not ensure that it opens. A cold open over the cleared record gives
   up what the refused checkpoint held and also the entries that only the suffixes of that checkpoint's replay
   ancestry would recover, which the refused checkpoint did not hold. On this tree the crate's test build and a
