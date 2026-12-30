@@ -89,14 +89,14 @@ use kestrike::host::several::{self, Road, Unplanned};
 use kestrike::host::several_start::{Site, Unreadied, readied};
 use kestrike::host::time_namespace::{self, Source};
 use kestrike::host::{HostGate, LabQualification};
-use kestrike::native::{DmaObserved, Ended, LEFT, MarkKeeper, bring_up, short_pool};
+use kestrike::native::{DmaObserved, Ended, LEFT, MarkKeeper, bring_up, leave, short_pool};
 use kestrike::net::OwnerConfig;
 use kestrike::soak::recorded_layout;
 use kestrike::storage::device::{MarkAhead, marked_ahead, quiet_boot};
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
 use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
-use super::hold::{Parked, Unproven, in_reach, leaves};
+use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{Lines, kept_panic, quiet_panics, written};
 use super::stage::Stage;
 use super::tenure::{Cycle, Outcome, Parts, incarnation};
@@ -524,7 +524,7 @@ pub(crate) fn settled(
 pub(crate) fn over((end, line, left): Came, lines: Lines) -> u8 {
     let status = finished(end, line, lines);
     if left {
-        leaves(status);
+        leave(status);
     }
     status
 }

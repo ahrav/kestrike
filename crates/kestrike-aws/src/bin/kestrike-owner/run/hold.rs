@@ -3,7 +3,7 @@ use std::sync::mpsc;
 
 use kestrike::bind::supervise::CUSTODY;
 use kestrike::native::{
-    Drained, Ended, Handoff, LEFT, ReleaseStage, Stage, StartError, Supervisor,
+    Drained, Ended, Handoff, LEFT, ReleaseStage, Stage, StartError, Supervisor, leave,
 };
 
 use super::exits::End;
@@ -77,15 +77,8 @@ impl Unproven {
         if line.is_ok() {
             let _ = written.recv_timeout(DRAIN);
         }
-        leaves(End::Left.status())
+        leave(End::Left.status())
     }
-}
-
-/// Ends the process with `status` and runs no exit handler and no destructor: one of the native library's could close
-/// a device, or give back the memory that it may still write.
-pub(crate) fn leaves(status: u8) -> ! {
-    // SAFETY: `_exit` takes any status and runs no handler and no destructor of the process.
-    unsafe { libc::_exit(status.into()) }
 }
 
 const KEPT: &str =

@@ -791,3 +791,26 @@ fn a_finish_s_native_line_reaches_a_draining_error_stream_ahead_of_the_process_s
     let line = REFUSED.trim_end();
     assert_eq!(stderr, [line, line, line]);
 }
+
+const LEAVES: &str =
+    "native::log_tests::a_process_that_leaves_gives_a_draining_error_stream_its_last_native_line";
+
+/// A process that leaves a device in reach ends with no exit handler run, and the native libraries' lines have a queue
+/// of their own that no other line of the process waits for. The child logs its last native line and leaves at once.
+#[test]
+fn a_process_that_leaves_gives_a_draining_error_stream_its_last_native_line() {
+    use crate::exact_child::{ExactChild, Outcome, is_child};
+    if is_child(LEAVES) {
+        refused_start();
+        assert!(mempool::register().is_err(), "premise: DPDK logs a line");
+        super::leave(13);
+    }
+    let child = ExactChild::spawn(LEAVES, &[]).expect("the child starts");
+    let outcome = child.finish(Instant::now() + CHILD);
+    let Outcome::Failed { status, stderr, .. } = outcome else {
+        panic!("the child ended otherwise than by its own exit: {outcome:?}");
+    };
+    assert_eq!(status.code(), Some(13), "the child's own exit");
+    let line = REFUSED.trim_end();
+    assert_eq!(stderr, [line, line, line]);
+}
