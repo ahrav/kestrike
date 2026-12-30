@@ -121,7 +121,7 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
             354 + 611,
             354 + 611,
             363 + 697,
-            363 + 701
+            363 + 725
         )
     );
     let sixth = Reader::default().accept(&fourteen, key).unwrap();
@@ -754,9 +754,9 @@ fn a_full_schema_12_report_is_max_len_bytes_inside_the_bound_and_accepts_to_its_
         48 + 265 + 9 + 128 * (548 + 9 + 9 + 5 + 1 + 1) + 32
     );
     assert_eq!(
-        (22 * 4_096 - bytes.len(), 22 * 4_096 - MAX_LEN),
-        (16_414, 21),
-        "REPORT-BOUNDED's 90,112 bytes"
+        (23 * 4_096 - bytes.len(), 23 * 4_096 - MAX_LEN),
+        (20_510, 1_045),
+        "REPORT-BOUNDED's 94,208 bytes"
     );
     let report = Reader::default().accept(&bytes, key).unwrap();
     assert_eq!((report.schema, &report.entries), (12, &entries));
@@ -1301,8 +1301,8 @@ fn a_schema_16_entry_carries_the_device_s_unanswered_commands_behind_the_697_byt
     let id = (host(1), &KEY, [9; 16]);
     let fifteen = sealed_as::<ENTRY_15>(15, id, &state(), &[plain], (1, 0));
     let read = |member: [u8; 4]| {
-        let bytes = behind_an_entry(&fifteen, 16, &[], &member);
-        assert_eq!(bytes.len(), 363 + 701);
+        let bytes = behind_an_entry(&fifteen, 16, &[], &[&member[..], &[255; 24]].concat());
+        assert_eq!(bytes.len(), 363 + 725);
         let report = Reader::default().accept(&bytes, key).unwrap();
         assert_eq!((report.schema, report.entries.len()), (16, 1));
         let again = sealed_as::<ENTRY_16>(16, id, &state(), &report.entries, (1, 0));
@@ -1332,7 +1332,59 @@ fn a_schema_16_entry_carries_the_device_s_unanswered_commands_behind_the_697_byt
         ..plain
     };
     let bytes = over.encode_as::<ENTRY_16>().unwrap();
-    assert_eq!(bytes[697..], [255, 255, 255, 254]);
+    assert_eq!(bytes[697..701], [255, 255, 255, 254]);
+}
+
+#[test]
+fn a_schema_16_entry_s_last_24_bytes_are_the_refused_gets_by_six_causes_and_each_reads_zero_its_most_and_unknown()
+ {
+    let plain = kept(Some(5), Some(3), Some(3));
+    let id = (host(1), &KEY, [9; 16]);
+    let fifteen = sealed_as::<ENTRY_15>(15, id, &state(), &[plain], (1, 0));
+    let read = |counts: &[u8]| {
+        let bytes = behind_an_entry(&fifteen, 16, &[], &[&[255; 4], counts].concat());
+        let report = Reader::default().accept(&bytes, key).unwrap();
+        assert_eq!((report.schema, report.entries.len()), (16, 1));
+        let again = sealed_as::<ENTRY_16>(16, id, &state(), &report.entries, (1, 0));
+        assert_eq!(again, bytes);
+        report.entries[0]
+    };
+    let counted = VolumeEntry {
+        get_refusals: GetRefusals {
+            busy: Some(0x0101),
+            peer: Some(0x0102),
+            table: Some(0x0103),
+            reads: Some(0x0104),
+            deadline: Some(0x0105),
+            followers: Some(0x0106),
+        },
+        ..plain
+    };
+    let counts: Vec<u8> = (1..=6).flat_map(|at| [0, 0, 1, at]).collect();
+    assert_eq!(read(&counts), counted);
+    assert_eq!(read(&[255; 24]), plain);
+    for at in 0..6 {
+        for (bytes, value) in [([0; 4], 0), ([255, 255, 255, 254], 4_294_967_294)] {
+            let mut one = [255; 24];
+            one[4 * at..4 * at + 4].copy_from_slice(&bytes);
+            let mut expected = [None; 6];
+            expected[at] = Some(value);
+            let g = read(&one).get_refusals;
+            let stated = [g.busy, g.peer, g.table, g.reads, g.deadline, g.followers];
+            assert_eq!(stated, expected, "count {at}");
+        }
+    }
+    let over = VolumeEntry {
+        get_refusals: GetRefusals {
+            followers: Some(u32::MAX),
+            ..GetRefusals::UNAVAILABLE
+        },
+        ..plain
+    };
+    let bytes = over.encode_as::<ENTRY_16>().unwrap();
+    assert_eq!(bytes[721..], [255, 255, 255, 254]);
+    let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
+    assert_eq!(writer.seal(&state(), &[counted], 0, 0).unwrap(), fifteen);
 }
 
 const FORMER: &str = include_str!("../fixtures/report-schema-9-cases.json");

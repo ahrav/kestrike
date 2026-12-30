@@ -8065,7 +8065,8 @@ fn a_status_seals_its_volume_at_schema_15_with_the_members_that_its_link_version
     let counts: Vec<u8> = (1..=9).flat_map(|at| [0, 0, 1, at]).collect();
     let device: Vec<u8> = (1..=5).flat_map(|at| [0, 0, 0, at, 0, 0, 0, 0]).collect();
     let members = [&connect[..], &counts, &device, &[3]].concat();
-    let later = [&members[..], &[0, 0, 2, 1]].concat();
+    let refused: Vec<u8> = (1..=6).flat_map(|at| [0, 0, 3, at]).collect();
+    let later = [&members[..], &[0, 0, 2, 1], &refused].concat();
     let plain = VolumeEntry {
         phase: Some(stated.phase),
         ..stated.entry.unwrap()
@@ -8092,17 +8093,19 @@ fn a_status_seals_its_volume_at_schema_15_with_the_members_that_its_link_version
         grown_bytes: Some(5 << 32),
         ..plain
     };
-    for (version, members, unanswered, carried) in [
-        (15_u16, &[][..], None, plain),
-        (16, &members, None, whole),
-        (17, &later, Some(513), whole),
+    for (version, members, gained, carried) in [
+        (15_u16, &[][..], (None, None, None), plain),
+        (16, &members, (None, None, None), whole),
+        (17, &later, (Some(513), Some(0x0301), Some(0x0306)), whole),
     ] {
         let mut status = [&sent[..behind], members, &sent[STATUS_LEN - 8..]].concat();
         status[..2].copy_from_slice(&version.to_be_bytes());
         let Ok(Message::Status(read)) = decode(&status) else {
             panic!("a status of link version {version} reads");
         };
-        assert_eq!(read.entry.unwrap().unanswered, unanswered);
+        let entry = read.entry.unwrap();
+        let gets = entry.get_refusals;
+        assert_eq!((entry.unanswered, gets.busy, gets.followers), gained);
         let mut agent = synced(&records, &[reporting_status(1), *read]);
         let out = at(&mut agent, REPORT_US, &[]);
         assert_eq!((out.seal_refused, out.entries_refused), (None, 0));

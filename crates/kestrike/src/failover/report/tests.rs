@@ -4728,6 +4728,14 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
             }),
             grown_bytes: Some(u64::MAX),
             unanswered: Some(COUNT_MOST),
+            get_refusals: GetRefusals {
+                busy: Some(COUNT_MOST),
+                peer: Some(COUNT_MOST),
+                table: Some(COUNT_MOST),
+                reads: Some(COUNT_MOST),
+                deadline: Some(COUNT_MOST),
+                followers: Some(COUNT_MOST),
+            },
             ..*entry
         })
         .collect();
@@ -4758,7 +4766,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
                 78_562,
             ),
         };
-        assert_eq!((sealed.len(), MAX_LEN), (len, 90_091), "schema {schema}");
+        assert_eq!((sealed.len(), MAX_LEN), (len, 93_163), "schema {schema}");
         let report = Reader::default().accept(&sealed, key_of).unwrap();
         let expected = HostReport {
             schema,

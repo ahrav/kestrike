@@ -175,7 +175,7 @@ pub const ENTRY_11: usize = ENTRY_10 + DISPUTED;
 pub const ENTRY_12: usize = ENTRY_11 + OWNER_COUNTS;
 pub const ENTRY_13: usize = ENTRY_12 + VOLUME_COUNTS;
 pub const ENTRY_15: usize = ENTRY_13 + CONNECT + UPLOAD_COUNTS + DEVICE_COUNTS;
-pub const ENTRY_16: usize = ENTRY_15 + UNANSWERED;
+pub const ENTRY_16: usize = ENTRY_15 + UNANSWERED + GET_COUNTS;
 pub const ENTRY_LEN: usize = match entry_len(SCHEMA) {
     Some(len) => len,
     None => panic!("the sealed schema has an entry length"),
@@ -190,6 +190,7 @@ const CONNECT: usize = 9;
 const UPLOAD_COUNTS: usize = 9 * 4;
 const DEVICE_COUNTS: usize = 5 * 8 + 1;
 const UNANSWERED: usize = 4;
+const GET_COUNTS: usize = 6 * 4;
 /// Volume, shard, role, `(g, a)`, the volume-state, serving, flags, withdrawal, refusal, enumeration and watermark
 /// bytes, the flagged Report age (9), the flagged own-record count (5), the flagged checkpoint, the flagged
 /// checkpoint age and capture counts (3 × 9), the exit code and operation (17) and four pressure gauges.
@@ -318,23 +319,23 @@ const _: () = assert!(
         && ENTRY_12 == 573
         && ENTRY_13 == 611
         && ENTRY_15 == 697
-        && ENTRY_16 == 701
+        && ENTRY_16 == 725
         && HOST_10 == 256
         && HOST_11 == 265
         && HOST_12 == 274
         && HOST_LEN == 283
-        && MAX_LEN == 90_091
+        && MAX_LEN == 93_163
 );
 const _: () = assert!(
-    MAX_LEN <= 90_112
+    MAX_LEN <= 94_208
         && MAX_LEN <= crate::storage::store::ITEM_LIMIT / 4
         && MAX_ENTRIES <= u8::MAX as usize
         && READS.0 <= SCHEMA
         && SCHEMA <= READS.1
 );
 const _: () = assert!(
-    90_112 - MAX_LEN == 21 && MAX_ENTRIES == 128,
-    "REPORT-BOUNDED leaves 21 bytes at 128 entries, less than one an entry, and stands inside one quarter of the \
+    94_208 - MAX_LEN == 1_045 && MAX_ENTRIES == 128,
+    "REPORT-BOUNDED leaves 1,045 bytes at 128 entries, 8 an entry, and stands inside one quarter of the \
      store's item limit, so an entry that grows past them needs another form"
 );
 
@@ -2330,7 +2331,18 @@ fn put_entry<const N: usize>(e: &VolumeEntry, out: &mut [u8; N]) {
         w.u8(u8::from(e.exceeded.is_some()) | u8::from(e.grown_bytes.is_some()) << 1);
     }
     if N >= ENTRY_16 {
-        w.u32((e.unanswered).map_or(u32::MAX, |count| count.min(COUNT_MOST)));
+        let g = e.get_refusals;
+        for count in [
+            e.unanswered,
+            g.busy,
+            g.peer,
+            g.table,
+            g.reads,
+            g.deadline,
+            g.followers,
+        ] {
+            w.u32(count.map_or(u32::MAX, |count| count.min(COUNT_MOST)));
+        }
     }
     debug_assert!(w.at == N, "the fields cover the entry");
 }
@@ -3094,7 +3106,26 @@ fn take_fields<const N: usize>(
         out.grown_bytes = grew.then_some(grown);
     }
     if N >= ENTRY_16 {
-        out.unanswered = Some(f.u32()).filter(|count| *count != u32::MAX);
+        let counts = [
+            f.u32(),
+            f.u32(),
+            f.u32(),
+            f.u32(),
+            f.u32(),
+            f.u32(),
+            f.u32(),
+        ];
+        let [unanswered, busy, peer, table, reads, deadline, followers] =
+            counts.map(|count| (count != u32::MAX).then_some(count));
+        out.unanswered = unanswered;
+        out.get_refusals = GetRefusals {
+            busy,
+            peer,
+            table,
+            reads,
+            deadline,
+            followers,
+        };
     }
     debug_assert!(f.at == N, "the fields cover the entry");
     let hold = (out.recovery.outcome, out.recovery.next)
