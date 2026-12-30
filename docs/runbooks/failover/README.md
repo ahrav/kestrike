@@ -1924,7 +1924,8 @@ counts, each of the lines with one fixed opening. Where `mktemp` gives no such f
   `grep -m 1 '^kestrike-reconciler: expected ' -- "$refusal"`, record it and remove the file. The line ends, behind
   `where`, with the place of the first word that does not fit: its count among the words behind `check` or `install`
   and the program's own words, and no word of the command line. Where part 5 reads so of word 6, behind `--sha256`,
-  and part 4 printed another exit than 0, no word slipped: `$checked` is empty, and that exit's stop stands.
+  `"${checked##* }"` gave no digest: part 4 printed another exit than 0, whose stop stands, or part 4's lines went
+  through a pipe, as into `tee`, which sets `$checked` in a shell of its own, and then part 4 runs again with no pipe.
   Correct a slip in a new run of the parts. A line with no `where` is an earlier build's and names no place. A word
   that the usage of `--help` does not name is one that this build does not take: escalate.
 - `standard output` 1, by a fourth count that an exit 1 of part 5 asks for,
