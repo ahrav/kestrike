@@ -45,7 +45,9 @@ use kestrike::failover::single_reach::SingleReachCheck;
 use kestrike::host::config::{Client, Config, RESERVATION_COMMANDS};
 use kestrike::host::duties::Periods;
 use kestrike::host::keys::PrincipalKeys;
-use kestrike::host::lab::{LabListing, LabStop, lab_clock, lab_layout, lab_seed, lab_store};
+use kestrike::host::lab::{
+    LabListing, LabStop, lab_clock, lab_layout, lab_seed, lab_store, lab_unlocked_assignment,
+};
 use kestrike::host::plan::Plan;
 use kestrike::host::{HostGate, LabQualification};
 use kestrike::net::ownership::{Shard, ShardGeneration};
@@ -1253,6 +1255,60 @@ fn init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte() {
     assert_eq!(snapshot([&files, &state]), before);
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// The read of the assignment under no lock gives, beside a held owner lock, the assignment `init` signed:
+/// its instance is the host's, its volume the one of the host's mappings, and its zone the one the host's
+/// metadata reports, and it is the value the lock's own read verifies. A read that took the owner lock is
+/// refused here, since the lock is held.
+#[test]
+fn the_unlocked_read_gives_the_assignment_init_signed_beside_a_held_owner_lock() {
+    let _locks = locking();
+    let (files, state, config) = lab_host("unlocked", None);
+    let words = ["init", "--config", config.to_str().expect("a path of text")];
+    assert_eq!(invoked(&words, Some(INSTANCE)).0, Some(DONE));
+    let lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let read = lab_unlocked_assignment(&state).expect("the read beside the held lock");
+    let fields = read.fields();
+    assert_eq!(
+        (&*fields.instance, &*fields.volume, &*fields.az),
+        (INSTANCE, "vol-0123456789abcdef0", ZONE)
+    );
+    assert_eq!(Ok(read), lock.verified_assignment());
+    drop(lock);
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// The read under no lock refuses a host key and an assignment that the file's group may read, each with the
+/// error of the lock's own read: `HostKey` for the key and `Assignment(Length)` for an assignment that is no
+/// private file of the directory's owner. A read that took the two files by their paths, with no look at
+/// their modes, returns the assignment in both rows.
+#[test]
+fn the_unlocked_read_refuses_a_file_of_a_wider_mode_with_the_lock_s_error() {
+    let _locks = locking();
+    let rows = [
+        ("host.key", AdmissionError::HostKey),
+        (
+            "assignment",
+            AdmissionError::Assignment(AssignmentError::Length),
+        ),
+    ];
+    for (name, refusal) in rows {
+        let (files, state, config) = lab_host(&format!("wider-{name}"), None);
+        let words = ["init", "--config", config.to_str().expect("a path of text")];
+        assert_eq!(invoked(&words, Some(INSTANCE)).0, Some(DONE), "{name}");
+        let wider = std::fs::Permissions::from_mode(0o640);
+        std::fs::set_permissions(state.join(name), wider).expect("the wider mode");
+        let lock = OwnerLock::acquire(&state).expect("the owner lock");
+        assert_eq!(lock.verified_assignment(), Err(refusal), "{name}");
+        assert_eq!(lab_unlocked_assignment(&state), Err(refusal), "{name}");
+        drop(lock);
+        for dir in [files, state] {
+            std::fs::remove_dir_all(dir).expect("the directory's removal");
+        }
     }
 }
 

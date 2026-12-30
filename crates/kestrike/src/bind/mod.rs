@@ -312,7 +312,7 @@ mod aside;
 mod aside_tests;
 #[cfg(test)]
 mod attachment_change_tests;
-mod authority;
+pub(crate) mod authority;
 #[cfg(test)]
 mod authority_mounts_tests;
 #[cfg(test)]

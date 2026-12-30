@@ -21,6 +21,11 @@
 //!   state directory. The fence's two listings are the configured listing, stated a settle time apart, so its
 //!   mark is a lab command's and no evidence of a control plane's detach. It takes no owner lock and works
 //!   under a watermark log of its own, which it records empty at its start.
+//! - [`lab_unlocked_assignment`]: the verified assignment of a state directory, read under no owner lock
+//!   through the function the lock's own read calls, so the directory's check, the private reads of the host
+//!   key and of the assignment and the tag's verification are the lock's. It is the read of a nomination,
+//!   which runs beside the standby's owner while that owner holds the lock, and it returns the verified
+//!   assignment alone.
 //! - [`LabListing`]: the configured listing, which names the configuration's own attachment in place of a
 //!   control plane's listing; `Config::listing` is its one constructor.
 //! - [`LabStop`]: the guard of the process's SIGTERM and the flag its handler sets, which an incarnation reads
@@ -70,7 +75,8 @@
 //!   The door re-exports neither the value an unproven stop returns nor its cause's type: a caller binds that
 //!   value by inference and reads its cause through `Display`.
 //!
-//! In the tree as it stands the door is the one path to the store session's three functions, the
+//! In the tree as it stands the door is the one path to the store session's three functions, the read of
+//! the assignment under no lock, the
 //! nomination, the stop guard, the lab clock and the withheld attach with its three types, whose
 //! modules are private to the crate. The closed-gates rule reads the items' names and this file's contents, so
 //! it holds the door's re-exports and not that no other path exists: a public glob re-export of one of those
@@ -139,6 +145,7 @@ pub use super::owner_store::lab_layout;
 pub use super::owner_store::lab_seed;
 pub use super::owner_store::lab_store;
 pub use super::provision::lab_provision;
+pub use crate::bind::authority::lab_unlocked_assignment;
 pub use crate::net::serving::LabStop;
 pub use crate::storage::device::withheld::LabHanded;
 pub use crate::storage::device::withheld::LabPending;
