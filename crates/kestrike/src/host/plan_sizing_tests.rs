@@ -2377,6 +2377,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
         served(2_400)
     ));
     page.states("each of 115,274 sent inside a stop was answered inside it.");
+    page.states(
+        "On one local drive, on 30 December 2026, an owner alone took uploads of 1,000 bytes as fast as it could, \
+         each of which evicted one object. Over 1.1 million slots it published 4,000,000 of them in 13.0 s, a pass \
+         took 2.0 s, and the longest upload took 22 ms.",
+    );
     page.states(&format!(
         "At most {} writes stand open at the device at once: the {} write slots and the metadata slot.",
         shaped.open_writes, shaped.write_commands
