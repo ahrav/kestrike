@@ -45,6 +45,7 @@ fn ended(image: String) -> Result<Result<u8, String>, String> {
         per_s: 6_825_550_000.0,
         in_flight: 64,
         shape: (32, 2),
+        held: "2 device queues, 1 of them odd".to_owned(),
         queues: vec![(0, 0), (1, 1)],
         ahead_s: 50,
         span: SPAN,

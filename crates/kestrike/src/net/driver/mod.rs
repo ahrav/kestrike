@@ -90,6 +90,8 @@ use gets::Gets;
 use hub::{Hub, Port};
 use invalidates::Invalidates;
 use occupied::{Occupied, Walk};
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use operation::PIECE;
 pub use operation::{
     Limits, Object, OperationId, Outcome, Refusal, Refused, Request, Submit, Taken, Terminal,
 };

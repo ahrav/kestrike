@@ -255,8 +255,7 @@ fn uploads_whose_room_comes_at_once_are_granted_32_a_turn_and_each_is_published(
     );
 }
 
-/// The plan of each kind states 0 for larger bodies: fragment `i` of an upload leaves `i` source ports past its BEGIN,
-/// so it can arrive ahead of that BEGIN, where the owner drops it. Toward the plan's own words no fragment of a larger
+/// Toward the plan's own words no fragment of a larger
 /// body leaves ahead of READY. Toward the same owner with a count of 16, which the case states itself, the first 16
 /// fragments do, the owner's data buffers hold them for every PUT that it admits, and none is dropped or given back.
 #[test]
@@ -272,7 +271,7 @@ fn a_planned_owner_on_a_local_nvme_drive_grants_the_largest_body_whole_behind_it
     });
     assert_eq!(
         words,
-        [(1, 0, 32), (1, 0, 16), (0, 0, 16)],
+        [(1, 1, 32), (1, 1, 16), (0, 0, 16)],
         "nvme, ebs and hdd"
     );
     let mut plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
@@ -295,7 +294,7 @@ fn a_planned_owner_on_a_local_nvme_drive_grants_the_largest_body_whole_behind_it
         (253_888, Some((7_956, 16)), 32),
     ];
     let planned = sixteen.map(|(len, _, fragments)| (len, None, fragments));
-    let rows = [(0, planned), (16, sixteen)];
+    let rows = [(plan.owner.put.ahead_large, planned), (16, sixteen)];
     for (count, (len, ahead, fragments)) in
         (rows.into_iter()).flat_map(|(count, rows)| rows.map(|row| (count, row)))
     {
@@ -307,7 +306,7 @@ fn a_planned_owner_on_a_local_nvme_drive_grants_the_largest_body_whole_behind_it
             registry: shared_table(Vec::new()),
         };
         let object = vec![0x5A_u8; len];
-        let (mut upload, mut early, mut ended) = (None, None, None);
+        let (mut upload, mut early, mut ended) = (None, (false, None), None);
         let (mut begun, mut granted) = (None, 0);
         let script = &mut |round: &mut Round<'_, '_>| {
             let client = &mut round.clients[0];
@@ -316,7 +315,7 @@ fn a_planned_owner_on_a_local_nvme_drive_grants_the_largest_body_whole_behind_it
                 upload = begun.map(|id| {
                     let taken = client.prepare(id, 0, len as u32, 60_000).is_ok();
                     let ahead = client.put_receipt(id).map(|(_, _, grant)| grant);
-                    early = client.put_first(id).zip(ahead).filter(|_| taken);
+                    early = (taken, client.put_first(id).zip(ahead));
                     (id, taken, 0)
                 });
                 return;
@@ -330,8 +329,8 @@ fn a_planned_owner_on_a_local_nvme_drive_grants_the_largest_body_whole_behind_it
         assert_eq!(exit, Exit::Stopped);
         assert_eq!(
             (early, ended),
-            (ahead, Some(UploadOutcome::Published)),
-            "{len} bytes toward {count}: the cut and the fragments that leave ahead of READY"
+            ((true, ahead), Some(UploadOutcome::Published)),
+            "{len} bytes toward {count}: the PREPARE with its BEGIN, the cut and the fragments ahead of READY"
         );
         assert_eq!(
             granted, fragments,

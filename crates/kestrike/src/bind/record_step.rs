@@ -52,7 +52,7 @@ use std::io::{self, Write};
 /// exclusive create, the hold's operation writes and syncs the hold file,
 /// then opens and syncs its directory.
 ///
-/// A lab cycle's reset of the soak store (`soak::store::emptied`) takes its
+/// A lab cycle's reset of the soak store (`soak::store::emptied_with`) takes its
 /// steps in this order: it reads the shard record's name and then the
 /// watermark's in the store directory, each as [`RecordStep::Probe`];
 /// unlinks each record of the store directory but

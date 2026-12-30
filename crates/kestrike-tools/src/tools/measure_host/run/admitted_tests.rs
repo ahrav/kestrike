@@ -7,7 +7,7 @@ use super::super::call::arguments;
 use super::{Admitted, durable, shaped, swept};
 use crate::measure::sha256;
 use crate::paths::tests::Scratch;
-use crate::tools::measure_host::share::Metric;
+use crate::tools::measure_host::share::{Doc, Metric, climb};
 
 #[test]
 fn a_ceiling_that_the_run_cannot_measure_against_is_refused_ahead_of_a_write() {
@@ -21,6 +21,7 @@ fn a_ceiling_that_the_run_cannot_measure_against_is_refused_ahead_of_a_write() {
          \"condition\": {{\"name\": \"fresh\"}}, \"climbs\": [{{\"load\": \"sequential-write\", \
          \"size\": \"workload\", \"bound\": \"drive\", \"held_rung\": 0, \"least_in_flight\": 8, \
          \"ceiling\": {{\"payload_bytes_per_s\": 5}}, \"rungs\": [{{\"road\": \"kernel\", \
+         \"serial\": \"A\", \
          \"depth\": 8, \"queues\": 1, \"load_ahead_s\": 50, \"payload_bytes_per_s\": 5}}]}}]}}"
     );
     let read = |text: &str| {
@@ -227,6 +228,129 @@ fn a_directory_that_no_owner_keeps_its_state_in_is_refused_ahead_of_a_write() {
 }
 
 #[test]
+fn a_sweep_on_both_roads_gives_the_ceiling_of_the_road_that_it_names() {
+    let scratch = Scratch::new("measure-host-roads");
+    let path = scratch.0.join("ceiling");
+    let sizes = sha256::hex(b"sizes");
+    let climb = |road: &str, load: &str, bound: &str, per_s: u64| {
+        format!(
+            "{{\"road\": \"{road}\", \"load\": \"{load}\", \"size\": \"workload\", \
+             \"bound\": \"{bound}\", \"held_rung\": 0, \"least_in_flight\": 8, \
+             \"ceiling\": {{\"payload_bytes_per_s\": {per_s}}}, \"rungs\": [{{\"road\": \"{road}\", \
+             \"serial\": \"A\", \
+             \"depth\": 8, \"queues\": 1, \"load_ahead_s\": 38, \"payload_bytes_per_s\": {per_s}}}]}}"
+        )
+    };
+    let read = |road: &str, kernel: &str| {
+        let ceiling = |load: &str, road: &str, per_s: u64| {
+            format!(
+                "{{\"load\": \"{load}\", \"size\": \"workload\", \"road\": {road}, \
+                 \"ceiling\": {{\"payload_bytes_per_s\": {per_s}}}}}"
+            )
+        };
+        let record = format!(
+            "{{\"form\": 1, \"word\": \"sweep\", \"boot_id\": \"b\", \"drives\": [{{\"serial\": \"A\", \
+             \"write_cache\": \"write through\", \"processor_queues\": [[4, 0]], \
+             \"span_bytes\": 68719476736, \"bytes\": 68719480832}}], \
+             \"split\": {{\"workload_sha256\": \"{sizes}\"}}, \"condition\": {{\"name\": \"fresh\"}}, \
+             \"ceilings\": [{}, {}], \"climbs\": [{}, {}, {}, {}]}}",
+            ceiling("random-read", "\"spdk\"", 4),
+            ceiling("sequential-write", road, 5),
+            climb("kernel", "random-read", "drive", 3),
+            climb("spdk", "random-read", "drive", 4),
+            climb("kernel", "sequential-write", kernel, 5),
+            climb("spdk", "sequential-write", "unsettled", 7),
+        );
+        fs::write(&path, record).expect("the ceiling");
+        swept(&path, "A", Metric::Fill, &sizes).map(|own| (own.per_s, own.ahead_s))
+    };
+    assert_eq!(read("\"kernel\"", "drive"), Ok((5.0, 38)));
+    for (road, kernel, reason) in [
+        (
+            "null",
+            "drive",
+            "its roads together give no sequential-write ceiling",
+        ),
+        (
+            "null",
+            "unsettled",
+            "its sequential-write climb reads unsettled",
+        ),
+        (
+            "\"spdk\"",
+            "drive",
+            "its sequential-write climb reads unsettled",
+        ),
+        ("7", "drive", "holds no text at ceilings.1.road"),
+    ] {
+        let refused = read(road, kernel).expect_err(reason);
+        assert!(refused.contains(reason), "{road}, {kernel}: {refused}");
+    }
+    let hit = swept(&path, "A", Metric::Hit, &sizes)
+        .err()
+        .expect("SPDK's ceiling");
+    let reason = "its road is spdk, and this command drives the kernel's alone";
+    assert!(hit.contains(reason), "{hit}");
+}
+
+#[test]
+fn ceilings_that_do_not_agree_with_one_climb_of_the_load_are_unread() {
+    let entry = "{\"load\": \"sequential-write\", \"size\": \"workload\", \"road\": \"kernel\", \
+                 \"ceiling\": {\"payload_bytes_per_s\": 5}}";
+    let kernel = "{\"road\": \"kernel\", \"load\": \"sequential-write\", \"size\": \"workload\", \
+                  \"bound\": \"drive\", \"held_rung\": 0, \"ceiling\": {\"payload_bytes_per_s\": 5}, \
+                  \"rungs\": [{\"road\": \"kernel\", \"payload_bytes_per_s\": 5}]}";
+    let spdk = "{\"road\": \"spdk\", \"load\": \"sequential-write\", \"size\": \"workload\", \
+                \"bound\": \"drive\", \"held_rung\": 0, \"ceiling\": {\"payload_bytes_per_s\": 4}, \
+                \"rungs\": [{\"road\": \"spdk\", \"payload_bytes_per_s\": 4}]}";
+    let whole = format!("{{\"ceilings\": [{entry}], \"climbs\": [{kernel}, {spdk}]}}");
+    let read = |text: &str| {
+        let sweep = Doc::read("sweep".to_owned(), text.as_bytes()).expect("one JSON value");
+        climb(Metric::Fill, &sweep).map(|own| (own.path, own.payload_per_s))
+    };
+    let own = read(&whole).map_err(|refusal| refusal.why);
+    assert_eq!(own, Ok(("climbs.0".to_owned(), 5.0)));
+    let other = entry.replace("sequential-write", "random-read");
+    let slower = entry.replace("\"payload_bytes_per_s\": 5", "\"payload_bytes_per_s\": 4");
+    for (from, to, reason) in [
+        (
+            entry,
+            other.as_str(),
+            "its ceilings hold no entry of sequential-write",
+        ),
+        (
+            "\"ceilings\": [",
+            "\"ceilings\": 7, \"rest\": [",
+            "where the road of its sequential-write ceiling stands",
+        ),
+        (
+            entry,
+            &format!("{entry}, {entry}"),
+            "its ceilings hold 2 entries of sequential-write",
+        ),
+        (
+            kernel,
+            &format!("{kernel}, {kernel}"),
+            "two of its climbs are of one road, of sequential-write",
+        ),
+        (
+            entry,
+            slower.as_str(),
+            "its ceilings state 4 payload bytes a second for sequential-write",
+        ),
+        (
+            "\"rungs\": [{\"road\": \"kernel\"",
+            "\"rungs\": [{\"road\": \"spdk\"",
+            "the held rung of its sequential-write climb is of another road",
+        ),
+    ] {
+        let refusal = read(&whole.replacen(from, to, 1)).expect_err(reason);
+        assert_eq!(refusal.word, "unread", "{reason}: {}", refusal.why);
+        assert!(refusal.why.contains(reason), "{reason}: {}", refusal.why);
+    }
+}
+
+#[test]
 fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
     let scratch = Scratch::secluded("measure-host-admitted");
     let at = |name: &str| scratch.0.join(name);
@@ -246,7 +370,8 @@ fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
                     "{{\"load\": \"{load}\", \"size\": \"workload\", \"bound\": \"drive\", \
                      \"held_rung\": 0, \"least_in_flight\": 64, \
                      \"ceiling\": {{\"payload_bytes_per_s\": 6825550000}}, \
-                     \"rungs\": [{{\"road\": \"kernel\", \"depth\": 32, \"queues\": 2, \
+                     \"rungs\": [{{\"road\": \"kernel\", \"serial\": \"{serial}\", \
+                     \"depth\": 32, \"queues\": 2, \
                      \"payload_bytes_per_s\": 6825550000, \
                      \"load_ahead_s\": 50}}]}}"
                 )
@@ -263,7 +388,14 @@ fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
                 climb("sequential-write")
             );
             let wide = ceiling.replace("\"queues\": 2", "\"queues\": 128");
+            let pairs = (0..128).map(|at| format!("[{at}, {at}]"));
+            let pairs = pairs.collect::<Vec<_>>().join(", ");
+            let wide = wide.replace("[[4, 0], [5, 1], [6, 2], [7, 3]]", &format!("[{pairs}]"));
             fs::write(at(&format!("wide-{kind}-{serial}")), wide).expect("a ceiling of 128 queues");
+            let bound = "\"bound\": \"drive\", ";
+            let even = format!("{bound}\"processor_queues\": [[4, 0], [5, 2]], ");
+            let even = ceiling.replace(bound, &even);
+            fs::write(at(&format!("even-{kind}-{serial}")), even).expect("a climb's own map");
             fs::write(name, ceiling).expect("a ceiling");
         })
     });
@@ -295,6 +427,11 @@ fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
             line.replace("4-5", "4,6"),
             "--raw-cpus gives the drive A the processors [4, 6], which its sweep maps to 2 device \
              queues, 0 of them odd, and the ceiling's rung stands on 2 device queues, 1 of them odd",
+        ),
+        (
+            line.replace("/ceiling-", "/even-"),
+            "--raw-cpus gives the drive A the processors [4, 5], which its sweep maps to 2 device \
+             queues, 1 of them odd, and the ceiling's rung stands on 2 device queues, 0 of them odd",
         ),
         (
             two.replace("4-5", "5,4,7,9")
