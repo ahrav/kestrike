@@ -260,8 +260,8 @@ fn the_limit_stays_between_its_floor_and_the_share_under_any_readings() {
 const TICKS: u64 = 8_000;
 const LAST: u64 = 2_000;
 
-/// Six reads kept open on a volume whose read share is four commands, at a device that ends one command a tick, whichever it picks: the most commands the device held behind a tick and the reads that ended, both over the last [`LAST`] ticks.
-fn closed_loop(follow: bool) -> (u32, u64) {
+/// Six reads kept open on a volume whose read share is four commands, at a device that ends one command a tick, whichever it picks: the most commands the device held behind a tick and the reads that ended, both over the last [`LAST`] ticks, and the limit the volume reads behind the last tick.
+fn closed_loop(follow: bool) -> (u32, u64, Option<u32>) {
     let storage = storage_shared(6, 4);
     let arena = arena_with(6, 1);
     let (mut volume, control) = attach(&storage, &arena, TICK);
@@ -287,17 +287,18 @@ fn closed_loop(follow: bool) -> (u32, u64) {
             most = most.max(volume.table_report().pending);
         }
     }
-    (most, ended)
+    (most, ended, volume.read_depth())
 }
 
 #[test]
 fn a_volume_that_follows_its_depth_keeps_three_commands_at_a_device_that_ends_one_a_tick() {
-    let (most, ended) = closed_loop(false);
+    let (most, ended, limit) = closed_loop(false);
     assert_eq!(most, 4, "premise: the reads fill their share of four");
     assert!(ended >= LAST - 1, "premise: a read ends at each tick");
-    // The probe stands at two commands, which the device ends in two ticks each, so four out read two worked on, whose quarter rounds down to none, and two held: the limit falls to three, which read one held.
-    let (most, followed) = closed_loop(true);
-    assert_eq!(most, 3);
+    assert_eq!(limit, None, "premise: the volume follows no depth");
+    // The probe stands at two commands, which the device ends in two ticks each, so four out read two worked on, whose quarter rounds down to none, and two held: the limit falls to three, which read one held. The next probe is due 8 epochs of 1,024 commands behind the first, past the last tick.
+    let (most, followed, limit) = closed_loop(true);
+    assert_eq!((most, limit), (3, Some(3)));
     assert!(
         followed >= LAST - 1,
         "the reads that wait in the volume end at the device's rate: {followed} of {ended}"
