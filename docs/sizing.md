@@ -980,6 +980,25 @@ share of an instance's rate among its owners is an assumption of those runs,
 as is a device that answers its rate's commands a second with the oldest
 first, and no device ran.
 
+A warm start on an EBS volume asks for more than an owner that serves. It
+keeps sixteen reads of 262,144 bytes out, 4 MiB, as fast as they are
+answered, and nothing in this tree holds it back: the recovery share charges
+a start's reads only where owners divide one device. So one start can fill an
+instance type that passes 625,000,000 bytes a second to its volumes, and
+several starts together, as behind the loss of another host, do so for longer.
+In runs on simulated devices behind one such bound, seven starts of 8,000,000
+keys each had read their checkpoints in 9.0 seconds, no later than one behind
+the other (9.5). For those 9.0 seconds an owner that served 3,571 GETs a
+second beside them answered 5 in 100 where the bound let the oldest command
+pass first, 9 where the volumes took turns, and 67 where each volume had an
+even share of the bytes. It refused the rest with `RequestPressure`, so its
+callers read their origin, and no tenure ended. The provider states the bound
+and no order among volumes. Held to 64 MiB a second each, the seven starts
+took 11.9 seconds and the owner answered 57 in 100 at the least, and one start
+alone took 11.9 seconds for 1.4. So count the starts that can land on a host
+together against its bytes a second, and plan the origin for the GETs of the
+owners beside them.
+
 An owner states the memory policy of its own threads and writes nothing to
 the host. Where its polling thread takes its CPU, the thread sets that policy
 to `MPOL_LOCAL` (`CpuSet::seat_current` in
