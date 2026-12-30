@@ -586,19 +586,40 @@ fn planned_stop(disable: bool) {
     assert_eq!(sibling.pick(4), [(1, 0)]);
 }
 
+fn served(owner: &mut Owner, why: &str) {
+    assert_eq!(owner.submit(true, 0, 0), Ok(()), "{why}");
+    assert_eq!(owner.disk.ring(), 1, "{why}");
+    let mark = calls().len();
+    assert!(owner.pick(4).is_empty(), "{why}: nothing is posted");
+    assert!(pairs_of(Call::Poll, mark).is_empty(), "{why}");
+    post(SCRIPTED_QPAIR, 1);
+    assert_eq!(owner.pick(4), [(0, 0)], "{why}");
+}
+
+#[test]
+fn a_range_s_first_tenure_reads_its_ring_from_where_the_holder_s_own_driver_left_it() {
+    let (mut disk, entry) = held("ring-holder", 4);
+    let mut page = vec![0u8; PAGE].into_boxed_slice();
+    let base = page.as_mut_ptr().addr();
+    disk.registered = Some((base, usize::MAX - base));
+    let memory = DmaRange::new(NonNull::from(&mut page[..]).cast(), 0, PAGE as u32);
+    let device = DeviceRange::new(0, PAGE as u32).unwrap();
+    let taken = unsafe { disk.submit_read(CommandToken::from_raw(7), device, memory) };
+    assert_eq!(taken, Ok(()));
+    let mut out: Vec<Completion> = Vec::with_capacity(1);
+    disk.pick_completions(&mut CompletionSink::new(&mut out, 1));
+    assert_eq!(out.len(), 1, "premise: the holder took one completion");
+    let drive = over(disk, CONFIG, &entry, 2);
+    let mut drive = drive.map_err(|(refusal, _)| refusal).unwrap();
+    SCRIPT.with_borrow_mut(|script| script.posts = true);
+    let mut first = owner(&mut drive, 0);
+    served(&mut first, "behind the holder's own read");
+}
+
 #[test]
 fn a_range_s_next_tenure_reads_each_ring_from_the_entry_behind_the_last_one_taken() {
     let mut drive = lender("ring-place");
     SCRIPT.with_borrow_mut(|script| script.posts = true);
-    let served = |owner: &mut Owner, why: &str| {
-        assert_eq!(owner.submit(true, 0, 0), Ok(()), "{why}");
-        assert_eq!(owner.disk.ring(), 1, "{why}");
-        let mark = calls().len();
-        assert!(owner.pick(4).is_empty(), "{why}: nothing is posted");
-        assert!(pairs_of(Call::Poll, mark).is_empty(), "{why}");
-        post(SCRIPTED_QPAIR, 1);
-        assert_eq!(owner.pick(4), [(0, 0)], "{why}");
-    };
     let mut first = owner(&mut drive, 0);
     served(&mut first, "the first tenure");
     assert_eq!(first.submit(true, 1, 1), Ok(()));

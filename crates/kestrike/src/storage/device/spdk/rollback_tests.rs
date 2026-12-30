@@ -281,9 +281,11 @@ fn an_outstanding_host_identifier_request_stays_allocated_through_the_rollback()
     assert_eq!(owed(), 1, "the native layer still owes the callback");
 }
 
+type Plant = fn(&mut Script);
+
 #[test]
 fn a_refused_queue_pair_s_ring_is_freed_behind_the_rollback_s_detach_alone() {
-    let rows: [(SpdkConfig, fn(&mut Script), usize); 3] = [
+    let rows: [(SpdkConfig, Plant, usize); 3] = [
         (CONFIG, |_| {}, 0),
         (
             brief(),

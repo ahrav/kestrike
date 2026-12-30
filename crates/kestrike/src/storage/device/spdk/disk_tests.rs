@@ -1405,6 +1405,10 @@ unsafe impl Native for Scripted {
         let rc = scripted.unwrap_or(i32::try_from(children).unwrap() + reaped as i32);
         within_the_cap(limit, rc);
         SCRIPT.with_borrow_mut(|script| script.poll_returns.push(rc));
+        if rc > 0 && !SCRIPT.with_borrow(|script| script.posts) {
+            post(polled, rc.unsigned_abs());
+            take_posted(polled, rc.unsigned_abs() as usize);
+        }
         answered(rc, Answer::Rc(rc))
     }
 
