@@ -412,7 +412,7 @@ fn the_help_text_states_the_span_of_the_shipped_run_and_each_witness_of_the_life
         "A run's storage spans the first {mebibytes} MiB of the volume and holds at most {} records of up to {},000 \
          bytes there at a time: a pass shows nothing of a byte that no record and no metadata of the run took, \
          inside that span or behind it, and of its speed only that each fill the run published took at most \
-         {seconds} seconds and that each read had ended by the first poll behind its {seconds} seconds.",
+         {seconds} seconds and that each read had its verdict by the end of the deadline collection behind its {seconds} seconds.",
         SMOKE.keys,
         body / 1000,
     );
@@ -430,4 +430,44 @@ fn the_help_text_states_the_span_of_the_shipped_run_and_each_witness_of_the_life
     for name in names {
         assert_eq!(whole.matches(&format!("`{name}`: ")).count(), 1, "{name}");
     }
+}
+
+/// The help names the three exits of a deadline's taking, what spends its bound, what the shipped driver's
+/// connect rules out, both results of a completion that the taking left at the device, and the act of
+/// `Stalled`, each in a sentence that stands in it once, word for word. It states an idle take by the whole
+/// predicate and names no driver that hands nothing over: a take whose pick took a completion that ends no
+/// command hands nothing over and is not idle.
+#[test]
+fn the_help_text_names_the_three_exits_of_a_deadline_s_taking_and_both_results_of_its_bound() {
+    let whole = HELP.split_whitespace().collect::<Vec<_>>().join(" ");
+    for sentence in [
+        "A take is idle where it takes no completion from the device, applies none and leaves no read it took \
+         waiting for its check.",
+        "The taking has three exits: an idle take, a ledger with no read left to judge, and a bound.",
+        "The bound: the soak makes at most one take more than the commands the volume held behind the poll, the \
+         cancelled ones among them.",
+        "A take spends one of that bound however many completions it takes, and a take that takes only \
+         completions which end no command spends one and ends none: a completion of no command, one part of a \
+         command that the driver's library split at the namespace's optimal I/O boundary, one part of a read \
+         or a write that the driver itself split, whose end pushes nothing until the command's last part, and a \
+         completion that the library answers by writing its command again, which it does on no controller \
+         the shipped driver connects, since that connect asks for no retry.",
+        "The bound leaves room for one such take, so two of them can end the taking while a read's completion \
+         still stands posted at the device, and a namespace that splits commands at its optimal I/O boundary \
+         is a sound device that can bring a run there, as is a device of kind `hdd` whose reads or writes the \
+         driver splits.",
+        "Two things leave at the device a completion that stood posted while the soak took: a taking that ends \
+         at its bound, and a driver whose take is idle while a completion waits, one that takes no completion \
+         from the device, applies none and leaves none waiting, which ends the taking as an idle device does.",
+        "The read then fails `Stalled` though its completion stood posted, or the close cancels it with its \
+         bytes unchecked, which records no failure, and the printed lines cannot tell such a read from a real \
+         stall.",
+        "`Stalled` keeps its act either way: keep the volume, start no run and escalate.",
+    ] {
+        assert_eq!(whole.matches(sentence).count(), 1, "{sentence}");
+    }
+    assert!(
+        !whole.contains("hands nothing over"),
+        "the help states an idle take by what it took, applied and left waiting"
+    );
 }
