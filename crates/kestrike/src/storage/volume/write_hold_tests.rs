@@ -7,7 +7,7 @@ use super::super::pace::HOLD_WRITES;
 use super::super::volume_tests::{
     ATTEMPT, ATTEMPT_SERIAL, BUFFER, attach_shaped, device_granting, sized_units, storage_edited,
 };
-use super::super::write::{HOLD_WAIT_US, RunState};
+use super::super::write::{Company, HOLD_FULL_US, HOLD_WAIT_US, RunState};
 use super::*;
 use crate::bind::DeviceKind;
 
@@ -288,9 +288,13 @@ fn a_close_a_loss_a_withdrawal_or_an_ended_token_ends_the_held_run_unwritten_wit
         (End::Tenure, Some(Refusal::Closed), false),
         (End::LossBesideTerminals, Some(Refusal::DeviceLost), true),
     ];
-    let forms = [(false, "by count"), (true, "at no room")];
+    let forms = [
+        (false, false, "by count"),
+        (true, false, "at no room"),
+        (true, true, "while an upload waits"),
+    ];
     let rows = (forms.iter()).flat_map(|&form| ends.iter().map(move |&end| (form, end)));
-    for ((full, form), (end, refusal, device_failed)) in rows {
+    for ((full, waits, form), (end, refusal, device_failed)) in rows {
         let storage = if full {
             full_storage(JOIN)
         } else {
@@ -302,7 +306,7 @@ fn a_close_a_loss_a_withdrawal_or_an_ended_token_ends_the_held_run_unwritten_wit
         } else {
             deep(&storage, &arena)
         };
-        if full {
+        if full && !waits {
             volume.bound_open_writes(HOLD_WRITES + 1);
         }
         let mut units = vec![1; CASE];
@@ -313,6 +317,10 @@ fn a_close_a_loss_a_withdrawal_or_an_ended_token_ends_the_held_run_unwritten_wit
         let run = [CASE - 1, CASE];
         let first = start(&storage, &sets, run[0]) as usize;
         let before = control.device(first, 2 * UNIT as usize);
+        if waits {
+            volume.begin_write_turn(8, TURN_US);
+            volume.expect_company(Company::Waits);
+        }
         for index in run {
             let paint = index - run[0] + 1;
             assert_eq!(
@@ -320,6 +328,9 @@ fn a_close_a_loss_a_withdrawal_or_an_ended_token_ends_the_held_run_unwritten_wit
                 Ok(())
             );
             volume.flush_writes();
+        }
+        if waits {
+            volume.begin_write_turn(8, TURN_US + HOLD_WAIT_US);
         }
         let mut out = Vec::with_capacity(8);
         poll(&mut volume, &mut out);
@@ -330,7 +341,7 @@ fn a_close_a_loss_a_withdrawal_or_an_ended_token_ends_the_held_run_unwritten_wit
         );
         assert_eq!(
             volume.write_room() == 0,
-            full,
+            full && !waits,
             "{form}: {end:?}: premise: the hold at no room stands with no room left, the hold by count with room"
         );
         match end {
@@ -369,7 +380,7 @@ fn a_close_a_loss_a_withdrawal_or_an_ended_token_ends_the_held_run_unwritten_wit
                         volume.write_room() == 0,
                         newest(&volume)
                     ),
-                    (Some(HOLD), full, (RunState::Open, 2, 2 * UNIT)),
+                    (Some(HOLD), full && !waits, (RunState::Open, 2, 2 * UNIT)),
                     "{form}: premise: beside the taken terminals the commands still count at the device and the run is open, so the hold's own test still keeps the run"
                 );
                 volume.flush_writes();
@@ -1248,6 +1259,41 @@ fn with_room_an_owner_turn_keeps_the_newest_run_open_for_its_wait_and_one_comman
 }
 
 #[test]
+fn a_run_whose_segment_adjoins_goes_out_at_its_flush_where_no_upload_is_to_come() {
+    for full in [false, true] {
+        let storage = full_storage(JOIN);
+        let arena = deep_arena();
+        let (mut volume, control) = wide(&storage, &arena);
+        if full {
+            volume.bound_open_writes(2);
+        }
+        let sets = adjacent(&storage, &mut volume, &[1; 8]);
+        occupy(&mut volume, &arena, &control, &sets, 1);
+        volume.begin_write_turn(8, TURN_US);
+        assert_eq!(segment(&mut volume, &arena, sets[1].1, 1, 1), Ok(()));
+        assert_eq!(volume.write_room() == 0, full, "premise");
+        volume.flush_writes();
+        assert_eq!(
+            (accepted_writes(&control).len(), volume.waiting_runs()),
+            (1, 1),
+            "premise: with an upload to come the flush keeps the run"
+        );
+        volume.expect_company(Company::Absent);
+        volume.flush_writes();
+        assert_eq!(
+            (
+                accepted_writes(&control)[1..].to_vec(),
+                volume.waiting_runs()
+            ),
+            (vec![(start(&storage, &sets, 1), UNIT)], 0),
+            "no room {full}"
+        );
+        drain(&mut volume, &control);
+        assert_eq!(volume.write_held, 0);
+    }
+}
+
+#[test]
 fn a_run_inside_its_wait_goes_out_at_the_flush_behind_the_last_terminal() {
     let storage = full_storage(JOIN);
     let arena = deep_arena();
@@ -1318,6 +1364,107 @@ fn under_an_owner_turn_a_run_goes_out_at_its_flush_at_an_idle_device_on_a_kind_t
         (accepted_writes(&control).len(), volume.waiting_runs()),
         (2, 0),
         "a volume that holds at the count sends the run behind one write at the device"
+    );
+}
+
+fn apart_behind_one_write<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a crate::storage::BufferArena<TestPlatform>,
+    company: Company,
+) -> (TestVolume<'s, 'a>, SimControl, Sets<'s>) {
+    let (mut volume, control) = wide(storage, arena);
+    let sets = adjacent(storage, &mut volume, &[1; 8]);
+    occupy(&mut volume, arena, &control, &sets, 1);
+    volume.begin_write_turn(8, TURN_US);
+    volume.expect_company(company);
+    assert_eq!(segment(&mut volume, arena, sets[4].1, 4, 1), Ok(()));
+    assert!(volume.write_room() >= 2, "premise: the volume has room");
+    volume.flush_writes();
+    (volume, control, sets)
+}
+
+#[test]
+fn while_an_upload_waits_the_newest_run_stays_open_for_a_millisecond_whether_or_not_it_adjoins() {
+    let arena = deep_arena();
+    let storage = full_storage(JOIN);
+    let (mut volume, control, sets) = apart_behind_one_write(&storage, &arena, Company::Waits);
+    assert_eq!(
+        (accepted_writes(&control).len(), newest(&volume)),
+        (1, (RunState::Open, 1, UNIT)),
+        "the turn's flush keeps the run"
+    );
+    volume.begin_write_turn(8, TURN_US + HOLD_FULL_US - 1);
+    assert_eq!(segment(&mut volume, &arena, sets[5].1, 5, 1), Ok(()));
+    volume.flush_writes();
+    assert_eq!(
+        (accepted_writes(&control).len(), newest(&volume)),
+        (1, (RunState::Open, 2, 2 * UNIT)),
+        "a microsecond ahead of the end a later segment joins and the run stays"
+    );
+    held_matches_census(&volume, "the kept run");
+    volume.begin_write_turn(8, TURN_US + HOLD_FULL_US);
+    volume.flush_writes();
+    assert_eq!(
+        accepted_writes(&control)[1..],
+        [(start(&storage, &sets, 4), 2 * UNIT)],
+        "the turn at the end sends both segments as one command"
+    );
+    assert!(volume.open_runs.is_empty());
+    drain(&mut volume, &control);
+    for index in [4, 5] {
+        let progress = volume.write_progress(sets[index].1).expect("live");
+        assert!(progress.is_ready(), "set {index}: {progress:?}");
+    }
+    assert_eq!(volume.write_held, 0);
+}
+
+#[test]
+fn the_first_flush_behind_the_last_wait_or_the_last_terminal_sends_the_run_that_adjoins_none() {
+    let arena = deep_arena();
+    let storage = full_storage(JOIN);
+    let (volume, control, sets) = apart_behind_one_write(&storage, &arena, Company::Comes);
+    let apart = |sets: &Sets<'_>| [(start(&storage, sets, 4), UNIT)];
+    assert_eq!(
+        (
+            accepted_writes(&control)[1..].to_vec(),
+            volume.waiting_runs()
+        ),
+        (apart(&sets).to_vec(), 0),
+        "with no upload waiting the run goes out in its own turn"
+    );
+    drop((volume, sets));
+
+    for terminal in [false, true] {
+        let storage = full_storage(JOIN);
+        let (mut volume, control, sets) = apart_behind_one_write(&storage, &arena, Company::Waits);
+        assert_eq!(volume.waiting_runs(), 1, "premise: the flush kept the run");
+        volume.begin_write_turn(8, TURN_US + 1);
+        if terminal {
+            let mut out = Vec::with_capacity(8);
+            control.tick(1);
+            poll(&mut volume, &mut out);
+        } else {
+            volume.expect_company(Company::Comes);
+        }
+        volume.flush_writes();
+        assert_eq!(
+            accepted_writes(&control)[1..],
+            [(start(&storage, &sets, 4), UNIT)],
+            "terminal {terminal}"
+        );
+        drain(&mut volume, &control);
+        assert_eq!(volume.write_held, 0, "terminal {terminal}");
+    }
+}
+
+#[test]
+fn a_volume_that_holds_at_the_count_keeps_no_run_for_an_upload_that_waits() {
+    let arena = deep_arena();
+    let storage = deep_storage(JOIN);
+    let (volume, control, _sets) = apart_behind_one_write(&storage, &arena, Company::Waits);
+    assert_eq!(
+        (accepted_writes(&control).len(), volume.waiting_runs()),
+        (2, 0)
     );
 }
 

@@ -116,8 +116,25 @@ pub(crate) fn sequence_storage_retiring(
     (read_ops, puts, fills): (u32, u32, usize),
     (charges, units): (u64, u64),
 ) -> Storage<TestPlatform> {
+    sequence_storage_changed(
+        body_cap,
+        shape,
+        (read_ops, puts, fills),
+        (charges, units),
+        |_| {},
+    )
+}
+
+pub(crate) fn sequence_storage_changed(
+    body_cap: usize,
+    shape: Shape,
+    (read_ops, puts, fills): (u32, u32, usize),
+    (charges, units): (u64, u64),
+    joins: impl FnOnce(&mut super::VolumeConfig),
+) -> Storage<TestPlatform> {
     let mut config = sequence_config_reading(64, shape, read_ops);
     config.body_cap = body_cap;
+    joins(&mut config.volume);
     if fills > config.lease_limit / 2 {
         config.lease_limit = 2 * fills + read_ops as usize;
     }

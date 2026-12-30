@@ -21,10 +21,10 @@ use crate::storage::CacheVersion;
 use crate::storage::page_coverage::Fencing;
 use crate::storage::record_header_bytes;
 use crate::storage::{
-    BeginError, ClientWrites, Decision, Disk, EngineBudget, EngineBudgetExceeded, FillAttempt,
-    FillFailure, FillPublishError, FillReserveError, IO_UNIT, Ineligible, Kept, NicHold, Part,
-    PlacingFill, Platform, PutClass, ReceiveError, SMALL_EXTENT, SuffixShort, Volume, WorkBudget,
-    WorkKind, WritableFill, expired,
+    BeginError, ClientWrites, Company, Decision, Disk, EngineBudget, EngineBudgetExceeded,
+    FillAttempt, FillFailure, FillPublishError, FillReserveError, IO_UNIT, Ineligible, Kept,
+    NicHold, Part, PlacingFill, Platform, PutClass, ReceiveError, SMALL_EXTENT, SuffixShort,
+    Volume, WorkBudget, WorkKind, WritableFill, expired,
 };
 
 use super::data_hash::DataHash;
@@ -967,6 +967,8 @@ pub(super) struct PutCore<'m> {
     short: bool,
     /// An under-share peer's PUT sets both `awaits_command` and `short` when it records a wait for a write command or room in the turn ([`Wait::Command`]).
     awaits_command: bool,
+    /// An upload that ends in `Stage::Filling` sets `ended_unwritten`; [`take_company`](Self::take_company) clears it.
+    ended_unwritten: bool,
     lanes: Box<[Lane<'m>]>,
     free: Vec<u16>,
     /// `occupied` holds one bit per table slot, set exactly while that slot holds a PUT record.
@@ -1225,6 +1227,7 @@ impl<'m> PutCore<'m> {
             lending: true,
             short: false,
             awaits_command: false,
+            ended_unwritten: false,
             deadlines: Deadlines::new(config.puts, slots),
             released: false,
             unpublished: false,
@@ -1554,6 +1557,16 @@ impl<'m> PutCore<'m> {
     /// Returns `true` after a turn in which an under-share peer's PUT recorded a wait for a write command or room in the turn ([`Wait::Command`]).
     pub(super) fn waits_for_command(&self) -> bool {
         self.awaits_command
+    }
+
+    /// `take_company` classifies uploads for the newest run's hold using the stalled uploads, the live uploads, the `writing` uploads that have a write out ([`Volume::uploads_writing`]) and whether an upload ended in `Stage::Filling` since its last call.
+    pub(super) fn take_company(&mut self, writing: u32) -> Company {
+        match std::mem::take(&mut self.ended_unwritten) {
+            true => Company::Absent,
+            false if self.stalled != 0 => Company::Waits,
+            false if self.live > writing => Company::Comes,
+            false => Company::Absent,
+        }
     }
 
     /// Returns `true` while a PUT's placement is marked as waiting for a free run, or a PUT waits for room.
@@ -3562,6 +3575,7 @@ impl<'m> PutCore<'m> {
                 self.unmark_waiter(table.slot(), units);
             }
             Some(Stage::Filling(_, fill)) => {
+                self.ended_unwritten = true;
                 put.stage = Some(Stage::Draining(fill, cause));
                 requests.begin_drain(table);
                 self.wait(table.slot());
