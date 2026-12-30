@@ -569,7 +569,8 @@ pub enum Reason {
     /// The release's canary, its first action in the zone or the retry that replaced it, lacks full evidence or was
     /// abandoned.
     Canary,
-    /// A shard of the host has no named standby, or the survey reads it neither protected nor enrolling.
+    /// For each shard the host owns, the gate requires a named standby, a survey row that reads protected or
+    /// enrolling, and a record that a host can complete on ([`ShardFact::completable`]).
     NoStandby,
     /// A shard of the host has a standby enrollment in progress: no live enrolled pair of the named standby on the
     /// active volume, no standby entry in the standby's fresh report, or a designation the loop wrote this tick.
@@ -962,6 +963,7 @@ pub struct HostFact<'a> {
 /// `enrolled` holds when the active volume record shows a live attach of the record's named standby with an
 /// enrolled pair.
 /// `capped` holds when the survey's row reads `ShardState::Protected` and carries a bound in `closed`.
+/// `completable` indicates whether a host can complete on the shard's record.
 #[derive(Debug, Clone, Copy)]
 pub struct ShardFact<'a> {
     pub shard: Shard,
@@ -970,6 +972,7 @@ pub struct ShardFact<'a> {
     pub blocker: Option<Blocker>,
     pub enrolled: bool,
     pub capped: bool,
+    pub completable: Option<bool>,
 }
 
 /// The survey's zone-wide hold and halt inputs.
@@ -5866,6 +5869,7 @@ fn standby_ready(
     if fact.capped && fact.state == ShardState::Protected {
         return Err(Reason::NoStandby);
     }
+    completes(fact)?;
     let (standby, report) = standby_of(fact, record, observation)?;
     let release = wave.map(|(release, _)| release);
     if !takes(release, report.host.build.digest, record, observation) {
@@ -5989,6 +5993,14 @@ fn standby_waiting(record: &ShardRecord, observation: &Observation<'_>) -> Resul
     let report = (record.standby).and_then(|standby| observation.report(standby));
     let report = report.ok_or(Reason::Stale)?;
     (waiting(report, record).then_some(())).ok_or(Reason::Enrolling)
+}
+
+fn completes(fact: &ShardFact<'_>) -> Result<(), Reason> {
+    match fact.completable {
+        Some(true) => Ok(()),
+        Some(false) => Err(Reason::NoStandby),
+        None => Err(Reason::Store),
+    }
 }
 
 fn owner_ready(record: &ShardRecord, observation: &Observation<'_>) -> Result<(), Reason> {

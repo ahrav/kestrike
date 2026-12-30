@@ -250,6 +250,7 @@ impl Day {
         let generation = u32::try_from(record.generation.get()).unwrap();
         let checkpoint = Some(NamedCheckpoint {
             session: session_of(generation, record.attempts * 2),
+            units: 1,
             ..Default::default()
         });
         let named = ShardRecord {
