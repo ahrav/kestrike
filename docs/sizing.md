@@ -351,6 +351,81 @@ changes a second beside them. A restart request that ran a pass of its own
 ended `resumed-deadline` there: its 10,011,176 entries stand above the count
 that [A larger owner](#a-larger-owner) gives for such a request.
 
+## Tail pages that objects share
+
+**No plan of this tree shares tail pages, and no owner writes one.** Every
+figure of this page counts whole units for each object. This build reads
+the pages that a later build left on a volume
+([the forms of a shared page](runbooks/failover/RB-rollback.md#the-forms-of-a-shared-page)).
+This part says what such a page holds, what it costs and when its room comes
+back.
+
+A tail page is one unit of 4,096 bytes with a row for each of up to 64
+objects. An object whose record ends 1 to 128 bytes behind its last whole
+unit can keep those bytes in a row, where it has at most 15 whole units. So
+a body of 4,096 bytes whose header and metadata fit in 128 takes one unit
+and a row in the place of two units. The storage's memory grows by 8 bytes a
+slot and one byte a unit, for at most 64 units a slot.
+
+- **The page's room comes back with its last object.** An object that leaves
+  gives its own units back once its removal is certified. The page stays
+  taken until every object on it has left that way, and nothing moves an
+  object to another page. After many removals a page can hold one object.
+  That object then takes no more units than it takes without the form.
+- **A page whose write failed is held** as each extent of a failed write is
+  ([RB-route-device](runbooks/failover/RB-route-device.md), the row
+  `holds-refused`). Where the hold set refuses it, its unit stays taken and
+  the owner takes no more fills.
+- **Behind a warm start some pages wait.** The start leaves some objects
+  out, an expired one among them. The page of such an object stays taken at
+  least until the store has acknowledged the new tenure's first Publish.
+- **A start with no memory for shared pages leaves their objects out.** It
+  opens warm with every other object and takes no fill until that Publish.
+  Its recovery line counts the objects at `omitted-places`.
+
+The rest of this part is for a maintainer of
+`crates/kestrike/src/storage/tail_page.rs`. The entry of 2026-12-29 in
+[the decisions](DECISIONS.md) that opens "The unit of a shared tail page
+belongs to every object with a row in it" gives the reasons.
+
+- **The holds.** `open_tail_unit` takes a unit for a page of 1 to 64 rows. It
+  counts one hold for the writer and one for each row. It refuses what a
+  fill's claim of one unit refuses, and ends `PayloadFull` also where each
+  free unit lies at or past `TailUnits::bound`. An object that joins takes
+  its row's hold over, and leaves it in the hold of the pool gate that
+  returns its extent. `settle_tail_unit` runs once, under that gate, when
+  the page's write has ended. The writer's hold leaves there with the holds
+  of the rows that no object joined. Where the write failed and the record
+  of failed writes is full, the writer's hold stays, and the unit with it. A
+  unit from which more holds leave than it counts panics.
+- **The writers of a count.** Eight units share one word. `adopt` adds a hold
+  by an atomic update, since the workers of an install call it side by side.
+  Every other writer rewrites the word whole and holds the pool gate.
+  `adopt` refuses an object past the 64th of a page, and the load ends
+  refused `Overlap` with the cause `Saved`.
+- **The units a load left out.** `ReadPlaces` keeps the unit that a
+  checkpoint row names in one word a slot. It keeps those of the journal's
+  records in a list by slot, incarnation and session, since an object of a
+  later tenure can carry the slot and the incarnation of one that an earlier
+  load left out. The replay hands it each INSERT that it read whole and that
+  no record it read excludes. A unit that was read and not installed gets a
+  mark, and a marked unit with no hold stays taken until
+  `TailUnits::confirm`. Its caller has read the store's acknowledgment of a
+  Publish of its own tenure. Such a Publish cuts at or above the start of
+  the tenure's own suffix, so the record names no earlier suffix that could
+  bring the object back. The slot service then clears the marks and returns
+  each unit with no hold. It pays one visit for a cache line of counts and
+  stops ahead of a step that its budget does not hold.
+- **The order of a warm load's checks.** `convert` in
+  `crates/kestrike/src/storage/volume/warm.rs` first refuses `Bounds`: for
+  an extent or a slot outside the storage's geometry, for a chunk or a place
+  in it that 32 bits cannot name, and for a tail field that is 4,096 or lies
+  more than 128 above it. The field of an object with a row is 4,096 plus
+  the bytes in its row. It then leaves out an entry with the absent pair, one
+  that the coverage covers and an expired one. It then refuses
+  `Unrestorable` for an entry it cannot restore, and last it leaves out an
+  object whose page it does not know.
+
 ## A larger owner
 
 `engine_bytes` lifts the first ceiling. A sizing plans where its engine
