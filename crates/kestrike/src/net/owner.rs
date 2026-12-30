@@ -965,6 +965,8 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// `pass_visits` counts read visits over the owner's lifetime: `.0` for the ended pass and `.1` for the grant pass.
     #[cfg(test)]
     pass_visits: (u64, u64),
+    #[cfg(test)]
+    release_asks: u64,
     /// `reply_rounds` counts calls to `send_replies` over the owner's lifetime.
     #[cfg(test)]
     reply_rounds: u64,
@@ -2221,6 +2223,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             #[cfg(test)]
             pass_visits: (0, 0),
             #[cfg(test)]
+            release_asks: 0,
+            #[cfg(test)]
             reply_rounds: 0,
             #[cfg(test)]
             staged_digests: (0, 0),
@@ -2573,6 +2577,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     #[cfg(test)]
     pub(crate) fn pass_visits(&self) -> (u64, u64) {
         self.pass_visits
+    }
+
+    #[cfg(test)]
+    pub(crate) fn release_asks(&self) -> u64 {
+        self.release_asks
     }
 
     #[cfg(test)]
@@ -5194,7 +5203,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         self.serve
                             .supersede(&mut self.requests, session.peer, wire, now_us);
                         // Release ended requests whose reads the volume confirms have drained so their slots are available for GET admission.
-                        if self.requests.census().draining > 0 {
+                        if self.requests.census().draining > 0 && self.serve.take_release_due() {
                             self.release(now_us);
                         }
                         if self
@@ -5799,9 +5808,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             by_op,
             parked,
             seats,
+            #[cfg(test)]
+            release_asks,
             ..
         } = self;
         serve.release_drained(requests, now_us, |id| {
+            #[cfg(test)]
+            {
+                *release_asks += 1;
+            }
             // A parked request's slot is released once the wake pass detached its follower.
             let held = parked.holds(id);
             #[cfg(test)]

@@ -477,3 +477,20 @@ fn drawn_histories_keep_each_peer_s_counts_and_wait_by_them() {
     }
     assert!(totals.iter().all(|total| *total > 0), "{totals:?}");
 }
+
+#[test]
+fn a_release_is_due_once_behind_each_end_that_owes_no_error_and_each_tick() {
+    let mut core = placed(2, 0);
+    let ended = reading(&mut core, session(1), 0);
+    let due = |core: &mut Core<Chunk>| [(); 2].map(|()| core.serve.take_release_due());
+    due(&mut core);
+    core.read_refused(ended, Status::Missing, 2);
+    assert_eq!(due(&mut core), [false; 2], "the ERROR is unsent");
+    cancelled(&mut core, session(1), 0, 3);
+    assert_eq!(due(&mut core), [true, false], "the CANCEL drops the ERROR");
+    reading(&mut core, session(1), 1);
+    cancelled(&mut core, session(1), 1, 3);
+    assert_eq!(due(&mut core), [true, false], "a CANCEL ends the GET");
+    core.tick(4);
+    assert_eq!(due(&mut core), [true, false], "a later turn");
+}
