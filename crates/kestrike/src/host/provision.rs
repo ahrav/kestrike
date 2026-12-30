@@ -1259,8 +1259,9 @@ impl LabProvision {
 
     /// A lab cycle's reset under `lock`, the owner lock of the state directory whose places were admitted:
     /// the store's records, their watermark and the volume's local records go, the supervisor's record, the
-    /// open file and the registrant file are emptied in place where they stand, the host's identity stays, and
-    /// nothing is seeded, as [`emptied`] states it; over a store with no shard record whose next open is
+    /// open file and the registrant file are emptied in place where they stand, the host's identity stays,
+    /// no record of a store is seeded, as [`emptied`] states it, and last the store session's watermark log
+    /// takes its first record; over a store with no shard record whose next open is
     /// refused for an entry the reset would remove ahead of the local records, the reset refuses instead
     /// and removes nothing. The admitted places stood outside the store directory at
     /// the admission, so the reset removes neither the configuration nor its key file while the paths stay as
