@@ -1547,12 +1547,16 @@
     {
       "model": "quint/siblings.qnt", "kind": "action", "name": "complete",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "fn pick_completions(&mut self, sink: &mut CompletionSink<'_>)", "digest": "fbf9b4a21133f2e1f8096c1f590ba0a4044044d721d85a43efbc0a69dcdecf7b"},
-        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "fn poll_pair(&mut self, pair: usize, limit: u32) -> (i32, bool)", "digest": "692a22e6831eea338b1efcfc4b0f775e40b511c8f05c9f93ecbeb4a697885453"},
+        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "fn pick_completions(&mut self, sink: &mut CompletionSink<'_>)", "digest": "021950dbccd80914d6beff8a3c6846d78847bcccbd2765049460e7db5e7a7a85"},
+        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "fn poll_pair(&mut self, pair: usize, limit: u32) -> (i32, bool)", "digest": "0fdc725720d5a4329c4923cc3dde308dc4e412d9f39773e9743deea1c3af8f48"},
+        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "fn pick_arrived(&mut self, sink: &mut CompletionSink<'_>) -> usize", "digest": "bc79d9305490845bfd0781464825aa57065a50871b40798084c1f73345e9a803"},
+        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "fn reap_pair(&mut self, pair: usize, limit: u32) -> (i32, bool)", "digest": "cd47460d9846a0fd11be8c0cd0d9389c2a0f150e1da69c26e3fbfd5d22d583bb"},
+        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "macro_rules! pick_through", "digest": "3a51cffc05a9a9e7a28fcd642b6ec00f2f28b1ee840f8e4e80a4dc6d4a2a141d"},
+        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "macro_rules! poll_pair_through", "digest": "68cafb9779406d2976487e80f26540aa4d39e735d6af037ed0018e405de75620"},
         {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "pub(super) unsafe fn poll_out<N: Native>(", "digest": "fdfbaf4e9aea06ee822f52e3027b4b5255b7efb3a63ca32200addb5cfff816bb"},
         {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn reap(&mut self, range: usize, now: u64)", "digest": "b346a09f433daf69aecaf17d514699b3f22fa4cb5f8ca6e97313fe0d290605e8"}
       ],
-      "note": "With \"success\" and \"error\" a healthy poll certifies the terminal: the driver's pick while it serves (`poll_pair`), `poll_out` of its stop while the range reads `Stopping`, and `poll_out` of the holder's `Drive::reap` while it reads `Ended`, which is the model's poll in the owner's place. A write with an error status sets the cell's `failed_write`, which leaves the range undrained, the model's `owed`. With \"madeup\" the library runs the callback at the holder's free of the pairs behind the proven disable, with no poll, so nothing certifies the terminal. A poll of a stopped or dropped range certifies nothing either once its cell counted a terminal of another pair, so the range stays undrained. The code's cell counts reads as well."
+      "note": "With \"success\" and \"error\" a healthy poll certifies the terminal: the driver's pick while it serves (`poll_pair`), `poll_out` of its stop while the range reads `Stopping`, and `poll_out` of the holder's `Drive::reap` while it reads `Ended`, which is the model's poll in the owner's place; the driver has two picks while it serves, `pick_completions` over `poll_pair` and `pick_arrived` over `reap_pair`, which share one body in the macros `pick_through` and `poll_pair_through`. A write with an error status sets the cell's `failed_write`, which leaves the range undrained, the model's `owed`. With \"madeup\" the library runs the callback at the holder's free of the pairs behind the proven disable, with no poll, so nothing certifies the terminal. A poll of a stopped or dropped range certifies nothing either once its cell counted a terminal of another pair, so the range stays undrained. The code's cell counts reads as well."
     },
     {
       "model": "quint/siblings.qnt", "kind": "action", "name": "hit",
@@ -1574,12 +1578,14 @@
     {
       "model": "quint/siblings.qnt", "kind": "action", "name": "poll",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "fn pick_completions(&mut self, sink: &mut CompletionSink<'_>)", "digest": "fbf9b4a21133f2e1f8096c1f590ba0a4044044d721d85a43efbc0a69dcdecf7b"},
+        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "fn pick_completions(&mut self, sink: &mut CompletionSink<'_>)", "digest": "021950dbccd80914d6beff8a3c6846d78847bcccbd2765049460e7db5e7a7a85"},
+        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "fn pick_arrived(&mut self, sink: &mut CompletionSink<'_>) -> usize", "digest": "bc79d9305490845bfd0781464825aa57065a50871b40798084c1f73345e9a803"},
+        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "macro_rules! pick_through", "digest": "3a51cffc05a9a9e7a28fcd642b6ec00f2f28b1ee840f8e4e80a4dc6d4a2a141d"},
         {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn loss_seen(&self) -> Option<ControllerEvent>", "digest": "05900152e2e85e2af9e7c3b620e5b71d98ab65626060b690345df666cfd78da2"},
         {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "fn failed(&mut self, event: ControllerEvent, code: Option<i32>)", "digest": "becaaf0417eeec6a11c1fc007e5e26f7af56264197ecb37e514f3866b9da9a88"},
         {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn lost(&self, event: ControllerEvent, code: Option<i32>)", "digest": "19d7a25120a952ccd39c0020a84722f59f0728bd3b324bd501681a4dd0cf7c8c"}
       ],
-      "note": "A pick reads the drive's shared loss flag first (`loss_seen`) and ends the driver with no native call where it is set; else the pick's polls and its removal read find the loss, `failed` ends the driver, and `Lent::lost` sets the flag for the siblings. The driver then refuses every submit and the word still reads `Lent`, as the model's turn stores no phase. The model's `poll` behind a disable is no step of the code: DISABLE-LAST leaves no driver that may call the native layer."
+      "note": "A pick reads the drive's shared loss flag first (`loss_seen`) and ends the driver with no native call where it is set; else the pick's polls and its removal read find the loss, `failed` ends the driver, and `Lent::lost` sets the flag for the siblings; the driver has two picks while it serves, `pick_completions` over `poll_pair` and `pick_arrived` over `reap_pair`, which share one body in the macros `pick_through` and `poll_pair_through`. The driver then refuses every submit and the word still reads `Lent`, as the model's turn stores no phase. The model's `poll` behind a disable is no step of the code: DISABLE-LAST leaves no driver that may call the native layer."
     },
     {
       "model": "quint/siblings.qnt", "kind": "action", "name": "giveUp",

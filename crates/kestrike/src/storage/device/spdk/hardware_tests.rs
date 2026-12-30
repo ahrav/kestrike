@@ -2264,6 +2264,135 @@ fn a_submitted_read_with_a_rewritten_status_fails_with_that_raw_status() {
     ));
 }
 
+/// The window a read that no poll rang is held through, as a multiple of the time the device took for a rung
+/// read of the same range, and that window's floor.
+#[cfg(test)]
+const UNRUNG_WINDOW: (u32, Duration) = (100, Duration::from_millis(100));
+
+/// Makes reaping polls alone until the one command the table holds out ends as the read `token`. Returns the
+/// reaping polls made and the bytes read.
+#[cfg(test)]
+fn reaped_to_its_end<N: Native>(
+    table: &mut SpdkTable<'_, '_, N>,
+    token: CommandToken,
+) -> (u64, Vec<u8>) {
+    let (begun, mut polls, mut out) = (Instant::now(), 0u64, Vec::with_capacity(1));
+    while out.is_empty() {
+        assert!(begun.elapsed() < PATIENCE, "the rung read ends");
+        table.poll_arrived(&mut out);
+        polls += 1;
+        assert!(
+            !out.is_empty() || !table.recorded_loss(),
+            "the table lost its device with the read outstanding"
+        );
+    }
+    match out.pop() {
+        Some(Terminal::Read {
+            token: ended, done, ..
+        }) if ended == token => (polls, done.bytes().to_vec()),
+        other => panic!("the read ends otherwise: {other:?}"),
+    }
+}
+
+/// Through the reaping polls of a window no completion comes of a read that the driver accepted and no ordinary
+/// poll followed, and behind one ordinary poll a reaping poll takes that read's completion whole.
+///
+/// The first read is the case's own control. On a device of kind `ebs` its submit writes it to its queue
+/// pair. On a device of kind `nvme` the submit keeps it with the driver (`SpdkDisk::issue`), and the driver's
+/// next pick with room, ordinary or reaping, writes it (`SpdkDisk::submit_held`). One ordinary poll follows
+/// the submit and on kind `nvme` writes the read, and reaping polls alone then bring its terminal: a reaping
+/// poll hands over a completion that stands at the device. The time from that ordinary poll to the terminal
+/// gives the window, [`UNRUNG_WINDOW`]. The second read, of the same range, is submitted, and the case makes
+/// no ordinary poll behind its submit until the window has passed: on kind `ebs` the submit wrote it, and on
+/// kind `nvme` the first reaping poll of the window writes it. The case counts the reaping polls it makes
+/// inside the window and fails where it made none. Each of them takes no completion from the device and hands
+/// nothing over. One ordinary poll follows, which hands over nothing, and reaping polls alone then bring the
+/// second read's terminal, with the bytes the first read gave.
+///
+/// The case observes completions and reads no doorbell, so a read that a poll of the window released and that
+/// the device finished behind the window's end would pass it. That no reaping poll writes the submission
+/// doorbell rests on the native case over the scripted registers, `crates/spdk-sys/src/reap_tests.rs`.
+///
+/// The `reaping polls:` line states the two times and the polls counted. Its result applies to the driver
+/// and the disk of that run.
+#[test]
+#[ignore = "needs a local NVMe disk or a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
+fn a_read_written_and_not_rung_stays_off_the_device_through_reaping_polls_until_an_ordinary_poll() {
+    let (lock, env) = bound();
+    let arena = arena_on(TestPlatform::linux(), 16, 5);
+    let (registration, disk) = start(&lock, &env, &arena);
+    let mut table = CommandTable::new(disk, &arena, 4, &mut EngineBudget::new(usize::MAX))
+        .map_err(|(error, _)| error)
+        .unwrap();
+    // Held while a read is at the device, so an unwind aborts before its buffer returns.
+    let guard = AbortOnUnwind;
+    let first = dispatch_of(&mut table, &arena, 1, 0)[0];
+    let rung = Instant::now();
+    assert_eq!(
+        table.poll(&mut Vec::with_capacity(1)).delivered,
+        0,
+        "the ordinary poll reaps ahead of its ring, so it hands over nothing of a read it releases"
+    );
+    let (control_polls, control) = reaped_to_its_end(&mut table, first);
+    let took = rung.elapsed();
+    let window = (took * UNRUNG_WINDOW.0).max(UNRUNG_WINDOW.1);
+    assert!(
+        window < PATIENCE,
+        "the window {window:?} stays inside the case's patience"
+    );
+    let second = dispatch_of(&mut table, &arena, 1, 0)[0];
+    let (written, mut held) = (Instant::now(), 0u64);
+    while written.elapsed() < window {
+        let mut none = Vec::with_capacity(1);
+        let (report, taken) = table.poll_arrived(&mut none);
+        assert_eq!(
+            (report.delivered, report.stale, taken, none.len()),
+            (0, 0, 0, 0),
+            "a reaping poll {:?} behind the submit of a read that no poll rang: (terminals delivered, stale \
+             completions, completions taken from the device, terminals handed over)",
+            written.elapsed()
+        );
+        assert!(!table.recorded_loss(), "the table lost its device");
+        held += 1;
+    }
+    assert!(
+        held > 0,
+        "the window of {window:?} behind the second read's submit held no reaping poll, so the case observed \
+         nothing of that read inside it"
+    );
+    assert_eq!(
+        table.poll(&mut Vec::with_capacity(1)).delivered,
+        0,
+        "the ordinary poll that releases the read hands over nothing of it"
+    );
+    let released = Instant::now();
+    let (polls, bytes) = reaped_to_its_end(&mut table, second);
+    eprintln!(
+        "reaping polls: the rung read ended {took:?} behind its ring, over {control_polls} reaping polls; the \
+         read that no poll rang stood through {held} reaping polls over {window:?}, and ended {:?} behind the \
+         ordinary poll, over {polls} reaping polls",
+        released.elapsed()
+    );
+    assert_eq!(bytes.len(), SPAN as usize);
+    assert!(
+        bytes == control,
+        "the released read gives the bytes the first read of the same range gave"
+    );
+    drop(guard);
+    let disk = shut_table(table, &arena);
+    teardown(registration, disk);
+    let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
+    env.finish(&watchdog).unwrap();
+    assert!(matches!(
+        arena.release(),
+        Ok(crate::storage::Released::Complete)
+    ));
+    eprintln!(
+        "through the counted reaping polls of the window no completion of the second read came, and behind one \
+         ordinary poll a reaping poll took it whole"
+    );
+}
+
 #[cfg(test)]
 fn shut_table<'l, N: Native>(
     mut table: SpdkTable<'_, 'l, N>,
