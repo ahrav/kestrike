@@ -21,8 +21,8 @@ use crate::hit_gate::run_support::{
     counts, integer_value as integer, text,
 };
 use crate::hit_gate::test_support::{
-    CANDIDATE, DIGEST, MAIN, REQUESTS, SEED, UNFIT_LIMIT, file, fitting, padded, placed_again,
-    repeated, top,
+    CANDIDATE, Counted, DIGEST, MAIN, REQUESTS, SEED, UNFIT_LIMIT, file, fitting, padded,
+    placed_again, repeated, sparse, starved_read, top,
 };
 use crate::hit_gate::{
     Form, Kind, MANIFEST, OBLIGATIONS, Refusal, admit, campaign_id, campaign_seed, obligation_ids,
@@ -2817,6 +2817,90 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
     );
     assert_eq!(fs::read(&output).expect("the receipt reads"), b"earlier\n");
     assert_eq!(names_in(&scratch.0), ["campaign.json", "receipt.json"]);
+}
+
+/// A campaign file laid sparse at twice the limit, under the read's own cap: under the limit the
+/// read of the file finds no room ahead of its parse, and `judge` exits 2 with the tool's fixed
+/// line, an empty standard output and the earlier receipt kept. The campaign at its own length is
+/// read and judged under the same limit, and with room the long file is read and refused by its
+/// parse, with a sentence that names it.
+#[test]
+fn a_campaign_whose_file_finds_no_room_is_refused_and_the_earlier_receipt_stays() {
+    let scratch = scratch("hit-gate-unfit-file");
+    let dir = scratch.0.to_str().expect("UTF-8").to_owned();
+    let plain = r#"{"campaign": "c", "runs": []}"#;
+    let (args, output) = judged_to(&scratch.0, plain);
+    let fitting = ran_within(UNFIT_LIMIT, &top(), &args, &dir);
+    assert_eq!(
+        (fitting.exit, fitting.out.as_str(), fitting.err.as_str()),
+        (1, "", ""),
+        "the campaign at its own length is read and judged under the limit"
+    );
+    let long = 2 * UNFIT_LIMIT as u64;
+    assert!(
+        long <= crate::hit_gate::READ_LIMIT,
+        "the file stands under the read's cap"
+    );
+    let campaign = OpenOptions::new()
+        .write(true)
+        .open(scratch.0.join("campaign.json"))
+        .expect("the campaign opens for writing");
+    sparse(&campaign, long);
+    placed_again(&output, b"earlier\n");
+    let refused = ran_within(UNFIT_LIMIT, &top(), &args, &dir);
+    assert_eq!(
+        refused,
+        Ran {
+            exit: 2,
+            out: String::new(),
+            err: "hit-gate: refused: \n".to_owned(),
+        }
+    );
+    assert_eq!(fs::read(&output).expect("the receipt reads"), b"earlier\n");
+    assert_eq!(names_in(&scratch.0), ["campaign.json", "receipt.json"]);
+    let whole = ran_under(&top(), &args, &dir);
+    assert_eq!((whole.exit, whole.out.as_str()), (2, ""));
+    assert!(
+        whole
+            .err
+            .starts_with("hit-gate: refused: campaign {dir}/campaign.json is not JSON: "),
+        "with room the long file is read and refused by its parse: {}",
+        whole.err
+    );
+    assert_eq!(fs::read(&output).expect("the receipt reads"), b"earlier\n");
+}
+
+/// A fault that a read has just returned for want of room goes to `refused` under a limit that
+/// refuses every request of the allocator: the line is the tool's fixed text in one write and one
+/// flush, exit 2, with no byte asked. A stream that takes the whole line and fails its flush
+/// alone gives 120.
+#[test]
+fn the_fault_of_a_read_that_found_no_room_is_one_write_of_the_fixed_line_and_asks_nothing() {
+    let fault = starved_read();
+    assert!(fault.is_unfit(), "{fault:?}");
+    let (mut taking, mut unflushed) = (Counted::taking(), Counted::unflushed());
+    let ((written, failed), bytes) = limited(0, || {
+        asked(|| {
+            (
+                super::refused(&mut taking, &fault),
+                super::refused(&mut unflushed, &fault),
+            )
+        })
+    });
+    let line = &b"hit-gate: refused: \n"[..];
+    assert_eq!(written, 2, "the written line's exit");
+    assert_eq!(
+        taking.seen(),
+        (line, 1, 1),
+        "the line, its writes and flushes"
+    );
+    assert_eq!(failed, 120, "the failed flush's exit");
+    assert_eq!(
+        unflushed.seen(),
+        (line, 1, 1),
+        "the line, its writes and flushes"
+    );
+    assert_eq!(bytes, 0, "bytes asked");
 }
 
 #[test]

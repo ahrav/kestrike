@@ -19,7 +19,7 @@ use super::{
 };
 use crate::heap::{asked, limited};
 use crate::hit_gate::run_support::as_object as members;
-use crate::hit_gate::test_support::sparse;
+use crate::hit_gate::test_support::{Counted, sparse, starved_read};
 use crate::hit_gate::test_support::{UNFIT_LIMIT, top};
 use crate::hit_gate::{READ_LIMIT, Refusal};
 use crate::json::{self, Object, Value};
@@ -1315,6 +1315,98 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
             true
         )
     );
+}
+
+/// A campaign file laid sparse at twice the limit, under the read's own cap: under the limit the
+/// read of the file finds no room ahead of its parse, and `judge` exits 2 with the tool's fixed
+/// line, an empty standard output and the earlier receipt kept. The campaign at its own length is
+/// read and judged under the same limit, and with room the long file is read and refused by its
+/// parse.
+#[test]
+fn a_campaign_whose_file_finds_no_room_is_refused_and_the_earlier_receipt_stays() {
+    let scratch = Scratch::new("recovery-unfit-file");
+    let (path, output) = (
+        scratch.0.join("campaign.json"),
+        scratch.0.join("package.json"),
+    );
+    let empty = json::line(&Value::Object(campaign_of("CR-1", Vec::new())));
+    create(&path, empty.as_bytes());
+    create(&output, b"earlier\n");
+    let args: Vec<OsString> = vec![
+        "judge".into(),
+        "--campaign".into(),
+        path.clone().into(),
+        "--output".into(),
+        output.clone().into(),
+    ];
+    let ran = |limit: usize| {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let exit = limited(limit, || command(&top(), &args, &mut out, &mut err));
+        assert_eq!(names_in(&scratch.0), ["campaign.json", "package.json"]);
+        let kept = fs::read(&output).expect("the receipt reads") == b"earlier\n";
+        (exit, out, String::from_utf8(err).expect("UTF-8"), kept)
+    };
+    assert_eq!(
+        ran(UNFIT_LIMIT),
+        (1, Vec::new(), String::new(), false),
+        "the campaign at its own length is judged under the limit and its receipt written"
+    );
+    let long = 2 * UNFIT_LIMIT as u64;
+    assert!(long <= READ_LIMIT, "the file stands under the read's cap");
+    let opened = OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("the campaign opens for writing");
+    sparse(&opened, long);
+    rewrite(&output, b"earlier\n");
+    assert_eq!(
+        ran(UNFIT_LIMIT),
+        (
+            2,
+            Vec::new(),
+            "recovery-packages: refused: \n".to_owned(),
+            true
+        )
+    );
+    let (exit, out, err, kept) = ran(usize::MAX);
+    assert_eq!((exit, out, kept), (2, Vec::new(), true));
+    assert!(
+        err.starts_with("recovery-packages: refused: ") && err.contains(" is not JSON: "),
+        "with room the long file is read and refused by its parse: {err}"
+    );
+}
+
+/// A fault that a read has just returned for want of room goes to `refused` under a limit that
+/// refuses every request of the allocator: the line is the tool's fixed text in one write and one
+/// flush, exit 2, with no byte asked. A stream that takes the whole line and fails its flush
+/// alone gives 120.
+#[test]
+fn the_fault_of_a_read_that_found_no_room_is_one_write_of_the_fixed_line_and_asks_nothing() {
+    let fault = starved_read();
+    assert!(fault.is_unfit(), "{fault:?}");
+    let (mut taking, mut unflushed) = (Counted::taking(), Counted::unflushed());
+    let ((written, failed), bytes) = limited(0, || {
+        asked(|| {
+            (
+                super::refused(&mut taking, &fault),
+                super::refused(&mut unflushed, &fault),
+            )
+        })
+    });
+    let line = &b"recovery-packages: refused: \n"[..];
+    assert_eq!(written, 2, "the written line's exit");
+    assert_eq!(
+        taking.seen(),
+        (line, 1, 1),
+        "the line, its writes and flushes"
+    );
+    assert_eq!(failed, 120, "the failed flush's exit");
+    assert_eq!(
+        unflushed.seen(),
+        (line, 1, 1),
+        "the line, its writes and flushes"
+    );
+    assert_eq!(bytes, 0, "bytes asked");
 }
 
 /// Under a limit that refuses every request of the allocator, the command's `refused` writes the

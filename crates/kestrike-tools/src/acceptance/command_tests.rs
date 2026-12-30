@@ -36,7 +36,9 @@ use crate::environ::{remove, set};
 use crate::fixtures::tests::script;
 use crate::hardware_lane::{ENVELOPE, judge_profile, profile_lane};
 use crate::heap::{asked, limited};
-use crate::hit_gate::test_support::{UNFIT_LIMIT, padded, repeated, top};
+use crate::hit_gate::test_support::{
+    Counted, UNFIT_LIMIT, padded, repeated, sparse, starved_read, top,
+};
 use crate::hit_gate::{self, MANIFEST, OBLIGATIONS, ObligationIds, Refusal, render};
 use crate::json::{self, Object, Value};
 use crate::judges;
@@ -1545,6 +1547,97 @@ fn a_record_or_an_inputs_file_that_repeats_a_key_is_refused_by_the_key_s_name_wi
         let bytes = fs::read(bench.path(file)).expect("the sound file reads");
         assert_eq!(word(at(&receipt, &[member])), hexdigest(&bytes), "{file}");
     }
+}
+
+/// An inputs file laid sparse at twice the limit, under the read's own cap: under the limit the read
+/// of the file finds no room ahead of its parse, and `judge` exits 2 with the tool's fixed line, an
+/// empty standard output and the earlier receipt kept. The inputs file at its own length is judged
+/// under the same limit, and with room the long file is read and refused by its parse.
+#[test]
+fn an_inputs_file_whose_file_finds_no_room_is_refused_and_the_earlier_receipt_stays() {
+    let twin = Twin::new();
+    let mut sources = twin.sources(Summary::Unset);
+    let scratch = laid_out();
+    let dir = path_text(&scratch.0);
+    let inputs = fs::read(scratch.0.join("in.json")).expect("the inputs read");
+    added(&scratch.0.join("long.json"), &inputs);
+    added(&scratch.0.join("out.json"), b"earlier\n");
+    let long = 2 * UNFIT_LIMIT as u64;
+    assert!(
+        long <= hit_gate::READ_LIMIT,
+        "the file stands under the read's cap"
+    );
+    let opened = fs::OpenOptions::new()
+        .write(true)
+        .open(scratch.0.join("long.json"))
+        .expect("the inputs file opens for writing");
+    sparse(&opened, long);
+    let args = owned(&[
+        "judge",
+        "--inputs",
+        &format!("{dir}/long.json"),
+        "--output",
+        &format!("{dir}/out.json"),
+    ]);
+    let short = owned(&[
+        "judge",
+        "--inputs",
+        &format!("{dir}/in.json"),
+        "--output",
+        &format!("{dir}/fitting.json"),
+    ]);
+    let fitting = ran_within(UNFIT_LIMIT, twin.root(), &short, &mut sources);
+    assert_eq!(
+        fitting,
+        expect(1, "", ""),
+        "the inputs file at its own length is judged under the limit"
+    );
+    let before = listing(&scratch.0);
+    let refused = ran_within(UNFIT_LIMIT, twin.root(), &args, &mut sources);
+    assert_eq!(refused, expect(2, "", "acceptance: refused: \n"));
+    assert_eq!(listing(&scratch.0), before);
+    let whole = ran(twin.root(), &args, &mut sources);
+    assert_eq!((whole.exit, whole.out.as_str()), (2, ""));
+    assert!(
+        whole.err.starts_with("acceptance: refused: inputs file ")
+            && whole.err.contains(" is not JSON: "),
+        "with room the long file is read and refused by its parse: {}",
+        whole.err
+    );
+    assert_eq!(listing(&scratch.0), before);
+}
+
+/// A fault that a read has just returned for want of room goes to `refused` under a limit that
+/// refuses every request of the allocator: the line is the tool's fixed text in one write and one
+/// flush, exit 2, with no byte asked. A stream that takes the whole line and fails its flush
+/// alone gives 120.
+#[test]
+fn the_fault_of_a_read_that_found_no_room_is_one_write_of_the_fixed_line_and_asks_nothing() {
+    let fault = starved_read();
+    assert!(fault.is_unfit(), "{fault:?}");
+    let (mut taking, mut unflushed) = (Counted::taking(), Counted::unflushed());
+    let ((written, failed), bytes) = limited(0, || {
+        asked(|| {
+            (
+                refused(&mut taking, &fault),
+                refused(&mut unflushed, &fault),
+            )
+        })
+    });
+    let line = &b"acceptance: refused: \n"[..];
+    assert_eq!(written, 2, "the written line's exit");
+    assert_eq!(
+        taking.seen(),
+        (line, 1, 1),
+        "the line, its writes and flushes"
+    );
+    assert_eq!(failed, 120, "the failed flush's exit");
+    assert_eq!(
+        unflushed.seen(),
+        (line, 1, 1),
+        "the line, its writes and flushes"
+    );
+    assert_eq!(bytes, 0, "bytes asked");
 }
 
 #[test]

@@ -12,7 +12,7 @@ use super::{
 use crate::environ::set;
 use crate::fixtures::tests::script;
 use crate::heap::{asked, limited};
-use crate::hit_gate::test_support::{UNFIT_LIMIT, padded, repeated};
+use crate::hit_gate::test_support::{Counted, UNFIT_LIMIT, padded, repeated, sparse, starved_read};
 use crate::hit_gate::{Form, ObligationIds, Refusal, read_document};
 use crate::json::{self, Object, Value};
 use crate::judges;
@@ -1352,6 +1352,88 @@ fn an_inputs_file_whose_value_finds_no_room_is_refused_and_the_earlier_output_st
         "with room the reader reaches the end of the padded text, whose padding repeats a key"
     );
     assert_eq!(names(&inputs.scratch.0), before);
+}
+
+/// An inputs file laid sparse at twice the limit, under the read's own cap: under the limit the read
+/// of the file finds no room ahead of its parse, and `evaluate` exits 2 with the tool's fixed line,
+/// an empty standard output and the earlier output kept. The inputs file at its own length is
+/// evaluated under the same limit, and with room the long file is read and refused by its parse.
+#[test]
+fn an_inputs_file_whose_file_finds_no_room_is_refused_and_the_earlier_output_stays() {
+    let tree = one_tree();
+    let mut sources = tree.sources();
+    let inputs = Inputs::of(row("evaluate to a file"), Receipt::Admitted);
+    let fitting = evaluated(&inputs, &mut sources, UNFIT_LIMIT);
+    assert_eq!(
+        (
+            fitting.exit,
+            fitting.err.as_str(),
+            fitting.written.is_some()
+        ),
+        (0, "", true),
+        "the inputs file at its own length is evaluated under the limit"
+    );
+    let long = 2 * UNFIT_LIMIT as u64;
+    assert!(
+        long <= crate::hit_gate::READ_LIMIT,
+        "the file stands under the read's cap"
+    );
+    let opened = OpenOptions::new()
+        .write(true)
+        .open(inputs.scratch.0.join("f14"))
+        .expect("the inputs file opens for writing");
+    sparse(&opened, long);
+    replaced(&inputs.scratch.0.join("out.json"), b"earlier\n");
+    let before = names(&inputs.scratch.0);
+    assert_eq!(evaluated(&inputs, &mut sources, UNFIT_LIMIT), unfit());
+    assert_eq!(names(&inputs.scratch.0), before);
+    let whole = evaluated(&inputs, &mut sources, usize::MAX);
+    assert_eq!(
+        (whole.exit, whole.out.as_str(), whole.written.as_deref()),
+        (2, "", Some("earlier\n"))
+    );
+    assert!(
+        whole
+            .err
+            .starts_with("sizing-worksheet: refused: inputs file ")
+            && whole.err.contains(" is not JSON: "),
+        "with room the long file is read and refused by its parse: {}",
+        whole.err
+    );
+    assert_eq!(names(&inputs.scratch.0), before);
+}
+
+/// A fault that a read has just returned for want of room goes to `refused` under a limit that
+/// refuses every request of the allocator: the line is the tool's fixed text in one write and one
+/// flush, exit 2, with no byte asked. A stream that takes the whole line and fails its flush
+/// alone gives 120.
+#[test]
+fn the_fault_of_a_read_that_found_no_room_is_one_write_of_the_fixed_line_and_asks_nothing() {
+    let fault = starved_read();
+    assert!(fault.is_unfit(), "{fault:?}");
+    let (mut taking, mut unflushed) = (Counted::taking(), Counted::unflushed());
+    let ((written, failed), bytes) = limited(0, || {
+        asked(|| {
+            (
+                refused(&mut taking, &fault),
+                refused(&mut unflushed, &fault),
+            )
+        })
+    });
+    let line = &b"sizing-worksheet: refused: \n"[..];
+    assert_eq!(written, 2, "the written line's exit");
+    assert_eq!(
+        taking.seen(),
+        (line, 1, 1),
+        "the line, its writes and flushes"
+    );
+    assert_eq!(failed, 120, "the failed flush's exit");
+    assert_eq!(
+        unflushed.seen(),
+        (line, 1, 1),
+        "the line, its writes and flushes"
+    );
+    assert_eq!(bytes, 0, "bytes asked");
 }
 
 #[test]

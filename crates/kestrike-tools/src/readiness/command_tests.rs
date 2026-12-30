@@ -2109,6 +2109,78 @@ fn a_marked_refusal_skips_placement() {
     }
 }
 
+/// A fault that a read has just returned for want of room goes to `refused` under a limit that
+/// refuses every request of the allocator: the line is the tool's fixed text in one write and one
+/// flush, exit 2, with no byte asked. A stream that takes the whole line and fails its flush
+/// alone gives 120.
+#[test]
+fn the_fault_of_a_read_that_found_no_room_is_one_write_of_the_fixed_line_and_asks_nothing() {
+    use crate::hit_gate::test_support::{Counted, starved_read};
+    let fault = starved_read();
+    assert!(fault.is_unfit(), "{fault:?}");
+    let (mut taking, mut unflushed) = (Counted::taking(), Counted::unflushed());
+    let ((written, failed), bytes) = crate::heap::limited(0, || {
+        crate::heap::asked(|| {
+            (
+                super::refused(&mut taking, &fault),
+                super::refused(&mut unflushed, &fault),
+            )
+        })
+    });
+    let line = &b"readiness: refused: \n"[..];
+    assert_eq!(written, 2, "the written line's exit");
+    assert_eq!(
+        taking.seen(),
+        (line, 1, 1),
+        "the line, its writes and flushes"
+    );
+    assert_eq!(failed, 120, "the failed flush's exit");
+    assert_eq!(
+        unflushed.seen(),
+        (line, 1, 1),
+        "the line, its writes and flushes"
+    );
+    assert_eq!(bytes, 0, "bytes asked");
+}
+
+/// A fault that a read has just returned for want of room passes `placed` unplaced, with and
+/// without an inputs value, over a context that holds the runbook index's bytes: it comes back
+/// marked, with no second line, and `placed` asks for no byte, under a limit that refuses every
+/// request of the allocator as with room.
+#[test]
+fn the_fault_of_a_read_that_found_no_room_passes_placement_unplaced() {
+    let rows = check::tests::rows();
+    let row = rows
+        .iter()
+        .find(|row| row.case == Some(BASE_CASE))
+        .expect("the check's rows hold the base record's row");
+    let (record, committed) = check::tests::world(row, Path::new("/"));
+    let index = rd::record::pinned_bytes(&committed.context.files, "runbooks_sha256")
+        .expect("the context names the runbook index once");
+    assert!(
+        index.is_some_and(|bytes| !bytes.is_empty()),
+        "the context holds the index's bytes"
+    );
+    let null = Value::Null;
+    let place = |fault: hit_gate::Refusal, inputs: Option<&Value>| {
+        crate::heap::asked(|| super::placed(fault, &record, inputs, &committed))
+    };
+    for limit in [None, Some(0)] {
+        for inputs in [None, Some(&null)] {
+            let fault = crate::hit_gate::test_support::starved_read();
+            assert!(fault.is_unfit(), "{fault:?}");
+            let (returned, bytes) = match limit {
+                None => place(fault, inputs),
+                Some(limit) => crate::heap::limited(limit, || place(fault, inputs)),
+            };
+            let case = (limit, inputs.is_some());
+            assert!(returned.is_unfit(), "the mark: {case:?}");
+            assert!(returned.sentence().is_empty(), "no second line: {case:?}");
+            assert_eq!(bytes, 0, "bytes asked: {case:?}");
+        }
+    }
+}
+
 /// The entry resolves the checkout before it parses `-h`, so a top that does not resolve makes even
 /// help exit 2.
 #[test]
@@ -3341,6 +3413,63 @@ fn a_record_whose_value_finds_no_room_is_refused_with_an_empty_sentence() {
     assert_eq!((code, out.as_str()), (2, ""));
     assert!(err.starts_with(&refusal("").replace('\n', "")), "{err}");
     assert!(err.contains("is unreadable: "), "{err}");
+}
+
+/// A record laid sparse at the record's cap, read by `judge` under a limit of half the cap: the
+/// read of the file finds no room ahead of its parse, and `judge` exits 2 with the tool's fixed
+/// line, an empty standard output and the earlier receipt kept. A record of one item passes that
+/// read under the same limit and is refused behind it with a sentence, and with room the long
+/// record is read and refused by its parse.
+#[test]
+fn a_record_whose_file_finds_no_room_is_refused_and_the_earlier_receipt_stays() {
+    let scratch = Scratch::new("readiness-unfit-file");
+    let mut sources = bare(&scratch.0, &scratch.0);
+    let at = |name: &str| scratch.0.join(name);
+    let (long, small, inputs, output) = (
+        at("failover.json"),
+        at("small.json"),
+        at("inputs.json"),
+        at("receipt.json"),
+    );
+    let made = fs::File::create(&long).expect("the record is made");
+    crate::hit_gate::test_support::sparse(&made, RECORD_LIMIT);
+    written(&small, b"{\"pad\": [0]}");
+    written(&inputs, b"{}");
+    written(&output, b"earlier\n");
+    let limit = usize::try_from(RECORD_LIMIT).expect("the limit fits") / 2;
+    let text = |path: &Path| path.to_str().expect("UTF-8").to_owned();
+    let judge = |record: &Path| {
+        [
+            "judge".to_owned(),
+            "--record".to_owned(),
+            text(record),
+            "--inputs".to_owned(),
+            text(&inputs),
+            "--output".to_owned(),
+            text(&output),
+        ]
+    };
+    let run = |limit: usize, record: &Path, sources: &mut Sources| {
+        let args = judge(record);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ran_within(limit, &args, sources)
+    };
+    let refused = run(limit, &long, &mut sources);
+    assert_eq!(refused, (2, String::new(), refusal("")));
+    assert_eq!(fs::read(&output).expect("the receipt reads"), b"earlier\n");
+    let (code, out, err) = run(limit, &small, &mut sources);
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(
+        err.starts_with("readiness: refused: ") && err.len() > refusal("").len(),
+        "a record of one item passes the read under the limit and is refused behind it: {err}"
+    );
+    let (code, out, err) = run(usize::MAX, &long, &mut sources);
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(
+        err.starts_with("readiness: refused: ") && err.contains(" is not JSON: "),
+        "with room the long record is read and refused by its parse: {err}"
+    );
+    assert_eq!(fs::read(&output).expect("the receipt reads"), b"earlier\n");
 }
 
 /// `admits` panics where a case under `limit` could not reach its writer: the fixture reads the

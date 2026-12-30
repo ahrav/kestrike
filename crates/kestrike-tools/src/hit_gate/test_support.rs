@@ -322,6 +322,77 @@ pub(crate) fn repeated(sound: &Value) -> Vec<(String, String)> {
     texts
 }
 
+/// A stream that keeps the bytes it is written in room made ahead of its first write, counts its
+/// writes and its flushes, and fails each flush where it is made by [`Counted::unflushed`]. A write
+/// of at most 64 bytes in all asks nothing of the allocator, and neither does a flush.
+pub(crate) struct Counted {
+    taken: Vec<u8>,
+    writes: usize,
+    flushes: usize,
+    unflushed: bool,
+}
+
+impl Counted {
+    /// A stream that takes each write and each flush.
+    pub(crate) fn taking() -> Self {
+        Self {
+            taken: Vec::with_capacity(64),
+            writes: 0,
+            flushes: 0,
+            unflushed: false,
+        }
+    }
+
+    /// A stream that takes each write and fails each flush with `EIO`.
+    pub(crate) fn unflushed() -> Self {
+        Self {
+            unflushed: true,
+            ..Self::taking()
+        }
+    }
+
+    /// The bytes written, the count of writes and the count of flushes.
+    pub(crate) fn seen(&self) -> (&[u8], usize, usize) {
+        (&self.taken, self.writes, self.flushes)
+    }
+}
+
+impl Write for Counted {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.writes += 1;
+        self.taken.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flushes += 1;
+        if self.unflushed {
+            Err(std::io::Error::from_raw_os_error(libc::EIO))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// The refusal of a read that has just failed for want of room: a file of 65,536 bytes read by
+/// [`read_open`](super::read_open) under a limit of 4,096 bytes, which refuses the one request for
+/// the file's bytes.
+///
+/// # Panics
+///
+/// `starved_read` panics where the file is not made or the read returns its bytes.
+pub(crate) fn starved_read() -> super::Refusal {
+    let scratch = plain_scratch("hit-gate-starved-read");
+    let path = scratch.0.join("f");
+    std::fs::write(&path, vec![b' '; 65_536]).expect("the file is written");
+    let opened = File::open(&path).expect("the file opens");
+    let what = Text::from("file");
+    crate::heap::limited(4096, || {
+        super::read_open(opened, &path, Form::Text, &what, None)
+    })
+    .expect_err("the file's bytes find no room under the limit")
+}
+
 #[cfg(test)]
 #[path = "test_support_tests.rs"]
 mod tests;

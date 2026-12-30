@@ -18,7 +18,7 @@ use crate::hardware_lane::ENVELOPE;
 use crate::heap::{asked, limited};
 use crate::hit_gate::run_support::{Arranged, EPISODE, client_named, text as gate_text};
 use crate::hit_gate::test_support::{
-    CANDIDATE, DIGEST, MAIN, REQUESTS, UNFIT_LIMIT, padded, repeated, top,
+    CANDIDATE, Counted, DIGEST, MAIN, REQUESTS, UNFIT_LIMIT, padded, repeated, sparse, top,
 };
 use crate::hit_gate::{
     Form, Lane, ObligationIds, READ_LIMIT, Refusal, parse_unique, read_document, read_file, render,
@@ -2764,6 +2764,113 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
         b"earlier\n"
     );
     assert_eq!(names(&scratch.0), ["campaign.json", "receipt.json"]);
+}
+
+/// A campaign file laid sparse at twice the limit, under the read's own cap: under the limit the
+/// read of the file finds no room ahead of its parse, and `report` exits 2 with the tool's fixed
+/// line, an empty standard output and the earlier receipt kept. The campaign at its own length is
+/// read and reported under the same limit, and with room the long file is read and refused by its
+/// parse, with a sentence that names it.
+#[test]
+fn a_campaign_whose_file_finds_no_room_is_refused_and_the_earlier_receipt_stays() {
+    let (records, _) = committed();
+    let mut campaign = Campaign::new(records);
+    campaign.cell("hit_latency", "hardware", "h1", None, &[]);
+    let scratch = Scratch::new("command-unfit-file");
+    let (path, output) = (
+        scratch.0.join("campaign.json"),
+        scratch.0.join("receipt.json"),
+    );
+    written(&path, json::line(&campaign.value).as_bytes());
+    written(&output, b"earlier\n");
+    let tree = Tree::committed(&[], &[]);
+    let args: Vec<OsString> = vec![
+        "report".into(),
+        "--campaign".into(),
+        path.clone().into(),
+        "--output".into(),
+        output.clone().into(),
+    ];
+    let mut sources = tree.sources();
+    let mut limited_run = || {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let exit = limited(UNFIT_LIMIT, || {
+            command(&top(), &args, &mut sources, &mut report, &mut out, &mut err)
+        });
+        (exit, out, String::from_utf8(err).expect("UTF-8"))
+    };
+    assert_eq!(
+        limited_run(),
+        (1, Vec::new(), String::new()),
+        "the campaign at its own length is read and reported under the limit"
+    );
+    let long = 2 * UNFIT_LIMIT as u64;
+    assert!(long <= READ_LIMIT, "the file stands under the read's cap");
+    let opened = OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("the campaign opens for writing");
+    sparse(&opened, long);
+    replaced(&output, b"earlier\n");
+    assert_eq!(
+        limited_run(),
+        (2, Vec::new(), "measurement-frame: refused: \n".to_owned())
+    );
+    assert_eq!(
+        std::fs::read(&output).expect("the receipt reads"),
+        b"earlier\n"
+    );
+    assert_eq!(names(&scratch.0), ["campaign.json", "receipt.json"]);
+    let whole = ran(&args, &mut tree.sources());
+    let lead = format!(
+        "measurement-frame: refused: campaign {} is not JSON: ",
+        path.display()
+    );
+    assert_eq!((whole.exit, whole.out.as_str()), (2, ""));
+    assert!(
+        whole.err.starts_with(&lead),
+        "with room the long file is read and refused by its parse: {}",
+        whole.err
+    );
+    assert_eq!(
+        std::fs::read(&output).expect("the receipt reads"),
+        b"earlier\n"
+    );
+}
+
+/// A fault that the median has just returned for want of room for its order goes to `refused`
+/// under a limit that refuses every request of the allocator: the line is the tool's fixed text in
+/// one write and one flush, exit 2, with no byte asked. A stream that takes the whole line and
+/// fails its flush alone gives 120.
+#[test]
+fn the_fault_of_a_median_that_found_no_room_is_one_write_of_the_fixed_line_and_asks_nothing() {
+    let values: Vec<f64> = (0..1024).map(f64::from).collect();
+    let fault = limited(4096, || crate::measurement_frame::median(&values))
+        .expect_err("the median's order finds no room under the limit");
+    assert!(fault.is_unfit(), "{fault:?}");
+    let (mut taking, mut unflushed) = (Counted::taking(), Counted::unflushed());
+    let ((written, failed), bytes) = limited(0, || {
+        asked(|| {
+            (
+                refused(&mut taking, &fault),
+                refused(&mut unflushed, &fault),
+            )
+        })
+    });
+    let line = &b"measurement-frame: refused: \n"[..];
+    assert_eq!(written, 2, "the written line's exit");
+    assert_eq!(
+        taking.seen(),
+        (line, 1, 1),
+        "the line, its writes and flushes"
+    );
+    assert_eq!(failed, 120, "the failed flush's exit");
+    assert_eq!(
+        unflushed.seen(),
+        (line, 1, 1),
+        "the line, its writes and flushes"
+    );
+    assert_eq!(bytes, 0, "bytes asked");
 }
 
 /// The decode of a target's cell key that finds no room ends `report` as a failed reservation of
