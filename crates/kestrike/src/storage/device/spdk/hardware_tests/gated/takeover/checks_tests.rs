@@ -670,6 +670,28 @@ fn no_command_of_a_check_follows_a_status_that_deposes() {
     drop(disk.returned());
 }
 
+/// A record that the worker could not confirm ends a check as it ends the stream: no read follows the writes of a
+/// running overwrite. The check's commands take the disk's one word of a tenure that ceased, so a check that read the
+/// deposition and the driver's loss alone would read behind the four writes.
+#[test]
+fn no_command_of_a_check_follows_a_record_that_was_not_confirmed() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (setup, inner) = (owner_setup(), Handle::default());
+    let mut disk = serving(inner.clone(), &setup, (&arena, &Kept::default()));
+    overwritten(&mut disk, &inner, &setup.state, 1);
+    asks(&setup.state, 2, Act::Overwrite);
+    turned(&mut disk, 8);
+    let writes = inner.own(2 * EXTENTS);
+    assert_eq!(writes.len(), EXTENTS, "the second overwrite's writes");
+    disk.desk.borrow_mut().unconfirmed = true;
+    for token in writes {
+        inner.ends(token, LANDED);
+    }
+    turned(&mut disk, 8);
+    assert_eq!(taken(&inner), 3 * EXTENTS, "no read behind the writes");
+    drop(disk.returned());
+}
+
 /// A lost driver takes no command, so a check over it would hold its four buffers and keep the disk busy to the tenure's
 /// end. An ask behind the loss borrows none, for either check. One that is under way at the loss reads no extent: where
 /// the driver gives the terminals of its writes back, its record states each extent as unequal, and where it gives none
