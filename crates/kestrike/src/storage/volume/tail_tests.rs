@@ -5,7 +5,8 @@ use super::super::budget::WorkBudget;
 use super::super::claim_exit_tests::judged;
 use super::super::device::sim::{Captured, Fault, SimControl};
 use super::super::device::{
-    BlockWrite, BufferArena, CommandToken, DeviceStatus, IO_UNIT, Operation, SMALL_EXTENT,
+    BlockWrite, BufferArena, CommandToken, DeviceStatus, IO_UNIT, Operation, RefusalReason,
+    SMALL_EXTENT, SubmitRefusal,
 };
 use super::super::evict::Commit;
 use super::super::extent::{ExtentLocator, work_bound};
@@ -1391,6 +1392,63 @@ fn an_answered_object_that_leaves_ahead_of_its_page_gets_no_record_and_keeps_its
 }
 
 #[test]
+fn a_capture_pass_during_which_an_answered_object_s_page_lands_ends_publishable() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(64), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let id = answered(&storage, &mut dev, 1).unwrap();
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    end_pages(&mut dev);
+    assert!(is_member(&storage, id), "premise: it joins during the pass");
+    let mut walked = 0;
+    while storage
+        .capture_walk(counter, 7, |_, _| walked += 1)
+        .unwrap()
+        > 0
+    {}
+    assert_eq!(walked, 0, "the cut leaves it to its journal record");
+    drop(storage.capture_saved(counter).unwrap());
+    let tenure = (shard(), dev.volume.session());
+    let cut = storage.cut_intact(tenure, counter);
+    assert_eq!(
+        cut.map(|cut| cut.counter()),
+        Ok(counter),
+        "a Publish takes it"
+    );
+}
+
+#[test]
+fn a_page_lands_for_its_answered_object_where_each_other_upload_of_it_was_refused() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (sharing(4 * UNIT as u32), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    dev.control.clear_capture();
+    let first = sent(&storage, &mut dev, 1);
+    let (id, page) = (first.id(), place(&storage, &first));
+    dev.volume.flush_writes();
+    let own = writes(&dev.control)[0].0;
+    end(&mut dev, own);
+    assert_eq!(publish(&mut dev, first), Ok(()), "ahead of its page");
+    let other = sent(&storage, &mut dev, 2);
+    assert_eq!(place(&storage, &other), page, "premise: one page");
+    dev.control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::InvalidRange,
+        code: None,
+    });
+    dev.volume.flush_writes();
+    assert_eq!(writes(&dev.control).len(), 1, "premise: a refused write");
+    assert!(publish(&mut dev, other).is_err());
+    end_pages(&mut dev);
+    assert_eq!(found(&storage, 1), Some(id));
+    assert!(is_member(&storage, id), "its INSERT follows the page");
+    let named = (1, id, dev.volume.session());
+    assert_eq!(
+        stored(&storage, &dev.control, named),
+        built(&storage, named, &body(1))
+    );
+}
+
+#[test]
 fn a_replaced_version_is_removed_in_the_step_of_the_answer_where_it_is_recorded() {
     let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
     let (storage, arena) = (answering(64), buffers());
@@ -2043,6 +2101,8 @@ mod sealed {
         a_hit_checks_the_bytes_it_read_by_the_row_that_the_volume_holds,
         an_object_that_leaves_ahead_of_its_page_lends_its_row_to_no_later_object_of_its_slot,
         an_answered_object_that_leaves_ahead_of_its_page_gets_no_record_and_keeps_its_slot,
+        a_capture_pass_during_which_an_answered_object_s_page_lands_ends_publishable,
+        a_page_lands_for_its_answered_object_where_each_other_upload_of_it_was_refused,
         a_replaced_version_is_removed_in_the_step_of_the_answer_where_it_is_recorded,
         a_failed_page_takes_its_answered_objects_out_of_the_index,
         a_volume_of_pages_with_one_live_row_each_holds_an_object_for_every_two_units_and_its_removals_free_all,
