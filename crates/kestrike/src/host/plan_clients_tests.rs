@@ -896,7 +896,7 @@ fn published_beside_gets(offered: usize) -> (u64, Vec<UploadOutcome>) {
 #[test]
 fn clients_that_offer_128_uploads_each_to_a_fast_volume_publish_as_many_as_with_64_and_none_is_refused()
  {
-    let _memory = super::holding_mib(470);
+    let _memory = super::holding_mib(540);
     let (held, _) = published_beside_gets(64);
     let (offered, ended) = published_beside_gets(128);
     assert_eq!(

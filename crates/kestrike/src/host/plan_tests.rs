@@ -2758,9 +2758,47 @@ impl Volume {
         }
     }
 
+    /// Blanks what a tenure left in its journal and its payload, and in its checkpoint slots while no pass runs, every 0.2 s
+    /// of `now`, and gives the pages back. For a tenure with no GET, behind which no start reads the media: those bytes are
+    /// more than half of a large owner's memory otherwise.
+    fn blank_behind(&self, layout: &Layout, now: u64) {
+        if now.abs_diff(BLANKED_US.get()) < 200_000 {
+            return;
+        }
+        BLANKED_US.set(now);
+        let journal_start = journal_units(layout).start;
+        let slots = crate::failover::records::FIRST_SLOT_UNIT..journal_start;
+        let at_rest = WHOLE_SLOT.get().is_some_and(|(_, run)| !run.running);
+        let mut media = self.media.borrow_mut();
+        let behind = journal_start..(media.len() / IO_UNIT) as u64;
+        for units in [Some(behind), at_rest.then_some(slots)]
+            .into_iter()
+            .flatten()
+        {
+            blank(&mut media[units.start as usize * IO_UNIT..units.end as usize * IO_UNIT]);
+        }
+    }
+
     /// The shard record the store holds.
     fn shard(&self) -> ShardRecord {
         fresh_tests::shard_now(&self.store)
+    }
+}
+
+/// Zeroes `bytes` and gives back the whole pages among them.
+fn blank(bytes: &mut [u8]) {
+    const PAGE: usize = 4096;
+    let from = bytes.as_ptr().align_offset(PAGE).min(bytes.len());
+    let (head, rest) = bytes.split_at_mut(from);
+    let (pages, tail) = rest.split_at_mut(rest.len() / PAGE * PAGE);
+    head.fill(0);
+    tail.fill(0);
+    // SAFETY: `pages` is an exclusively borrowed part of a heap allocation, private and anonymous memory, whose bytes read
+    // zero behind this advice. A host with larger pages refuses the call and changes nothing.
+    let given =
+        unsafe { libc::madvise(pages.as_mut_ptr().cast(), pages.len(), libc::MADV_DONTNEED) };
+    if given != 0 {
+        pages.fill(0);
     }
 }
 
@@ -3475,6 +3513,8 @@ struct Acquired<'a, 'r, 'c, D: Disk> {
 }
 
 thread_local! {
+    /// When [`Volume::blank_behind`] last blanked.
+    static BLANKED_US: Cell<u64> = const { Cell::new(0) };
     static KEPT: Cell<Option<u32>> = const { Cell::new(None) };
     static SLOTS: Cell<Option<u32>> = const { Cell::new(None) };
     static ALLOWANCE: Cell<Option<usize>> = const { Cell::new(None) };
@@ -6863,7 +6903,7 @@ struct Taken {
 }
 
 fn turned_to_the_largest(store_us: u64) -> (Exit, Taken) {
-    let _memory = holding_mib(550);
+    let _memory = holding_mib(230);
     const SECOND: u64 = 1_000_000 / ROUND_US;
     const FILL: u64 = 140_000;
     const EACH: usize = 16;
@@ -6894,6 +6934,7 @@ fn turned_to_the_largest(store_us: u64) -> (Exit, Taken) {
             assert!(rounds < 20 * SECOND, "the suffix never opened");
             return;
         }
+        volume.blank_behind(&plan.layout(), round.now);
         if ended >= FILL && from.is_none() {
             from = Some(rounds);
             let domain = round.storage.domain_report().expect("the domain reads");
@@ -8927,7 +8968,7 @@ fn full_pages(record: &ShardRecord) -> Vec<Vec<u8>> {
 
 #[test]
 fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_starts_budget() {
-    let _memory = holding_mib(920);
+    let _memory = holding_mib(1_470);
     let ceiling: u64 = 7 * (1 << 19) - 1;
     let products = (5 * 734_003, 2_048 * 1_792);
     assert_eq!(
@@ -12060,7 +12101,7 @@ fn four_suffixes(blocks: u64) -> [Suffix; 4] {
 #[test]
 fn a_pass_over_the_plan_s_largest_slot_ends_inside_the_capture_ceiling_at_one_millisecond_a_command()
  {
-    let _memory = holding_mib(840);
+    let _memory = holding_mib(540);
     const PACE: u64 = 10;
     const UNITS: u32 = 44_758;
     const COMMAND: u32 = 262_144;
@@ -13139,7 +13180,7 @@ fn ninety_nine_in_a_hundred_fills_of_five_units_taken_from_the_kept_run_are_foun
 
 #[test]
 fn a_fill_of_five_units_behind_a_warm_load_takes_five_residents_on_each_of_ten_sets_of_keys() {
-    let _memory = holding_mib(600);
+    let _memory = holding_mib(620);
     let mut bodies = vec![LARGEST; 17];
     bodies.extend([16_384; 100]);
     let bodies = bodies.as_slice();
@@ -14021,6 +14062,9 @@ fn placed_writes(supply: u32) -> Placed {
     let payload = classed.2.layout().units * IO_UNIT as u64;
     let script = &mut |round: &mut Round<'_, '_>| {
         turns += 1;
+        if turns > 300 {
+            (classed.3).blank_behind(&classed.2.layout(), round.now);
+        }
         round.control.set_capture_bound(1 << 16);
         if turns == 300 {
             round.pace.set(u64::MAX);
@@ -14101,7 +14145,7 @@ fn placed_writes(supply: u32) -> Placed {
 #[test]
 fn an_hdd_owner_writes_32_large_and_224_small_uploads_at_once_in_the_order_of_their_places() {
     on_threads([1, 4], |supply| {
-        let _memory = holding_mib(730);
+        let _memory = holding_mib(250);
         let _rate = crate::storage::volume_fixture::RateOf::hold(12_800 << 30);
         let placed = placed_writes(supply);
         assert!(

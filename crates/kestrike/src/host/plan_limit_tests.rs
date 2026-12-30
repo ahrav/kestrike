@@ -102,7 +102,7 @@ const FAST_EBS: Loaded = Loaded {
 /// maintenance calls it leaves out, each at the storage's least, which an owner with room gives a call. On the simulated
 /// volume a device command takes two rounds.
 fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64, u64)) -> Load {
-    let _memory = super::holding_mib(if span_us > 500_000 { 970 } else { 660 });
+    let _memory = super::holding_mib(if span_us > 500_000 { 650 } else { 630 });
     let Loaded {
         kind,
         stated,
@@ -171,6 +171,7 @@ fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64,
             return;
         }
         let now = round.now;
+        volume.blank_behind(&plan.layout(), now);
         let elapsed = now
             - *began.get_or_insert_with(|| {
                 LISTED.set(0);
