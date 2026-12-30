@@ -212,3 +212,14 @@ fn every_request_slot_reads_an_answered_object_beside_its_open_page() {
         });
     }
 }
+
+mod sealed {
+    crate::storage::volume_fixture::sealed_too! {
+        an_answered_upload_enters_the_suffix_and_a_capture_pass_only_behind_its_page,
+        a_recorded_version_leaves_the_suffix_s_set_in_the_step_that_answers_its_replacement,
+        a_replaced_version_s_units_wait_for_the_certified_end_of_its_remove,
+        an_invalidate_of_an_answered_upload_is_acknowledged_beside_the_open_page_and_drops_its_insert,
+        a_failed_page_leaves_a_miss_and_no_record_for_an_answered_upload,
+        every_request_slot_reads_an_answered_object_beside_its_open_page,
+    }
+}

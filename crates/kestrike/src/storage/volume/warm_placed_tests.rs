@@ -712,15 +712,17 @@ fn a_load_holds_to_its_room_the_pages_of_installed_members_and_counts_apart_each
     assert_eq!(outcomes, expected.collect::<Vec<_>>());
 }
 
-crate::storage::volume_fixture::sealed_too! {
-    a_member_that_a_fill_installed_is_written_with_its_unit_and_hit_at_it_behind_a_warm_load,
-    a_warm_start_joins_fills_to_a_page_at_once_over_the_form_that_states_places_alone,
-    a_walked_member_s_row_names_its_unit_though_another_page_opened_it_ahead_of_the_encode,
-    a_side_list_entry_of_a_removed_and_of_a_replaced_member_keeps_its_unit,
-    a_unit_with_a_row_the_decode_refuses_reads_back_equal_and_stays_unverified,
-    a_load_counts_a_moved_member_at_the_unit_it_ends_with_and_skips_a_move_that_fits_no_member,
-    a_load_that_leaves_a_moved_member_out_keeps_the_unit_it_moved_to_until_the_first_publish,
-    a_removal_behind_a_move_takes_the_move_out_and_leaves_both_of_its_units_free,
-    a_member_whose_later_move_was_lost_is_at_the_unit_of_the_move_that_landed_and_its_row_s_unit_stays_taken,
-    a_load_holds_to_its_room_the_pages_of_installed_members_and_counts_apart_each_page_it_leaves,
+mod sealed {
+    crate::storage::volume_fixture::sealed_too! {
+        a_member_that_a_fill_installed_is_written_with_its_unit_and_hit_at_it_behind_a_warm_load,
+        a_warm_start_joins_fills_to_a_page_at_once_over_the_form_that_states_places_alone,
+        a_walked_member_s_row_names_its_unit_though_another_page_opened_it_ahead_of_the_encode,
+        a_side_list_entry_of_a_removed_and_of_a_replaced_member_keeps_its_unit,
+        a_unit_with_a_row_the_decode_refuses_reads_back_equal_and_stays_unverified,
+        a_load_counts_a_moved_member_at_the_unit_it_ends_with_and_skips_a_move_that_fits_no_member,
+        a_load_that_leaves_a_moved_member_out_keeps_the_unit_it_moved_to_until_the_first_publish,
+        a_removal_behind_a_move_takes_the_move_out_and_leaves_both_of_its_units_free,
+        a_member_whose_later_move_was_lost_is_at_the_unit_of_the_move_that_landed_and_its_row_s_unit_stays_taken,
+        a_load_holds_to_its_room_the_pages_of_installed_members_and_counts_apart_each_page_it_leaves,
+    }
 }

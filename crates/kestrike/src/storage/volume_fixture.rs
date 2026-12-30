@@ -336,16 +336,14 @@ impl Drop for OneBlock {
 #[cfg(test)]
 macro_rules! sealed_too {
     ($($case:ident),+ $(,)?) => {
-        mod sealed {
-            $(
-                #[test]
-                fn $case() {
-                    use crate::storage::{device::BlockWrite, volume_fixture::OneBlock};
-                    let _form = OneBlock::hold(BlockWrite::Sealed);
-                    super::$case();
-                }
-            )+
-        }
+        $(
+            #[test]
+            fn $case() {
+                use crate::storage::{device::BlockWrite, volume_fixture::OneBlock};
+                let _form = OneBlock::hold(BlockWrite::Sealed);
+                super::$case();
+            }
+        )+
     };
 }
 #[cfg(test)]

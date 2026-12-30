@@ -1931,12 +1931,16 @@ fn the_clean_stop_ends_a_pass_in_flight_publishes_its_last_and_the_restart_hits_
 
 #[test]
 fn a_restart_behind_the_passes_of_a_load_with_shared_pages_opens_warm_and_hits_every_key() {
-    let loaded = loaded_beside(Load { restart: true, shares: true, ..LOAD });
-    assert_eq!(loaded.ended, None);
-    let (open, stopped, hits) = loaded.restarted.expect("the load restarted");
-    assert_eq!(stopped.quarantined, 0, "{stopped:?}");
-    assert!(loaded.pages > 0, "premise: a pass met members of a shared page");
-    assert_eq!((open, hits), (super::owner::Opened::Warm, LOAD.keys));
+    use crate::storage::{device::BlockWrite, volume_fixture::OneBlock};
+    for sealed in [false, true] {
+        let _form = sealed.then(|| OneBlock::hold(BlockWrite::Sealed));
+        let loaded = loaded_beside(Load { restart: true, shares: true, ..LOAD });
+        assert_eq!(loaded.ended, None);
+        let (open, stopped, hits) = loaded.restarted.expect("the load restarted");
+        assert_eq!(stopped.quarantined, 0, "{stopped:?}");
+        assert!(loaded.pages > 0, "premise: a pass met members of a shared page");
+        assert_eq!((open, hits), (super::owner::Opened::Warm, LOAD.keys));
+    }
 }
 
 #[test]

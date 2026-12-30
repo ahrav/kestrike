@@ -1051,24 +1051,26 @@ fn a_page_that_waits_leaves_while_another_read_of_its_record_holds_it_for_a_rewr
     assert_eq!(dev.control.accepted(Operation::Write), writes + 1);
 }
 
-crate::storage::volume_fixture::sealed_too! {
-    a_row_of_another_allocation_ends_the_read_with_no_byte_and_its_second_read_removes_that_member_alone,
-    a_member_s_first_hit_sends_its_units_and_its_page_at_once_and_its_second_hit_its_units_alone,
-    a_member_invalidated_ahead_of_its_page_s_end_answers_its_own_bytes,
-    a_header_of_version_4_on_a_record_with_no_page_is_refused_by_its_version_and_removes_that_record,
-    a_page_of_another_session_unit_or_allocation_never_answers_for_a_member,
-    a_member_in_a_slot_past_the_kept_places_sends_two_commands_at_every_hit,
-    a_failed_page_takes_the_member_s_one_second_read_and_removes_it_where_the_page_fails_again,
-    a_flipped_kept_byte_or_kept_length_reads_the_units_and_the_page_again_and_keeps_the_member,
-    a_changed_byte_of_a_member_s_own_unit_takes_the_second_read_of_its_extent_and_not_of_its_page,
-    a_first_hit_that_finds_one_buffer_of_two_holds_none_and_a_burst_of_first_hits_ends,
-    a_page_whose_command_finds_the_share_or_the_queue_full_keeps_its_buffer_and_leaves_later,
-    a_read_that_ends_while_its_page_waits_or_is_out_gives_both_buffers_back,
-    a_member_s_chunks_are_summed_apart_behind_its_page_and_over_its_kept_bytes,
-    a_member_of_15_units_is_read_in_one_command_and_its_page_and_one_of_16_is_refused,
-    a_member_s_admission_is_asked_with_at_least_its_payload_with_and_without_a_look,
-    a_volume_that_reads_ahead_asks_a_member_s_page_once_and_no_command_behind_it,
-    a_page_that_waits_leaves_at_the_next_free_slot_while_its_units_are_still_out,
-    a_member_is_written_again_over_its_own_units_alone_once_in_fourteen_reads_a_unit,
-    a_page_that_waits_leaves_while_another_read_of_its_record_holds_it_for_a_rewrite,
+mod sealed {
+    crate::storage::volume_fixture::sealed_too! {
+        a_row_of_another_allocation_ends_the_read_with_no_byte_and_its_second_read_removes_that_member_alone,
+        a_member_s_first_hit_sends_its_units_and_its_page_at_once_and_its_second_hit_its_units_alone,
+        a_member_invalidated_ahead_of_its_page_s_end_answers_its_own_bytes,
+        a_header_of_version_4_on_a_record_with_no_page_is_refused_by_its_version_and_removes_that_record,
+        a_page_of_another_session_unit_or_allocation_never_answers_for_a_member,
+        a_member_in_a_slot_past_the_kept_places_sends_two_commands_at_every_hit,
+        a_failed_page_takes_the_member_s_one_second_read_and_removes_it_where_the_page_fails_again,
+        a_flipped_kept_byte_or_kept_length_reads_the_units_and_the_page_again_and_keeps_the_member,
+        a_changed_byte_of_a_member_s_own_unit_takes_the_second_read_of_its_extent_and_not_of_its_page,
+        a_first_hit_that_finds_one_buffer_of_two_holds_none_and_a_burst_of_first_hits_ends,
+        a_page_whose_command_finds_the_share_or_the_queue_full_keeps_its_buffer_and_leaves_later,
+        a_read_that_ends_while_its_page_waits_or_is_out_gives_both_buffers_back,
+        a_member_s_chunks_are_summed_apart_behind_its_page_and_over_its_kept_bytes,
+        a_member_of_15_units_is_read_in_one_command_and_its_page_and_one_of_16_is_refused,
+        a_member_s_admission_is_asked_with_at_least_its_payload_with_and_without_a_look,
+        a_volume_that_reads_ahead_asks_a_member_s_page_once_and_no_command_behind_it,
+        a_page_that_waits_leaves_at_the_next_free_slot_while_its_units_are_still_out,
+        a_member_is_written_again_over_its_own_units_alone_once_in_fourteen_reads_a_unit,
+        a_page_that_waits_leaves_while_another_read_of_its_record_holds_it_for_a_rewrite,
+    }
 }

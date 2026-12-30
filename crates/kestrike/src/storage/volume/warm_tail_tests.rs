@@ -563,15 +563,17 @@ fn a_volume_that_a_plan_without_tables_refilled_serves_each_object_its_own_bytes
     );
 }
 
-crate::storage::volume_fixture::sealed_too! {
-    a_tail_unit_an_omitted_member_names_stays_taken_until_the_first_publish,
-    negative_control_a_count_of_the_installed_members_alone_frees_a_unit_the_checkpoint_names,
-    each_service_call_at_its_minimum_gives_back_one_marked_unit_behind_the_first_publish,
-    a_tail_page_opens_behind_a_lost_checkpoint_unit_only_once_a_publish_is_acknowledged,
-    a_tail_unit_inside_a_restored_extent_refuses_an_installed_member_and_stays_the_extent_s_for_an_omitted_one,
-    a_tail_unit_holds_as_many_restored_members_as_a_page_has_rows,
-    a_member_that_the_load_read_and_did_not_install_marks_its_unit,
-    a_load_counts_each_member_by_the_unit_its_row_or_its_record_names,
-    a_member_whose_unit_no_table_counts_is_left_out_and_every_fill_waits_for_a_publish,
-    a_volume_that_a_plan_without_tables_refilled_serves_each_object_its_own_bytes_under_one_with_them,
+mod sealed {
+    crate::storage::volume_fixture::sealed_too! {
+        a_tail_unit_an_omitted_member_names_stays_taken_until_the_first_publish,
+        negative_control_a_count_of_the_installed_members_alone_frees_a_unit_the_checkpoint_names,
+        each_service_call_at_its_minimum_gives_back_one_marked_unit_behind_the_first_publish,
+        a_tail_page_opens_behind_a_lost_checkpoint_unit_only_once_a_publish_is_acknowledged,
+        a_tail_unit_inside_a_restored_extent_refuses_an_installed_member_and_stays_the_extent_s_for_an_omitted_one,
+        a_tail_unit_holds_as_many_restored_members_as_a_page_has_rows,
+        a_member_that_the_load_read_and_did_not_install_marks_its_unit,
+        a_load_counts_each_member_by_the_unit_its_row_or_its_record_names,
+        a_member_whose_unit_no_table_counts_is_left_out_and_every_fill_waits_for_a_publish,
+        a_volume_that_a_plan_without_tables_refilled_serves_each_object_its_own_bytes_under_one_with_them,
+    }
 }
