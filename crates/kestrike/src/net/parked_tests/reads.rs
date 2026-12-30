@@ -363,10 +363,7 @@ fn a_woken_get_completes_after_its_bound_read_stalled_past_a_ladder() {
         scene(&PRINCIPALS, |mut scene| {
             let (put, object) = super::open_upload(&mut scene);
             drive(&mut scene, 40);
-            let now = scene.turn * TURN_US;
-            let id = scene.clients[1]
-                .get(key(NAME), 0, 1 << 20, now, WAIT_US)
-                .expect("the reader admits the GET");
+            let id = super::get(&mut scene, 1, WAIT_US);
             drive(&mut scene, 10);
             assert_eq!(
                 super::parked(&scene),
