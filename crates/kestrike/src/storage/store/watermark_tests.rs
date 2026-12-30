@@ -94,7 +94,7 @@ fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_fil
     );
 }
 
-/// A reload keeps the handle of the file it read for in-place raises, and returns that file's watermark as the
+/// A reload keeps the handle of the file it published for in-place raises, and returns that file's watermark as the
 /// one the path holds. A file another writer renames over the path during the reload, here at the reload's
 /// directory open, after its read, is the one a later load reads, so the reload refuses `NotFound` as a raise
 /// does once the path names another file. The control renames nothing, and the reload returns the path's
@@ -203,10 +203,11 @@ fn a_second_hard_link_to_the_log_refuses_an_in_place_raise_and_both_names_keep_t
 
 const LINKED: &str = "the watermark file has more than one hard link";
 
-/// A reload writes the file it read and keeps it for in-place raises, so the log rejects the reload of a file
-/// with a second hard link before it writes. A write-back changes the file's modification time.
+/// A reload replaces the file it read with a new one, which leaves a second name of that file its old bytes, so the
+/// log rejects the reload of a file with a second hard link before it writes. A file at the path that keeps the
+/// modification time set ahead of the reload is the file the reload read, unwritten.
 #[test]
-fn a_second_hard_link_to_the_log_refuses_the_reload_ahead_of_its_write_back() {
+fn a_second_hard_link_to_the_log_refuses_the_reload_ahead_of_its_exchange() {
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-linked-reload", 0o700);
     let (path, second) = (directory.join("mark"), directory.join("second"));
     let mut mark = Watermark::default();
@@ -1359,6 +1360,45 @@ fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_beside_a_log_that_decodes_a
     );
 }
 
+/// The look at the log's length answers for the file's names first: a file with no name
+/// left is lost whatever its length, and a second name refuses only the look ahead of a write. Another length
+/// refuses each look in that look's own words, which open with the kind's.
+#[test]
+fn the_look_at_the_log_s_length_answers_for_a_lost_and_a_second_name_ahead_of_the_length() {
+    use std::io::ErrorKind::{InvalidData, NotFound};
+
+    use super::watermark::{Resized, exact};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-one-sample", 0o700);
+    let [path, second] = ["mark", "second"].map(|name| directory.join(name));
+    std::fs::write(&path, [0; 8]).unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    let looks = || {
+        [Resized::Ahead, Resized::Behind].map(|look| {
+            [8, 7].map(|length| {
+                exact(&file, length, look).map_err(|error| (error.kind(), error.to_string()))
+            })
+        })
+    };
+    let refused = |text: &str| Err((InvalidData, text.to_owned()));
+    let ahead = refused(
+        "invalid data: the watermark file has another length than its table ahead of the write",
+    );
+    let behind = refused(
+        "invalid data: the watermark file has another length than its table behind the sync",
+    );
+    let linked = refused(LINKED);
+    let lost = Err((NotFound, "entity not found".to_owned()));
+    let one = [[Ok(()), ahead], [Ok(()), behind.clone()]];
+    assert_eq!(looks(), one, "one name");
+    std::fs::hard_link(&path, &second).unwrap();
+    let two = [[linked.clone(), linked], [Ok(()), behind]];
+    assert_eq!(looks(), two, "two names");
+    std::fs::remove_dir_all(&directory).unwrap();
+    let none = [[lost.clone(), lost.clone()], [lost.clone(), lost]];
+    assert_eq!(looks(), none, "no name");
+}
+
 /// After an in-place raise's `sync_data` succeeds, the `WRITTEN` hook runs before `dir.links_placed` rechecks the path.
 /// The hook renames another writer's file over the path: the raise returns `NotFound`, and a later load of
 /// the path reads the other writer's marks. The control keeps the path bound to the raised file and reads the raised marks.
@@ -1410,7 +1450,8 @@ fn a_rename_over_the_path_behind_an_in_place_raise_s_sync_refuses_the_raise() {
 /// An in-place raise reads its open file's length ahead of its slot write and again behind its sync, each time
 /// behind its look at the path, and the first time behind its count of the file's hard links. A file of another
 /// length ahead of the raise is refused with nothing written, and the `WRITTEN` hook changes the length behind
-/// the slot write. Both answer a bare `InvalidData`; a file renamed aside as well answers `NotFound`, and one
+/// the slot write. Both answer `InvalidData` and carry which of the two looks met the length; a file renamed aside
+/// as well answers `NotFound`, and one
 /// with a second hard link ahead of the raise answers that link's refusal. The read behind the sync refuses a
 /// raise that brings a new mark as it refuses a raise of a mark the file holds. A file cut to nothing is
 /// refused at both reads; at that length it equals the image of either version, and its row reads the first.
@@ -1419,7 +1460,7 @@ fn a_rename_over_the_path_behind_an_in_place_raise_s_sync_refuses_the_raise() {
 fn a_change_of_the_file_s_length_ahead_of_an_in_place_raise_or_behind_its_sync_refuses_the_raise() {
     use std::io::ErrorKind::{InvalidData, NotFound};
 
-    use super::watermark::WRITTEN;
+    use super::watermark::{Resized, WRITTEN};
 
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-raise-length", 0o700);
     let (path, aside) = (directory.join("mark"), directory.join("aside"));
@@ -1429,23 +1470,24 @@ fn a_change_of_the_file_s_length_ahead_of_an_in_place_raise_or_behind_its_sync_r
         image.resize(length, 0);
         image
     };
-    let invalid = || Err((InvalidData, "invalid data".to_owned()));
-    let linked = || Err((InvalidData, LINKED.to_owned()));
+    let ahead = || Err((InvalidData, Ok(Resized::Ahead)));
+    let behind = || Err((InvalidData, Ok(Resized::Behind)));
+    let linked = || Err((InvalidData, Err(LINKED.to_owned())));
     let lost = || {
         let text = "No such file or directory (os error 2)";
-        Err((NotFound, text.to_owned()))
+        Err((NotFound, Err(text.to_owned())))
     };
     let rows = [
-        ("ahead", 8_319, invalid(), Some(1)),
-        ("ahead", 8_321, invalid(), Some(1)),
-        ("ahead", 0, invalid(), Some(1)),
+        ("ahead", 8_319, ahead(), Some(1)),
+        ("ahead", 8_321, ahead(), Some(1)),
+        ("ahead", 0, ahead(), Some(1)),
         ("ahead, linked", 8_319, linked(), Some(1)),
         ("ahead, renamed", 8_319, lost(), Some(1)),
-        ("behind", 8_319, invalid(), Some(2)),
-        ("behind", 8_321, invalid(), Some(2)),
-        ("behind", 8_448, invalid(), Some(2)),
-        ("behind", 0, invalid(), Some(1)),
-        ("behind, a new mark", 8_319, invalid(), Some(2)),
+        ("behind", 8_319, behind(), Some(2)),
+        ("behind", 8_321, behind(), Some(2)),
+        ("behind", 8_448, behind(), Some(2)),
+        ("behind", 0, behind(), Some(1)),
+        ("behind, a new mark", 8_319, behind(), Some(2)),
         ("behind, renamed", 8_319, lost(), Some(2)),
     ];
     let mut seen = Vec::new();
@@ -1481,7 +1523,11 @@ fn a_change_of_the_file_s_length_ahead_of_an_in_place_raise_or_behind_its_sync_r
             WRITTEN.take().is_none(),
             "{case}, {length}: premise: the raise reached its sync"
         );
-        let raise = raise.map_err(|error| (error.kind(), error.to_string()));
+        let raise = raise.map_err(|error| {
+            let kind = error.kind();
+            let look = error.downcast::<Resized>();
+            (kind, look.map_err(|error| error.to_string()))
+        });
         let left = if case.ends_with("renamed") {
             &aside
         } else {
@@ -1507,7 +1553,8 @@ fn a_change_of_the_file_s_length_ahead_of_an_in_place_raise_or_behind_its_sync_r
     std::fs::remove_dir_all(&directory).unwrap();
     assert_eq!(
         seen, rows,
-        "each case and length: the raise with its error's text, and the mark's version in the file the raise left, \
+        "each case and length: the raise with its error's kind and its look at the length, or another error's text, \
+         and the mark's version in the file the raise left, \
          1 for a file cut to nothing, `None` where its length or another byte differs"
     );
 }

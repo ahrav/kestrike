@@ -14,8 +14,8 @@ use std::sync::LazyLock;
 use sha2::{Digest, Sha256};
 
 use super::{
-    ATTEMPTS_MAX, ENTRY, Entry, FORMAT, FREE, FileLog, LOAD_LIMIT, MIN_SLOTS, Mark, Presence, Seen,
-    Watermark, sealed, slot,
+    ATTEMPTS_MAX, ENTRY, Entry, FORMAT, FREE, FileLog, LOAD_LIMIT, MIN_SLOTS, Mark, Presence,
+    Resized, Seen, Watermark, sealed, slot,
 };
 use crate::bind::fixture::temp_base;
 use crate::failover::records::{CodecError, NamedCheckpoint};
@@ -669,9 +669,9 @@ fn body_of_free() -> [u8; BODY] {
     free
 }
 
-/// The decode returns each mark's slot index for a file of the format this build writes in place, which a reload
-/// keeps for in-place raises, and no index for a file of the other format it reads, which a reload replaces
-/// whole. The two committed files hold the same marks. The committed file of the written format is this
+/// The decode returns each mark's slot index for a file of the format this build writes, which a reload copies
+/// and later raises write in place, and no index for a file of the other format it reads, which a reload replaces
+/// with its marks. The two committed files hold the same marks. The committed file of the written format is this
 /// build's encoding of them, as the case on that file holds, and an encoding lays its marks in key order from
 /// the first slot, so each key's index there is its place in key order.
 #[test]
@@ -3365,6 +3365,228 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_2_file() {
         "each case: the reload, with its error's kind, none for a link at the path, and whether it names a \
          second hard link; whether the file the case wrote keeps its bytes; whether a staged sibling stands; \
          and what the path names behind the reload"
+    );
+}
+
+/// A reload of either format holds the file it keeps to its table's length, behind its last look at the path. A
+/// file lengthened at the directory's open, behind the reload's exchange, is the kept one, and so is a file cut
+/// inside that last look, behind its pin of the path: the reload refuses it as a known state of the log, as a later
+/// load does, and holds no open file, the one of an earlier reload included, so the log's next raise replaces the
+/// file whole. A whole watermark of one slot more that another writer puts into the kept file loads, and the reload
+/// refuses that file as well. Where the
+/// file lost its name too, the reload answers `NotFound`. A file lengthened or cut behind the decode is the
+/// one the reload read, which keeps no name and that length: the exchange replaces it with a file of the marks
+/// read, so the marks return and a later load reads them.
+#[test]
+fn a_reload_refuses_the_file_it_keeps_at_another_length_and_replaces_the_file_it_read_at_one() {
+    use std::io::ErrorKind::{InvalidData, NotFound};
+    use std::os::unix::fs::FileExt;
+
+    use super::{DECODED, LogReading};
+    use crate::bind::PINNED;
+    use crate::bind::record_step::{RecordStep, scripted_run};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-reload-length", 0o700);
+    let [path, aside] = ["mark", "aside"].map(|name| directory.join(name));
+    let page = Key::Page(shard(1), 4);
+    let behind = Err((InvalidData, LogReading::Known, Some(Resized::Behind)));
+    let lost = Err((NotFound, LogReading::Known, None));
+    let rows = [
+        ("behind the decode", 64, Ok(true), Ok(true), true),
+        ("behind the decode", -1, Ok(true), Ok(true), true),
+        ("at the open", 64, behind, Err(InvalidData), true),
+        ("at the open, renamed", 64, lost, Err(NotFound), true),
+        ("at the open, whole", 128, behind, Ok(true), true),
+        ("inside the last look", -1, behind, Err(InvalidData), true),
+    ];
+    let mut seen = Vec::new();
+    for (format, source, marks) in [
+        ("format 2", V2, unobserved(&committed())),
+        ("format 3", V3, watermark(&committed())),
+    ] {
+        let mut raised = marks.clone();
+        let at = (Version::new(10).unwrap(), (6, 0));
+        assert_eq!(raised.observe(page, at), Ok(true));
+        for (case, by, ..) in rows {
+            put(&path, source);
+            let (from, to) = (path.clone(), aside.clone());
+            let image = case.ends_with("whole").then(|| marks.encoded(65));
+            let change = move || {
+                let file = std::fs::File::options().write(true).open(&from).unwrap();
+                let length = file.metadata().unwrap().len();
+                file.set_len(length.strict_add_signed(by)).unwrap();
+                if let Some(image) = image {
+                    file.write_all_at(&image, 0).unwrap();
+                }
+                if case.ends_with("renamed") {
+                    std::fs::rename(&from, &to).unwrap();
+                }
+            };
+            let mut log = FileLog::new(path.clone()).unwrap();
+            log.reload().unwrap();
+            std::fs::remove_file(&path).unwrap();
+            put(&path, source);
+            let read = std::fs::File::open(&path).unwrap();
+            let reloaded = match case {
+                "behind the decode" => {
+                    DECODED.set(Some(Box::new(change)));
+                    log.reload()
+                }
+                _ => {
+                    // A converting reload opens the directory once ahead of its new file's create as well.
+                    let (mut created, mut change) = (false, Some(change));
+                    let observe = move |step| {
+                        created |= step == RecordStep::Create;
+                        if created
+                            && step == RecordStep::DirectoryOpen
+                            && let Some(change) = change.take()
+                        {
+                            match case {
+                                "inside the last look" => PINNED.set(Some(Box::new(change))),
+                                _ => change(),
+                            }
+                        }
+                    };
+                    scripted_run(&[], observe, || log.reload()).0
+                }
+            };
+            assert!(
+                DECODED.take().is_none() && PINNED.take().is_none(),
+                "{format}, {case}: the change ran"
+            );
+            let replaced = read.metadata().unwrap();
+            let changed = if case == "behind the decode" { by } else { 0 };
+            assert_eq!(
+                (replaced.nlink(), replaced.len()),
+                (0, (source.len() as u64).strict_add_signed(changed)),
+                "{format}, {case}, {by}: the names and the length of the file the reload read"
+            );
+            let loaded = log.load();
+            let next = log.raise(&raised, &[page]).and_then(|()| log.load());
+            let refused = |error: std::io::Error| {
+                let (kind, reading) = (error.kind(), LogReading::of(&error));
+                (kind, reading, error.downcast().ok())
+            };
+            let row = (
+                case,
+                by,
+                reloaded.map(|mark| mark == marks).map_err(refused),
+                (loaded.map(|mark| mark == marks)).map_err(|error| error.kind()),
+                next.is_ok_and(|mark| mark == raised),
+            );
+            seen.push((format, row));
+            std::fs::remove_file(&path).ok();
+            std::fs::remove_file(&aside).ok();
+        }
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+    let of = |format| rows.map(|row| (format, row));
+    assert_eq!(
+        seen,
+        [of("format 2"), of("format 3")].concat(),
+        "the source's format, the place and the bytes added there: whether the reload returns the marks, or its \
+         error's kind, reading and cause; whether a later load does; whether a load behind the log's next raise reads \
+         the raise"
+    );
+}
+
+/// The sweep holds the log it wrote back to the count of bytes it wrote, behind the sync and behind its second
+/// look at the log's name. Forty marks in seventy slots are 4,544 bytes in the log's format 2 and 9,088 in the
+/// converted stage's format 3. A log lengthened behind the sweep's read or at the file's sync, or cut inside the
+/// look at its name, behind that look's pin, does not load, and the stage is kept under the line for such a log. A
+/// log cut behind the read has its bytes back with the write-back, so the stage goes. The stage beside a log that
+/// lost its name as well is kept under the name's own line. A whole watermark of one slot more that another writer
+/// puts into the log loads, and the stage is kept beside it as well.
+#[test]
+fn the_sweep_keeps_a_marked_stage_beside_a_log_of_another_length_behind_its_write_back() {
+    use std::io::ErrorKind::{InvalidData, NotFound};
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::FileExt;
+
+    use super::DECODED;
+    use crate::bind::PINNED;
+    use crate::bind::record_step::{RecordStep, scripted_run};
+
+    let marks: Vec<_> = (1..=40).map(numbered).collect();
+    let (beside, stage) = (encoded2(&marks, 70), unobserved(&marks).encoded(70));
+    assert_eq!((beside.len(), stage.len()), (4_544, 9_088), "premise");
+    let kept = |found: String| {
+        vec![format!(
+            "kept the staging entry \"mark.tmp\": its read failed: it holds marks and the log \"mark\" beside it \
+             {found}"
+        )]
+    };
+    let unloaded = || kept(format!("does not load: {}", Resized::Behind));
+    let absent = std::io::Error::from_raw_os_error(libc::ENOENT);
+    let renamed = kept(format!(
+        "names another file behind the write-back: {absent}"
+    ));
+    let (whole, short) = (Ok(true), Err(InvalidData));
+    let rows = [
+        ("behind the read", 4_608, unloaded(), whole, short),
+        ("behind the read", 4_543, Vec::new(), Err(NotFound), whole),
+        ("at the sync", 4_608, unloaded(), whole, short),
+        ("at the sync, renamed", 4_608, renamed, whole, Err(NotFound)),
+        ("at the sync, whole", 4_608, unloaded(), whole, whole),
+        ("inside the last look", 4_543, unloaded(), whole, short),
+    ];
+    let mut seen = Vec::new();
+    for &(case, length, ..) in &rows {
+        let directory = crate::scratch::own_dir(&temp_base(), "watermark-sweep-length", 0o700);
+        let [path, staged, aside] = ["mark", "mark.tmp", "aside"].map(|name| directory.join(name));
+        put(&path, &beside);
+        put(&staged, &stage);
+        let from = path.clone();
+        let image = case.ends_with("whole").then(|| encoded2(&marks, 71));
+        let change = move || {
+            let file = std::fs::File::options().write(true).open(&from).unwrap();
+            file.set_len(length).unwrap();
+            if let Some(image) = image {
+                file.write_all_at(&image, 0).unwrap();
+            }
+            if case.ends_with("renamed") {
+                std::fs::rename(&from, &aside).unwrap();
+            }
+        };
+        let held = std::fs::File::open(&directory).unwrap();
+        let log = FileLog::new(path).unwrap();
+        let swept = || log.swept(held.as_fd()).1;
+        let kept = match case {
+            "behind the read" => {
+                DECODED.set(Some(Box::new(change)));
+                swept()
+            }
+            _ => {
+                let mut change = Some(change);
+                let observe = move |step| {
+                    if step == RecordStep::FileSync
+                        && let Some(change) = change.take()
+                    {
+                        match case {
+                            "inside the last look" => PINNED.set(Some(Box::new(change))),
+                            _ => change(),
+                        }
+                    }
+                };
+                scripted_run(&[], observe, swept).0
+            }
+        };
+        let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+        assert!(
+            DECODED.take().is_none() && PINNED.take().is_none(),
+            "{case}: the change ran"
+        );
+        let kind = |error: std::io::Error| error.kind();
+        let staged = std::fs::read(&staged).map(|bytes| bytes == stage);
+        let loaded = log.load().map(|held| held == unobserved(&marks));
+        std::fs::remove_dir_all(&directory).unwrap();
+        let row = (staged.map_err(kind), loaded.map_err(kind));
+        seen.push((case, length, kept, row.0, row.1));
+    }
+    assert_eq!(
+        seen, rows,
+        "each place and the log's length there: the reports, whether the stage stands with its bytes, and whether \
+         the log loads its marks"
     );
 }
 
