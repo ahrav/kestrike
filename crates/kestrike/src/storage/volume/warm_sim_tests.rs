@@ -240,6 +240,14 @@ pub(crate) fn storage_changed(
     storage_sized(65, change)
 }
 
+pub(crate) fn rows_held(storage: &Storage<TestPlatform>) -> usize {
+    let pool = storage.pool();
+    let slots = 0..pool.records().len();
+    slots
+        .filter(|&slot| pool.tail_places().get(slot).is_some())
+        .count()
+}
+
 pub(crate) fn permit_tails(storage: &Storage<TestPlatform>) {
     storage.pool().tail_units().permit();
 }
