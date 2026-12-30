@@ -270,7 +270,7 @@ impl Store for Dropping {
 /// takeover's compare-and-swap and its preempt. Its store drops the suffix of the session `dropped` from the
 /// takeover's write, where one is given ([`Dropping`]). The takeover must succeed; its tenure's `Fenced` step is
 /// emitted.
-fn takeover_around(
+pub(super) fn takeover_around(
     world: &mut World,
     (host, dropped): (Host, Option<u64>),
     mut window: impl FnMut(&mut World),
