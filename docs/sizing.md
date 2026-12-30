@@ -127,8 +127,9 @@ a queue pair 64 entries (`open_writes_at_64_entries`). With `--config FILE` in t
 values, the command reads an owner's configuration and the mappings file of its
 state directory, plans as that owner's start does, and prints one line: the
 bounds that the plan asks of the volume (`shape=`), the kind, the checking
-threads and, for kind `hdd`, `open_writes_at_64_entries=`. The owner prints the bounds it runs under the same names once it is
-open. They are lower where its driver keeps fewer commands than the plan asks.
+threads, the bytes that the tables of shared tail pages lack
+(`tails_lack_bytes=`) and, for kind `hdd`, `open_writes_at_64_entries=`. The
+owner prints the bounds it runs under the same names once it is open. They are lower where its driver keeps fewer commands than the plan asks.
 The kind is its operator's statement of
 the device, and an owner reads no volume type: `ebs` states an `io2` volume
 with Multi-Attach, `nvme` an instance drive, and `hdd` the instance's own
@@ -1749,8 +1750,8 @@ owners of one drive.
 A drive that stops or slows costs the owner hits by that same count.
 While it answers no command, 168 hits wait for it. At most as many again wait
 for a place, each for 3 ms, and are refused then (status 7), and each further
-one is refused at once, so no queue stands behind the stop. In runs
-on a simulated drive the 99th percentile of the hits was back 10 to 20 ms behind
+one is refused at once, so no queue older than 3 ms stands behind the stop. In
+runs on a simulated drive the 99th percentile of the hits was back 10 to 20 ms behind
 a stop of 0.1 to 2 s. While it answers each command in a time `t`, the owner
 serves at most 168 hits in each `t`: 98,800 a second at 1.7 ms and 70,000 at 2.4.
 In those runs, at half of the drive's rate no hit was refused at either time, and
@@ -3424,9 +3425,10 @@ owner caps at 30 s (`max_wait_us` in `crates/kestrike/src/host/plan.rs`), or
 until its client opens a session again. Under 256 keys the step is 64 blocks,
 so one client that dies with its share of the 23 grants of an `nvme` owner can
 stop the PUTs of every other client for that long. Each PUT that waits
-meanwhile ends failed at its own deadline with none of its bytes sent. On a
-simulated drive the PUTs of one client stood still for 28 s beside one dead
-client of two, and for 29 s beside two of three, up to the thirtieth second.
+meanwhile ends failed at its own deadline with none of its bytes sent but those
+ahead of READY. On a simulated drive the PUTs of one client stood still for 28 s
+beside one dead client of two, and for 29 s beside two of three, up to the
+thirtieth second.
 Set `keys_max` to 256 or more on a drive with more than one client: the step
 is then 256 blocks, and no PUT of the same runs waited
 (`host::plan::tests::flush::clients_that_die_with_grants_stop_the_others_until_30_s_under_256_keys_and_at_256_do_not`).
