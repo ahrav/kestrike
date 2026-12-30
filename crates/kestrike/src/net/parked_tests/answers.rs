@@ -1217,86 +1217,90 @@ fn a_get_frame_at_the_deadline_draws_no_answer_and_the_end_empties_the_queued_on
 /// window queues a new answer, which names it.
 #[test]
 fn a_requests_end_leaves_the_queued_answer_of_its_peers_other_parked_request() {
-    for (order, others_turn) in [
-        ("the second request's ahead of the first's", 1),
-        ("the first request's ahead of the second's", 5),
-    ] {
-        scene_with(PACED, &PRINCIPALS, |mut scene| {
-            let _open = open_upload(&mut scene);
-            let at = own_request(&mut scene);
-            let other = request(3, 1);
-            let wait_ms = 30;
-            let frame = |scene: &mut Scene<'_, '_>| Header {
-                remaining_ms: wait_ms,
-                ..scene.get(1, at, NAME)
+    an_end_beside_a_queued_answer("the second request's ahead of the first's", 1);
+    an_end_beside_a_queued_answer("the first request's ahead of the second's", 5);
+}
+
+/// One run of the end beside the peer's other parked request, in the order
+/// of the two queued answers that `order` words: the second request's
+/// duplicate comes in the turn `others_turn` of the ten ahead of the first
+/// request's deadline.
+fn an_end_beside_a_queued_answer(order: &str, others_turn: u64) {
+    scene_with(PACED, &PRINCIPALS, |mut scene| {
+        let _open = open_upload(&mut scene);
+        let at = own_request(&mut scene);
+        let other = request(3, 1);
+        let wait_ms = 30;
+        let frame = |scene: &mut Scene<'_, '_>| Header {
+            remaining_ms: wait_ms,
+            ..scene.get(1, at, NAME)
+        };
+        let before = scene.owner.report();
+        let deadline = scene.turn + u64::from(wait_ms) * 1_000 / TURN_US;
+        let first = frame(&mut scene);
+        scene.inject(1, &first);
+        let mut sent = sent_at(&mut scene, 1);
+        let second = scene.get(1, other, NAME);
+        scene.inject(1, &second);
+        sent.extend(sent_at(&mut scene, 1));
+        assert_eq!(parked(&scene), 2, "premise: both GETs parked");
+        let ahead = deadline - 10 - scene.turn;
+        sent.extend(sent_at(&mut scene, ahead));
+        // The first of the ten turns sends the first request's second answer with the pacer's token. Where the second request's duplicate comes in the second of the ten turns, its answer queues ahead of the first request's third, which the third turn queues; where it comes in the sixth, it queues behind that third, which the second turn queued.
+        for turn in 0..10 {
+            let duplicate = if turn == others_turn {
+                scene.get(1, other, NAME)
+            } else {
+                frame(&mut scene)
             };
-            let before = scene.owner.report();
-            let deadline = scene.turn + u64::from(wait_ms) * 1_000 / TURN_US;
-            let first = frame(&mut scene);
-            scene.inject(1, &first);
-            let mut sent = sent_at(&mut scene, 1);
-            let second = scene.get(1, other, NAME);
-            scene.inject(1, &second);
-            sent.extend(sent_at(&mut scene, 1));
-            assert_eq!(parked(&scene), 2, "premise: both GETs parked");
-            let ahead = deadline - 10 - scene.turn;
-            sent.extend(sent_at(&mut scene, ahead));
-            // The first of the ten turns sends the first request's second answer with the pacer's token. Where the second request's duplicate comes in the second of the ten turns, its answer queues ahead of the first request's third, which the third turn queues; where it comes in the sixth, it queues behind that third, which the second turn queued.
-            for turn in 0..10 {
-                let duplicate = if turn == others_turn {
-                    scene.get(1, other, NAME)
-                } else {
-                    frame(&mut scene)
-                };
-                scene.inject(1, &duplicate);
-                sent.extend(sent_at(&mut scene, 1));
-            }
-            let named: Vec<u64> = sent.iter().map(|(_, sent)| sent.request).collect();
-            assert!(
-                counts(&scene, &before) == (5, 7, 0, 12)
-                    && named == [at, other, at]
-                    && sent.iter().all(|(_, sent)| sent.kind == Kind::Parked)
-                    && sent[2].0 == deadline - 10,
-                "premise: at the first request's deadline the second request's second answer and the first's third stand queued behind the pacer, {order}, behind the token the first's second took ten turns ahead of the deadline: {:?}, sent {sent:?}",
-                counts(&scene, &before)
-            );
-            let token = sent[2].0;
-            let window = sent_at(&mut scene, TWO_REFILLS);
-            let ended: Vec<_> = (window.iter())
-                .map(|(turn, sent)| (*turn, sent.kind, sent.request, sent.status))
-                .collect();
-            assert_eq!(
-                ended,
-                [
-                    (
-                        token + REFILL_TURNS,
-                        Kind::Error,
-                        at,
-                        Status::TimedOut as u16
-                    ),
-                    (token + 2 * REFILL_TURNS, Kind::Parked, other, 0)
-                ],
-                "the first request's end leaves the second request's queued answer: the first's ERROR, owed the pacer's next token behind the answer that took the last one in turn {token}, leaves with it, the second's answer leaves with the token behind it, and no PARKED frame names the first"
-            );
-            assert!(
-                answers(&window[1].1, other),
-                "the answer that stood queued across the first request's end names the second request under its key: {:?}",
-                window[1].1
-            );
-            assert_eq!(parked(&scene), 1, "the second request stays parked");
-            let before = scene.owner.report();
-            let duplicate = scene.get(1, other, NAME);
             scene.inject(1, &duplicate);
-            let after = sent_in(&mut scene, TWO_REFILLS);
-            assert!(
-                counts(&scene, &before) == (1, 0, 0, 1)
-                    && after.len() == 1
-                    && answers(&after[0], other),
-                "the request that stays parked is the second: its next frame queues a new answer, which names it: {:?}, sent {after:?}",
-                counts(&scene, &before)
-            );
-        });
-    }
+            sent.extend(sent_at(&mut scene, 1));
+        }
+        let named: Vec<u64> = sent.iter().map(|(_, sent)| sent.request).collect();
+        assert!(
+            counts(&scene, &before) == (5, 7, 0, 12)
+                && named == [at, other, at]
+                && sent.iter().all(|(_, sent)| sent.kind == Kind::Parked)
+                && sent[2].0 == deadline - 10,
+            "premise: at the first request's deadline the second request's second answer and the first's third stand queued behind the pacer, {order}, behind the token the first's second took ten turns ahead of the deadline: {:?}, sent {sent:?}",
+            counts(&scene, &before)
+        );
+        let token = sent[2].0;
+        let window = sent_at(&mut scene, TWO_REFILLS);
+        let ended: Vec<_> = (window.iter())
+            .map(|(turn, sent)| (*turn, sent.kind, sent.request, sent.status))
+            .collect();
+        assert_eq!(
+            ended,
+            [
+                (
+                    token + REFILL_TURNS,
+                    Kind::Error,
+                    at,
+                    Status::TimedOut as u16
+                ),
+                (token + 2 * REFILL_TURNS, Kind::Parked, other, 0)
+            ],
+            "the first request's end leaves the second request's queued answer: the first's ERROR, owed the pacer's next token behind the answer that took the last one in turn {token}, leaves with it, the second's answer leaves with the token behind it, and no PARKED frame names the first"
+        );
+        assert!(
+            answers(&window[1].1, other),
+            "the answer that stood queued across the first request's end names the second request under its key: {:?}",
+            window[1].1
+        );
+        assert_eq!(parked(&scene), 1, "the second request stays parked");
+        let before = scene.owner.report();
+        let duplicate = scene.get(1, other, NAME);
+        scene.inject(1, &duplicate);
+        let after = sent_in(&mut scene, TWO_REFILLS);
+        assert!(
+            counts(&scene, &before) == (1, 0, 0, 1)
+                && after.len() == 1
+                && answers(&after[0], other),
+            "the request that stays parked is the second: its next frame queues a new answer, which names it: {:?}, sent {after:?}",
+            counts(&scene, &before)
+        );
+    });
 }
 
 /// A parked GET's answers and its wake under the one-token pacer. Three
