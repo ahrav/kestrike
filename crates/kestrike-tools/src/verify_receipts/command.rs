@@ -90,6 +90,11 @@ const LAB: Listed = Listed {
 
 const MALFORMED_LISTED: usize = 100;
 
+/// The words, behind the log's name, by which [`listed_gap`] opens the gap of a log whose bytes
+/// it cannot read: the evidence holds no bytes of a digest the receipt names for the log, or
+/// the bound bytes are no UTF-8.
+pub(super) const UNREAD_RUN: &str = " cannot be read for the run of ";
+
 static CONTRACT_CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^CONTRACT_CASE=(\S+)$"));
 static PEAK_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_PEAK_MIB=(\d+)\r?$"));
 static TREE_MIB: LazyLock<Regex> =
@@ -245,7 +250,7 @@ fn listed_gap(
     let Some(data) = bound_bytes(evidence, inputs, log)? else {
         return Ok(Some(text!(
             log,
-            " cannot be read for the run of ",
+            UNREAD_RUN,
             named.as_str(),
             " ",
             place,
@@ -258,7 +263,7 @@ fn listed_gap(
             let reason = decoded(error.as_bytes(), error.utf8_error());
             return Ok(Some(text!(
                 log,
-                " cannot be read for the run of ",
+                UNREAD_RUN,
                 named.as_str(),
                 " ",
                 place,

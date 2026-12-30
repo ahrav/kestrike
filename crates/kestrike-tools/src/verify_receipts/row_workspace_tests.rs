@@ -19,7 +19,7 @@ use super::super::records::records_of;
 use super::super::row::{Mutant, Run, verdict};
 use super::super::row_copy::Scratch;
 use super::super::row_copy_tests::Temporary;
-use super::super::unheld::{LANE_SCRIPT, mount_cases};
+use super::super::unheld::{LAB_CASES, LANE_SCRIPT, MOUNT_CASE, listed_cases};
 use super::super::values::said;
 use super::{
     Attempt, Ended, HOMES, Held, JOBS, LIBRARY_BUILD, LIBRARY_SELECTIONS, LINE_BOUNDS, PROFILE,
@@ -1846,8 +1846,9 @@ fn singles(catalog: &Value) -> [(String, String); 2] {
 /// `stopped` lays in `evidence` what a run of the workspace lane leaves where its suite's own
 /// judge turns the run down, and returns `credit`'s judgment of it by the read-only path, over
 /// the receipt that the lane's receipt step saves there. The lane stops at that judgment,
-/// ahead of its `contract` step, so the evidence holds each file that a completed receipt of
-/// the lane binds but `contract.txt`: the record of the judged commit, which the lane writes
+/// ahead of its `contract` step and of its lab step, so the evidence holds each file that a
+/// completed receipt of the lane binds but `contract.txt` and `lab-test.txt`: the record of
+/// the judged commit, which the lane writes
 /// ahead of its first build, the pins, the two listings, the passing run of each case that
 /// mounts outside the hold, as the lane's script lists them, the suite's output, in which the
 /// test `ok` passes and the test `red` fails under the first test process that the script
@@ -1860,11 +1861,13 @@ fn singles(catalog: &Value) -> [(String, String); 2] {
 ///
 /// `stopped` holds the refusals that `credit` returns ahead of the first under a record to
 /// the order and the words that a row's judgment of such a run rests on: the absent
-/// `contract.txt` is refused first, as an evidence file the receipt binds no digest for, the
-/// suite's own refusals stand behind it, and the contract case's missing line is the last.
+/// `contract.txt` and then the absent `lab-test.txt` are refused first, each as an evidence
+/// file the receipt binds no digest for, the suite's own refusals stand behind them, and the
+/// contract case's missing line and then the lab log that cannot be read for the run of the
+/// script's lab cases are the last.
 fn stopped(checkout: &Checkout<'_>, evidence: &Path, ok: &str, red: &str) -> Judged {
     let script = fs::read_to_string(checkout.top.join(LANE_SCRIPT)).expect("the lane's script");
-    let mounted = mount_cases(&script).expect("the script lists the cases that mount");
+    let mounted = listed_cases(&script, MOUNT_CASE).expect("the script lists the cases that mount");
     let unheld: String = mounted
         .iter()
         .map(|case| format!("test {case} ... ok\n"))
@@ -1939,9 +1942,11 @@ fn stopped(checkout: &Checkout<'_>, evidence: &Path, ok: &str, red: &str) -> Jud
     let codes: Vec<&str> = unrecorded.iter().map(|refused| refused.code).collect();
     let order = [
         "unbound-input",
+        "unbound-input",
         "selection-refused",
         "raw-failed",
         "zero-executions",
+        "missing-result",
         "missing-result",
     ];
     assert_eq!(codes, order);
@@ -1949,11 +1954,17 @@ fn stopped(checkout: &Checkout<'_>, evidence: &Path, ok: &str, red: &str) -> Jud
         .lines()
         .find_map(|line| line.strip_prefix("CONTRACT_CASE="));
     let case = case.expect("the script names its contract case");
-    let absent = [unrecorded[0], unrecorded[4]].map(|refused| said(&refused.reason).to_string());
+    let lab = listed_cases(&script, LAB_CASES).expect("the script lists its lab cases");
+    let absent = [0, 1, 5, 6].map(|at| said(&unrecorded[at].reason).to_string());
     let words = [
         "the receipt binds no digest for contract.txt".to_owned(),
+        "the receipt binds no digest for lab-test.txt".to_owned(),
         format!(
             "the protocol contract case {case} has no passing line in the contract.txt the receipt binds"
+        ),
+        format!(
+            "lab-test.txt cannot be read for the run of {} in the lab step: the evidence holds no bytes of a digest the receipt names for it",
+            lab.join(" and of ")
         ),
     ];
     assert_eq!(absent, words);
@@ -1996,12 +2007,13 @@ fn ended(checkout: &Checkout<'_>, lane: &Judged, record: &str) -> (u8, String) {
 }
 
 /// A run of the lane that its suite's own judge turned down is refused in the suite's words.
-/// `credit` refuses the `contract.txt` that such a run never wrote twice under no record: as
-/// an evidence file whose digest the receipt does not bind, ahead of the suite's own refusal,
-/// and as the contract case's missing line, ahead of the records' refusals. A row whose own
+/// `credit` refuses the `contract.txt` and the `lab-test.txt` that such a run never wrote
+/// twice each under no record: as an evidence file whose digest the receipt does not bind,
+/// ahead of the suite's own refusal, and, ahead of the records' refusals, as the contract
+/// case's missing line and as the lab log that cannot be read. A row whose own
 /// test passed in the run ends as a tool failure, exit 2, whose line gives the reason of the
-/// suite's saved report. A judgment that takes a refusal of the absent file for the run's own
-/// names the file, and its line says nothing of what the suite refused.
+/// suite's saved report. A judgment that takes a refusal of an absent file for the run's own
+/// names that file, and its line says nothing of what the suite refused.
 #[test]
 fn a_row_whose_test_passed_in_a_run_its_suite_turned_down_is_refused_by_the_suite_s_reason() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -2015,10 +2027,10 @@ fn a_row_whose_test_passed_in_a_run_its_suite_turned_down_is_refused_by_the_suit
 }
 
 /// A row whose own test failed in a run that its suite's judge turned down is a mismatch by
-/// that test, exit 1: the refusals of the `contract.txt` that the stopped run never wrote
-/// decide no row. A judgment that lets one of them decide ends the row as a tool failure,
-/// exit 2, with a line that names the file and no test, so a run in which the row's own check
-/// failed gives no mismatch.
+/// that test, exit 1: the refusals of the `contract.txt` and of the `lab-test.txt` that the
+/// stopped run never wrote decide no row. A judgment that lets one of them decide ends the
+/// row as a tool failure, exit 2, with a line that names its file and no test, so a run in
+/// which the row's own check failed gives no mismatch.
 #[test]
 fn a_row_whose_test_failed_in_a_run_its_suite_turned_down_is_a_mismatch_by_that_test() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
