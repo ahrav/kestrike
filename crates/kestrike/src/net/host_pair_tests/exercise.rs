@@ -484,13 +484,32 @@ fn supplied(
     Ok(next)
 }
 
+/// What a PUT gives that ended with `outcome` with `sent` of its object's `count` fragments supplied.
+///
+/// # Errors
+///
+/// The outcome's words, where the PUT did not end `Published`; and both counts where it ended
+/// `Published` with another count of fragments supplied than the object has, which is no PUT of the
+/// object.
+fn put_result(outcome: UploadOutcome, sent: u32, count: u64) -> Result<(), String> {
+    if outcome != UploadOutcome::Published {
+        return Err(format!("{outcome:?}"));
+    }
+    if u64::from(sent) != count {
+        return Err(format!(
+            "Published with {sent} of {count} fragments supplied"
+        ));
+    }
+    Ok(())
+}
+
 /// One PUT of `body`, with no metadata, under `key` at `version`, to its end and through its retire.
 /// The object is cut by the first fragment's length that the owner grants.
 ///
 /// # Errors
 ///
-/// The outcome's words, where the PUT did not end `Published`; and both counts where it ended
-/// `Published` with fewer fragments supplied than the object has, which is no PUT of the object.
+/// The refusal's words for a PUT that was refused or supplied no further, and behind its end as
+/// [`put_result`].
 fn put<'m, D: Datagrams<'m>>(
     client: &mut Client<'m, D>,
     pump: &mut impl Pump<'m, D>,
@@ -534,14 +553,7 @@ fn put<'m, D: Datagrams<'m>>(
         }
         pump.turn(client);
     };
-    if outcome != UploadOutcome::Published {
-        return Err(format!("{outcome:?}"));
-    }
-    if u64::from(next) != count {
-        return Err(format!(
-            "Published with {next} of {count} fragments supplied"
-        ));
-    }
+    put_result(outcome, next, count)?;
     retire_put(client, id, pump);
     Ok(())
 }
@@ -1370,6 +1382,17 @@ fn a_put_supplies_its_fragments_by_the_granted_length() {
     });
     assert_eq!(calls, [(0, 100), (1, 8_192), (2, 8_192), (3, 3_516)]);
     assert_eq!(next, Ok(4));
+}
+
+/// `Published` is a PUT of the object only with every fragment supplied ([`put_result`]): behind 2 of 3
+/// fragments it is the error that names both counts. A result that took the outcome alone would pass a
+/// PUT of a part of the object.
+#[test]
+fn a_put_published_with_a_fragment_unsupplied_is_an_error_that_names_both_counts() {
+    assert_eq!(
+        put_result(UploadOutcome::Published, 2, 3),
+        Err("Published with 2 of 3 fragments supplied".to_owned())
+    );
 }
 
 /// The carried open file is read as a regular file of a bounded length, opened without a wait. A file
