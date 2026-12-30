@@ -1023,18 +1023,35 @@ impl Former {
 /// word of one registrant line of the owner's form and its line feed, 64 lowercase hexadecimal digits.
 /// `None` for every other text.
 fn local_pair(file: &[u8]) -> Option<&str> {
+    registered(file).map(|(.., digest)| digest)
+}
+
+/// The volume, the incarnation and the digest of the local record's pair in `file`, the whole of a
+/// carried registrant file: one registrant line of the owner's form and its line feed. Each word is held
+/// to the form its writer prints: a volume's name, an incarnation in decimal digits that is not 0, the
+/// `local=` digest in 64 lowercase hexadecimal digits, and `own=` and `holder=` each such a digest or
+/// `none`. `None` for every other text.
+fn registered(file: &[u8]) -> Option<(&str, u64, &str)> {
     let line = std::str::from_utf8(file).ok()?.strip_suffix('\n')?;
     let mut words = line.strip_prefix(REGISTRANT)?.split(' ');
-    words.next()?.strip_prefix("volume=")?;
-    words.next()?.strip_prefix("incarnation=")?;
+    let volume = words.next()?.strip_prefix("volume=")?;
+    crate::failover::records::VolumeId::new(volume)?;
+    let incarnation = words.next()?.strip_prefix("incarnation=")?;
+    let decimal = !incarnation.is_empty() && incarnation.bytes().all(|byte| byte.is_ascii_digit());
+    let incarnation = incarnation
+        .parse::<u64>()
+        .ok()
+        .filter(|&n| decimal && n != 0)?;
     let digest = words.next()?.strip_prefix("local=")?;
-    words.next()?.strip_prefix("own=")?;
+    let own = words.next()?.strip_prefix("own=")?;
     let holder = words.next()?.strip_prefix("holder=")?;
-    if words.next().is_some() || holder.contains('\n') {
+    if words.next().is_some() {
         return None;
     }
     let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-    (digest.len() == 64 && digest.bytes().all(hex)).then_some(digest)
+    let digested = |word: &str| word.len() == 64 && word.bytes().all(hex);
+    let stated = |word: &str| word == "none" || digested(word);
+    (digested(digest) && stated(own) && stated(holder)).then_some((volume, incarnation, digest))
 }
 
 /// What `check` found: the members of its result that it read.
@@ -2830,12 +2847,20 @@ fn a_check_tries_the_pair_s_second_owner_behind_a_first_that_opens_no_session() 
 
 /// The digest of a registrant file is the `local=` word of its one line: a file with no line feed, a line
 /// of another tag, a digest of another length or with an uppercase digit, and the word `none` give none.
+/// The line's other four words are held to their writer's forms: `own=` and `holder=` each read as a
+/// digest or as `none`, and a volume that is no volume's name, an incarnation of 0, one with a sign or
+/// no digit, and an `own=` or a `holder=` of any other text give none. A reader that held the `local=`
+/// digest alone takes each of those seven for a pair.
 #[test]
 fn a_registrant_file_gives_the_digest_of_its_local_pair_or_none() {
     let line = registrant_of('7').expect("a line");
     let digest = "7".repeat(64);
     assert_eq!(local_pair(&line), Some(&*digest));
     let text = String::from_utf8(line.clone()).expect("text");
+    let listed = format!("own={digest} holder={digest}");
+    let unlisted = text.replacen(&listed, "own=none holder=none", 1);
+    assert_ne!(unlisted, text, "the fixture's line holds both words");
+    assert_eq!(local_pair(unlisted.as_bytes()), Some(&*digest));
     let unread = [
         text.trim_end().to_owned(),
         text.replacen("registrant ", "open ", 1),
@@ -2844,6 +2869,13 @@ fn a_registrant_file_gives_the_digest_of_its_local_pair_or_none() {
         text.replacen(&digest, "none", 1),
         format!("{text}{text}"),
         String::new(),
+        text.replacen("volume=vol-0a", "volume=0a", 1),
+        text.replacen("incarnation=2", "incarnation=0", 1),
+        text.replacen("incarnation=2", "incarnation=+2", 1),
+        text.replacen("incarnation=2", "incarnation=", 1),
+        text.replacen(&format!("own={digest}"), "own=", 1),
+        text.replacen(&format!("own={digest}"), "own=some", 1),
+        text.replacen(&format!("holder={digest}"), "holder=7", 1),
     ];
     for text in unread {
         assert_eq!(local_pair(text.as_bytes()), None, "{text:?}");
