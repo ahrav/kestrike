@@ -6173,7 +6173,14 @@ at that time, prints the digest of its running-file record, which covers
 it under the status reader entry. It goes back by the same acts, also
 where the unit is stopped: `install -m 0755` from the kept path, the kept
 unit file, the reload, the restart and the running-file record of the
-run behind it. The unit file that goes back holds `LimitCORE=1` in its
+run behind it. The executable goes back in the order that the status
+reader entry states, as on an upgrade: `install -m 0755` writes the kept
+copy under the staged name, and the second name of the replaced file, the
+rename and the reads at the path follow, under the unit's lock. Behind a
+new run that ended ahead of its `status_schema=` line, the entry's
+put-back takes the place of that order. Each second block below is the one
+other order: it installs over a unit that it stopped under the same lock.
+The unit file that goes back holds `LimitCORE=1` in its
 `[Service]` section, whichever build it starts: a kept unit file that
 lacks the line, as that of a build that sets no core limit for itself,
 takes the line ahead of its `install`, here and in the second block of
