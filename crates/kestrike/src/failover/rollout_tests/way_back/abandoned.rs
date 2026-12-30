@@ -87,6 +87,8 @@ fn an_abandoned_restart_holds_its_host_in_the_flight_until_its_owner_has_stayed_
             "{name}: {:?}",
             run.admitted
         );
+        run.tick(Vec::new());
+        assert_eq!((took(&run), charged(&mut run, 1)), (out, !out), "{name}");
         run.until(begun + 3 * BOUND_TICKS);
         assert_eq!((took(&run), charged(&mut run, 1)), (out, !out), "{name}");
         assert!(
@@ -103,33 +105,49 @@ fn an_abandoned_restart_holds_its_host_in_the_flight_until_its_owner_has_stayed_
 
 #[test]
 fn an_abandoned_restart_keeps_its_place_where_its_owner_is_out_and_another_reading_speaks_for_it() {
-    let rows: [Arrange; 5] = [
-        ("no standby named", |world| {
-            world.records.get_mut(&shard(1)).unwrap().standby = None;
-        }),
-        ("an exit in progress", |world| {
-            let operation = ExitOperation::new([7; 16]).unwrap();
-            world.entry(1).exit = exit(operation, ExitStatus::Draining);
-        }),
-        ("a flip asked for", |world| world.entry(1).flip = true),
-        ("a replacement under way", |world| {
-            let phase = crate::failover::loss::Phase::Issued;
-            let row = (ShardState::Replacing { phase }, None);
-            world.states.insert(shard(1), row);
-        }),
-        ("a held replacement", |world| {
-            world
-                .states
-                .insert(shard(1), (ShardState::ReplacementHeld, None));
-        }),
+    let busy = (State::Verifying, Some(Reason::Busy));
+    let rows: [(Arrange, Read); 5] = [
+        (
+            ("no standby named", |world| {
+                world.records.get_mut(&shard(1)).unwrap().standby = None;
+            }),
+            busy,
+        ),
+        (
+            ("an exit in progress", |world| {
+                let operation = ExitOperation::new([7; 16]).unwrap();
+                world.entry(1).exit = exit(operation, ExitStatus::Draining);
+            }),
+            OWNERLESS,
+        ),
+        (
+            ("a flip asked for", |world| world.entry(1).flip = true),
+            busy,
+        ),
+        (
+            ("a replacement under way", |world| {
+                let phase = crate::failover::loss::Phase::Issued;
+                let row = (ShardState::Replacing { phase }, None);
+                world.states.insert(shard(1), row);
+            }),
+            busy,
+        ),
+        (
+            ("a held replacement", |world| {
+                world
+                    .states
+                    .insert(shard(1), (ShardState::ReplacementHeld, None));
+            }),
+            busy,
+        ),
     ];
-    for (name, arrange) in rows {
+    for ((name, arrange), read) in rows {
         let (mut run, _) = given_up(8, 1);
         arrange(&mut run.world);
         run.tick(vec![back(2, [A, B])]);
         run.until(run.ticks + 3 * BOUND_TICKS);
-        assert!(charged(&mut run, 1), "{name}: {:?}", run.last);
-        assert_eq!(run.admitted.len(), 1, "{name}: {:?}", run.last);
+        assert!(charged(&mut run, 1), "{name}");
+        assert_eq!((run.last, run.admitted.len()), (read, 1), "{name}");
     }
 }
 
@@ -269,6 +287,8 @@ fn a_gate_that_took_the_record_counts_an_abandoned_restart_for_a_bound_of_its_ow
             charged(&mut run, 1),
             "record {record}, inside its own bound"
         );
+        run.until(taken + BOUND_TICKS);
+        assert_eq!(charged(&mut run, 1), !record, "record {record}, at its end");
         run.until(taken + 2 * BOUND_TICKS);
         assert_eq!(
             charged(&mut run, 1),
@@ -284,7 +304,16 @@ fn a_wave_that_only_the_host_of_an_abandoned_restart_keeps_from_its_end_holds_an
     for cap in [1, 2] {
         let (mut run, action) = given_up(8, cap);
         run.tick(vec![back(2, [A, B])]);
-        run.until(run.ticks + BOUND_TICKS + 12 * WINDOW_TICKS);
+        let end = run.ticks + BOUND_TICKS + 12 * WINDOW_TICKS;
+        while run.ticks < end {
+            run.tick(Vec::new());
+            let going = run.gate.unreleased().next().is_some();
+            assert!(
+                !going || run.last != OWNERLESS,
+                "cap {cap}: {:?}",
+                run.admitted
+            );
+        }
         assert_eq!(run.last, OWNERLESS, "cap {cap}: {:?}", run.admitted);
         let named: Vec<Host> = run.gate.abandoned().map(|row| row.host).collect();
         assert_eq!(
