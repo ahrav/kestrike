@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 126 |
+| Revision | 127 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `first-format-held`, `record-uncompletable`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -550,7 +550,8 @@ no class. The open's printed reason carries the class and the sub-reason behind 
 callers read the sub-reason, and no operator's command prints it. A bring-up held on a refusal of cause `clock`
 attempts one
 line with the reason to a sink its caller owns (`bring_up`), and no shipped caller wires that sink: the supervisor
-of owner processes ships on no tree, and on this tree the cases of the crate's test build alone call `bring_up`
+of owner processes ships on no tree, and on this tree `bring_up` runs in the crate's test build and, through
+`incarnate`, in a lab build under `kestrike_lab` alone
 ([RB-activation step 9](RB-activation.md#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake)).
 The read of the line is `TBD - BLOCKS EXECUTION` until a shipped supervisor, or an equal caller, wires the sink, states where and
 how long its output is kept and how it is read, and supplies a join that can be checked from the alarm's host, shard
