@@ -51,7 +51,8 @@
 //!   child that the record shows at the phase `Serving` with no end, whatever the unit reads then: a unit
 //!   reads `active` from its supervisor's exec, ahead of that supervisor's first `start` line. So `start`
 //!   and `supervised-restart` take the record's newest child as one that serves only where the record
-//!   shows no end of it, the last `status` line that this build reads for it is of the phase `Serving`, and
+//!   shows no end of it and no custody line of it, the last `status` line that this build reads for it is of
+//!   the phase `Serving`, and
 //!   the process that its `start` line names runs at the look (`running` of the kernel crate, under the
 //!   bound of that identity: a process of the same ID, start tick and command line, or one of another
 //!   boot, reads as the child). Each word that reads a child as one that runs, `start`,
@@ -64,12 +65,23 @@
 //!   supervisor takes a status as written also where its
 //!   line's write failed and writes no line for that phase again, so the record can lack a child's change
 //!   of phase for good, and the words read the phase of the last line that was written. A child that
-//!   served before the word began and still runs is one that serves. Two further limits: `start` and
+//!   served before the word began and still runs is one that serves. A further limit: `start` and
 //!   `supervised-restart` hold the record to no rule of its owner and its mode, which `kill` alone does,
-//!   so they read, and end at 0 over, a record that `kill` refuses; they act on nothing. And a child
-//!   that parks with its custody line behind a status of the phase `Serving` reads as one that serves:
-//!   the custody line is a line of another tag, which these words do not read, so the child's last
-//!   `status` line stays of the phase `Serving`, the record shows no end of it, and its process runs.
+//!   so they read, and end at 0 over, a record that `kill` refuses; they act on nothing.
+//!   An owner that keeps its custody and parks prints a line under the kernel crate's custody tag
+//!   (`CUSTODY`), which the supervisor writes into its record as a `line` line of that child, and it need
+//!   not publish a status behind it: an owner that parks inside a serving turn leaves `Serving` as its
+//!   last `status` line. The kernel crate's reader gives each child that line (`Run::custody`), and
+//!   `status` prints such a newest start as `KeepsCustody`. The two words take no such child as one that
+//!   serves, whether the custody line stands behind the child's last `status` line or ahead of it. The
+//!   supervisor starts no child until that process has ended, so over a newest child with no end, with
+//!   its custody line and with a process that runs at the look, `start`, and `supervised-restart` where
+//!   no kill file names a child of the record, end short with status 1 behind the line that names the
+//!   child and its custody. Where that child's process does not run at the look and the record does not
+//!   show its end yet, as right behind a kill, the two words take it as they take a child in another
+//!   phase and wait on, since the supervisor's next child can serve. The record holds the custody line
+//!   only where the owner's write of it and the supervisor's write of its `line` line were both taken;
+//!   where either failed, the words read the child by its last `status` line.
 //!   The words take the record's
 //!   children as the kernel crate's reader lists them: a whole `start` line that does not read is no
 //!   child, and this build's writer writes no such line. While such a line is the record's last whole
@@ -78,6 +90,9 @@
 //! - WAITS-HAVE-NO-BOUND: `start` and `supervised-restart` give their waits no bound. A child that ends
 //!   short is followed by the supervisor's next one, which can be the one that serves, so neither ends
 //!   short behind a child's end. `start` ends short where the unit reads `inactive` or `failed`.
+//!   `start`, and `supervised-restart` where no kill file names a child of the record, end short over a
+//!   newest child that keeps its custody while its process runs (SERVES-MEANS-RUNS): the supervisor
+//!   starts no child behind it until that process has ended.
 //!   `supervised-restart` reads no unit. Behind a kill it ends short where the record shows the noted
 //!   child's end otherwise than by signal 9, and where it shows no end of that child and a child started
 //!   behind it: a child takes no line behind a later start, so no line of the record could end that wait.
@@ -194,7 +209,8 @@ ended and `status=wait:0x<raw>` for a wait status that is neither an exit nor a 
 unit only behind status 0. The line is the first line of at most 65,536 bytes of the program's standard \
 output, with bytes that are no text replaced and a carriage return printed as a space. It then prints \
 `start volume=V incarnation=N serving_us=T` once the supervisor's record shows no end of its newest \
-child, the last status line that this build reads for that child is of the phase Serving, and the \
+child and no custody line of it, a line whose text opens with `custody `, the last status line that \
+this build reads for that child is of the phase Serving, and the \
 process that child's start line names runs at that look. A status line whose phase or label this build \
 does not know changes nothing, so the record is read with the build that wrote it or a later one. A \
 child whose start line holds no start tick is never taken \
@@ -235,7 +251,8 @@ ends at status 1 where the \
 record shows the killed child's end otherwise than by signal 9, or no end of it and a child started \
 behind it. Where no kill file names a child of \
 the record it prints `supervised-restart volume=V serving=N` once the newest child serves, as start \
-reads it: no end of it in the record, its last status line that this build reads of the phase Serving, \
+reads it: no end of it and no custody line of it in the record, its last status line that this build \
+reads of the phase Serving, \
 and its process running at that look.
 stop prints `stop unit=U state=inactive`.
 The words read the last 16 MiB of the supervisor's record: a child whose start line stands ahead of \
@@ -244,10 +261,15 @@ does not read is no child. While such a line is the record's last whole start li
 supervised-restart read the child ahead of it, \
 supervised-restart behind a kill waits on where the noted child has no end, until its caller's \
 deadline, and kill refuses the record; a start line that reads, behind it, is the newest child again. \
-This build's writer writes no such line. Two limits: start and supervised-restart hold the record to no \
+This build's writer writes no such line. One limit: start and supervised-restart hold the record to no \
 rule of its owner and its mode, which kill alone does, so they end at 0 over a record that kill \
-refuses; and a child that parks with its custody line behind a status of the phase Serving reads as \
-one that serves.
+refuses. A child that keeps its custody and parks is no child that serves, whatever its last status \
+line says: status prints it as KeepsCustody, and the supervisor starts no child until its process is \
+ended. Over a newest child with no end, with its custody line and with a process that runs at the \
+look, start, and supervised-restart where no kill file names a child of the record, end at status 1 \
+behind the line `incarnation N of volume V keeps its custody and serves nothing: the supervisor starts \
+no child until that process is ended`; they wait on only where that child's process does not run at \
+the look and the record does not show its end yet.
 Every time is a reading of this host's boot clock in microseconds, and the times of a restart's line \
 compare within one boot: a boot between the kill and the report voids the line. start and \
 supervised-restart wait \
@@ -358,28 +380,46 @@ fn unasked(unit: &str, error: &io::Error) -> String {
     format!("the unit {unit}: {error}")
 }
 
-/// The child of `runs` that serves, with the time of its first `Serving` status (SERVES-MEANS-RUNS): the
-/// newest one, where the record shows no end of it, the last `status` line that this build reads for it is
-/// of the phase `Serving`, and `running` reads the process that its `start` line names as one that runs at
-/// this look.
-fn serving<'r>(runs: &'r [Run], running: &dyn Fn(&Run) -> bool) -> Option<(&'r Run, u64)> {
-    let newest = runs.last()?;
-    let serves = newest.end.is_none() && newest.phase == Some(Phase::Serving) && running(newest);
+/// What `runs` show of a child that serves (SERVES-MEANS-RUNS): the newest one with the time of its first
+/// `Serving` status, where the record shows no end of it and no custody line of it, the last `status` line
+/// that this build reads for it is of the phase `Serving`, and `running` reads the process that its `start`
+/// line names as one that runs at this look; `None` where they show none yet.
+///
+/// # Errors
+///
+/// The line of a newest child that the record shows with no end and with its custody line, while `running`
+/// reads its process as one that runs at this look: it serves nothing, and the supervisor starts no child
+/// behind it until that process has ended.
+fn serving<'r>(
+    runs: &'r [Run],
+    running: &dyn Fn(&Run) -> bool,
+) -> Option<Result<(&'r Run, u64), String>> {
+    let newest = runs.last().filter(|newest| newest.end.is_none())?;
+    if newest.custody {
+        let (volume, incarnation) = (newest.start.volume.as_str(), newest.start.incarnation.get());
+        let kept = format!(
+            "incarnation {incarnation} of volume {volume} keeps its custody and serves nothing: the \
+             supervisor starts no child until that process is ended"
+        );
+        return running(newest).then_some(Err(kept));
+    }
+    let serves = newest.phase == Some(Phase::Serving) && running(newest);
     if !serves {
         return None;
     }
-    Some((newest, newest.serving_us?))
+    Some(Ok((newest, newest.serving_us?)))
 }
 
 /// What `runs`, the children of a record, show of the restart behind the kill that `note` holds, as the
 /// report of `supervised-restart` behind its first word (TIMES-OF-THE-RECORD); `None` where they do not
 /// show it yet. A note that names no child of the record is an earlier cycle's, whose record a reset
-/// emptied, and with it or with no note the report is the child that serves, as `running` reads it.
+/// emptied, and with it or with no note the report is the child that serves, as [`serving`] reads it.
 ///
 /// # Errors
 ///
 /// The line of a killed child whose end the record shows otherwise than by signal 9, and of one that the
-/// record shows with no end and a child started behind it.
+/// record shows with no end and a child started behind it; and, with no note that names a child of the
+/// record, the line of [`serving`] for a newest child that keeps its custody.
 fn restart(
     note: Option<&Killed>,
     runs: &[Run],
@@ -387,9 +427,11 @@ fn restart(
 ) -> Option<Result<String, String>> {
     let at = note.and_then(|note| runs.iter().rposition(|run| note.names(run)));
     let Some((note, at)) = note.zip(at) else {
-        let (run, _) = serving(runs, running)?;
-        let (volume, serving) = (run.start.volume.as_str(), run.start.incarnation.get());
-        return Some(Ok(format!("volume={volume} serving={serving}")));
+        let served = serving(runs, running)?;
+        return Some(served.map(|(run, _)| {
+            let (volume, serving) = (run.start.volume.as_str(), run.start.incarnation.get());
+            format!("volume={volume} serving={serving}")
+        }));
     };
     let (ended, later) = (&runs[at], &runs[at + 1..]);
     let (volume, killed) = (note.volume.as_str(), note.incarnation.get());
@@ -556,13 +598,17 @@ impl Exercise<'_> {
                 Ok(runs) => runs,
                 Err(status) => return status,
             };
-            if let Some((run, serving_us)) = serving(&runs, self.running) {
-                let (volume, incarnation) =
-                    (run.start.volume.as_str(), run.start.incarnation.get());
-                let report = format!(
-                    "start volume={volume} incarnation={incarnation} serving_us={serving_us}"
-                );
-                return self.told("start", report);
+            match serving(&runs, self.running) {
+                Some(Ok((run, serving_us))) => {
+                    let (volume, incarnation) =
+                        (run.start.volume.as_str(), run.start.incarnation.get());
+                    let report = format!(
+                        "start volume={volume} incarnation={incarnation} serving_us={serving_us}"
+                    );
+                    return self.told("start", report);
+                }
+                Some(Err(kept)) => return self.ended("start", FAILED, kept),
+                None => {}
             }
             match self.state(unit) {
                 Ok(state) if state == "inactive" || state == "failed" => {

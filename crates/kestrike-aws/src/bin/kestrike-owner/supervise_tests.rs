@@ -2176,6 +2176,136 @@ fn supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_c
     removed([files, state]);
 }
 
+/// SERVES-MEANS-RUNS, by custody: a child whose record holds its custody line is no child that serves,
+/// whatever its last `status` line says. The record's one child reached `Serving` and then printed the
+/// line of an owner that keeps its custody and parks, as the supervisor writes that line into the record;
+/// its process runs and its unit reads `active`. `start`, and `supervised-restart` with no kill file, each
+/// end with status 1 at their first look, behind the line that names the child and its custody, with no
+/// wait and, for `start`, no look at the unit: a word that took a child by its last `status` line, its
+/// missing end and its running process would print that child and end at 0. A second record holds the
+/// custody line ahead of the `Serving` line, as one turn of the supervisor leaves the two, since it takes
+/// a child's output lines ahead of its status frames: the words read it the same way, where a reader that
+/// dropped a child's custody at a later status would print the parked child. Where that child's process
+/// does not run at the look, as behind a kill whose `end` line the supervisor has not written yet,
+/// `start` waits on: the record then shows the end, the supervisor's next child serves, and the word
+/// prints that child behind two waits, where a word that ended short by the custody line alone, with no
+/// reading of the process, would end with status 1 ahead of a child that serves.
+/// TIMES-OF-THE-RECORD: the restart's line behind a kill is no reading of custody. Over a record whose
+/// killed child's successor reached `Serving` and parked afterwards, `supervised-restart` prints that
+/// successor with the time of its first `Serving` status at its first look, where a word that held the
+/// successor to the reading of a child that serves would find none and wait on.
+#[test]
+fn a_child_that_keeps_its_custody_is_no_child_that_serves_for_start_and_for_supervised_restart_with_no_kill()
+ {
+    let (files, state, config) = lab_host("exercise-custody", None);
+    let (record, note) = (state.join(RECORD_NAME), state.join(KILL_NAME));
+    let config = config.to_str().expect("a path of text");
+    let started =
+        "start volume=vol-0a incarnation=1 at_us=100 pid=41 started=9 command=owner run\n";
+    let serves = "status volume=vol-0a incarnation=1 at_us=110 phase=Serving\n";
+    let custody = |incarnation: u64, at_us: u64| {
+        format!(
+            "line volume=vol-0a incarnation={incarnation} at_us={at_us} text=custody kestrike-owner: run: \
+             the port's stop stayed unproven; the process keeps its custody: the host's IOMMU contains \
+             its devices, so end the process\n"
+        )
+    };
+    let start = ["start", "--config", config, "--", BIND, "--volume", VOLUME];
+    let restart = ["supervised-restart", "--config", config];
+    let bound = format!("bind {BIND} --volume {VOLUME}");
+    let asked = format!("systemctl start {OWNER_UNIT}");
+    let kept = |word: &str| {
+        format!(
+            "kestrike-owner: {word}: incarnation 1 of volume vol-0a keeps its custody and serves nothing: \
+             the supervisor starts no child until that process is ended\n"
+        )
+    };
+    let behind = format!("{started}{serves}{}", custody(1, 120));
+    let ahead = format!("{started}{}{serves}", custody(1, 105));
+    for parked in [&behind, &ahead] {
+        std::fs::write(&record, parked).expect("the record");
+        let begun = stood(&files, &record, &BOUND, &start);
+        assert_eq!(
+            (begun.status, begun.out.as_str(), begun.err.as_str()),
+            (
+                Some(1),
+                "bind status=0 line=bound\n",
+                kept("start").as_str()
+            ),
+            "{parked}"
+        );
+        assert_eq!(
+            (
+                begun.ran.iter().map(String::as_str).collect::<Vec<_>>(),
+                begun.waits
+            ),
+            (vec![bound.as_str(), asked.as_str()], 0),
+            "{parked}"
+        );
+        let read = stood(&files, &record, &BOUND, &restart);
+        assert_eq!(
+            (read.status, read.out.as_str(), read.err.as_str()),
+            (Some(1), "", kept("supervised-restart").as_str()),
+            "{parked}"
+        );
+        assert_eq!((read.ran.len(), read.waits), (0, 0), "{parked}");
+    }
+    std::fs::write(&record, &behind).expect("the record");
+    let gone = Stand {
+        gone: &[41],
+        appended: &[
+            "end volume=vol-0a incarnation=1 at_us=200 signal=9 label=none\n",
+            concat!(
+                "start volume=vol-0a incarnation=2 at_us=1300 pid=43 started=12 command=owner run\n",
+                "status volume=vol-0a incarnation=2 at_us=1310 phase=Serving\n",
+            ),
+        ],
+        ..BOUND
+    };
+    let followed = stood(&files, &record, &gone, &start);
+    let printed = "bind status=0 line=bound\nstart volume=vol-0a incarnation=2 serving_us=1310\n";
+    assert_eq!(
+        (
+            followed.status,
+            followed.out.as_str(),
+            followed.err.as_str()
+        ),
+        (Some(0), printed, "")
+    );
+    assert_eq!(
+        (
+            followed.ran.iter().map(String::as_str).collect::<Vec<_>>(),
+            followed.waits
+        ),
+        (vec![bound.as_str(), asked.as_str(), SHOW, SHOW], 2)
+    );
+    let killed = concat!(
+        "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=owner run\n",
+        "status volume=vol-0a incarnation=7 at_us=150 phase=Serving\n",
+        "end volume=vol-0a incarnation=7 at_us=200 signal=9 label=none\n",
+        "start volume=vol-0a incarnation=8 at_us=1300 pid=43 started=12 command=owner run\n",
+        "status volume=vol-0a incarnation=8 at_us=1310 phase=Serving\n",
+    );
+    let kill = "kill volume=vol-0a incarnation=7 pid=41 start_us=100 before_us=180 after_us=185\n";
+    std::fs::write(&record, format!("{killed}{}", custody(8, 1400))).expect("the record");
+    std::fs::write(&note, kill).expect("the kill file");
+    let restarted = stood(&files, &record, &BOUND, &restart);
+    let printed = concat!(
+        "supervised-restart volume=vol-0a killed=7 successor=8 signal_sent_us=180..185 ",
+        "end_seen_us=200 started_us=1300 serving_us=1310 last_status_us=150 first_status_us=1310\n",
+    );
+    assert_eq!(
+        (
+            restarted.status,
+            restarted.out.as_str(),
+            restarted.err.as_str()
+        ),
+        (Some(0), printed, "")
+    );
+    assert_eq!((restarted.ran.len(), restarted.waits), (0, 0));
+    removed([files, state]);
+}
+
 /// The case whose child runs the word `kill` over processes of its own.
 const KILL_CASE: &str = "supervise_tests::kill_ends_the_child_the_record_names_through_its_descriptor_and_prints_its_note";
 
