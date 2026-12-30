@@ -11338,6 +11338,11 @@ fn a_keeper_mounted_again_below_a_wrap_is_a_problem() {
     let mounted = "\n#[cfg(test)]\n#[path = \"holder.rs\"]\nmod mounted;\n";
     append_to(&storage.join("mod.rs"), mounted);
     assert_eq!(found(), problem("lookup_tests"));
+    // A comment in the attribute can hold a quote ahead of the value.
+    let commented = mounted.replace("path =", "path /* \" */ =");
+    replace_in(&storage.join("mod.rs"), mounted, &commented);
+    assert_eq!(found(), problem("lookup_tests"));
+    replace_in(&storage.join("mod.rs"), &commented, mounted);
     let moved = "#[cfg(test)]\ntest_module! { mod arena_tests; }\n";
     put(&storage, "device/holder.rs", moved.as_bytes());
     let through = mounted.replace("holder.rs", "device/holder.rs");
@@ -11417,15 +11422,16 @@ fn a_keeper_of_net_mounted_again_below_a_wrap_is_a_problem() {
 }
 
 /// `second_mounts` gives what the rules on `net`, on the files beside the trees and on macros find in a crate
-/// that holds the wrapping macro and the keepers `net/path_x.rs` and `net/history/replay.rs`, each declared once
-/// by its own chain, where `written` replaces files of it or adds some. The walk takes the last declaration of
+/// that holds the wrapping macro with the crate's `unit_test!`, and the keepers `net/path_x.rs` and
+/// `net/history/replay.rs`, each declared once by its own chain, where `written` replaces files of it or adds some. The walk takes the last declaration of
 /// a file first, so it has read `history` by its chain when it comes to a mount in `ownership`.
 fn second_mounts(written: &[(&str, &str)]) -> Vec<String> {
     let root = format!(
         "{NET_ROOT}mod ownership;\nmod parent;\n#[cfg(test)]\nmod path_x;\n#[cfg(test)]\nmod history;\n"
     );
+    let macros = format!("{WRAPPER}{KEEPER}");
     let files = [
-        ("mod.rs", WRAPPER),
+        ("mod.rs", &*macros),
         ("net/mod.rs", &*root),
         ("net/path_x.rs", KEEPER),
         ("net/history/mod.rs", "mod replay;\n"),
@@ -11489,7 +11495,7 @@ fn a_macro_that_writes_a_mod_item_under_an_attribute_of_its_caller_is_a_problem(
 #[test]
 fn a_macro_outside_net_that_writes_a_mod_item_for_a_file_of_net_is_a_problem() {
     let mount = "macro_rules! mount { ($a:meta) => { #[$a] mod x_again; }; }\n";
-    let root = format!("{WRAPPER}{mount}");
+    let root = format!("{WRAPPER}{KEEPER}{mount}");
     let call = "mount!(path = \"path_x.rs\");\n";
     assert_eq!(
         second_mounts(&[("mod.rs", &root), ("net/ownership.rs", call)]),
@@ -11619,7 +11625,7 @@ fn a_path_into_net_from_outside_or_into_src_itself_is_a_problem() {
     let inline = |directory: &str, inside: &str| {
         format!("#[path = \"{directory}\"]\nmod again {{\n{inside}}}\n")
     };
-    let rooted = |text: &str| format!("{WRAPPER}{text}");
+    let rooted = |text: &str| format!("{WRAPPER}{KEEPER}{text}");
     let rows = [
         (
             "aside.rs",
@@ -11689,6 +11695,144 @@ fn a_root_macro_in_another_form_than_the_three_is_a_problem() {
     let refused = vec!["crates/kestrike/src/lib.rs defines a root macro in a form this check does not read, or gives one another name, so a module that test_module! hands on can stand under a #[path]".to_owned()];
     assert_eq!(found, [refused.clone(), refused.clone(), refused, vec![]]);
     assert_eq!(rule(&Top::new(), super::unread_modules), [""; 0]);
+}
+
+/// `ARMS` are the rules of a `unit_test!` that puts a `#[path]` on the module `x_again`, which a call of the
+/// wrapping macro hands to it, and passes every other item on as the crate's own does.
+const ARMS: &str = "{\n    (@at $a:meta; $($item:tt)*) => { #[$a] $($item)* };\n    (#[cfg(any())] fn dropped() {} $v:vis $k:ident x_again;) => {\n        unit_test! { @at path = \"FILE\"; $v $k x_again; }\n    };\n    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };\n}\n";
+const X_AGAIN: &str = "#[cfg(test)]\ntest_module! { mod x_again; }\n";
+
+/// The wrapping macro hands its `mod` first to the `unit_test!` in scope, which is the crate's own in a module
+/// with no nearer one: beside `net`, and in `net` above the tree's `unit_test!`. With other rules that macro
+/// mounts the keeper a second time. A second definition in the file, one in a module and none leave open which
+/// macro takes the `mod`, and so does a module or a call ahead of the definition, where a root's import can
+/// stand in for it.
+#[test]
+fn a_unit_test_of_the_crate_s_root_in_another_form_or_place_is_a_problem() {
+    let armed = |file: &str| {
+        format!(
+            "{WRAPPER}macro_rules! unit_test {}",
+            ARMS.replace("FILE", file)
+        )
+    };
+    let beside = format!("{}{X_AGAIN}", armed("net/path_x.rs"));
+    let inside = armed("path_x.rs");
+    let above = format!(
+        "mod early;\n{NET_ROOT}mod ownership;\nmod parent;\n#[cfg(test)]\nmod path_x;\n#[cfg(test)]\nmod history;\n"
+    );
+    let early = [
+        ("net/mod.rs", &*above),
+        ("net/early.rs", X_AGAIN),
+        ("net/early/x_again.rs", ""),
+    ];
+    let rooted = |rest: &str| format!("{WRAPPER}{rest}");
+    let hands = " hands its tests to another macro than library_unit_test!";
+    let misplaced = |words: &str| format!("the unit_test! of crates/kestrike/src/mod.rs{words}");
+    let shown = |words: &str| format!("crates/kestrike/src/mod.rs{words}");
+    let ahead = shown(" declares a module above its unit_test!");
+    let rows = [
+        (beside, misplaced(hands)),
+        (inside, misplaced(hands)),
+        (rooted(&format!("{X_AGAIN}{KEEPER}")), ahead.clone()),
+        (rooted(&format!("mod aside;\n{KEEPER}")), ahead),
+        (
+            rooted(&KEEPER.repeat(2)),
+            misplaced(" is one of several in its file"),
+        ),
+        (
+            rooted(&format!("#[cfg(test)]\nmod held {{\n{KEEPER}}}\n")),
+            misplaced(super::OTHER_MODULE),
+        ),
+        (
+            rooted(""),
+            shown(" defines no unit_test! of the modules declared below it"),
+        ),
+    ];
+    let (roots, problems): (Vec<String>, Vec<_>) = rows.into_iter().unzip();
+    let found = |root: &String| {
+        let files = [("mod.rs", &**root), ("x_again.rs", ""), ("aside.rs", "")];
+        second_mounts(&[&files[..], &early].concat())
+    };
+    let refused: Vec<_> = roots.iter().map(found).collect();
+    assert_eq!(
+        refused,
+        Vec::from_iter(problems.iter().map(|problem| [&**problem]))
+    );
+    assert_eq!(found(&format!("{WRAPPER}{KEEPER}{X_AGAIN}")), [""; 0]);
+}
+
+/// An import in a root can give another macro the name `unit_test`. The roots name that macro in no way: a
+/// comment and the crate `unit_test_attribute` are no such name.
+#[test]
+fn the_name_unit_test_in_a_root_is_a_problem() {
+    let again = "macro_rules! again { ($($test:tt)*) => { $($test)* }; }\n";
+    let rows = [
+        ("lib.rs", "use again as unit_test;\n"),
+        ("worker.rs", "pub(crate) use unit_test;\n"),
+        ("cell_unit.rs", "unit_test! { fn case() {} }\n"),
+    ];
+    let found = rows.map(|(root, names)| second_mounts(&[(root, &format!("{again}{names}"))]));
+    let refused = rows.map(|(root, _)| [format!("crates/kestrike/src/{root}{}", super::ROOT_NAME)]);
+    assert_eq!(found, refused);
+    let comment = "// `unit_test!` stands in `mod.rs`.\nextern crate unit_test_attribute;\n";
+    assert_eq!(second_mounts(&[("lib.rs", comment)]), [""; 0]);
+}
+
+/// A macro can make the definition of a `unit_test!` from tokens that hold no definition: the name and its rules
+/// come as the arguments of a call, or the word `macro_rules` does. The compiler takes that macro at a call in
+/// a file that the same expansion includes.
+#[test]
+fn a_unit_test_that_another_macro_defines_is_a_problem() {
+    let arms = ARMS.replace("FILE", "path_x.rs");
+    let rows = [
+        format!(
+            "macro_rules! make {{ ($n:ident ! $b:tt) => {{ macro_rules! $n $b include!(\"inc.rs\"); }}; }}\nmake! {{ unit_test! {arms} }}\n"
+        ),
+        format!(
+            "macro_rules! make {{ ($m:ident $b:tt) => {{ $m! unit_test $b include!(\"inc.rs\"); }}; }}\nmake! {{ macro_rules {arms} }}\n"
+        ),
+    ];
+    let problem = in_net(&format!("ownership.rs{}", super::DIRECT));
+    let found = rows.map(|text| {
+        let written = [
+            ("net/ownership.rs", &*text),
+            ("net/inc.rs", X_AGAIN),
+            ("net/x_again.rs", ""),
+            ("net/inc/x_again.rs", ""),
+        ];
+        second_mounts(&written)
+    });
+    assert_eq!(found, [problem.to_vec(), problem.to_vec()]);
+}
+
+/// The rule on modules walks each scope of a file, and a conditional `path` on an inline module doubles the
+/// scopes below it. A file that a name can mount and a `#[path]` too is walked from two directories.
+#[test]
+fn a_source_whose_conditional_paths_give_more_scopes_than_the_bound_is_the_fault_of_the_rule_on_modules()
+ {
+    let macros = format!("{WRAPPER}{KEEPER}");
+    let fault = |depth: usize, inside: &str| {
+        let open = "#[cfg_attr(loom, path = \"moved\")]\nmod inner {\n".repeat(depth);
+        let nested = format!("{open}{inside}{}", "}\n".repeat(depth));
+        let scratch = crate_of(&[("mod.rs", &macros), ("aside.rs", &nested)]);
+        let error = super::unread_modules(&scratch.loaded()).err();
+        let aside = scratch.scratch.0.join(super::SOURCE).join("aside.rs");
+        error.map(|error| {
+            let words = shown(&[super::problem_of(&error)]).join("");
+            words.replace(&aside.display().to_string(), "aside.rs")
+        })
+    };
+    let scopes = "unexpected aside.rs: the path attributes of its inline modules give more than 4096 scopes to walk";
+    assert_eq!(fault(10, ""), None);
+    assert_eq!(fault(11, "").as_deref(), Some(scopes));
+    assert_eq!(fault(100, "").as_deref(), Some(scopes));
+    let wide: String = (0..64).map(|at| format!("mod leaf{at};\n")).collect();
+    let items = "unexpected aside.rs: the scopes of its inline modules give more than 65536 mod items and paths to walk";
+    assert_eq!(fault(9, &wide).as_deref(), Some(items));
+    let long = format!("mod {};\n", "a".repeat(16_000));
+    let bytes =
+        "unexpected aside.rs: the walk of its tree builds more than 67108864 bytes of module paths";
+    assert_eq!(fault(9, &long).as_deref(), Some(bytes));
 }
 
 /// The declarations that the check reads, each in a file of `net` and in one outside.

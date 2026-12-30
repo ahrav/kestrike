@@ -2075,9 +2075,10 @@ const OTHER_WRAPPER: &str =
     " names test_module! other than to define it or to call it in the form this check reads";
 const BORDER: &str = " holds a #[path] that leads into net from outside it or into src itself, a way to a keeper that this check does not walk: declare the module by its name, or put its file into a directory";
 const ROOT_MACRO: &str = " defines a root macro in a form this check does not read, or gives one another name, so a module that test_module! hands on can stand under a #[path]";
+const ROOT_NAME: &str = " names unit_test!, which the crate's mod.rs and its trees alone define, so a module that test_module! hands on can stand under a #[path]";
 
 static DECLARING: LazyLock<Regex> =
-    LazyLock::new(|| compiled(r"(?-u:\b(?:mod|test_module)\b|_unit_test\b)"));
+    LazyLock::new(|| compiled(r"(?-u:\b(?:mod|test_module)\b|unit_test\b)"));
 
 /// `stray` gives the refusal of the first token of `text` that declares a module, or can, outside `lines`, the
 /// items that [`lines`] reads there with `wraps` true: a `mod` that is the keyword of none of them, or the name
@@ -2117,7 +2118,7 @@ fn stray(tokens: &Tokens, text: &str, lines: &[Line]) -> Option<&'static str> {
 /// `lib.rs` alone names `mod.rs` there, in no build. Where it is false for each source, each file of `net` that
 /// a `path` loads stands on a way from `net/mod.rs`: from every other directory a plain `mod` leads further
 /// down alone.
-fn crosses(file: &str, lines: &[Line]) -> bool {
+fn crosses(source: &Path, file: &str, lines: &[Line]) -> Result<bool, Error> {
     let within = |file: &str| Path::new(file).starts_with("net");
     let leads = |line: &Line, joins: &str| {
         let values = line.paths.iter().flatten();
@@ -2128,8 +2129,8 @@ fn crosses(file: &str, lines: &[Line]) -> bool {
             within(&target) && !within(file) || top && !root
         })
     };
-    let mut scopes = scopes_in(file, true, lines).into_iter();
-    scopes.any(|(_, lines, joins, _)| lines.iter().any(|line| leads(line, &joins)))
+    let mut scopes = scopes_in(source, file, true, lines)?.into_iter();
+    Ok(scopes.any(|(_, lines, joins, _)| lines.iter().any(|line| leads(line, &joins))))
 }
 
 /// `unwalked` returns the refusal of the first source below `source` that takes the crate past the walk of
@@ -2175,31 +2176,53 @@ const ROOT_RULES: [&str; 3] = [
     "($($test:tt)*)=>{$($test)*};",
 ];
 
-/// `other_root_macro` is true where a name of `text`, one of [`ROOTS`], ends in `_unit_test` and stands neither
-/// at a definition with one of [`ROOT_RULES`] nor alone in a `use`. The `mod` that [`WRAPPER`] hands on goes
-/// through such a macro, whose rules could put a `path` on it.
-fn other_root_macro(tokens: &Tokens, text: &str) -> bool {
+/// `other_root_macro` gives the refusal of the first name of `text`, one of [`ROOTS`], that is `unit_test`, or
+/// that ends in `_unit_test` and stands neither at a definition with one of [`ROOT_RULES`] nor alone in a `use`.
+/// The `mod` that [`WRAPPER`] hands on goes through such macros, whose rules could put a `path` on it.
+fn other_root_macro(tokens: &Tokens, text: &str) -> Option<&'static str> {
     let all = tokens.entries();
     let is = |at: Option<usize>, expected: &str| {
         let entry = at.and_then(|at| all.get(at));
         entry.is_some_and(|entry| word(text, entry) == expected)
     };
-    let names = (0..all.len()).filter(|at| matches!(all[*at].kind(), Token::Ident { .. }));
-    let mut names = names.filter(|at| word(text, &all[*at]).ends_with("_unit_test"));
-    names.any(|name| {
+    let mut names = (0..all.len()).filter(|at| matches!(all[*at].kind(), Token::Ident { .. }));
+    names.find_map(|name| {
+        match unraw(word(text, &all[name])) {
+            "unit_test" => return Some(ROOT_NAME),
+            name if name.ends_with("_unit_test") => {}
+            _ => return None,
+        }
         let head = name.checked_sub(2);
         let head = head.filter(|head| is(Some(*head), "macro_rules"));
         let rules = head.and_then(|head| definition(all, head, text));
         let rules = rules.map(|(_, body)| spelled(tokens, text, body));
         let held = rules.is_some_and(|rules| ROOT_RULES.contains(&&*rules));
-        !held && !(is(name.checked_sub(1), "use") && is(Some(name + 1), ";"))
+        let used = is(name.checked_sub(1), "use") && is(Some(name + 1), ";");
+        (!held && !used).then_some(ROOT_MACRO)
+    })
+}
+
+/// `other_unit_test` gives the problem of the `unit_test!` in `text`, the crate's `mod.rs` at `path`, whose items
+/// are `lines`. A module with no nearer one hands the `mod` of a [`WRAPPER`] call to it, so the file holds one,
+/// which passes its tokens to `library_unit_test!` as they are, and no module stands ahead of it, where another
+/// macro could have the name.
+fn other_unit_test(path: &Path, text: &str, lines: &[Line]) -> Result<Option<Text>, Error> {
+    let shown = format!("{SOURCE}/mod.rs");
+    let definitions = unit_tests(path, text)?;
+    Ok(match root_marker(&shown, &definitions) {
+        Err(problem) => Some(problem),
+        Ok(marker) if marker.rules != handing("library_unit_test") => {
+            Some(misplaced(&shown, ELSEWHERE))
+        }
+        Ok(marker) => (lines.iter().any(|line| line.start < marker.start))
+            .then(|| text!(shown, " declares a module above its unit_test!")),
     })
 }
 
 /// `unread_modules` returns a problem for each source of the cache crate that declares a module where the check
 /// reads none: by a token that [`stray`] finds, by a `path` that [`crosses`] the border of `net`, or through a
-/// root macro of another form ([`other_root_macro`]). As [`unwalked`] does, it judges a tree that holds
-/// [`WRAPPER`]'s one definition.
+/// `unit_test!` or a root macro of another form ([`other_unit_test`], [`other_root_macro`]). As [`unwalked`]
+/// does, it judges a tree that holds [`WRAPPER`]'s one definition.
 fn unread_modules(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let source = loaded.top.join(SOURCE);
     let mut found = BTreeSet::new();
@@ -2217,9 +2240,12 @@ fn unread_modules(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 let lines = lines(&tokens, &text, None, true);
                 let file = path.strip_prefix(&source).unwrap_or(&path);
                 let file = file.to_string_lossy();
-                let border = crosses(&file, &lines).then_some(BORDER);
-                let root = ROOTS.split(' ').any(|root| root == file);
-                let root = (root && other_root_macro(&tokens, &text)).then_some(ROOT_MACRO);
+                let border = crosses(&source, &file, &lines)?.then_some(BORDER);
+                let root = ROOTS.split(' ').find(|root| *root == file);
+                let root = root.and_then(|_| other_root_macro(&tokens, &text));
+                if file == "mod.rs" {
+                    found.extend(other_unit_test(&path, &text, &lines)?);
+                }
                 let others = border.into_iter().chain(root);
                 let words = stray(&tokens, &text, &lines).into_iter().chain(others);
                 found.extend(words.map(|words| text!(SOURCE, "/", file.as_ref(), words)));
@@ -3745,6 +3771,46 @@ const SCOPE_VISITS: usize = 4096;
 const EXPANSIONS: usize = 65_536;
 const WALK_BYTES: usize = 1 << 26;
 
+/// `Walk` counts what a walk of inline modules takes: the scopes and the items of one file, and the bytes of
+/// the module paths that the whole walk builds.
+#[derive(Default)]
+struct Walk {
+    visits: usize,
+    expansions: usize,
+    bytes: usize,
+}
+
+impl Walk {
+    /// `visit` counts one more scope of `file` below `directory`, whose items are `lines` and whose paths take
+    /// `bytes` ([`copied`]). It is a fault that names the file where the walk passes a bound.
+    fn visit(
+        &mut self,
+        directory: &Path,
+        file: &str,
+        lines: &[Line],
+        bytes: usize,
+    ) -> Result<(), Error> {
+        let paths: usize = lines.iter().map(|line| line.paths.len()).sum();
+        self.visits += 1;
+        self.expansions = (self.expansions.saturating_add(lines.len())).saturating_add(paths);
+        self.bytes = self.bytes.saturating_add(bytes);
+        let over = if self.visits > SCOPE_VISITS {
+            format!(
+                "the path attributes of its inline modules give more than {SCOPE_VISITS} scopes to walk"
+            )
+        } else if self.expansions > EXPANSIONS {
+            format!(
+                "the scopes of its inline modules give more than {EXPANSIONS} mod items and paths to walk"
+            )
+        } else if self.bytes > WALK_BYTES {
+            format!("the walk of its tree builds more than {WALK_BYTES} bytes of module paths")
+        } else {
+            return Ok(());
+        };
+        Err(fault(format!("{}: {over}", directory.join(file).display())))
+    }
+}
+
 /// `copied` returns an upper bound on the bytes of the module paths that [`loads`] builds for one
 /// scope: the call records, each item's path below `named`, each `path` value joined to `joins`,
 /// and the default files of each item, with the copies of `file` beside them and the copies the
@@ -3793,7 +3859,7 @@ fn loads(directory: &Path, starts: Starts, parents: &mut Parents) -> Result<Load
     let mut found = Loads::default();
     let plain = |(file, named)| (file, named, false);
     let mut pending: Vec<_> = starts.into_iter().map(plain).collect();
-    let mut bytes = 0_usize;
+    let mut walk = Walk::default();
     while let Some((file, named, behind)) = pending.pop() {
         let place = (file.clone(), named.clone(), behind);
         if !stands(&directory.join(&file))? || !found.walked.insert(place) {
@@ -3806,33 +3872,13 @@ fn loads(directory: &Path, starts: Starts, parents: &mut Parents) -> Result<Load
         let own = beside(&file).to_owned();
         let top = (&items.lines[..], &items.call, &items.listed);
         let mut scopes = vec![(top, own, named, behind)];
-        let (mut visits, mut expansions) = (0_usize, 0_usize);
+        (walk.visits, walk.expansions) = (0, 0);
         while let Some(((lines, call, listed), joins, named, behind)) = scopes.pop() {
-            visits += 1;
-            if visits > SCOPE_VISITS {
-                return Err(fault(format!(
-                    "{}: the path attributes of its inline modules give more than {SCOPE_VISITS} scopes to walk",
-                    directory.join(&file).display()
-                )));
-            }
-            let paths: usize = lines.iter().map(|line| line.paths.len()).sum();
-            expansions = expansions.saturating_add(lines.len()).saturating_add(paths);
-            if expansions > EXPANSIONS {
-                return Err(fault(format!(
-                    "{}: the scopes of its inline modules give more than {EXPANSIONS} mod items and paths to walk",
-                    directory.join(&file).display()
-                )));
-            }
             let names: Vec<&str> = (call.iter().map(String::as_str))
                 .chain(listed.iter().copied())
                 .collect();
-            bytes = bytes.saturating_add(copied(lines, &names, &file, &joins, &named));
-            if bytes > WALK_BYTES {
-                return Err(fault(format!(
-                    "{}: the walk of its tree builds more than {WALK_BYTES} bytes of module paths",
-                    directory.join(&file).display()
-                )));
-            }
+            let bytes = copied(lines, &names, &file, &joins, &named);
+            walk.visit(directory, &file, lines, bytes)?;
             let calls = call
                 .iter()
                 .map(|name| (name.clone(), false))
@@ -3912,16 +3958,21 @@ impl Dropped {
     }
 }
 
+/// One scope of [`scopes_in`]: whether it is the top, its items, and the directories from which a `path` value
+/// and a file module load there.
+type Scope<'a> = (bool, &'a [Line], String, String);
+
 /// `scopes_in` gives each scope of `file` whose items are `lines`, the file's top and the body of each inline
-/// module: whether it is the top, its items, and the directories from which a `path` value and a file module
-/// load there. A file not named `mod.rs` loads from the directory of its stem where its name mounts it, and from
+/// module. A file not named `mod.rs` loads from the directory of its stem where its name mounts it, and from
 /// its own where `own` is true: where a `#[path]` can mount it, or where it can be a crate's root. A `#[path]`
-/// on an inline module at the top of a file counts from the file's own directory in each case.
+/// on an inline module at the top of a file counts from the file's own directory in each case. The bounds of
+/// [`Walk`] hold for the file, below `source`.
 fn scopes_in<'a>(
+    source: &Path,
     file: &str,
     own: bool,
     lines: &'a [Line],
-) -> Vec<(bool, &'a [Line], String, String)> {
+) -> Result<Vec<Scope<'a>>, Error> {
     let module = Path::new(file).file_name() == Some("mod.rs".as_ref());
     let bases = [
         (own || module).then(|| beside(file)),
@@ -3930,7 +3981,9 @@ fn scopes_in<'a>(
     let top = |base: &str| (true, lines, beside(file).to_owned(), base.to_owned());
     let mut pending: Vec<_> = bases.into_iter().flatten().map(top).collect();
     let mut found = Vec::new();
+    let mut walk = Walk::default();
     while let Some((top, lines, joins, base)) = pending.pop() {
+        walk.visit(source, file, lines, copied(lines, &[], file, &joins, &base))?;
         for line in lines.iter().filter(|line| !line.file) {
             let below = resolved(&base, unraw(&line.name)).unwrap_or_default();
             let paths = line.paths.iter().flatten();
@@ -3940,7 +3993,7 @@ fn scopes_in<'a>(
         }
         found.push((top, lines, joins, base));
     }
-    found
+    Ok(found)
 }
 
 /// `wraps_in` gives each declaration that a call of [`WRAPPER`] holds in `file` of `source`, in an inline
@@ -3954,7 +4007,7 @@ fn wraps_in(
 ) -> Result<Vec<(String, bool, Starts)>, Error> {
     let items = cached(source, Path::new(file), parents)?;
     let mut found: BTreeMap<(usize, String, bool), Starts> = BTreeMap::new();
-    for (top, lines, _, base) in scopes_in(file, own, &items.lines) {
+    for (top, lines, _, base) in scopes_in(source, file, own, &items.lines)? {
         for line in lines.iter().filter(|line| line.wrapped) {
             let name = unraw(&line.name);
             let below = resolved(&base, name).unwrap_or_default();
@@ -4030,7 +4083,7 @@ impl Loaded<'_> {
         let source = self.top.join(SOURCE);
         let mut parents = Parents::of(self)?;
         let (mut files, mut found) = (Vec::new(), Vec::new());
-        // The last component of each string behind the word `path`: a superset of the files that a `#[path]` mounts.
+        // The last component of each value that a `path` attribute installs in the crate's sources.
         let mut mounted = BTreeSet::new();
         let mut pending: Vec<PathBuf> = parents.wraps.then(|| source.clone()).into_iter().collect();
         while let Some(directory) = pending.pop() {
@@ -4040,10 +4093,10 @@ impl Loaded<'_> {
                 } else if rust_file(&path)
                     && let Ok(text) = read(&path)
                 {
-                    let words = text.match_indices("path");
-                    let values = words.filter_map(|(at, _)| text[at..].split('"').nth(1));
-                    let last = values.filter_map(|value| value.rsplit('/').next());
-                    mounted.extend(last.filter(|name| name.ends_with(".rs")).map(str::to_owned));
+                    // A `#[path]` whose value ends otherwise mounts no file that [`unwalked`] passes.
+                    if ["path", ".rs\""].iter().all(|word| text.contains(word)) {
+                        mounted.extend(mounted_names(&path, &text));
+                    }
                     if text.contains(WRAPPER) {
                         let file = path.strip_prefix(&source).unwrap_or(&path);
                         files.push(file.to_string_lossy().into_owned());
@@ -4858,8 +4911,9 @@ const DIRECT: &str = " holds a name that ends in _unit_test, as each root macro'
 const FORWARDED: &str = " names a root macro in the body of a macro other than unit_test!: a test that it hands on goes to that root macro's target, whatever the unit_test! in scope says";
 
 /// `names_root` gives the refusal of the file at `path`: [`DIRECT`] where an identifier ends in `_unit_test`,
-/// as the name of each root macro does, with no `$crate::` ahead of it, or is a `unit_test` with no `!` on
-/// either side of it, which neither defines nor calls that macro, as in an import that renames it, also in
+/// as the name of each root macro does, with no `$crate::` ahead of it, or is a `unit_test` that neither names
+/// a definition which [`definition`] reads nor heads a call outside another macro's arguments, as in an import
+/// that renames it or in the tokens of which a macro makes a definition, also in
 /// a file that defines the macro; and [`FORWARDED`] where a name behind `$crate::` stands outside the body of
 /// a `unit_test!` definition, the one form that [`unit_tests`] reads. A text that is no Rust is a fault in a
 /// `.rs` file alone, and groups that nest too deep are one in any file.
@@ -4873,24 +4927,24 @@ fn names_root(path: &Path) -> Result<Option<&'static str>, Error> {
     let tokens = tokens_of(path, &text).map_err(refused)?;
     let all = tokens.entries();
     let word_at = |at: usize| all.get(at).map_or("", |entry| word(&text, entry));
-    let bodies: Vec<Range<usize>> = (0..all.len())
+    let definitions: Vec<(usize, usize)> = (0..all.len())
         .filter(|at| word_at(*at) == "macro_rules")
         .filter_map(|at| definition(all, at, &text))
         .filter(|(name, _)| unraw(word_at(*name)) == "unit_test")
-        .map(|(_, body)| all[body].range())
         .collect();
     let mut forwarded = None;
     for at in (0..all.len()).filter(|at| matches!(all[*at].kind(), Token::Ident { .. })) {
         let name = unraw(word_at(at));
         let ahead = [3, 2, 1].map(|back| word_at(at.wrapping_sub(back)));
         let root = name.ends_with("_unit_test");
-        if root && ahead != ["$", "crate", "::"]
-            || name == "unit_test" && ahead[2] != "!" && word_at(at + 1) != "!"
-        {
+        let defined = || definitions.iter().any(|(name, _)| *name == at);
+        let called = || word_at(at + 1) == "!" && holder(all, at, &text) != Holder::Arguments;
+        if root && ahead != ["$", "crate", "::"] || name == "unit_test" && !defined() && !called() {
             return Ok(Some(DIRECT));
         }
         let start = all[at].range().start;
-        if root && !bodies.iter().any(|body| body.contains(&start)) {
+        let within = |(_, body): &(usize, usize)| all[*body].range().contains(&start);
+        if root && !definitions.iter().any(within) {
             forwarded = Some(FORWARDED);
         }
     }
