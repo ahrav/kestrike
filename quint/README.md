@@ -3839,7 +3839,13 @@ The model does not say: a purge by versions that writes at once, on
 already holds, which the code answers with its own removal; an interval
 bound above one, under which a key holds several intervals and a fold comes
 later; and the upload that a purge spares, which `fill` admits or refuses
-in one step.
+in one step. Two older steps of the code have no step here. The store of
+the model never gives back an older or weaker page, so the tenure that the
+code withdraws at a re-read page that blocks less than the known one, or at
+a committed write that would, is not shown. And an acknowledgment names a
+tenure, a key, a version and a write, with no asker: that a wire INVALIDATE
+joins the pair of its own session ahead of a pair under no asker is not
+said.
 
 ### Replay against the coverage client
 
@@ -6892,7 +6898,7 @@ against `Storage` and fed to that oracle as rows.
 | `UnitsConserved` | The free, reserved, resident and retired ledger terms equal the slot census and sum to the unit count. | P-N-15. |
 | `RemovalLegal` | An expiry removes only an unleased resident at or past its deadline, and an eviction only an unleased resident while no undeparted attempt is current. | `storage::expire` and `storage::evict` module documentation; the oracle's rules for an expiry before the deadline and an eviction while a fill is current. |
 | `ClosedAdmitsNothing` | After close no grant, reservation, receive, publication, hit or invalidation is acknowledged. | The `storage` module documentation of close; the oracle's rules for each operation after the cache closed. |
-| `SparedLiesAbove` | Behind an acknowledged INVALIDATE no resident and no current attempt of the key has a version at or below its high end. | The documentation of `Storage::invalidate_sparing` and of `Fencing::spares`. No obligation record states it. |
+| `SparedLiesAbove` | Behind an acknowledged INVALIDATE no resident and no current attempt of the key has a version at or below its high end. | The documentation of `Storage::invalidate_sparing` and of `Fencing::spares`; the record `purge-by-versions-spares-what-the-coverage-admits-model`. |
 
 [The keyops family](../crates/kestrike-tools/src/quint_check/keyops.rs) declares 84 cases. Every trace issues at
 most `SERIALS = 4` attempts and advances the clock at most `MAXT = 2`
@@ -6992,7 +6998,12 @@ hold one unit each, so `CleanReserve` stands for every space refusal
 only what lies above its high end, and says nothing of whether the coverage
 admits what it left; [the coverage model](#coverage-model) states that half.
 A refused INVALIDATE refunds the revoked upload's place in the index, which
-the model does not hold. These stay outside it,
+the model does not hold. The model's clock misses no time: a suspend, in
+which the clock of an entry's deadline stands still, has no step, so
+`NoServeAtDeadline` says nothing of a span that the host slept. The code
+ends the tenure at a suspend that its serving clock detects, which the
+tenure model's `observe` allows, and a shorter suspend ends nothing. These
+stay outside it,
 each with the Rust tests that check it: fill joins and their followers
 (`storage::join_tests`), fingerprint collisions (`storage::publish_tests`,
 `storage::lookup_tests`), multi-extent objects and the builder escrow
@@ -9093,10 +9104,11 @@ frame whose verdict is out stands in such a range; and a frame that fails its
 check, or that the window drops, leaves zeros.
 
 The finite instance is one request of three fragments through a window of
-two, under two manifests, `A` and `B`, of three fragments each, and a third,
-`Big`, above the GET's caps, on one wire slot whose next request is its GET
-alone. Each step is one call on the core, one owner frame or one of the
-owner's timers, and its event records what the call shows:
+two, under two manifests, `A` and `B`, of three fragments each, a third,
+`Big`, above the GET's caps, and under `stepEmpty` a fourth, `Empty`, of no
+fragment, on one wire slot whose next request is its GET alone. Each step
+is one call on the core, one owner frame or one of the owner's timers, and
+its event records what the call shows:
 
 - `poll` folds the released grant in and sends the one due frame: a live
   request's CANCEL, its GET until a fragment binds the manifest or its ACK
@@ -9152,6 +9164,15 @@ owner's timers, and its event records what the call shows:
 `step` is a caller that lends no memory and holds the fifteen choices it
 held. `stepInto` adds `copy` and `verdict`, and the cases of a lending caller
 search it.
+
+`empty` is a DATA frame of no fragment, the owner's answer to the GET of an
+object of no byte (`empty_due` of the serve core, `bound_empty` in
+`FetchCore::data`). Its manifest, `Empty`, counts no fragment. Where no
+manifest is bound the frame binds its own and decides `Complete` at once
+with nothing held, and the final ACK enters the kept record. Behind another
+manifest it is dropped, as a resend where the base has moved, and behind
+`Complete` it names the kept record. `stepEmpty` adds it to the choices of
+`step`.
 
 The model keeps the credit rule that decides when a grant raised by releases
 goes out by itself: the highest fragment received, the base and the grant
@@ -9231,7 +9252,7 @@ Abstractions:
 | `InWindow` | A held fragment lies at or above the fragments handed out and below the grant. |
 | `BoundManifest` | Nothing is held or handed out and the base stays at zero before a fragment bound the manifest; after it every held fragment and every fragment handed out names the bound manifest. |
 | `InOrder` | The fragments handed out are those below the receipt base, in order. |
-| `CompleteNeedsAll` | `Complete` follows a bound manifest and a base at the fragment count. |
+| `CompleteNeedsAll` | `Complete` follows a bound manifest and a base at that manifest's fragment count: three, and none for `Empty`. |
 | `ExposedIsIncomplete` | A miss, a pressure refusal or a failure is the outcome only when no fragment was handed out, and `Incomplete` only when one was. |
 | `SlotFreeAtOutcome` | `close` leaves a request live only while it is undecided or its CANCEL is due: no final ACK holds the slot. |
 | `ClosedOwesOneAck` | A retired request owes no CANCEL, no GET and no ACK of its own. The kept record stands behind `Complete` alone, and only until the slot's next GET is handed to the transport. |
@@ -9299,6 +9320,20 @@ from the write on (`CopiedHoldsItsManifest`);
 the window holds its fragment (`GoodRangeStays`); and
 `window-mutant-one-range-lent-to-two-frames`, two frames checked together
 that both take the range they name (`CopiedHoldsItsManifest`).
+
+Seven cases are of an object of no byte. `window-safety-empty` checks
+`safety` under `stepEmpty` at `BOUND = 16` and holds 8,772,982 distinct
+states. Three witnesses under `stepEmpty` reach a frame of no fragment that
+completes the request with the kept record owing its ACK, one that is
+dropped behind another manifest, and a second one that names the kept
+record. `window-run-empty` checks the GET, the frame that completes, a
+second frame and the final ACK that reaches the owner.
+`window-mutant-empty-frame-completes-a-bound-request`, a frame of no
+fragment that completes a request whose manifest a fragment bound, ends in
+a violation of `CompleteNeedsAll`. The model does not say that a DATA frame
+is dropped while the request's first GET is still due, with or without a
+fragment, and it holds no empty frame whose body a caller's memory takes,
+since such a frame has no body.
 
 These are finite checks at the stated bounds; no refinement mapping to the
 implementation is claimed, and no trace of the model is replayed against the
