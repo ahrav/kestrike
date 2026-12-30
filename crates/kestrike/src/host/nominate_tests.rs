@@ -484,19 +484,25 @@ fn a_census_refusal_ends_the_nomination_with_its_error_and_no_further_write() {
 /// standby is A itself, the third row's standby holds another volume, and the fourth row's records hold
 /// C's attach. A nomination that took its own instance for an unlisted owner, or that went on for the host
 /// the record names owner, ends with the attach record's refusal, which names no owner; one that read
-/// neither the record's volume nor its entries writes its attach record in the last two rows.
+/// neither the record's volume nor its entries writes its attach record in the third and fourth rows.
+/// The last row's shard record states the reach of one instance, as a seed over a mapping of a single
+/// reach states it, under the owner and the volume of the pair: the nomination ends at its first step,
+/// the attach record, which the reconciler refuses for such a record behind its two reads, and the line
+/// names that refusal. A nomination that took that refusal for a record written goes on to its wait.
 #[test]
 fn records_that_do_not_show_the_pair_end_the_nomination_ahead_of_its_first_write() {
+    use crate::failover::records::Reach;
     use crate::failover::records::VolumeId;
-    use crate::failover::takeover::tests::holder_on;
+    use crate::failover::takeover::tests::{holder_on, rewrite};
     let d_alone = |host: Host| (host == d_host()).then(|| instance_of(host));
     let other = VolumeId::new("vol-0fedcba9876543210").expect("a volume ID");
     let elsewhere = holder_on(other, d_host(), instance_of(d_host()));
-    let rows: [(&str, Lookup<'_>, crate::failover::poll::Holder); 4] = [
+    let rows: [(&str, Lookup<'_>, crate::failover::poll::Holder); 5] = [
         ("an unlisted owner", &d_alone, holder_of(d_host())),
         ("the standby's own host", &listed, holder_of(owner_host())),
         ("another active volume", &listed, elsewhere),
         ("a third host's live entry", &listed, holder_of(d_host())),
+        ("a shard of single reach", &listed, holder_of(d_host())),
     ];
     let mut wrong = Vec::new();
     for (row, instance, holder) in rows {
@@ -504,6 +510,14 @@ fn records_that_do_not_show_the_pair_end_the_nomination_ahead_of_its_first_write
         let bounds = bounds_of(limits());
         if row == "a third host's live entry" {
             third_attaches(&store);
+        }
+        if row == "a shard of single reach" {
+            let single = |record| ShardRecord {
+                reach: Reach::Instance,
+                spare: None,
+                ..record
+            };
+            rewrite(&store, single);
         }
         let traced = Recorder::new(&store);
         let named = Standby {
@@ -515,6 +529,9 @@ fn records_that_do_not_show_the_pair_end_the_nomination_ahead_of_its_first_write
         let refused = match (row, &ended) {
             ("another active volume", Err(Unnominated::Volume(active))) => *active == volume_id(),
             ("a third host's live entry", Err(Unnominated::Third(third))) => *third == c_host(),
+            ("a shard of single reach", Err(refused @ Unnominated::Attach(_))) => {
+                refused.to_string() == "the standby's attach record: SingleReach"
+            }
             ("an unlisted owner" | "the standby's own host", Err(Unnominated::Owner(owner))) => {
                 *owner == owner_host()
             }
