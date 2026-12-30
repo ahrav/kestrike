@@ -145,6 +145,7 @@ pub mod panic_note;
 pub mod plan;
 #[cfg(any(test, kestrike_lab))]
 mod provision;
+pub mod range_serves;
 pub mod range_tenure;
 pub mod ranges;
 pub mod recover;
@@ -158,6 +159,7 @@ mod supervise_kani;
 #[cfg(any(test, kani))]
 mod supervise_rules;
 pub mod time_namespace;
+pub mod turns;
 
 pub use crate::net::serving::StopWord;
 pub use agent::Agent;

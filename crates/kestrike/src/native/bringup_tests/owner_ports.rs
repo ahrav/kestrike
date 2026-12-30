@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use super::*;
 use crate::host::plan::Hosted;
-use crate::host::several::{Ported, Ports, Serial, ported};
+use crate::host::several::{Lends, Ported, Ports, Serial, ported};
 use crate::native::bringup::{OwnerPorts, PortOf, PortRefused, Raised, Shared, Why};
 use crate::native::mock::MockPort;
 use crate::native::registration::DeviceStopped;
@@ -32,7 +32,7 @@ const OWN_DOWN: [ReleaseStage; 5] = [
     ReleaseStage::PayloadPool,
 ];
 
-fn record(slot: u8, owner: u8) -> Mappings {
+pub(crate) fn record(slot: u8, owner: u8) -> Mappings {
     let mut record = mappings(false);
     let eni = &mut record.eni.as_mut().unwrap().eni;
     eni.bdf = format!("0000:{slot:02x}:0{owner}.0");
@@ -51,7 +51,7 @@ struct Told {
     lcore: bool,
 }
 
-struct Rigged<'e> {
+pub(crate) struct Rigged<'e> {
     shared: Shared<'e>,
     records: &'e [Mappings],
     config: DataplaneConfig<'e>,
@@ -91,7 +91,7 @@ impl<'e> Rigged<'e> {
     }
 }
 
-struct Up<'e, 't> {
+pub(crate) struct Up<'e, 't> {
     raised: Raised<'e, 't, Scripted>,
     wire: Rc<RefCell<MockPort>>,
 }
@@ -116,6 +116,13 @@ impl<'e> Ports<TestPlatform> for Rigged<'e> {
         script
             .sized
             .set(Some((self.config.receive, self.config.reserve)));
+        let DataplaneConfig {
+            descriptors,
+            batch,
+            recovery,
+            ..
+        } = self.config;
+        script.lending.set(Some((descriptors, batch, recovery)));
         let wire = Rc::new(RefCell::new(MockPort::open()));
         *script.wire.borrow_mut() = Some(Rc::clone(&wire));
         let (acts, pause) = (Arc::clone(&self.acts), Arc::clone(&self.pause));
@@ -136,7 +143,34 @@ impl<'e> Ports<TestPlatform> for Rigged<'e> {
     }
 }
 
-fn registered<'a>(
+impl<'e> Lends<'e, TestPlatform> for Rigged<'e> {
+    fn lend<'t, X, R>(
+        &self,
+        up: &mut Up<'e, 't>,
+        places: (&BufferArena<TestPlatform>, &ArenaRegistration<'t>),
+        budget: &mut EngineBudget,
+        beside: &mut X,
+        body: impl for<'b> FnOnce(
+            Dataplane<'b, 'e, TestPlatform>,
+            &'b mut X,
+        ) -> (Option<Returned<'b, 'e>>, R),
+    ) -> Result<R, PortRefused> {
+        up.raised.lend(places, budget, beside, body)
+    }
+}
+
+pub(crate) fn cards<'e>(
+    env: &'e Registrations,
+    records: &'e [Mappings],
+    config: DataplaneConfig<'e>,
+) -> Rigged<'e> {
+    Rigged {
+        config,
+        ..Rigged::new(env, records)
+    }
+}
+
+pub(crate) fn registered<'a>(
     env: &'a Registrations,
     arena: &'a BufferArena<TestPlatform>,
 ) -> ArenaRegistration<'a> {
@@ -235,12 +269,15 @@ fn tenure<'t>(
         serial,
         |up: &mut Up<'_, 't>, registration, budget| {
             let wire = Rc::clone(&up.wire);
-            let lent = up
-                .raised
-                .lend(arena, registration, budget, |mut dataplane| {
+            let lent = up.raised.lend(
+                (arena, registration),
+                budget,
+                &mut (),
+                |mut dataplane, ()| {
                     serve(&mut |word| exchanged(record, &mut dataplane, &wire, word));
                     (Some(Returned::Transport(dataplane.transport)), ())
-                });
+                },
+            );
             lent.expect("a raised port lends its transport");
         },
     )
@@ -316,9 +353,10 @@ fn counted<'t>(
         serial,
         |up: &mut Up<'_, 't>, registration, budget| {
             up.wire.borrow_mut().egress = Some(Arc::new(move || Some(100 + owner as u64)));
+            let places = (arena, &*registration);
             let lent = up
                 .raised
-                .lend(arena, registration, budget, |mut dataplane| {
+                .lend(places, budget, &mut (), |mut dataplane, ()| {
                     let hosted = Hosted::read_at_once(
                         ScriptedClock::trusted(),
                         TestPlatform::heap(4096),
@@ -718,7 +756,8 @@ fn a_body_that_hands_no_port_back_ends_on_the_proof_that_the_dropped_port_left_o
             &serial,
             |up: &mut Up<'_, '_>, registration, budget| {
                 let mut lend = || {
-                    up.raised.lend(&arena, registration, budget, |dataplane| {
+                    let places = (&arena, &*registration);
+                    up.raised.lend(places, budget, &mut (), |dataplane, ()| {
                         drop(dataplane.transport);
                         (None, ())
                     })

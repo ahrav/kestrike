@@ -26,7 +26,8 @@ use crate::bind::{
 use crate::failover::records::delta_blocks;
 use crate::failover::report::Ended;
 use crate::native::{
-    ArenaRegistration, DeviceStopped, RegistrationError, Retained, Unregistered, Watchdog,
+    ArenaRegistration, Dataplane, DeviceStopped, RegistrationError, Retained, Returned,
+    Unregistered, Watchdog,
 };
 use crate::storage::device::{Native, serves_kind};
 use crate::storage::{
@@ -588,6 +589,23 @@ pub trait Ports<P: Platform>: Sync {
         up: Self::Up<'t>,
         registration: &mut ArenaRegistration<'t>,
     ) -> bool;
+}
+
+/// [`Lends`] scopes access to an owner's raised port to the body of [`Lends::lend`].
+pub trait Lends<'e, P: Platform>: Ports<P> {
+    /// `lend` passes the [`Dataplane`] for `up` to `body`.
+    ///
+    /// # Errors
+    ///
+    /// If `lend` cannot provide the [`Dataplane`] for `up`, it returns `Err(Self::Refusal)` before calling `body`.
+    fn lend<'t, X, R>(
+        &self,
+        up: &mut Self::Up<'t>,
+        places: (&BufferArena<P>, &ArenaRegistration<'t>),
+        budget: &mut EngineBudget,
+        beside: &mut X,
+        body: impl for<'b> FnOnce(Dataplane<'b, 'e, P>, &'b mut X) -> (Option<Returned<'b, 'e>>, R),
+    ) -> Result<R, Self::Refusal>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

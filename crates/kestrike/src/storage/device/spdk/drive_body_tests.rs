@@ -1379,6 +1379,7 @@ impl crate::host::several::Serves<TestPlatform, Scripted, Leased> for Waits {
 
     fn serve<'l, 't>(
         &self,
+        _: &Leased,
         frame: crate::host::several::Frame<
             'l,
             '_,

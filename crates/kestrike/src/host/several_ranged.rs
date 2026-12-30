@@ -27,7 +27,7 @@ use crate::storage::{
     QuiesceStatus, Seat, SpdkDisk, Storage, Turn, ValidatedBufferConfig,
 };
 
-use crate::host::range_tenure::Devices;
+use crate::host::range_tenure::{Devices, Place, Stuck};
 use crate::native::{Burst, EnaPort};
 
 pub trait Frames: Sync {
@@ -82,6 +82,7 @@ pub trait Serves<P: Platform, N: Native, Q: Ports<P>>: Sync {
 
     fn serve<'l, 't>(
         &self,
+        ports: &Q,
         frame: Frame<'l, '_, 't, P, N, Q::Up<'t>>,
     ) -> Tenure<Self::Client, Self::Returned<'l>>;
 }
@@ -238,10 +239,11 @@ where
             return unserved(Ended::Fault);
         }
         let serial = &self.serial;
+        let ports = self.parts.ports;
         let serve = |port: &mut Q::Up<'t>,
                      registration: &mut ArenaRegistration<'t>,
                      budget: &mut EngineBudget| {
-            self.parts.serves.serve(Frame {
+            let frame = Frame {
                 owner,
                 config: &planned.config,
                 plan: &plan,
@@ -259,9 +261,9 @@ where
                 report,
                 panics,
                 serial,
-            })
+            };
+            self.parts.serves.serve(ports, frame)
         };
-        let ports = self.parts.ports;
         self.port_out(owner, true);
         let ported = ported(
             ports,
@@ -700,6 +702,40 @@ impl<'f, 'l, N: Native> Lending<'f, 'l, N> {
     pub fn take(&self) -> Option<Leased<'l, N>> {
         self.leased.take()
     }
+
+    pub fn holds(&self) -> bool {
+        let leased = self.leased.take();
+        let holds = leased.is_some();
+        self.leased.set(leased);
+        holds
+    }
+
+    pub fn given_up(&self) -> (Option<DeviceStopped>, Vec<Stuck>) {
+        let Some(leased) = self.take() else {
+            return (None, Vec::new());
+        };
+        let place = Place::Driver;
+        match halted(leased.into_disk(), self.now_us, self.pause) {
+            Ok(proof) => (Some(proof), Vec::new()),
+            Err(cause) => {
+                let cause = Some(cause);
+                (None, vec![Stuck { place, cause }])
+            }
+        }
+    }
+}
+
+fn halted<N: Native>(
+    mut disk: SpdkDisk<'_, N, Lent>,
+    now_us: &dyn Fn() -> u64,
+    pause: &dyn Fn(),
+) -> Result<DeviceStopped, String> {
+    stopped(&mut disk, now_us, pause).ok_or_else(|| {
+        format!(
+            "the device proved no stop within {} s",
+            STOP_BOUND_US / 1_000_000
+        )
+    })
 }
 
 impl<'l, 'b, 'e, N: Native> Devices<SpdkDisk<'l, N, Lent>, Burst<'b, EnaPort<'e>>>
@@ -723,13 +759,8 @@ impl<'l, 'b, 'e, N: Native> Devices<SpdkDisk<'l, N, Lent>, Burst<'b, EnaPort<'e>
         (self.pause)();
     }
 
-    fn driver(&self, mut disk: SpdkDisk<'l, N, Lent>) -> Result<DeviceStopped, String> {
-        stopped(&mut disk, self.now_us, self.pause).ok_or_else(|| {
-            format!(
-                "the device proved no stop within {} s",
-                STOP_BOUND_US / 1_000_000
-            )
-        })
+    fn driver(&self, disk: SpdkDisk<'l, N, Lent>) -> Result<DeviceStopped, String> {
+        halted(disk, self.now_us, self.pause)
     }
 
     fn unconnected(&self) -> Option<SpdkDisk<'l, N, Lent>> {

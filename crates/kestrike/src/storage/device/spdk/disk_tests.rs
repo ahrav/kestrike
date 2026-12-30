@@ -371,6 +371,20 @@ pub(crate) fn scripted_medium() {
     SCRIPT.with_borrow_mut(|script| script.medium = true);
 }
 
+pub(crate) type Sectors = BTreeMap<u64, Vec<u8>>;
+
+pub(crate) fn scripted_range(media: Sectors, sector: usize) {
+    SCRIPT.with_borrow_mut(|script| {
+        (script.medium, script.media, script.attached_sector) = (true, media, Some(sector));
+        script.registers.clear();
+        script.registers.resize(1 << 12, ready_masks());
+    });
+}
+
+pub(crate) fn scripted_media() -> Sectors {
+    SCRIPT.with_borrow_mut(|script| std::mem::take(&mut script.media))
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Notices {
     pub(super) served: u32,

@@ -1901,6 +1901,10 @@ impl Plan {
         self.checks.asked
     }
 
+    pub fn recovery_set(&self) -> CpuSet {
+        self.storage.volume().recovery.cpus
+    }
+
     /// Recovery runs on the CPUs in `recovery`. For `Some(n)`, the plan places storage and the arena on node `n`.
     pub fn seated(
         mut self,

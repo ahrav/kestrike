@@ -190,7 +190,7 @@
 mod arena_pool_charge_tests;
 mod bringup;
 #[cfg(test)]
-mod bringup_tests;
+pub(crate) mod bringup_tests;
 mod burst;
 #[cfg(test)]
 mod burst_poison_tests;

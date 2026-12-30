@@ -2351,7 +2351,7 @@ fn owner_client<'l>(
 pub struct RangesStore<'l> {
     store: Shared,
     owners: u8,
-    _root: std::marker::PhantomData<&'l OwnerLock>,
+    _root: std::marker::PhantomData<&'l ()>,
 }
 
 #[cfg(kestrike_lab)]
