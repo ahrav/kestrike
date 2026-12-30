@@ -142,7 +142,7 @@ fn on(file: &File, own: libc::c_long) -> bool {
 }
 
 /// `base` returns the directory `root`, held by a descriptor that is open for no data, with its mount id, where `root` is no mount root or stands on a file system of the type `own`. The caller keeps the descriptor until it has compared that id with another entry's: the open descriptor holds the root's mount in place, so the id names that mount for as long.
-fn base(root: &Path, own: libc::c_long) -> Option<(File, u64)> {
+pub(crate) fn base(root: &Path, own: libc::c_long) -> Option<(File, u64)> {
     let flags = libc::O_PATH | libc::O_DIRECTORY;
     let root = (OpenOptions::new().read(true).custom_flags(flags).open(root)).ok()?;
     let (base, mounted) = mount(&root)?;
@@ -175,12 +175,21 @@ fn shown_where(
     let Some(file) = opened(path)? else {
         return Ok(None);
     };
+    shown_on(base, file, limit, admits).map(Some)
+}
+
+/// The bytes of the open regular file `file`, `limit` of them at most, where it stands on the mount `base` and `admits` it: the comparison of the two mounts and the bounded read of [`shown_or_absent`], for a caller that holds the root by [`base`] across the call and opened the entry itself.
+pub(crate) fn shown_on(
+    base: u64,
+    file: File,
+    limit: usize,
+    admits: impl FnOnce(&File) -> bool,
+) -> io::Result<Vec<u8>> {
+    let unshown = |why: &str| io::Error::other(why.to_owned());
     if mount(&file).map(|(id, _)| id) != Some(base) || !admits(&file) {
         return Err(unshown("the entry is on another mount than its root"));
     }
-    let read = within(file, limit);
-    read.map(Some)
-        .ok_or_else(|| unshown("the entry is past its bound or did not read"))
+    within(file, limit).ok_or_else(|| unshown("the entry is past its bound or did not read"))
 }
 
 pub(crate) fn shown_directory(sys: &Path, dir: &Path) -> io::Result<()> {
@@ -195,6 +204,11 @@ fn sys_directory(sys: &Path, dir: &Path) -> io::Result<File> {
 pub(crate) fn held_directory(root: &Path, own: libc::c_long, dir: &Path) -> io::Result<File> {
     let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
     let opened = (OpenOptions::new().read(true).custom_flags(flags)).open(dir)?;
+    held_on(root, own, opened)
+}
+
+/// `held_on` returns the open directory `opened` where it stands on the mount of `root`, a root that [`base`] admits for the file system type `own`: the comparison of [`held_directory`], for a caller that opened the directory itself.
+pub(crate) fn held_on(root: &Path, own: libc::c_long, opened: File) -> io::Result<File> {
     let found = base(root, own).zip(mount(&opened));
     match found.is_some_and(|((_held, base), (id, _))| base == id) {
         true => Ok(opened),

@@ -3164,6 +3164,12 @@ pub(crate) fn posture_refused(host: &Host, early: bool) -> Option<String> {
     })
 }
 
+/// [`posture_refused`] under the allowance. The crate's reader takes no root of the descriptor alias from the cell, so `_alias` changes no answer.
+#[cfg(test)]
+pub(crate) fn posture_through(host: &Host, _alias: &Path) -> Option<String> {
+    posture_refused(host, true)
+}
+
 /// The config a bind step is asked at a table of `depth` for `pairs` queue pairs: the queue depth that `queue_depth` of `cell/device.rs` gives, with `pairs`, or the harness's own count of pairs for `None`, and with no report of a slow command registered.
 pub(crate) fn asked_of(depth: u16, pairs: Option<u32>) -> SpdkConfig {
     SpdkConfig {

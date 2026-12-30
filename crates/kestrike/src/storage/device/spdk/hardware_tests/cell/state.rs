@@ -558,30 +558,42 @@ pub(crate) fn opened(
     Ok(Some((file, bytes)))
 }
 
-/// `unfollowed` pins `dir/name` with `O_PATH | O_NOFOLLOW` and reads the entry's type on the pin. It returns
-/// `ELOOP` for a symbolic link. For a regular file it returns a read-only open made through the pin's
-/// `/proc/thread-self/fd` path. For every other type it returns the pin, whose `metadata` answers and whose
-/// reads fail with `EBADF`. Only regular files receive a data open.
+/// The root under which a thread opens a descriptor it holds again, by the descriptor's number.
+pub(crate) const ALIAS: &str = "/proc/thread-self/fd";
+
+/// `unfollowed` pins `dir/name` with `O_PATH | O_NOFOLLOW` and hands the pin to [`reopened`] under [`ALIAS`]. It
+/// returns `Ok(None)` where the open of the pin reports `NotFound`, which the path gives for a missing last name and
+/// for a missing name further up alike: a caller that has to tell an entry of a directory it holds from an absent
+/// one looks the name up through that directory's descriptor and hands the pin to [`reopened`] itself.
 pub(crate) fn unfollowed(dir: &Path, name: &str) -> io::Result<Option<fs::File>> {
-    use std::os::fd::AsRawFd;
     let pin = libc::O_PATH | libc::O_NOFOLLOW;
     let pinned = match (OpenOptions::new().read(true).custom_flags(pin)).open(dir.join(name)) {
         Ok(pinned) => pinned,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
+    reopened(pinned, name, Path::new(ALIAS)).map(Some)
+}
+
+/// `reopened` reads the type of the entry that `pinned` pins, a descriptor opened with `O_PATH | O_NOFOLLOW`. It
+/// returns `ELOOP` for a symbolic link. For a regular file it returns a read-only open made through the pin's path
+/// under `alias`, the root of the descriptor alias, and only where that open is the pinned file by device and
+/// inode; an open that fails there is an error, whatever its kind. For every other type it returns the pin, whose
+/// `metadata` answers and whose reads fail with `EBADF`. Only regular files receive a data open.
+pub(crate) fn reopened(pinned: fs::File, name: &str, alias: &Path) -> io::Result<fs::File> {
+    use std::os::fd::AsRawFd;
     let entry = pinned.metadata()?;
     if entry.file_type().is_symlink() {
         return Err(io::Error::from_raw_os_error(libc::ELOOP));
     }
     if !entry.is_file() {
-        return Ok(Some(pinned));
+        return Ok(pinned);
     }
-    let through = format!("/proc/thread-self/fd/{}", pinned.as_raw_fd());
+    let through = alias.join(pinned.as_raw_fd().to_string());
     let file = (OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK)).open(through)?;
     let opened = file.metadata()?;
     match (opened.dev(), opened.ino()) == (entry.dev(), entry.ino()) {
-        true => Ok(Some(file)),
+        true => Ok(file),
         false => Err(io::Error::other(format!(
             "{name} opened as another file than the entry pinned"
         ))),
