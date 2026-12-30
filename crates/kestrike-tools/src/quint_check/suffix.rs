@@ -343,6 +343,17 @@ const SUFFIX_REPLAYED: &str = concat!(
     "and base.map(r => r.id) == Set(1) and recovered.map(r => r.id) == Set(2) and excludedIds == Set(1)"
 );
 
+/// X's checkpoint is the exit's own publish at cut 1, and X's REMOVE is sealed above it in block 1 and pending.
+const DRAIN_PUBLISHED: &[&str] = &[
+    FILL_X,
+    "seal",
+    COMPLETE,
+    "stopFills",
+    "publish",
+    EVICT_X,
+    "seal",
+];
+
 #[rustfmt::skip]
 const CERTIFIED_BEHIND_STOP: &[&str] = &[FILL_X, "seal", COMPLETE, "certify", FILL_Y, "seal", "extend", COMPLETE,
     "stopFills", "publish", EVICT_X, "seal", "stopMutations", COMPLETE, "certify"];
@@ -352,7 +363,7 @@ const HANDOFF_RUNS: &[(&str, Recipe, &str)] = &[
      r#"ev == "handoffRecover" and recovered == prior._1 and recovered.size() == 1 and recovered.forall(r => r.key == 2) and not(damage) and excludedIds == Set(1)"#),
     ("handoffCutDamageReported", &[DRAINED, &["transfer", "corrupt(2)", "recover"]],
      r#"ev == "handoffRecover" and damage and recovered != prior._1"#),
-    ("handoffLostDuringDrain", &[&[FILL_X, "seal", COMPLETE, "stopFills", "publish", EVICT_X, "seal", "lose", "recover"]],
+    ("handoffLostDuringDrain", &[DRAIN_PUBLISHED, &["lose", "recover"]],
      r#"ev == "recover" and recovered.size() == 1 and recovered.forall(r => r.key == 1)"#),
     ("handoffResumeAdmitsFill", &[&["stopFills", "resumeDrain", FILL_X]],
      r#"ev == "fill" and phase == "serving" and open.length() == 1"#),
@@ -477,6 +488,9 @@ const HANDOFF_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
     ("transfer-drops-chain", "TransferKeepsRecord",
      &[DRAIN_ROOT, &["fill(2, 2, true)", "seal", "publish", "lose", "recover"], STOPPED, &["transfer"]], DROPS_CHAIN),
     ("certify-moves-sealed-cut", "TransferKeepsRecord", &[CERTIFIED_BEHIND_STOP], CERTIFY_MOVES_SEALED_CUT),
+    ("drain-loss-drop-without-damage", "DrainLossAccountsDamage", &[DRAIN_PUBLISHED, &["lose", "fallBack"]],
+     &[(r#"named, damaged, tick("fallBack")"#, r#"named, tick("fallBack")"#)]),
+    ("drain-loss-with-open-block", "DrainLossAccountsDamage", &[UNSEALED, &["lose", "recover"]], &[SEALS_OPEN]),
 ];
 
 const CHAIN: &str = "suffix-chain-";
@@ -620,6 +634,16 @@ const COMMAND_RUNS: &[(&str, Recipe, &str)] = &[
              "and blockAt(1).command == 0 and chain[0].certified == 0 and before.size() == 1 and gone == Set(1, 2)")),
 ];
 
+/// A fault damages X's certified REMOVE and the host is lost behind the exit's own publish: the successor drops the
+/// record, and the next incarnation opens cold.
+#[rustfmt::skip]
+const DRAIN_LOSS_RUNS: &[(&str, Recipe, &str)] = &[
+    ("handoffLostDuringDrainDamaged",
+     &[DRAIN_PUBLISHED, &[COMPLETE, "certify", "corrupt(1)", "lose", "fallBack", "recover"]],
+     concat!(r#"ev == "coldOpen" and recovered == Set() and live == Set() and not(named) "#,
+             r#"and drainLoss.phase == "published""#)),
+];
+
 const RING_TURNS: usize = 7;
 const RING_WITNESSES: &[&str] = &["witnessTurned", "witnessSettledRaise"];
 
@@ -637,6 +661,7 @@ const HANDOFF_WITNESSES: &[&str] = &[
     "witnessHandoffRecovered",
     "witnessHandoffDamage",
     "witnessHandoffSuffixReplayed",
+    "witnessDrainLostDamaged",
 ];
 
 const CLOSED: &str = "suffix-closed-";
@@ -889,7 +914,7 @@ fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     closed_cases(&mut cases)?;
     cases.extend(attempt::cases()?);
     ring_cases(&mut cases)?;
-    for &(name, recipe, outcome) in COMMAND_RUNS {
+    for &(name, recipe, outcome) in COMMAND_RUNS.iter().chain(DRAIN_LOSS_RUNS) {
         cases.extend(run_cases(name, &recipe.concat(), outcome, &[])?);
     }
     let replay = CaseFields {

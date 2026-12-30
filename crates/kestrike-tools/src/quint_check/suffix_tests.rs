@@ -352,6 +352,33 @@ const KEPT_RECORD_CASES: &[Further] = &[
     ),
 ];
 
+/// The cases of a host loss inside the drain: the witness behind the drain's root, the two mutants, and the run with
+/// its twin. The last member of a row is the lines of the model that the case changes.
+const DRAIN_LOSS_CASES: &[Further] = &[
+    ("handoff-reach-witnessDrainLostDamaged", "unreached", 5, &[]),
+    (
+        "mutant-drain-loss-drop-without-damage",
+        "DrainLossAccountsDamage",
+        10,
+        &[
+            r#"Set("lost", "transferred").contains(phase), named, tick("fallBack"), phase' = "dropped","#,
+        ],
+    ),
+    (
+        "mutant-drain-loss-with-open-block",
+        "DrainLossAccountsDamage",
+        11,
+        &["val sealed = true"],
+    ),
+    ("run-handoffLostDuringDrainDamaged", "runSafety", 0, &[]),
+    (
+        "run-handoffLostDuringDrainDamaged-reached",
+        "unreached",
+        14,
+        &[],
+    ),
+];
+
 fn changed(tree: &str, copy: &str) -> Vec<String> {
     assert_eq!(tree.lines().count(), copy.lines().count());
     let differs = tree
@@ -582,6 +609,91 @@ fn each_kept_record_case_writes_one_member_of_the_record_otherwise_and_keeps_eve
             .expect(name);
         let line = line.trim().replacen("sameRecord", &written.join(", "), 1);
         assert_eq!(changed(&whole, text), [line], "{name}");
+    }
+}
+
+#[test]
+fn each_drain_loss_case_loses_the_host_ahead_of_the_transfer_over_the_model_with_its_one_edit() {
+    let whole = standing();
+    let found = further("suffix-");
+    let found: Vec<_> = found
+        .iter()
+        .filter(|(f, ..)| {
+            f.name.contains("drain-loss")
+                || f.name.contains("DrainLost")
+                || f.name.contains("DuringDrainDamaged")
+        })
+        .collect();
+    assert_eq!(found.len(), DRAIN_LOSS_CASES.len());
+    // The exit's own publish cuts at LSN 1, and X's REMOVE is sealed in block 1 and pending.
+    let completed = "nondet b = pending.oneOf() complete(b)";
+    let evicted = "nondet r = live.filter(x => x.key == 1).oneOf() evict(r)";
+    let published = [
+        "fill(1, 1, false)",
+        "seal",
+        completed,
+        "stopFills",
+        "publish",
+        evicted,
+        "seal",
+    ];
+    let damaged = [
+        completed,
+        "certify",
+        "corrupt(1)",
+        "lose",
+        "fallBack",
+        "recover",
+    ];
+    let unsealed = [
+        "fill(1, 1, false)",
+        "seal",
+        completed,
+        "certify",
+        "stopFills",
+        "publish",
+        evicted,
+        "stopMutations",
+        "lose",
+        "recover",
+    ];
+    let outcome = r#"ev == "coldOpen" and recovered == Set() and live == Set() and not(named) and drainLoss.phase == "published""#;
+    for ((f, texts, argv, states), &(name, invariant, count, lines)) in
+        found.into_iter().zip(DRAIN_LOSS_CASES)
+    {
+        assert_eq!(f.name, format!("suffix-{name}"));
+        assert_eq!(f.invariant.as_deref(), Some(invariant), "{name}");
+        assert_eq!(*states, count, "{name}");
+        assert_eq!(*argv, searched(f), "{name}");
+        let [(model, text), (_, frame)] = &texts[..] else {
+            panic!("{name}: two texts")
+        };
+        assert_eq!(model, "suffix.qnt", "{name}");
+        assert_eq!(changed(&whole, text), lines, "{name}");
+        let (recipe, judged) = match name {
+            "handoff-reach-witnessDrainLostDamaged" => {
+                assert!(frame.contains("all { turn >= 4, drainStep }"), "{frame}");
+                (
+                    Vec::new(),
+                    "val unreached = not(witnessDrainLostDamaged)\n".into(),
+                )
+            }
+            "mutant-drain-loss-drop-without-damage" => (
+                [&published[..], &["lose", "fallBack"]].concat(),
+                String::new(),
+            ),
+            "mutant-drain-loss-with-open-block" => (unsealed.to_vec(), String::new()),
+            "run-handoffLostDuringDrainDamaged" => (
+                [&published[..], &damaged].concat(),
+                format!("val runSafety = safety and (turn == 13 implies ({outcome}))\n"),
+            ),
+            _ => (
+                [&published[..], &damaged].concat(),
+                format!("val unreached = not(turn == 13 and ({outcome}))\n"),
+            ),
+        };
+        assert_eq!(f.recipe, recipe, "{name}");
+        assert!(frame.contains(&judged), "{name}: {frame}");
     }
 }
 
@@ -1097,7 +1209,8 @@ fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_state
         .iter()
         .chain(HANDOFF_RUNS)
         .chain(RING_RUNS)
-        .chain(COMMAND_RUNS);
+        .chain(COMMAND_RUNS)
+        .chain(DRAIN_LOSS_RUNS);
     let twins = twins.map(|row| row.0);
     let twins = twins.map(|run| format!("suffix-run-{run}-reached"));
     let mutants = MUTANTS.iter().map(|row| row.0);
@@ -1121,6 +1234,7 @@ fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_state
         .chain(HANDOFF_RUNS)
         .chain(RING_RUNS)
         .chain(COMMAND_RUNS)
+        .chain(DRAIN_LOSS_RUNS)
     {
         let twin = named(&generated, &format!("suffix-run-{run}-reached"));
         assert_eq!(twin.recipe, recipe.concat(), "{run}");
@@ -1130,8 +1244,9 @@ fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_state
         HANDOFF_RUNS.len(),
         RING_RUNS.len(),
         COMMAND_RUNS.len(),
+        DRAIN_LOSS_RUNS.len(),
     );
-    assert_eq!(runs, (33, 7, 13, 1));
+    assert_eq!(runs, (33, 7, 13, 1, 1));
     let tomb_lost = named(&generated, "suffix-run-tombLost-reached");
     assert_eq!(tomb_lost.trace, Some(Integer::from(9u64)));
 }
