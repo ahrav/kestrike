@@ -6426,6 +6426,7 @@ fn fills_a_tenure(pause: u32, tenures: usize) -> Vec<u32> {
 
 #[test]
 fn a_full_owner_publishes_two_fills_for_each_journal_block_at_a_pause_of_five_and_of_six_rounds() {
+    let _memory = holding_mib(270);
     let _pace = AskedTwice::held();
     on_threads([5, 6], |pause| {
         assert_eq!(
@@ -7726,6 +7727,7 @@ fn behind_an_open_journal_each_small_put_that_one_step_s_blocks_hold_finds_its_r
 #[test]
 fn every_small_put_that_finds_the_journal_short_of_room_on_hdd_waits_for_a_store_step_and_is_published()
  {
+    let _memory = holding_mib(500);
     const STORE_US: u64 = 20_000;
     const OFFERS: u64 = 4_000;
     let classed = classed_hdd();
