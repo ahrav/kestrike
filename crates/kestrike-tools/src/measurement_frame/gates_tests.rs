@@ -2,13 +2,14 @@ use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use super::{READS, Stopped, parent_gates, spelled_gates, stopped_gates};
+use super::{Place, READS, Stopped, Walk, parent_gates, spelled_gates, stopped_gates};
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
-use crate::measurement_frame::Sources;
 use crate::measurement_frame::replay::{manifest, recorded, replay};
 use crate::measurement_frame::tracked_tree::{environ, git, output, sources, starts, tracked_tree};
+use crate::measurement_frame::{Sources, Tracked};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::text::{Text, text};
@@ -2823,4 +2824,34 @@ fn a_recorded_path_that_leaves_the_scratch_tree_is_refused_ahead_of_any_change()
     }
     assert_eq!(cases.len(), 237);
     assert!(built_from(plain, &files).root.is_dir());
+}
+
+/// A fault passes `wrapped` as it came, ahead of the place's text: for the marked fault and for a
+/// fault that holds a sentence the call asks the allocator for no byte. A refusal takes the prefix
+/// and the place below the root.
+#[test]
+fn a_fault_passes_the_wrapping_of_a_place_with_no_text_built() {
+    let mut held = sources(Path::new("/top"));
+    let walk = Walk {
+        sources: &mut held,
+        listed: Arc::new(Tracked::new()),
+        root: Place::new(&Text::from("/top")),
+    };
+    let path = Place::new(&Text::from("/top/src/lib.rs"));
+    let worded = Refusal::fault(Text::from("a failed read"));
+    for fault in [Refusal::unfit(), worded] {
+        let expected = fault.clone();
+        let (found, bytes) =
+            crate::heap::asked(|| walk.wrapped("its parent module ", &path, fault));
+        assert_eq!(found, expected);
+        assert_eq!(found.is_unfit(), expected.is_unfit());
+        assert_eq!(bytes, 0, "bytes asked");
+    }
+    let refused = walk.wrapped(
+        "its parent module ",
+        &path,
+        Refusal::refused(Text::from("no file")),
+    );
+    assert_eq!(refused.kind(), Kind::Refused);
+    assert_eq!(refused.to_string(), "its parent module src/lib.rs: no file");
 }

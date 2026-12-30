@@ -213,6 +213,15 @@ fn no_room(_: TryReserveError) -> io::Error {
     io::Error::new(io::ErrorKind::OutOfMemory, "the bytes do not fit in memory")
 }
 
+/// `found_no_room` holds for the error of a reservation that the allocator refused: an error of kind
+/// [`io::ErrorKind::OutOfMemory`] that holds no code of the system, as the standard library's reads
+/// return for a buffer that finds no room. A system call that fails for want of memory holds its
+/// code, `ENOMEM`, so `found_no_room` does not hold for it. A caller returns [`Refusal::unfit`] for
+/// such an error, ahead of any sentence.
+pub(crate) fn found_no_room(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::OutOfMemory && error.raw_os_error().is_none()
+}
+
 /// `read_in_blocks` is [`read_at_most`] with the final buffer taken from `tail`. It calls `tail` with
 /// the block's length once the whole-block requests leave bytes wanted, so a read that whole blocks
 /// complete reserves no final buffer. `tail(n)` returns a buffer of exactly `n` bytes.

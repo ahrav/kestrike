@@ -3120,6 +3120,27 @@ fn a_null_evidence_directory_is_rerun_as_none() {
     assert!(judgment_of(name).get("faults").is_none());
 }
 
+/// A rehearsal judge whose read of the supplied record returns the marked fault: `supplied` returns
+/// it as it came, with no name of the runbook, where a refusal that holds a sentence is refused
+/// under the runbook's name.
+#[test]
+fn a_marked_fault_of_the_rehearsal_judge_passes_supplied_with_no_name() {
+    let (name, path) = (Text::from("RB-hold-device"), Text::from("rehearsal"));
+    let supplied_by = |result: &str| {
+        let results = members(&parsed(&format!(r#"{{"rehearsal": {result}}}"#))).clone();
+        supplied(&name, &path, &[], &mut StandIn::new(results))
+    };
+    let marked = supplied_by(r#"{"unfit": true}"#).expect_err("the judge's read is marked");
+    assert!(marked.is_unfit(), "{marked:?}");
+    assert_eq!(marked, Refusal::unfit());
+    let worded = supplied_by(r#"{"refusal": "no file"}"#).expect_err("the judge refuses");
+    assert_eq!(worded.kind(), Kind::Refused);
+    assert_eq!(
+        worded.to_string(),
+        "the rehearsal record supplied for runbook RB-hold-device does not read: no file"
+    );
+}
+
 #[test]
 fn a_read_that_finds_no_room_inside_a_judge_is_worded_fault_with_an_empty_sentence() {
     let record = format!("{{\"pad\": [{}]}}", vec!["0"; 500_000].join(","));

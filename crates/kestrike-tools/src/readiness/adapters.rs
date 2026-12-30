@@ -208,7 +208,8 @@ impl<'a> OwningJudges<'a> {
     /// `lane evidence <repr> holds <entry>, a symbolic link or special file`, `<entry>` being the
     /// [`Text::repr`] of the first such entry's path under the root, the entries of each directory
     /// taken by name ahead of the directories below it; the refusals of the read, which write the
-    /// joined path as `PosixPath(<path>)`, `<path>` being its [`Text::repr`], and of the parse;
+    /// joined path as `PosixPath(<path>)`, `<path>` being its [`Text::repr`], but for a
+    /// [`Refusal::unfit`], which names no path and returns as it came, and of the parse;
     /// `the lane receipt of <repr> is no object naming a revision`; and the refusal of the
     /// acceptance judges' lane. In each sentence that names the lane evidence, `<repr>` is the
     /// [`Text::repr`] of `evidence`. A status read that fails with `ENOENT`, `ENOTDIR`, `EBADF` or
@@ -230,7 +231,7 @@ impl<'a> OwningJudges<'a> {
         walk(&root, &lane)?;
         let path = Text::from_os(root.join("receipt.json").as_os_str());
         let (data, receipt_sha256) = Self::took(&mut self.adapters, &path, "lane receipt")
-            .map_err(|refusal| posix(refusal, &path))?;
+            .map_err(|refusal| refusal.reworded(|refusal| posix(refusal, &path)))?;
         let receipt = recovery_packages::parse(&data, &Text::from("lane receipt"))?;
         drop(data);
         let cited = match &receipt {

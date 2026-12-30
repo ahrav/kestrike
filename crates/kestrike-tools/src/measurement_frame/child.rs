@@ -261,7 +261,13 @@ fn unlooked(child: &mut Child, program: &OsStr, error: &io::Error) -> Refusal {
     }
 }
 
+/// `joined` is the fault of two failures of one call: the sentence of `first`, `; ` and the sentence
+/// of `then`. Where [`Refusal::unfit`] made either, `joined` is the marked fault and builds no
+/// sentence, which would ask the allocator that has just refused.
 fn joined(first: &Refusal, then: &Refusal) -> Refusal {
+    if first.is_unfit() || then.is_unfit() {
+        return Refusal::unfit();
+    }
     Refusal::fault(text!(first.sentence(), "; ", then.sentence()))
 }
 

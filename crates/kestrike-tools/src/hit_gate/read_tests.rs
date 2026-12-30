@@ -19,8 +19,8 @@ use std::sync::{LazyLock, mpsc};
 use std::time::Duration;
 
 use super::{
-    Form, ReadStep, Status, Steps, Watch, block_of, read_at_most, read_file, read_in_blocks,
-    read_open, read_open_with, status_of,
+    Form, ReadStep, Status, Steps, Watch, block_of, found_no_room, read_at_most, read_file,
+    read_in_blocks, read_open, read_open_with, status_of,
 };
 use crate::fixtures::close;
 use crate::genmc::case::tests::socket_at;
@@ -655,6 +655,23 @@ fn a_read_whose_bytes_do_not_fit_in_memory_is_a_fault() {
             scratch.0.display()
         )
     );
+}
+
+/// `found_no_room` holds for an error of kind `OutOfMemory` that holds no code of the system, as the
+/// standard library makes of a reservation the allocator refused, and for no failed system call: a
+/// call that fails with `ENOMEM` has the kind and holds its code.
+#[test]
+fn the_error_of_a_refused_reservation_is_told_from_a_failed_system_call() {
+    let refused = Vec::<u8>::new()
+        .try_reserve_exact(usize::MAX)
+        .expect_err("no vector holds that many bytes");
+    assert!(found_no_room(&io::Error::from(refused)));
+    assert!(found_no_room(&io::ErrorKind::OutOfMemory.into()));
+    let system = io::Error::from_raw_os_error(libc::ENOMEM);
+    assert_eq!(system.kind(), io::ErrorKind::OutOfMemory);
+    assert!(!found_no_room(&system));
+    assert!(!found_no_room(&io::Error::from_raw_os_error(libc::EIO)));
+    assert!(!found_no_room(&io::ErrorKind::InvalidInput.into()));
 }
 
 /// A source of bytes that records each request's length. It refuses a length that is no multiple of

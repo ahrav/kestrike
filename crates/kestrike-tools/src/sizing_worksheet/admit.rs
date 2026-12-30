@@ -117,9 +117,10 @@ impl<'a> Context<'a> {
 /// quantile, and where one matches, if a count of the value is no integer from 0 to 2^64 - 1, then if the
 /// quantile is none of [`QUANTILES`]. The reference whose read faulted gets no entry in the evidence
 /// table, and the entries of earlier reads stay. A fault's sentence names the input whose member failed,
-/// which for a fault inside an `at` input is that `at` input. The [`Refusal::unfit`] of
-/// [`identity_values`] keeps its empty sentence: `admit` returns it unchanged where the decode of a
-/// measured value's cell key fails a reservation.
+/// which for a fault inside an `at` input is that `at` input. A [`Refusal::unfit`] keeps its empty
+/// sentence and takes no name: `admit` returns it unchanged where the decode of a measured value's cell
+/// key ([`identity_values`]), the read of an evidence file or the integer of the expected exceedances
+/// fails a reservation.
 pub fn admit(
     name: &Text,
     entry: &Value,
@@ -552,10 +553,8 @@ fn measured(
         }
     }
     let reference = required(name, value, "the value", "evidence")?;
-    if let Some(problem) = context
-        .evidence_problem(reference)
-        .map_err(|refusal| fault(name, refusal.sentence()))?
-    {
+    let named = |refusal: Refusal| refusal.reworded(|refusal| fault(name, refusal.sentence()));
+    if let Some(problem) = context.evidence_problem(reference).map_err(named)? {
         return Ok(missing(text!(name, ": ", problem)));
     }
     let label = column_label(name, receipt, evidence)?;
@@ -564,7 +563,7 @@ fn measured(
     let exceedances = Natural::from_u64(samples)
         .and_then(|samples| samples.product(denominator - numerator))
         .and_then(|product| product.nearest(denominator, 0))
-        .map_err(|refusal| fault(name, refusal.sentence()))?;
+        .map_err(named)?;
     let mut admitted = vec![
         text!(
             name,

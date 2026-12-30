@@ -65,6 +65,14 @@ impl Refusal {
         self.unfit
     }
 
+    /// The refusal as it came where [`Refusal::unfit`] made it, and `worded(self)` for every other
+    /// refusal. A caller that puts a refusal's sentence into a sentence of its own goes through
+    /// `reworded`: the marked fault keeps its mark, and its caller asks nothing of the allocator that
+    /// has just refused, since `worded` does not run for it.
+    pub fn reworded(self, worded: impl FnOnce(Self) -> Self) -> Self {
+        if self.unfit { self } else { worded(self) }
+    }
+
     pub fn sentence(&self) -> &Text {
         &self.sentence
     }
@@ -87,3 +95,7 @@ impl From<Unfit> for Refusal {
         Self::unfit()
     }
 }
+
+#[cfg(test)]
+#[path = "refusal_tests.rs"]
+mod tests;

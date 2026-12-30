@@ -212,13 +212,16 @@ impl Walk<'_> {
         )
     }
 
+    /// `wrapped` puts `prefix` and the place of `path` below the root ahead of the sentence of a
+    /// [`Kind::Refused`] refusal. A fault returns as it came, ahead of the place's text, a
+    /// [`Refusal::unfit`] among them.
     fn wrapped(&self, prefix: &str, path: &Place, error: Refusal) -> Refusal {
-        match (error.kind(), self.relative(path)) {
-            (Kind::Refused, Ok(place)) => {
-                Refusal::refused(text!(prefix, place, ": ", error.sentence()))
-            }
-            (Kind::Refused, Err(fault)) => fault,
-            (Kind::Fault, _) => error,
+        if error.kind() == Kind::Fault {
+            return error;
+        }
+        match self.relative(path) {
+            Ok(place) => Refusal::refused(text!(prefix, place, ": ", error.sentence())),
+            Err(fault) => fault,
         }
     }
 }

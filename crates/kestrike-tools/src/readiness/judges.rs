@@ -160,6 +160,7 @@ impl<'a> Adapters<'a> {
     /// [`Text::repr`] of the text as given; `<what> <repr> is unreadable: <reason>` with the reason
     /// `the path holds a surrogate that names no file` when `path.to_os()` returns `None`, then
     /// `embedded null byte` for a `path` that holds a NUL, each with `seen` and `opened` unchanged;
+    /// a [`Refusal::unfit`] of the read as it came, with no name;
     /// a [`Refusal::fault`] where the read file's path does not resolve, with its digest in `seen`.
     pub fn read(&mut self, path: &Text, what: &str) -> Result<Vec<u8>, Refusal> {
         self.took(path, what).map(|(data, _)| data)
@@ -176,11 +177,13 @@ impl<'a> Adapters<'a> {
         }
         let data = read_file(Path::new(&name), Form::Text, &Text::from(what), None).map_err(
             |refusal| {
-                renamed(
-                    refusal,
-                    &text!(what, " ", Text::from_os(&name).repr()),
-                    &named,
-                )
+                refusal.reworded(|refusal| {
+                    renamed(
+                        refusal,
+                        &text!(what, " ", Text::from_os(&name).repr()),
+                        &named,
+                    )
+                })
             },
         )?;
         let digest = Text::from(python::hexdigest(&data));

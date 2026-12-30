@@ -1,8 +1,9 @@
 //! Stand-in judges for the receipt's cases. [`StandIn`] answers each call from a map of results by
 //! the key the call names: the evidence path of a lane, the `episode` file of a fault-injection
 //! profile, the evidence directory of a rerun ([`NONE_KEY`] where it is null) and the path of every
-//! other call. A result is `{value}`, `{refusal}` or `{fault, sentence}`, with `read` naming the
-//! digests the call records in `seen` before it answers, or `{mirror: true}` for a rerun that
+//! other call. A result is `{value}`, `{refusal}`, `{unfit: true}` for the marked fault or
+//! `{fault, sentence}`, with `read` naming the digests the call records in `seen` before it answers,
+//! or `{mirror: true}` for a rerun that
 //! reproduces the run record the result of `gd-GD-2` holds.
 
 use super::{Judges, ended, graded, rerun};
@@ -90,6 +91,9 @@ impl StandIn {
         }
         if let Some(Value::String(sentence)) = found.get("refusal") {
             return Err(Refusal::refused(sentence.clone()));
+        }
+        if found.get("unfit") == Some(&Value::Bool(true)) {
+            return Err(Refusal::unfit());
         }
         if let (Some(_), Some(Value::String(sentence))) =
             (found.get("fault"), found.get("sentence"))

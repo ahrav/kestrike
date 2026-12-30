@@ -12,7 +12,9 @@ use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Ended, LOOKING, Pipes, milliseconds, nonblocking, output_within, read, within};
+use super::{
+    Ended, LOOKING, Pipes, joined, milliseconds, nonblocking, output_within, read, within,
+};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
 use crate::measurement_frame::test_support::shell_word;
@@ -1717,4 +1719,26 @@ fn a_searched_program_the_kernel_refuses_fails_its_start_and_no_shell_runs_it() 
             Ended::Passed(status) => panic!("the start ran past its limit: {status}"),
         }
     }
+}
+
+/// Two failures of one call join to the marked fault where either is marked, with no sentence built:
+/// `joined` asks the allocator for no byte then. Two faults that hold a sentence join their sentences.
+#[test]
+fn a_marked_fault_beside_another_failure_joins_to_the_marked_fault() {
+    use crate::hit_gate::Refusal;
+    use crate::text::Text;
+    let killed = Refusal::fault(Text::from("`git`: it cannot be killed: gone"));
+    let waited = Refusal::fault(Text::from("`git`: it cannot be waited for: lost"));
+    let mark = Refusal::unfit();
+    for (first, then) in [(&mark, &killed), (&killed, &mark), (&mark, &mark)] {
+        let (found, bytes) = crate::heap::asked(|| joined(first, then));
+        assert!(found.is_unfit(), "{found:?}");
+        assert_eq!(bytes, 0, "bytes asked");
+    }
+    let both = joined(&killed, &waited);
+    assert!(!both.is_unfit());
+    assert_eq!(
+        both.to_string(),
+        "`git`: it cannot be killed: gone; `git`: it cannot be waited for: lost"
+    );
 }
