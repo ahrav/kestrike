@@ -21786,7 +21786,13 @@
         "net::attribution_tests::a_refused_maintenance_call_counts_its_cause_and_leaves_the_stage_unrested",
         "net::attribution_tests::a_clock_outage_during_expiry_shows_in_the_owner_report_and_expiry_resumes_when_the_clock_returns",
         "net::owner_tests::the_turn_runs_funded_maintenance_and_rests_when_the_storage_is_done",
-        "net::owner_maintain_rest_tests::the_wake_that_takes_an_ended_fills_last_follower_ends_the_maintenance_rest"
+        "net::owner_maintain_rest_tests::the_wake_that_takes_an_ended_fills_last_follower_ends_the_maintenance_rest",
+        "net::owner_maintain_rest_tests::the_wake_that_detaches_an_ended_fills_cancelled_follower_ends_the_maintenance_rest",
+        "net::owner_maintain_rest_tests::the_wake_that_ends_a_get_by_the_read_admission_ends_the_maintenance_rest",
+        "net::owner_maintain_rest_tests::a_visit_that_leaves_its_get_parked_leaves_the_maintenance_rest_standing",
+        "net::owner_maintain_rest_tests::a_parked_get_that_times_out_behind_a_fill_in_progress_ends_the_maintenance_rest",
+        "net::owner_maintain_rest_tests::the_wake_that_starts_a_second_gets_read_behind_the_publication_ends_the_maintenance_rest",
+        "net::owner_maintain_rest_tests::the_wake_that_takes_a_get_out_to_wait_for_its_bytes_ends_the_maintenance_rest"
       ],
       "controls": [],
       "reference": "the owner report and rest deadline read each turn"
