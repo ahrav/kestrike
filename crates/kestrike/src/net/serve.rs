@@ -173,7 +173,7 @@ pub enum GetOutcome {
     Dropped,
     /// Refused with a queued ERROR of this status.
     Refused(Status),
-    /// The GET waits in its wire slot's cell behind a draining GET record of its peer. [`ServeCore::release_drained`] admits it.
+    /// The GET waits in its wire slot's cell for a place. [`ServeCore::release_drained`] admits it.
     Waiting,
 }
 
@@ -425,6 +425,8 @@ pub struct Serve<C> {
     answered_us: u64,
     attempts: u32,
     ended: bool,
+    /// [`PeerGets::ending`] counts the request from read start or request end, whichever comes first.
+    ending: bool,
     /// The request is outside any wait on receipt and its due time bounds only its deadline, so the next wait it starts arms its retry. The read's end that makes an empty object's frame due sets the flag, and so does a tick that finds the request outside any wait with its retry time passed. On an unended request only the start of a wait clears it, in the poll whose sent prefix holds the first send of a fragment behind acknowledged earlier fragments or of an empty object's frame. The request's end clears it as well. So an unended request whose empty object's frame is due is disarmed exactly while that frame has never gone out.
     disarmed: bool,
     /// `charged` holds the read's admitted wire-byte bound in `unsent` until the manifest binds.
@@ -591,6 +593,7 @@ impl<C> Serve<C> {
             answered_us: 0,
             attempts: 0,
             ended: false,
+            ending: false,
             disarmed: false,
             charged: 0,
         }
@@ -662,6 +665,16 @@ impl<C> Serve<C> {
     fn unsent_short(&self) -> u64 {
         if self.short() { self.unsent() } else { 0 }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct PeerGets {
+    /// `live` counts the peer's active and draining GET records.
+    live: u32,
+    /// `ending` counts each live GET from read start or request end, whichever comes first.
+    ending: u32,
+    /// `waiting` counts the peer's occupied cells of [`ServeCore::waiting`].
+    waiting: u32,
 }
 
 #[cfg_attr(test, derive(Clone, Debug))]
@@ -738,7 +751,7 @@ pub struct ServeReport {
     pub refused_pressure: PressureRefusals,
     /// `refused_draining` counts the `RequestPressure` refusals of a GET that arrived while an ended request still drained.
     pub refused_draining: u64,
-    /// `waited` counts GETs that wait behind a draining GET record of their peer; `woken` counts the subset that [`ServeCore::release_drained`] admits.
+    /// `waited` counts GETs that wait for a place; `woken` counts the subset that [`ServeCore::release_drained`] admits.
     pub waited: u64,
     pub woken: u64,
     /// `refused_deadline` counts one refusal per call to [`ServeCore::admit_bytes`] when the shaped backlog, including the proposed read, would drain less than `DEADLINE_MARGIN_US` ahead of the read's deadline, or the read has at most that much time left.
@@ -868,13 +881,13 @@ pub struct ServeCore {
     gets: u32,
     /// The GET records the caller's reads back at once: a fresh GET is admitted only while `gets` stands below it.
     read_backed: u32,
-    peer_gets: Box<[u32]>,
+    peer_gets: Box<[PeerGets]>,
     /// Once a peer holds `get_places` live GET records, each further GET requires a free common place. This rule reserves the rest of the peer's share for its PUTs.
     get_places: u32,
     common_gets: u32,
     /// `common_held` is the sum over the peers of the live GET records each holds past `get_places`; it is at most `common_gets`.
     common_held: u32,
-    /// One cell a wire slot of a peer, peer `p`'s at `p * config.slots`: the fresh GET that waits for a place behind a draining GET record of its peer, as the module's invariant on a waiting GET states.
+    /// Each wire slot has one cell for a fresh GET waiting for a place. Peer `p`'s cells start at `p * config.slots`.
     waiting: Box<[Option<Ask>]>,
     /// One bit per cell of `waiting`, set exactly while the cell is occupied.
     waiting_set: Box<[u64]>,
@@ -935,7 +948,7 @@ impl ServeCore {
             )?
             .checked_add(usize::from(peers) * size_of::<(u32, u32)>())?
             .checked_add(usize::from(peers) * size_of::<u8>())?
-            .checked_add(usize::from(peers) * size_of::<u32>())?
+            .checked_add(usize::from(peers) * size_of::<PeerGets>())?
             .checked_add(Self::ready_words(u32::from(peers)) * size_of::<u64>())?
             .checked_add(6 * Self::ready_words(request_slots) * size_of::<u64>())?
             .checked_add((request_slots as usize) * size_of::<u64>())?
@@ -1065,7 +1078,7 @@ impl ServeCore {
             commands: 1 + read_ahead.min(MAX_READ_AHEAD),
             gets: 0,
             read_backed,
-            peer_gets: vec![0; usize::from(peers)].into_boxed_slice(),
+            peer_gets: vec![PeerGets::default(); usize::from(peers)].into_boxed_slice(),
             get_places,
             common_gets,
             common_held: 0,
@@ -1105,6 +1118,18 @@ impl ServeCore {
     #[cfg(test)]
     pub(super) fn common_held(&self) -> u32 {
         self.common_held
+    }
+
+    #[cfg(test)]
+    pub(super) fn peer_counts(&self, peer: PeerId) -> (u32, u32, u32) {
+        let gets = self.peer_gets[usize::from(peer.0)];
+        (gets.live, gets.ending, gets.waiting)
+    }
+
+    #[cfg(test)]
+    pub(super) fn waits_at(&self, peer: PeerId, slot: u16) -> bool {
+        let at = self.cell(peer, slot);
+        at.is_some_and(|at| self.waiting[at].is_some())
     }
 
     pub(super) fn count_refused_draining(&mut self) {
@@ -1372,7 +1397,7 @@ impl ServeCore {
             Err(Refusal::Stale) => return GetOutcome::Dropped,
             Err(Refusal::Exhausted) => return self.refuse(&ask, Status::CounterExhausted),
             refused @ (Ok(None) | Err(Refusal::Busy | Refusal::Pressure(_))) => {
-                if !matches!(refused, Err(Refusal::Busy)) && self.wait(requests, &ask, now_us) {
+                if !matches!(refused, Err(Refusal::Busy)) && self.wait(requests, &ask) {
                     return GetOutcome::Waiting;
                 }
                 match refused {
@@ -1415,7 +1440,7 @@ impl ServeCore {
     fn count_admitted(&mut self, table: RequestId, ask: &Ask, now_us: u64) {
         self.report.requests += 1;
         self.gets += 1;
-        let held = &mut self.peer_gets[usize::from(ask.session.peer.0)];
+        let held = &mut self.peer_gets[usize::from(ask.session.peer.0)].live;
         self.common_held += u32::from(*held >= self.get_places);
         *held += 1;
         // The due time covers a retry from admission too, so a wait that starts before it passes needs no arming.
@@ -1427,7 +1452,7 @@ impl ServeCore {
 
     fn has_place(&self, peer: PeerId) -> bool {
         (self.peer_gets.get(usize::from(peer.0)))
-            .is_some_and(|held| *held < self.get_places || self.common_held < self.common_gets)
+            .is_some_and(|gets| gets.live < self.get_places || self.common_held < self.common_gets)
     }
 
     #[inline]
@@ -1454,11 +1479,22 @@ impl ServeCore {
         if !matches!(fresh, Ok(_) | Err(Refusal::Pressure(_))) {
             return false;
         }
-        let placed = self.has_place(peer);
+        let (placed, own) = (self.has_place(peer), self.get_places);
+        self.give_up_first(requests, now_us, |of, gets| {
+            placed || gets.live > own || of == peer
+        })
+    }
+
+    fn give_up_first<C: Chunk, F>(
+        &mut self,
+        requests: &mut Requests<C, F>,
+        now_us: u64,
+        gives: impl Fn(PeerId, PeerGets) -> bool,
+    ) -> bool {
         let gives = |serve: &Serve<C>| {
-            let common = self.peer_gets[usize::from(serve.peer.0)] > self.get_places;
+            let gets = self.peer_gets[usize::from(serve.peer.0)];
             let mut chunks = serve.chunks.iter().flatten();
-            (placed || common || serve.peer == peer) && !chunks.any(|held| held.chunk.device_held())
+            gives(serve.peer, gets) && !chunks.any(|held| held.chunk.device_held())
         };
         let oldest = (self.rested.by_age())
             .filter_map(|slot| requests.table().live_id(slot))
@@ -1499,6 +1535,7 @@ impl ServeCore {
         self.waiting[at] = None;
         self.waiting_set[at / 64] &= !(1 << (at % 64));
         self.waiters -= 1;
+        self.peer_gets[at / self.config.slots as usize].waiting -= 1;
     }
 
     fn waiting_in(&self, cells: std::ops::Range<usize>) -> impl Iterator<Item = (usize, &Ask)> {
@@ -1509,7 +1546,21 @@ impl ServeCore {
             .filter_map(|at| Some((at, self.waiting[at].as_ref()?)))
     }
 
-    fn wait<C: Chunk, F>(&mut self, requests: &Requests<C, F>, ask: &Ask, now_us: u64) -> bool {
+    fn walked<C: Chunk, F>(&self, requests: &Requests<C, F>, peer: PeerId) -> PeerGets {
+        let table = requests.table();
+        let mut gets = PeerGets::default();
+        for id in (0..table.high_water()).filter_map(|slot| table.live_id(slot)) {
+            if let Some(serve) = requests.serve(id).filter(|serve| serve.peer == peer) {
+                gets.live += 1;
+                gets.ending += u32::from(serve.ending);
+            }
+        }
+        let asks = self.waiting.iter().flatten();
+        gets.waiting = asks.filter(|ask| ask.session.peer == peer).count() as u32;
+        gets
+    }
+
+    fn wait<C: Chunk, F>(&mut self, requests: &Requests<C, F>, ask: &Ask) -> bool {
         let peer = ask.session.peer;
         let wire = RequestId::from_wire(ask.request);
         let Some(at) = self.cell(peer, wire.slot()) else {
@@ -1525,28 +1576,39 @@ impl ServeCore {
                 return false;
             }
         }
-        let width = self.config.slots as usize;
-        let row = at - usize::from(wire.slot());
-        let waiting = self
-            .waiting_in(row..row + width)
-            .filter(|(_, kept)| kept.deadline_us > now_us)
-            .count();
-        let mut draining = 0;
-        let mut from = 0;
-        while let Some(slot) = next_set(&self.ended, from) {
-            from = slot + 1;
-            let id = requests.table().live_id(slot);
-            let of_peer = id.and_then(|id| requests.serve(id));
-            draining += usize::from(of_peer.is_some_and(|serve| serve.peer == peer));
-        }
-        if waiting >= draining {
+        debug_assert_eq!(
+            self.peer_gets[usize::from(peer.0)],
+            self.walked(requests, peer),
+            "the counts of peer {} match a walk",
+            peer.0
+        );
+        let gets = &mut self.peer_gets[usize::from(peer.0)];
+        if gets.waiting >= gets.ending {
             return false;
         }
+        gets.waiting += 1;
         self.waiting[at] = Some(*ask);
         self.waiting_set[at / 64] |= 1 << (at % 64);
         self.waiters += 1;
         self.report.waited += 1;
         true
+    }
+
+    /// Among eligible GETs, `next_waiting` prefers `peer`'s GETs, then the earliest deadline, then the lowest cell index. Expired GETs are eligible regardless of capacity; other GETs are eligible when `gets < read_backed` and their peer has a place.
+    fn next_waiting(&self, peer: PeerId, now_us: u64) -> Option<(usize, Ask)> {
+        let takes = |ask: &Ask| {
+            let places = self.gets < self.read_backed && self.has_place(ask.session.peer);
+            places || ask.deadline_us <= now_us
+        };
+        let first = |cells| {
+            (self.waiting_in(cells))
+                .filter(|(_, ask)| takes(ask))
+                .min_by_key(|&(at, ask)| (ask.deadline_us, at))
+                .map(|(at, ask)| (at, *ask))
+        };
+        let row = self.cell(peer, 0)?;
+        let own = row..row + self.config.slots as usize;
+        first(own).or_else(|| first(0..self.waiting.len()))
     }
 
     fn admit_waiting<C: Chunk, F>(
@@ -1555,20 +1617,8 @@ impl ServeCore {
         peer: PeerId,
         now_us: u64,
     ) {
-        let Some(row) = self.cell(peer, 0) else {
-            return;
-        };
-        let cells = row..row + self.config.slots as usize;
-        while let Some((at, ask)) = self
-            .waiting_in(cells.clone())
-            .min_by_key(|&(at, ask)| (ask.deadline_us, at))
-            .map(|(at, ask)| (at, *ask))
-        {
-            let places = self.gets < self.read_backed && self.has_place(peer);
-            if ask.deadline_us > now_us && !places {
-                return;
-            }
-            let wire = RequestId::from_wire(ask.request);
+        while let Some((at, ask)) = self.next_waiting(peer, now_us) {
+            let (peer, wire) = (ask.session.peer, RequestId::from_wire(ask.request));
             let admitted = if ask.deadline_us > now_us {
                 requests.admit(peer, wire, || Request::Get(Serve::admitted(&ask, now_us)))
             } else {
@@ -1857,6 +1907,14 @@ impl ServeCore {
     pub fn read_started<C: Chunk, F>(&mut self, requests: &mut Requests<C, F>, id: RequestId) {
         if let Some(serve) = requests.serve_mut(id) {
             serve.commanded = 1;
+            self.count_ending(serve);
+        }
+    }
+
+    #[inline]
+    fn count_ending<C>(&mut self, serve: &mut Serve<C>) {
+        if !std::mem::replace(&mut serve.ending, true) {
+            self.peer_gets[usize::from(serve.peer.0)].ending += 1;
         }
     }
 
@@ -2477,6 +2535,7 @@ impl ServeCore {
         self.unsent = self.unsent.saturating_sub(serve.unsent());
         self.short_moved(serve.unsent_short(), 0);
         serve.ended = true;
+        self.count_ending(serve);
         // Ending clears `disarmed`. Nothing reads the flag of an ended request: a manifest bound after the end sets it again and arms nothing, so the due time stays at `u64::MAX`.
         serve.disarmed = false;
         serve.empty_due = false;
@@ -2599,6 +2658,38 @@ impl ServeCore {
         now_us: u64,
         mut drained: impl FnMut(RequestId) -> bool,
     ) -> u32 {
+        let mut released = self.release_ended(requests, now_us, &mut drained);
+        while self.waiters != 0 {
+            let waiters = self.waiters;
+            if !self.give_up_for_waiting(requests, now_us) {
+                break;
+            }
+            released += self.release_ended(requests, now_us, &mut drained);
+            if self.waiters == waiters {
+                break;
+            }
+        }
+        released
+    }
+
+    #[inline(never)]
+    fn give_up_for_waiting<C: Chunk, F>(
+        &mut self,
+        requests: &mut Requests<C, F>,
+        now_us: u64,
+    ) -> bool {
+        let own = self.get_places;
+        self.give_up_first(requests, now_us, |_, gets| {
+            gets.waiting > 0 || gets.live > own
+        })
+    }
+
+    fn release_ended<C: Chunk, F>(
+        &mut self,
+        requests: &mut Requests<C, F>,
+        now_us: u64,
+        drained: &mut impl FnMut(RequestId) -> bool,
+    ) -> u32 {
         if requests.census().draining == 0 {
             return 0;
         }
@@ -2621,9 +2712,10 @@ impl ServeCore {
             }
             if requests.release(id, peer, wire.slot()) {
                 self.gets -= 1;
-                let held = &mut self.peer_gets[usize::from(peer.0)];
-                *held -= 1;
-                let common = *held >= self.get_places;
+                let gets = &mut self.peer_gets[usize::from(peer.0)];
+                gets.live -= 1;
+                gets.ending -= 1;
+                let common = gets.live >= self.get_places;
                 #[cfg(test)]
                 let common = common && !super::parked::planted(super::parked::Plant::CommonKept);
                 self.common_held -= u32::from(common);
@@ -3787,7 +3879,6 @@ impl ServeCore {
         let mut gets = 0u32;
         let mut unsent = 0u64;
         let mut unsent_short = (0u64, 0u32);
-        let mut peer_gets = vec![0u32; self.peer_gets.len()];
         for slot in 0..requests.table().slots() as usize {
             let (ready, ended, due) = (
                 bit(&self.ready, slot),
@@ -3817,7 +3908,11 @@ impl ServeCore {
                 serve.manifest.is_some_and(|manifest| manifest.count() > 1),
                 "slot {slot}'s long bit"
             );
-            peer_gets[usize::from(serve.peer.0)] += 1;
+            let ends = serve.ended || serve.commanded > 0 || serve.manifest.is_some();
+            assert!(
+                serve.ending || !ends,
+                "slot {slot}'s GET counts as ending from its read's start"
+            );
             assert!(
                 ready || next_frame(serve).is_none(),
                 "slot {slot} has a frame but no ready bit"
@@ -3916,11 +4011,14 @@ impl ServeCore {
             self.gets, gets,
             "the GET count matches the table's live GET records"
         );
+        let peer_gets: Vec<PeerGets> = (0..requests.table().peers())
+            .map(|peer| self.walked(requests, PeerId(peer)))
+            .collect();
         assert_eq!(
             &*self.peer_gets, &*peer_gets,
-            "each peer's GET count matches its live GET records"
+            "each peer's counts match its GET records and its waiting cells"
         );
-        let past = |held: &u32| held.saturating_sub(self.get_places);
+        let past = |gets: &PeerGets| gets.live.saturating_sub(self.get_places);
         assert_eq!(
             self.common_held,
             peer_gets.iter().map(past).sum::<u32>(),
