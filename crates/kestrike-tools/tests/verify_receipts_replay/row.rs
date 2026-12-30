@@ -939,7 +939,9 @@ esac
 /// directory, and the first unit's test, where it starts, leaves a file below its home
 /// directory; both pass. At 32 the first unit's test is a case whose body does not run on
 /// the host: it passes, and it fails, with a text of its own, where its environment holds
-/// `KESTRIKE_REQUIRE_BODY`, under which a case that did not run its body fails.
+/// `KESTRIKE_REQUIRE_BODY`, under which a case that did not run its body fails. At 33 the second
+/// unit's test moves the build directory out of the scratch copy and leaves a link to it at its
+/// name, where the build of the first unit's rerun would write; both pass.
 const TESTS: &str = r#"#!/bin/sh
 for id; do :; done
 if [ "$1" = --list ]; then
@@ -1028,6 +1030,10 @@ case "$step:$id" in
     rmdir "$HOME" && ln -s "${PWD%/tmp/verify-receipts-row-*/tree/crates/replay}/home" "$HOME" || exit 9 ;;
   31:unit::one) : > "$HOME/a-file-of-a-later-rerun" || exit 9 ;;
   32:unit::one) [ -z "${KESTRIKE_REQUIRE_BODY-}" ] || failed "$id did not run its body" ;;
+  33:unit::two)
+    target="${PWD%/tree/crates/replay}/target"
+    built="${PWD%/tmp/verify-receipts-row-*/tree/crates/replay}/built"
+    mv "$target" "$built" && ln -s "$built" "$target" || exit 9 ;;
 esac
 printf '\nrunning 1 test\ntest %s ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
 "#;
@@ -1240,7 +1246,7 @@ fn modelled(top: &Path) {
     adopted(top, &[BINDER, COVERAGE, HANDSHAKE]);
     let workflow = stands(WORKFLOW);
     let with_job = workflow.replace("  quint:\n    steps:\n", QUINT_JOB);
-    let gated = with_job.replace("asan, qemu]", "asan, qemu, quint]");
+    let gated = with_job.replace("asan, qemu", "asan, qemu, quint");
     assert_ne!(
         with_job, workflow,
         "the recorded workflow holds a quint job"
@@ -2905,6 +2911,10 @@ const SCRATCH: &[Case] = &[
     Case { name: "a child of the copy that leaves a link at the name of the build directory",
         shows: "the receipt is the one write: a build written into the caller's home directory through a link: the command holds the build directory beside the copy, as it holds the home directory there, to a directory of the caller's alone; exit 2 ahead of the next build",
         standin: "link-build", said: "the entry target of the scratch copy is no directory of the caller's alone", ..UNJUDGED },
+    Case { name: "a test that leaves a link at the name of the build directory",
+        shows: "the receipt is the one write: a later rerun's build written outside the copy through a link that an earlier rerun's test left: the build directory is held ahead of each rerun and not ahead of the first build alone; exit 2 ahead of the later rerun, where the run would report a surviving mutant",
+        row: UNITS, mutant: [OLD, "fetch_add(33, Ordering::Relaxed)"],
+        said: "the entry target of the scratch copy is no directory of the caller's alone", ..UNJUDGED },
     Case { name: "a record's test under an integration test of the package's name, beside a library of another name",
         shows: "the rejection is the row's own check's: a surviving mutant from another target's test: the inventory lists the record's test under the executable replay, which is the package's integration test, its library being replay_core; the library holds a test of that id which passes under the mutant, and a rerun that took the package's name for its library would report a surviving mutant at exit 0; the target is read of Cargo's metadata of the judged commit, the rerun is built from the integration test, and the record's own target rejects the mutant; exit 1",
         standin: "library-renamed", said: REJECTION, ..REJECTED },
@@ -3342,6 +3352,10 @@ const TLC: &[Case] = &[
         shows: "one full commit: the lane adds a model that no commit holds to the checkout's models behind the arm's plan; the command's closing call of the arm refuses it, so the run that would end as the interruption above leaves no receipt; exit 2",
         row: CHECKED_ROW, stored: false, standin: "stray-model",
         said: "the checkout holds \"tla/Stray.tla\", which is no regular file of the judged commit, among the models under tla", ..REFUSED },
+    Case { name: "a row of the TLC lane over a catalog that names records of two checkers, at a commit that holds the second one's declaration as a link",
+        shows: "one full commit: an admission that passes on a declaration behind a link: the row is held to the declaration of each checker that the catalog names, the TLC lane's own first and then the Quint lane's, and not to its own lane's or to the first alone; exit 2 ahead of the admission and of the lane's start, and no receipt",
+        row: CHECKED_ROW, stored: false, standin: "modelled-linked-pins",
+        said: "verification/quint/expected.json is no regular file of the judged commit", ..REFUSED },
 ];
 
 fn differing(cases: &[Case]) -> Vec<String> {

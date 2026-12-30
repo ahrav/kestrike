@@ -885,8 +885,7 @@ pub(super) fn unlocked(environ: &Environ, tree: &Path) -> Result<(), Fault> {
 
 /// `children` is the environment of a mutant run's children in `copy`: what each child of the
 /// arm inherits of `caller`, by [`inherited`], with each of [`BUILD_DIRECTORIES`] naming one directory
-/// beside the copy's worktree, made for the caller alone or held to such a directory by
-/// [`Scratch::made`], [`LOCKFILE_PATH`] naming the lock file of the copy's worktree,
+/// beside the copy's worktree, which [`given`] makes, [`LOCKFILE_PATH`] naming the lock file of the copy's worktree,
 /// the one beside the workspace's manifest and no nested workspace's, the lane's compiler and profile, by [`built`] over `workflow`, the judged
 /// commit's, and
 /// without the caller's run names and evidence. The two children that hold it, the reading
@@ -908,15 +907,13 @@ pub(super) fn unlocked(environ: &Environ, tree: &Path) -> Result<(), Fault> {
 ///
 /// # Errors
 ///
-/// The refusals of [`inherited`] and of [`built`]; an entry stands at the home's name
-/// beside the worktree; the entry at the build directory's name is no directory of the
-/// caller's alone; or a directory cannot be made.
+/// The refusals of [`inherited`] and of [`built`]; and an entry stands at the home's name
+/// beside the worktree, or the directory cannot be made.
 fn children(caller: &Environ, workflow: &str, copy: &Scratch<'_>) -> Result<Environ, Fault> {
     let mut environ = inherited(caller)?;
     housed(&mut environ, caller, &copy.fresh("home")?);
-    let target = copy.made("target")?;
     for name in BUILD_DIRECTORIES {
-        environ::set(&mut environ, name, target.clone().into());
+        environ::set(&mut environ, name, copy.beside("target").into());
     }
     environ::set(&mut environ, LOCKFILE_PATH, copy.tree().join(LOCK).into());
     built(&mut environ, workflow)?;
@@ -926,8 +923,9 @@ fn children(caller: &Environ, workflow: &str, copy: &Scratch<'_>) -> Result<Envi
     Ok(environ)
 }
 
-/// `given` holds the two directories beside the worktree that [`children`] made, the home and
-/// the build directory, each to a directory of the caller's alone, by [`Scratch::made`]: an
+/// `given` holds the two directories beside the worktree that [`children`] names to a child, the
+/// home and the build directory, each to a directory of the caller's alone, by
+/// [`Scratch::made`], which makes the build directory ahead of the first build: an
 /// earlier child of the copy can leave a link or another entry at either name, below which
 /// the next one would write outside the copy.
 ///
@@ -1438,9 +1436,8 @@ fn selections(
 /// reproducer's watchdog. The copy is held to the judged commit, but for the mutant's one
 /// line, ahead of the first rerun and behind each rerun, ahead of every use of what that
 /// rerun said. A rerun's child that changes tracked bytes or `HEAD` and restores them inside
-/// its own run is not detected. The reruns of one copy share the home directory and the build
-/// directory that
-/// [`children`] made, and each is held ahead of each rerun to a directory of the
+/// its own run is not detected. The reruns of one copy share the home directory that
+/// [`children`] made and the build directory, and each is held ahead of each rerun to a directory of the
 /// caller's alone, by [`given`], as [`child`] holds the copy's temporary directory. Each rerun holds [`REQUIRE_BODY`], so a case
 /// whose body does not run on the host fails, with no text of the row's, and leaves no
 /// verdict. Ahead of the first rerun of a selection that holds a library's test, under a
