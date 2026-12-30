@@ -226,6 +226,8 @@ mod get_bytes_tests;
 #[cfg(test)]
 mod get_deadline_tests;
 #[cfg(test)]
+mod get_place_wait_tests;
+#[cfg(test)]
 mod get_refusals_tests;
 #[cfg(test)]
 mod get_retry_wait_tests;
