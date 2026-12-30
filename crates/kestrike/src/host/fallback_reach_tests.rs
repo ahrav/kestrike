@@ -770,10 +770,12 @@ fn negative_control_a_planted_decision_passes_a_load_that_holds_to_the_arm_that_
 
 type Make = fn() -> Storage<TestPlatform>;
 
-/// No clear goes out without a record. A verdict of drop, planted over a load refused under an untrusted
-/// clock, reaches the arm that clears beside the cause `Clock`, which the record of a cleared checkpoint
-/// holds no code for: the fallback calls no writer, issues no shard request, notes nothing in the recovery
-/// status and ends held on the record, and the shard record keeps its checkpoint behind the restart's bump.
+/// No clear goes out without a record. A verdict of drop, stored over a load refused under an untrusted
+/// clock whose own account holds for the cause, reaches the arm that clears beside the cause `Clock`, which
+/// the record of a cleared checkpoint holds no code for: the fallback calls no writer, issues no request to
+/// the store, on the shard record or on another key, notes nothing in the recovery status and ends held on
+/// the record, and the shard record keeps its checkpoint behind the restart's bump. A fallback that decided
+/// again would hold on the cause.
 #[test]
 fn a_drop_whose_cause_the_record_cannot_hold_sends_no_clear_and_ends_held_on_the_record() {
     let gate = HostGate::qualified();
@@ -781,7 +783,6 @@ fn a_drop_whose_cause_the_record_cannot_hold_sends_no_clear_and_ends_held_on_the
     let registry = own_holds();
     let before = shard_now(&store);
     let volume = storage(1);
-    let _planted = Planted::new(Plant::ReadsVariant);
     let host = Host::over((&store, &registry, &media), &volume);
     let mut calls = 0;
     let mut recovery = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
@@ -793,15 +794,27 @@ fn a_drop_whose_cause_the_record_cannot_hold_sends_no_clear_and_ends_held_on_the
             };
             let warm = owner(unbrought).recovery_report().warm;
             assert_eq!(warm.cause, Some(LoadCause::Clock));
-            let at = requests(&store);
+            let decided = unbrought.decided().expect("the bring-up's verdict");
+            assert_eq!(
+                decided.verdict(),
+                Verdict::Hold(Held::Cause),
+                "the load's own account"
+            );
+            unbrought.decide(Decided {
+                verdict: Verdict::Drop,
+                ..decided
+            });
             let mut keep = |_: &crate::bind::DropRecord| {
                 calls += 1;
                 Ok(())
             };
             let mut client = client(&store);
+            // The requests the store has taken on the shard record and on every key.
+            let asked = || (requests(&store), store.0.borrow().asked());
+            let at = asked();
             let clearing = (&mut recovery, &mut keep as super::KeepDrop<'_>);
             let fallen = super::fall_back(&gate, unbrought, &mut client, given, clearing);
-            assert_eq!(requests(&store), at, "no clear is sent: no shard request");
+            assert_eq!(asked(), at, "no clear is sent: no request to the store");
             fallen
         });
     assert_eq!(fallen, Fallback::Held(Held::Record));
