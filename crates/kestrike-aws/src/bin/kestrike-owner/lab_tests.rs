@@ -41,7 +41,7 @@ use kestrike::failover::records::{
     VolumeId, VolumeRecord, VolumeState,
 };
 use kestrike::failover::single_reach::SingleReachCheck;
-use kestrike::host::config::{Client, Config, RESERVATION_COMMANDS};
+use kestrike::host::config::{Client, ClockSource, Config, RESERVATION_COMMANDS};
 use kestrike::host::duties::Periods;
 use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::{LabListing, LabStop, lab_client, lab_clock};
@@ -158,6 +158,7 @@ fn configured(attachment: &str) -> Config {
         keys_max: 1024,
         object_bytes: 1 << 20,
         engine_bytes: 1 << 28,
+        clock: ClockSource::Fixture,
         volume_iops: None,
         volume_bytes_per_sec: None,
         owners: 1,
@@ -201,7 +202,7 @@ fn scratch_base(home: Option<std::ffi::OsString>) -> PathBuf {
 /// under this package's directory where the environment names no absolute home. The directory is made with
 /// one exclusive `mkdir` under a name with a random part, so it belongs to this call alone, whichever process
 /// shares the root: a name another entry holds is passed over, and that entry stays as it is.
-fn state_dir(row: &str) -> PathBuf {
+pub(crate) fn state_dir(row: &str) -> PathBuf {
     let base = scratch_base(std::env::var_os("HOME"));
     let root = base.join(".tmp/kestrike-owner-lab-tests");
     let owner = std::fs::metadata("/proc/self").expect("this process").uid();

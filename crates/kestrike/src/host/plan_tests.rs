@@ -35,7 +35,9 @@ use crate::failover::records::{
 use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::FENCE_ROUNDS;
 use crate::failover::single_reach::tests::{created, first_generation, single};
-use crate::host::config::{Client as Peer, Config, ENGINE_BYTES, RESERVATION_COMMANDS};
+use crate::host::config::{
+    Client as Peer, ClockSource, Config, ENGINE_BYTES, RESERVATION_COMMANDS,
+};
 use crate::host::duties::{Composes, Duties, Filed, Periods, Records};
 use crate::host::fencer::{Admitted, Fencer};
 use crate::host::fencer_tests::{Driving, connected, shared_table};
@@ -126,6 +128,7 @@ pub(in crate::host) fn configured() -> Config {
         keys_max: 1024,
         object_bytes: 253_888,
         engine_bytes: ENGINE_BYTES,
+        clock: ClockSource::Fixture,
         volume_iops: None,
         volume_bytes_per_sec: None,
         owners: 1,

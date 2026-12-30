@@ -43,7 +43,7 @@ use crate::failover::records::{
 use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::LocalSource;
 pub(super) use crate::host::config::ENGINE_BYTES;
-use crate::host::config::{Client as Peer, Config};
+use crate::host::config::{Client as Peer, ClockSource, Config};
 use crate::host::duties::{
     LISTING_DEADLINE_US, LISTING_US, Open, PassAt, Passes, Periods, STATUS_US,
 };
@@ -325,6 +325,7 @@ impl Plan {
             keys_max: sizes.keys_max,
             object_bytes: sizes.object_bytes,
             engine_bytes: sizes.engine_bytes,
+            clock: ClockSource::Fixture,
             volume_iops: sizes.rates.map(|(operations, _)| operations),
             volume_bytes_per_sec: sizes.rates.map(|(_, bytes)| bytes),
             owners,
