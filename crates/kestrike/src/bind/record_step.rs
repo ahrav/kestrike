@@ -80,7 +80,12 @@ use std::io::{self, Write};
 /// removal's file or the read of that name failed. An admission's removal
 /// reads its file a second time behind that read, which is no record step,
 /// and renames the entry back as well where the mark is stale no longer.
-/// Behind a return that succeeds the directory is opened and synced.
+/// Behind a return that succeeds the directory is opened and synced. Where
+/// the read of the process's name finds the removal's file with no link
+/// left, the removal unlinks nothing and renames nothing back: it reads that
+/// name again, each read a [`RecordStep::Probe`], thirty-two times at the
+/// most. A read there that finds a name that links nothing is followed by
+/// the directory's open and sync, and a refusal there by no step.
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) enum RecordStep {
