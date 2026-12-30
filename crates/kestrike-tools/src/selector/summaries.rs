@@ -171,8 +171,9 @@ struct Cut {
 /// `Section` is one summary line of a target with the cases recorded for the target since its previous
 /// summary line.
 pub(super) struct Section<'a> {
-    /// Whether the section is the text of one call: of the target's `Running` lines, the one at the
-    /// section's place stands behind the previous summary line and ahead of each case of the section.
+    /// Whether the target's `Running` line at the section's place stands behind the previous summary line
+    /// and ahead of each case of the section. Where the target has as many such lines as summary lines and
+    /// each section is opened, each is the text of one call.
     pub opened: bool,
     /// The line's passed, failed, ignored and filtered counts.
     pub counts: &'a [Integer; 4],

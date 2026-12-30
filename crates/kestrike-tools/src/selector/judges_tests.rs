@@ -889,7 +889,20 @@ fn a_run_whose_shares_are_no_partition_of_the_listing_is_refused() {
         (
             format!("{first}{rest}"),
             2,
-            ": share 1 of 2 does not open at a `Running` line of its own",
+            " has 1 `Running` lines for 2 shares",
+        ),
+        (
+            format!("{head}{first}{second}"),
+            2,
+            " has 3 `Running` lines for 2 shares",
+        ),
+        (
+            format!(
+                "{first}{head}test a ... ok\n{head}{}",
+                ended(&["b ok"], [2, 0, 0, 3])
+            ),
+            2,
+            " has 3 `Running` lines for 2 shares",
         ),
         (
             format!("{head}{head}{half}{rest}"),
@@ -1085,7 +1098,8 @@ fn a_run_in_two_shares_has_the_report_of_one_whole_run() {
 }
 
 /// At a count of 3 the last byte of the digest of `abc`, 0xad, places it in the share 2, and at a count
-/// of 2 in the share 1. The two refused runs differ from the credited one in their third call.
+/// of 2 in the share 1. Of the two refused runs, the first swaps the second and the third call of the
+/// credited one, and the third call of the second is another program's.
 #[test]
 fn a_run_in_three_shares_is_judged_by_the_count_of_three() {
     let listed: [&[&str]; 2] = [&["a", "abc", "c"], &[]];

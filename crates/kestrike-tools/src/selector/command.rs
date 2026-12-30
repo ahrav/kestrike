@@ -128,8 +128,18 @@ const OPTIONS: [Opt; 14] = [
     value(&["--ignored"], true, any),
     value(&["--output"], false, any),
     value(&["--outcomes"], false, any),
-    value(&["--exit"], false, integer_check),
-    value(&["--shares"], false, shares_check),
+    Opt {
+        names: &["--exit"],
+        kind: Kind::Repeated {
+            check: integer_check,
+        },
+    },
+    Opt {
+        names: &["--shares"],
+        kind: Kind::Repeated {
+            check: shares_check,
+        },
+    },
     value(&["--today"], false, any),
 ];
 
@@ -250,6 +260,12 @@ pub(super) fn parse_args(args: &[OsString]) -> Parsed<Args> {
     }
     if outcomes.is_some() && shares.is_some() {
         return reader.refuse("--shares takes no --outcomes".to_owned());
+    }
+    // The reader keeps the last value alone of an option, and a caller of several calls can give one of
+    // these for each call.
+    let repeated = |option: &&str| values.all(option).len() > 1;
+    if shares.is_some() && ["--exit", "--shares"].iter().any(repeated) {
+        return reader.refuse("--shares takes one --exit and no second --shares".to_owned());
     }
     let all = |name: &str| {
         values

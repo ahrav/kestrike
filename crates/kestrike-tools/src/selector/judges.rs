@@ -1181,15 +1181,16 @@ pub(super) fn share_of(id: &str, count: usize) -> usize {
 /// an outcome behind the last summary line pass the join and are `judge_run`'s to refuse. The other
 /// targets' summaries stay as they are.
 ///
-/// The programs are compared by the paths of their `Running` lines. Two builds that stood at one path one
+/// The programs are compared by the paths of their `Running` lines, whole, where [`super::recorded`]
+/// compares file names, the keys of its records. Two builds that stood at one path one
 /// after the other, or that two checkouts print as one relative path, read as one program.
 ///
 /// # Errors
 ///
 /// [`Error::Refused`] with `report`: with [`TOOL_FAILURE`] where `identities` lack the target; then with
 /// [`EXECUTION_MISMATCH`], in this order, for another count of summary lines than `count`; for two
-/// programs of the target; for a share whose text is not one call's, opened by a `Running` line of its
-/// own, and for a further such line; for a runnable test with an outcome in no share; for a test with two
+/// programs of the target; for another count of its `Running` lines, and for a share whose text does not
+/// open at one of its own; for a runnable test with an outcome in no share; for a test with two
 /// outcomes; for an outcome outside its share's tests; for an ignored test with no outcome; for a summary
 /// line whose passed, failed or ignored count differs from its share's outcomes, or whose filtered count
 /// differs from the listed tests outside the share; and for a share with no test.
@@ -1221,22 +1222,22 @@ pub(super) fn join_shares(
         let both = text!(": the programs ", programs[0], " and ", *other);
         return Err(mismatch(text!(both, " are both started for one target")));
     }
-    let sections = summaries[at].1.sections();
-    if let Some(place) = sections.iter().position(|section| !section.opened) {
-        let words = text!(
-            ": ",
-            share(place),
-            " does not open at a `Running` line of its own"
-        );
-        return Err(mismatch(words));
-    }
-    if programs.len() > count {
+    if programs.len() != count {
         let words = text!(
             " has ",
             programs.len(),
             " `Running` lines for ",
             count,
             " shares"
+        );
+        return Err(mismatch(words));
+    }
+    let sections = summaries[at].1.sections();
+    if let Some(place) = sections.iter().position(|section| !section.opened) {
+        let words = text!(
+            ": ",
+            share(place),
+            " does not open at a `Running` line of its own"
         );
         return Err(mismatch(words));
     }

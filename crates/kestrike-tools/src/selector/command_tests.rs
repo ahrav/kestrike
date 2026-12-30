@@ -335,7 +335,8 @@ fn an_argument_fault_writes_the_usage_and_exits_2() {
 }
 
 /// The reader refuses each value ahead of any read of the files `a`, `b` and `c`. It takes a count of 256,
-/// and the judge then stops at the first of the three, which does not stand.
+/// and the judge then stops at the first of the three, which does not stand. A second status, or a second
+/// target, is refused where the last one alone would be read.
 #[test]
 fn shares_take_a_test_target_and_a_count_of_2_to_256() {
     let judged = |value: &str| {
@@ -363,6 +364,14 @@ fn shares_take_a_test_target_and_a_count_of_2_to_256() {
     assert_eq!(code, 2);
     let unread = "select-tests: unreadable input a: ";
     assert!(err.starts_with(unread), "{err}");
+    for more in [["--exit", "0"], ["--shares", "other=2"]] {
+        let mut args = vec!["run", "--cfg", "ordinary", "--list", "a", "--ignored", "b"];
+        args.extend(["--output", "c", "--exit", "1", "--shares", "tools=2"]);
+        args.extend(more);
+        let words = "--shares takes one --exit and no second --shares";
+        let refusal = format!("{USAGE}\nselect-tests: error: {words}\n");
+        assert_eq!(served(&args), (2, String::new(), refusal), "{more:?}");
+    }
 }
 
 #[test]
