@@ -709,9 +709,10 @@ fn an_environment_archive_that_defines_no_sigbus_range_add_is_refused_by_its_pat
     let named = "/opt/spdk/lib/libspdk_env_dpdk.a defines no sigbus_range_add, so the install \
                  under /opt/spdk lacks \
                  crates/spdk-sys/native/patches/0005-env-dpdk-chain-sigbus-outside-mapped-bars.patch \
-                 and its SIGBUS handler returns to a fault outside every mapped BAR; rebuild it \
-                 with crates/spdk-sys/native/install.sh build /opt/spdk, which takes an absent or \
-                 empty prefix";
+                 and its SIGBUS handler returns to a fault outside every mapped BAR; build the \
+                 install again with crates/spdk-sys/native/install.sh build PREFIX into a new, \
+                 empty PREFIX, since the script refuses /opt/spdk as occupied, and set \
+                 SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig";
     let unpatched = handler("g_sigbus_handler d 0 10\nsigbus_fault_sighandler t 0 54\n");
     for refused in [
         String::new(),
@@ -737,7 +738,7 @@ fn an_environment_archive_that_defines_no_sigbus_range_add_is_refused_by_its_pat
     let lossy = reason(b"/opt/sp\xffdk\n");
     assert!(
         lossy.contains("the install under /opt/sp\u{fffd}dk lacks ")
-            && lossy.contains("install.sh build /opt/sp\u{fffd}dk, which"),
+            && lossy.contains("since the script refuses /opt/sp\u{fffd}dk as occupied"),
         "{lossy}"
     );
 }
@@ -786,9 +787,10 @@ fn an_nvme_archive_that_calls_the_doorbell_buffer_config_sender_is_refused_by_it
                  install under /opt/spdk lacks \
                  crates/spdk-sys/native/patches/0006-nvme-ask-for-no-doorbell-buffers.patch and \
                  its attach gives a controller that offers Doorbell Buffer Config two pages that a \
-                 disconnect or a detach frees while the controller is enabled; rebuild it with \
-                 crates/spdk-sys/native/install.sh build /opt/spdk, which takes an absent or empty \
-                 prefix";
+                 disconnect or a detach frees while the controller is enabled; build the install \
+                 again with crates/spdk-sys/native/install.sh build PREFIX into a new, empty \
+                 PREFIX, since the script refuses /opt/spdk as occupied, and set \
+                 SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig";
     let unpatched = caller(
         "nvme_ctrlr_cmd_doorbell_buffer_config U         \n\
          nvme_ctrlr_set_doorbell_buffer_config_done t 1300 c0\n",
@@ -841,7 +843,7 @@ fn an_nvme_archive_that_calls_the_doorbell_buffer_config_sender_is_refused_by_it
     let lossy = reason(b"/opt/sp\xffdk\n");
     assert!(
         lossy.contains("the install under /opt/sp\u{fffd}dk lacks ")
-            && lossy.contains("install.sh build /opt/sp\u{fffd}dk, which"),
+            && lossy.contains("since the script refuses /opt/sp\u{fffd}dk as occupied"),
         "{lossy}"
     );
 }
@@ -872,8 +874,9 @@ fn an_nvme_archive_that_defines_no_kept_controller_count_is_refused_by_its_patch
                  under /opt/spdk lacks \
                  crates/spdk-sys/native/patches/0007-nvme-keep-what-a-controller-holds.patch and a \
                  connect that fails frees its admin queue rings while the controller is enabled; \
-                 rebuild it with crates/spdk-sys/native/install.sh build /opt/spdk, which takes an \
-                 absent or empty prefix";
+                 build the install again with crates/spdk-sys/native/install.sh build PREFIX into \
+                 a new, empty PREFIX, since the script refuses /opt/spdk as occupied, and set \
+                 SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig";
     let unpatched = controller("nvme_ctrlr_destruct_poll_async T 3a40 138\n");
     for refused in [
         String::new(),
@@ -899,7 +902,7 @@ fn an_nvme_archive_that_defines_no_kept_controller_count_is_refused_by_its_patch
     let lossy = reason(b"/opt/sp\xffdk\n");
     assert!(
         lossy.contains("the install under /opt/sp\u{fffd}dk lacks ")
-            && lossy.contains("install.sh build /opt/sp\u{fffd}dk, which"),
+            && lossy.contains("since the script refuses /opt/sp\u{fffd}dk as occupied"),
         "{lossy}"
     );
 }
@@ -1076,8 +1079,9 @@ fn an_ena_archive_whose_metrics_copy_returns_no_einval_is_refused_by_its_patch_a
                  under /opt/spdk lacks \
                  crates/spdk-sys/native/patches/0004-ena-report-failed-metrics-copy.patch and a \
                  read of a metric by its ID behind a failed copy counts bytes of the stack as the \
-                 metric; rebuild it with crates/spdk-sys/native/install.sh build /opt/spdk, which \
-                 takes an absent or empty prefix";
+                 metric; build the install again with crates/spdk-sys/native/install.sh build \
+                 PREFIX into a new, empty PREFIX, since the script refuses /opt/spdk as occupied, \
+                 and set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig";
     let unpatched = disassembled(copy, &[failed_command]);
     let elsewhere = |function: &str| disassembled(function, &[moves[0]]);
     for refused in [
@@ -1127,7 +1131,7 @@ fn an_ena_archive_whose_metrics_copy_returns_no_einval_is_refused_by_its_patch_a
     let lossy = reason(b"/opt/sp\xffdk\n");
     assert!(
         lossy.contains("the install under /opt/sp\u{fffd}dk lacks ")
-            && lossy.contains("install.sh build /opt/sp\u{fffd}dk, which"),
+            && lossy.contains("since the script refuses /opt/sp\u{fffd}dk as occupied"),
         "{lossy}"
     );
 }

@@ -468,9 +468,9 @@ fn defined(
     let prefix = shown(prefix);
     Err(std::format!(
         "{} defines no {symbol}, so the install under {prefix} lacks \
-         crates/spdk-sys/native/patches/{patch} and {consequence}; rebuild it with \
-         crates/spdk-sys/native/install.sh build {prefix}, which takes an absent or empty prefix",
-        archive.display()
+         crates/spdk-sys/native/patches/{patch} and {consequence}; {}",
+        archive.display(),
+        rebuilt(&prefix)
     ))
 }
 
@@ -515,15 +515,27 @@ pub fn check_doorbell_request(archive: &Path, prefix: &[u8], symbols: &str) -> R
         "{} {request}, so the install under {prefix} lacks \
          crates/spdk-sys/native/patches/{DOORBELL_PATCH} and its attach gives a controller that \
          offers Doorbell Buffer Config two pages that a disconnect or a detach frees while the \
-         controller is enabled; rebuild it with crates/spdk-sys/native/install.sh build {prefix}, \
-         which takes an absent or empty prefix",
-        archive.display()
+         controller is enabled; {}",
+        archive.display(),
+        rebuilt(&prefix)
     ))
 }
 
 fn shown(prefix: &[u8]) -> String {
     let prefix = String::from_utf8_lossy(prefix);
     prefix.trim_end_matches('\n').to_string()
+}
+
+/// The remedy that ends the refusal of an install under `prefix` that lacks a patch.
+/// `install.sh build` takes a prefix that is absent or empty and refuses every other as
+/// occupied, the one the refused install stands under among them, so the remedy names a build
+/// into another prefix and the variable through which the crate's build reads that one.
+fn rebuilt(prefix: &str) -> String {
+    std::format!(
+        "build the install again with crates/spdk-sys/native/install.sh build PREFIX into a \
+         new, empty PREFIX, since the script refuses {prefix} as occupied, and set \
+         SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig"
+    )
 }
 
 /// Checks `listing`, the `objdump --disassemble --no-show-raw-insn` listing
@@ -616,9 +628,9 @@ pub fn check_ena_metrics_result(
          {METRICS_COPY_PATCH} returns for a count of metrics that is not the capability's, so \
          the install under {prefix} lacks crates/spdk-sys/native/patches/{METRICS_COPY_PATCH} \
          and a read of a metric by its ID behind a failed copy counts bytes of the stack as \
-         the metric; rebuild it with crates/spdk-sys/native/install.sh build {prefix}, which \
-         takes an absent or empty prefix",
-        archive.display()
+         the metric; {}",
+        archive.display(),
+        rebuilt(&prefix)
     ))
 }
 
