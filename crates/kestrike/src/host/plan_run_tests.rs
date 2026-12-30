@@ -488,8 +488,10 @@ fn a_restart_asked_at_any_turn_of_a_run_ends_behind_that_run_and_publishes_no_pa
     let whole = pass(Plant::Restart(1_000));
     let given = whole.given.expect("the pass ran");
     let at = |nth: usize| whole.commands[nth].0 - given;
-    let mut sent = Vec::new();
-    for rounds in (0..=at(0) + 1).chain(at(1) - 1..=at(1) + 6) {
+    let asked: Vec<u64> = (0..=at(0) + 1).chain(at(1) - 1..=at(1) + 6).collect();
+    let sent = crate::failover::sim::on_threads(asked.len(), |nth| {
+        let rounds = asked[nth];
+        let _memory = holding_mib(170);
         let ran = pass(Plant::Restart(rounds));
         assert!(!ran.published, "asked {rounds} rounds behind: {ran:?}");
         let runs = ran.sent();
@@ -502,8 +504,8 @@ fn a_restart_asked_at_any_turn_of_a_run_ends_behind_that_run_and_publishes_no_pa
             .contains(&&runs[..]),
             "asked {rounds} rounds behind: {ran:?}"
         );
-        sent.push(runs.len());
-    }
+        runs.len()
+    });
     assert!(
         sent.is_sorted() && [1, 2].iter().all(|count| sent.contains(count)),
         "premise: the requests fall ahead of the read-back and behind it: {sent:?}"
