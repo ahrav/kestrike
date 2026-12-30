@@ -44,7 +44,7 @@ use super::instant;
 use super::instants::Given;
 use super::owner::{Admitting, Attacher, Direct, Inside, Restarting, Stored, Tenured};
 use super::relay::Relayed;
-use super::successor::DETACH;
+use super::successor::{DETACH, PLAYED, WRITERS};
 use crate::bind::FreshRecords;
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT, Registrant};
 use crate::failover::identity::{Exhid, Key as PairKey};
@@ -1855,6 +1855,11 @@ pub(crate) fn successor_stated(text: &str, scope: (&str, u64)) -> Result<Succeed
     }
     if top.get("start").and_then(Value::as_str) != Some("takeover") {
         return Err("the record states no takeover".to_owned());
+    }
+    if self::text(top, "zone_loop")? != PLAYED || self::text(top, "writers")? != WRITERS {
+        return Err(
+            "the record states no mark that stands behind the provider's detach".to_owned(),
+        );
     }
     if self::text(top, "open")? == Opened::Refused.word() {
         return Err("the record states a refused open".to_owned());

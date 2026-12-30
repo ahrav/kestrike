@@ -25,7 +25,8 @@ fn files(rows: &[(&str, char)]) -> Value {
 
 /// The three listings agree only name by name and digest by digest. A changed digest, a file more and a file less are
 /// each told, with the first name in the order of the names and the span in which it changed. A listing that was not read
-/// whole, one that is absent and one of another form are none.
+/// whole, one that is absent and one of another form are none, and so is one whose names do not rise or whose digest is
+/// cut short.
 #[test]
 fn three_listings_are_one_store_only_where_each_name_and_digest_agrees() {
     let whole = files(&[("page-1-0", 'a'), ("shard-1", 'b'), ("watermark", 'c')]);
@@ -67,6 +68,9 @@ fn three_listings_are_one_store_only_where_each_name_and_digest_agrees() {
         json!("whole"),
         json!([{"name": "shard-1"}]),
         json!([{"name": "shard-1", "sha256": "b", "bytes": 1}]),
+        json!([{"name": "shard-1", "sha256": "b"}]),
+        files(&[("shard-1", 'b'), ("shard-1", 'b')]),
+        files(&[("watermark", 'c'), ("shard-1", 'b')]),
     ];
     for unread in &unread {
         let why = |at: &str| Err(format!("{at} holds no whole listing of the store"));
@@ -83,7 +87,7 @@ fn three_listings_are_one_store_only_where_each_name_and_digest_agrees() {
 /// The listing of the store of `setup` worked from its files, which hold the bytes `texts`.
 fn laid(setup: &Setup, texts: &[(&str, &str)]) -> Value {
     let dir = setup.state.join(crate::soak::STORE_DIR);
-    let _ = std::fs::remove_dir_all(&dir);
+    emptied(&dir);
     std::fs::create_dir(&dir).unwrap();
     let row = |(name, text): &(&str, &str)| {
         std::fs::write(dir.join(name), text).unwrap();
@@ -92,11 +96,52 @@ fn laid(setup: &Setup, texts: &[(&str, &str)]) -> Value {
     json!(texts.iter().map(row).collect::<Vec<_>>())
 }
 
+/// Removes the store directory `dir` with its files, where it stands.
+fn emptied(dir: &std::path::Path) {
+    if !dir.exists() {
+        return;
+    }
+    for entry in std::fs::read_dir(dir).unwrap() {
+        std::fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+    std::fs::remove_dir(dir).unwrap();
+}
+
 fn stream(setup: &Setup) -> (String, Value) {
     let text = state::read(&setup.state, &record_name("pending", 1)).unwrap();
     let text = text.expect("the stream's record");
     let value = serde_json::from_str(&text).unwrap();
     (text, value)
+}
+
+/// A listing's rows take half of a record file at the most. 2,048 names of 168 bytes, each a row of 256 bytes with its
+/// digest and its comma, are that half: the record states them, and with one file more it states none and still reads.
+/// So a further ask gets the listing again once the store is smaller.
+#[test]
+fn a_listing_past_half_a_record_is_none_and_leaves_a_record_that_a_further_ask_replaces() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let desk = served(Armed {
+        form: Form::Foreign,
+        ..arms(&setup, 0)
+    });
+    let mut disk = Recorder::new(Handle::default(), own(), desk, &arena, Kept::default());
+    passed(&mut disk);
+    let dir = setup.state.join(crate::soak::STORE_DIR);
+    std::fs::create_dir(&dir).unwrap();
+    let file = |at: usize| dir.join(format!("{at:0>168}"));
+    (0..2049).for_each(|at| std::fs::write(file(at), "").unwrap());
+    let mut listed = |ask: u64| {
+        asks(&setup.state, ask, Act::Pending);
+        turned(&mut disk, 8);
+        let (text, record) = stream(&setup);
+        assert_eq!(record["ask"], json!(ask));
+        assert!(text.len() <= state::TEXT_LIMIT, "{} bytes", text.len());
+        record["store_files"].as_array().map(Vec::len)
+    };
+    assert_eq!(listed(1), None);
+    std::fs::remove_file(file(2048)).unwrap();
+    assert_eq!(listed(2), Some(2048));
 }
 
 /// On a made mark the stream's record states the store as it stands ahead of each publication: at the answer to an ask,
@@ -121,11 +166,7 @@ fn the_stream_s_records_list_the_store_at_each_answer_and_once_at_the_stream_s_e
             assert_eq!(record.get("store_files"), expected, "{form:?} {what}");
             let record: Pending = serde_json::from_str(&text).unwrap();
             let whole = !form.made() || !listing.is_null();
-            assert_eq!(
-                record.clone().listed(form).is_ok(),
-                whole,
-                "{form:?} {what}"
-            );
+            assert_eq!(record.listed(form).is_ok(), whole, "{form:?} {what}");
             let other = if form.made() {
                 Form::Own
             } else {
@@ -138,7 +179,7 @@ fn the_stream_s_records_list_the_store_at_each_answer_and_once_at_the_stream_s_e
         passed(&mut disk);
         turned(&mut disk, 8);
         states(&first, false, "the answer");
-        std::fs::remove_dir_all(setup.state.join(crate::soak::STORE_DIR)).unwrap();
+        emptied(&setup.state.join(crate::soak::STORE_DIR));
         asks(&setup.state, 2, Act::Pending);
         turned(&mut disk, 8);
         states(&Value::Null, false, "no store directory");

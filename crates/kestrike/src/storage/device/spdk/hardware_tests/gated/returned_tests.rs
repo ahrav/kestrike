@@ -1303,6 +1303,8 @@ fn successor_of(
         "open": "warm",
         "successor": {"pair": pair(successor), "session": session},
         "former": {"pair": pair(former), "instance": instance},
+        "zone_loop": super::successor::PLAYED,
+        "writers": super::successor::WRITERS,
     }))
 }
 
@@ -2313,20 +2315,37 @@ fn a_served_write_keeps_exit_3_where_the_owner_s_tenure_states_no_end() {
 }
 
 /// A takeover on a mark that the exercise made stands behind no detach of this host, so its record names no peer for a
-/// returned owner, whatever the member `detach` holds. The same record without the member is the peer's: a reader that
-/// passed over the member would take the one for the other.
+/// returned owner, whatever the member `detach` holds and whatever else the record states: the refusal names the member.
+/// A record that lost the member and kept one of the made mark's two sentences is refused as well. The same record with
+/// neither is the peer's.
 #[test]
 fn the_peer_s_record_with_the_member_detach_is_refused_by_the_member_s_name() {
     use super::returned::successor_stated;
+    use super::successor::{MADE, MADE_WRITERS};
     let record = successor_of(peer(), own(), (CYCLE, 1, FIRST_SESSION), INSTANCE);
     let stated = successor_stated(&record, (RUN, CYCLE)).unwrap();
     assert_eq!(stated.session, Some(FIRST_SESSION));
+    let refused = |changes: &[(&str, Value)]| {
+        let mut value: Value = serde_json::from_str(record.trim_end()).unwrap();
+        for (name, stated) in changes {
+            value[*name] = stated.clone();
+        }
+        successor_stated(&line(&value), (RUN, CYCLE)).err()
+    };
+    let detach = ("detach", json!("none"));
     let why =
         "the record holds the member detach: its takeover stands behind no detach of this host";
-    for detach in [json!("none"), Value::Null] {
-        let mut value: Value = serde_json::from_str(record.trim_end()).unwrap();
-        value["detach"] = detach;
-        let refused = successor_stated(&line(&value), (RUN, CYCLE)).err();
-        assert_eq!(refused.as_deref(), Some(why), "{value}");
+    for changes in [
+        vec![detach.clone()],
+        vec![("detach", Value::Null)],
+        vec![detach.clone(), ("cycle", json!(CYCLE + 1))],
+        vec![detach, ("open", json!("refused"))],
+    ] {
+        assert_eq!(refused(&changes).as_deref(), Some(why), "{changes:?}");
+    }
+    let why = "the record states no mark that stands behind the provider's detach";
+    for sentence in [("zone_loop", json!(MADE)), ("writers", json!(MADE_WRITERS))] {
+        let read = refused(std::slice::from_ref(&sentence));
+        assert_eq!(read.as_deref(), Some(why), "{sentence:?}");
     }
 }

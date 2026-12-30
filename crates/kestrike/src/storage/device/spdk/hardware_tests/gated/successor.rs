@@ -19,7 +19,8 @@ use super::super::cell::state;
 use super::super::cell::tools::{Printed, sha256_of};
 use super::super::cell::units::{Systemd, Units};
 use super::commands::{self, Records, usage};
-use super::instant::once;
+use super::instant::{self, once};
+use super::instants::{Given, Instant};
 use super::relay::Tap;
 use super::takeover::{self, Form};
 use crate::bind::FreshRecords;
@@ -61,6 +62,8 @@ const ZONE: Zone = Zone(1);
 const REPORTS: usize = 2;
 pub(crate) const FRESH_US: u64 = 900_000_000;
 const STORE_FILES: usize = 4096;
+/// Half of a record file: the listing's other half is the rest of the record that states it.
+const LISTED: usize = state::TEXT_LIMIT / 2;
 
 pub(crate) const PLAYED: &str = "the harness established the mark this takeover starts from: it played the \
                                  zone loop's record writes through the product's reconciler behind the \
@@ -239,18 +242,44 @@ fn text_of(dir: &Path, name: &str) -> Result<String, String> {
     }
 }
 
+/// `filed` holds one row of a store's listing behind the row of the name `last`: the names rise, and the digest is 64
+/// lowercase hexadecimal digits.
+///
+/// # Errors
+///
+/// The one of the two that the row breaks.
+pub(super) fn filed(last: &str, (name, sha256): (&str, &str)) -> Result<(), String> {
+    if name <= last {
+        return Err("the listed files' names do not rise".to_owned());
+    }
+    let digit = |digit: u8| matches!(digit, b'0'..=b'9' | b'a'..=b'f');
+    match sha256.len() == 64 && sha256.bytes().all(digit) {
+        true => Ok(()),
+        false => Err("a listed file's sha256 is no 64 lowercase hexadecimal digits".to_owned()),
+    }
+}
+
 /// `digests` lists each file of the store of the state directory `state`, by its name and the SHA-256 of its bytes, in
-/// the order of the names.
+/// the order of the names. It opens the store directory once, with no link followed, and reads each file through that
+/// one. Its rows take [`LISTED`] bytes of a record at the most, so the record that states them stays one that a reader
+/// takes.
 pub(super) fn digests(state: &Path) -> Result<Digests, String> {
-    let dir = state.join(crate::soak::STORE_DIR);
-    let entries = match std::fs::read_dir(&dir) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(state.join(crate::soak::STORE_DIR));
+    let entries = dir.and_then(|dir| Ok((std::fs::read_dir(pinned(&dir))?, dir)));
+    let (entries, dir) = match entries {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err("soak store: the state directory holds no store directory".to_owned());
         }
         Err(error) => return Err(format!("the store directory: {:?}", error.kind())),
     };
+    let dir = &pinned(&dir);
     let mut files = Digests::new();
+    let mut listed = 0;
     for entry in entries {
         let entry = entry.map_err(|error| format!("the store directory: {:?}", error.kind()))?;
         let name = entry.file_name().into_string();
@@ -260,13 +289,20 @@ pub(super) fn digests(state: &Path) -> Result<Digests, String> {
                 "the store directory holds more than {STORE_FILES} files"
             ));
         }
-        let bytes = match state::read_bounded(&dir, &name, state::TEXT_LIMIT) {
+        let bytes = match state::read_bounded(dir, &name, state::TEXT_LIMIT) {
             Ok(Some(bytes)) if bytes.len() <= state::TEXT_LIMIT => bytes,
             Ok(Some(_)) => return Err(format!("the store's {name} passes a record file's size")),
             Ok(None) => return Err(format!("the store's {name} went behind its listing")),
             Err(error) => return Err(format!("the store's {name}: {error}")),
         };
         files.push((name, sha256_of(&bytes)));
+        let (name, sha256) = &files[files.len() - 1];
+        listed += json!({"name": name, "sha256": sha256}).to_string().len() + 1;
+        if listed > LISTED {
+            return Err(format!(
+                "the store directory's listing passes {LISTED} bytes of a record"
+            ));
+        }
     }
     files.sort();
     Ok(files)
@@ -1114,17 +1150,10 @@ impl Record {
             let mut last = "";
             for file in files {
                 let file = members(file, &["name", "sha256"], "a carried file")?;
-                let name = file["name"].as_str().filter(|name| *name > last);
-                last = name.ok_or("the carried files' names do not rise")?;
+                let name = file["name"].as_str().unwrap_or_default();
                 let sha256 = file["sha256"].as_str().unwrap_or_default();
-                let digits = sha256
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
-                if !digits || sha256.len() != 64 {
-                    return Err(
-                        "a carried file's sha256 is no 64 lowercase hexadecimal digits".to_owned(),
-                    );
-                }
+                filed(last, (name, sha256))?;
+                last = name;
             }
             record.carried = Some(files.len());
         }
@@ -1291,6 +1320,11 @@ impl Record {
             );
         }
         let one = |host: &Option<Registered>| host.clone().map(|host| vec![host]);
+        if self.hosts.1.is_none() {
+            return Err(
+                "the record of an accepted takeover names no pair of the successor".to_owned(),
+            );
+        }
         let before = self.holders.first().map(|(_, holding)| holding.clone());
         let after = self.holders.get(1).filter(|(rows, _)| *rows == 1);
         let after = after.map(|(_, holding)| holding.clone());
@@ -1467,11 +1501,11 @@ fn taken(var: Var<'_>, takes: bool) -> Result<Option<Words>, String> {
 ///
 /// # Errors
 ///
-/// The variable with the word, for each other pairing of the two.
+/// The variable with the word, for each other pairing of the two, and [`unjoined`]'s refusal.
 pub(super) fn worded(var: Var<'_>, takes: bool) -> Result<Option<Form>, String> {
     let form = match Form::read(var)? {
         None => return Ok(None),
-        Some(form) if takes && form.made() => return Ok(Some(form)),
+        Some(form) if takes && form.made() => return unjoined(var, form).map(|()| Some(form)),
         Some(form) => form,
     };
     let rule = match takes {
@@ -1479,6 +1513,22 @@ pub(super) fn worded(var: Var<'_>, takes: bool) -> Result<Option<Form>, String> 
         false => "the second host's restart takes no form of a takeover",
     };
     Err(Reader::refused(takeover::TAKEOVER, form.word(), rule))
+}
+
+/// `unjoined` refuses a held instant beside `form` at a command of the second host. A takeover from a former that ended
+/// at such an instant is an exercise that no command here runs: a start that took both words would hold a tenure of its
+/// own, and its record would state a former that served up to the fence.
+///
+/// # Errors
+///
+/// The takeover's variable with the form, and the refusal of an instant's word that does not read.
+pub(super) fn unjoined(var: Var<'_>, form: Form) -> Result<(), String> {
+    let crash = Given::read(&instant::crash_words(var)).map_err(|why| instant::beside(&why))?;
+    let rule = "the second host's takeover stands beside no held instant";
+    match crash.instant.is_some_and(Instant::held) {
+        true => Err(Reader::refused(takeover::TAKEOVER, form.word(), rule)),
+        false => Ok(()),
+    }
 }
 
 /// `taking_of` is what the owner's command takes the volume over with, or restarts with: the takeover's five words where
@@ -1508,11 +1558,8 @@ pub(super) fn restart_owner_command(var: Var<'_>) -> i32 {
     owner_of(var, false)
 }
 
-pub(crate) fn recorded(dir: &Path, takes: bool, before: u64) -> i32 {
-    recorded_as(dir, (takes, None), before)
-}
-
-/// `recorded_as` is [`recorded`] for a start of the form `given`: the record states a made mark where that form takes
+/// `recorded_as` reads the record that the start behind the ordinal `before` left, beside its open record. `takes` is
+/// whether that start takes the volume over, and `given` its form: the record states a made mark where that form takes
 /// one, and the played mark elsewhere.
 pub(super) fn recorded_as(dir: &Path, (takes, given): (bool, Option<Form>), before: u64) -> i32 {
     let checked = commands::launched_start(dir, before).and_then(|ordinal| {
