@@ -1789,7 +1789,9 @@ fn completion_poll(call: Call, qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> 
     }
     if call == Call::Poll {
         SCRIPT.with_borrow_mut(|script| {
-            let released = std::mem::take(&mut script.unrung);
+            let (released, kept): (Vec<usize>, Vec<usize>) = (script.unrung.drain(..))
+                .partition(|&submission| script.submits[submission].qpair == polled);
+            script.unrung = kept;
             script.rings.push(released.len());
             script.queued.extend(released);
         });
