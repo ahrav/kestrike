@@ -18,7 +18,10 @@
 //!   directory, where that configuration's owner and its supervisor write those entries, and a path at or
 //!   below such a directory's store directory, which that configuration's reset empties; the lock's own
 //!   name, in any ASCII case, in every directory but the state directory, where it is an entry of the
-//!   owner's, since a file under it would tell its own directory as a state directory; one that stands
+//!   owner's, since a file under it would tell its own directory as a state directory; in the host's
+//!   device lock directory, a name that the owners' budget table takes for an entry or for a file beside
+//!   one (`OwnerBudgets::scans` of the bind module, the table's own rule of names), since a start's scan
+//!   of the table unlinks such an entry once it reads its owner as ended; one that stands
 //!   at or below the store directory, whose every regular file a
 //!   reset removes, and one that reaches either file through a directory another user can write
 //!   or through a path at or below a `proc` file system, where a link names a process's own view, or whose
@@ -169,10 +172,10 @@ use crate::bind::supervise::{
     KILL_NAME, OPEN_NAME, RECORD_NAME, REPORT_NAME, emptied_in_place, reset_files,
 };
 use crate::bind::{
-    ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, DISPLACED_SUFFIX, Family, HOST_KEY_NAME,
-    HeldDirectory, Host, KeptStaging, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock,
-    REFUSAL_PREFIX, STAGING_SUFFIX, Taken, UNCONFIRMED_PREFIX, check_record_name, identity_reach,
-    private_canonical_outside_proc, sweep,
+    ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, DEVICE_LOCKS, DISPLACED_SUFFIX, Family,
+    HOST_KEY_NAME, HeldDirectory, Host, KeptStaging, LOCK_NAME, MAPPINGS_NAME, Mappings,
+    MappingsError, OwnerBudgets, OwnerLock, REFUSAL_PREFIX, STAGING_SUFFIX, Taken,
+    UNCONFIRMED_PREFIX, check_record_name, identity_reach, private_canonical_outside_proc, sweep,
 };
 use crate::entropy::EntropyError;
 use crate::failover::admission::{AdmissionError, admit};
@@ -267,6 +270,10 @@ enum Unplaced {
     LockName(Place),
     /// The file stands at or below the store directory, whose every regular file a reset removes.
     Store(Place),
+    /// The file stands in the host's device lock directory under a name that the owners' budget table takes
+    /// for an entry or for a file beside one (`OwnerBudgets::scans` of the bind module): a start's scan of
+    /// the table unlinks such an entry once it reads its owner as ended, whatever wrote it.
+    Budget(Place),
     /// The key source refused the keys of the configuration's clients under its PUT grant.
     Keys(KeysError),
 }
@@ -313,6 +320,12 @@ impl fmt::Display for Unplaced {
                 write!(
                     f,
                     "the path of {place} is at or below the store directory, whose files a reset removes"
+                )
+            }
+            Self::Budget(place) => {
+                write!(
+                    f,
+                    "the name of {place} in the device lock directory is one the owners' budget table takes for an entry or for a file beside one, and the table's scan removes such an entry once its owner has ended"
                 )
             }
             Self::Spelling(place) => {
@@ -415,12 +428,14 @@ fn reserved(name: &OsStr) -> bool {
 }
 
 /// What the admission holds each entry of a path to: the identities of the state directory and of the store
-/// directory, `None` where no store directory stands, and the key file's staging name with the identity of
-/// the key file's directory, `None` where that directory cannot be read, which refuses the key file's path.
+/// directory, `None` where no store directory stands, the key file's staging name with the identity of
+/// the key file's directory, `None` where that directory cannot be read, which refuses the key file's path,
+/// and the path of the host's device lock directory, in which the owners' budget table stands.
 struct Places {
     state: Identity,
     store: Option<Identity>,
     staged: Option<(Identity, OsString)>,
+    locks: PathBuf,
 }
 
 /// The first entry the resolution of `path` reads that `init` or `reset` removes, a link or not: an entry of
@@ -560,6 +575,19 @@ fn placed(
     let own = within == state;
     if !own && name.eq_ignore_ascii_case(LOCK_NAME) {
         return Err(Unplaced::LockName(place));
+    }
+    // A start's scan of the owners' budget table unlinks an entry of the device lock directory that it
+    // reads as an ended owner's, under each name the table's rule takes, so a file of the configuration
+    // under such a name there would go with the next start. The look at that directory is made for such
+    // a name alone. A directory that does not stand holds no file, and one whose identity cannot be read
+    // refuses the place.
+    if OwnerBudgets::scans(name.as_bytes()) {
+        match identity(&places.locks) {
+            Ok(locks) if locks == within => return Err(Unplaced::Budget(place)),
+            Ok(_) => {}
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(unread(&places.locks)),
+        }
     }
     // An owner and its supervisor write the owner's entries in its state directory, this configuration's or
     // another one's, which the owner lock's file tells. The look for that file is made for a name its answer
@@ -857,7 +885,7 @@ impl Provision {
     /// In order: `Host`; `State`, for a state directory that fails the walk, for one whose identity, or
     /// whose store directory's, cannot be read, and for one whose path runs through an entry the commands
     /// remove; for the configuration and then for the key file, `Path`,
-    /// `Staging`, `Above`, `LockName`, `Elsewhere` for a name in another owner's state directory, `Spelling`,
+    /// `Staging`, `Above`, `LockName`, `Budget`, `Elsewhere` for a name in another owner's state directory, `Spelling`,
     /// `Entry`,
     /// `Store`, `Elsewhere` for a path at or below another owner's store directory, `Through` and `Link`;
     /// for the key file, `Unstaged`; then `Keys`.
@@ -898,6 +926,7 @@ impl Provision {
             state,
             store,
             staged,
+            locks: host.under_root(Path::new(DEVICE_LOCKS)),
         };
         match removed_entry(&config.state, &places) {
             Ok(None) => {}

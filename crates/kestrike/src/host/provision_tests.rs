@@ -1663,6 +1663,7 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         state: identity(&state).unwrap(),
         store: None,
         staged: None,
+        locks: PathBuf::new(),
     };
     let user = user().unwrap();
     let leaf = files.join("principals.1");
@@ -2151,6 +2152,7 @@ fn a_component_that_is_not_found_ends_the_walk_only_as_the_last_one_left() {
         state: identity(&state).unwrap(),
         store: None,
         staged: None,
+        locks: PathBuf::new(),
     };
     let gone = state.join("authority.tmp");
     let walked = |path: &Path| removed_entry(path, &places).map_err(|error| error.kind());
