@@ -1779,7 +1779,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
             capacity: ranges * (2 * GIB + (1 << 29)),
             ..entry.clone()
         };
-        let plan = Plan::of_range(&two, CpuSet::empty(), &part).expect("one range's owner plans");
+        let owners = Config {
+            owners: ranges as u8,
+            ..two.clone()
+        };
+        let plan = Plan::of_range(&owners, CpuSet::empty(), &part);
+        let plan = plan.expect("one range's owner plans");
         assert_eq!(plan.shaped().shape.table_depth, shape.table_depth);
         (plan.spdk().queue_pairs, plan.storage.volume().pages_out)
     });
