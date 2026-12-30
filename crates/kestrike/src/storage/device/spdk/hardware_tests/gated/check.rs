@@ -31,7 +31,9 @@
 //!   rules the second open. The proof reads those records through the directory the cell's check holds. The
 //!   case's judgment reads the writes record, the trip record and the start and tenure records again through
 //!   its own descriptor (ONE-DIRECTORY), and [`Witness`] and [`tied`] hold the two to one directory and
-//!   start; the gated record, the status and the names the proof held empty are read by the proof alone.
+//!   start. The gated record, the status and the names the proof held empty are the proof's to establish: the
+//!   case's judgment does not establish them again, and the cell's check reads some of those names for
+//!   rules of its own, the earlier start's records for its clean stop among them.
 //!   Behind the proof the cell's check credits no version of any key, so a hit fails the cycle,
 //!   and the reading is judged as in every other cycle. Where the proof fails the cell's refusal stands,
 //!   exit 2, and the case prints no line.
@@ -289,8 +291,9 @@ pub(crate) fn check_by(
 ///
 /// An endings record states ends. A tenure that its start's words arm for it writes a line for each fill and
 /// invalidation it ends; an act in flight has none, and a latched writer can leave earlier lines or a part of
-/// one. So the record's absence at start 2 shows that such a tenure ended no fill and no invalidation, and
-/// shows no more: nothing of a tenure that was not armed, and nothing of an act in flight.
+/// one. What the proof observes at start 2 is that no endings file stands, and no more: an armed tenure leaves
+/// none where it ended no fill and no invalidation, where it was cut ahead of its first line and where it could
+/// not create the file, and a tenure that was not armed leaves none.
 ///
 /// The hold then stood ahead of the open, and the wrapper's record is latched from the hold's line on, so no
 /// later command reached the device and no completion reached the cache. The took record, which the owner

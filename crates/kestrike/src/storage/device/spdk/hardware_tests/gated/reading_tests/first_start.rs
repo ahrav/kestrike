@@ -1053,8 +1053,9 @@ fn the_records_a_held_first_start_leaves_keep_the_cut_cycle_judged_and_hold_its_
             named["seeded"] = json!([]);
             // Statuses of the case's own, as an owner ahead of its open states them: with no entry of the
             // volume and no answered request, with an entry, and with an answered request. The proof's reader
-            // holds a status record to the cycle's run, cycle and start, which `stated` gives each, and reads
-            // neither the volume nor the shard, so the case waits for no record of an owner's.
+            // holds a status record to the cycle's run, cycle and start, which `stated` gives each. It has no
+            // rule on the phase and compares no identity, so the volume and the shard are the case's own and the
+            // case waits for no record of an owner's.
             let (volume, shard) = (volume_id(), shard());
             let entry = observe::entry(volume.as_str(), shard.get(), 1, 1);
             let idle = Status::idle(shard, volume, run(1), Phase::Recovering);
