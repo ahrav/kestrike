@@ -40,6 +40,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use kept_threads::forget_payload;
+
 /// The process supervisor, which can fence this endpoint and reset its
 /// devices or host. [`contain`](Self::contain) runs on the watchdog's thread
 /// when a teardown missed its deadline, possibly while the owner thread is
@@ -461,6 +463,7 @@ impl Rearmable {
     /// joins the worker where a worker handle remains, so
     /// `Supervisor::contain` has returned or unwound before `disarm` returns;
     /// a later `disarm` call finds the worker joined and returns the flag.
+    /// The payload of a `contain` that unwound is forgotten and never dropped.
     /// With the flag clear, the worker idles until the next
     /// [`rearm`](Self::rearm).
     pub(crate) fn disarm(&mut self) -> bool {
@@ -475,7 +478,7 @@ impl Rearmable {
             state.expired
         };
         if expired && let Some(thread) = self.0.thread.take() {
-            let _ = thread.join();
+            forget_payload(thread.join());
         }
         expired
     }
@@ -548,13 +551,15 @@ impl Drop for Watchdog {
     /// reading, wakes the worker and joins it. A worker that decided expiry,
     /// or that finds an expiry one of the owner's checks latched, contains before
     /// it ends, so that containment runs to its return before the drop
-    /// returns.
+    /// returns. The payload of a panic that ended the worker is forgotten and
+    /// never dropped: its destructor is the supervisor's own code, which could
+    /// panic or block inside this drop.
     fn drop(&mut self) {
         let (lock, wake) = &*self.shared;
         lock.lock().unwrap_or_else(PoisonError::into_inner).done = true;
         wake.notify_all();
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            forget_payload(thread.join());
         }
     }
 }
