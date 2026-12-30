@@ -8,9 +8,10 @@ pub(super) mod values {
     use core::num::{NonZeroU16, NonZeroU32};
 
     use super::super::attachments::InstanceId;
+    use super::super::identity::Split;
     use super::super::records::{
-        Ancestry, Execution, Host, Label, LabelState, MAX_CHAIN, NamedCheckpoint, Namespace, Reach,
-        ShardRecord, Suffix, TenureBinding, VolumeId,
+        Ancestry, Execution, Follow, Host, Label, LabelState, MAX_CHAIN, NamedCheckpoint,
+        Namespace, Reach, ShardRecord, Suffix, TenureBinding, VolumeId,
     };
     use super::super::retire::Target;
     use crate::net::ownership::{Shard, ShardGeneration};
@@ -102,7 +103,17 @@ pub(super) mod values {
             reach: reach(),
             label: kani::any::<bool>().then(label),
             binding: kani::any::<bool>().then(binding),
-            follow: None,
+            follow: kani::any::<bool>().then(follow),
+        }
+    }
+
+    fn follow() -> Follow {
+        let range = Split::new(kani::any(), kani::any());
+        kani::assume(range.is_some());
+        Follow {
+            leader: shard(),
+            range: range.unwrap(),
+            under: kani::any(),
         }
     }
 

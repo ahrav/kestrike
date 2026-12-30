@@ -32,12 +32,12 @@
 #[cfg(kani)]
 mod verification {
     use super::super::flip::{
-        FlipRefusal, TenureRefusal, bound, bumped, designated, dropped, flipped, label_committed,
-        label_pending, superseded, taken_over, transferred,
+        FlipRefusal, FollowRefusal, Followee, TenureRefusal, bound, bumped, designated, dropped,
+        flipped, followed, label_committed, label_pending, superseded, taken_over, transferred,
     };
     use super::super::records::{
-        ATTEMPTS_MAX, Ancestry, Host, Label, LabelState, MAX_CHAIN, NamedCheckpoint, Reach,
-        ShardRecord, TenureBinding, VolumeId,
+        ATTEMPTS_MAX, Ancestry, Follow, Host, Label, LabelState, MAX_CHAIN, NamedCheckpoint, Reach,
+        ShardRecord, TenureBinding, Under, VolumeId,
     };
     use super::super::retire::Target;
     use super::super::symbolic_kani::values::{
@@ -191,10 +191,22 @@ mod verification {
     /// The refusal the writer's rule names for `read`, or `None` when it writes.
     fn refusal(writer: Writer, read: &ShardRecord) -> Option<Refused> {
         let exhausted = read.attempts >= ATTEMPTS_MAX;
+        let follower = read.follow.is_some_and(|follow| follow.range.index() > 0);
         match writer {
+            Writer::Bump
+            | Writer::Bound { .. }
+            | Writer::Takeover { .. }
+            | Writer::Designation { .. }
+            | Writer::Transfer { .. }
+                if follower =>
+            {
+                Some(Refused::Tenure(TenureRefusal::Follower))
+            }
             Writer::Flip => {
                 let spare = read.spare.is_some_and(|(spare, _)| spare != read.active);
-                if !spare {
+                if follower {
+                    Some(Refused::Flip(FlipRefusal::Follower))
+                } else if !spare {
                     Some(Refused::Flip(FlipRefusal::NoSpare))
                 } else if read.generation.get() + 1 >= u64::from(u32::MAX) {
                     Some(Refused::Flip(FlipRefusal::GenerationExhausted))
@@ -462,6 +474,9 @@ mod verification {
         kani::cover!(next.is_ok() && takeover);
         kani::cover!(next.is_ok() && designation);
         kani::cover!(next == Err(Refused::Flip(FlipRefusal::NoSpare)));
+        kani::cover!(next == Err(Refused::Flip(FlipRefusal::Follower)));
+        kani::cover!(next == Err(Refused::Tenure(TenureRefusal::Follower)));
+        kani::cover!(next.is_ok() && writer == Writer::Bump && read.follow.is_some());
         kani::cover!(
             next == Err(Refused::Flip(FlipRefusal::GenerationExhausted)) && writer == Writer::Flip
         );
@@ -664,5 +679,113 @@ mod verification {
                 && read.spare.is_none()
                 && read.generation.get() + 1 >= u64::from(u32::MAX)
         );
+    }
+
+    fn leader_of(read: &ShardRecord) -> Followee {
+        let named = read.follow.map(|follow| follow.leader);
+        Followee {
+            shard: named.filter(|_| kani::any()).unwrap_or_else(shard),
+            tenure: target(),
+            active: volume(),
+        }
+    }
+
+    fn pair(leader: &Followee) -> (u64, u32) {
+        (leader.tenure.generation.get(), leader.tenure.attempts)
+    }
+
+    #[kani::proof]
+    fn a_follow_is_ordered_by_the_leader_s_pair_and_writes_the_leader_s_tenure() {
+        let read = shard_record();
+        let leader = leader_of(&read);
+        let next = followed(&read, &leader);
+        let Some(follow) = read.follow.filter(|follow| follow.range.index() > 0) else {
+            assert!(next == Err(FollowRefusal::Whole));
+            return;
+        };
+        let (own, held) = (pair(&leader), (read.generation.get(), follow.under));
+        let same = own.0 == held.0;
+        let foreign = same && read.active != leader.active;
+        let refusal = if follow.leader != leader.shard {
+            Some(FollowRefusal::Leader(follow.leader))
+        } else if own < held {
+            Some(FollowRefusal::Later(Under {
+                generation: read.generation,
+                attempts: follow.under,
+            }))
+        } else if foreign || (own == held && read.owner != leader.tenure.owner) {
+            Some(FollowRefusal::Held)
+        } else {
+            (same && read.attempts >= ATTEMPTS_MAX).then_some(FollowRefusal::AttemptsExhausted)
+        };
+        assert_eq!(next.err(), refusal);
+        if let Ok(next) = next {
+            let kept = ShardRecord {
+                generation: leader.tenure.generation,
+                active: leader.active,
+                owner: leader.tenure.owner,
+                follow: Some(Follow {
+                    under: leader.tenure.attempts,
+                    ..follow
+                }),
+                ..read
+            };
+            let expected = match same {
+                true => ShardRecord {
+                    attempts: read.attempts + 1,
+                    ..kept
+                },
+                false => ShardRecord {
+                    attempts: 1,
+                    checkpoint: None,
+                    cut: 0,
+                    ancestry: Ancestry::default(),
+                    ..kept
+                },
+            };
+            assert!(next == expected);
+            let (before, after) = (
+                (read.generation.get(), read.attempts),
+                (next.generation.get(), next.attempts),
+            );
+            assert!(after > before);
+        }
+        kani::cover!(next.is_ok() && same && own > held);
+        kani::cover!(next.is_ok() && own == held);
+        kani::cover!(next.is_ok() && !same && own.1 < held.1 && read.checkpoint.is_some());
+        kani::cover!(matches!(next, Err(FollowRefusal::Later(_))) && own.1 > held.1);
+        kani::cover!(next == Err(FollowRefusal::Held) && own == held);
+        kani::cover!(next == Err(FollowRefusal::Held) && own > held);
+        kani::cover!(next == Err(FollowRefusal::AttemptsExhausted));
+    }
+
+    #[kani::proof]
+    fn of_two_leaders_the_later_one_ends_as_the_owner_in_either_order() {
+        let read = shard_record();
+        let (earlier, later) = (leader_of(&read), leader_of(&read));
+        kani::assume(pair(&earlier) < pair(&later));
+        kani::assume(pair(&earlier).0 != pair(&later).0 || earlier.active == later.active);
+        let Ok(behind) = followed(&read, &later) else {
+            return;
+        };
+        let under = Under {
+            generation: later.tenure.generation,
+            attempts: later.tenure.attempts,
+        };
+        if earlier.shard == later.shard {
+            assert!(followed(&behind, &earlier) == Err(FollowRefusal::Later(under)));
+        }
+        let Ok(ahead) = followed(&read, &earlier) else {
+            return;
+        };
+        match followed(&ahead, &later) {
+            Ok(last) => {
+                assert!((last.owner, last.active) == (later.tenure.owner, later.active));
+                assert!(last.under() == Some(under));
+                kani::cover!(ahead.generation == last.generation);
+                kani::cover!(ahead.generation != last.generation);
+            }
+            Err(refusal) => assert!(refusal == FollowRefusal::AttemptsExhausted),
+        }
     }
 }
