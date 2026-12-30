@@ -5991,6 +5991,7 @@
             "failover::identity_tests::a_range_s_name_and_place_are_the_literals_of_the_stored_rule",
             "failover::identity_tests::a_range_s_name_gives_one_drive_count_and_index_also_where_the_drive_s_name_ends_in_both",
             "failover::identity_tests::every_string_but_a_drive_s_name_a_count_and_an_index_below_it_is_no_range",
+            "failover::identity_tests::no_name_of_the_length_that_ec2_gives_reads_as_a_range",
             "host::plan::range_tests::a_plan_of_a_whole_device_hands_the_driver_no_slice_on_every_kind_and_length_of_name",
             "host::plan::range_tests::a_plan_refuses_a_range_that_its_entry_does_not_name_and_a_volume_longer_than_the_range",
             "host::plan::range_tests::the_vetting_step_refuses_a_volume_not_named_as_the_plan_s_range_and_a_whole_drive_under_a_range_s_name",
