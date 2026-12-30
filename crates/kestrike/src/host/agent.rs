@@ -2228,8 +2228,8 @@ impl Agent {
     }
 
     /// The host health bit at `now` under HOST-HEALTH. A process holds while its status shows the phase `Held`, or
-    /// carries the exit label `Held` in a phase other than `Serving`; a withdrawal label `suspend` in its entry
-    /// overrides both. A process is silent when its row's silence,
+    /// carries the exit label `Held` in a phase other than `Serving`; a withdrawal label `suspend` in the entry
+    /// that [`Agent::own_entry`] returns for the status overrides both. A process is silent when its row's silence,
     /// counted from `Received::since`, exceeds the agent's restart grace, [`RESTART_GRACE_US`] unless a test set
     /// another. A `Parked` or `Closing` row is exempt from silence while its own receipt is at most [`STALE_US`]
     /// old.
