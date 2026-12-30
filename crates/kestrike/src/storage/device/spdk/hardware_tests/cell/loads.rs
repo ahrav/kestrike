@@ -1573,6 +1573,7 @@ impl Stated {
             hashed: (tag, crc),
             evicted,
             record_waits,
+            command_waits,
             journal_least_room,
             dropped_by,
             work,
@@ -1639,6 +1640,7 @@ impl Stated {
         if let Some((_, span)) = self.cuts {
             stated["span"] = json!({"ns": span, "left_out": self.left[0], "overdue": self.left[1]});
         }
+        stated["command_waits"] = command_waits.into();
         stated["gets_asked_again"] = json!(self.gets_asked_again);
         stated["dropped_by"] = dropped_by.clone();
         if let Some(allowed) = self.allowed {
@@ -1728,6 +1730,8 @@ pub(super) struct Told {
     pub(super) evicted: u64,
     /// The growth of the owner's `PutReport::record_waits` over the phase.
     pub(super) record_waits: u64,
+    /// The growth of the owner's `PutReport::command_waits` over the phase.
+    pub(super) command_waits: u64,
     /// The fewest free blocks of the owner's log in the phase, or null where its log was not open.
     pub(super) journal_least_room: Option<u64>,
     pub(super) work: Value,
@@ -1887,6 +1891,8 @@ pub(super) fn record(
     let evicted = evicted.ok_or("the owner's report states no count in evicted")?;
     let waits: Option<Vec<u64>> = phased("record_waits")?.iter().map(Value::as_u64).collect();
     let waits = waits.ok_or("the owner's report states no count in record_waits")?;
+    let held: Option<Vec<u64>> = phased("command_waits")?.iter().map(Value::as_u64).collect();
+    let held = held.ok_or("the owner's report states no count in command_waits")?;
     let rooms = phased("journal_least_room")?;
     if !rooms.iter().all(|room| room.is_u64() || room.is_null()) {
         return Err("the owner's report states no count in journal_least_room".to_owned());
@@ -2005,6 +2011,7 @@ pub(super) fn record(
         work: work.clone(),
         evicted,
         record_waits: waits[at],
+        command_waits: held[at],
         journal_least_room: rooms[at].as_u64(),
         turned_away: turned_away[at],
         passes: passes[at].clone(),
@@ -2059,6 +2066,7 @@ pub(super) fn record(
                     | "stood"
                     | "commands"
                     | "record_waits"
+                    | "command_waits"
                     | "journal_least_room"
                     | "dropped_by"
             )

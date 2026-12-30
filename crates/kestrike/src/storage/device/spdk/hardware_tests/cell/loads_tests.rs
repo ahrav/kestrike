@@ -858,6 +858,7 @@ fn report() -> Value {
         "hits_hashed": [{"tag": 0, "crc": 0}, {"tag": 9_448, "crc": 9_448}],
         "evicted": [0, 0],
         "record_waits": [0, 3],
+        "command_waits": [7, 0],
         "journal_least_room": [61_000, null],
         "dropped_by": [{}, {"Unauthenticated": 1}],
         "phase_work": [
@@ -909,6 +910,9 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
     assert_eq!(made["phases"][1]["record_waits"], waits);
     assert_eq!(made["phases"][0]["record_waits"]["fills"], 0);
     assert_eq!(made.get("record_waits"), None);
+    let held = [0, 1].map(|at| made["phases"][at]["command_waits"].clone());
+    assert_eq!(held, [7, 0]);
+    assert_eq!(made.get("command_waits"), None);
     let rooms = [0, 1].map(|at| made["phases"][at]["journal_least_room"].clone());
     assert_eq!(rooms, [json!(61_000), Value::Null]);
     assert_eq!(made.get("journal_least_room"), None);
@@ -940,13 +944,15 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
         unread,
         Err("the owner's report could not read ran.gets".to_owned())
     );
-    let refused: [&dyn Fn(&mut Value); 19] = [
+    let refused: [&dyn Fn(&mut Value); 21] = [
         &|report| report["journal_least_room"] = json!([61_000]),
         &|report| report["journal_least_room"] = json!([61_000, "9"]),
         &|report| report["dropped_by"] = json!([{}]),
         &|report| report["dropped_by"] = json!([{}, 1]),
         &|report| report["record_waits"] = json!([0]),
         &|report| report["record_waits"] = json!([0, null]),
+        &|report| report["command_waits"] = json!([0]),
+        &|report| report["command_waits"] = json!([0, null]),
         &|report| report["owner_refused"] = json!([{}]),
         &|report| report["owner_refused"] = json!([{}, 3]),
         &|report| report["owner_refused"] = json!([{"serve_errors": null}, refusals(0)]),
@@ -1350,6 +1356,7 @@ fn told() -> Told {
         hashed: (0, 0),
         evicted: 0,
         record_waits: 0,
+        command_waits: 0,
         journal_least_room: None,
         dropped_by: json!({}),
         work: json!({}),
