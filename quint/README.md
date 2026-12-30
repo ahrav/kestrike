@@ -211,12 +211,17 @@ cases of `witnessReboot` and `witnessRekey`. A
 reach case's credit therefore rests on the log being the checker's own for
 the case's inputs, which the judge holds by their digests.
 
-The runner stops a case at 1100 seconds. Four cases declare a deadline of their
-own, 5400 seconds: `join-pass-publication-safety`
+The runner stops a case at 1100 seconds. Eleven cases declare a deadline of their
+own, 5400 seconds: `join-pass-publication-safety` and
+`join-coverage-replacement-safety`
 ([Cross-model joins](#cross-model-joins)), `displaced-cleared-no-end`
 ([Displaced writer model](#displaced-writer-model)), `payload-safety`, which took
 1,008 seconds beside other runs on a 32-vCPU Graviton4 host and passed the 1,100
-there with three searches beside it, and `safety`, whose search generates 193,695,322 states, 25,309,954
+there with three searches beside it, six of the suffix family, which are the two
+`suffix-first-entry-on-unit` searches, the two `suffix-closed-first-entry-on-unit`
+searches, `suffix-chain-one-safety` and `suffix-chain-two-safety`, each of which
+took more than 890 seconds in a run there that other searches shared, and
+`safety`, whose search generates 193,695,322 states, 25,309,954
 of them distinct, and took 2,611 seconds with eight workers on a 96-vCPU
 Graviton4 (Neoverse V2) host with other runs beside it, under Quint 0.33.0
 and Apalache 0.62.1 with that host's aarch64 builds of Temurin 21.0.12.1 and

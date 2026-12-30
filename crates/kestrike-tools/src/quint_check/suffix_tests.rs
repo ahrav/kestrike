@@ -164,6 +164,26 @@ fn the_cases_follow_the_recorded_cases_in_order_and_each_run_s_twin_departs_by_i
 }
 
 #[test]
+fn the_six_longest_searches_and_no_other_case_declare_a_deadline_of_their_own() {
+    let own: Vec<(String, Option<Integer>)> = (cases(None).unwrap().iter())
+        .map(|case| (case.fields().name.clone(), case.fields().deadline.clone()))
+        .filter(|(_, deadline)| deadline.is_some())
+        .collect();
+    let longest = [
+        "suffix-first-entry-on-unit-one-safety",
+        "suffix-first-entry-on-unit-two-safety",
+        "suffix-chain-one-safety",
+        "suffix-chain-two-safety",
+        "suffix-closed-first-entry-on-unit-one-safety",
+        "suffix-closed-first-entry-on-unit-two-safety",
+    ];
+    assert_eq!(
+        own,
+        longest.map(|name| (name.into(), Some(5400_u64.into())))
+    );
+}
+
+#[test]
 fn each_case_s_input_texts_are_the_recorded_texts() {
     assert_eq!(case_texts_hold(&source(), OTHER.is_none()), Ok(()));
 }
