@@ -1416,10 +1416,12 @@ blocks a stretch since their laying.
 The rewrites cost writes: 3.8 in 100 of the bytes read for objects of two
 pages, 2.1 at 16 KiB and under 1 from 64 KiB on. The volume counts the bytes
 it wrote so as a figure of their own; set them against the drive's for
-drive-writes a day. By the drives' measured read rates, a hot set read without
+drive-writes a day. At 11,200 MB/s of hits, which one 5.6 TB drive gave
+over a volume of 68.7 GB, a hot set read without
 a pause writes at most 1,080 GB an hour at 8 KiB, 4.6 writes of a 5.6 TB drive
 a day, and 339 GB an hour at 64 KiB, 1.5 a day. Both are reckoned upper
-bounds, and no run stands behind them. The owner does not read
+bounds, and no run stands behind them: at most two rewrites stand at once, and
+a hit whose rewrite finds no room goes on without it. The owner does not read
 the drive's rated writes, so that rating stands as unknown until a person
 reads it from the vendor. Read the drive's `percentage_used` ahead of such a
 load and behind it. A rewrite goes only while a write slot beyond the
