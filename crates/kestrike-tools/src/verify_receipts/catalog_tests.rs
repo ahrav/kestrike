@@ -653,9 +653,8 @@ fn a_violation_in_the_item_behind_a_declaration_with_no_body_is_refused() {
 }
 
 /// The attribute of `m::several` runs over several lines below `#[test]`, so it stands above the
-/// item that the read of the expected text takes. The catalog's lookup from one root reads the
-/// whole run, so the test is one of its target `k`, while the reader over a package's roots
-/// reads it as no `#[test]` fn. Its expected text is read there:
+/// item that the read of the expected text takes. The catalog's lookup reads the
+/// whole run, so the test is one of its target `k`. Its expected text is read there:
 /// the text and a part of it are admitted, where the item's text lacks both, and the message of
 /// the guard in the body is refused.
 #[test]
@@ -1927,13 +1926,14 @@ fn a_target_at_another_file_of_src_is_read_from_its_own_file() {
 fn a_control_on_a_text_the_compiler_does_not_apply_is_admitted_in_no_source_form() {
     for row in rows() {
         let (target, table) = match row.start {
-            Start::Binary => ("tool", ""),
-            Start::Target(target) => (target, ""),
-            Start::Source(file) => (
-                file.trim_end_matches(".rs"),
-                "\n[[test]]\nname = \"unit\"\npath = \"src/unit.rs\"\n",
-            ),
-            Start::Library | Start::Roots => ("far", ""),
+            Start::Binary => ("tool", String::new()),
+            Start::Target(target) => (target, String::new()),
+            Start::Source(file) => {
+                let name = file.trim_end_matches(".rs");
+                let table = format!("\n[[test]]\nname = \"{name}\"\npath = \"src/{file}\"\n");
+                (name, table)
+            }
+            Start::Library => ("far", String::new()),
         };
         // The binary has a name of its own: Cargo gives an inferred one the library's.
         let binary = if row.files.iter().any(|(file, _)| *file == "src/main.rs") {

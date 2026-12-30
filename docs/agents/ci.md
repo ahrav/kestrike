@@ -5179,7 +5179,8 @@ Each start of the tool `verify-receipts` that judges the atomic-site census, `ad
 starts `classify-atomics check` from its own image through the tool `bounded-start`, under
 60 seconds and 1 MiB of standard output, with the catalog cut to its
 shape-valid records and the inventory it loaded in two temporary files that the verifier removes on every
-path. That start runs the verifier's own image, so it needs no toolchain and builds nothing. The
+path. The check reads the checkout's workflow file as well, for the architecture of each lane. That
+start runs the verifier's own image, so it needs no toolchain and builds nothing. The
 credit step's own `bash scripts/tool.sh verify-receipts credit` needs `rustup` with the workflow's
 pinned stable, so the `rc11` job installs it ahead of its `Judge build` step and the `quint` job ahead
 of its judgment step, each under `always()`; without it the step's launcher exits 127 before the

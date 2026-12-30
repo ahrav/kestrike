@@ -1,19 +1,17 @@
 //! Expected spans are byte ranges into the unmodified source, including indentation.
 
 use std::fs;
-use std::io::ErrorKind;
 use std::ops::Range;
-use std::path::Path;
 
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::rust_text;
 
-use super::declarations::inline_spans;
-use super::items::{direct_items, fn_spans, header_end, headers};
+use super::declarations::{inline_spans, nested};
+use super::items::{attribute_run, header_end, headers, placed_functions, placed_items};
 use super::recorded_tests::{array, checkout, field, number, object, plant, recorded, string};
-use super::{Reader, control_text, declares_test, module_scopes};
-use crate::ownership::PathError;
+use super::walk::constant_gate;
+use super::{Reader, Start};
 
 fn doc() -> Value {
     json::parse_unique(include_str!("item_recorded.json")).unwrap()
@@ -41,20 +39,11 @@ fn module_spans_follow_source_content_and_keep_nested_functions_out() {
             inline_spans(&rust_text::code(s)),
             spans(field(sample, "modules"))
         );
-        for row in array(field(sample, "rows")) {
-            let [name, _, _, items] = array(row) else {
-                panic!("bad sample row")
-            };
-            let expected: Vec<_> = array(items).iter().map(string).collect();
-            for _ in 0..2 {
-                assert_eq!(direct_items(s, string(name)), expected, "{row:?}");
-            }
-        }
     }
 }
 
 #[test]
-fn indexed_fn_headers_and_brace_spans_match_the_regex_and_depth_count() {
+fn indexed_fn_headers_match_the_recorded_pattern() {
     let d = doc();
     for sample in array(field(&d, "samples")) {
         let s = string(field(sample, "source"));
@@ -62,185 +51,100 @@ fn indexed_fn_headers_and_brace_spans_match_the_regex_and_depth_count() {
         let rows = array(field(sample, "rows"));
         assert_eq!(rows.len(), 6);
         for row in rows {
-            let [name, h, f, _] = array(row) else {
+            let [name, h] = array(row) else {
                 panic!("bad sample row")
             };
             assert_eq!(headers(s, &code, string(name)), spans(h), "{row:?}");
-            assert_eq!(fn_spans(s, &code, string(name)), spans(f), "{row:?}");
         }
     }
 }
 
-fn declares(reader: &mut Reader<'_>, top: &Path, id: &str, package: &str) -> bool {
-    let free = declares_test(top, id, package.as_ref()).unwrap();
-    for _ in 0..2 {
-        let cached = reader.declares_test(id, package.as_ref()).unwrap();
-        assert_eq!(cached, free, "{id} in {package}");
+/// The texts that the library's root and the binary's of `package` give for `id`, each once, and
+/// whether one of the two declares it a test.
+fn read(reader: &mut Reader<'_>, id: &str, package: &str) -> (Vec<String>, bool) {
+    let (mut texts, mut test) = (Vec::new(), false);
+    for start in [Start::Library, Start::Binary] {
+        let text = reader.control_text_from(id, package.as_ref(), start);
+        texts.push(text.unwrap());
+        let declared = reader.declares_test_from(id, package.as_ref(), start);
+        test |= declared.unwrap();
     }
-    free
+    texts.retain(|text| !text.is_empty());
+    texts.dedup();
+    (texts, test)
 }
 
-fn check_tree(tree: &Value, shared: &[Value]) {
-    let top = Scratch::new("test-item-text");
-    let mut reader = Reader::new(&top.0);
-    let fixture = object(tree).get("shared").map_or(tree, |key| {
-        shared.iter().find(|t| field(t, "tree") == key).unwrap()
-    });
-    plant(&top.0, fixture);
-    if let Some(cases) = object(tree).get("first_scopes") {
-        for row in array(cases) {
-            let [id, package, first, left] = array(row) else {
-                panic!("bad first scope row")
-            };
-            let id = string(id);
-            let scopes = module_scopes(&top.0, id, string(package).as_ref()).unwrap();
-            let (body, suffix) = match scopes.first() {
-                Some(s) => (s.text.as_str(), Vec::new()),
-                None => ("", id.split("::").take(id.matches("::").count()).collect()),
-            };
-            assert_eq!(body, string(first), "{row:?}");
-            assert_eq!(
-                suffix,
-                array(left).iter().map(string).collect::<Vec<_>>(),
-                "{row:?}"
-            );
-        }
-    }
-    for row in array(field(tree, "rows")) {
-        let [id, package, same, rest @ ..] = array(row) else {
-            panic!("bad control row")
-        };
-        let (id, package) = (string(id), string(package));
-        let diff = object(tree)
-            .get("differences")
-            .and_then(|ds| object(ds).get(&format!("{id}|{package}")));
-        let expected = match diff.map(array) {
-            Some([reason, alt]) if string(reason) == "native link limit" => {
-                match top.0.join("crates/tree/src/part0").canonicalize() {
-                    Ok(_) => same,
-                    Err(e) => {
-                        assert_eq!(e.raw_os_error(), Some(libc::ELOOP));
-                        alt
-                    }
-                }
-            }
-            Some([reason, alt])
-                if matches!(
-                    string(reason),
-                    "root read" | "single name" | "Unicode table" | "literal selector"
-                ) =>
-            {
-                alt
-            }
-            None => same,
-            _ => panic!("unknown difference: {diff:?}"),
-        };
-        let actual = control_text(&top.0, id, package.as_ref());
-        if let Value::String(s) = expected {
-            assert_eq!(actual.unwrap(), s.to_str().unwrap(), "{row:?}");
-        } else {
-            let fault = actual.unwrap_err();
-            assert_eq!(fault.path(), top.0.join(string(field(expected, "path"))));
-            let kind = match string(field(expected, "error")) {
-                "InvalidData" => ErrorKind::InvalidData,
-                "InvalidInput" => ErrorKind::InvalidInput,
-                k => panic!("{k}"),
-            };
-            assert_eq!(fault.error().kind(), kind);
-        }
-        if object(tree).get("shared").is_some() || string(field(tree, "tree")) == "raw-headers" {
-            assert_eq!(
-                rest,
-                [Value::Bool(declares(&mut reader, &top.0, id, package))],
-                "{row:?}"
-            );
-        } else {
-            assert!(rest.is_empty());
-        }
-    }
-}
-
+/// Each row holds the text that the recorded program gave for an id, and in the tree of declarations
+/// whether it named a test. That program searched both roots of a package, and under `*` each
+/// package: the rows of `*` are of ids that `pkg` alone defines. It called a name of several
+/// definitions a test and gave no text for it, where the lookup asks for one definition, so a row
+/// with no text is no test here.
 #[test]
-fn a_test_id_selects_the_recorded_item_or_walk_fault() {
-    let d = doc();
-    let shared = recorded();
+fn a_test_id_selects_the_recorded_item() {
+    let (d, shared) = (doc(), recorded());
     let trees = array(field(&d, "trees"));
-    assert_eq!(trees.len(), 7);
-    for tree in trees {
-        check_tree(tree, array(field(&shared, "trees")));
-    }
-}
-
-/// One reader of a recorded tree gives, for each recorded id in the rows' order, the answer of
-/// the free function: the item's text, the empty text of an id with no unique definition, or
-/// the fault's path and kind. The trees hold several packages and roots, so an item's scope is
-/// often not the first the id reaches.
-#[test]
-fn a_reader_gives_the_free_function_s_answer_for_each_recorded_id() {
-    let d = doc();
-    let shared = recorded();
+    assert_eq!(trees.len(), 2);
     let (mut texts, mut empty) = (0, 0);
-    for tree in array(field(&d, "trees")) {
-        let top = Scratch::new("reader-item-text");
+    for tree in trees {
         let fixture = object(tree).get("shared").map_or(tree, |key| {
-            let trees = array(field(&shared, "trees")).iter();
-            trees.into_iter().find(|t| field(t, "tree") == key).unwrap()
+            let mut trees = array(field(&shared, "trees")).iter();
+            trees.find(|tree| field(tree, "tree") == key).unwrap()
         });
+        let top = Scratch::new("test-item-text");
         plant(&top.0, fixture);
         let mut reader = Reader::new(&top.0);
         for row in array(field(tree, "rows")) {
-            let [id, package, ..] = array(row) else {
+            let [id, package, text, test @ ..] = array(row) else {
                 panic!("bad control row")
             };
-            let (id, package) = (string(id), string(package).as_ref());
-            let answer = |read: Result<String, PathError>| {
-                read.map_err(|fault| (fault.path().to_owned(), fault.error().kind()))
+            let package = match string(package) {
+                "*" => "pkg",
+                package => package,
             };
-            let free = answer(control_text(&top.0, id, package));
-            let read = answer(reader.control_text(id, package));
-            // An id whose last segment is empty names no function in the reader: the free
-            // lookup alone keeps the matcher's answer for the empty id.
-            if id.rsplit("::").next().is_some_and(str::is_empty) {
-                assert_eq!(read, Ok(String::new()), "{row:?}");
-            } else {
-                assert_eq!(read, free, "{row:?}");
+            let (found, declared) = read(&mut reader, string(id), package);
+            let expected = Some(string(text)).filter(|text| !text.is_empty());
+            assert!(found.iter().map(String::as_str).eq(expected), "{row:?}");
+            if let [test] = test {
+                let test = test == &Value::Bool(true) && expected.is_some();
+                assert_eq!(declared, test, "{row:?}");
             }
-            match free.as_deref() {
-                Ok("") => empty += 1,
-                Ok(_) => texts += 1,
-                Err(_) => {}
-            }
+            texts += usize::from(expected.is_some());
+            empty += usize::from(expected.is_none());
         }
     }
-    assert!(texts >= 50 && empty >= 50, "{texts} texts, {empty} empty");
+    assert_eq!((texts, empty), (20, 36));
 }
 
 #[test]
 fn a_mod_rs_module_and_plain_mod_declarations_lead_to_their_files() {
     let mut reader = Reader::new(checkout());
-    let mut declares = |id: &str| declares(&mut reader, checkout(), id, "kestrike");
+    let mut read = |id: &str| read(&mut reader, id, "kestrike");
     for id in [
         "failover::zone_loop::tests::actuate::two_loops_racing_at_the_census_designate_one_host",
         "failover::report::status::tests::status_fields_and_fixtures",
         "failover::zone_loop::tests::tick::each_tick_builds_its_part_from_its_own_survey_rows",
     ] {
         let (parent, name) = id.rsplit_once("::").unwrap();
-        let scopes = module_scopes(checkout(), id, "kestrike".as_ref()).unwrap();
-        assert!(scopes[0].text.contains(&format!("fn {name}()")));
-        assert!(declares(id), "{id}");
-        assert!(!declares(&format!("{parent}::no_such_case")));
+        let (texts, test) = read(id);
+        assert!(texts[0].contains(&format!("fn {name}()")));
+        assert!(test, "{id}");
+        assert_eq!(read(&format!("{parent}::no_such_case")), (vec![], false));
     }
-    assert!(!declares(
-        "tree::failover::report::status::tests::status_fields_and_fixtures"
-    ));
+    let id = "tree::failover::report::status::tests::status_fields_and_fixtures";
+    assert_eq!(read(id), (vec![], false));
 }
 
 #[test]
 fn violation_text_binds_to_the_named_control_not_its_module() {
-    let read = |id| control_text(checkout(), id, "*".as_ref()).unwrap();
+    let mut reader = Reader::new(checkout());
+    let mut read = |id: &str| {
+        let text = reader.control_text_from(id, "kestrike".as_ref(), Start::Library);
+        text.unwrap()
+    };
+    let module = checkout().join("crates/kestrike/src/storage/lookup_model.rs");
+    let module = fs::read_to_string(module).unwrap();
+    assert!(module.contains("witness violated"));
     let id = "storage::lookup_model::negative_control_releasing_the_anchor_at_removal_fails";
-    let scopes = module_scopes(checkout(), id, "*".as_ref()).unwrap();
-    assert!(scopes[0].text.contains("witness violated"));
     let item = read(id);
     assert!(item.contains("should_panic(expected = \"protection violated\")"));
     assert!(!item.contains("witness violated"));
@@ -298,7 +202,7 @@ fn the_item_recording_names_its_script_its_commit_and_its_pinned_texts() {
 
 /// `at_every_line` runs the header pattern at every line start of `code` behind the last header's
 /// end, with no skip of a line start.
-pub(super) fn at_every_line(source: &str, code: &str, name: &str) -> Vec<Range<usize>> {
+fn at_every_line(source: &str, code: &str, name: &str) -> Vec<Range<usize>> {
     let word = !name.is_empty() && name.chars().all(crate::classes::is_word);
     let mut ranges = Vec::new();
     let mut ended = 0;
@@ -356,10 +260,6 @@ fn a_header_opens_with_an_attribute_line_pub_async_or_fn_behind_spaces_and_tabs(
 
 #[test]
 fn an_attribute_of_a_placed_read_ends_its_line_at_a_carriage_return_and_a_line_feed() {
-    use super::declarations::nested;
-    use super::items::{placed_functions, placed_items};
-    use super::walk::constant_gate;
-
     let source = "#[test]\r\n#[should_panic(\r\n    expected = \"x\"\r\n)] \t\r\nfn t() {}\r\n";
     let code = rust_text::code(source);
     let gate = &mut constant_gate;
@@ -371,40 +271,28 @@ fn an_attribute_of_a_placed_read_ends_its_line_at_a_carriage_return_and_a_line_f
     assert_eq!(&source[items[0].span.clone()], source.trim_end());
 }
 
+/// A run holds whole lines, each an attribute that opens behind spaces and tabs and ends its line
+/// with its bracket. An attribute over several lines, one with a token, a blank or a comment behind
+/// its bracket, and one with no line feed behind it end the run ahead of them.
 #[test]
-fn the_end_of_an_attribute_run_is_the_line_behind_the_last_span_of_attributes() {
-    use super::items::{attributes, run_end};
-
-    let d = doc();
-    let mut texts: Vec<String> = array(field(&d, "samples"))
-        .iter()
-        .map(|sample| string(field(sample, "source")).to_owned())
-        .collect();
-    texts.extend(
-        [
-            "#[test]\n#[should_panic(\n    expected = \"a] b\"\n)]\nfn t() {}\n",
-            "#[doc = stringify!([x]\n)]\nfn t() {}\n",
-            "#[test]\n#[allow(\n    dead_code\nfn t() {}\n",
-            "#[test]\n#[allow(\n    dead_code\n)] fn t() {}\n",
-            "#[test]\n#[allow(\n    dead_code\n)] // note\nfn t() {}\n",
-            "  #[test] \n\t#[ignore]\nfn t() {}\n",
-            "#[test]",
+fn an_attribute_run_holds_each_attribute_that_ends_the_line_it_opens_on() {
+    for (run, rest) in [
+        (
             "#[test]\n",
-            "fn t() {}\n",
-            "",
-        ]
-        .map(str::to_owned),
-    );
-    let mut runs = 0;
-    for text in &texts {
-        let code = rust_text::code(text);
-        for start in std::iter::once(0).chain(code.match_indices('\n').map(|(at, _)| at + 1)) {
-            let mask = &code[start..];
-            let spans = attributes(mask);
-            let end = spans.last().map_or(0, |last| last.end + 1);
-            assert_eq!(run_end(mask), end, "{mask:?}");
-            runs += usize::from(!spans.is_empty());
-        }
+            "#[should_panic(\n    expected = \"a] b\"\n)]\nfn t() {}\n",
+        ),
+        ("#[doc = stringify!([x]\n", ")]\nfn t() {}\n"),
+        ("#[test]\n", "#[allow(\n    dead_code\n)] fn t() {}\n"),
+        ("", "  #[test] \n\t#[ignore]\nfn t() {}\n"),
+        ("", "#[test] // note\nfn t() {}\n"),
+        ("\t#[ignore]\n  #[test]\n", "fn t() {}\n"),
+        ("#[test]\n", ""),
+        ("", "#[test]"),
+        ("", "\n#[test]\nfn t() {}\n"),
+        ("", "fn t() {}\n"),
+        ("", ""),
+    ] {
+        let code = rust_text::code(&format!("{run}{rest}"));
+        assert_eq!(attribute_run(&code), run.len(), "{run:?} {rest:?}");
     }
-    assert!(runs >= 11, "{runs} runs");
 }

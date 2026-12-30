@@ -193,8 +193,14 @@ fn an_include_reads_as_its_declarations_in_its_own_file_of_a_tools_package_alone
     let mut reader = Reader::new(&odd);
     let name = OsStr::new(TOOLS);
     let tool = "tools::beta::tests::holds";
-    assert!(reader.declares_test(tool, name).unwrap());
-    let text = reader.control_text(tool, name).unwrap();
+    assert!(
+        reader
+            .declares_test_from(tool, name, Start::Library)
+            .unwrap()
+    );
+    let text = reader
+        .control_text_from(tool, name, Start::Library)
+        .unwrap();
     assert!(text.contains("assert!(beta());"), "{text}");
     let case = "grouped::inner::holds";
     let declared = reader.declares_test_from(case, name, Start::Target("tools"));
@@ -264,8 +270,13 @@ fn a_planted_tools_package_resolves_a_tool_s_test_and_a_case_s_test() {
         ("tools::alpha::tests::holds", "assert!(alpha());"),
         ("tools::beta::tests::holds", "assert!(beta());"),
     ] {
-        assert!(reader.declares_test(id, tools).unwrap(), "{id}");
-        let text = reader.control_text(id, tools).unwrap();
+        assert!(
+            reader
+                .declares_test_from(id, tools, Start::Library)
+                .unwrap(),
+            "{id}"
+        );
+        let text = reader.control_text_from(id, tools, Start::Library).unwrap();
         assert!(
             text.contains("#[test]") && text.contains(body),
             "{id}: {text}"
@@ -277,7 +288,12 @@ fn a_planted_tools_package_resolves_a_tool_s_test_and_a_case_s_test() {
         "tools::notes::holds",
         "tools::gamma::tests::holds",
     ] {
-        assert!(!reader.declares_test(id, tools).unwrap(), "{id}");
+        assert!(
+            !reader
+                .declares_test_from(id, tools, Start::Library)
+                .unwrap(),
+            "{id}"
+        );
     }
     for (id, body) in [
         ("single::holds", "assert!(single());"),
@@ -294,7 +310,12 @@ fn a_planted_tools_package_resolves_a_tool_s_test_and_a_case_s_test() {
             "{id}: {text}"
         );
         // A case is no module of the library.
-        assert!(!reader.declares_test(id, tools).unwrap(), "{id}");
+        assert!(
+            !reader
+                .declares_test_from(id, tools, Start::Library)
+                .unwrap(),
+            "{id}"
+        );
     }
     for (id, target) in [
         ("single::absent", "tools"),
@@ -310,7 +331,11 @@ fn a_planted_tools_package_resolves_a_tool_s_test_and_a_case_s_test() {
         assert_eq!(text, "", "{id} in {target}");
     }
     let other = OsStr::new("other");
-    assert!(!reader.declares_test("tools::alpha::holds", other).unwrap());
+    assert!(
+        !reader
+            .declares_test_from("tools::alpha::holds", other, Start::Library)
+            .unwrap()
+    );
     let declared = reader.declares_test_from("single::holds", other, Start::Target("tools"));
     assert!(!declared.unwrap());
     for (krate, target) in [
@@ -338,14 +363,14 @@ fn the_checkout_s_tools_package_resolves_a_tool_s_test_and_a_case_s_test() {
         "tools::lane_read::tests::each_word_the_lane_script_starts_is_one_the_tool_serves",
         "tools::measure_trace::linux::tests::a_thread_the_traced_case_starts_makes_its_calls_with_no_tracer_stop",
     ] {
-        assert!(reader.declares_test(id, tools).unwrap(), "{id}");
+        assert!(
+            reader
+                .declares_test_from(id, tools, Start::Library)
+                .unwrap(),
+            "{id}"
+        );
         let name = id.rsplit("::").next().unwrap();
-        let text = reader.control_text(id, tools).unwrap();
-        assert!(text.contains(&format!("fn {name}()")), "{id}: {text}");
-        let declared = reader.declares_test_from(id, tools, Start::Library);
-        assert!(declared.unwrap(), "{id}");
-        let text = reader.control_text_from(id, tools, Start::Library);
-        let text = text.unwrap();
+        let text = reader.control_text_from(id, tools, Start::Library).unwrap();
         assert!(text.contains(&format!("fn {name}()")), "{id}: {text}");
     }
     for id in [
@@ -359,7 +384,12 @@ fn the_checkout_s_tools_package_resolves_a_tool_s_test_and_a_case_s_test() {
             .control_text_from(id, tools, Start::Target("tools"))
             .unwrap();
         assert!(text.contains(&format!("fn {name}()")), "{id}: {text}");
-        assert!(!reader.declares_test(id, tools).unwrap(), "{id}");
+        assert!(
+            !reader
+                .declares_test_from(id, tools, Start::Library)
+                .unwrap(),
+            "{id}"
+        );
     }
     let absent = "readiness_words::walking::no_such_case";
     let declared = reader.declares_test_from(absent, tools, Start::Target("tools"));
@@ -520,7 +550,7 @@ fn a_refused_entry_fails_each_lookup_that_reads_its_including_file() {
     module_directory(&package.join("tests"), "tools");
     let mut reader = Reader::new(&top.0);
     let tools = OsStr::new(TOOLS);
-    let refused = reader.declares_test("tools::alpha::tests::holds", tools);
+    let refused = reader.declares_test_from("tools::alpha::tests::holds", tools, Start::Library);
     let refused = refused.unwrap_err();
     assert_eq!(refused.path(), package.join("src/tools/tests.rs"));
     assert_eq!(refused.error().kind(), std::io::ErrorKind::InvalidData);
@@ -531,8 +561,16 @@ fn a_refused_entry_fails_each_lookup_that_reads_its_including_file() {
     assert_eq!(refused.path(), package.join("tests/tools"));
     let words = refused.error().to_string();
     assert!(words.contains("one of [\"std\", \"tools\"]"), "{words}");
-    assert!(!reader.declares_test("absent::holds", tools).unwrap());
-    assert!(!reader.declares_test("tools", tools).unwrap());
+    assert!(
+        !reader
+            .declares_test_from("absent::holds", tools, Start::Library)
+            .unwrap()
+    );
+    assert!(
+        !reader
+            .declares_test_from("tools", tools, Start::Library)
+            .unwrap()
+    );
 }
 
 /// A `cfg` on the generated include gates the whole list; the same attribute on the first

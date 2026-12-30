@@ -1,6 +1,6 @@
-//! A crate's roots share a module directory. Only a root expands sibling includes.
+//! The roots of a package under `src` share a module directory. Only a root expands sibling includes.
 
-use std::cell::{LazyCell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 #[cfg(target_os = "linux")]
 use std::ffi::CString;
@@ -29,16 +29,15 @@ use crate::text::{LONE_RETURN, lone_return, newlines};
 #[cfg(target_os = "linux")]
 use crate::verify_receipts::{DESCRIPTORS, open_followed, reopened};
 
-use super::declarations::{Depths, balanced, blank, enclosed, outermost};
+use super::declarations::{Depths, balanced, blank};
 use super::generated;
-use super::walk::Walk;
 
 pub(super) const LIMIT: u64 = 8 << 20;
 /// The byte order mark, which Rust drops from the start of a source file.
 const MARK: char = '\u{feff}';
 static INCLUDE: LazyLock<regex::Regex> =
     LazyLock::new(|| compiled(r#"(?m)^[ \t]*(?:::)?(?:core::|std::)?include!\("([^"/]+)"\);"#));
-/// The path of the one call that a strict splice takes. A file that the root does not spell, as
+/// The path of the one call that the splice takes. A file that the root does not spell, as
 /// a module's that exports a macro, can give the name of every other call of [`INCLUDE`] to
 /// another macro than the standard library's.
 const ROOTED: &str = "::core::include!";
@@ -245,19 +244,14 @@ pub(super) fn open_source_with(
     readable(held, &entry).map(Some).map_err(fault)
 }
 
-/// `source_text` reads at most [`LIMIT`] + 1 bytes from `file`, so a root or module file costs a
-/// bounded allocation. A close error takes precedence over a read error.
+/// `decoded` reads at most [`LIMIT`] + 1 bytes from `file`, so a root or module file costs a
+/// bounded allocation, and gives them with the file's own line endings. A close error takes
+/// precedence over a read error.
 ///
 /// # Errors
 ///
-/// `source_text` returns `FileTooLarge` before decoding if the read exceeds [`LIMIT`] bytes. It
+/// `decoded` returns `FileTooLarge` before decoding if the read exceeds [`LIMIT`] bytes. It
 /// returns `InvalidData` if UTF-8 decoding fails.
-pub(super) fn source_text(file: File, path: &Path) -> Result<String, PathError> {
-    decoded(file, path).map(newlines)
-}
-
-/// The bytes of `file` as [`source_text`] reads them, decoded and with the file's own line
-/// endings.
 fn decoded(mut file: File, path: &Path) -> Result<String, PathError> {
     let mut bytes = Vec::new();
     let read = (&mut file).take(LIMIT + 1).read_to_end(&mut bytes);
@@ -272,17 +266,17 @@ fn decoded(mut file: File, path: &Path) -> Result<String, PathError> {
     })
 }
 
-/// `strict_text` uses [`source_text`] semantics with three exceptions for a strict [`Walk`]. It
-/// drops one U+FEFF at the file's start, as Rust drops a byte order mark, and keeps a later one
-/// as text. It rejects a lone carriage return because Rust treats it as part of a line comment;
-/// treating it as a newline would expose the rest of the comment as code. And it gives the text
-/// as [`lexed`] does.
+/// `source_text` gives the text of `file`, the regular file opened at `path`, with each line ending
+/// read as `\n`. It drops one U+FEFF at the file's start, as Rust drops a byte order mark, and
+/// keeps a later one as text. It rejects a lone carriage return because Rust treats it as part of a
+/// line comment; treating it as a newline would expose the rest of the comment as code. And it gives
+/// the text as [`lexed`] does.
 ///
 /// # Errors
 ///
-/// The errors of [`source_text`] and of [`lexed`], and `InvalidData` with the line of the first
+/// The errors of [`decoded`] and of [`lexed`], and `InvalidData` with the line of the first
 /// such carriage return.
-fn strict_text(file: File, path: &Path) -> Result<String, PathError> {
+pub(super) fn source_text(file: File, path: &Path) -> Result<String, PathError> {
     let mut text = decoded(file, path)?;
     if text.starts_with(MARK) {
         text.drain(..MARK.len_utf8());
@@ -303,7 +297,7 @@ fn unlined(mut text: String) -> String {
     text
 }
 
-/// The source `text` of the file at `path` as a strict walk masks it: [`unlined`], in a file
+/// The source `text` of the file at `path` as the readers mask it: [`unlined`], in a file
 /// whose literals the mask opens where the compiler does.
 ///
 /// # Errors
@@ -353,35 +347,23 @@ fn returned(path: &Path, line: usize) -> PathError {
     PathError::new(path, io::Error::new(io::ErrorKind::InvalidData, words))
 }
 
-/// The text of the regular file at `path` with each line ending read as `\n`, and with the
-/// declarations of [`generated::spliced`] where the file includes a module list of the tools
-/// crate's build script; `None` for a path that names no regular file.
-#[cfg(test)]
+/// The answer of [`spliced_text`] for the regular file at `path`; `None` for a path that names no
+/// regular file.
 pub(super) fn read_source(path: &Path) -> Result<Option<String>, PathError> {
-    read_with(path, Walk::Roots)
-}
-
-fn read_with(path: &Path, walk: Walk) -> Result<Option<String>, PathError> {
     open_source(path)?
-        .map(|file| spliced_text(file, path, walk))
+        .map(|file| spliced_text(file, path))
         .transpose()
 }
 
-/// The text of `file`, the regular file opened at `path`, as [`source_text`] reads it, or for a
-/// strict `walk` as [`strict_text`] reads it, with the declarations of [`generated::spliced`]
+/// The text of `file`, the regular file opened at `path`, as [`source_text`] reads it, with the
+/// declarations of [`generated::spliced`]
 /// where the file includes a module list of the tools crate's build script.
 ///
 /// # Errors
 ///
-/// Propagates errors from the selected reader ([`source_text`] or [`strict_text`]) and from
-/// [`generated::spliced`].
-pub(super) fn spliced_text(file: File, path: &Path, walk: Walk) -> Result<String, PathError> {
-    let text = if walk.strict() {
-        strict_text(file, path)?
-    } else {
-        source_text(file, path)?
-    };
-    generated::spliced(text, path)
+/// Propagates errors from [`source_text`] and from [`generated::spliced`].
+pub(super) fn spliced_text(file: File, path: &Path) -> Result<String, PathError> {
+    generated::spliced(source_text(file, path)?, path)
 }
 
 /// The root of the integration target `target` of `package`, `tests/<target>.rs`, read as a
@@ -391,27 +373,14 @@ pub(super) fn target_root(
     target: &str,
 ) -> Result<Option<(PathBuf, String)>, PathError> {
     let source = package.join("tests").join(format!("{target}.rs"));
-    Ok(read_with(&source, Walk::Placed)?.map(|text| (source, text)))
-}
-
-pub(crate) fn crate_roots(package: &Path) -> Result<Vec<(&'static str, String)>, PathError> {
-    let source = package.join("src");
-    let mut roots = Vec::new();
-    for name in ["lib.rs", "main.rs"] {
-        let root = source.join(name);
-        if let Some(text) = read_with(&root, Walk::Roots)? {
-            let read = spliced(&text, &source, package, &root, Walk::Roots)?;
-            roots.push((name, read.text));
-        }
-    }
-    Ok(roots)
+    Ok(read_source(&source)?.map(|text| (source, text)))
 }
 
 /// Each span of a spliced text that holds a sibling file's text, in the text's order, with
 /// that file's path.
 type Inserted = Vec<(Range<usize>, PathBuf)>;
 
-/// A root of a target under `src` as a strict walk reads it: its text with the sibling files
+/// A root of a target under `src`: its text with the sibling files
 /// it includes at its own scope in the place of their includes.
 #[derive(Clone, Debug)]
 pub(crate) struct Root {
@@ -457,14 +426,8 @@ pub(crate) fn placed_root(
     package: &Path,
     binary: bool,
 ) -> Result<Option<(&'static str, Root)>, PathError> {
-    let source = package.join("src");
     let name = if binary { "main.rs" } else { "lib.rs" };
-    let root = source.join(name);
-    let Some(text) = read_with(&root, Walk::Placed)? else {
-        return Ok(None);
-    };
-    let read = spliced(&text, &source, package, &root, Walk::Placed)?;
-    Ok(Some((name, read)))
+    Ok(source_root(package, name)?.map(|root| (name, root)))
 }
 
 /// The root of a target of `package` whose manifest path is the file `name` directly in `src`,
@@ -477,16 +440,16 @@ pub(crate) fn placed_root(
 pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<Root>, PathError> {
     let source = package.join("src");
     let root = source.join(name);
-    let Some(text) = read_with(&root, Walk::Placed)? else {
+    let Some(text) = read_source(&root)? else {
         return Ok(None);
     };
-    spliced(&text, &source, package, &root, Walk::Placed).map(Some)
+    spliced(&text, &source, package, &root).map(Some)
 }
 
-/// `text`, the root at `root`, with each sibling include that stands in code and names a readable
-/// file of `source` replaced by that file's text, within [`LIMIT`] bytes in all.
+/// `text`, the root at `root`, with each sibling include that stands in code at the root's own
+/// scope replaced by the text of the file of `source` that it names, within [`LIMIT`] bytes in all.
 ///
-/// A strict `walk` imports a sibling where the build puts its items in a module the reader
+/// The splice imports a sibling where the build puts its items in a module the reader
 /// follows. Here it splices the includes at the root's own scope, where no delimiter is open
 /// ([`Depths::at`]). An include directly inside a chain of inline modules, where every
 /// delimiter open at the include is the brace of an inline module, stays as written in the
@@ -495,28 +458,18 @@ pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<Root>, Pa
 /// sibling of a module the walk's build leaves out is never opened. Every
 /// other token tree stays opaque, and no file is opened for an include inside it: the
 /// parentheses, brackets or braces of a macro's input, the braces of a macro's definition, and
-/// a function's body. Inside an inline module a strict walk leaves an include as written where
+/// a function's body. Inside an inline module the splice leaves an include as written where
 /// the sibling's masked text holds the token `mod`: spliced text has no file of its own, so a
 /// module it declares would be resolved under the inline module's directory and not beside
 /// the sibling. At the root's own scope a sibling's module declarations are read, as the
-/// shared module tree of a crate's roots needs. A strict walk also leaves an include whose
-/// literal holds a backslash as written: Rust decodes the escape, so the written spelling can
-/// name another file. It takes a call of the path [`ROOTED`] alone, in a root whose masked code
+/// shared module tree of a crate's roots needs. An include whose
+/// literal holds a backslash stays as written: Rust decodes the escape, so the written spelling can
+/// name another file, and so does one whose sibling leaves a block comment open at its end. The
+/// splice takes a call of the path [`ROOTED`] alone, in a root whose masked code
 /// does not match [`ALIASING`]: every other name can be another macro's. A call of another name
 /// refuses the root where it could give the scope an item, since a build in which it does would
 /// hold what no reader sees. A call where no item may start is an expression, of whose file the
 /// build reads the first expression alone: it stays as written.
-///
-/// The walk over a package's roots splices an include inside any brace, and on every walk an
-/// include that carries an outer attribute inside a group of [`enclosed`], the parentheses and
-/// brackets of a macro's input and the braces of a `macro_rules!` definition, stays as
-/// written.
-///
-/// An include stays as written, for the walk over a package's roots, where its file is absent
-/// or no regular file, resolves outside
-/// `package`, fails to open or to read, holds more than [`LIMIT`] bytes or bytes outside
-/// UTF-8, and on every walk where it leaves a block comment open at its end. A strict walk
-/// refuses the root for each of the former: see the errors.
 ///
 /// # Errors
 ///
@@ -524,21 +477,20 @@ pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<Root>, Pa
 /// bytes. `spliced` returns `InvalidData` when an outer attribute immediately precedes an
 /// accepted sibling include. A `cfg` or `cfg_attr` there gates the whole expansion, and Rust
 /// ignores any other attribute on a macro call. In the spliced text, the attribute would apply
-/// only to the first expanded item, so `spliced` refuses every outer attribute. A strict `walk`
+/// only to the first expanded item, so `spliced` refuses every outer attribute. It
 /// returns `InvalidData` with the root's path for an item include that is no call of
-/// [`ROOTED`] or that stands in a root with an alias of [`ALIASING`], and with the sibling's path
-/// for an included file that [`lexed`] refuses. If a strict
-/// `walk` finds a lone carriage return in an included file, it returns `InvalidData` with the
-/// sibling's path and the line containing the carriage return. A strict `walk` returns
+/// [`ROOTED`] or that stands in a root with an alias of [`ALIASING`], with the sibling's path
+/// for an included file that [`lexed`] refuses, and with the
+/// sibling's path and the line for one that holds a lone carriage return. It returns
 /// `InvalidData` with the sibling's path for an included file whose masked code fails the
 /// count of [`balanced`]: Rust reads an included file as token trees of its own, so a file
 /// that closes a scope it did not open, or leaves one open at its end, compiles in no build,
-/// and spliced as text it would move the items around it into another scope. A strict `walk`
+/// and spliced as text it would move the items around it into another scope. It
 /// returns `InvalidData` with the sibling's path, naming the root and the reason, for an
 /// include it takes whose file it cannot read: one that is absent or no regular file,
 /// resolves outside `package`, fails to open or to read, holds more than [`LIMIT`] bytes or
 /// bytes outside UTF-8. An include inside a scope the splice does not take, a module the
-/// walk's build leaves out among them, is not opened and refuses nothing. A strict `walk`
+/// walk's build leaves out among them, is not opened and refuses nothing. `spliced`
 /// refuses the same way a sibling that ends in a line comment with no line feed behind it:
 /// in the place of its include the comment would run on through the rest of the include's
 /// line, and hide from the reader what the build reads there.
@@ -553,14 +505,8 @@ pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<Root>, Pa
 ///
 /// The answer holds each span of the spliced text that a sibling's text fills, with the
 /// sibling's path.
-fn spliced(
-    text: &str,
-    source: &Path,
-    package: &Path,
-    root: &Path,
-    walk: Walk,
-) -> Result<Root, PathError> {
-    spliced_with(text, source, package, root, walk, &mut |_| {})
+fn spliced(text: &str, source: &Path, package: &Path, root: &Path) -> Result<Root, PathError> {
+    spliced_with(text, source, package, root, &mut |_| {})
 }
 
 /// [`spliced`], with `opened` called with the path of each sibling file ahead of its open.
@@ -569,7 +515,6 @@ pub(super) fn spliced_with(
     source: &Path,
     package: &Path,
     root: &Path,
-    walk: Walk,
     opened: &mut dyn FnMut(&Path),
 ) -> Result<Root, PathError> {
     let masked = code(text);
@@ -577,15 +522,14 @@ pub(super) fn spliced_with(
         source: source.to_owned(),
         package: package.to_owned(),
         root: root.to_owned(),
-        strict: walk.strict(),
-        aliased: walk.strict() && ALIASING.is_match(&masked),
+        aliased: ALIASING.is_match(&masked),
         reads: Rc::default(),
     };
     let (text, inserted) = siblings.expanded(text, &masked, false, opened)?;
     Ok(Root {
         text,
         inserted,
-        siblings: walk.strict().then_some(siblings),
+        siblings: Some(siblings),
     })
 }
 
@@ -597,10 +541,9 @@ struct Sibling {
     text: Option<String>,
     /// The line of the first carriage return with no line feed behind it.
     returned: Option<usize>,
-    /// Whether the masked code passes the count of [`balanced`]. A strict walk alone reads
-    /// it, and the walk over a package's roots holds `true`.
+    /// Whether the masked code passes the count of [`balanced`].
     balanced: bool,
-    /// Whether the masked code holds the token `mod`, read as `balanced` is.
+    /// Whether the masked code holds the token `mod`.
     declares: bool,
 }
 
@@ -618,9 +561,8 @@ pub(crate) struct Siblings {
     package: PathBuf,
     /// The root's file, which a refusal of the root's own names.
     root: PathBuf,
-    strict: bool,
-    /// Whether the root's own code matches [`ALIASING`], in a strict splice, for its includes and
-    /// those of its inline modules.
+    /// Whether the root's own code matches [`ALIASING`], for its includes and those of its inline
+    /// modules.
     aliased: bool,
     reads: Rc<RefCell<Reads>>,
 }
@@ -633,7 +575,7 @@ type Refused = (PathBuf, io::ErrorKind, String);
 struct Reads {
     /// Each file a splice has asked for, by the name its include writes, with the answer
     /// of the read: the file, or its refusal.
-    files: HashMap<String, Result<Option<Rc<Sibling>>, Refused>>,
+    files: HashMap<String, Result<Rc<Sibling>, Refused>>,
     /// The bytes read from those files.
     charged: u64,
     /// How many files the splices have opened.
@@ -649,12 +591,9 @@ impl Siblings {
         self.reads.borrow().opened
     }
 
-    /// The sibling file an include names as `name`, or `None` for a file that the walk over a
-    /// package's roots leaves as written: one that is absent or no regular file, resolves
-    /// outside the package, fails to open or to read, holds more than [`LIMIT`] bytes or
-    /// bytes outside UTF-8. The first
+    /// The sibling file an include names as `name`. The first
     /// call for a name opens the file, behind a call of `opened` with its path, and charges
-    /// the bytes it reads, those of a file it then leaves as written for its encoding among
+    /// the bytes it reads, those of a file it then refuses for its encoding among
     /// them; a file above the limit is not read and costs nothing. Every later call gives the
     /// same answer, a refusal among them, and opens nothing.
     ///
@@ -662,8 +601,9 @@ impl Siblings {
     ///
     /// `FileTooLarge` with the root's path where the bytes of the files read pass [`LIMIT`]
     /// in all; behind that, each name not yet asked for gets the same refusal and no file
-    /// is opened. For a strict splice, [`Self::unspliced`] for each file that the walk over
-    /// a package's roots leaves as written. The splice asks for the
+    /// is opened. [`Self::unspliced`] for a file that is absent or no regular file, resolves
+    /// outside the package, fails to open or to read, holds more than [`LIMIT`] bytes or
+    /// bytes outside UTF-8, and the error of [`lexed`]. The splice asks for the
     /// sibling of each include it would take, at a scope it takes, ahead of the include's
     /// own attributes, so it refuses a file it cannot read under a `cfg` that leaves the
     /// include out of the build as well: a file it cannot read stands for items no reader
@@ -672,7 +612,7 @@ impl Siblings {
         &mut self,
         name: &str,
         opened: &mut dyn FnMut(&Path),
-    ) -> Result<Option<Rc<Sibling>>, PathError> {
+    ) -> Result<Rc<Sibling>, PathError> {
         let mut reads = self.reads.borrow_mut();
         if let Some(known) = reads.files.get(name) {
             let refused =
@@ -700,41 +640,32 @@ impl Siblings {
 
     /// The answer of [`Self::sibling`] for the file at `file`, which no splice of the root
     /// has asked for, with the bytes read from it added to `charged`.
-    fn read(&self, file: &Path, charged: &mut u64) -> Result<Option<Rc<Sibling>>, PathError> {
+    fn read(&self, file: &Path, charged: &mut u64) -> Result<Rc<Sibling>, PathError> {
         // Every byte read is charged, ahead of the answer on the file's text.
         let found = sibling(file, &self.package, charged);
         if *charged > LIMIT {
             return Err(self.over_total());
         }
-        let found = match found {
-            Ok(body) => Some(body),
-            Err(reason) if self.strict => return Err(self.unspliced(file, &reason)),
-            Err(_) => None,
-        };
+        let body = found.map_err(|reason| self.unspliced(file, &reason))?;
         // A carriage return on the interpreter line counts, so it is looked for ahead of the blanks.
-        let returned = found.as_deref().and_then(lone_return);
-        let found = match found {
-            Some(body) if self.strict => Some(lexed(body, file)?),
-            found => found.map(unlined),
-        };
-        if self.strict && found.as_deref().is_some_and(trails_a_line_comment) {
+        let returned = lone_return(&body);
+        let body = lexed(body, file)?;
+        if trails_a_line_comment(&body) {
             let words = "the file ends in a line comment with no line feed behind it, which \
                          would run on through the rest of its include's line";
             return Err(self.unspliced(file, &words));
         }
-        Ok(found.map(|body| {
-            let text = closed(&body);
-            let coded = text.as_deref().filter(|_| self.strict).map(code);
-            Rc::new(Sibling {
-                balanced: coded.as_deref().is_none_or(balanced),
-                declares: coded.as_deref().is_some_and(|coded| MODULE.is_match(coded)),
-                text,
-                returned,
-            })
+        let text = closed(&body);
+        let coded = text.as_deref().map(code);
+        Ok(Rc::new(Sibling {
+            balanced: coded.as_deref().is_none_or(balanced),
+            declares: coded.as_deref().is_some_and(|coded| MODULE.is_match(coded)),
+            text,
+            returned,
         }))
     }
 
-    /// `body`, the text of an inline module of the root's own text that a strict walk has
+    /// `body`, the text of an inline module of the root's own text that a walk has
     /// selected, with each sibling include at the module's own scope replaced by the sibling's
     /// text, by the rules of [`spliced`] for an include inside an inline module; `None` for a
     /// text in which no include is replaced. The walk calls this once it has weighed the
@@ -758,12 +689,11 @@ impl Siblings {
         Ok((!inserted.is_empty()).then_some(text))
     }
 
-    /// `text`, whose masked code is `masked`, with each sibling include it holds at a depth this
-    /// splice takes replaced by
+    /// `text`, whose masked code is `masked`, with each sibling include it holds at its own outer
+    /// depth replaced by
     /// the sibling's text, and each span of the answer that a sibling fills with the
-    /// sibling's path. A strict splice takes the includes at the text's own outer depth,
-    /// and with `module`, for the text of an inline module, leaves a sibling that declares
-    /// a module as written; the walk over a package's roots takes an include at any depth.
+    /// sibling's path. With `module`, for the text of an inline module, a sibling that declares
+    /// a module stays as written.
     fn expanded(
         &mut self,
         text: &str,
@@ -771,7 +701,6 @@ impl Siblings {
         module: bool,
         opened: &mut dyn FnMut(&Path),
     ) -> Result<(String, Inserted), PathError> {
-        let groups = LazyCell::new(|| enclosed(masked));
         let mut depths = Depths::new(masked);
         let mut whole = String::new();
         let mut inserted = Vec::new();
@@ -781,26 +710,21 @@ impl Siblings {
             if masked.as_bytes()[call.end() - 1] != b';' {
                 continue;
             }
-            let ahead = &masked[..call.start()];
-            if self.strict {
-                if found[1].contains('\\') || depths.at(call.start()) != Some(0) {
-                    continue;
-                }
-                // A call in the place of an expression gives the text no item.
-                if !generated::attributed(ahead) && !generated::starts_item(ahead) {
-                    continue;
-                }
-                if self.aliased || !call.as_str().trim_start().starts_with(ROOTED) {
-                    return Err(self.unnamed());
-                }
-            }
-            let Some(sibling) = self.sibling(&found[1], opened)? else {
+            if found[1].contains('\\') || depths.at(call.start()) != Some(0) {
                 continue;
-            };
+            }
+            let ahead = &masked[..call.start()];
+            let attributed = generated::attributed(ahead);
+            // A call in the place of an expression gives the text no item.
+            if !attributed && !generated::starts_item(ahead) {
+                continue;
+            }
+            if self.aliased || !call.as_str().trim_start().starts_with(ROOTED) {
+                return Err(self.unnamed());
+            }
+            let sibling = self.sibling(&found[1], opened)?;
             let file = self.source.join(&found[1]);
-            if self.strict
-                && let Some(line) = sibling.returned
-            {
+            if let Some(line) = sibling.returned {
                 return Err(returned(&file, line));
             }
             let Some(body) = &sibling.text else {
@@ -816,10 +740,7 @@ impl Siblings {
             if module && sibling.declares {
                 continue;
             }
-            if generated::attributed(ahead) {
-                if !outermost(&groups, call.start()) {
-                    continue;
-                }
+            if attributed {
                 let words = "an outer attribute on the include of a sibling file: a cfg or \
                              cfg_attr gates the whole expansion and Rust ignores any other \
                              attribute on a macro call, and the reader can restate neither";
@@ -844,7 +765,7 @@ impl Siblings {
         Ok((whole, inserted))
     }
 
-    /// The refusal of a strict splice for an item include whose macro it cannot name:
+    /// The refusal of the splice for an item include whose macro it cannot name:
     /// `InvalidData` with the root's path.
     fn unnamed(&self) -> PathError {
         let words = "the root includes a file by another call than `::core::include!`, or gives the \
@@ -868,7 +789,7 @@ impl Siblings {
         generated::too_large(&self.root, words)
     }
 
-    /// The refusal of a strict splice for the sibling at `file`, which the root includes at
+    /// The refusal of the splice for the sibling at `file`, which the root includes at
     /// a scope the splice takes and whose text it does not hold: `InvalidData` with the
     /// sibling's path, and in its words the root and `reason`.
     fn unspliced(&self, file: &Path, reason: &dyn std::fmt::Display) -> PathError {

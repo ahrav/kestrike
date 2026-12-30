@@ -474,7 +474,10 @@ fn a_listing_s_refused_gate_names_the_sibling_file_that_holds_its_declaration() 
     written(
         top,
         &[
-            ("crates/k/Cargo.toml", b"[package]\nname = \"k\"\n"),
+            (
+                "crates/k/Cargo.toml",
+                b"[package]\nname = \"k\"\nedition = \"2024\"\n",
+            ),
             ("crates/k/src/lib.rs", b"::core::include!(\"mod.rs\");\n"),
             ("crates/k/src/mod.rs", tree.as_bytes()),
             ("crates/k/src/known.rs", b"#[test]\nfn t() {}\n"),
@@ -512,7 +515,10 @@ fn a_listing_opens_the_sibling_of_an_inline_module_for_the_build_that_compiles_t
     written(
         top,
         &[
-            ("crates/k/Cargo.toml", b"[package]\nname = \"k\"\n"),
+            (
+                "crates/k/Cargo.toml",
+                b"[package]\nname = \"k\"\nedition = \"2024\"\n",
+            ),
             ("crates/k/src/lib.rs", root.as_bytes()),
             (
                 "crates/k/src/returned.rs",

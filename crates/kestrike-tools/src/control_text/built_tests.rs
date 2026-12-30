@@ -9,15 +9,14 @@
 //! The strict read, by which the catalog's admission takes a control's expected text, gives the
 //! compiler's text for a row or takes
 //! no text at all. The case of this file holds that for the reader, and
-//! `verify_receipts::catalog_tests` holds it for that admission over the same rows. The walk
-//! over a package's roots, by which no expected text is taken there, gives the other text for
-//! many of the forms, and each row states what it gives.
+//! `verify_receipts::catalog_tests` holds it for that admission over the same rows.
 
 use std::ffi::OsStr;
 
+use super::recorded_tests::below;
 use super::walk::constant_gate;
+use super::walk_tests::planted;
 use super::{ExpectedPanic, Reader, Start};
-use crate::paths::tests::Scratch;
 
 /// What a strict read answers for a row's test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,18 +29,6 @@ pub(crate) enum Strict {
     Fault(&'static str, &'static str),
 }
 
-/// What the walk over a package's roots gives for a row's test.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Lenient {
-    Built,
-    /// The expected text `decoy`.
-    Decoy,
-    /// The compiler's function with no expected text, where its test expects one.
-    Untold,
-    Unreadable,
-    Absent,
-}
-
 pub(crate) struct Made {
     pub form: String,
     pub start: Start<'static>,
@@ -52,7 +39,6 @@ pub(crate) struct Made {
     /// expects no text and for a crate in which the compiler builds no test of the id.
     pub expects: bool,
     pub strict: Strict,
-    lenient: Lenient,
 }
 
 const LIB: &str = "src/lib.rs";
@@ -74,10 +60,13 @@ fn module(name: &str, body: &str) -> String {
     format!("mod {name} {{\n{body}}}\n")
 }
 
-/// A row of a library in which a strict read finds no function and the walk over a package's
-/// roots takes the decoy, as most forms of this file have it.
+/// A row of a library in which a strict read finds no function, as most forms of this file have it.
 fn made(form: &str, id: &'static str, files: &[(&'static str, &str)]) -> Made {
-    let files = files.iter().map(|(file, text)| (*file, (*text).to_owned()));
+    // Two cases plant the files, each below a package's directory in its scratch tree.
+    let files = files.iter().map(|(file, text)| {
+        below(file);
+        (*file, (*text).to_owned())
+    });
     Made {
         form: form.to_owned(),
         start: Start::Library,
@@ -85,7 +74,24 @@ fn made(form: &str, id: &'static str, files: &[(&'static str, &str)]) -> Made {
         files: files.collect(),
         expects: true,
         strict: Strict::Absent,
-        lenient: Lenient::Decoy,
+    }
+}
+
+/// `row` with the compiler's function as the answer of a strict read.
+fn read(row: Made) -> Made {
+    Made {
+        strict: Strict::Built,
+        ..row
+    }
+}
+
+/// `row` with a fault that names the form of [`PARTED`] as the answer, for the last of the row's
+/// files.
+fn parted(row: Made) -> Made {
+    let held = row.files.last().unwrap().0;
+    Made {
+        strict: Strict::Fault(held, PARTED),
+        ..row
     }
 }
 
@@ -108,39 +114,28 @@ fn returns() -> Vec<Made> {
     let behind = format!("// a note\r#[should_panic(expected = \"decoy\")]\n{BARE}");
     let above = BUILT.replace("#[test]", "// a note\rfn u() {}\n#[test]");
     let mut rows = Vec::new();
-    for (text, expects, lenient) in [
-        (&behind, false, Lenient::Decoy),
-        (&above, true, Lenient::Untold),
-    ] {
+    for (text, expects) in [(&behind, false), (&above, true)] {
         let place = if expects { "below" } else { "ahead of" };
-        let mut add = |file: &str, id, files: &[(&'static str, &str)], start, lenient| {
+        let mut add = |file: &str, id, files: &[(&'static str, &str)], start| {
             let form = format!("a lone carriage return {place} the attribute, in {file}");
             rows.push(Made {
                 start,
                 expects,
                 strict: Strict::Fault(files.last().unwrap().0, RETURNED),
-                lenient,
                 ..made(&form, id, files)
             });
         };
-        add("a root", "t", &[(LIB, text)], Start::Library, lenient);
+        add("a root", "t", &[(LIB, text)], Start::Library);
         let files = [(LIB, "mod m;\n"), ("src/m.rs", text)];
-        add("a module file", "m::t", &files, Start::Library, lenient);
+        add("a module file", "m::t", &files, Start::Library);
         let included = "::core::include!(\"cases.rs\");\n";
         let files = [(LIB, included), ("src/cases.rs", text)];
-        add(
-            "an included file",
-            "t",
-            &files,
-            Start::Library,
-            Lenient::Built,
-        );
+        add("an included file", "t", &files, Start::Library);
         add(
             "a target's root",
             "t",
             &[("tests/probe.rs", text)],
             Start::Target("probe"),
-            Lenient::Absent,
         );
         let files = [
             (LIB, "::core::include!(\"mods.inc\");\n"),
@@ -152,7 +147,6 @@ fn returns() -> Vec<Made> {
             "m::t",
             &files,
             Start::Library,
-            lenient,
         );
         let files = [
             (LIB, "#[path = \"d\"]\nmod outer {\n    mod m;\n}\n"),
@@ -163,7 +157,6 @@ fn returns() -> Vec<Made> {
             "outer::m::t",
             &files,
             Start::Library,
-            lenient,
         );
     }
     rows
@@ -215,18 +208,6 @@ fn paths() -> Vec<Made> {
             ("src/m.rs", DECOY),
         ]
     };
-    let absent = |row: Made| Made {
-        lenient: Lenient::Absent,
-        ..row
-    };
-    let read = |row: Made| Made {
-        strict: Strict::Built,
-        ..row
-    };
-    let both = |row: Made| Made {
-        lenient: Lenient::Built,
-        ..row
-    };
     vec![
         made("an escape in a cooked path", "m::t", &escaped),
         made("an escape in a directory's path", "outer::m::t", &directory),
@@ -244,11 +225,11 @@ fn paths() -> Vec<Made> {
             "a sign apart from its list below an interpreter line",
             "#!/usr/bin/env tool\n# [path = \"named.rs\"]\n",
         ),
-        absent(read(made(
+        read(made(
             "a path behind the head of one in a comment",
             "m::t",
             &unclosed,
-        ))),
+        )),
         made(
             "two paths, the first behind the head of one in a comment",
             "m::t",
@@ -264,14 +245,14 @@ fn paths() -> Vec<Made> {
             "m::t",
             &two(&*commented),
         ),
-        absent(named(
+        named(
             "an applied path alone",
             "#[cfg_attr(all(), path = \"named.rs\")]\n",
-        )),
-        absent(named(
+        ),
+        named(
             "a path with a comment inside alone",
             "#[path = /* a note */ \"named.rs\"]\n",
-        )),
+        ),
         named(
             "an attribute whose sign stands apart, below the path",
             "#[path = \"named.rs\"]\n# [allow(dead_code)]\n",
@@ -280,10 +261,10 @@ fn paths() -> Vec<Made> {
             "code ahead of the path on its line",
             "const A: u8 = 0; #[path = \"named.rs\"]\n",
         ),
-        absent(named(
+        named(
             "code ahead of the path and the module on one line",
             "const A: u8 = 0; #[path = \"named.rs\"] ",
-        )),
+        ),
         read(named(
             "a byte order mark ahead of the path",
             "\u{feff}#[path = \"named.rs\"]\n",
@@ -300,10 +281,10 @@ fn paths() -> Vec<Made> {
             "an attribute of three nested brackets below the path",
             "#[path = \"named.rs\"]\n#[cfg_attr(any(), a([[[]]]))]\n",
         ),
-        both(read(named(
+        read(named(
             "a path over several lines",
             "#[\n    path = \"named.rs\"\n]\n",
-        ))),
+        )),
     ]
 }
 
@@ -319,10 +300,6 @@ fn interpreter_lines() -> Vec<Made> {
     let shown =
         |live: &str, shown: &str| format!("#!/usr/bin/env tool \"\n/* \"\n{shown}*/ {live}");
     let (live, other) = (module("n", BUILT), module("n", DECOY));
-    let read = |row: Made| Made {
-        strict: Strict::Built,
-        ..row
-    };
     let mut rows = Vec::new();
     for (opened, make) in [
         ("a comment", &hidden as &dyn Fn(&str, &str) -> String),
@@ -346,13 +323,11 @@ fn interpreter_lines() -> Vec<Made> {
         let what = form("an inline module of a target's root");
         rows.push(Made {
             start: Start::Target("probe"),
-            lenient: Lenient::Absent,
             ..read(made(&what, "n::t", &[("tests/probe.rs", &*inline)]))
         });
         let what = form("an inline module of a target's root in the sources");
         rows.push(Made {
             start: Start::Source("unit.rs"),
-            lenient: Lenient::Absent,
             ..read(made(&what, "n::t", &[("src/unit.rs", &*inline)]))
         });
         let included = make("::core::include!(\"cases.rs\");\n", &other);
@@ -369,16 +344,10 @@ fn interpreter_lines() -> Vec<Made> {
             ..made(&what, "n::t", &files)
         });
         let direct = make(&format!("\n{BUILT}"), DECOY) + "fn main() {}\n";
-        let lenient = if opened == "a comment" {
-            Lenient::Unreadable
-        } else {
-            Lenient::Absent
-        };
         for (start, root) in [(Start::Library, LIB), (Start::Binary, MAIN)] {
             let what = form(&format!("the test's function in {root}"));
             rows.push(Made {
                 start,
-                lenient,
                 ..read(made(&what, "t", &[(root, &*direct)]))
             });
         }
@@ -428,48 +397,39 @@ fn interpreter_lines() -> Vec<Made> {
         let form = format!("an interpreter line that opens {what} over the head of a macro's call");
         rows.push(made(&form, "t", &[(LIB, &*root)]));
     }
-    for (form, gate, lenient) in [
+    for (form, gate) in [
         (
             "an interpreter line that opens a comment over a gate no build holds",
             "#!/usr/bin/env tool /*\n#![cfg(any())]\n// */\n",
-            Lenient::Unreadable,
         ),
         (
             "an interpreter line whose literal stands ahead of a list, above a gate no build holds",
             "#!\"tool\" [x];\n#![cfg(any())]\n",
-            Lenient::Decoy,
         ),
     ] {
         let gated = format!("{gate}{DECOY}");
         rows.push(Made {
             expects: false,
-            lenient,
             ..made(form, "m::t", &[(LIB, "mod m;\n"), ("src/m.rs", &*gated)])
         });
     }
     let touching = format!("#!/usr/bin/env tool \"a\"r\"b\"\n{BUILT}");
-    rows.push(Made {
-        lenient: Lenient::Built,
-        ..read(made(
-            "an interpreter line on which an `r` ends a string's suffix",
-            "t",
-            &[(LIB, &*touching)],
-        ))
-    });
+    rows.push(read(made(
+        "an interpreter line on which an `r` ends a string's suffix",
+        "t",
+        &[(LIB, &*touching)],
+    )));
     // The included file's text ends the compiler's comment in the reader's text of the root,
     // which then stands as code between the attribute and the function.
     let alone = "#!/usr/bin/env tool r#\"\n#[should_panic(expected = \"built\")]\n/* \"#\n::core::include!(\"gap.rs\");\n// */\n#[test]\nfn t() {\n    assert!(true, \"decoy\");\n    panic!(\"built\")\n}\n";
-    rows.push(Made {
-        lenient: Lenient::Untold,
-        ..read(made(
-            "an include that a mask of the interpreter line alone shows",
-            "t",
-            &[
-                (LIB, alone),
-                ("src/gap.rs", "const GAP: &str = \"*/\\\"\";\n"),
-            ],
-        ))
-    });
+    rows.push(read(made(
+        "an include that a mask of the interpreter line alone shows",
+        "t",
+        &[
+            (LIB, alone),
+            ("src/gap.rs", "const GAP: &str = \"*/\\\"\";\n"),
+        ],
+    )));
     rows
 }
 
@@ -479,11 +439,6 @@ fn interpreter_lines() -> Vec<Made> {
 fn includes() -> Vec<Made> {
     let line = format!("#!/usr/bin/env tool #[should_panic(expected = \"decoy\")]\n{BARE}");
     let bare_main = format!("{line}fn main() {{}}\n");
-    let read = |row: Made| Made {
-        strict: Strict::Built,
-        lenient: Lenient::Built,
-        ..row
-    };
     let untexted = |row: Made| Made {
         expects: false,
         ..read(row)
@@ -554,7 +509,6 @@ fn includes() -> Vec<Made> {
             ))
         },
         Made {
-            lenient: Lenient::Absent,
             ..read(made(
                 "an interpreter line of main.rs that opens a literal, which lib.rs includes",
                 "m::t",
@@ -665,13 +619,6 @@ fn literals() -> Vec<Made> {
             "{QUIET}quiet!({tokens}\"\\\" /* \");\n{live}const S: &str = r#\"*/ );\n{shown}\"#;\n// \"\n"
         )
     };
-    let refused = |row: Made| {
-        let held = row.files.last().unwrap().0;
-        Made {
-            strict: Strict::Fault(held, PARTED),
-            ..row
-        }
-    };
     let mut rows = Vec::new();
     for (what, tokens) in [
         ("a string's suffix", "\"a\"r"),
@@ -682,7 +629,7 @@ fn literals() -> Vec<Made> {
     ] {
         let root = file(tokens, BUILT, DECOY);
         let form = format!("an `r` that ends {what} ahead of a string");
-        rows.push(refused(made(&form, "t", &[(LIB, &*root)])));
+        rows.push(parted(made(&form, "t", &[(LIB, &*root)])));
     }
     let text = file("\"a\"r", BUILT, DECOY);
     for (what, tokens) in [
@@ -699,20 +646,19 @@ fn literals() -> Vec<Made> {
         );
         let form = format!("an `r` and a sign ahead of {what}");
         let files = [("src/m.rs", BUILT), (LIB, &*root)];
-        rows.push(refused(made(&form, "m::t", &files)));
+        rows.push(parted(made(&form, "m::t", &files)));
     }
     let form = |place: &str| format!("an `r` that ends a string's suffix, in {place}");
     let files = [(LIB, "mod m;\n"), ("src/m.rs", &*text)];
-    rows.push(refused(made(&form("a module file"), "m::t", &files)));
+    rows.push(parted(made(&form("a module file"), "m::t", &files)));
     // The root is checked ahead of this splice, so the included file is checked at its read.
     let within = module("m", "::core::include!(\"cases.rs\");\n");
     let files = [(LIB, &*within), ("src/cases.rs", &*text)];
     let what = form("a file that an inline module includes");
-    rows.push(refused(made(&what, "m::t", &files)));
+    rows.push(parted(made(&what, "m::t", &files)));
     rows.push(Made {
         start: Start::Target("probe"),
-        lenient: Lenient::Absent,
-        ..refused(made(
+        ..parted(made(
             &form("a target's root"),
             "t",
             &[("tests/probe.rs", &*text)],
@@ -723,7 +669,6 @@ fn literals() -> Vec<Made> {
     );
     rows.push(Made {
         strict: Strict::Built,
-        lenient: Lenient::Built,
         ..made(
             "a string that holds an `r` alone between two others, ahead of a raw one",
             "t",
@@ -739,7 +684,6 @@ pub(crate) fn rows() -> Vec<Made> {
     let form = "a macro's input that holds a trait behind the comma of a `where` clause";
     let mut rows = vec![Made {
         expects: false,
-        lenient: Lenient::Unreadable,
         ..made(form, "t", &[(LIB, input)])
     }];
     rows.extend(returns());
@@ -753,17 +697,18 @@ pub(crate) fn rows() -> Vec<Made> {
 /// A read from one root gives the function that the compiler builds with the text its test
 /// expects, or it gives neither: a fault that names the form's file, or no function of the id. No
 /// row gives the decoy, and none gives the function without its text. The gate of the strict read
-/// is that of a test build. The walk over a package's roots gives what each row states.
+/// is that of a test build.
 #[test]
 fn a_read_from_one_root_gives_the_compiler_s_expected_text_or_takes_no_function() {
     let krate = OsStr::new("k");
     for row in rows() {
-        let top = Scratch::new("built-text");
-        for (file, text) in &row.files {
-            let path = top.0.join("crates/k").join(file);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        }
+        let named = |(file, text): &(&str, String)| (format!("crates/k/{file}"), text.clone());
+        let files: Vec<(String, String)> = row.files.iter().map(named).collect();
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(file, text)| (&**file, &**text))
+            .collect();
+        let top = planted("built-text", &files);
         let form = &row.form;
         let expected = if row.expects {
             ExpectedPanic::Text("built".to_owned())
@@ -796,15 +741,5 @@ fn a_read_from_one_root_gives_the_compiler_s_expected_text_or_takes_no_function(
                 panic!("{form}: {strict:?} is stated, and the read is {own:?}, {said:?}")
             }
         }
-        let own = reader.own_text(row.id, krate).unwrap();
-        let lenient = match reader.expected_panic(row.id, krate).unwrap() {
-            _ if own.is_empty() => Lenient::Absent,
-            ExpectedPanic::Unreadable => Lenient::Unreadable,
-            ExpectedPanic::Text(text) if text == "decoy" => Lenient::Decoy,
-            said if said == expected => Lenient::Built,
-            ExpectedPanic::NoText => Lenient::Untold,
-            other => panic!("{form}: the walk over the roots gives {other:?}"),
-        };
-        assert_eq!(lenient, row.lenient, "{form}");
     }
 }

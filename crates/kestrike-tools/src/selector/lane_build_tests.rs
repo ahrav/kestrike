@@ -1,9 +1,7 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::classes::compiled;
-use crate::control_text::module_scopes;
 use crate::json::Value;
 use crate::paths::tests::Scratch;
 use crate::selector::command::load_declared;
@@ -691,43 +689,14 @@ fn every_required_witness_names_a_source_test() {
     let (declared, _) = load_declared(&top()).expect("the checkout's inventory loads");
     let required = at(&declared, &["ordinary", "kestrike", "required", "kestrike"])
         .expect("the library's witnesses");
-    let source = top().join("crates/kestrike/src");
-    for module in listed_names(required, &["modules"]) {
-        let path = module
-            .split("::")
-            .fold(source.clone(), |path, part| path.join(part));
-        let files: Vec<PathBuf> = if path.is_dir() {
-            let mut found = Vec::new();
-            let mut pending = vec![path.clone()];
-            while let Some(directory) = pending.pop() {
-                for entry in fs::read_dir(&directory).expect("the directory lists") {
-                    let entry = entry.expect("an entry");
-                    let kind = entry.file_type().expect("the entry's type reads");
-                    let entry = entry.path();
-                    if kind.is_dir() {
-                        pending.push(entry);
-                    } else if entry.extension().is_some_and(|extension| extension == "rs") {
-                        found.push(entry);
-                    }
-                }
-            }
-            found
-        } else {
-            vec![path.with_extension("rs")]
-        };
-        let tested = files
-            .iter()
-            .any(|file| fs::read_to_string(file).is_ok_and(|text| text.contains("#[test]")));
-        assert!(tested, "{module}");
-    }
-    for name in listed_names(required, &["tests"]) {
-        let function = name.rsplit("::").next().expect("a name");
-        let scopes = module_scopes(&top(), &name, OsStr::new("kestrike")).expect("the scopes read");
-        let text = scopes.first().map_or("", |scope| scope.text.as_str());
-        let pattern = compiled(&format!(
-            r"(?:\A|[^\p{{L}}\p{{N}}_])fn {}\(",
-            regex::escape(function)
-        ));
-        assert!(pattern.is_match(text), "{name}");
-    }
+    let names = |key| listed_names(required, &[key]);
+    let (modules, tests) = (names("modules"), names("tests"));
+    let problems = verify_receipts::witness_sources(
+        &top(),
+        "kestrike",
+        "kestrike",
+        &modules.iter().map(|name| &**name).collect::<Vec<&str>>(),
+        &tests.iter().map(|name| &**name).collect::<Vec<&str>>(),
+    );
+    assert_eq!(problems.expect("the sources read"), Vec::<String>::new());
 }

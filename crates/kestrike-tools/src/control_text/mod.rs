@@ -1,19 +1,17 @@
-//! Test ids select module scopes by the declarations reachable from each crate root, from a
-//! package's library root alone, from its binary root alone, from the root of one integration
-//! target, or from the root of a target at another file of `src`. The tools crate's
+//! Test ids select module scopes by the declarations reachable from one root: a
+//! package's library root, its binary root, the root of one integration
+//! target, or the root of a target at another file of `src`. The tools crate's
 //! build script declares that crate's tool modules and cases, and `generated` reads them by the
 //! script's rule.
 //!
-//! A strict lookup reads one target through one selected root. It holds a closed list of forms
+//! A lookup reads one target through one selected root. It holds a closed list of forms
 //! that it reads as the build reads them, and it refuses a form outside the list: a file or a
 //! module on the way that it cannot read with the file's path, and a declaration that it
 //! cannot read by refusing the cited name for its target. It takes no neighbouring file, no
-//! other spelling and no other declaration in its place. The lenient walk searches more
-//! widely, from each root of a package or of every package, and its answer names no exact
-//! target.
+//! other spelling and no other declaration in its place.
 //!
-//! No read of the receipt verifier's catalog rests on such an answer. The verifier reads every
-//! citation by a strict lookup from one root: a holder from the one root of its target, a
+//! The receipt verifier reads every
+//! citation by such a lookup: a holder from the one root of its target, a
 //! target that a committed list or the entry of the citing lane places, and the library of a
 //! lane that runs one crate's library. A
 //! holder's root is the library file that its crate's manifest selects for a holder at its
@@ -21,21 +19,21 @@
 //! root, the root of an integration target, or a file directly in `src`. A cited name of a
 //! checker's job that no holder and no list places is a case of the checker's declaration,
 //! which lists it: it has no root to be read from, no test function is asked for it, and a
-//! `kani` control alone is read, strictly, from the library of the package that declaration
+//! `kani` control alone is read from the library of the package that declaration
 //! names. A citation of any other job that none of them places is refused. The census of the
 //! atomic sites, whose refusals the admission takes, reads a surface's witness by the same
-//! placement and lookup, and the check of an inventory's required tests asks a strict lookup
-//! from the library whether a build of the lane declares each. The lenient walk answers no
-//! report.
+//! placement and lookup, and the check of an inventory's required tests asks a lookup
+//! from the library whether a build of the lane declares each.
 //!
-//! A strict lookup reads each file without its interpreter line, which the compiler discards
+//! A lookup reads each file without its interpreter line, which the compiler discards
 //! ahead of its lexer: the line is blank ahead of every mask, so it opens no comment and no
 //! literal and holds no attribute.
 //!
-//! What a strict lookup refuses, by the two ways of the paragraph above. With the file's
+//! What a lookup refuses, by the two ways of the paragraph above. With the file's
 //! path: a source with a carriage return and no line feed behind it; a source in which the
 //! compiler reads an `r` ahead of a quote into the token ahead of it, as into the suffix of a
-//! literal, and the reader's mask does not; a module with no path
+//! literal, and the reader's mask does not, also where the file's own `cfg` leaves it out of the
+//! build; a module with no path
 //! attribute for which both of its default files stand; a module or a scope on the way
 //! whose attributes the lookup's build cannot weigh; a walk past its bounds of depth, of
 //! states or of bytes; a sibling file that a root includes at a scope the lookup takes
@@ -56,7 +54,7 @@
 //! form the reader does not read, or one that no `main` the build compiles passes to a
 //! function of the target's own.
 //!
-//! A strict lookup leaves an include as written, and reads no item through it, where the
+//! A lookup leaves an include as written, and reads no item through it, where the
 //! include stands in a module's file or in the root of an integration target, which no
 //! splice reads, where it stands inside an inline module and the masked code of its sibling
 //! file holds the token `mod`, where it stands inside another delimiter than the brace of
@@ -69,7 +67,7 @@
 //! module: in a module that the build leaves out, or that the cited name's way does not
 //! enter, the sibling is not opened and refuses nothing.
 //!
-//! A strict lookup reads a crate of the edition 2021 or a later one, whose manifest names no
+//! A lookup reads a crate of the edition 2021 or a later one, whose manifest names no
 //! dependency `core`, and checks neither: an earlier edition reads `cr"` as a name and a plain
 //! string and `::core` as a module of the root, and such a dependency takes the name `::core`.
 //! A case of the receipt verifier's rooting holds the packages of this checkout to it.
@@ -106,10 +104,10 @@ pub(crate) use generated::{attributed, item_starts_at, spliced};
 #[cfg(target_os = "linux")]
 pub(crate) use items::live_text;
 pub(crate) use items::{body_opens_inner, listed_name};
-pub use reader::{Reader, control_text, declares_test};
+pub use reader::Reader;
 pub(crate) use roots::{Root, Siblings, lexed, placed_root, source_root};
 pub(crate) use walk::{Declared, Input, gated_listing_walk};
-pub use walk::{Gate, Scope, Start, module_scopes};
+pub use walk::{Gate, Start};
 
 pub(crate) fn name_of(written: &str) -> String {
     cfg::name_of(written)
