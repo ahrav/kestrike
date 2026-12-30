@@ -89,10 +89,14 @@ variable, a compiler wrapper or a host's configuration can hand the compiler
 the cfg. The third command, which builds `kestrike-owner`, holds no refusal
 of the cfg. A build that inherits the cfg alone ends at the lab guard,
 LAB-GUARD in `crates/kestrike/src/host/gate.rs`. The guard authenticates no
-setter: a build whose environment carries both the cfg and the marker
-compiles the lab owner, under the same name. So check the built file: run
-`target/release/kestrike-owner` with no argument. A default build writes one
-line on the error stream and exits 2:
+setter: a build whose environment carries the cfg and a marker that is not
+empty compiles the lab owner, under the same name. So check the file that
+the build wrote: run it with no argument. That file is
+`target/release/kestrike-owner` where neither the environment nor Cargo's
+configuration names a build target or another target directory, as
+`CARGO_BUILD_TARGET` and `CARGO_TARGET_DIR` do; where one is named, Cargo
+writes the file elsewhere, and a file at that path can be an older build's.
+A default build writes one line on the error stream and exits 2:
 
 ```text
 kestrike-owner: refused: this build constructs no host gate, so it serves no volume and opens no device, table or store
@@ -102,9 +106,10 @@ A lab build writes that line at no command line. The first line it writes on
 the error stream opens
 `kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab`,
 and such a file stays on the lab host that built it and is no release
-artifact. `crates/kestrike-aws/src/bin/kestrike-owner/main.rs` holds the two
-lines as `REFUSAL` and `LAB`, and its head comment states when the program
-writes each.
+artifact. `crates/kestrike-aws/src/bin/kestrike-owner/main.rs` holds the
+refusal's line as `REFUSAL` and the lab build's first line, up to the pair
+of digests that ends it, as `LAB`, and its head comment states when the
+program writes each.
 
 A build whose command gives no `KESTRIKE_SOURCE_REVISION`, as each command
 of this section, records no source revision, so each of the five programs of
