@@ -481,9 +481,14 @@
 //!   part 1 of the step. Once the unit reads `failed` or `inactive` it prints its readiness line,
 //!   `owner killed and its unit held stopped: unit=U state=S`. It then holds the unit masked for
 //!   `KESTRIKE_HOLD_SECONDS`, a word of a run by hand as the serve time is, and releases the binding.
-//!   Where the word is unset the hold is 2,700 s, the deadline and the grace of the standby's case in
-//!   the profile, so no release of the owner's binding stands inside a standby's case that the lane
-//!   still runs; the serve time and that hold end inside the owner's own deadline. It runs no `stop`,
+//!   Where the word is unset the hold is 2,820 s: the deadline and the grace of the standby's case in
+//!   the profile and a start margin of 120 s. The hold counts from the readiness line and the standby's
+//!   deadline from its own case's start, so no release of the owner's binding stands inside a standby's
+//!   case that started inside that margin, and one that starts later can outlast the hold by what it
+//!   started late. No case reads when the standby's case started: the lane's record holds the owner
+//!   case's readiness event and the standby case's start, and whether that start stood inside the
+//!   margin is read there. The serve time, the wait for the unit's state and that hold end inside the
+//!   owner's own deadline. It runs no `stop`,
 //!   since no process of the unit is left, and no unmask: the mask ends with the running boot.
 //! - The standby's case runs `start`, which must name a child that waits (`standby_us`), prints
 //!   `standby supervised and waiting`, runs `nominate` and prints its report line as
@@ -3554,10 +3559,20 @@ fn waiting(out: &str) -> Option<&str> {
     out.lines().find(named).filter(waits)
 }
 
+/// How long the owner's case of a takeover's cycle waits behind its kill for its unit to read `failed`
+/// or `inactive`, in seconds.
+const UNIT_STATE_SECONDS: u64 = 60;
+
+/// How long behind the owner's readiness line the standby's case of a takeover's cycle may start and
+/// still end, by its deadline and its grace, inside the owner's hold: two minutes.
+const START_MARGIN_SECONDS: u64 = 120;
+
 /// The owner's hold of a takeover's cycle where `KESTRIKE_HOLD_SECONDS` is unset, in seconds: the deadline
-/// and the grace of the standby's case in the profile, so the owner's binding stands through a standby's
-/// case that the lane still runs.
-const HOLD_SECONDS: u64 = 2_700;
+/// and the grace of the standby's case in the profile and [`START_MARGIN_SECONDS`], so the owner's
+/// binding stands through a standby's case that starts inside that margin behind the owner's readiness
+/// line. The hold counts from that line and the standby's deadline from its own case's start: a
+/// standby's case that starts later than the margin can outlast the hold by what it started late.
+const HOLD_SECONDS: u64 = 2_400 + 300 + START_MARGIN_SECONDS;
 
 /// Which owner host of a takeover's cycle a case runs on.
 #[derive(Clone, Copy)]
@@ -3621,7 +3636,7 @@ fn succeeded(side: Side) {
                     break state;
                 }
                 assert!(
-                    since.elapsed() < Duration::from_secs(60),
+                    since.elapsed() < Duration::from_secs(UNIT_STATE_SECONDS),
                     "{unit} reads {state} a minute behind its kill"
                 );
                 std::thread::sleep(Duration::from_millis(250));
@@ -3705,14 +3720,17 @@ fn a_takeover_s_cases_name_the_unit_of_a_conf_file_and_read_a_waiting_child_by_i
     assert_eq!((serving(&waits), serving(bind)), (None, None));
 }
 
-/// The owner's hold covers the standby's whole case, and the owner's own case fits its deadline. The
-/// numbers are the manifest's, read from the two cases' lines of `scripts/hardware-profiles.json`: the
-/// standby's case may run its deadline of 2,400 s and its grace of 300 s, and the owner's case serves
-/// 600 s and holds inside its deadline of 3,600 s. A hold of 1,800 s, under which the owner's case
-/// released its binding while the lane could still run the standby's, fails the first comparison, and
-/// one of an hour the second.
+/// The owner's hold covers a standby's case that starts inside the start margin, and the owner's own
+/// case fits its deadline. The numbers are the manifest's, read from the two cases' lines of
+/// `scripts/hardware-profiles.json`: the standby's case may run its deadline of 2,400 s and its grace of
+/// 300 s from its own start, which may stand [`START_MARGIN_SECONDS`] behind the owner's readiness line,
+/// where the hold starts; and the owner's case serves 600 s, the serve time's value where its word is
+/// unset, waits up to [`UNIT_STATE_SECONDS`] for its unit's state behind the kill and holds, inside its
+/// deadline of 3,600 s, which leaves 120 s for its start, its mask, its kill and its release. A hold of
+/// 2,700 s, which a standby's case that started a second behind the readiness line could outlast, fails
+/// the first comparison, and one of an hour the second.
 #[test]
-fn the_owner_s_hold_of_a_takeover_covers_the_standby_s_case_and_fits_the_owner_s_deadline() {
+fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its_own_deadline() {
     let manifest = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../scripts/hardware-profiles.json"
@@ -3734,13 +3752,19 @@ fn the_owner_s_hold_of_a_takeover_covers_the_standby_s_case_and_fits_the_owner_s
         "the_owner_of_a_takeover_serves_is_killed_with_its_unit_held_and_releases_its_volume",
     );
     assert_eq!((standby, owner), ((2_400, 300), (3_600, 300)));
+    assert_eq!((START_MARGIN_SECONDS, UNIT_STATE_SECONDS), (120, 60));
     assert!(
-        HOLD_SECONDS >= standby.0 + standby.1,
-        "the hold covers the standby's case"
+        HOLD_SECONDS >= START_MARGIN_SECONDS + standby.0 + standby.1,
+        "the hold covers a standby's case that starts inside the margin"
     );
+    // The serve time where its word is unset, by the cases' own reader.
+    let serve = 600;
+    if std::env::var_os("KESTRIKE_SERVE_SECONDS").is_none() {
+        assert_eq!(serve_seconds(), serve);
+    }
     assert!(
-        600 + HOLD_SECONDS <= owner.0,
-        "the serve time and the hold fit the deadline"
+        serve + UNIT_STATE_SECONDS + HOLD_SECONDS <= owner.0,
+        "the serve time, the wait for the unit's state and the hold fit the deadline"
     );
 }
 
