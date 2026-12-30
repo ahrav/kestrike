@@ -500,10 +500,10 @@ status that deposes the owner, on a write of the disk or on a command of the cac
 first request for the driver's stop, at a pick of the driver that unwinds, at the owner's turn that takes the
 worker's word of a record it could not confirm, and at the tenure's hand-back. No later
 ask begins another. A record whose publication fails ends the tenure with `takeover-record`, so its owner leaves no
-clean end. The worker ends with that failure: it publishes no record behind it and looks for no ask. A pick of the
-driver that unwinds at the hand-back ends the tenure with `takeover-pick`, behind the rig's stop of that driver, and
-the owner tells what the pick said. A tenure that ended with another cause keeps that cause, and its owner tells of
-the record or the pick in one line. The buffer of a write with no terminal returns to the arena behind a proven stop
+clean end. The worker ends with that failure: it publishes no record behind it and looks for no ask. A pick or a submit
+of the driver that unwinds at the hand-back ends the tenure with `takeover-pick`, behind the rig's stop of that driver,
+and the owner tells what it said. A tenure that ended with another cause keeps that cause, and its owner tells of
+the record or the unwind in one line. The buffer of a write with no terminal returns to the arena behind a proven stop
 of the driver. For a write that was out as a pick of the driver unwound that is the rig's stop alone: neither a later
 terminal nor the driver's own word of a stop returns its buffer.
 
