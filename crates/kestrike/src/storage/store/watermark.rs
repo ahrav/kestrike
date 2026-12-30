@@ -1505,7 +1505,7 @@ impl WatermarkLog for FileLog {
     /// load refuses it, and for a file with more than one hard link, before any write. Returns `NotFound`
     /// when the path no longer names the file it read ahead of the exchange, or the file it published once the
     /// directory is
-    /// synced, as after another writer renamed a file over it: a later load of the path reads another file or none. A path it cannot open for reading and writing, such as a directory or a file without
+    /// synced, as after another writer renamed a file over it: a later load of the path finds another file or nothing there. A path it cannot open for reading and writing, such as a directory or a file without
     /// owner write permission, returns the open error, and later I/O errors propagate. The reload writes a new file, so its sync
     /// sends the marks to the device even when the page cache holds the read file's bytes clean after a failed writeback.
     ///
