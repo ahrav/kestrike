@@ -1296,6 +1296,10 @@ unsafe impl Port for EnaPort<'_> {
     }
 
     fn egress_read(&self) -> Option<EgressRead> {
+        #[cfg(test)]
+        if let Some(wire) = self.wire() {
+            return wire.borrow().egress_read();
+        }
         let id = self.id;
         Some(EgressRead::new(move || {
             xstats(id, &xstat_ids(id, [ALLOWANCES[1]])?).map(|[count]| count)

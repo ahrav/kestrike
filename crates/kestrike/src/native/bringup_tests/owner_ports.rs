@@ -1,13 +1,18 @@
 use std::ffi::CString;
 use std::sync::{Barrier, Mutex};
+use std::task::Poll;
 use std::thread;
+use std::time::Instant;
 
 use super::*;
+use crate::host::plan::Hosted;
 use crate::host::several::{Ported, Ports, Serial, ported};
 use crate::native::bringup::{OwnerPorts, PortOf, PortRefused, Raised, Shared, Why};
 use crate::native::mock::MockPort;
 use crate::native::registration::DeviceStopped;
 use crate::net::{Outgoing, PacketLease, Payload, PeerId, Received};
+use crate::storage::BootClock;
+use crate::storage::portable::scripted::ScriptedClock;
 
 const OWN_UP: [Stage; 8] = [
     Stage::PortAttach,
@@ -289,6 +294,84 @@ fn two_ports_of_one_environment_each_serve_a_datagram_each_way_and_stop_in_eithe
         assert_eq!(rigged.contained.requests(), 0);
         assert_eq!(env.registrations().lost_port(), None);
     }
+}
+
+/// Composes as the owner program does, over the transport that `owner`'s port lends, and gives the first count that the
+/// composition's reader has read of it. The port's card has counted 100 + `owner` packets past its bandwidth allowance.
+fn counted<'t>(
+    rigged: &Rigged<'_>,
+    serial: &Serial,
+    owner: usize,
+    arena: &'t BufferArena<TestPlatform>,
+    registration: &mut ArenaRegistration<'t>,
+    beside: &Barrier,
+) -> Option<u64> {
+    let mut budget = EngineBudget::unlimited();
+    let ran = ported(
+        rigged,
+        owner,
+        arena,
+        registration,
+        &mut budget,
+        serial,
+        |up: &mut Up<'_, 't>, registration, budget| {
+            up.wire.borrow_mut().egress = Some(Arc::new(move || Some(100 + owner as u64)));
+            let lent = up
+                .raised
+                .lend(arena, registration, budget, |mut dataplane| {
+                    let hosted = Hosted::read_at_once(
+                        ScriptedClock::trusted(),
+                        TestPlatform::heap(4096),
+                        Box::new(BootClock::default()),
+                        *dataplane.budget,
+                    );
+                    let (hosted, reader) = hosted.rereading(&mut dataplane.transport);
+                    let reads = thread::spawn(move || reader.run(|| Ok(())));
+                    beside.wait();
+                    let until = Instant::now() + Duration::from_secs(20);
+                    let count = loop {
+                        match dataplane.transport.egress_exceeded() {
+                            Poll::Ready(count) => break count,
+                            Poll::Pending if Instant::now() < until => thread::yield_now(),
+                            Poll::Pending => break None,
+                        }
+                    };
+                    beside.wait();
+                    drop(hosted);
+                    (Returned::Transport(dataplane.transport), (count, reads))
+                });
+            let (count, reads) = lent.expect("a raised port lends its transport");
+            reads
+                .join()
+                .expect("the reader ends with its composition and its transport");
+            count
+        },
+    );
+    ran.expect("the port comes up").served.flatten()
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn each_owner_s_reader_reads_the_allowance_count_of_its_own_port_beside_its_neighbour() {
+    let env = Environment::detached();
+    let records = [record(0x6b, 0), record(0x6b, 1)];
+    let rigged = Rigged::new(env.registrations(), &records);
+    let (serial, beside) = (Serial::default(), Barrier::new(2));
+    let read = thread::scope(|scope| {
+        let owners = [0, 1].map(|owner: usize| {
+            let (rigged, serial, beside) = (&rigged, &serial, &beside);
+            scope.spawn(move || {
+                let arena = new_arena_of_config();
+                let mut registration = registered(rigged.shared.registrations, &arena);
+                counted(rigged, serial, owner, &arena, &mut registration, beside)
+            })
+        });
+        owners.map(|owner| owner.join().expect("the owner's thread"))
+    });
+    assert_eq!(read, [Some(100), Some(101)]);
 }
 
 fn new_arena_of_config() -> BufferArena<TestPlatform> {
