@@ -456,8 +456,8 @@ where
             said(
                 err,
                 format_args!(
-                    "part_bytes={part}: a read or a write above {part} bytes leaves as parts of {part} bytes, and \
-                     one queue pair holds {commands} commands"
+                    "part_bytes={part}: a read or a write above {part} bytes leaves as equal parts of at most {part} \
+                     bytes, a write near the volume's full rate of at most twice that, and one queue pair holds {commands} commands"
                 ),
             );
         }

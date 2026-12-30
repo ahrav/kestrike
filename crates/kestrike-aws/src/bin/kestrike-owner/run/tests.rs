@@ -345,6 +345,7 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
             mapped: &|config| mapped(&config.state),
             memory: &|| Ok(BUDGETS),
             entered: &|_, _, _, sample| seated(sample),
+            locks: Path::new(kestrike::bind::DEVICE_LOCKS),
             err: &mut direct,
             lines: &handoffs,
         };
@@ -652,6 +653,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
             mapped: &|config| mapped(&config.state),
             memory: &|| Ok(BUDGETS),
             entered: &|_, _, _, sample| seated(sample),
+            locks: Path::new(kestrike::bind::DEVICE_LOCKS),
             err: &mut direct,
             lines: &handoffs,
         };
@@ -721,6 +723,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
                 mapped: &|config| mapped(&config.state),
                 memory: &memory,
                 entered: &|_, _, _, sample| seated(sample),
+                locks: Path::new(kestrike::bind::DEVICE_LOCKS),
                 err: &mut direct,
                 lines: &handoffs,
             };
@@ -914,6 +917,7 @@ fn planned_run(config: &Path, stub: Option<NvmeBinding>, available: u64) -> (u8,
             mapped: &read,
             memory: &memory,
             entered: &|_, _, _, sample| seated(sample),
+            locks: Path::new(kestrike::bind::DEVICE_LOCKS),
             err: &mut direct,
             lines: &handoffs,
         };
@@ -922,6 +926,109 @@ fn planned_run(config: &Path, stub: Option<NvmeBinding>, available: u64) -> (u8,
         (status, format!("{direct}{}", err.text()), readings.get())
     };
     std::thread::scope(|scope| scope.spawn(run).join().expect("the run's thread"))
+}
+
+fn several_run(
+    config: &Path,
+    drive: &NvmeBinding,
+    cpus: (CpuSet, u32),
+    locks: &Path,
+) -> (u8, String) {
+    let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
+    let run = || {
+        let (host, mut direct) = (Host::system(), Vec::new());
+        let (out, err) = (Kept::default(), Kept::default());
+        let handoffs = || patient(out.clone(), err.clone());
+        let start = Start {
+            host: &host,
+            identity: &|| Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
+            metadata: &Unread,
+            cpus: &|| Ok(cpus),
+            mapped: &|_| Ok(drive.clone()),
+            memory: &|| Ok(BUDGETS),
+            entered: &|_, _, _, sample| {
+                let said = vec!["body checks: what the seat lacks".to_owned()];
+                seated(sample).map(|seat| Seated { said, ..seat })
+            },
+            locks,
+            err: &mut direct,
+            lines: &handoffs,
+        };
+        let status = start.run(&words(&line(config, "1", "none")));
+        let direct = String::from_utf8(direct).expect("the lines are text");
+        (status, format!("{direct}{}", err.text()))
+    };
+    std::thread::scope(|scope| scope.spawn(run).join().expect("the run's thread"))
+}
+
+#[test]
+fn a_file_of_several_owners_is_planned_costed_and_asked_of_the_host_s_table_ahead_of_every_access()
+{
+    let _locks = locking();
+    let (files, state, config) = keyed_host("run-several");
+    let drive = NvmeBinding {
+        volume: "vol-0123456789abcde".into(),
+        capacity: 5_625_000_000_000,
+        ..mapping(DeviceKind::Nvme, 0xcd01)
+    };
+    let table = files.join("table");
+    let two_cpus = (
+        CpuSet::from_cpus(&[1]).expect("a CPU inside the set's width"),
+        0,
+    );
+    let dirs = [state.as_path(), state.as_path()];
+    let before = snapshot(dirs);
+    let two = changed(&config, "two.conf", "port=4000\n", "port=4000\nowners=2\n");
+    let (status, lines) = several_run(&two, &drive, two_cpus, &table);
+    let cost = "kestrike-owner: run: 2 owners of the mapped nvme device 0000:00:1f.0 take 146800640 bytes of \
+                arena on 70 hugepages of 2 MiB, 4831838208 bytes of budgets, 8198 blocks of delta region, 60 \
+                units a capture pass and 10 processors\n";
+    let short =
+        "kestrike-owner: run: owner 0 of this start's 2 owners takes 5 processors of its share";
+    let named = lines
+        .strip_prefix(cost)
+        .is_some_and(|rest| rest.starts_with(short));
+    assert!(
+        status == 1 && named && lines.lines().count() == 2,
+        "a process of two owners on two permitted processors is refused by the host's table: {status}: {lines}"
+    );
+    let listed: Vec<_> = std::fs::read_dir(&table)
+        .expect("the table's directory")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert_eq!(listed, ["budgets.lock"], "the admission wrote no entry");
+    let nine = changed(&config, "nine.conf", "port=4000\n", "port=4000\nowners=9\n");
+    let refused = "kestrike-owner: run: the configuration is refused for owner 0 of the mapped nvme device \
+                   0000:00:1f.0: the values of owners are refused: 9 owners pass the 8 that share one device \
+                   of kind `nvme`\n";
+    let ended = several_run(&nine, &drive, two_cpus, &table);
+    assert_eq!(ended, (2, refused.to_owned()));
+    assert_eq!(
+        snapshot(dirs),
+        before,
+        "no run of several owners wrote the state directory"
+    );
+    let one = changed(&config, "one.conf", "port=4000\n", "port=4000\nowners=1\n");
+    let stated = several_run(&one, &drive, two_cpus, &table);
+    let unstated = several_run(&config, &drive, two_cpus, &table);
+    assert_eq!(
+        stated, unstated,
+        "a file that states one owner runs as the file without the key runs"
+    );
+    assert!(
+        !unstated.1.contains("owners"),
+        "the road of one owner says nothing of owners: {}",
+        unstated.1
+    );
+    let checks: Vec<&str> = (unstated.1.lines())
+        .filter(|line| line.contains("body checks: "))
+        .collect();
+    assert_eq!(
+        checks,
+        ["kestrike-owner: run: body checks: what the seat lacks"],
+        "a start writes what its seat lacks, and once"
+    );
+    removed([files, state]);
 }
 
 #[test]
@@ -944,6 +1051,7 @@ fn a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records()
                 mapped: &|config| mapped(&config.state),
                 memory: &|| Ok(BUDGETS),
                 entered: &|_, _, _, sample| seated(sample),
+                locks: Path::new(kestrike::bind::DEVICE_LOCKS),
                 err: &mut direct,
                 lines: &|| Err(io::Error::other("no handoff")),
             };
@@ -3125,6 +3233,7 @@ fn termed() {
         mapped: &|config| mapped(&config.state),
         memory: &|| Ok(BUDGETS),
         entered: &|_, _, _, sample| seated(sample),
+        locks: Path::new(kestrike::bind::DEVICE_LOCKS),
         err: &mut direct,
         lines: &handoffs,
     };
