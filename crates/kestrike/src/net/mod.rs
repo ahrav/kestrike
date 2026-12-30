@@ -628,7 +628,7 @@ pub use frame::{
     MAX_WINDOW, MacInput, OtherVersion, RETRY_DOUBLINGS, Status, VERSION, encode, mac_input_for,
     parse, seal,
 };
-pub(crate) use frame::{INDEX_AT, KIND_AT, REQUEST_AT};
+pub(crate) use frame::{FLAGS_AT, INDEX_AT, KIND_AT, PUT_AHEAD, REQUEST_AT};
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use frame::{encode_with_body_crc, parse_apart, put_offset, put_pad};
 #[cfg(fuzzing)]
