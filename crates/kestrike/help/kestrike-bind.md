@@ -449,7 +449,13 @@ number, `src` as a string, and `dst`, `iif` and `oif` as strings and
 `table` as a number in a string where the rule has them; a rule names
 the ENI where its `iif` or its `oif` is, whole, the ENI's name or one of
 its alternative names, or its `src` or `dst` the ENI's link-local
-address. An output outside the form, or a device of the link array
+address. A rule whose `iif` or `oif` carries no mark of a detached
+device, the member `iif_detached` or `oif_detached`, and is the name
+or an alternative name of no device of the link array is attached to a
+device whose name left it, as an alternative name that was taken off
+the ENI: the kernel keeps matching it by the device's index, the
+listing no longer says whose it is, and a bind refuses with `rules`
+until the rule is removed or a device carries the name again. An output outside the form, or a device of the link array
 outside its row, refuses the bind with `ip`; a route outside its row
 refuses it with `routes`, and with `tables` where it lacks `table`; a
 rule outside its row refuses it with `rules`. A device whose name or
@@ -1022,14 +1028,17 @@ word behind its priority is the ENI's name, a word of one of its
 altnames or one of its addresses, a table's or a protocol's name among
 those words, refuses with `rules`, and so does an IPv6 rule whose `iif`
 or `oif` is, whole, the ENI's name or one of its altnames, or whose
-`src` or `dst` is its link-local address, and an IPv6 rule outside its
+`src` or `dst` is its link-local address, an IPv6 rule of the host that
+is attached to a name no device of the capture's link listing holds,
+and an IPv6 rule outside its
 row of the form. Behind the first line of `Eni(Management)`, `routes` and `rules`
 a bind prints three classes of the ENI's entries as the `ip` listings of
 that run read them: its default routes of the main table; its routes
 of another table, without the kernel's own entries of its
 addresses; and the rules that name it, an IPv4 rule by a word behind
 its priority and an IPv6 rule by its `iif`, `oif`, `src` or `dst`, as
-stated above. An IPv4 entry prints as the words of
+stated above, with each IPv6 rule attached to a name that no listed
+device holds. An IPv4 entry prints as the words of
 its line; an IPv6 entry prints as compact words of the members of its
 object in the JSON listing, in their order, each name followed by its
 value where the words hold one, as

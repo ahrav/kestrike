@@ -133,7 +133,10 @@
 //! an IPv4 rule that holds, as a word behind its priority, the device's
 //! name, a word of an altname or one of its IPv4 addresses, an IPv6 rule
 //! whose `iif` or `oif` is, whole, the device's name or an altname, or
-//! whose `src` or `dst` is its link-local address, and any IPv6 address beyond one link-local
+//! whose `src` or `dst` is its link-local address, an IPv6 rule of the
+//! host whose `iif` or `oif` the kernel does not mark as detached and no
+//! link of the capture's link listing holds as a name (`unheld6`), which
+//! may select the device by a name it has lost, and any IPv6 address beyond one link-local
 //! address. A host forwarding IPv6 holds the kernel's `anycast fe80::` entry
 //! in the local table, so the capture returns `"routes"`. A
 //! route through a nexthop object, `nhid N`, refuses in either family, since
@@ -613,7 +616,8 @@ pub struct EniClasses {
     /// The device's `default` routes of the main table, of either family.
     pub defaults: EniClass,
     pub tables: EniClass,
-    /// The rules of either family that name the device, one of its altnames or one of its addresses.
+    /// The rules of either family that name the device, one of its altnames or one of its addresses, and the
+    /// IPv6 rules attached to a name that no link of the capture's link listing holds.
     pub rules: EniClass,
 }
 
@@ -686,7 +690,8 @@ impl Listings {
     /// it gives the device's interface index and its alternative names.
     /// The rules are held against those names and against the names of
     /// the link at that index in the IPv6 program's own link listing
-    /// ([`names6`]). Where that listing is outside its row or holds no
+    /// ([`names6`]), and a rule attached to a name that no link of that
+    /// listing holds is listed with them ([`unheld6`]). Where that listing is outside its row or holds no
     /// link at the index, the rules read are listed all the same, by the
     /// address listing's names, and neither they nor the route classes
     /// count as read whole.
@@ -711,8 +716,13 @@ impl Listings {
             .zip(links.as_deref())
             .and_then(|(device, links)| (links.iter()).find(|link| link.index == device.index));
         let rules = listing::rules(&rules).ok().map(|rules| {
+            let unheld = |rule: &listing::Rule<'_>| {
+                links.as_deref().is_some_and(|links| unheld6(rule, links))
+            };
             (rules.iter())
-                .filter(|rule| names6(rule, &self.netdev, altnames, own, self.link_local))
+                .filter(|rule| {
+                    names6(rule, &self.netdev, altnames, own, self.link_local) || unheld(rule)
+                })
                 .map(listing::Rule::words)
                 .collect::<Vec<String>>()
         });
@@ -933,7 +943,9 @@ pub enum EniError {
     /// its priority, the device's name, a word of one of its altnames or
     /// one of its IPv4 addresses, or an IPv6 rule outside its row or one
     /// whose `iif` or `oif` is, whole, the device's name or one of its
-    /// altnames, or whose `src` or `dst` is its link-local address (`"rules"`),
+    /// altnames, or whose `src` or `dst` is its link-local address, or an
+    /// IPv6 rule attached to a name that no link of the capture's link
+    /// listing holds (`"rules"`),
     /// an IPv6 address beyond one link-local address (`"ipv6"`), a master
     /// (`"master"`), or a device of its network namespace stacked on the
     /// device (`"upper"`); release
@@ -2678,7 +2690,8 @@ fn spaced(line: &str) -> bool {
 /// with the kernel's protocol under a gateway, next hops or another
 /// metric fails the check, because the kernel regenerates only its own
 /// entries when the device returns. The check also fails if an IPv6 rule
-/// names the device ([`names6`]). The check returns whether a route of
+/// names the device ([`names6`]) or is attached to a name that no link
+/// of the listing holds ([`unheld6`]). The check returns whether a route of
 /// the listing stands in another table than main, which shows the listing
 /// to be of every table.
 ///
@@ -2693,8 +2706,9 @@ fn spaced(line: &str) -> bool {
 /// that no link or two links carry among them, for a multipath route with a
 /// next hop on the device, for a route that names no device and for a
 /// route of the device that is none of the kernel's own entries; and
-/// `"rules"` for a rule outside its row and for one that names the device
-/// or its link-local address.
+/// `"rules"` for a rule outside its row, for one that names the device
+/// or its link-local address, and for one that is attached to a name no
+/// link of the listing holds.
 fn ipv6_state(
     output: &str,
     index: u32,
@@ -2727,10 +2741,29 @@ fn ipv6_state(
             return Err(EniError::Unverifiable("routes"));
         }
     }
-    if (rules.iter()).any(|rule| names6(rule, netdev, altnames, Some(own), link_local)) {
+    if (rules.iter())
+        .any(|rule| names6(rule, netdev, altnames, Some(own), link_local) || unheld6(rule, &links))
+    {
         return Err(EniError::Unverifiable("rules"));
     }
     Ok(witnessed)
+}
+
+/// Whether `rule` is attached to a device by a name that no device of
+/// `links` holds, the link listing of the rules' own process: its `iif`
+/// or its `oif` stands without the kernel's mark of a detached name and
+/// is no link's name or alternative name. The kernel resolves the name a
+/// rule selects by to a device's index and matches by that index from
+/// then on, and marks the name as detached where no device holds it. A
+/// rule made by an alternative name therefore still selects its device
+/// once that name is taken off, and the listing shows no device for it:
+/// the device may be the ENI, the bind would detach the rule, and no
+/// release attaches it again.
+fn unheld6(rule: &listing::Rule<'_>, links: &[listing::Link<'_>]) -> bool {
+    let unheld = |name: Option<&str>, detached: bool| {
+        name.is_some_and(|name| !detached && !links.iter().any(|link| link.holds(name)))
+    };
+    unheld(rule.incoming, rule.incoming_detached) || unheld(rule.outgoing, rule.outgoing_detached)
 }
 
 /// Whether `rule` selects by the device `netdev`, by one of its

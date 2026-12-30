@@ -29,7 +29,7 @@
 //! | The listing of every device's proxy entries, and the array of one keyed lookup of a proxy entry | each entry in its row and with `proxy`, its `dev` absent for an entry of no device, which a lookup for any device matches, and else the name of its device | an entry without `proxy`; a `dst` that an earlier entry of the array holds for the same device, or for none where the entry has none |
 //! | A route object of `ip -json -details -N route show table all` | `dst` a string; `type`, `table`, `protocol` and `scope` numbers in strings, each present; `dev` absent or a string; `encap` absent or an object, in a route and in an item of `nexthops`; `nexthops` absent or an array of objects, each with `dev` a string; `metric` absent or an unsigned whole number that fits 32 bits; `flags` absent or an array of strings; every other member unread by the row | an element that is no object; one of those members of another type; `type`, `dst`, `table`, `protocol` or `scope` absent, as each route of a listing of one table lacks `table`; a string `encap`, the form of 6.2.0, which prints the encapsulation's own members beside the route's, where a second `dst` is a member name twice and the output's row refuses it |
 //! | A route's device | the name in `dev`, and in each item of `nexthops`, is the `ifname` of exactly one object of the link array that the same `ip` process printed ahead of the routes; that object's `ifindex` decides whose route it is | a name that no object or two objects carry |
-//! | A rule object of `ip -json -details -N rule show` | `priority` an unsigned whole number that fits 32 bits; `src` a string; `dst`, `iif` and `oif` each absent or a string; `table` absent or a number in a string; every other member unread | an element that is no object; one of those members of another type; `priority` or `src` absent |
+//! | A rule object of `ip -json -details -N rule show` | `priority` an unsigned whole number that fits 32 bits; `src` a string; `dst`, `iif` and `oif` each absent or a string; `iif_detached` and `oif_detached`, the kernel's mark that no device holds the name beside it, each read by its presence, whatever it holds; `table` absent or a number in a string; every other member unread | an element that is no object; one of those members of another type; `priority` or `src` absent |
 //!
 //! The route row holds each route of a listing, whichever device it
 //! names. What a route of the ENI may hold beside the row's members is
@@ -1102,6 +1102,12 @@ pub(crate) struct Rule<'v> {
     /// holds it for the rule.
     pub(crate) incoming: Option<&'v str>,
     pub(crate) outgoing: Option<&'v str>,
+    /// Whether the rule holds the member `iif_detached`, and whether it
+    /// holds `oif_detached`: the kernel's mark of a name that no device
+    /// of the network namespace holds, which the tool prints behind the
+    /// name. A rule with the mark selects no device by that name.
+    pub(crate) incoming_detached: bool,
+    pub(crate) outgoing_detached: bool,
     /// Every member of the rule's object, the unread ones among them.
     members: &'v [(String, Value)],
 }
@@ -1131,6 +1137,8 @@ impl<'v> Rule<'v> {
             destination: string("dst")?,
             incoming: string("iif")?,
             outgoing: string("oif")?,
+            incoming_detached: member(members, "iif_detached").is_some(),
+            outgoing_detached: member(members, "oif_detached").is_some(),
             members,
         })
     }
