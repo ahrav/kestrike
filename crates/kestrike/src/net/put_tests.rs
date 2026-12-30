@@ -14996,14 +14996,20 @@ fn a_borrower_s_last_two_commands_leave_beside_a_peer_that_sends_without_a_pause
     let at = request(1, 1);
     let storage = lending_storage(4, crate::storage::owner_fixture::PUTS, 5);
     scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        scene.owner.bound_open_writes(3);
         let (room, share) = (
             scene.owner.volume_write_room(),
             scene.owner.put_peer_share(),
         );
+        assert_eq!(
+            (room, share),
+            (3, 2),
+            "premise: the two shares pass the room, so the peer that sends can take each place as it comes free"
+        );
         let large = payload((2 * room + 1) * FRAGMENT_LEN as usize, 41);
         let stream = payload(LENDING_FRAGMENTS * FRAGMENT_LEN as usize, 42);
-        let borrower = ready_upload_from(&mut scene, 1, at, 5, &large);
         let sender = ready_upload_from(&mut scene, 0, at, 6, &stream);
+        let borrower = ready_upload_from(&mut scene, 1, at, 5, &large);
         let mut feeding = Feeding::new(1, at, (borrower, 5), &large);
         feeding.fill_to(&mut scene, room - 1);
         feeding.feed(&mut scene, 6);
@@ -15028,38 +15034,34 @@ fn a_borrower_s_last_two_commands_leave_beside_a_peer_that_sends_without_a_pause
         for token in sent(&scene, sender) {
             scene.control.hold(CommandToken::from_raw(token));
         }
-        let bound = own - share + 1 + 2;
+        let below = own - share + 1;
+        let mut ended = [0, 0];
         let mut left = None;
-        let mut ended = 0;
-        for end in 0..bound {
+        for turn in 0..2 * below + 2 {
             for _ in 0..2 {
                 sending.feed(&mut scene, 1);
-                for token in sent(&scene, sender).into_iter().skip(ended) {
+                for token in sent(&scene, sender).into_iter().skip(ended[1]) {
                     scene.control.hold(CommandToken::from_raw(token));
                 }
             }
-            scene
-                .control
-                .release(CommandToken::from_raw(sent(&scene, borrower)[end]));
-            if let Some(&token) = sent(&scene, sender).get(ended) {
-                scene.control.release(CommandToken::from_raw(token));
-                ended += 1;
-            }
+            let of = turn % 2;
+            let token = sent(&scene, [borrower, sender][of])[ended[of]];
+            scene.control.release(CommandToken::from_raw(token));
+            ended[of] += 1;
             scene.turns(1);
             if sent(&scene, borrower).len() == own + 2 {
-                left = Some(end + 1);
+                left = Some(turn + 1);
                 break;
             }
         }
         assert!(
             left.is_some(),
-            "the borrower holds {own} commands over a share of {share}: they fall below it at {} ends, and its last two leave within two more; the other peer sent {} meanwhile",
-            own - share + 1,
+            "one write ends a turn, by turns the borrower's and the other peer's: {below} ends of its own bring the borrower below its share of {share}, and its last two leave within two more; the other peer sent {} commands meanwhile",
             sent(&scene, sender).len()
         );
         assert!(
-            ended > 0,
-            "premise: the other peer sent on while its commands ended"
+            ended[1] > 0,
+            "premise: the other peer's commands end and it sends on"
         );
     });
 }
