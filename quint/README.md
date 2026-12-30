@@ -14434,9 +14434,9 @@ pieces.
 
 [rewrite.qnt](rewrite.qnt) models one write that goes to the place of a published
 object. On a local drive an object that is much read is written once more at its
-own place, from the bytes that a hit just read and verified. The code of a rewrite
-in one command stands, and an owner of a local drive starts with it on. A rewrite in
-two commands has no code yet, and the model states its rule ahead of it.
+own place, from the bytes that a hit just read and verified. An owner of a
+local drive starts with that act on. A record that the hit read in one command goes
+back in one, and one that it read in two goes back in the same two.
 
 An instance has two keys, two places with one copy of each, and records of two
 blocks: the first holds the header, the second the last piece and the padding. At
@@ -14715,15 +14715,15 @@ its place comes back. `hit-reads-beside-the-rewrite` breaks
 ### The functions at the model's steps of the rewrite
 
 No trace ties the model to code. The rows were filled by reading each function beside
-its step. The code writes a record in one command alone and starts with the act on.
-`cut`, and `COMMANDS` at 2 with it, have no code yet.
+its step. `COMMANDS` at 2 is a record that a hit read in two commands.
 
 | Step | Function | What it does |
 |---|---|---|
 | `ask`, `read` | `Volume::read_key` of `crates/kestrike/src/storage/volume/attach.rs`, the read's progress in `crates/kestrike/src/storage/volume/read.rs` | A read hands out a chunk once the header named the entry and the chunk's checksum matched. Its device commands are several, and the model takes each block as one step. |
-| the decision in `read` | `Volume::rewrite_due`, `rewrite_admits`, `rewrite_room` and `Rewrites::begin` of `crates/kestrike/src/storage/volume/rewrite.rs` | A decided rewrite holds its write slot from the decision on. The object is listed, no fill waits for a write command, no hit waits for the place, and one of the `REWRITES`, 2, is free. |
+| the decision in `read` | `Volume::rewrite_due`, `rewrite_admits`, `rewrite_room` and `Rewrites::begin` of `crates/kestrike/src/storage/volume/rewrite.rs` | A decided rewrite holds its write slot from the decision on. The object is listed, no fill waits for a write command, no hit waits for the place, and one of the `REWRITES`, 2, is free. For a record in two commands (`ReadRecord::first_of_two` of `crates/kestrike/src/storage/volume/read.rs`) it falls behind the check of the first: the rewrite holds two write slots from there, and `Rewrites::keep_first` the first buffer. A second command that fails, or stays out past the ticks of `giveUp`, ends it unsent. |
 | `giveUp` | `rewrite_give_up`, with `REWRITE_WAIT` | The wait for the open reads ends at 2,000 ticks. The slot goes back, the held hits read, and nothing was sent. |
-| `submit` | `rewrite_step`, `rewrite_ready`, `listed` and `rewrite_submit`; the buffer by `ReadRecord::rewrite_buffer` of `crates/kestrike/src/storage/volume/read.rs` | One command from the read's own buffer over the range that it read, once no other read of the object has a command out. Loss, close, readiness and the authority are read ahead of it. |
+| `submit` | `rewrite_step`, `rewrite_ready`, `listed` and `rewrite_submit`; the buffer by `ReadRecord::rewrite_buffer` of `crates/kestrike/src/storage/volume/read.rs` | One command from the read's own buffer over the range that it read, once no other read of the object has a command out. Loss, close, readiness and the authority are read ahead of it. Both commands of a record in two leave in this one call, each from the buffer and over the range of one read command (`range_of` of `crates/kestrike/src/storage/volume/tick.rs`). |
+| `cut` | `rewrite_submit`, `apply_rewrite` | The state and the listing cannot go between the two submits: `rewrite_ready` asks both, and `rewrite_submit` then gives the driver the two commands in one call and runs no other check between. So the code takes this step only where the driver refuses the second command for a cause of its own, and counts that as a failed rewrite, where the model lets a gone state or listing end it as no failure. A first command that ends badly finds the second one out, and `apply_rewrite` ends the rewrite behind both. |
 | `endWell`, `endBadly`, `maintain` | `apply_rewrite` and `rewrite_unwritten`, with `FailedWrites::begin_rewrite`, `end_rewrite` and `fail_rewrite` of `crates/kestrike/src/storage/failed_writes.rs`, then `leave_stage` of `crates/kestrike/src/storage/maintain.rs` | A rewrite takes its two entries of the table of failed places at its decision, and is not decided where two are not free. A success gives them back. Another terminal leaves the units as a failed write's and names the object, and the next maintenance call takes that exact object out. |
 | `answer`, `leave` | the visit of a `Stage::Verified` read in `crates/kestrike/src/storage/volume/tick.rs`; `Volume::cancel_read` of `crates/kestrike/src/storage/volume/attach.rs` | The hit that gave its buffer asks the authority and the record's listing behind the terminal. A cancelled one ends, and its operation stays in the table until the write ends. |
 | `release` | the submit of a waiting read in `crates/kestrike/src/storage/volume/attach.rs`, refused as `Unsubmitted::Rewrite` while a rewrite names the object | The held hit asks the authority again and reads. Where the record left the index it ends with no byte: the refusal asks the listing while the rewrite stands, and `rewrite_over` asks it where the rewrite ends. |
