@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
 
 use super::*;
@@ -596,6 +597,24 @@ fn under_its_body_an_owner_stops_by_plan_and_ends_by_a_panic_with_fills_and_hits
     );
 }
 
+thread_local! {
+    static LIFE: RefCell<Option<Arc<()>>> = const { RefCell::new(None) };
+}
+
+#[derive(Default)]
+struct Lives([Arc<()>; 2]);
+
+impl Lives {
+    /// The calling thread counts as one of `owner` until the thread ends.
+    fn enter(&self, owner: usize) {
+        LIFE.set(Some(Arc::clone(&self.0[owner])));
+    }
+
+    fn live(&self, owner: usize) -> bool {
+        Arc::strong_count(&self.0[owner]) > 1
+    }
+}
+
 struct Quiet {
     dir: std::path::PathBuf,
     asks: bool,
@@ -608,6 +627,7 @@ struct Quiet {
     released: AtomicBool,
     places: [AtomicU64; 2],
     began: [AtomicU64; 2],
+    lives: Lives,
     ends: std::sync::Mutex<Vec<(usize, bool)>>,
     said: std::sync::Mutex<Vec<String>>,
 }
@@ -634,6 +654,7 @@ impl Quiet {
             released: AtomicBool::new(false),
             places: [AtomicU64::new(0), AtomicU64::new(0)],
             began: [AtomicU64::new(0), AtomicU64::new(0)],
+            lives: Lives::default(),
             ends: std::sync::Mutex::default(),
             said: std::sync::Mutex::default(),
         }
@@ -664,11 +685,8 @@ impl Quiet {
     }
 
     fn works(&self, asked: bool) -> bool {
-        let begun = self.begun();
-        let ends = self.ends.lock().unwrap();
-        let ended = |owner: usize| ends.iter().filter(|(by, _)| *by == owner).count() as u64;
-        let ends = |owner: usize| !(self.deaf && owner == 1) && ended(owner) < begun[owner];
-        begun.contains(&0) || (asked && [0, 1].into_iter().any(ends))
+        let ends = |owner: usize| !(self.deaf && owner == 1) && self.lives.live(owner);
+        self.begun().contains(&0) || (asked && [0, 1].into_iter().any(ends))
     }
 
     fn begun(&self) -> [u64; 2] {
@@ -748,6 +766,7 @@ impl owner_body::Owner for Quiet {
     }
 
     fn tenure<'l>(&self, held: Held<'l, '_, '_, Self>) -> Tenure<(), ()> {
+        self.lives.enter(held.owner);
         let earlier = self.began[held.owner].fetch_add(1, Ordering::AcqRel);
         let asked = self.asks && held.owner == 1 && earlier == 0;
         while self.deaf && held.owner == 1 && !self.released.load(Ordering::Acquire) {
@@ -1413,6 +1432,7 @@ struct Waits {
     quits: Option<usize>,
     carried: std::sync::Mutex<Vec<(usize, Option<usize>)>>,
     began: [AtomicU64; 2],
+    lives: Lives,
     seen: std::sync::Mutex<Vec<Seen>>,
 }
 
@@ -1525,6 +1545,7 @@ impl crate::host::several::Serves<TestPlatform, Scripted, Leased> for Waits {
         self.seen.lock().unwrap().push(seen);
         let carried = (frame.owner, crate::host::panic_note::owner());
         self.carried.lock().unwrap().push(carried);
+        self.lives.enter(frame.owner);
         self.began[frame.owner].fetch_add(1, Ordering::AcqRel);
         if let Some(how) = self.silent.filter(|_| frame.owner == 0) {
             return self.silent(frame, how);
@@ -1720,9 +1741,10 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
     let stopped = || [0, 1].map(|owner| owner_body::Owner::port_stopped(&ranged, owner));
     let (up, under, passed) = (Cell::new(false), Cell::new(false), Cell::new(0));
     let behind = [Cell::new(None::<u64>), Cell::new(None)];
-    let works = || {
+    let works = |asked: bool| {
         let gives = ground.silent.is_some() && !serves.given.load(Ordering::Acquire);
-        gives || begun().contains(&0)
+        let ends = |owner: usize| serves.lives.live(owner);
+        gives || begun().contains(&0) || (asked && [0, 1].into_iter().any(ends))
     };
     let ran = looped_by(
         crate::host::several::guarded(drive, ranged.serial(), &said),
@@ -1732,7 +1754,7 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
             under.set(under.get() || (inside && held));
             frames.turned.store(inside, Ordering::Release);
             let serving = begun().iter().all(|began| *began > 0);
-            let step = match (works(), behind[0].get()) {
+            let step = match (works(false), behind[0].get()) {
                 (true, _) => 1,
                 (false, None) => {
                     serves.given.store(false, Ordering::SeqCst);
@@ -1775,7 +1797,7 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
             let asks = serving && (again || !ground.again) && ground.silent.is_none();
             stop.store(asks, Ordering::Release);
         },
-        |_| works(),
+        works,
         |owners| {
             let ran = several.run(&admitted, owners, &ranged, &said);
             ran.unwrap_or_else(|unstarted| panic!("the counts agree: {unstarted:?}"))
@@ -2365,7 +2387,7 @@ fn an_owner_whose_thread_does_not_end_is_named_four_drain_bounds_behind_the_stop
     let mut since = 0_u32;
     let ran = looped(drive, &quiet, |stop| {
         stop.store(quiet.begun() == [1, 1], Ordering::Release);
-        if quiet.ends.lock().unwrap().is_empty() {
+        if quiet.works(true) {
             return;
         }
         since += 1;
