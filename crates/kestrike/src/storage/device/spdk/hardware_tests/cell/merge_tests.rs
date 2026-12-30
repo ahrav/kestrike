@@ -2035,6 +2035,7 @@ fn a_unit_of_another_executable_than_the_merge_s_is_refused_ahead_of_the_build_s
 
 #[test]
 fn the_digest_of_an_executable_whose_path_is_removed_is_the_sha_256_of_the_running_image() {
+    let _memory = crate::host::plan::tests::holding_mib(790);
     use std::os::fd::AsRawFd;
     const CASE: &str = "storage::device::spdk::hardware_tests::cell::merge_tests::the_digest_of_an_executable_whose_path_is_removed_is_the_sha_256_of_the_running_image";
     const DIGEST: &str = "KESTRIKE_CELL_CASE_DIGEST";

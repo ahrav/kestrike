@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-a-rollback-restarts-an-owner-past-its-roll",
+  "kind": "contract-change",
+  "changed": "The invariant of deploy-gate-admission-grading-and-halts in verification/obligations.json gains one clause behind the clause on a roll that outlasts its longest time, and the record gains one test. A host whose report showed a roll took no restart of the gate, whatever wave asked and however long the roll stood. A build whose roll flag stays on could therefore not be taken back: in 144 simulated waves neither a Rollback nor a Start reached one such owner. Under a wave that a Rollback installed, such a roll now neither takes a place under the host cap nor makes its host Busy. The case fails on the earlier code at a Rollback that admits nothing. It also refuses a rule that holds under a Start, one that holds inside the longest time, and one that gives the restarted host a second place under the cap.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "That record states which rolls the gate counts and which hosts it restarts. The new clause names the one direction in which a roll past its time holds no restart back."
+  }
+}

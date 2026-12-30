@@ -27,6 +27,15 @@
 //!   call that omits the instance and parses whole: the one an attach or detach step of the call read, or one the
 //!   release reads itself. A failed read waits `Unlisted`; a listing that shows the instance drops the kept listing
 //!   and waits `Moved`.
+//! - FLIP-FENCE: [`ZoneLoop::fence`] keeps the first clean listing of a displaced volume with no time. The start of
+//!   the next survey gives it that survey's time (`Fencing::stamp`, reached from `ZoneLoop::returned`), which the
+//!   caller reads behind the return of the call that kept the listing, so behind both of its reads, however long
+//!   the keeping survey ran between its clock sample and its volume listing. The fence settles at a step whose
+//!   listings are clean and whose survey's time is `detach_settle_us` or more behind that time; a survey's time
+//!   precedes its own reads, so the reads of the two listings stand `detach_settle_us` or more apart. A kept
+//!   listing with no time settles nothing, and each rule that drops a fence's first listing drops it with or
+//!   without its time. `Reconciler::flip_to` checks the two times it is handed (FLIP-FENCE in
+//!   `failover::reconcile`).
 //! - SIGHTING-RESETS: [`ZoneLoop::forget_sighted`] drops a kept listing at each survey whose listing row of the volume
 //!   shows the entry's instance, and the attach and detach steps drop it when their own listing of the volume shows
 //!   the instance; a release later in that call waits `Moved`, and the next qualifying absence starts the pair
@@ -155,7 +164,9 @@ pub(crate) struct Fencing {
     witness: Displacement,
     from_us: Option<u64>,
     last: Option<Sent>,
-    kept: Option<(u64, Vec<String>)>,
+    /// The first clean listing: the time of the next survey, `None` until that survey starts, and every identifier
+    /// the listing returned.
+    kept: Option<(Option<u64>, Vec<String>)>,
     sent: BTreeMap<InstanceId, u64>,
     evidence: Option<Target>,
     bar_due: bool,
@@ -243,6 +254,9 @@ impl Fencing {
         from.is_some_and(|from| at.saturating_sub(from) >= fence_us)
     }
 
+    /// At a survey's start: raises a pending origin to a tick behind `now_us`, stamps the last request's return
+    /// (REQUEST-RETURNED), from which a fence with no start counts its overdue bound, and gives a kept first listing
+    /// that has no time `now_us`.
     pub(super) fn stamp(&mut self, now_us: u64, tick_us: u64) {
         if std::mem::take(&mut self.pending) {
             self.origin = self.origin.max(now_us.saturating_add(tick_us));
@@ -250,6 +264,9 @@ impl Fencing {
         if let Some(last) = &mut self.last {
             let returned = last.returned_at(now_us);
             self.from_us.get_or_insert(returned);
+        }
+        if let Some((at, _)) = &mut self.kept {
+            at.get_or_insert(now_us);
         }
     }
 
@@ -1625,6 +1642,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// On `Unlisted`, [`Self::unread`] marks `volume` unread. After the `Foreign` and `Listed` checks, a step whose
     /// `volume` remains in `unread_now` stops with `Reason::Unlisted`, even when the survey lists the volume and all
     /// identifiers are readable (LISTED-VOLUME).
+    /// A step that reads both listings clean stops with the settling verdict, `Wait(Settling)` or on an overdue fence
+    /// that restarted `Alarm(Fence)`, while a request of the volume has no return, while the fence's origin is
+    /// pending, and until its survey's time is `detach_settle_us` or more behind that origin. Past those, where the
+    /// fence holds no first listing, the step keeps the survey's listing as the first, with no time, and stops with
+    /// that verdict; the next survey's start dates the listing (`Fencing::stamp`). Where the fence holds one, the
+    /// step returns `Settled` once its survey's time is `detach_settle_us` or more behind that date, with the first
+    /// listing under the date and the second under the step's own survey's time; until then, and while the first
+    /// listing has no time, it stops with the settling verdict.
     /// When `from_us` is set, the fence is overdue once `ZoneBounds::fence_us`, `FENCE_PERIODS × detach_settle_us`,
     /// has elapsed since `from_us.max(floor)`. From then on, the `Unlisted` path
     /// alarms `Fence` and `Listed` sets `overdue` to `true`.
@@ -1774,19 +1799,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return Fenced::Stop(settling);
         }
         let ids = surveyed.unwrap_or_default().to_vec();
-        let Some(first) = fencing.kept.clone() else {
-            fencing.kept = Some((at, ids));
+        let Some((dated, first)) = fencing.kept.clone() else {
+            fencing.kept = Some((None, ids));
             return Fenced::Stop(settling);
         };
-        if at.saturating_sub(first.0) < settle_us {
+        let Some(dated) = dated.filter(|&dated| at.saturating_sub(dated) >= settle_us) else {
             return Fenced::Stop(settling);
-        }
+        };
         let timing = Settle {
             requested,
             settle: settle_us,
         };
         Fenced::Settled {
-            first,
+            first: (dated, first),
             second: (at, ids),
             timing,
         }
@@ -2137,7 +2162,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.fences.get(&shard)?.from_us
     }
 
-    pub(crate) fn fence_kept(&self, shard: Shard) -> Option<u64> {
+    /// Whether the fence of `shard` keeps a first listing, and the time it holds the listing under.
+    pub(crate) fn fence_kept(&self, shard: Shard) -> Option<Option<u64>> {
         let fencing = self.fences.get(&shard)?;
         fencing.kept.as_ref().map(|(at, _)| *at)
     }
