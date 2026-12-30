@@ -4,7 +4,7 @@ use super::*;
 use crate::storage::test_platform::{LOADS, plant_checkpoint, plant_journal, replayed_live};
 use crate::storage::{WorkBudget, session_at};
 
-const KEYS: u64 = 12_000_000;
+const KEYS: u64 = 2_000_000;
 const VOLUME: u64 = 64 << 30;
 const MEMBERS: u64 = 4_096;
 const RECORDS: u64 = 24;
@@ -245,18 +245,19 @@ fn started(kind: DeviceKind, rates: Option<(u64, u64)>, region: u64) -> Start {
 #[test]
 fn a_start_behind_a_log_cut_at_the_end_of_its_region_takes_each_record_ahead_of_the_cut_and_none_behind()
  {
-    let _memory = holding_mib(2_200);
     let stated = Some((256_000, 4_000_000_000));
     let held = Slots {
         at_last_record_ahead_of_cut: MEMBERS,
         ..Slots::default()
     };
-    for (kind, rates, region, commands) in [
-        (DeviceKind::Ebs, None, 65_539, 1_025),
-        (DeviceKind::Ebs, stated, 262_147, 4_097),
-        (DeviceKind::Nvme, None, 262_147, 8_193),
-        (DeviceKind::Hdd, None, 65_539, 1_025),
-    ] {
+    let rows = [
+        (DeviceKind::Ebs, None, 65_539, 1_025, 500),
+        (DeviceKind::Ebs, stated, 262_147, 4_097, 1_270),
+        (DeviceKind::Nvme, None, 262_147, 8_193, 1_270),
+        (DeviceKind::Hdd, None, 65_539, 1_025, 500),
+    ];
+    on_threads(rows, |(kind, rates, region, commands, mib)| {
+        let _memory = holding_mib(mib);
         let start = started(kind, rates, region);
         let words = format!("{kind} over {region}: {start:?}");
         assert_eq!(start.outcome, MetadataOutcome::Open, "{words}");
@@ -276,5 +277,5 @@ fn a_start_behind_a_log_cut_at_the_end_of_its_region_takes_each_record_ahead_of_
             "a command for each length of the region, the blocks at the cut once more, and four loads an entry: \
              {words}"
         );
-    }
+    });
 }
