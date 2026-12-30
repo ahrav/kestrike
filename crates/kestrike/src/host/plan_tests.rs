@@ -4463,7 +4463,7 @@ fn counted_under(len: u32, gets: usize, bad: Option<Bad>) -> Vec<crate::storage:
             }
         }
         if let Some((sent, rounds)) = held {
-            held = Some((sent, rounds - 1)).filter(|_| rounds > 1);
+            held = (rounds > 1).then_some((sent, rounds - 1));
             if held.is_none() {
                 (round.control).fault(sent, Fault::Status(UNRECOVERED_READ));
                 round.control.release(sent);
