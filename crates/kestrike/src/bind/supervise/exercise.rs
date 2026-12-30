@@ -17,10 +17,13 @@
 //!   need not name the child. Ahead of the open the identity is the agreement of the three, the
 //!   process ID, the start tick and the command line: a process that took the ID behind the recorded
 //!   child's end, in the same tick and under the same command line, would pass it, and so would one of
-//!   another boot, since the record holds no mark of its boot. The comparison holds for a program that
-//!   keeps the command line it was launched with: a child started through an interpreter line, or one
-//!   that rewrites its arguments, shows another command line than its `start` line holds, so it is never
-//!   held, never signalled and never read as one that runs. A process that ends between the comparison
+//!   another boot, since the record holds no mark of its boot. The command line is compared as the
+//!   `start` line holds it, the words with one space between two and each line feed and carriage return
+//!   of a word as a space. So the comparison holds for a program whose command line reads as that text:
+//!   a child started through an interpreter line, or one that rewrites its arguments to another text,
+//!   shows another command line than its `start` line holds, so it is never held, never signalled and
+//!   never read as one that runs, and one that rewrites them to words that read as the same text is held
+//!   as the child. A process that ends between the comparison
 //!   and the signal takes the signal as an ended process does, or the kernel answers that none is there.
 //! - ONE-SIGNAL: a call sends one `SIGKILL`, to that one process. The supervisor, the other processes of
 //!   its unit and a process group are sent nothing. The supervisor's shell sends no `SIGKILL`
@@ -33,8 +36,10 @@
 //! - CLOCK-OF-THE-RECORD: the two readings are the boot clock's, in microseconds, read as the shell reads
 //!   the times of its record's lines, so a reader compares them with those times within one boot. They
 //!   are taken as the shell takes those times: a reading that the clock refuses is acknowledged and
-//!   taken once more, and a clock that refuses that one too leaves 0 as the first reading, or the first
-//!   reading as the second. The caller stands in the supervisor's time namespace, or its readings
+//!   taken once more, and a clock that refuses that one too leaves the reading at its fallback, each of
+//!   the two by itself: 0 for the first reading, and the first reading for the second. So a first
+//!   reading of 0 can stand ahead of a second one that was read. The caller stands in the supervisor's
+//!   time namespace, or its readings
 //!   compare with no time of the record.
 //! - ONE-KILL-AT-A-TIME: the kill file is replaced through the staged rename that the open file's one
 //!   writer uses, and a kill takes no lock. Its caller runs one kill at a time over a state directory: of
@@ -187,8 +192,9 @@ impl std::error::Error for Unkilled {}
 /// holds the state directory once: the record is read and the kill file replaced through that one hold,
 /// so the note lands beside the record that was read, whatever the directory's path names by then. The
 /// hold freezes no record: the supervisor appends to the record beside the read. The target is the
-/// newest child of the record as read once, at the call's start, and the record is one that root or the
-/// state directory's owner owns and no other user can write: another is refused unread. Behind its
+/// newest child of the record as read once, at the call's start, and the record is one that, at the look
+/// behind its open, root or the state directory's owner owns and neither its group nor others can write:
+/// another is refused unread. That look reads the opened file's owner and mode, and no more. Behind its
 /// refusals of the record and of the process and ahead of the signal, the call removes the kill file
 /// through the same hold. A kill that is refused ahead of that removal keeps an earlier kill's note, and
 /// so does one refused at the removal ([`Unkilled::Earlier`]); one whose signal the kernel refused
@@ -253,7 +259,11 @@ pub fn kill(state: &Path) -> Result<(Killed, io::Result<()>), Unkilled> {
 /// supervisor that ended without its child's `end` line, at its unit's stop timeout or at a loss of
 /// power, leaves a child that the record shows with no end; this reads that child as one that does not
 /// run unless such a process stands under its ID. A `start` line with no start tick names no process, and
-/// a descriptor that does not open reads as a child that does not run.
+/// a descriptor that does not open reads as a child that does not run. The caller stands in the PID
+/// namespace and the time namespace of the supervisor that wrote the record, as the caller of [`kill`]
+/// does: in another PID namespace the recorded ID names another process or none, and in a time namespace
+/// that shifts the boot clock the start tick under that ID reads otherwise, so there a child that runs
+/// reads as one that does not.
 #[must_use]
 pub fn running(run: &Run) -> bool {
     held(run).is_ok()

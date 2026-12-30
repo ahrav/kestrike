@@ -55,7 +55,7 @@ pub enum Grade {
 /// the outgoing owner's reported exit and the target's lineage recovery ([`graded`]), which tell the transfer from
 /// a takeover that left the same record.
 pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) -> Grade {
-    graded(action, observation, bounds, false).0
+    graded(action, observation, bounds, false, &|_| false).0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +77,7 @@ pub(crate) fn graded(
     observation: &Observation<'_>,
     bounds: &Bounds,
     open: bool,
+    passed: &dyn Fn(&ShardRecord) -> bool,
 ) -> (Grade, Lineage) {
     let windowed =
         open || observation.now_us >= action.admitted_us.saturating_add(bounds.window_us());
@@ -140,7 +141,7 @@ pub(crate) fn graded(
         return (Grade::Unhealthy(reason), lineage);
     }
     let beside = match action.kind {
-        ActionKind::Restart { .. } => pairs(action.host, observation),
+        ActionKind::Restart { .. } => pairs(action.host, passed, observation),
         ActionKind::Transfer { .. } => Pairs::Whole,
     };
     if let Pairs::Withdrawn(_) = beside {
@@ -322,7 +323,7 @@ pub(crate) fn standby_of<'a>(
 
 /// Whether `report` holds the entry a standby's wait publishes for `record`'s shard and active volume: the entry
 /// satisfies `evidence::waits` and reads the record as naming its host standby.
-fn waiting(report: &HostReport, record: &ShardRecord) -> bool {
+pub(crate) fn waiting(report: &HostReport, record: &ShardRecord) -> bool {
     (report.entries.iter()).any(|entry| {
         entry.shard == record.shard
             && entry.volume == record.active
@@ -352,14 +353,22 @@ pub(crate) enum Pairs {
 /// ([`Withdrawal::requests_flip`]), on the entry of the record's shard and active volume in the owner's fresh
 /// report. The reading returns [`Pairs::Withdrawn`] for it whatever the shard's survey state, and ahead of
 /// [`Pairs::Short`].
-pub(crate) fn pairs(host: Host, observation: &Observation<'_>) -> Pairs {
-    pairs_among(&|standby| standby == host, observation)
+pub(crate) fn pairs(
+    host: Host,
+    passed: &dyn Fn(&ShardRecord) -> bool,
+    observation: &Observation<'_>,
+) -> Pairs {
+    pairs_among(&|standby| standby == host, passed, observation)
 }
 
-pub(crate) fn pairs_among(among: &dyn Fn(Host) -> bool, observation: &Observation<'_>) -> Pairs {
+pub(crate) fn pairs_among(
+    among: &dyn Fn(Host) -> bool,
+    passed: &dyn Fn(&ShardRecord) -> bool,
+    observation: &Observation<'_>,
+) -> Pairs {
     #[cfg(test)]
     if super::tests::replaces(super::tests::Plant::PairsUnread, || {
-        pairs_among(among, observation) != Pairs::Whole
+        pairs_among(among, passed, observation) != Pairs::Whole
     }) {
         return Pairs::Whole;
     }
@@ -378,7 +387,7 @@ pub(crate) fn pairs_among(among: &dyn Fn(Host) -> bool, observation: &Observatio
         if cause.is_some_and(|cause| cause != Withdrawal::Planned && !cause.requests_flip()) {
             return Pairs::Withdrawn(fact.shard);
         }
-        if fact.state == ShardState::RetirementRequested {
+        if fact.state == ShardState::RetirementRequested || passed(record) {
             continue;
         }
         let serves = owner

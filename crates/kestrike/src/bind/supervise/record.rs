@@ -371,6 +371,12 @@ impl Record {
         whole.push(b'\n');
         replaced(&self.state, OsStr::new(OPEN_NAME), &whole)
     }
+
+    /// The state directory the record holds (HELD-STATE): the directory whose lock this supervisor took, in
+    /// which the shell's one read takes the owner lock.
+    pub(super) fn state(&self) -> &HeldDirectory {
+        &self.state
+    }
 }
 
 /// Replaces the entry `name` of the state directory `state` with `whole` through the record writer's staged

@@ -54,9 +54,9 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use super::super::binder::{Trusted, Unruled, owned};
+use super::super::binder::{Trusted, escaped_path, owned};
 use super::super::held_directory::HeldDirectory;
 use super::record::{LABELS, RECORD_NAME, Waited, label_form, word};
 use crate::failover::records::VolumeId;
@@ -563,13 +563,15 @@ pub(super) fn within(state: &Path, bound: u64) -> io::Result<Reading> {
 ///
 /// Behind the open and ahead of any byte read from it, the opened file is held to the rule of a state
 /// directory's record ([`owned`], under the [`Trusted`] of the held directory): root or the directory's
-/// owner owns it, and neither its group nor others can write it. The caller signals the process this
-/// record names, so it reads no record that another user could have written. [`recorded`] and [`newest`]
+/// owner owns it, and neither its group nor others can write it. The check reads the opened file's owner
+/// and mode at that look, and no more: it says nothing of an owner or a mode the file had earlier, of
+/// another name the file has, or of who wrote the bytes it holds. The caller signals the process this
+/// record names, so it takes no record that fails the rule at the look. [`recorded`] and [`newest`]
 /// hold no such rule: they read by the path and act on nothing.
 ///
 /// # Errors
 ///
-/// As [`newest`]; and `InvalidData` that carries [`Unruled`], with the record's path under `named`, its
+/// As [`newest`]; and `InvalidData` that carries [`Exposed`], with the record's path under `named`, its
 /// owner and its mode, for a record that fails the rule.
 pub(super) fn newest_run(state: &HeldDirectory, named: &Path) -> io::Result<Option<Run>> {
     let record = state.regular(OsStr::new(RECORD_NAME), false)?;
@@ -577,11 +579,38 @@ pub(super) fn newest_run(state: &HeldDirectory, named: &Path) -> io::Result<Opti
     if !owned(&entry, Trusted::of_held(state)?) {
         let (owner, mode) = (entry.uid(), entry.mode() & 0o7777);
         let path = named.join(RECORD_NAME);
-        return Err(Unruled { path, owner, mode }.into());
+        let exposed = Exposed { path, owner, mode };
+        return Err(io::Error::new(io::ErrorKind::InvalidData, exposed));
     }
     let (mut runs, newest) = children(&last(record, TAIL_BYTES)?);
     Ok(runs.pop().filter(|_| newest))
 }
+
+/// The refusal of [`newest_run`] for a supervisor's record that fails the rule of a state directory's
+/// record: the record's path under the name its caller gave the directory, its owner and its permission
+/// bits. Its line is the tail of a line that names the supervisor's record, as the kill's refusal
+/// prints it. The line is this module's own: the binder's refusal of the same rule names the mappings
+/// record, which this record is not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Exposed {
+    pub(super) path: PathBuf,
+    pub(super) owner: u32,
+    pub(super) mode: u32,
+}
+
+impl fmt::Display for Exposed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { path, owner, mode } = self;
+        let path = escaped_path(path);
+        write!(
+            f,
+            "\"{path}\" is user {owner}'s, with mode {mode:04o}: a kill reads a record that root or its \
+             state directory's owner owns and no other user can write"
+        )
+    }
+}
+
+impl std::error::Error for Exposed {}
 
 /// The record's last `bound` bytes at the most. A tail that begins behind the record's first byte is given
 /// from behind its first line feed: its first line is left out, a whole line among them where the tail
