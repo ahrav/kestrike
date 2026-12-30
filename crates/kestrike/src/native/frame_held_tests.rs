@@ -137,7 +137,8 @@ fn a_reading_that_fails_is_malformed_or_stands_under_a_mount_is_refused_by_its_s
     let area = "CmaTotal of /proc/meminfo gives no reading, since ";
     let soft = "vm.enable_soft_offline gives no reading, since ";
     let malformed = "its text is malformed or past its bound";
-    let covered = "a mount covers its file, or that file or the mount table does not read whole";
+    let covered = "a mount covers its file, or that file or the mount table cannot be read, or the \
+                   table fails its check";
     let absent = "its read failed: entity not found";
     let rows: [(&str, &str, &str, Edit); 17] = [
         ("no meminfo", area, absent, |host| unset(host, MEMINFO)),

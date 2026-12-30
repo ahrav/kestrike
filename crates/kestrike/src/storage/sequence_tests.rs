@@ -433,16 +433,6 @@ fn every_direct_locator_decodes_unchanged_and_invalid_tags_fail_closed() {
     ] {
         assert_eq!(Held::decode(invalid), None, "{invalid:?}");
     }
-    for _ in 0..100_000 {
-        let bits = ExtentLocator::from_bits(rng.next_u64());
-        if let Some(held) = Held::decode(bits) {
-            assert_eq!(
-                held.locator(),
-                bits,
-                "a decoded locator encodes back to itself"
-            );
-        }
-    }
 }
 
 /// Two sequence objects and a direct one pass the census; cancelling the

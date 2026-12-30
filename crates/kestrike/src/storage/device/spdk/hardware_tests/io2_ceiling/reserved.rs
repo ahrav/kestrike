@@ -11,8 +11,7 @@ use super::super::cell::inputs::Inputs;
 use super::super::cell::measure::collides;
 use super::super::cell::record::{self, SAMPLES};
 use super::super::cell::state;
-use super::super::cell::units::digest_formed;
-use super::cell_form::refused;
+use super::cell_form::{refused, swept};
 
 /// The name the kind's measure case publishes its capture samples under. That case's next run removes the entry as an earlier run's output.
 const CAPTURE_SAMPLES: &str = "cell-samples-capture";
@@ -291,22 +290,6 @@ fn aliased_among(
 
 /// The bind's discarded record in the state directory, which an acquisition of the owner lock in this tree can move back to the record's name. The start commit's cell has no such name, so it is spelled here.
 const DISCARD: &str = "cell-discard";
-
-/// Whether `name` is the staged form of a record of the bind, which an acquisition of the owner lock in this tree sweeps from the state directory. The match is by name alone, so an entry that the sweep would keep, as one with a second link, counts too. The start commit's acquisition sweeps and moves nothing, and the comparison there is the same.
-fn swept(name: &std::ffi::OsStr) -> bool {
-    use crate::bind::{
-        AUTHORITY_NAME, MAPPINGS_NAME, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX,
-    };
-    let record = |name: &str| {
-        let of_digest = [REFUSAL_PREFIX, UNCONFIRMED_PREFIX].map(|ahead| name.strip_prefix(ahead));
-        [MAPPINGS_NAME, AUTHORITY_NAME].contains(&name)
-            || of_digest.into_iter().flatten().any(digest_formed)
-    };
-    let staged = name
-        .to_str()
-        .and_then(|name| name.strip_suffix(STAGING_SUFFIX));
-    staged.is_some_and(record)
-}
 
 /// The numbers of each entry of `held` that an acquisition of the owner lock can act on: the lock's own file, whose mode it can change, [`DISCARD`], and each entry that [`swept`] names. The first two are looked up by name, as the acquisition looks them up, and give no numbers where nothing stands.
 ///

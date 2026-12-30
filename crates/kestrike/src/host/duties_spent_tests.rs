@@ -1099,6 +1099,7 @@ fn ended_behind_the_last_lsn(trigger: super::roll_tests::Trigger, left: u64, see
     let alone = crate::failover::fresh::tests::registrant(own, 1, true);
     let registry = crate::host::fencer_tests::shared_table(vec![alone]);
     let mut held = warm_objects();
+    let _run = crate::storage::device::sim::Run::hold(seed);
     let (mut choices, mut reached) = (Choices::of(seed), Reached::default());
     super::roll_tests::reset();
     super::step_tests::CYCLE_PERIOD_ONLY.with(|periodic| periodic.set(true));

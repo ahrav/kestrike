@@ -76,7 +76,7 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
         End::Failed,
         End::Failed.status(),
         "the start ended short behind an accepted configuration and key file: the run's line says where, and \
-         says that the start's files and the mark of the boot stay where a device was left in reach of memory",
+         says what the next start does where a device was left in reach of memory",
     ),
     (
         End::Refused,
@@ -144,8 +144,8 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
         End::Left,
         End::Left.status(),
         "a stop of a device was not proven on a host that may run without an IOMMU, inside the \
-         incarnation's stop, at a deadline or behind an unwind: the start's files and the mark of the boot \
-         stay, and the next start proves the devices quiet or asks for a reboot of the host",
+         incarnation's stop, at a deadline or behind an unwind: a next start that finds the mark of the boot \
+         proves the devices quiet or asks for a reboot of the host, and one that finds none goes on",
     ),
 ];
 

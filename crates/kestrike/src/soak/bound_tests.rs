@@ -452,6 +452,10 @@ fn a_stop_that_stays_unproven_parks_the_run_when_standard_error_cannot_be_writte
 
 const PARK_ACT: &str = "kestrike-soak: remedy: this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, keep the receipt as it stands, and escalate with these lines and the receipt";
 
+fn park_words() -> &'static str {
+    PARK_ACT.strip_prefix("kestrike-soak: remedy: ").unwrap()
+}
+
 #[test]
 fn a_park_of_the_driver_prints_the_failure_its_run_recorded_and_the_park_s_act_ahead_of_its_notice()
 {
@@ -494,7 +498,7 @@ fn a_park_of_the_driver_prints_the_failure_its_run_recorded_and_the_park_s_act_a
                         let _ = parked.send(why.to_owned());
                     })));
                     let failed = Err("volume: a refused attach".to_owned());
-                    super::bound::parks_behind(&failed);
+                    super::bound::parks_behind(&failed, park_words());
                     hold(why)
                 });
                 let held = park.recv_timeout(Duration::from_secs(60));
@@ -575,7 +579,7 @@ fn a_park_s_lines_hold_the_park_s_act_behind_a_failure_of_any_act_and_behind_no_
     use super::bound::park_lines;
     use crate::storage::MetadataOutcome;
     assert_eq!(
-        park_lines(None),
+        park_lines(None, park_words()),
         format!("kestrike-soak: the soak recorded no failure ahead of this park\n{PARK_ACT}")
     );
     let zeroing = SoakFailure::Metadata {
@@ -587,7 +591,7 @@ fn a_park_s_lines_hold_the_park_s_act_behind_a_failure_of_any_act_and_behind_no_
     let rerun = SoakFailure::Interrupted;
     for failure in [rerun, zeroing, restore, no_space(), SoakFailure::Untracked] {
         assert_eq!(
-            park_lines(Some(failure)),
+            park_lines(Some(failure), park_words()),
             format!("kestrike-soak: {failure:?}\nkestrike-soak: cause: {failure}\n{PARK_ACT}")
         );
     }
@@ -1004,6 +1008,35 @@ fn a_recorded_soak_failure_outranks_a_drain_error() {
                 "the teardown error behind the recorded failure is the one notice of the four calls"
             );
         },
+    );
+}
+
+#[test]
+fn a_run_that_ended_on_an_error_also_names_the_teardown_that_failed_behind_it() {
+    use super::bound::closed;
+    let ran = || Err("clock: Unread".to_owned());
+    let finished = || Err("environment finish: Busy".to_owned());
+    assert_eq!(
+        [
+            closed(ran(), finished()),
+            closed(ran(), Ok(())),
+            closed(Ok(None), finished()),
+            closed(Ok(None), Ok(())),
+        ],
+        [
+            Err("clock: Unread; environment finish: Busy".to_owned()),
+            ran(),
+            Err("environment finish: Busy".to_owned()),
+            Ok(None),
+        ],
+        "the run's error stands first. An end that gives it alone tells no one that the environment stayed up"
+    );
+    let source = include_str!("bound.rs");
+    let text = &source[source.find("\npub(super) fn bound_run<").unwrap()..];
+    let body = crate::oracle::guard_tests::tokens(&text[..text.find("\n}\n").unwrap()]).concat();
+    assert!(
+        body.ends_with("||release(arena));closed(outcome,finished)})"),
+        "the run's last act joins its outcome and its teardown: {body}"
     );
 }
 
@@ -3618,14 +3651,16 @@ fn a_registration_refused_for_the_host_s_dma_mode_names_the_approval_and_the_act
         assert_eq!(
             refused(RegistrationStep::Mode, allowed),
             format!(
-                "registration: Mode\nkestrike-soak: cause: one of these holds: the IOMMU class \
-                 /sys/class/iommu, the mount table or /sys/module/vfio/parameters/enable_unsafe_noiommu_mode \
-                 could not be read; the host has no guest IOMMU, and that parameter is not Y or the command \
-                 gives no KESTRIKE_ALLOW_NO_IOMMU=1; the host has a guest IOMMU and the parameter reads Y; the \
-                 vfio-pci driver is not loaded. The command {carried} KESTRIKE_ALLOW_NO_IOMMU=1\n\
+                "registration: Mode\nkestrike-soak: cause: one of these holds: the mount table cannot be read \
+                 or fails its check; the IOMMU class /sys/class/iommu or \
+                 /sys/module/vfio/parameters/enable_unsafe_noiommu_mode could not be read; the host has no \
+                 guest IOMMU, and that parameter is not Y or the command gives no KESTRIKE_ALLOW_NO_IOMMU=1; \
+                 the host has a guest IOMMU and the parameter reads Y; the vfio-pci driver is not loaded. \
+                 The command {carried} KESTRIKE_ALLOW_NO_IOMMU=1\n\
                  kestrike-soak: remedy: where a mount covers one of those entries or the mount table cannot \
-                 be read, run kestrike-soak in the host's own mount namespace; otherwise load vfio-pci where \
-                 it is not loaded; a change of /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits \
+                 be read or fails its check, run kestrike-soak in the host's own mount namespace; otherwise \
+                 load vfio-pci where it is not loaded; a change of \
+                 /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits \
                  until every binding of this host is released: on a host with a guest IOMMU whose parameter \
                  reads Y, set it to N; on a host without one, set it to Y and give KESTRIKE_ALLOW_NO_IOMMU=1 \
                  only where the host stands on the no-IOMMU allowlist, and bind nothing on any other such \
@@ -4860,6 +4895,16 @@ fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given()
             "{head}: a registration past the look at the native library's files"
         );
     }
+    let (registered, stepped) = asked_once(
+        include_str!("acceptance.rs"),
+        "\npub(super) fn opened(",
+        "step_parks_over(&arena);",
+    );
+    assert!(
+        registered.contains("registered(&env,&arena,policy,files)")
+            && stepped.contains("step::<Spdk>("),
+        "the step's park takes its act behind the look at the native library's files"
+    );
     for (source, head, behind) in [
         (
             include_str!("bound.rs"),
