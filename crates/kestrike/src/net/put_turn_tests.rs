@@ -3899,3 +3899,38 @@ fn a_receipt_shows_no_loss_of_a_fragment_that_the_drive_took_ahead_of_its_verdic
         assert_eq!(scene.fetch(5), object);
     });
 }
+
+#[test]
+fn a_turn_behind_a_copied_fragment_s_verdict_leaves_the_verdicts_of_a_stream_again() {
+    scene_roomy_on(JOINING, OWNER, &PRINCIPALS, |mut scene| {
+        scene.owner.lend_ahead(true);
+        check_on(&mut scene, 1);
+        let (object, short) = (payload(253_888, 4520), payload(12_000, 4521));
+        let (stream, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        let (small, count) = ready(&mut scene, PEER, request(1, 1), 6, &short);
+        assert_eq!(count, 2, "premise: the small body is two fragments");
+        inject(&mut scene, small, &short, 0..count);
+        let now = scene.turn * 100;
+        let sent = poll_with(&mut scene, None, now).0;
+        assert_eq!(
+            sent, 0,
+            "premise: the owner copies this body, so its write waits for its checks"
+        );
+        checked(&scene);
+        let (sent, taken, _) = poll_with(&mut scene, Some((stream, &object[..], 0)), now + 1);
+        assert!(
+            sent >= 1 && taken >= 2,
+            "premise: the turn takes the copied fragments' verdicts and sends their write: {sent} {taken}"
+        );
+        let left = [1, 2].map(|index| {
+            checked(&scene);
+            let piece = Some((stream, &object[..], index));
+            poll_with(&mut scene, piece, now + 1 + u64::from(index)).1
+        });
+        assert_eq!(
+            left,
+            [0, 0],
+            "no copied fragment's verdict is out, so each turn that takes a fragment of the stream leaves the verdicts"
+        );
+    });
+}
