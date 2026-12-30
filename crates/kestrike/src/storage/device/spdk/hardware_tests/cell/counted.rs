@@ -855,7 +855,9 @@ pub(super) fn played<R: Send>(
         let (bodies, classes) = (&bodies, &classes);
         let loading = threads.spawn(move || {
             #[cfg(test)]
-            loads::turns::hold(seat);
+            if seat.is_some() {
+                loads::turns::hold(seat);
+            }
             let placed = match seats.peers.is_empty() {
                 true => Ok(()),
                 false => seats.recovery.apply_current(),
@@ -881,7 +883,7 @@ pub(super) fn played<R: Send>(
                 let [Running { phases, .. }] = lives;
                 Flags::stop(control);
                 #[cfg(test)]
-                drop(loads::turns::leave());
+                let _ = loads::turns::leave();
                 let _ = telling.recv();
                 let (peer, rounds) = peer.done();
                 let stopped = peer.stop();
