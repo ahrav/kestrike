@@ -6175,7 +6175,14 @@ unchanged `captureSuffix`, 82 steps together, one for each of
 `witnessRefusedInPass` (12). Each ends at the first state at which its witness
 holds and carries its recipe, its step count and the SHA-256 of `joins.qnt`,
 `capture.qnt` and `suffix.qnt`. `witnessAbandonedRecovered` has no trace: it is
-reached only over the capture text reduced to a side list of one entry.
+reached only over the capture text reduced to a side list of one entry. Each
+trace is of the projection's own module text, with its bound set to the
+recipe's length and the recipe behind it. No committed program makes the traces
+yet, and the digests pin the model files, not the bytes of a trace.
+
+The replay is a simulation result: it shows agreement on these five schedules
+at the compared observations and is exhaustive over no bound of the models or
+of the code.
 
 `crates/kestrike/src/storage/join_replay_tests.rs` drives one heap `Storage`
 through them, with a volume over a simulated device and the store double's
@@ -6187,16 +6194,18 @@ nothing. The module's table names the calls of each step.
 
 The trace of `witnessReuseAfterDurable` takes a `certify` that the model does
 not need: the storage returns a removed entry's unit only below the certified
-end that the store acknowledged.
+end that the store acknowledged. So the replay states that difference and does
+not compare it.
 
 ### What the joins establish
 
-These are exhaustive finite-bound checks of each projection at the stated
-constants, bounds and reductions. None is an inductive, parameterized or
-refinement proof, and none checks the Rust implementation or the EBS
-contract. The saturation inductive cases check finite typed domains and
-establish no closure for arbitrary slot counts, region sizes or LSNs, and no
-join case adds one. The capture-suffix and coverage-preserve projections
+The join cases ahead of the replay are exhaustive finite-bound checks of each
+projection at the stated constants, bounds and reductions. None is an
+inductive, parameterized or refinement proof, and none checks the Rust
+implementation or the EBS contract. The saturation inductive cases check
+finite typed domains and establish no closure for arbitrary slot counts,
+region sizes or LSNs, and no join case adds one. The capture-suffix and
+coverage-preserve projections
 assume `END`, DURABLE and NEW-EXCLUSION as their source models do, and the
 coverage-preserve projection rests on the preservation model's lineage fence
 and durable registrant set; their retained-S witnesses load a nonempty
