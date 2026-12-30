@@ -2098,5 +2098,11 @@
         }
       }
     }
+  },
+  "split_volumes": {
+    "entry": "a volume that two owner threads split has one entry, its leading shard's; the reading of its other range stands in followers, in an entry's form with the volume of that entry, a shard of its own and range (count, index), and a report whose volumes are all whole has no followers",
+    "series": "each reading is a series of its own (writer host, shard, volume), and each of its counts resets at its own shard and tenure",
+    "level": "a condition on a level holds on the volume while it holds on either range: a monitor raises it once a volume, on the range that begins it, and a start on one range raises nothing while the level stands on the other; the firing names the range by its shard and index",
+    "delta": "a condition on a rise raises once for each range whose own count rises, and a monitor sums no count of one range with the other's"
   }
 }

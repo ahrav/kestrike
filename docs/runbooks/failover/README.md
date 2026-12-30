@@ -854,7 +854,11 @@ A host report entry carries the fields of
 `crates/kestrike/src/failover/report/contract.json` (`entries.recovery.*`,
 `entries.flip`, `entries.withdrawal`, `entries.registrants`, `entries.exit.status`
 and the rest), one entry per owner process and volume. An alarm names the
-series (writer host, shard, volume) whose entry fired. The tool that shows an
+series (writer host, shard, volume) whose entry fired. A volume that two owner
+threads split has one entry, its leading shard's, and the reading of its other
+range stands behind the entries. A row on a level fires once for such a volume
+and names the shard of the range that raised it. A row on a rise fires once for
+each range whose own count rose. The tool that shows an
 operator a host report (`{report_viewer}`) is the word `report` of the
 reconciler's program
 ([the reconciler guide](../../agents/reconciler.md#commands)):

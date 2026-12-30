@@ -51,6 +51,7 @@ mod matched;
 mod near_cap;
 mod owner_states;
 pub(crate) mod rises;
+mod split;
 mod status_rows;
 mod thresholds;
 
@@ -349,8 +350,20 @@ pub(crate) fn validate(catalog: &Value, histories: &BTreeSet<String>) -> Vec<Ref
         return out;
     }
     let keys = keys_of(catalog);
-    if keys != BTreeSet::from(["record", "version", "contracts", "routes", "rows"]) {
+    if keys
+        != BTreeSet::from([
+            "record",
+            "version",
+            "contracts",
+            "routes",
+            "rows",
+            "split_volume",
+        ])
+    {
         refuse(&mut out, "head", format!("keys {keys:?}"));
+    }
+    if catalog["split_volume"] != serde_json::json!({ "level": "volume", "delta": "range" }) {
+        refuse(&mut out, "head", "split_volume".into());
     }
     if catalog["record"] != "alarm-catalog" || catalog["version"] != 1 {
         refuse(&mut out, "head", "record or version".into());
@@ -917,6 +930,8 @@ pub(crate) struct Fired {
     pub(crate) at_us: u64,
     pub(crate) severity: &'static str,
     pub(crate) matched: Option<Matched>,
+    /// The index of the range whose reading raised the firing, `None` for a whole volume.
+    pub(crate) range: Option<u64>,
 }
 
 /// What a firing names of the one accepted record that raised it.
@@ -1000,6 +1015,8 @@ struct Series {
     run: u64,
     /// The row fired on this run and has not cleared since.
     fired: bool,
+    /// The row's level stood at the series' last record.
+    stands: bool,
     /// `clear` counts consecutive failing records toward the latch-clear threshold, including the first failure.
     clear: u64,
     /// The tenures an `above` row fired on.
@@ -1112,6 +1129,32 @@ fn reaches(used: u64, limit: u64, fraction: f64, inclusive: bool) -> bool {
     left > right || (inclusive && left == right)
 }
 
+/// `followers` holds entry-shaped readings for split-volume ranges with index > 0. Each reading carries its `range`.
+const FOLLOWERS: &str = "followers";
+
+/// A scope with no explicit range index represents range 0 if `followers` names its volume; otherwise it represents a
+/// whole volume (`None`).
+fn range_of(record: &Value, scope: &Value) -> Option<u64> {
+    let followers = record[FOLLOWERS].as_array().into_iter().flatten();
+    let mut split = followers.map(|follower| &follower["volume"]);
+    let leads = split.any(|volume| *volume == scope["volume"]);
+    scope["range"]["index"].as_u64().or(leads.then_some(0))
+}
+
+fn standing(series: &BTreeMap<String, Series>) -> BTreeSet<String> {
+    let stands = series.iter().filter(|(_, state)| state.stands);
+    stands.map(|(key, _)| key.clone()).collect()
+}
+
+fn beside(standing: &BTreeSet<String>, key: &str) -> bool {
+    let volume = |key: &str| {
+        let mut parts = key.splitn(3, '/').map(str::to_owned);
+        (parts.next(), parts.nth(1))
+    };
+    let own = volume(key);
+    (standing.iter()).any(|other| other != key && volume(other) == own)
+}
+
 /// The series of `record` that a row on `signal` reads: one per entry (writer host, shard, volume), one per zone
 /// part (writer host, zone), or the record itself (writer host and boot).
 fn series_of<'a>(signal: &str, record: &'a Value) -> Vec<(String, &'a Value)> {
@@ -1119,6 +1162,7 @@ fn series_of<'a>(signal: &str, record: &'a Value) -> Vec<(String, &'a Value)> {
     let parts = |name: &str| record[name].as_array().into_iter().flatten();
     match scope_of(signal) {
         Some("entries") => parts("entries")
+            .chain(parts(FOLLOWERS))
             .map(|entry| {
                 (
                     format!("{host}/{}/{}", entry["shard"], entry["volume"]),
@@ -1532,8 +1576,11 @@ struct Accepted {
 
 impl Accepted {
     fn of(record: &Value, sequence: u64) -> Self {
-        let entries = record["entries"].as_array().into_iter().flatten();
-        let tenures = entries.filter_map(pair).collect();
+        let list = |name: &str| record[name].as_array().into_iter().flatten();
+        let tenures = list("entries")
+            .chain(list(FOLLOWERS))
+            .filter_map(pair)
+            .collect();
         Self { sequence, tenures }
     }
 }
@@ -1549,13 +1596,14 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
     let mut boots: BTreeMap<(String, String), Accepted> = BTreeMap::new();
     let mut last_seen: BTreeMap<String, u64> = BTreeMap::new();
     let id = row["id"].as_str().unwrap();
-    let mut fire = |key: &str, at_us: u64, matched: Option<Matched>| {
+    let mut fire = |key: &str, at_us: u64, matched: Option<Matched>, range: Option<u64>| {
         fired.push(Fired {
             row: id.to_owned(),
             series: key.to_owned(),
             at_us,
             severity: severity(rule.row),
             matched,
+            range,
         })
     };
     for input in inputs {
@@ -1586,7 +1634,7 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
             for (key, last) in &last_seen {
                 let absent = at_us.saturating_sub(*last) > window;
                 if series.entry(key.clone()).or_default().latch(absent) {
-                    fire(key, at_us, None);
+                    fire(key, at_us, None, None);
                 }
             }
             let carried = record.map(|record| series_of(rule.signal, record));
@@ -1606,6 +1654,8 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
         };
         let present = series_of(rule.signal, record);
         let keys: BTreeSet<String> = present.iter().map(|(key, _)| key.clone()).collect();
+        // A level remains active on the volume when it switches ranges between consecutive records.
+        let before = standing(&series);
         for (key, scope) in present {
             let Some(partial) = rule.guarded(record, scope) else {
                 continue;
@@ -1613,11 +1663,13 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
             if !rule.wanted(record, scope, |_| true) {
                 if let Some(state) = series.get_mut(&key).filter(|_| !partial) {
                     state.end_run();
+                    state.stands = false;
                 }
                 continue;
             }
             let state = series.entry(key.clone()).or_default();
             let mut read = None;
+            let mut level = None;
             let starts = match rule.op {
                 "delta" if partial => continue,
                 "delta" => rule.delta(state, record, scope, at_us, deltas, ahead.as_ref()),
@@ -1627,6 +1679,7 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
                     if partial && !over {
                         continue;
                     }
+                    level = Some(over);
                     rule.above(state, scope, over)
                 }
                 _ => {
@@ -1638,19 +1691,36 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
                     }
                     read = value;
                     match (rule.retention(), rule.ended()) {
-                        (true, _) => rule.damaged(state, scope, holds),
-                        (_, true) => rule.exited(state, scope, holds),
+                        (true, _) => {
+                            level = Some(holds);
+                            rule.damaged(state, scope, holds)
+                        }
+                        (_, true) => {
+                            level = Some(holds);
+                            rule.exited(state, scope, holds)
+                        }
                         _ => rule.counted(state, holds, count),
                     }
                 }
             };
-            if starts {
-                fire(&key, at_us, rule.matched(read, record));
+            state.stands = rule.op != "delta" && level.unwrap_or(state.fired);
+            let range = range_of(record, scope);
+            let stood = rule.op != "delta" && range.is_some() && {
+                beside(&before, &key) || beside(&standing(&series), &key)
+            };
+            if starts && !stood {
+                fire(&key, at_us, rule.matched(read, record), range);
             }
         }
         let carries = (rule.is_run() && !rule.retention()) || rule.reports.is_some();
         let held = rule.guarded(record, &Value::Null).is_none();
         let tenured = rule.op == "above" && rule.source == "report";
+        if scope_of(rule.signal) == Some("entries") && !held {
+            let host = format!("{}/", record["writer"]["host"]);
+            let omitted = (series.iter_mut())
+                .filter(|(key, _)| key.starts_with(&host) && !keys.contains(*key));
+            omitted.for_each(|(_, state)| state.stands = false);
+        }
         if scope_of(rule.signal).is_some() && carries && !tenured && !held {
             let wanted = rule.wanted(record, &Value::Null, |field| scope_of(field).is_none());
             let host = format!("{}/", record["writer"]["host"]);
@@ -1671,7 +1741,7 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
                     _ => rule.run(state, rule.breach),
                 };
                 if starts {
-                    fire(key, at_us, None);
+                    fire(key, at_us, None, None);
                 }
             }
         }
@@ -2767,9 +2837,12 @@ fn each_planted_row_fails_validation() {
     let cases: &[Plant<'_>] = &[
         (
             "head",
-            "keys {\"contracts\", \"extra\", \"record\", \"routes\", \"rows\", \"version\"}",
+            "keys {\"contracts\", \"extra\", \"record\", \"routes\", \"rows\", \"split_volume\", \"version\"}",
             &|c| c["extra"] = 1.into(),
         ),
+        ("head", "split_volume", &|c| {
+            c["split_volume"]["level"] = "range".into()
+        }),
         ("head", "record or version", &|c| c["version"] = 2.into()),
         ("head", "report contract schema", &|c| {
             c["contracts"]["report"]["schema"] = 15.into()
