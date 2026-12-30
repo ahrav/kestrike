@@ -1,6 +1,6 @@
-//! A seeded SplitMix64 generator for replayable tests (Steele, Lea and Flood, *Fast Splittable Pseudorandom Number Generators*, OOPSLA 2014).
+//! A seeded SplitMix64 generator (Steele, Lea and Flood, *Fast Splittable Pseudorandom Number Generators*, OOPSLA 2014): replayable tests draw their sequences from it, and a lookup's early window takes its draw from the first output for a seed.
 
-/// SplitMix64: every seed yields one fixed sequence, so a failing run replays from its seed.
+/// SplitMix64: every seed yields one fixed sequence, so a failing run replays from its seed and a draw is a function of its seed.
 #[derive(Debug, Clone)]
 pub(crate) struct SplitMix64 {
     state: u64,
