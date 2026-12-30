@@ -22,7 +22,7 @@
 //! progress leaves the rest as it stood. A GET whose deadline ends it behind a fill in progress ends the rest by
 //! the visit that detaches it. Of two GETs behind a fill that publishes, under an owner whose pass makes one
 //! visit, the second leaves a turn behind the publication: its visit starts its read or, under a byte limit that
-//! holds one read of the record, leaves it waiting for its bytes, and either visit ends the rest.
+//! a second read of the record passes, leaves it waiting for its bytes, and either visit ends the rest.
 
 use std::cell::Cell;
 
@@ -238,6 +238,11 @@ const _: () = assert!(2 * TURN_US < MAINTAIN_REST_US);
 /// The BEGIN of the uploaded key that [`begin_answer`] sends is admitted.
 const ADMITTED: (Kind, Option<Status>) = (Kind::PutAuthority, None);
 
+/// The first record of the storage's one fill table, which the scene's upload takes.
+fn record(scene: &Scene<'_, '_>) -> impl PartialEq + std::fmt::Debug + use<> {
+    scene.storage.fill_row(ShardIndex(0), 0).record
+}
+
 /// Holds every later turn of `scene` to one maintenance call at most.
 fn one_call_a_turn(scene: &mut Scene<'_, '_>) {
     let counted = Cell::new(scene.owner.report().maintained);
@@ -267,7 +272,7 @@ enum Leave {
     /// No GET parks.
     Unfollowed,
     /// The visit observes the ended fill and ends the GET with its `Missing`.
-    Observed,
+    FillEnded,
     /// The GET's own CANCEL arrives in the visit's turn, so the visit detaches an ended request's follower.
     Cancelled,
     /// The device is gone ahead of the visit, which ends the GET by the owner's read admission and observes no
@@ -299,8 +304,6 @@ fn fill_ends(leave: Leave) -> Observed {
     let mut observed = None;
     scene(&PRINCIPALS, |mut scene| {
         one_call_a_turn(&mut scene);
-        // The upload's fill takes the first record of the storage's one fill table.
-        let record = |scene: &Scene<'_, '_>| scene.storage.fill_row(ShardIndex(0), 0).record;
         let free = record(&scene);
         let object = payload(100, 73);
         let (at, serial) = ready_upload(&mut scene, &object);
@@ -327,7 +330,7 @@ fn fill_ends(leave: Leave) -> Observed {
             "that call frees an unfollowed fill's record and keeps the record a parked GET observes"
         );
         match leave {
-            Leave::Unfollowed | Leave::Observed => {}
+            Leave::Unfollowed | Leave::FillEnded => {}
             Leave::Cancelled => {
                 let stop = Header {
                     kind: Kind::Cancel,
@@ -373,7 +376,7 @@ fn fill_ends(leave: Leave) -> Observed {
 #[test]
 fn the_wake_that_takes_an_ended_fills_last_follower_ends_the_maintenance_rest() {
     assert_eq!(
-        [fill_ends(Leave::Unfollowed), fill_ends(Leave::Observed)],
+        [fill_ends(Leave::Unfollowed), fill_ends(Leave::FillEnded)],
         [
             Observed {
                 calls: 0,
@@ -413,15 +416,20 @@ fn the_wake_that_detaches_an_ended_fills_cancelled_follower_ends_the_maintenance
 
 /// The visit that ends a GET by the owner's read admission ends the rest. The device is gone behind the cancelled
 /// fill's last turn, so the next turn's visit refuses the GET `OwnerUnavailable` ahead of any observation of its
-/// fill, and that turn frees the record. The lost volume admits no BEGIN, so the test reads none. The wrong form
-/// ends the rest only behind a visit that observed its fill ended: the record stays held through the rest.
+/// fill, and that turn frees the record. The BEGIN of the next turn meets the lost volume's closed admission and
+/// is refused `OwnerUnavailable`. The wrong form ends the rest only behind a visit that observed its fill ended:
+/// the record stays held through the rest.
 #[test]
 fn the_wake_that_ends_a_get_by_the_read_admission_ends_the_maintenance_rest() {
     let observed = fill_ends(Leave::Refused);
     assert_eq!(
-        (observed.left, observed.freed),
-        (Some(End::Ended(Status::OwnerUnavailable)), true),
-        "how the GET left, and the record free behind that turn"
+        (observed.left, observed.freed, observed.begin),
+        (
+            Some(End::Ended(Status::OwnerUnavailable)),
+            true,
+            (Kind::PutError, Some(Status::OwnerUnavailable))
+        ),
+        "how the GET left, the record free behind that turn, and the BEGIN of the next turn"
     );
 }
 
@@ -472,25 +480,28 @@ fn a_visit_that_leaves_its_get_parked_leaves_the_maintenance_rest_standing() {
 /// Milliseconds the GET of the deadline test waits: its deadline falls 30 turns behind its admission.
 const WAIT_MS: u32 = 3;
 
-/// A parked GET's leave ends the rest whatever the state of its fill. The GET's deadline falls while the stage
-/// rests and the upload it parked behind stands at READY: that turn's deadline step ends the request `TimedOut`,
-/// its visit detaches the follower, and the rest ends in that turn while the upload keeps its record. The wrong
-/// form tells the leaves apart and ends the rest only behind a visit that observed its fill ended: the rest
-/// stands as it stood.
+/// A parked GET's leave ends the rest whatever the state of its fill: this test holds it for a fill still in
+/// progress. The GET's deadline falls while the stage rests and the upload it parked behind stands at READY: that
+/// turn's deadline step ends the request `TimedOut`, its visit detaches the follower, and the rest ends in that
+/// turn while the upload keeps its record. The wrong form tells the leaves apart and ends the rest only behind a
+/// visit that observed its fill ended: the rest stands as it stood.
 #[test]
 fn a_parked_get_that_times_out_behind_a_fill_in_progress_ends_the_maintenance_rest() {
     scene(&PRINCIPALS, |mut scene| {
-        let record = |scene: &Scene<'_, '_>| scene.storage.fill_row(ShardIndex(0), 0).record;
         let free = record(&scene);
         parks_inside_a_rest(&mut scene, WAIT_MS);
-        let deadline = scene.owner.parked_view().deadlines[0];
-        while scene.turn * TURN_US < deadline {
-            scene.turns(1);
-        }
+        // The GET's turn was the last, and the wire names its wait in milliseconds.
+        let deadline = (scene.turn - 1) * TURN_US + u64::from(WAIT_MS) * 1_000;
+        assert_eq!(
+            scene.owner.parked_view().deadlines,
+            [deadline],
+            "the parked GET's deadline"
+        );
+        scene.turns(deadline / TURN_US - scene.turn);
         let stood = scene.owner.maintain_rest_until_us();
         assert!(
             stood.is_some_and(|until| until > deadline),
-            "premise: the stage rests through the turn at the GET's deadline"
+            "premise: the stage rests through the next turn, the one at the GET's deadline"
         );
         scene.turns(1);
         let left = scene.owner.parked_view().ends.last().map(|(_, end)| *end);
@@ -525,16 +536,14 @@ fn second_get_leaves(bounded: bool) {
     };
     scene_with(config, &PRINCIPALS, |mut scene| {
         one_call_a_turn(&mut scene);
-        let record = |scene: &Scene<'_, '_>| scene.storage.fill_row(ShardIndex(0), 0).record;
         let free = record(&scene);
         let object = payload(100, 73);
         if bounded {
             scene.owner.bound_gets(Some(object.len() as u64));
         }
         let (at, serial) = ready_upload(&mut scene, &object);
-        // Generation 64 lies above the scene's own GET at peer 0's slot 0.
         for slot in 0..2 {
-            let get = scene.get(0, request(slot, 64), UPLOADED);
+            let get = scene.get(0, request(slot, 1), UPLOADED);
             scene.inject(0, &get);
         }
         scene.turns(1);
@@ -542,7 +551,8 @@ fn second_get_leaves(bounded: bool) {
         rested(&mut scene);
         let (header, body) = scene.fragment_from(1, at, serial, UPLOADED, &object, 0);
         scene.inject_edited(1, &header, &body, |_| {});
-        // The fragment's write ends in the next turn's tick, and the turn behind it publishes at its head.
+        // The first turn takes the fragment and submits its write; the second, whose tick ends the write,
+        // publishes at its head.
         scene.turns(2);
         assert_eq!(
             (
