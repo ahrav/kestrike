@@ -116,6 +116,10 @@ const SHARED_PAGE_RECORD: u32 = 5;
 const SHARED_PAGE_READ: bool = true;
 const SHARED_PAGE_WRITTEN: bool = false;
 
+const MOVED_PAGE_RECORD: u32 = 6;
+const MOVED_PAGE_READ: bool = true;
+const MOVED_PAGE_WRITTEN: bool = false;
+
 const _: () = assert!(
     SHARED_PAGE_READ || !SHARED_PAGE_WRITTEN,
     "a build that writes the forms of a shared page declares that it starts over a volume that holds them"
@@ -125,6 +129,16 @@ const _: () = assert!(
         && SHARED_PAGE_UNIT == crate::storage::CHECKPOINT_MARKED_VERSION + 1
         && SHARED_PAGE_RECORD == AttachShape::RUN_FORMS_READ.1 + 1,
     "each version of a shared page is the next one of its family, so a read range that reaches it has no gap"
+);
+const _: () = assert!(
+    MOVED_PAGE_READ || !MOVED_PAGE_WRITTEN,
+    "a build that writes a MOVE declares that it starts over a volume that holds one"
+);
+const _: () = assert!(
+    MOVED_PAGE_RECORD == SHARED_PAGE_RECORD + 1
+        && (SHARED_PAGE_READ || !MOVED_PAGE_READ)
+        && (SHARED_PAGE_WRITTEN || !MOVED_PAGE_WRITTEN),
+    "a MOVE's version follows that of the records with a place, so a range that reaches it holds theirs"
 );
 const _: () = assert!(
     crate::storage::CHECKPOINT_WRITTEN_FORM != 1 || CHECKPOINT_WRITES.saturating_sub(1) != 0,
@@ -435,6 +449,7 @@ impl FormatSet {
             },
         }))
         .sharing(SHARED_PAGE_READ, SHARED_PAGE_WRITTEN)
+        .moving(MOVED_PAGE_READ, MOVED_PAGE_WRITTEN)
     }
 
     pub(super) fn sharing(mut self, read: bool, written: bool) -> Self {
@@ -450,6 +465,17 @@ impl FormatSet {
             if written {
                 row.writes.1 = version;
             }
+        }
+        self
+    }
+
+    pub(super) fn moving(mut self, read: bool, written: bool) -> Self {
+        let run = &mut self.0[Family::SuffixRun.position()];
+        if read {
+            run.reads.1 = MOVED_PAGE_RECORD;
+        }
+        if written {
+            run.writes.1 = MOVED_PAGE_RECORD;
         }
         self
     }

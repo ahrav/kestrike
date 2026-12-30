@@ -1,5 +1,9 @@
 //! Window cases bound each reach case at sixteen actions, check twelve directed runs and add one
-//! mutant for each listed invariant.
+//! mutant for each listed invariant. The cases of a caller that lends its memory search the model's
+//! `stepInto`, check one more run and add the four mutants of [`LENT_MUTANTS`].
+
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
 
 use super::dispatch::Module;
 use super::{Case, Family, Refusal, Traces, forms};
@@ -28,6 +32,52 @@ const WITNESSES: [&str; 60] = [
     "witnessReleaseAfterClose", "witnessClosed", "witnessCloseWaitsForCancel", "witnessClosedOwing",
     "witnessRetryGet", "witnessRetryAck", "witnessDeadline", "witnessDeadlineExposed", "witnessSessionEnd",
     "witnessSessionEndKeeps",
+];
+
+/// The step of a caller that lends its memory, and the bound of the safety search under it.
+const INTO: &str = "stepInto";
+const INTO_BOUND: &str = "14";
+
+/// Each witness is reached under [`INTO`].
+#[rustfmt::skip]
+const LENT_WITNESSES: [&str; 5] = [
+    "witnessCopied", "witnessCleared", "witnessDroppedCleared", "witnessPairAimed", "witnessCopiedTaken",
+];
+
+/// Two frames are checked together: fragment 0 binds `A` and is held as copied, and the frame of fragment 1
+/// fails its check. A second frame of fragment 1 passes, and the application takes both fragments.
+const LENT_RUN: (&str, &[&str], &str) = (
+    "window-run-copied",
+    &[
+        "poll(true)",
+        r#"copy(0, "A", true)"#,
+        r#"copy(1, "A", false)"#,
+        r#"verdict(0, "A", true)"#,
+        r#"verdict(1, "A", false)"#,
+        r#"copy(1, "A", true)"#,
+        r#"verdict(1, "A", true)"#,
+        "take",
+        "take",
+    ],
+    r#"r.handed == 2 and r.copied == Set(0, 1) and r.aimed == Set() and r.dest.get(0) == "A" and r.dest.get(1) == "A" and r.dest.get(2) == """#,
+);
+
+/// Each mutant names the invariant that rejects it.
+#[rustfmt::skip]
+const LENT_MUTANTS: [(&str, &str, &[&str], forms::Mutation); 4] = [
+    ("window-mutant-dropped-frame-leaves-its-bytes", "DroppedLeavesZeros",
+        &[r#"copy(0, "A", false)"#, r#"verdict(0, "A", false)"#],
+        (r#"else {...read, dest: s.dest.set(i, "")}"#, "else read")),
+    ("window-mutant-copied-ahead-of-the-verdict", "CopiedHoldsItsManifest",
+        &[r#"copy(0, "A", false)"#],
+        ("aimed: r.aimed.union(Set({idx: i, tag: m, ok: ok})),",
+         "aimed: r.aimed.union(Set({idx: i, tag: m, ok: ok})), copied: r.copied.union(Set(i)),")),
+    ("window-mutant-range-of-a-held-fragment-lent", "GoodRangeStays",
+        &[r#"copy(1, "A", true)"#, r#"verdict(1, "A", true)"#, r#"copy(1, "A", false)"#],
+        ("all {tock, aims, not(has(r, i)), r.aimed.size() < 2,", "all {tock, aims, r.aimed.size() < 2,")),
+    ("window-mutant-one-range-lent-to-two-frames", "CopiedHoldsItsManifest",
+        &[r#"copy(0, "A", true)"#, r#"copy(0, "A", false)"#, r#"verdict(0, "A", true)"#],
+        ("r.aimed.size() < 2, r.aimed.forall(a => a.idx != i), w' = w,", "r.aimed.size() < 2, w' = w,")),
 ];
 
 /// The GET, then fragments 0 and 1 of manifest `A`, the first of which binds it.
@@ -143,7 +193,55 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
             None,
         )?);
     }
+    let mut lent = forms::safety(FAMILY_NAME)?.fields().clone();
+    lent.name.push_str("-lent");
+    lent.step = Some(INTO.into());
+    lent.settings.insert("BOUND".into(), INTO_BOUND.into());
+    cases.push(Case::try_from(lent)?);
+    for witness in LENT_WITNESSES {
+        let mut f = forms::reach(FAMILY_NAME, witness)?.fields().clone();
+        f.step = Some(INTO.into());
+        f.settings.insert("BOUND".into(), BOUND.into());
+        cases.push(Case::try_from(f)?);
+    }
+    let (name, recipe, outcome) = LENT_RUN;
+    cases.extend(forms::directed(FAMILY_NAME, name, recipe, outcome)?);
+    for (name, invariant, recipe, mutation) in LENT_MUTANTS {
+        cases.push(forms::mutant(
+            FAMILY_NAME,
+            name.into(),
+            invariant,
+            &[recipe],
+            mutation,
+            None,
+        )?);
+    }
     Ok(cases)
+}
+
+/// A case that names [`INTO`] searches it; every other case takes the family's command, which passes no
+/// other step.
+fn argv(
+    case: &Case,
+    quint: &OsStr,
+    directory: &Path,
+    port: Option<u16>,
+) -> Result<Vec<OsString>, Refusal> {
+    let f = case.fields();
+    match (f.step.as_deref(), f.invariant.as_deref()) {
+        (Some(step), Some(invariant)) if step == INTO => {
+            let main = format!("{FAMILY_NAME}Case");
+            Ok(forms::verify_argv(
+                quint,
+                directory,
+                port,
+                &main,
+                invariant,
+                Some(step),
+            ))
+        }
+        _ => forms::instance_argv(case, quint, directory, port, FAMILY_NAME),
+    }
 }
 
 pub(super) const FAMILY: Family = Family {
@@ -153,8 +251,6 @@ pub(super) const FAMILY: Family = Family {
         cases,
     },
     inputs: |case, source| forms::instance(case, source, FAMILY_NAME, BOUND, grouped),
-    argv: |case, quint, directory, port, _| {
-        forms::instance_argv(case, quint, directory, port, FAMILY_NAME)
-    },
+    argv: |case, quint, directory, port, _| argv(case, quint, directory, port),
     binds_traces: Traces::None,
 };

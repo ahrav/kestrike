@@ -357,8 +357,7 @@ The unreached span report has these limits:
 
 [Lifecycle.tla](Lifecycle.tla) composes one remote PUT from client to
 publication with one GET of the published record. The client asks for
-authority, prepares, supplies payload only after READY and within the owner's
-grant, and reports `Published`, `Failed`, `NotStarted` or `Unknown`. The owner
+authority, prepares, supplies payload within the owner's grant, and reports `Published`, `Failed`, `NotStarted` or `Unknown`. The owner
 credits each fragment once, fails the upload when a copy with different bytes
 arrives after the credited one, submits each write range once with the header
 range last, and publishes the client's bytes only when every range completed
@@ -372,8 +371,21 @@ its handoff; the base configuration reads one command ahead
 over two commands, and the `seven-ahead` cases read seven ahead over nine,
 the most a volume attaches with.
 
+Payload waits for READY where the session takes no fragment ahead. `Early` is the
+count that the session's READY states. Above zero, the client sends its PREPARE with
+the BEGIN, supplies the first `Early` fragments with no READY, and takes READY, or
+RESULT alone, as the first answer. The owner reads the PREPARE and can wait for the
+upload's place: a free run, room, or the room of its class (`claiming`). In that wait it
+holds the fragments that came within the count and counts none of them. The admission
+(`OClaim`) gives the upload its place among the fills of its key, and fragments count
+from there on. A hold can end ahead of the upload, and the end of the upload gives back
+what is held. An INVALIDATE revokes the fill in the wait as well. A client whose upload
+ended without an answer asks the owner to give it up (`CLeave`).
+
 ```text
 client  BEGIN -> AUTHORITY -> PREPARE -> READY -> DATA within grant -> ACK base
+ahead   BEGIN, PREPARE, DATA within the count -> READY or RESULT
+owner   PREPARE read -> hold DATA, count none -> admission -> READY
 owner                       credit once -> submit payload ranges -> header last
 device                                     terminals keyed by (serial, range)
 owner   all ranges written, current authority, no conflict, no loss -> publish -> RESULT
@@ -392,7 +404,9 @@ custody keeps a fragment's bytes fixed while retained, so a differing copy
 that arrives first is indistinguishable at the owner from the client's own.
 Source custody is the per-fragment slot, held while retained and while the
 NIC reads it. Byte geometry is the fragment and range sets with `Cover`.
-Session identity and replay are outside the model. No refinement mapping to the implementation is claimed.
+Session identity and replay are outside the model, and so is the end of a session,
+which gives back what the owner holds. An INVALIDATE ahead of the PREPARE is outside it
+as well. No refinement mapping to the implementation is claimed.
 
 Each action of `Next` maps to the code that performs it, or to a declared
 abstraction, in one row of
@@ -414,7 +428,9 @@ whether the model matches the code stay outside the check.
 | `PublishedNeedsResult` | A client `Published` needs that publication; full receipt is not enough. |
 | `PublishedClientBytes` | The PUT's serial publishes the bytes the client sent. |
 | `FailedMeansUnpublished` | A known failure or `NotStarted` means the serial never published. |
-| `SupplyAfterReady` | Payload supply waits for READY. |
+| `SupplyWithinCount` | Payload supply follows the PREPARE, and ahead of READY it stays within the count that the session states. |
+| `CreditBehindAdmission` | No fragment counts ahead of the PREPARE's admission. |
+| `HeldGoesBack` | An upload that ended holds no fragment, and one that counted is held no more. |
 | `SourceCustody`, `NoDataAfterEnd` | A source slot frees only once retention and NIC access both ended; an ended upload holds no slot it could send again. |
 | `WriteCustody` | An ended fill holds no outstanding write. |
 | `SuccessorIsolated` | A successor publishes only after its own write's terminal. |
@@ -426,13 +442,19 @@ whether the model matches the code stay outside the check.
 Each lifecycle case enables only the faults its obligation
 needs, over two fragments, two write ranges (three in `put-three-ranges`),
 a grant window of one fragment and two read commands. `put-zero-bytes` is a
-header-only upload. `get-seven-ahead` is a header-only upload and a read of
+header-only upload. The `put-early` cases take fragments ahead: one of two, the only one
+of an upload of one, two of two past a grant window of one, and one beside an
+INVALIDATE. The code grants a count of 1 today, to uploads of one fragment.
+`get-seven-ahead` is a header-only upload and a read of
 nine commands that holds seven beyond its current one. The inverted invariants in
 [LifecycleMC.tla](LifecycleMC.tla) witness publication, failure, an
 `Unknown` client beside a publication, a cancelled upload that published,
 full receipt with a write held, an unproven stop holding its commands, a conflicting duplicate, a late write of the
 revoked serial beside its successor, a cancel with two reads out, a loss
-after an accepted submit, a header-only publication, and, seven ahead, a
+after an accepted submit, a header-only publication, a publication that the client
+learns with no READY, a held fragment behind the admission, a held one of a revoked
+upload and of one past its deadline, a CANCEL behind an unanswered end that finds the
+upload published, and, seven ahead, a
 read with eight commands outstanding and a complete read. Mutation cases
 publish a missing range, credit a duplicate, let a later differing copy
 replace the credited bytes, publish under revoked
@@ -440,7 +462,8 @@ authority or on a lost volume, hand off an unverified chunk or a chunk after `Do
 ninth read command beside eight issued and not handed off, treat full
 receipt as publication or `Unknown` as failure, free a source slot the NIC
 still reads, keep a slot sendable after the upload ended, end a fill with a
-write out, let a late terminal end the
+write out, count a fragment ahead of the admission, keep a held one behind the end, supply past
+the session's count, let a late terminal end the
 successor's write, decide a closed upload from a retained RESULT, and admit a
 read at an untyped version; each must violate its named invariant or property.
 
@@ -479,10 +502,14 @@ configuration match that declaration and the run meets the
 completing case's count pin and each kill case's mutated step.
 
 The pinned jar is an exact copy of the tlaplus `v1.8.0` build of 2026-10-06
-(tlaplus commit `94d0c50`), held as the `tla2tools.jar` asset of this
-repository's `tlc-tools-2026-10-06` release. Upstream replaces its `v1.8.0`
-asset on every master build, so the lane fetches this copy through the
-GitHub API, authenticated with `GH_TOKEN`. The workflow passes the job's
+(tlaplus commit `94d0c50`). Upstream replaces its `v1.8.0` asset on every
+master build, so the declaration names a copy, an asset of an earlier
+repository of this name. That address answers no longer and stays, since the
+lane reads it as an address; the pin is the jar's `sha256`, so a host takes the
+jar from its cache by that digest, in the entry of `~/.cache/kestrike-tlc/`
+that `lane-read tlc-prefix` prints, and the lane refuses any other bytes. Where
+the entry is absent, the lane asks the address through the GitHub API with
+`GH_TOKEN` and fails there. The workflow passes the job's
 read-only token to the TLC step. Locally, export `STABLE` with the value pinned in
 `.github/workflows/agent-checks.yml`, then run
 `GH_TOKEN=$(gh auth token) bash scripts/rust-lane.sh tlc pr`. To move the
@@ -558,7 +585,7 @@ stutter.
 | Invariant | Guarantee |
 |---|---|
 | `ExactBinding`, `OneBindingPerHandle` | A live binding names its peer, slot and, while its session lasts, its watermark; every live record is bound once or, once its terminal went out or a later request superseded it and the slot was freed, marked unbound, never both, and a marked record has ended. |
-| `OneAdmission` | Each wire identity admits at most once per session. |
+| `OneAdmission` | Each PUT's wire identity admits at most once per session, and a GET's once more for each give-up of its own ended record. |
 | `Capacity` | GET and PUT share the table and each peer's share. |
 | `PutCaps` | PUT records, ended ones included, stay within the global cap `PutCap` and the per-peer cap `PeerPutCap` until `Release` frees them. |
 | `ResultHasAdmission`, `NoExpiredReplay`, `NoCrossedReplay` | A RESULT names an admitted identity of its epoch; a replay answers only from a current row of the frame's epoch and operation. |
@@ -569,19 +596,26 @@ stutter.
 Cases run owner identity without client leases and the board without a PUT.
 The base case runs one peer, one slot, two generations and two sessions; the
 widened cases run one session, no linger and one wider bound: `identity-two-peers` (a table of one shared by two peers),
-`identity-two-slots`, `identity-share-of-one` (two slots under a share of one), `identity-three-generations`, `identity-mismatch` (a
+`identity-given-up` (one give-up of each GET's ended record), `identity-two-slots`, `identity-share-of-one` (two slots under a share of one), `identity-three-generations`, `identity-mismatch` (a
 retry with another shape), `identity-stale-data` (DATA of a released upload)
-and `identity-board` (two cores, four generations). Witnesses reach a
+and `identity-board` (two cores, four generations). The constant `GiveUps`
+bounds how often the owner may give up the ended GET record of one wire
+identity: once in `identity-given-up` and in the cases at its bounds, and never
+in the others, whose searches the action therefore leaves as they were. The
+owner has no such bound. The model holds no place, no fragment count and no
+age, so which record the owner gives up is outside it. Witnesses reach a
 refusal, `WrongOperation`, a conflict, an `UnknownOutcome`, a replay, a retry
 after expiry, an `Unknown` resolved by a RESULT, a retained `Unknown`, shared
 pressure between a GET and a PUT, a draining binding after replacement,
 dropped stale DATA, a release naming a stale table generation, an unbound
 GET record, an unbound PUT record, a successor bound beside an unbound
 record, a superseded GET whose freed slot holds its generation and no row
-(`IdNoSuperseded`), an orphan and a lease returned under an earlier core. Each control removes one identity
+(`IdNoSuperseded`), a GET's identity admitted again behind its give-up
+(`IdNoSecondAdmission`), an orphan and a lease returned under an earlier core. Each control removes one identity
 check and must violate its invariant: admission without the wire generation
 or onto a busy slot, over the share or over the global or the per-peer PUT
-cap, a supersession that keeps the binding of the GET it ends, a release
+cap, a supersession that keeps the binding of the GET it ends, the give-up
+of a PUT's record and of a record that has not ended, a release
 without the table generation or without the handle, a replay after expiry,
 across operations, of a generation other than the watermark's or of an
 earlier session's retry, a RESULT for a request whose session was replaced,
@@ -615,8 +649,9 @@ never routed. The clock runs to `Linger + 1` and on while a retained row is
 current, so every row reaches its expiry before `Done`.
 
 PUT admission also requires room under the PUT caps, which correspond to the
-owner's `put.puts` and `put.peer_puts`; `Table` and `Share` correspond to
-`request_slots` and `peer_requests`. The base configuration sets each cap to
+owner's `put.puts` and `put.peer_puts`; `Table` corresponds to
+`request_slots`, and `Share` to `peer_requests` with the owner's
+`common_gets`. The base configuration sets each cap to
 the table or the share, where admission depends on `Table` and `Share` alone.
 The model admits any `PutCap` and `PeerPutCap` combination, a superset of the
 owner's `peers * peer_puts <= puts`, so it also explores the global cap

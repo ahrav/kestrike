@@ -1029,9 +1029,29 @@ fn example() -> String {
         .replace("<table>", "t")
 }
 
+fn place_request() -> String {
+    [
+        "dynamodb",
+        "describe-table",
+        "--profile",
+        "read",
+        "--region",
+        "r",
+        "--table-name",
+        "t",
+        "--query",
+        "Table.[TableName, TableId]",
+        "--output",
+        "text",
+    ]
+    .iter()
+    .map(|arg| format!("arg {arg}\n"))
+    .collect()
+}
+
 fn request(pk: &str) -> String {
     let key = format!("{{\"pk\":{{\"S\":\"{pk}\"}}}}");
-    [
+    let item: String = [
         "dynamodb",
         "get-item",
         "--profile",
@@ -1052,15 +1072,15 @@ fn request(pk: &str) -> String {
     ]
     .iter()
     .map(|arg| format!("arg {arg}\n"))
-    .collect()
+    .collect();
+    place_request() + &item
 }
 
 const WID: &str = "\\tAAAAAAAAAAAAAAAAAAAAAA==";
 
-/// The two lines the store read prints behind its `pk:` line for the table `t` and the Region `r`, the values
-/// the cases write into the example and into README's block and that [`request`] expects the store to be asked
-/// under.
-const STORE: &str = "table: t\nregion: r\n";
+const STORE: &str = "table: t\nregion: r\ninstance: 07070707-0707-0707-0707-070707070707\n";
+
+const PLACE: &str = "printf 't\\t07070707-0707-0707-0707-070707070707\\n'";
 
 const VALID: &str = "printf 't\\tshard#7\\t5\\t'; base64 -w0 < \"$RECORD\"; printf '\\tAAAAAAAAAAAAAAAAAAAAAA==\\n'";
 
@@ -1074,7 +1094,8 @@ fn versioned(ver: &str) -> String {
 
 const STAND_IN: &str = "#!/bin/bash\nprintf 'arg %s\\n' \"$@\" >&2\n\
      [ \"$AWS_IGNORE_CONFIGURED_ENDPOINT_URLS\" = true ] || exit 99\n\
-     [ \"$LC_ALL\" = C ] || exit 96\neval \"$REPLY_TEXT\"\n";
+     [ \"$LC_ALL\" = C ] || exit 96\n\
+     case $2 in describe-table) eval \"$PLACE_TEXT\";; *) eval \"$REPLY_TEXT\";; esac\n";
 
 /// The writer child alone holds `bin/<name>` open for writing and exits before `stand_in` returns.
 fn stand_in(dir: &Path, name: &str, script: &str) {
@@ -1110,6 +1131,7 @@ fn run_script(dir: &Path, prefix: &str, body: &str, entered: &[u8], reply: &str)
         .env("DECODER", env!("CARGO_BIN_EXE_kestrike-record"))
         .env("RECORD", dir.join("record"))
         .env("REPLY_TEXT", reply)
+        .env("PLACE_TEXT", PLACE)
         .env("TRACE", dir.join("trace"))
         .env("TMPDIR", dir.join("tmp"))
         .env("AWS_ENDPOINT_URL_DYNAMODB", "http://127.0.0.1:9")
@@ -1449,6 +1471,9 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
         ("declare -u table; declare -i region", "shard#7\n", 2),
         ("readonly table=x", "shard#7\n", 0),
         ("readonly region=x", "shard#7\n", 0),
+        ("readonly profile=x", "shard#7\n", 0),
+        ("readonly place=x", "shard#7\n", 0),
+        ("declare -i profile; declare -u place", "shard#7\n", 2),
         ("", "shard#7\nshard#9\n", 2),
     ] {
         let output = run_entered(&dir, prefix, entered.as_bytes(), &versioned(ver));
@@ -1516,30 +1541,25 @@ fn the_help_s_example_decodes_with_each_operator_value_replaced_in_one_place() {
     assert_eq!(asked(&stderr), request("shard#7"));
 }
 
-/// A Region or a table that the operator's line leaves empty ends the example under its two lines with `read
-/// failed` and with no request: an AWS CLI that is given an empty Region can ask its profile's own, and the lines
-/// would then name no Region over a reply. A value that holds a space reaches the request as one argument and
-/// prints whole; the stand-in's reply opens with `t`, so a table of another name reads `item unreadable`. An
-/// example that passes a value unquoted asks under two arguments there.
 #[test]
 fn the_help_s_example_asks_nothing_under_an_empty_value_and_passes_each_value_as_one_argument() {
     let dir = example_dir("values");
-    for (region, table, outcome, asks) in [
-        ("", "t", "read failed", false),
-        ("r", "", "read failed", false),
-        ("r", "t u", "item unreadable", true),
-        ("r s", "t", "read failed", true),
+    let instance = STORE.lines().nth(2).unwrap();
+    let failed = format!("{instance}\nread failed");
+    for (profile, region, table, outcome, asks) in [
+        ("read", "", "t", "read failed", 0),
+        ("read", "r", "", "read failed", 0),
+        ("", "r", "t", "read failed", 0),
+        ("read", "r", "t u", "place unreadable", 1),
+        ("read", "r s", "t", failed.as_str(), 2),
+        ("read me", "r", "t", failed.as_str(), 2),
     ] {
         let script = example_text()
-            .replace("<profile>", "read")
+            .replace("<profile>", profile)
             .replace("<region>", region)
             .replace("<table>", table);
-        let reply = match region {
-            "r" => VALID,
-            _ => "exit 255",
-        };
-        let output = run_script(&dir, "", &script, b"shard#7\n", reply);
-        let case = format!("{region:?} {table:?}");
+        let output = run_script(&dir, "", &script, b"shard#7\n", "exit 255");
+        let case = format!("{profile:?} {region:?} {table:?}");
         let stderr = text(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{case}: {stderr}");
         assert_eq!(
@@ -1547,14 +1567,77 @@ fn the_help_s_example_asks_nothing_under_an_empty_value_and_passes_each_value_as
             format!("pk: shard#7\ntable: {table}\nregion: {region}\n{outcome}\n"),
             "{case}"
         );
-        let read = match asks {
-            true => request("shard#7")
+        let named = |trace: String| {
+            trace
+                .replace("arg read\n", &format!("arg {profile}\n"))
                 .replace("arg r\n", &format!("arg {region}\n"))
-                .replace("arg t\n", &format!("arg {table}\n")),
-            false => String::new(),
+                .replace("arg t\n", &format!("arg {table}\n"))
+        };
+        let read = match asks {
+            0 => String::new(),
+            1 => named(place_request()),
+            _ => named(request("shard#7")),
         };
         assert_eq!(asked(&stderr), read, "{case}");
         assert_eq!(decodes(&dir), 1, "{case}");
+    }
+}
+
+#[test]
+fn the_help_s_example_prints_the_table_s_id_ahead_of_the_item_and_asks_for_no_item_without_it() {
+    let dir = example_dir("place");
+    let fields = text(&decode(&["shard#7"], &shard_record().encode()).stdout);
+    let other = "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a";
+    let place = |reply: &str| format!("PLACE_TEXT=\"{reply}\"");
+    let placed =
+        |tail: &str| format!("pk: shard#7\ntable: t\nregion: r\ninstance: {other}\n{tail}");
+    let unplaced = "pk: shard#7\ntable: t\nregion: r\nplace unreadable\n";
+    let mut cases = vec![
+        (
+            String::new(),
+            VALID,
+            0,
+            format!("pk: shard#7\n{STORE}ver: 5\n{fields}"),
+        ),
+        (
+            place(&format!("printf 't\\\\t{other}\\\\n'")),
+            ABSENT,
+            2,
+            placed("no item: shard#7\n"),
+        ),
+        (
+            place(&format!("printf 't\\\\t{}\\\\n'", other.to_uppercase())),
+            VALID,
+            0,
+            placed(&format!("ver: 5\n{fields}")),
+        ),
+    ];
+    for reply in [
+        "echo denied >&2; exit 254".to_owned(),
+        format!("printf 't\\\\t{other}\\\\n'; exit 254"),
+        "echo None".to_owned(),
+        "true".to_owned(),
+        "printf 't\\\\tNone\\\\n'".to_owned(),
+        format!("printf 'u\\\\t{other}\\\\n'"),
+        format!("printf 't\\\\t{other}'"),
+        format!("printf 't\\\\t{other}\\\\n\\\\n'"),
+        format!("printf 't\\\\t{}\\\\n'", &other[..35]),
+        format!("printf 't\\\\t{other}\\\\tx\\\\n'"),
+        format!("printf 't\\\\t{}\\\\n'", other.replace('-', "")),
+    ] {
+        cases.push((place(&reply), VALID, 2, unplaced.to_owned()));
+    }
+    for (prefix, reply, status, printed) in cases {
+        let output = run_example(&dir, &prefix, "shard#7", reply);
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(status), "{prefix}: {stderr}");
+        let read = match printed == unplaced {
+            true => place_request(),
+            false => request("shard#7"),
+        };
+        assert_eq!(text(&output.stdout), printed, "{prefix}");
+        assert_eq!(asked(&stderr), read, "{prefix}");
+        assert_eq!(decodes(&dir), 1 + usize::from(status == 0), "{prefix}");
     }
 }
 
@@ -1583,15 +1666,16 @@ fn readme_s_store_read_is_the_help_s_example_under_the_operator_file_s_names() {
     assert_eq!(store_read_blocks(&readme), [expected.as_str()]);
 }
 
-/// The `aws` stand-in uses `$RECORD.body` as the reply when the file contains exactly one JSON object.
 const TABLE: &str = "#!/bin/bash\nprintf 'arg %s\\n' \"$@\" >&2\n\
      [ \"$AWS_IGNORE_CONFIGURED_ENDPOINT_URLS\" = true ] || exit 99\n\
      [ \"$LC_ALL\" = C ] || exit 96\n\
+     [ \"$2\" != describe-table ] || [ -e \"$RECORD.place\" ] || exit 254\n\
+     body=$RECORD.body; [ \"$2\" != describe-table ] || body=$RECORD.place\n\
      while [ $# -gt 1 ] && [ \"$1\" != --query ]; do shift; done\n\
      filter=$(printf '%s' \"$2\" | sed -E 's/(^|[^.A-Za-z])([A-Za-z])/\\1.\\2/g; \
      s/\\.\\[([^]]*)\\]/ | if . == null then null else [\\1] end/')\n\
      reply=$(jq -cs 'if length == 1 and (.[0] | type == \"object\") then .[0] else {} end' \
-     \"$RECORD.body\" 2> /dev/null) || reply='{}'\n\
+     \"$body\" 2> /dev/null) || reply='{}'\n\
      jq -rn --argjson reply \"$reply\" \"\\$reply | $filter | \
      if type == \\\"array\\\" then map(. // \\\"None\\\") | join(\\\"\\\\t\\\") else . // \\\"None\\\" end\"\n";
 
@@ -1669,6 +1753,9 @@ fn readme_s_store_read_prints_no_item_for_a_reply_of_the_table_alone() {
             unreadable,
         ),
     ];
+    let home =
+        "{\"Table\":{\"TableName\":\"t\",\"TableId\":\"07070707-0707-0707-0707-070707070707\"}}";
+    fs::write(dir.join("record.place"), home).unwrap();
     let mut differing = Vec::new();
     for (name, body, (status, outcome)) in cases {
         fs::write(dir.join("record.body"), body).unwrap();
@@ -1686,6 +1773,61 @@ fn readme_s_store_read_prints_no_item_for_a_reply_of_the_table_alone() {
             request("shard#7"),
             1 + usize::from(status == 0),
         );
+        if read != wanted {
+            differing.push(format!("{name}: {read:?}, not {wanted:?}: {stderr}"));
+        }
+    }
+    let other = "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a";
+    let elsewhere =
+        format!("pk: shard#7\ntable: t\nregion: r\ninstance: {other}\nno item: shard#7\n");
+    let unplaced = "pk: shard#7\ntable: t\nregion: r\nplace unreadable\n";
+    let places = [
+        (
+            "an empty table of the same name",
+            Some(home.replace("07070707-0707-0707-0707-070707070707", other)),
+            elsewhere.as_str(),
+            request("shard#7"),
+        ),
+        (
+            "a description request that fails",
+            None,
+            unplaced,
+            place_request(),
+        ),
+        (
+            "a description with no id",
+            Some("{\"Table\":{\"TableName\":\"t\"}}".to_owned()),
+            unplaced,
+            place_request(),
+        ),
+        (
+            "a description of another table",
+            Some(home.replace("\"t\"", "\"u\"")),
+            unplaced,
+            place_request(),
+        ),
+        (
+            "an empty description",
+            Some(String::new()),
+            unplaced,
+            place_request(),
+        ),
+    ];
+    fs::write(dir.join("record.body"), format!("{{{CAPACITY}}}")).unwrap();
+    for (name, place, printed, asks) in places {
+        match place {
+            Some(place) => fs::write(dir.join("record.place"), place).unwrap(),
+            None => fs::remove_file(dir.join("record.place")).unwrap(),
+        }
+        let output = run_script(&dir, "", &block, b"shard#7\n", "exit 97");
+        let stderr = text(&output.stderr);
+        let read = (
+            output.status.code(),
+            text(&output.stdout),
+            asked(&stderr),
+            decodes(&dir),
+        );
+        let wanted = (Some(2), printed.to_owned(), asks, 1);
         if read != wanted {
             differing.push(format!("{name}: {read:?}, not {wanted:?}: {stderr}"));
         }

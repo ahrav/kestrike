@@ -3141,6 +3141,7 @@ pub(crate) fn checked_over(
         Some(bytes) => Some(Record::budgeted(record, concurrency, bytes)),
         None => record,
     };
+    let mut owners = (0, 0);
     plan.shape.record = budgeted(None, plan.shape.concurrency);
     let stating = match budget {
         Some(_) => "KESTRIKE_CELL_ENGINE_BYTES, KESTRIKE_CELL_WORKLOAD",
@@ -3150,7 +3151,7 @@ pub(crate) fn checked_over(
     workload.held(&plan.shape)?;
     binding::head_form! {
         if arena == Arena::Cell {
-            super::counted::owner_planned(var, (&plan, inputs.bytes, &workload.kind))?;
+            owners = super::counted::owner_planned(var, (&plan, inputs.bytes, &workload.kind))?;
         }
     }
     // A stated rate is judged here whether or not a shape record is named, under the reservation limits the
@@ -3229,7 +3230,11 @@ pub(crate) fn checked_over(
     let read = inputs.shape.as_ref().and(plan.shape.record.as_ref());
     let shape = read.map(Record::json);
     let step = inputs.step.map(taken).transpose()?;
-    let hugepages = hugepaged(inputs.hugepages, arena.pools(&plan.shape), free_pages)?;
+    let hugepages = hugepaged(
+        inputs.hugepages,
+        (arena.pools(&plan.shape), owners),
+        free_pages,
+    )?;
     Ok(Checked {
         inputs,
         workload,
@@ -3342,10 +3347,13 @@ pub(crate) fn free_pages_of(sys: &Path, count: &Path) -> Option<u64> {
     (canonical && digits).then(|| count.parse().ok()).flatten()
 }
 
-/// All counts use 2 MiB pages. The rounded-up arena page count must fit both `share` and the combined free count on the configured pool nodes. The host-wide free count must cover `share`. The returned `free` field reports the host-wide count. Arena bring-up binds the backing to the configured pool nodes and fails if any page lands on another node.
+/// All counts use 2 MiB pages. The rounded-up arena page count and `owners`, the pages of the owners' arenas, must together fit `share`. The arena's pages and `near`, those of the owners' on the same nodes, must fit the combined free count on the configured pool nodes. The host-wide free count must cover `share`. The returned `free` field reports the host-wide count. Arena bring-up binds the backing to the configured pool nodes and fails if any page lands on another node.
 pub(crate) fn hugepaged(
     share: Option<u64>,
-    pools: Result<crate::storage::ValidatedBufferConfig, String>,
+    (pools, (owners, near)): (
+        Result<crate::storage::ValidatedBufferConfig, String>,
+        (u64, u64),
+    ),
     free: impl Fn(&Path) -> Option<u64>,
 ) -> Result<Option<serde_json::Value>, String> {
     let Some(share) = share else {
@@ -3353,9 +3361,16 @@ pub(crate) fn hugepaged(
     };
     let pools = pools.map_err(|why| format!("hugepages: {why}"))?;
     let arena = arena_pages(&pools);
-    if arena > share {
+    let (all, takes) = match owners {
+        0 => (arena, "the arena takes"),
+        owners => (
+            arena.saturating_add(owners),
+            "the command's arena and its owners' take",
+        ),
+    };
+    if all > share {
         return Err(format!(
-            "hugepages: the arena takes {arena} pages of 2 MiB, above the share of {share}"
+            "hugepages: {takes} {all} pages of 2 MiB, above the share of {share}"
         ));
     }
     let unread = "hugepages: the count of free pages of 2 MiB is unread";
@@ -3374,9 +3389,16 @@ pub(crate) fn hugepaged(
         bound = bound.saturating_add(free);
         named.push(node.to_string());
     }
-    if bound < arena {
+    let (all, take) = match near {
+        0 => (arena, "the arena takes"),
+        near => (
+            arena.saturating_add(near),
+            "the command's arena and its owner's take",
+        ),
+    };
+    if bound < all {
         return Err(format!(
-            "hugepages: {bound} free pages of 2 MiB on the arena's nodes ({}), fewer than the {arena} the arena takes",
+            "hugepages: {bound} free pages of 2 MiB on the arena's nodes ({}), fewer than the {all} {take}",
             named.join(",")
         ));
     }

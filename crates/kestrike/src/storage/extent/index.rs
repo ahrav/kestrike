@@ -158,7 +158,6 @@ pub(crate) struct IndexHeads {
     spare: u32,
     /// On a multipart volume, `next` is the part index following the last placement, modulo the part count. [`ExtentAllocator::index_part_fit`] breaks ties in records-out counts by scanning in ascending index order from `next`, wrapping to zero.
     pub(super) next: u16,
-    /// When run ranking uses both counts, the half count breaks ties in the part count.
     pub(super) halves: [u8; 2],
 }
 
@@ -511,7 +510,6 @@ impl ExtentAllocator<'_> {
             .unwrap_or(first)
     }
 
-    /// Selection reuses the leaf visit counted by [`index_part_fit`](Self::index_part_fit). With `by_count` set, `fewest_out` considers runs that fit `n` units and prefers the part with the fewest records out, then the half of the device-address period with the fewest records out. An exact tree breaks ties by lowest start. Tree 0 breaks ties by greatest counted length, then largest key. Counted length equals the keyed length except for a run ending at `payload_units`, which counts through the last part's even end (exclusive). With `by_count` clear, `fewest_out` selects the lowest start in an exact tree or the largest key in tree 0. A tree 0 leaf whose largest key is too short yields `None`.
     #[inline(always)]
     fn fewest_out(&self, tree: usize, leaf: u32, n: u64) -> Option<Found> {
         let keys = &self.nodes[leaf as usize];

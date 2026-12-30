@@ -1,6 +1,6 @@
 use super::rules::{gate_with, handoff};
 use super::*;
-use crate::failover::sim::instance_of_host;
+use crate::failover::sim::{instance_of_host, on_threads};
 use crate::failover::zone_loop::directory::MAX_HOSTS;
 
 pub(crate) const EXCLUSION: &str =
@@ -37,7 +37,8 @@ fn judged(gate: &Gate, world: &mut World, caps: usize, out: &mut Vec<&'static st
     if !apart && !out.contains(&EXCLUSION) {
         out.push(EXCLUSION);
     }
-    if flight.hosts.len() > caps && !out.contains(&CAPS) {
+    let charged = flight.hosts.len() - flight.rolls.len();
+    if charged > caps && !out.contains(&CAPS) {
         out.push(CAPS);
     }
 }
@@ -4276,16 +4277,19 @@ fn each_names_case_answers_alike_with_the_names_taken_once_a_tick_and_by_each_ch
         super::reopen::a_resume_and_a_reopen_end_the_refusal_of_a_name_past_the_bound_on_a_halted_gate,
         super::names::a_wave_past_the_name_bound_answers_its_first_candidate_s_own_refusal,
     ];
-    let (mut once, mut by_check) = (0, 0);
-    for &(name, case) in cases {
+    let walked = on_threads(cases.len(), |at| {
+        let (name, case) = cases[at];
         walks();
         let plain = super::names::answers(case);
-        once += walks();
+        let once = walks();
         let planted = with_plant(Plant::NamesByCheck, || super::names::answers(case));
-        by_check += walks();
+        let by_check = walks();
         assert!(!plain.is_empty(), "{name} gives no answer to compare");
         assert_eq!(plain, planted, "{name}");
-    }
+        (once, by_check)
+    });
+    let once = walked.iter().map(|walks| walks.0).sum::<usize>();
+    let by_check = walked.iter().map(|walks| walks.1).sum::<usize>();
     assert!(
         by_check > once,
         "{by_check} walks by each check, {once} once a tick"

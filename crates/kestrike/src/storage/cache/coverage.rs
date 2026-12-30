@@ -1903,6 +1903,8 @@ struct Passed {
     /// `unread` counts reads that returned `StoreError::Unavailable`.
     unread: usize,
     unfenced: usize,
+    /// `outpaced` counts writes the store refused with `Refusal::Condition`.
+    outpaced: usize,
     /// The call read a page of format 1 while a page of the shard was neither fenced nor read in it, so it wrote
     /// nothing (PLACEMENT).
     held_back: bool,
@@ -2336,7 +2338,7 @@ impl Fencing {
             }
             let held = match started {
                 Some(_) if passed.held_back => passed.unfenced,
-                Some(_) => passed.throttled + passed.unread,
+                Some(_) => passed.throttled + passed.unread + passed.outpaced,
                 None => passed.throttled,
             };
             if passed.unfenced > held {
@@ -2746,7 +2748,10 @@ impl Fencing {
                     self.adopt(*page, written, true);
                 }
                 Err(StoreError::Throttled) => passed.throttled += 1,
-                Err(StoreError::Refused(Refusal::Condition)) => passed.answered += 1,
+                Err(StoreError::Refused(Refusal::Condition)) => {
+                    passed.answered += 1;
+                    passed.outpaced += 1;
+                }
                 Err(StoreError::Unknown | StoreError::Refused(Refusal::Unsent)) => {}
                 Err(error) => return self.latched(Err(Withdraw::Store(error))),
             }

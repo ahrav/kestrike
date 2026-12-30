@@ -555,12 +555,16 @@ fn unread(entry: &Object) -> bool {
 /// under the `episode`, the `profile` and the `role` of `hardware`, the receipt's section,
 /// each a text in both;
 /// an object with the member `unrecorded`, where the send succeeded and that append reported
-/// an error; and null, where the lane runs with no observer log. That exit
-/// is the lane's own act and no death the test caused, whether or not the lane read the case's
-/// result. An entry with no `killed` member is none: the lane withheld its kill, or sent none.
+/// an error; and null, where the lane runs with no observer log and its kill found the leader
+/// running. That exit
+/// is read as the lane's own act and as no death the test caused, whether or not the lane read
+/// the case's result: a leader that another SIGKILL ended between the lane's last read of its
+/// status and the lane's send is not told from one that the lane's kill ended. An entry with no
+/// `killed` member is none: the lane withheld its kill, or sent none.
 /// Nor is a `killed` that holds the member `ended`, the status of a leader that had ended at
-/// the lane's last read ahead of its send: that leader did not end by the lane's kill. A lane
-/// with no observer log stores a null and so no such word, and this reading does not reach it.
+/// the lane's last read ahead of its send: that leader did not end by the lane's kill. The
+/// event and the object with the member `unrecorded` hold the member beside their own,
+/// and a lane with no observer log stores an object that holds it alone, in the null's place.
 /// The reading compares the receipt with itself and does not show that the lane sent the
 /// signal.
 fn killed_as_declared(entry: &Object, hardware: &Object) -> bool {
