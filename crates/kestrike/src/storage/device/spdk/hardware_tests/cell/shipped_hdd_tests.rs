@@ -418,7 +418,7 @@ const WIDE: Sizes = Sizes {
     volume_bytes: 1 << 30,
     keys_max: 131_072,
     object_bytes: 253_888,
-    engine_bytes: crate::host::config::ENGINE_BYTES,
+    engine_bytes: Some(crate::host::config::ENGINE_BYTES),
     rates: None,
 };
 
