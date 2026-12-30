@@ -77,7 +77,8 @@ above the device's largest transfer, ends the run with exit 1 behind the bind, w
 and no record. With the variable unset the run attaches at the harness's default: read_ops the larger of the
 workload's concurrency and 2, read_commands 4, read_ahead 0, buffer_bytes 16384, table_depth 8 and
 metadata_commands 1. The record of a run that ran whole states the shape the run attached at in its member
-shape: the six values, with write_join where a named record states one that is not 0, and for a named record
+shape: the six values, with write_join where a named record states one that is not 0, best_fit and hold_full
+each where it states true, and for a named record
 the SHA-256 of the file's bytes as sha256; the default's shape has no sha256. A named record gives the run its
 values alone: the storage poll stays the harness's own, and the buffer pools hold the counts that the harness's
 rule gives over the record's values, as the cell's measure command's text states that rule. The run takes

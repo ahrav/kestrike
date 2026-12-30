@@ -190,9 +190,19 @@ const LINES: [&str; 2] = [
     "WORK 0a1b2c3d",
 ];
 
-/// The record of a run that ran whole holds the row, the seed, the two counts, the concurrency, the word, the reason code and the format version of the open ahead of the counted work, the two lines as printed, the shipped tick, the kind word and the SHA-256 of the workload file, and the shape the run was given, and no other member. A run with no shape record states the six values of the harness's default at its concurrency of 8, and no digest; a run with the record of the `ebs` members states that record's values and the SHA-256 of its file.
+/// The record of a run that ran whole holds the row, the seed, the two counts, the concurrency, the word, the reason code and the format version of the open ahead of the counted work, the two lines as printed, the shipped tick, the kind word and the SHA-256 of the workload file, and the shape the run was given, and no other member. A run with no shape record states the six values of the harness's default at its concurrency of 8, and no digest; a run with the record of the `ebs` members states that record's values and the SHA-256 of its file. A run whose record states `best_fit` or `hold_full` true states that flag among the values: each flag has a row of its own, whose file states that one, so a line that drops one true flag fails at that flag's row.
 #[test]
 fn the_record_of_a_whole_run_holds_the_stated_members() {
+    /// The members of [`EBS`] and `best_fit` true as a shape file holds them, one line with no line feed, and the SHA-256 of those bytes as `sha256sum` gives it.
+    const BEST_FIT: (&str, &str) = (
+        r#"{"read_ops":8,"read_commands":8,"read_ahead":0,"buffer_bytes":262144,"table_depth":16,"metadata_commands":1,"best_fit":true}"#,
+        "73e20f1564ec513ee22d98a715e398792f8a448bba99978e78dd10a776a413c3",
+    );
+    /// The members of [`EBS`] and `hold_full` true, and the SHA-256 of those bytes, likewise.
+    const HOLD_FULL: (&str, &str) = (
+        r#"{"read_ops":8,"read_commands":8,"read_ahead":0,"buffer_bytes":262144,"table_depth":16,"metadata_commands":1,"hold_full":true}"#,
+        "8308e67d86075746cb573a09161d74a5f596c112cc7b348cf9a25d494e40a206",
+    );
     let state = std::path::Path::new("/var/lib/kestrike/batch");
     let default = serde_json::json!({
         "read_ops": 8,
@@ -211,12 +221,35 @@ fn the_record_of_a_whole_run_holds_the_stated_members() {
         "metadata_commands": 1,
         "sha256": EBS_SHA256,
     });
-    let file = super::super::cell::shape::Record::parse(EBS.as_bytes()).unwrap();
+    let best_fit = serde_json::json!({
+        "read_ops": 8,
+        "read_commands": 8,
+        "read_ahead": 0,
+        "buffer_bytes": 262144,
+        "table_depth": 16,
+        "metadata_commands": 1,
+        "best_fit": true,
+        "sha256": BEST_FIT.1,
+    });
+    let hold_full = serde_json::json!({
+        "read_ops": 8,
+        "read_commands": 8,
+        "read_ahead": 0,
+        "buffer_bytes": 262144,
+        "table_depth": 16,
+        "metadata_commands": 1,
+        "hold_full": true,
+        "sha256": HOLD_FULL.1,
+    });
+    let parsed = |file: &str| super::super::cell::shape::Record::parse(file.as_bytes()).unwrap();
+    let (file, best, held) = (parsed(EBS), parsed(BEST_FIT.0), parsed(HOLD_FULL.0));
     for (row, open, named, shape) in [
         (Row::Hit, Opened::Warm, None, &default),
         (Row::Hit, Opened::Warm, Some(&file), &ebs),
         (Row::Fill, Opened::Cold, None, &default),
         (Row::Fill, Opened::Cold, Some(&file), &ebs),
+        (Row::Hit, Opened::Warm, Some(&best), &best_fit),
+        (Row::Fill, Opened::Cold, Some(&held), &hold_full),
     ] {
         let (batch, work) = judged_tests::lines(row);
         // The printed line is spelled as no rebuild from the batch's members spells it, so the record holds the line as printed.

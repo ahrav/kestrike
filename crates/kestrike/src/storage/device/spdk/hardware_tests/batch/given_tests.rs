@@ -28,7 +28,7 @@ use crate::storage::CpuSet;
 const WORKLOAD: &str = include_str!("../cell/fixtures/workload.json");
 const BYTES: u64 = 64 << 20;
 
-/// The members of the product's `ebs` shape as a shape file holds them: one line with no line feed.
+/// The six values of `AttachShape::EBS` as a shape file holds them: one line with no line feed. The shape the product selects for the kind `ebs` also states a `write_join`, `best_fit` and `hold_full`, which this record leaves off.
 pub(super) const EBS: &str = r#"{"read_ops":8,"read_commands":8,"read_ahead":0,"buffer_bytes":262144,"table_depth":16,"metadata_commands":1}"#;
 /// The SHA-256 of the bytes of [`EBS`], as `sha256sum` gives it.
 pub(super) const EBS_SHA256: &str =
