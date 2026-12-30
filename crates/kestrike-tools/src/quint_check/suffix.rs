@@ -577,8 +577,16 @@ const RING_RUNS: &[(&str, Recipe, &str)] = &[
     ("tornRunLandsLate", &[SECOND_LAP, TORN_RUN, &[LOAD_LATE, LAND, "openSuffix", "lose", "recover"]],
      concat!(r#"ev == "recover" and session == 6 and replaced == 0 and not(damage) "#,
              "and recovered.map(r => r.id) == Set(3, 4) and missed == Set(1, 2) and gone == Set()")),
+    ("healedBlockIsRead",
+     &[SECOND_LAP, DAMAGED_RETRY, &["nondet b = stray.oneOf() landStray(b)", "lose", "recover"]],
+     concat!(r#"ev == "recover" and not(damage) and phase == "serving" and recovered.map(r => r.id) == Set(3) "#,
+             "and chain[0].certified == 5 and damagedLsns == Set(4) and blockAt(4).lsn == 4 ",
+             "and not(blockAt(4).damaged)")),
 ];
 
+/// The write of block 4 ends with a made-up completion, its retry's attempt lands unseen and a fault damages that
+/// copy.
+const DAMAGED_RETRY: &[&str] = &[FILL_X, "seal", ABANDON, LAND, "corrupt(0)"];
 const ROOM_WHILE_TURNING: &str = "if (ring == \"turns\") done else origin";
 
 /// The first five mutants weaken the conditions for ring reuse, allowing a late landing to replace a block at or
@@ -607,6 +615,9 @@ const RING_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
     ("lap-block-is-damage", "DamageFromFault", &[SECOND_LAP, TORN_RUN, &["recover"]],
      &[("hole < sfx.certified or lsns(sfx).exists(",
         "hole < sfx.certified or blockAt(hole).session == sfx.session or lsns(sfx).exists(")]),
+    ("load-reads-a-damaged-block", "ClosedEndExact", &[SECOND_LAP, DAMAGED_RETRY, &["lose", "recover"]],
+     &[("blockAt(l).lsn == l and blockAt(l).session == sfx.session and not(blockAt(l).damaged)",
+        "blockAt(l).lsn == l and blockAt(l).session == sfx.session")]),
 ];
 
 /// One command carries blocks 0 and 1. Block 1 lands, block 0 completes, and a fault damages block 0: the load
@@ -644,8 +655,7 @@ const COMPLETED_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
      &[("carried.size() == n, (durable + 1)", "carried.size() >= 1, (durable + 1)")]),
 ];
 /// The free turns behind the second lap. Six of them take a split fill, its seal, the terminal of its two blocks, a
-/// fault, the loss of the host and the load. At eight the search meets a load that `ClosedEndExact` refuses with no
-/// fault of the load: a late landing puts a whole copy over a damaged block, and the ghost keeps the damage.
+/// fault, the loss of the host and the load.
 const COMPLETED_TURNS: usize = 7;
 const COMPLETED_WITNESSES: &[&str] = &["witnessRunTurned"];
 

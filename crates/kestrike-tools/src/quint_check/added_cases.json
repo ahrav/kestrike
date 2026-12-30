@@ -393,13 +393,13 @@
 {"family": "join", "name": "join-coverage-replacement-mutant-generation-write-keeps-the-label", "after": "join-coverage-replacement-mutant-refused-write-acknowledged"},
 {"family": "join", "name": "join-coverage-replacement-mutant-label-compare-admits-any-disk", "after": "join-coverage-replacement-mutant-generation-write-keeps-the-label"},
 {"family": "join", "name": "join-coverage-replacement-mutant-displaced-fill-ignores-coverage", "after": "join-coverage-replacement-mutant-label-compare-admits-any-disk"},
-{"family": "suffix", "name": "suffix-mutant-stray-keeps-the-ring", "after": "suffix-run-tornRunLandsLate-reached"},
+{"family": "suffix", "name": "suffix-mutant-stray-keeps-the-ring", "after": "suffix-run-healedBlockIsRead-reached"},
 {"family": "suffix", "name": "suffix-mutant-reuse-ahead-of-the-publication", "after": "suffix-mutant-stray-keeps-the-ring"},
 {"family": "suffix", "name": "suffix-mutant-completed-lands-later", "after": "suffix-mutant-reuse-ahead-of-the-publication"},
 {"family": "suffix", "name": "suffix-mutant-ended-ring-raises-at-a-publication", "after": "suffix-mutant-completed-lands-later"},
 {"family": "suffix", "name": "suffix-mutant-room-over-a-pending-block", "after": "suffix-mutant-ended-ring-raises-at-a-publication"},
 {"family": "suffix", "name": "suffix-mutant-lap-block-is-damage", "after": "suffix-mutant-room-over-a-pending-block"},
-{"family": "suffix", "name": "suffix-run-lostBlockInsideItsCommand", "after": "suffix-mutant-lap-block-is-damage"},
+{"family": "suffix", "name": "suffix-run-lostBlockInsideItsCommand", "after": "suffix-mutant-load-reads-a-damaged-block"},
 {"family": "suffix", "name": "suffix-run-lostBlockInsideItsCommand-reached", "after": "suffix-run-lostBlockInsideItsCommand"},
 {"family": "suffix", "name": "suffix-replay", "after": "suffix-mutant-terminal-counts-an-uncarried-block"},
 {"family": "suffix", "name": "suffix-run-appenderWrap", "after": "suffix-run-damagedTail-reached"},
@@ -425,6 +425,9 @@
 {"family": "prefix", "name": "prefix-reach-witnessStrayed", "after": "prefix-reach-witnessReused"},
 {"family": "prefix", "name": "prefix-run-reusedBehindSuccess", "after": "prefix-run-unknownLands"},
 {"family": "prefix", "name": "prefix-run-strayedKeepsTheQuarantine", "after": "prefix-run-reusedBehindSuccess"},
-{"family": "prefix", "name": "prefix-mutant-stray-leaves-the-flag", "after": "prefix-mutant-shrink-frees-slot-warm"}
+{"family": "prefix", "name": "prefix-mutant-stray-leaves-the-flag", "after": "prefix-mutant-shrink-frees-slot-warm"},
+{"family": "suffix", "name": "suffix-run-healedBlockIsRead", "after": "suffix-run-tornRunLandsLate-reached"},
+{"family": "suffix", "name": "suffix-run-healedBlockIsRead-reached", "after": "suffix-run-healedBlockIsRead"},
+{"family": "suffix", "name": "suffix-mutant-load-reads-a-damaged-block", "after": "suffix-mutant-lap-block-is-damage"}
 ]
 }

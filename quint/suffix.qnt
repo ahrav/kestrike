@@ -760,13 +760,15 @@ module suffix {
   /// The LSNs of an earlier suffix's required history below its certified end.
   def below(sfx: Suffix): Set[int] = (if (sfx.start > cut) sfx.start else cut).to(sfx.certified - 1)
   /// CLOSED-TAIL: a load takes from each suffix that a later one follows exactly what the load which established its
-  /// end took, and finds no hole below that end; where a fault damaged a block below a certified end, the load is
-  /// refused. A refused load leaves the record's cut and its ancestry, each end in it, as it read them; apart from the
-  /// record, it installs nothing, and it hands on no end.
+  /// end took, and finds no hole below that end; where a block below a certified end stands damaged by a fault, the
+  /// load is refused. A damaged copy that a late landing of the same block replaced is no damaged block. A refused
+  /// load leaves the record's cut and its ancestry, each end in it, as it read them; apart from the record, it
+  /// installs nothing, and it hands on no end.
   val ClosedEndExact = recovering implies ((phase == "refused" implies (cut, suffixes) == damagedRead)
     and (phase == "refused" implies live == Set())
     and (phase == "refused" implies owed == 0)
-    and (if (chain.foldl(false, (hit, sfx) => hit or below(sfx).exists(l => damagedLsns.contains(l)))) phase == "refused"
+    and (if (chain.foldl(false, (hit, sfx) => hit or below(sfx).exists(l => damagedLsns.contains(l) and not(intact(l)))))
+        phase == "refused"
       else suffixes.foldl(true, (ok, sfx) => ok and (sfx.session == last(suffixes).session
         or (not(departed.contains(sfx.session)) and firstInvalid(sfx) == sfx.certified)))))
   /// P6: no two recovered entries own one unit or one key.
