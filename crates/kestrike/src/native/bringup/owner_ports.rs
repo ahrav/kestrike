@@ -131,8 +131,7 @@ impl<'e, 't, S> Raised<'e, 't, S> {
             Ok(risen) => risen,
             Err(unwound) => {
                 if let Some(lcore) = lcore.take().filter(|_| !begun.get()) {
-                    // SAFETY: the unwind left `risen` ahead of this thread's first call of the driver's start, so the
-                    // thread started no port on the lcore.
+                    // SAFETY: `begun` is unset, so this thread has not called the driver's start for any port.
                     unsafe { lcore.release() }
                 }
                 resume_unwind(unwound)
