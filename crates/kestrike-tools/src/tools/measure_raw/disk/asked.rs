@@ -372,7 +372,9 @@ confirmed no shutdown, that a drive is still attached or that a controller reads
 behind a failed initialization, or where it does not read, the drives stay
 bound in the same way and fio_unstopped holds that line. No such line is no proof that a drive stopped.
 FILE of --plugin is refused where it does not hold the version text of the SPDK that the repository
-pins, since those lines are that version's.
+pins, since those lines are that version's. It is refused too where it does not hold the line that
+the repository's patches of SPDK print for a controller kept behind a failed initialization: such a
+plugin was built without the patches.
 A bind or a release has 600 s. One that runs on is left alone: stands reads unknown, running_bind
 holds its process ID, and the command exits 1. These waits can end behind --limit-s. A SIGKILL of the
 command can leave the drive bound with fio or kestrike-bind at work, and docs/agents/tools.md says

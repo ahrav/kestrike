@@ -5062,7 +5062,8 @@ DPDK does not list, give the first `make` in `$work/spdk` the argument
 `--plugin`. The engine loads into the fio that it was built against. The record holds its digest. fio
 loads the open file from which the command took that digest, so an object that looks for a library
 beside its own path (`$ORIGIN`) does not find it; this build needs none. An object that does not hold
-the version text of the pinned SPDK is refused.
+the version text of the pinned SPDK is refused, and so is one that does not hold the line
+`kept: CC.EN or CSTS.RDY reads set` of the repository's patches of SPDK, which was built without them.
 
 ```sh
 bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme1n1=SERIAL \

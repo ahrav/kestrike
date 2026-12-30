@@ -121,7 +121,8 @@ else
 fi
 "##;
 
-const PLUGIN: &str = "an engine of SPDK v25.05.1 git sha1 44b23be";
+const PLUGIN: &str = "an engine of SPDK v25.05.1 git sha1 44b23be: [%s, %u] kept: CC.EN or CSTS.RDY \
+                      reads set behind a failed initialization";
 
 fn seated(label: &str) -> Cell {
     let cell = Cell::new(label);
@@ -1018,7 +1019,8 @@ fn a_plugin_of_another_spdk_than_the_pinned_one_is_refused_ahead_of_any_act() {
     let pinned = install
         .lines()
         .find_map(|line| line.strip_prefix("SPDK_COMMIT="));
-    let stated = PLUGIN.rsplit(' ').next().expect("a commit");
+    let stated = "44b23be";
+    assert!(PLUGIN.contains(&format!("git sha1 {stated}:")));
     assert!(pinned.expect("the pin").starts_with(stated));
     let cell = seated("measure-raw-other-plugin");
     cell.write("plugin.so", "an engine of SPDK v25.09 git sha1 0123abc");
@@ -1027,6 +1029,25 @@ fn a_plugin_of_another_spdk_than_the_pinned_one_is_refused_ahead_of_any_act() {
     let held = "it holds no text \"SPDK v25.05.1 git sha1 44b23be\"";
     assert!(refusal.ends_with(held), "{refusal}");
     assert!(lines(&cell, "order").is_empty() && state_dirs(&cell) == 0);
+}
+
+#[test]
+fn a_plugin_built_without_the_repository_s_patches_is_refused_ahead_of_any_act() {
+    let version = "an engine of SPDK v25.05.1 git sha1 44b23be";
+    let line = "[%s, %u] kept: CC.EN or CSTS.RDY reads set behind a failed initialization";
+    let cell = seated("measure-raw-unpatched-plugin");
+    cell.write("plugin.so", version);
+    let point = format!("{} --condition fresh {COMMON} {POINT}", cell.drive(0));
+    let refusal = ran(&cell, Word::Point, "spdk", &point).expect_err("an unpatched plugin");
+    let held = "it holds no text \"kept: CC.EN or CSTS.RDY reads set\", so it was built without \
+                the repository's patches of SPDK";
+    assert!(refusal.ends_with(held), "{refusal}");
+    assert!(lines(&cell, "order").is_empty() && state_dirs(&cell) == 0);
+    assert!(!cell.at("record").exists());
+    cell.write("plugin.so", &format!("{version}\n{line}\n"));
+    ran(&cell, Word::Point, "spdk", &point).expect("a plugin with both texts is taken");
+    let last = lines(&cell, "order").pop();
+    assert_eq!(last.as_deref(), Some("bind release"));
 }
 
 #[test]

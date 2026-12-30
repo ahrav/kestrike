@@ -40,6 +40,7 @@ const RECORD_MAX_BYTES: u64 = 1 << 20;
 const LOG_ROOM_BYTES: u64 = RECORD_MAX_BYTES + 1;
 const OUTPUT_MAX_BYTES: u64 = 1 << 26;
 const ENGINE: &str = "SPDK v25.05.1 git sha1 44b23be";
+const KEPT: &str = "kept: CC.EN or CSTS.RDY reads set";
 /// A drive may still be writing when none of the `UNSTOPPED` lines appear.
 pub(super) const UNSTOPPED: [&str; 7] = [
     "failed to start",
@@ -48,7 +49,7 @@ pub(super) const UNSTOPPED: [&str; 7] = [
     "Failed to read the CC register",
     "Failed to read the CSTS register",
     "is still attached at shutdown",
-    "kept: CC.EN or CSTS.RDY reads set",
+    KEPT,
 ];
 const REBOOT: &str = "reboot the host ahead of the next bind";
 pub(super) const NOTICES: [&str; 2] = ["owner lock: ", "identity: asked again "];
@@ -422,8 +423,14 @@ impl<'c> Seats<'c> {
         let plugin = input::open_regular(Path::new(&asked.plugin)).map_err(unread)?;
         let plugin_stamp = stamp(&plugin).map_err(unread)?;
         let bytes = input::file(Path::new(&pinned(&plugin)), PLUGIN_MAX_BYTES).map_err(named)?;
-        if !String::from_utf8_lossy(&bytes).contains(ENGINE) {
+        let text = String::from_utf8_lossy(&bytes);
+        if !text.contains(ENGINE) {
             return Err(named(format!("it holds no text {ENGINE:?}")));
+        }
+        if !text.contains(KEPT) {
+            return Err(named(format!(
+                "it holds no text {KEPT:?}, so it was built without the repository's patches of SPDK"
+            )));
         }
         let seats = drives.iter().map(|drive| Seat::of(host, drive));
         Ok(Seats {
