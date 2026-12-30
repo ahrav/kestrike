@@ -32,7 +32,7 @@ const CLASSES: [(u64, u64); 4] = [(8192, 1), (15_743, 1), (241_011, 1), (8076, 1
 /// The device number of the volume's node.
 const NODE: u64 = 66_305;
 
-/// The device's word in the stand-in's receipt and in the file name of its arguments: the name of a descriptor, in the form that `measure-judge fio` admits. The stand-in opens no device, so the name leads to none.
+/// The device's word in the stand-in's receipt and in the file name of its arguments: the name of a descriptor, as `fio-run` hands fio one. The stand-in opens no device, so the name leads to none.
 const WORD: &str = "/proc/self/fd/0/3";
 
 /// How the stand-in's tools end.
@@ -75,7 +75,7 @@ impl StandIn {
         childless: |_| Ok(()),
     };
 
-    /// The stand-in's text, a shell script that takes the tools' words. `fio-run` ends with exit 9 where a name it is to write is not one of a run's own in the state directory, so no other word of a run is opened for writing. It keeps a copy of the run's mark, and writes the job text, the recorded output and a receipt of what it was handed and of [`WORD`], in the form of the tool's own. `fio` ends with exit 9 where its output is not the recorded one or its receipt is not the one `fio-run` wrote, and prints the recorded lines with their changed 90th percentile otherwise. A step of the script that fails ends it with exit 9 as well.
+    /// The stand-in's text, a shell script that takes the tools' words. `fio-run` ends with exit 9 where a name it is to write is not one of a run's own in the state directory, so no other word of a run is opened for writing. It keeps a copy of the run's mark, and writes the job text, the recorded output and a receipt of what it was handed and of [`WORD`], in the form of the tool's own. The tools' judge would refuse that receipt: first for its job text, which is not the one that the workload derives, and behind that for the recorded output, which names `/dev/made` where the receipt names [`WORD`] and is of another workload. The stand-in's `fio` makes none of those checks: it ends with exit 9 where its output is not the recorded one or its receipt is not the one `fio-run` wrote, and prints the recorded lines with their changed 90th percentile otherwise. A step of the script that fails ends it with exit 9 as well.
     fn script(self, dir: &Path) -> String {
         let dir = dir.to_str().expect("a path in UTF-8");
         let dir = dir.replace('\'', r"'\''");
