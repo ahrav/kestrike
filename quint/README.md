@@ -6941,7 +6941,7 @@ Node.js v24.22.3 and Temurin 21.0.12.1. The second row is from a 16-vCPU
 Graviton4 (Neoverse V2) host at eight workers, under the same versions.
 
 Quint hands Apalache a case as one JSON text and Apalache takes at most
-20,000,000 characters. The cases of `coveragePreserve` make about 18.6 million,
+20,000,000 characters. The cases of `coveragePreserve` make about 19.0 million,
 so a case holds one projection and its sources, and `joins.qnt` itself is
 past the bound.
 
