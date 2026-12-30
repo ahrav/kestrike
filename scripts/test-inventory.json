@@ -2474,6 +2474,7 @@
             "host::duties::cover_tests::a_loss_read_while_a_page_job_is_gathered_submits_no_request",
             "host::duties::cover_tests::sixteen_pages_that_acknowledge_64_pairs_of_one_peer_in_one_turn_answer_every_pair",
             "host::duties::cover_tests::sixteen_pages_that_acknowledge_256_pairs_of_one_peer_in_one_turn_answer_every_pair",
+            "host::plan::tests::ring::a_second_session_s_invalidate_of_an_entry_that_is_held_is_answered_behind_the_page_write_that_answers_the_first",
             "host::duties::cover_tests::a_purge_sent_page_by_page_writes_at_most_ten_times_what_its_entries_take_once",
             "host::duties::cover_tests::no_turn_reads_more_than_256_held_rows_behind_its_page_writes",
             "host::duties::cover_tests::sixteen_pages_that_commit_4096_pairs_of_one_peer_answer_every_pair_at_256_a_turn",
