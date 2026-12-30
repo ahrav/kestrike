@@ -4592,8 +4592,11 @@ carries a store error and ended `Exit::Held` pages `hold-store` ([the store hold
 A coverage refusal of none of those classes that carries no store class, `entries.recovery.check` `coverage` or,
 at a fresh activation, `unresolved-page`, on each start in a row, is a fence that ended with a page unfenced:
 reads with no value,
-writes of unknown outcome and a store table that throttles the fence's writes end it the same way, and
-`hold-store` does not fire for it. [RB-store-degraded step 3](RB-store-degraded.md#step-3-verify-the-backlog-drains)
+writes of unknown outcome, a store table that throttles the fence's writes and an earlier owner that goes on writing
+one page end it the same way, and
+`hold-store` does not fire for it. Beside such an owner the start is refused 30 s behind the last page that it fenced
+(`FENCE_SPAN_US`), and the next start of that host fences again: read the earlier owner's host as
+[step 2](#step-2-read-the-owners-recovery-fields) reads an owner. [RB-store-degraded step 3](RB-store-degraded.md#step-3-verify-the-backlog-drains)
 states the write capacity and the read capacity a start asks of the table, and the act.
 
 ## A record that no host can complete on
@@ -5093,7 +5096,11 @@ standby that suspects itself reads `SelfSuspect` ahead of this blocker
   the fence has started: the loop goes on with it, and the record names the standby
   owner once the mark of every displaced host stands.
 - **Timeout:** `{recovery_wait}`.
-- **Deviation:** the row no longer reads `QuorumUnreachable`: record it. For `SelfSuspect` follow the branch below;
+- **Deviation:** the row reads `Unobserved`, or it reads another blocker or none on a document whose `complete.store`,
+  `complete.instances` or `complete.reports` reads false: the document does not judge the premise, and the page does
+  not ring a second time when the row returns. Keep this step open, take the unread source by its own ticket, and read
+  on to the first document in which the three read true. The row no longer reads `QuorumUnreachable` on such a
+  document: record it. For `SelfSuspect` follow the branch below;
   otherwise resume this shard's pass at step 1. If the pass reaches step 2, take its owner-entry read and use
   step 3 for the fields it obtains. A `Protected` row with no blocker is not itself a reading of that entry. The row reads `SelfSuspect`: follow [a host that suspects itself](#a-host-that-suspects-itself). The
   blocker stands past the timeout: go to step Q2.
