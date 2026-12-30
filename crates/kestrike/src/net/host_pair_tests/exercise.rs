@@ -1353,7 +1353,8 @@ fn a_load_ends_at_its_first_put_that_is_not_published_with_that_put_on_one_line(
 /// request would end the first of these as written, and a wait that idled ahead of its first reading
 /// would move the second's clock. The closing line says how the load ended and, in words, whether
 /// the port's DMA stop was proven: a stop that was not proven fails the case whatever the load did, and a
-/// load that failed a PUT, or a fill whose session did not open, fails it behind a proven stop.
+/// load that failed a PUT, or a fill whose session did not open, fails it behind a proven stop. A load
+/// that was written whole fails behind a stop that was not proven as well.
 #[test]
 fn a_load_that_is_asked_to_stop_starts_no_further_put_and_its_closing_line_names_its_last() {
     let third = Ok(Ended::Asked {
@@ -1404,6 +1405,12 @@ fn a_load_that_is_asked_to_stop_starts_no_further_put_and_its_closing_line_names
             Ok(()),
             "fill: every pass published; the port's DMA stop is proven",
             true,
+        ),
+        (
+            Ok(Ended::Written),
+            Err("Timeout".to_owned()),
+            "fill: every pass published; the port's DMA stop is not proven: Timeout",
+            false,
         ),
         (
             third.clone(),
