@@ -1115,10 +1115,10 @@ fn shards(storage: &ValidatedConfig, fills: usize) -> ([usize; SHARDS], [usize; 
 ///
 /// A shard of one link keeps a base bucket for each 7 visible entries at the most and an overflow bucket for
 /// each 14. A shard of two links keeps a base bucket for each 7.5 visible entries at the most and an overflow
-/// bucket for each 56. A chain links an overflow bucket when a key arrives at 14 held pairs and returns it once
-/// a removal empties it, so the buckets in use follow the chains that passed 14 keys while a key of that
-/// arrival still stands, and no key count. A publication that finds the reserve spent is refused `IndexFull`
-/// and changes nothing.
+/// bucket for each 56. A chain links an overflow bucket when a key arrives while every pair of its buckets is
+/// held and returns it once a removal empties it, so the buckets in use follow the chains that filled while a
+/// key of that arrival still stands, and no key count. A publication that finds the reserve spent is refused
+/// `IndexFull` and changes nothing.
 fn shape(depth: usize) -> (Ratio, Ratio) {
     let ratio = |numerator, denominator| Ratio {
         numerator,
