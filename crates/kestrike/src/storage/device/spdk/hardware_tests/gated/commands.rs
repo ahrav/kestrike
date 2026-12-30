@@ -636,46 +636,6 @@ pub(crate) fn counted(pattern: &super::super::cell::pattern::Pattern) -> Pattern
     }
 }
 
-/// What [`shaped`] reads for a command: the workload's admitted bytes, the pattern's acts, the tenure's shape and
-/// what the directory's cut record states of PUTs and fills.
-struct Shaped {
-    workload: Vec<u8>,
-    acts: super::super::cell::pattern::Pattern,
-    shape: Shape,
-    cut: Option<(u32, u64)>,
-}
-
-/// `shaped` reads the workload's admitted bytes and holds them to `workload_sha256`, the digest of the bytes the
-/// command read first. It returns them with the pattern's acts, the tenure's shape and what the directory's cut
-/// record states of PUTs and fills: the shape is the exercise's under the selected device kind's record
-/// ([`sizing::kinded`]) and under the cut record ([`super::cut::shaped`]).
-///
-/// # Errors
-///
-/// The workload's admission, a digest that changed behind its first read, and the refusals of the exercise's
-/// shape, of the kind's record and of the cut record.
-fn shaped(
-    exercise: &Exercise,
-    workload_sha256: &str,
-    cpus: Option<Cpus>,
-) -> Result<Shaped, String> {
-    let workload = commands::admitted_workload(exercise)?;
-    if sha256_of(&workload) != workload_sha256 {
-        return Err(format!(
-            "{}: the workload changed behind its first read",
-            super::super::cell::inputs::Reader::name("WORKLOAD")
-        ));
-    }
-    let (acts, shape) = exercise.shaped(&workload, cpus)?;
-    let (shape, cut) = super::cut::shaped(&exercise.base.state, sizing::kinded(shape)?)?;
-    Ok(Shaped {
-        workload,
-        acts,
-        shape,
-        cut,
-    })
-}
-
 /// `carried` returns the tenure's pattern and its PUT width once the sizing and the storage carry both and the
 /// tenure's arena holds the storage's fills. The pattern is the workload's acts and, beside `streaming`, the
 /// stream's refills that `crash` counts. The width is the PUTs in flight that the sizing plans
@@ -694,7 +654,15 @@ pub(crate) fn carried(
     Ok((pattern, puts))
 }
 
-/// `carrying` returns the pattern and the PUT width of [`carried`], along with the shape used to size both.
+/// `carrying` returns the pattern and the PUT width of [`carried`], along with the shape used to size both. It
+/// reads the workload's admitted bytes and holds them to `workload_sha256`, the digest of the bytes the command
+/// read first. The shape is the exercise's under the selected device kind's record ([`sizing::kinded`]) and under
+/// the cut record ([`super::cut::shaped`]).
+///
+/// # Errors
+///
+/// The workload's admission, a digest that changed behind its first read, the refusals of the exercise's shape,
+/// of the kind's record and of the cut record, and the sizing's refusals.
 fn carrying(
     exercise: &Exercise,
     workload_sha256: &str,
@@ -702,12 +670,15 @@ fn carrying(
     cpus: Option<Cpus>,
 ) -> Result<((Pattern, u32), Shape), String> {
     exercise.supported_under(Composition::Cache { named: None })?;
-    let Shaped {
-        workload,
-        acts,
-        shape,
-        cut,
-    } = shaped(exercise, workload_sha256, cpus)?;
+    let workload = commands::admitted_workload(exercise)?;
+    if sha256_of(&workload) != workload_sha256 {
+        return Err(format!(
+            "{}: the workload changed behind its first read",
+            super::super::cell::inputs::Reader::name("WORKLOAD")
+        ));
+    }
+    let (acts, shape) = exercise.shaped(&workload, cpus)?;
+    let (shape, cut) = super::cut::shaped(&exercise.base.state, sizing::kinded(shape)?)?;
     let base = &exercise.base;
     let width = Workload::parse(&workload)
         .map(|read| read.plan(&base.run, base.bytes, u64::MAX).shape.concurrency)
