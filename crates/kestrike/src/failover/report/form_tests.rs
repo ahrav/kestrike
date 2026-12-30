@@ -1387,6 +1387,141 @@ fn a_schema_16_entry_s_last_24_bytes_are_the_refused_gets_by_six_causes_and_each
     assert_eq!(writer.seal(&state(), &[counted], 0, 0).unwrap(), fifteen);
 }
 
+fn beside(entries: &[VolumeEntry], seconds: &[(u8, u8, u8, VolumeEntry)]) -> Vec<u8> {
+    let id = (host(1), &KEY, [9; 16]);
+    let sealed = sealed_as::<ENTRY_16>(16, id, &state(), entries, (1, 0));
+    let mut body = sealed[..sealed.len() - TAG_LEN].to_vec();
+    body[47] = seconds.len() as u8;
+    for (entry, ranges, index, reading) in seconds {
+        body.extend([*entry, *ranges, *index]);
+        body.extend(&reading.encode_as::<ENTRY_16>().unwrap()[22..]);
+    }
+    let tag = sha256::tag(&ReportKey::derive(&KEY).0, DOMAIN, &body);
+    body.extend_from_slice(&tag);
+    body
+}
+
+fn on_volume(at: usize, shard: u32) -> VolumeEntry {
+    VolumeEntry {
+        shard: Shard::new(shard).unwrap(),
+        ..bare(&format!("vol-{at:04x}"), RecordedRole::Owner)
+    }
+}
+
+#[test]
+fn a_schema_16_report_states_each_second_owner_behind_its_entries_beside_the_volume_of_one() {
+    let entries = [on_volume(0, 1), on_volume(1, 2), on_volume(2, 3)];
+    let reading = |at: usize, shard: u32| VolumeEntry {
+        served: Some(u64::from(shard)),
+        unanswered: Some(0x0201),
+        get_refusals: GetRefusals {
+            followers: Some(9),
+            ..GetRefusals::UNAVAILABLE
+        },
+        ..on_volume(at, shard)
+    };
+    let elsewhere = |shard: u32| reading(9, shard);
+    for (seconds, places) in [
+        (vec![], vec![]),
+        (vec![(1, 2, 1, elsewhere(4))], vec![(1, 4)]),
+        (
+            vec![(0, 2, 1, elsewhere(5)), (2, 2, 1, elsewhere(4))],
+            vec![(0, 5), (2, 4)],
+        ),
+    ] {
+        let bytes = beside(&entries, &seconds);
+        assert_eq!(bytes.len(), 363 + 3 * 725 + seconds.len() * 706);
+        let report = Reader::default().accept(&bytes, key).unwrap();
+        assert_eq!((report.schema, &report.entries[..]), (16, &entries[..]));
+        let expected: Vec<SecondOwner> = (places.iter())
+            .map(|&(entry, shard)| SecondOwner {
+                entry,
+                ranges: 2,
+                index: 1,
+                reading: reading(entry.into(), shard),
+            })
+            .collect();
+        assert_eq!(report.second_owners, expected);
+    }
+}
+
+#[test]
+fn a_reader_refuses_by_name_a_second_owner_that_no_volume_of_two_owners_has() {
+    use SecondOwnerRefusal::{Entry, Index, Order, Ranges, Shard as Taken};
+    let entries = [on_volume(0, 1), on_volume(1, 2), on_volume(2, 3)];
+    let second = |entry: u8, shard: u32| (entry, 2, 1, on_volume(9, shard));
+    let named = |ranges: u8, index: u8| (0, ranges, index, on_volume(9, 4));
+    let read = |entries: &[VolumeEntry], seconds: &[_]| {
+        let accepted = Reader::default().accept(&beside(entries, seconds), key);
+        accepted.map(|report| report.second_owners.len())
+    };
+    assert_eq!(read(&entries, &[second(1, 4), second(2, 5)]), Ok(2));
+    for (seconds, refusal) in [
+        (vec![second(3, 4)], Entry),
+        (vec![second(255, 4)], Entry),
+        (vec![second(1, 4), second(1, 5)], Order),
+        (vec![second(1, 4), second(0, 5)], Order),
+        (vec![named(0, 1)], Ranges),
+        (vec![named(1, 1)], Ranges),
+        (vec![named(3, 1)], Ranges),
+        (vec![named(2, 0)], Index),
+        (vec![named(2, 2)], Index),
+        (vec![second(0, 1)], Taken),
+        (vec![second(0, 3)], Taken),
+        (vec![second(0, 4), second(1, 4)], Taken),
+    ] {
+        let refused = Err(ReportError::SecondOwner(refusal));
+        assert_eq!(read(&entries, &seconds), refused, "{seconds:?}");
+    }
+    assert_eq!(
+        read(&[], &[second(0, 4)]),
+        Err(ReportError::SecondOwner(Entry))
+    );
+    let mut labelled = beside(&entries, &[second(1, 4)]);
+    let role = labelled.len() - TAG_LEN - 706 + 3 + 4;
+    labelled[role] = 200;
+    labelled.truncate(labelled.len() - TAG_LEN);
+    let tag = sha256::tag(&ReportKey::derive(&KEY).0, DOMAIN, &labelled);
+    labelled.extend_from_slice(&tag);
+    let refused = Reader::default().accept(&labelled, key);
+    assert_eq!(refused, Err(ReportError::Flag), "a label of the reading");
+}
+
+#[test]
+fn entries_and_second_owners_are_at_most_128_together_and_an_earlier_schema_s_last_header_byte_is_0()
+ {
+    let entries: Vec<VolumeEntry> = (0..128).map(|at| on_volume(at, 1 + at as u32)).collect();
+    let seconds: Vec<_> = (0..65)
+        .map(|at| (at, 2, 1, on_volume(999, 200 + u32::from(at))))
+        .collect();
+    let read = |volumes: usize, second: usize| {
+        let bytes = beside(&entries[..volumes], &seconds[..second]);
+        let report = Reader::default().accept(&bytes, key);
+        let counts = report.map(|report| (report.entries.len(), report.second_owners.len()));
+        (bytes.len(), counts)
+    };
+    assert_eq!(read(128, 0), (93_163, Ok((128, 0))));
+    assert_eq!(read(127, 1), (93_144, Ok((127, 1))));
+    assert_eq!(read(64, 64), (91_947, Ok((64, 64))));
+    assert_eq!(read(128, 1).1, Err(ReportError::Length));
+    assert_eq!(read(64, 65).1, Err(ReportError::Length));
+    let id = (host(1), &KEY, [9; 16]);
+    let marked = |mut sealed: Vec<u8>, count: u8| {
+        sealed.truncate(sealed.len() - TAG_LEN);
+        assert_eq!(std::mem::replace(&mut sealed[47], count), 0);
+        let tag = sha256::tag(&ReportKey::derive(&KEY).0, DOMAIN, &sealed);
+        sealed.extend_from_slice(&tag);
+        Reader::default().accept(&sealed, key).map(drop)
+    };
+    let one = &entries[..1];
+    let fifteen = sealed_as::<ENTRY_15>(15, id, &state(), one, (1, 0));
+    assert_eq!(marked(fifteen, 1), Err(ReportError::Flag));
+    let nine = sealed_as::<ENTRY_9>(9, id, &state(), one, (1, 0));
+    assert_eq!(marked(nine, 1), Err(ReportError::Flag));
+    let sixteen = sealed_as::<ENTRY_16>(16, id, &state(), one, (1, 0));
+    assert_eq!(marked(sixteen, 1), Err(ReportError::Length));
+}
+
 const FORMER: &str = include_str!("../fixtures/report-schema-9-cases.json");
 const TENTH: &str = include_str!("../fixtures/report-schema-10-cases.json");
 /// The schema 9 and 10 fixture tests use these paths to identify later additions to the entry view.
