@@ -307,7 +307,7 @@ fn a_finished_get_in_a_peer_s_own_place_stays_while_only_another_peer_waits() {
 
 #[test]
 fn drawn_histories_keep_each_peer_s_counts_and_wait_by_them() {
-    let mut totals = [0u64; 6];
+    let mut totals = [0u64; 7];
     for seed in 0..64u64 {
         let mut rng = SplitMix64::new(seed);
         let mut core = placed(2, 1);
@@ -356,6 +356,10 @@ fn drawn_histories_keep_each_peer_s_counts_and_wait_by_them() {
                     let count = |of: u16| live.values().filter(|(_, peer, _)| *peer == of).count();
                     let past: usize = [0, 1].map(|of| count(of).saturating_sub(2)).iter().sum();
                     let place = count(peer) < 2 || past < 1;
+                    let bounded = !place && !repeated;
+                    let before = waiting.len();
+                    waiting.retain(|(of, _), (_, due)| !bounded || *of != peer || *due > now);
+                    totals[6] += (before - waiting.len()) as u64;
                     let waits = waiting.keys().filter(|(of, _)| *of == peer).count() as u32;
                     let room = waits < ending(&core, &bound, &live, peer);
                     let outcome = core.get(by, &asked, now);
@@ -493,4 +497,23 @@ fn a_release_is_due_once_behind_each_end_that_owes_no_error_and_each_tick() {
     assert_eq!(due(&mut core), [true, false], "a CANCEL ends the GET");
     core.tick(4);
     assert_eq!(due(&mut core), [true, false], "a later turn");
+}
+
+#[test]
+fn a_waiting_get_past_its_deadline_gives_its_wait_to_the_next_get() {
+    let mut core = placed(1, 0);
+    reading(&mut core, session(1), 0);
+    let short = Header {
+        remaining_ms: 1,
+        ..get(1, 0, 1)
+    };
+    assert_eq!(core.take_get(session(1), &short, 7), GetOutcome::Waiting);
+    let ask = |core: &mut Core<Chunk>, slot, now_us| {
+        let outcome = core.take_get(session(1), &get(slot, 0, 1), now_us);
+        core.check_indexes();
+        (outcome, core.serve.waiting())
+    };
+    assert_eq!(ask(&mut core, 2, 1_006), (PRESSED, 1));
+    assert_eq!(ask(&mut core, 3, 1_007), (GetOutcome::Waiting, 1));
+    assert!(core.serve.waits_at(PeerId(0), 3));
 }

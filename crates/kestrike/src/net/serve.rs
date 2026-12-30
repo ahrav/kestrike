@@ -1409,7 +1409,7 @@ impl ServeCore {
             Err(Refusal::Stale) => return GetOutcome::Dropped,
             Err(Refusal::Exhausted) => return self.refuse(&ask, Status::CounterExhausted),
             refused @ (Ok(None) | Err(Refusal::Busy | Refusal::Pressure(_))) => {
-                if !matches!(refused, Err(Refusal::Busy)) && self.wait(requests, &ask) {
+                if !matches!(refused, Err(Refusal::Busy)) && self.wait(requests, &ask, now_us) {
                     return GetOutcome::Waiting;
                 }
                 match refused {
@@ -1579,7 +1579,7 @@ impl ServeCore {
         gets
     }
 
-    fn wait<C: Chunk, F>(&mut self, requests: &Requests<C, F>, ask: &Ask) -> bool {
+    fn wait<C: Chunk, F>(&mut self, requests: &Requests<C, F>, ask: &Ask, now_us: u64) -> bool {
         let peer = ask.session.peer;
         let wire = RequestId::from_wire(ask.request);
         let Some(at) = self.cell(peer, wire.slot()) else {
@@ -1594,6 +1594,11 @@ impl ServeCore {
             if kept == wire.generation() {
                 return false;
             }
+        }
+        while let Some((kept, _)) =
+            (self.first_waiting(peer)).filter(|(_, ask)| ask.deadline_us <= now_us)
+        {
+            self.take_waiting(kept);
         }
         debug_assert_eq!(
             self.peer_gets[usize::from(peer.0)],
@@ -1614,17 +1619,22 @@ impl ServeCore {
         true
     }
 
+    fn first_waiting(&self, peer: PeerId) -> Option<(usize, &Ask)> {
+        let at = self.waits.forward(self.waits_end(peer)).next()? as usize;
+        Some((at, self.waiting[at].as_ref()?))
+    }
+
     /// Among eligible GETs, `next_waiting` prefers `peer`'s GETs, then the earliest deadline, then the lowest cell index.
     fn next_waiting(&self, peer: PeerId, now_us: u64) -> Option<(usize, Ask)> {
-        let first = |peer: PeerId| {
-            let at = self.waits.forward(self.waits_end(peer)).next()? as usize;
-            Some((at, self.waiting[at].as_ref()?))
-        };
         let placed = |peer: &PeerId| self.gets < self.read_backed && self.has_place(*peer);
-        let own = first(peer).filter(|(_, ask)| ask.deadline_us <= now_us || placed(&peer));
+        let own = self
+            .first_waiting(peer)
+            .filter(|(_, ask)| ask.deadline_us <= now_us || placed(&peer));
         let next = own.or_else(|| {
             let peers = (0..self.peer_gets.len() as u16).map(PeerId);
-            let others = peers.filter(placed).filter_map(first);
+            let others = peers
+                .filter(placed)
+                .filter_map(|peer| self.first_waiting(peer));
             others.min_by_key(|&(at, ask)| (ask.deadline_us, at))
         });
         next.map(|(at, ask)| (at, *ask))
