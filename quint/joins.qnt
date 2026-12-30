@@ -603,7 +603,8 @@ module coverageReplacement {
 ///   ahead of the commit, and a host that is lost while it waits is the one that gives it up ahead of the loss;
 /// - `succeed` is prefix's learned success. That of a Confirm shows the tenure the record, the suffix's `settle` of a
 ///   Publish that it gave up. `read` and `confirm` run from the submission until the pass's own success is learned;
-/// - `recover` is the suffix's recovery together with prefix's read of the named slot, and it ends each write in flight.
+/// - `recover` is the suffix's recovery together with prefix's read of the named slot. The suffix's attempts in flight
+///   end there; prefix's `pending` and `inflight` stand as they were, and no write of them is applied behind it.
 /// One pass runs in a trace, since the capture leaves `idle` once.
 module passPublication {
   const BOUND: int
@@ -754,18 +755,28 @@ module passPublication {
   /// The store names the pass's capture. Until then it names the record's first checkpoint, which has no entry and the
   /// cut 0.
   val passNamed = pub > 0 and P::namedId == pub
+  /// The INSERT of `r` is whole on the medium at `from` or above, with no hole from the cut on ahead of it in its
+  /// suffix.
+  def journaled(r: S::Mutation, from: int): bool = S::insAt.keys().contains(r.id) and S::insAt.get(r.id) >= from
+    and S::intact(S::insAt.get(r.id)) and not(S::behindHole(r))
   /// - The record's cut and entries are those of the capture that the store names.
   /// - Where the store names the pass's capture, the named slot is the placed one with every unit read back. Until then
   ///   the store does not name the slot that the pass writes.
-  /// - A recovery is warm and holds every member of the named capture that no whole tombstone on the medium excludes and
-  ///   no later incarnation of its key supersedes.
+  /// - A recovery is warm, and it loads exactly the members of the named capture and the entries journaled from its cut
+  ///   on, less those that a whole tombstone on the medium excludes. A tombstone with a hole from the cut on ahead of
+  ///   it in the record's last suffix excludes none, since the load takes that hole for the tail. No term reads what
+  ///   the replay itself reports of an entry that it leaves out.
   val NamedCutGivesOneMembership = {
     val members = if (passNamed) C::st.checkpoint.map(e => sid(e)) else Set()
+    val from = if (passNamed) startCut else 0
     and {
-      S::cut == (if (passNamed) startCut else 0) and S::base.map(r => r.id) == members,
+      S::cut == from and S::base.map(r => r.id) == members,
       if (passNamed) P::named == slot and back == STAGE else P::named != slot,
-      act == "recover" implies (P::recovered == "warm" and members.forall(id =>
-        S::recovered.exists(r => r.id == id) or S::tombstoned(id) or S::supersededIds.contains(id))),
+      act == "recover" implies {
+        val due = S::ever.filter(r => members.contains(r.id) or journaled(r, from))
+        P::recovered == "warm"
+          and S::recovered == due.filter(r => not(S::tombstoned(r.id)) or S::cutBehind(r.id, false))
+      },
     }
   }
   val safety = C::safety and S::safety and P::safety and NamedCutGivesOneMembership
