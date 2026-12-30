@@ -11,7 +11,7 @@ use super::forms::setting;
 #[cfg(target_os = "linux")]
 use super::stepped::Stepped;
 use super::{
-    Case, Command, InputTexts, Mutant, Projection, Refusal, Settings, Traces, forms,
+    Case, CaseFields, Command, InputTexts, Mutant, Projection, Refusal, Settings, Traces, forms,
     projection_cases,
 };
 use crate::classes;
@@ -22,6 +22,9 @@ mod tests;
 
 const BOUND: &str = "12";
 const CONSTANTS: &[(&str, &str)] = &[("BOUND", BOUND)];
+
+/// The searches that declare a deadline of their own, in seconds, in the place of the runner's.
+const LARGER: &[(&str, u64)] = &[("join-pass-publication-safety", 5400)];
 
 type Changes = &'static [(&'static str, &'static str)];
 
@@ -339,9 +342,25 @@ fn projection(row: &Row) -> Projection {
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     let mut cases = Vec::new();
     for row in PROJECTIONS {
-        cases.extend(projection_cases("join", row.name, &projection(row))?);
+        cases.extend(generated(row)?);
     }
     Ok(cases)
+}
+
+/// The cases of `row`'s projection, each search of [`LARGER`] under its own deadline.
+fn generated(row: &Row) -> Result<Vec<Case>, Refusal> {
+    let cases = projection_cases("join", row.name, &projection(row))?;
+    let cases = cases.into_iter().map(|case| {
+        let name = &case.fields().name;
+        let Some(&(_, seconds)) = LARGER.iter().find(|search| search.0 == name) else {
+            return Ok(case);
+        };
+        Case::try_from(CaseFields {
+            deadline: Some(seconds.into()),
+            ..case.fields().clone()
+        })
+    });
+    cases.collect()
 }
 
 fn sources(rows: &[Row]) -> Vec<&'static str> {
@@ -367,8 +386,7 @@ pub(crate) fn projection_module(case: &Case) -> Result<&'static str, Refusal> {
 /// a row whose projection is refused holds none, so that [`stepped`] states nothing of it.
 #[cfg(target_os = "linux")]
 static GENERATED: LazyLock<Vec<(&str, Vec<Case>)>> = LazyLock::new(|| {
-    let cases = |row: &Row| projection_cases("join", row.name, &projection(row));
-    let named = |row: &'static Row| (row.name, cases(row).unwrap_or_default());
+    let named = |row: &'static Row| (row.name, generated(row).unwrap_or_default());
     PROJECTIONS.iter().map(named).collect()
 });
 

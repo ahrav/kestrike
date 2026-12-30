@@ -772,7 +772,7 @@ digest of its own. The fourteen cases of the projection `coverage-replacement` t
 from the recorded rows of `coverage-preserve`, whose prefix they share, under their own bound,
 invariants and replacements, and hold each `case.qnt` to a digest of its own. The seven cases of
 `pass-publication` take theirs in the same way from the recorded rows of `capture-suffix`, whose prefix and
-reduction they share, and the test's table names the twin of each.
+reduction they share, and the safety case has a deadline of its own beside them.
 The preserve family's case takes its
 fields, its argv and the digest of its model copy from the recorded rows of the mutant whose model
 copy it shares and of the run whose recipe it follows, with each text of its replacement behind the

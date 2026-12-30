@@ -220,6 +220,9 @@ fn holds_twin(
     if wanted.depth.is_some() {
         wanted.depth = Some(Depth::from(crate::json::Integer::from(bound + 1)));
     }
+    if name == "join-pass-publication-safety" {
+        wanted.deadline = Some(5400_u64.into());
+    }
     if let Some((old, new)) = replaced {
         wanted.invariant = Some(property.into());
         wanted.mutations = vec![(old.into(), new.into())];
@@ -296,11 +299,10 @@ fn the_replacement_cases_hold_the_recorded_searches_of_coverage_preserve_over_th
     }
 }
 
-/// Each row gives a case of `pass-publication` as its name, the case of `capture-suffix` whose recorded search it
-/// holds, its invariant or witness, its replacement and the SHA-256 of its `case.qnt`.
-const PUBLICATION: [(&str, &str, &str, Replaced, &str); 7] = [
+/// Each row gives a case of `pass-publication` as its name, its invariant or witness, its replacement and the SHA-256 of
+/// its `case.qnt`.
+const PUBLICATION: [(&str, &str, Replaced, &str); 7] = [
     (
-        "safety",
         "safety",
         "safety",
         None,
@@ -308,35 +310,30 @@ const PUBLICATION: [(&str, &str, &str, Replaced, &str); 7] = [
     ),
     (
         "reach-witnessLostBeforeCommit",
-        "reach-witnessLostMidPass",
         "witnessLostBeforeCommit",
         None,
         "be9f932adbaeeaab271bbcfa3b05420417c8791dd82d125b5376fc7a1f62a0ec",
     ),
     (
         "reach-witnessUnknownPublishRecovered",
-        "reach-witnessSavedKept",
         "witnessUnknownPublishRecovered",
         None,
         "5c2c43d4ad215f1fa3c82f845fe55f3a9e0f31807183d7b236a9c3b92665eec7",
     ),
     (
         "reach-witnessLostAfterCommit",
-        "reach-witnessSavedExcluded",
         "witnessLostAfterCommit",
         None,
         "ba590b1b95f00c5c98cb6d7f1450981c0d0cb5156323073e2d936664b686077a",
     ),
     (
         "reach-witnessAppliedBehindLoss",
-        "reach-witnessReuseAfterDurable",
         "witnessAppliedBehindLoss",
         None,
         "0ec9f342679ca31050923512041188f4becf10344224d97359db80464fc81e18",
     ),
     (
         "mutant-publish-before-read-back",
-        "mutant-release-ignores-hold",
         "NamedCutGivesOneMembership",
         Some((
             "pub == 0, back == STAGE, joint(\"submit\"),",
@@ -346,7 +343,6 @@ const PUBLICATION: [(&str, &str, &str, Replaced, &str); 7] = [
     ),
     (
         "mutant-replay-from-earlier-cut",
-        "mutant-pass-published-at-completion",
         "NamedCutGivesOneMembership",
         Some((
             "if (not(commits)) keepS else if (waits) S::publishPass else S::landAsked,",
@@ -369,10 +365,14 @@ fn the_publication_cases_hold_the_recorded_searches_of_capture_suffix_over_their
     ];
     let cases = listed(prefix);
     assert_eq!(cases.len(), PUBLICATION.len());
-    for (case, (name, twin, property, replaced, digest)) in cases.iter().zip(PUBLICATION) {
+    for (case, (name, property, replaced, digest)) in cases.iter().zip(PUBLICATION) {
         assert_eq!(case.fields().name, format!("{prefix}{name}"));
-        let twin = format!("join-capture-suffix-{twin}");
-        holds_twin(case, &twin, 27, property, replaced, &models, digest);
+        let twin = match name.split('-').next().unwrap() {
+            "safety" => "join-capture-suffix-safety",
+            "reach" => "join-capture-suffix-reach-witnessLostMidPass",
+            _ => "join-capture-suffix-mutant-release-ignores-hold",
+        };
+        holds_twin(case, twin, 27, property, replaced, &models, digest);
     }
 }
 
