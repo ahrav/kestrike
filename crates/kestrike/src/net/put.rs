@@ -1040,6 +1040,7 @@ pub(super) struct PutCore<'m> {
     counted_whole: bool,
     /// The units of the uploads made ready since the owner's last maintenance call.
     taken_units: u64,
+    checked_ahead: bool,
     ahead_floor_us: u64,
     ahead_ready: Vec<Place>,
     /// Validated fragments in validation order.
@@ -1246,6 +1247,7 @@ impl<'m> PutCore<'m> {
             ends_seen: 0,
             counted_whole: false,
             taken_units: 0,
+            checked_ahead: false,
             ahead_floor_us: u64::MAX,
             ahead_ready: Vec::with_capacity(config.puts as usize * usize::from(config.ahead != 0)),
             #[cfg(test)]
@@ -1546,6 +1548,7 @@ impl<'m> PutCore<'m> {
             self.grants = GRANTS_AT.get();
         }
         self.turn_ticks = None;
+        self.checked_ahead = false;
         self.awaits_command = false;
         self.lending = !std::mem::take(&mut self.short);
         self.turn = WorkBudget::with_io(0, self.config.commands, self.config.command_bytes);
@@ -4681,6 +4684,7 @@ impl<'m> PutCore<'m> {
         self.wait(table.slot());
         self.owe_ack(table.slot());
         if !put.lends() {
+            self.checked_ahead |= put.ahead.taken();
             return;
         }
         let before = put.counted;
@@ -4690,6 +4694,41 @@ impl<'m> PutCore<'m> {
         if put.counted != before && put.counted == put.consumed {
             self.counted_whole |= put.counted == put.count();
             self.offer(requests, serve, volume, receive, table, now_us);
+        }
+    }
+
+    /// `take_checked` consumes checked fragments in waiting-rank order. A PUT in `Claiming`, `Placing`, or `Filling::Priming` ends the scan before any higher rank.
+    pub(super) fn take_checked<'s, 'a, C, P: Platform, D: Disk>(
+        &mut self,
+        requests: &mut Requests<C, Put<'s, 'a, P>>,
+        serve: &mut ServeCore,
+        volume: &mut Volume<'s, 'a, P, D>,
+        receive: &PacketPool<'a>,
+        now_us: u64,
+    ) {
+        if !std::mem::take(&mut self.checked_ahead) || self.stalled != 0 {
+            return;
+        }
+        let held = (self.next_rank as usize).div_ceil(u64::BITS as usize);
+        let mut from = 0;
+        while let Some(rank) = next_set(&self.ranked_waiting[..held], from) {
+            from = rank + 1;
+            let Some((table, put)) = requests.live_put(self.ranked[rank as usize]) else {
+                continue;
+            };
+            match &put.stage {
+                Some(Stage::Filling(Filling::Ready, _))
+                    if put.consumed < put.base || put.staged =>
+                {
+                    self.observe(put, volume);
+                    self.consume(requests, serve, volume, receive, table, now_us);
+                    self.idle(requests, table);
+                }
+                Some(
+                    Stage::Claiming(..) | Stage::Placing(_) | Stage::Filling(Filling::Priming, _),
+                ) => return,
+                _ => {}
+            }
         }
     }
 
