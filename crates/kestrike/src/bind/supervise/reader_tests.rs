@@ -51,6 +51,7 @@ fn reading(start: Option<Started>, end: Option<Finished>) -> Reading {
         lines: Vec::new(),
         end,
         withdrawal: None,
+        withdrawn_us: None,
         served: false,
     }
 }
@@ -164,10 +165,11 @@ fn the_reader_returns_no_end_for_a_record_that_holds_none() {
 }
 
 /// A tenure that withdrew on a deposing command status leaves that label in its `status` line, and the
-/// reader returns it beside the newest end: the label of the last tenure that withdrew ahead of that end.
-/// It stands beside a later end too, of a start that held no tenure, and a status of the phase `Withdrawn`
-/// behind the newest end is none ahead of it. A reader that took the label from the newest start's lines
-/// alone would return none beside the later end.
+/// reader returns it beside the newest end with the time of that line: the label of the last tenure that
+/// withdrew ahead of that end, and when its shell wrote it. Both stand beside a later end too, of a start that
+/// held no tenure, and a status of the phase `Withdrawn` behind the newest end is none ahead of it. A reader
+/// that took the label from the newest start's lines alone would return none beside the later end, and one that
+/// gave the end's time for the withdrawal's would return 120.
 #[test]
 fn a_tenure_that_withdrew_on_a_deposing_status_leaves_its_label_beside_the_newest_end() {
     let deposed = concat!(
@@ -180,6 +182,7 @@ fn a_tenure_that_withdrew_on_a_deposing_status_leaves_its_label_beside_the_newes
     let whole = Reading {
         phase: Some(Phase::Withdrawn),
         withdrawal: Some(Withdrawal::Conflict),
+        withdrawn_us: Some(110),
         ..reading(
             Some(start(7, 100, 41)),
             Some(end(7, 120, Waited::Exit(5), Some(Ended::Deposed))),
@@ -199,7 +202,10 @@ fn a_tenure_that_withdrew_on_a_deposing_status_leaves_its_label_beside_the_newes
     );
     let later = read(format!("{deposed}{waited}").as_bytes());
     assert_eq!(later.end, Some(end(1130, 1150, Waited::Exit(7), None)));
-    assert_eq!(later.withdrawal, Some(Withdrawal::Conflict));
+    assert_eq!(
+        (later.withdrawal, later.withdrawn_us),
+        (Some(Withdrawal::Conflict), Some(110))
+    );
 
     let behind = concat!(
         "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=run\n",
@@ -207,7 +213,27 @@ fn a_tenure_that_withdrew_on_a_deposing_status_leaves_its_label_beside_the_newes
         "start volume=vol-0a incarnation=1130 at_us=1131 pid=43 started=11 command=run\n",
         "status volume=vol-0a incarnation=1130 at_us=1140 phase=Withdrawn withdrawal=Conflict\n",
     );
-    assert_eq!(read(behind.as_bytes()).withdrawal, None);
+    let behind = read(behind.as_bytes());
+    assert_eq!((behind.withdrawal, behind.withdrawn_us), (None, None));
+}
+
+/// A withdrawn tenure whose cause changed leaves one `status` line a label, and the reader returns the last
+/// label with the time of its own line, 115, where the first label's line reads 110 and the end's 120. A reader
+/// that kept the time of the tenure's first `Withdrawn` status would return 110 beside the later label.
+#[test]
+fn a_withdrawal_s_time_is_that_of_the_line_its_label_stands_on() {
+    let relabelled = concat!(
+        "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=run\n",
+        "status volume=vol-0a incarnation=7 at_us=105 phase=Serving\n",
+        "status volume=vol-0a incarnation=7 at_us=110 phase=Withdrawn withdrawal=Conflict\n",
+        "status volume=vol-0a incarnation=7 at_us=115 phase=Withdrawn withdrawal=Report\n",
+        "end volume=vol-0a incarnation=7 at_us=120 exit=3 label=rerun\n",
+    );
+    let found = read(relabelled.as_bytes());
+    assert_eq!(
+        (found.withdrawal, found.withdrawn_us),
+        (Some(Withdrawal::Report), Some(115))
+    );
 }
 
 /// A status of the phase `Withdrawn` that carried no entry leaves a `status` line with no label, and the
@@ -225,6 +251,7 @@ fn a_withdrawn_status_that_carried_no_entry_leaves_no_label_beside_the_newest_en
     let found = read(unlabelled.as_bytes());
     let deposed = Some(end(7, 120, Waited::Exit(5), Some(Ended::Deposed)));
     assert_eq!((found.end, found.withdrawal), (deposed.clone(), None));
+    assert_eq!(found.withdrawn_us, None, "no label, so no time of one");
     assert_eq!(found.phase, Some(Phase::Withdrawn));
 
     let labelled = concat!(
@@ -233,9 +260,13 @@ fn a_withdrawn_status_that_carried_no_entry_leaves_no_label_beside_the_newest_en
         "end volume=vol-0a incarnation=3 at_us=70 exit=5 label=deposed\n",
     );
     let earlier = read(labelled.as_bytes());
-    assert_eq!(earlier.withdrawal, Some(Withdrawal::PreemptAborted));
+    assert_eq!(
+        (earlier.withdrawal, earlier.withdrawn_us),
+        (Some(Withdrawal::PreemptAborted), Some(60))
+    );
     let both = read(format!("{labelled}{unlabelled}").as_bytes());
     assert_eq!((both.end, both.withdrawal), (deposed, None));
+    assert_eq!(both.withdrawn_us, None);
 }
 
 /// The reader returns the kept lines of the newest start alone, oldest first: a line of an earlier start is

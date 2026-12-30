@@ -151,6 +151,9 @@ pub struct Reading {
     /// label of the last tenure that withdrew ahead of that end. `None` where no tenure withdrew ahead of it,
     /// where that status carried no label, and for a record with no end.
     pub withdrawal: Option<Withdrawal>,
+    /// The boot clock's reading, in microseconds, of the `status` line that `withdrawal` is the label of: the
+    /// time at which the shell wrote that tenure's withdrawal under that label. `None` where `withdrawal` is.
+    pub withdrawn_us: Option<u64>,
     /// Whether a start behind the newest end reached the phase `Serving`: a `status` line of that phase
     /// stands behind that start and names it. A record with no end reads the same of its starts.
     pub served: bool,
@@ -253,10 +256,12 @@ pub fn read(record: &[u8]) -> Reading {
         lines: Vec::new(),
         end: None,
         withdrawal: None,
+        withdrawn_us: None,
         served: false,
     };
     let mut kept = VecDeque::with_capacity(KEPT_LINES);
-    // The label of the last tenure that withdrew so far, and whether a start stands behind the last end.
+    // The label of the last tenure that withdrew so far with the time of its line, and whether a start stands
+    // behind the last end.
     let (mut withdrew, mut restarted) = (None, true);
     for (kind, head, own) in whole(record) {
         // A line whose three fields do not read is passed over.
@@ -279,7 +284,7 @@ pub fn read(record: &[u8]) -> Reading {
                     reading.phase = Some(phase);
                     reading.served |= restarted && phase == Phase::Serving;
                     if phase == Phase::Withdrawn {
-                        withdrew = withdrawal;
+                        withdrew = withdrawal.map(|label| (label, head.at_us));
                     }
                 }
             }
@@ -299,7 +304,7 @@ pub fn read(record: &[u8]) -> Reading {
                 if let Some(end) = finished(&head, own) {
                     reading.custody &= !names_start;
                     reading.end = Some(end);
-                    reading.withdrawal = withdrew;
+                    (reading.withdrawal, reading.withdrawn_us) = withdrew.unzip();
                     (reading.served, restarted) = (false, false);
                 }
             }

@@ -2207,7 +2207,68 @@ fn an_exit_hands_over_the_closing_status_the_cell_refused_and_the_next_child_sta
             );
             let reading = newest(&stage.state).unwrap();
             assert_eq!(reading.withdrawal, Some(Withdrawal::Conflict));
+            assert_eq!(
+                reading.withdrawn_us,
+                Some(at_us(&record[3])),
+                "the withdrawal's time is the time of its own status line: {record:#?}"
+            );
             assert_eq!((reading.phase, reading.served), (None, false));
+        },
+    );
+}
+
+/// A `status` line states a withdrawal label for the phase `Withdrawn` alone, and only where the status's
+/// volume entry holds one: a child writes a `Withdrawn` status that carries no entry, then a `Closing` status
+/// whose entry holds the label of a withdrawal, and exits. The record's two lines state their phases and no
+/// label, and the reader returns no label and no time beside the end. A shell that wrote an entry's label under
+/// every phase would write it on the `Closing` line, and one that wrote a word for an absent label would leave
+/// no line that reads `phase=Withdrawn` alone.
+#[test]
+fn a_status_that_carries_no_withdrawal_and_one_of_another_phase_leave_lines_with_no_label() {
+    exact_child::run(
+        "bind::supervise::tests::a_status_that_carries_no_withdrawal_and_one_of_another_phase_leave_lines_with_no_label",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-unlabelled");
+            let cell = StatusCell::default();
+            let closing = |incarnation: Incarnation| {
+                let entry = VolumeEntry {
+                    serving: Some(serving::State::Withdrawn),
+                    withdrawal: Some(Withdrawal::Conflict),
+                    ..bare("vol-0a", RecordedRole::Owner)
+                };
+                Status {
+                    entry: Some(entry),
+                    ..status(incarnation, Phase::Closing, None)
+                }
+            };
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                let mut frames = tenure(incarnation, ended);
+                frames.push(("bare", status(incarnation, Phase::Withdrawn, None)));
+                frames.push(("closing", closing(incarnation)));
+                frames
+            };
+            let first = "f=starting,f=serving,f=bare,f=closing,b,x=5";
+            let (ended, said) = staged(&stage, &[first, "serve"], &cell, &laid, |stage| {
+                until("the second start", || stage.starts().get(1).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let told = [
+                "start 1",
+                "status 1 phase=Starting",
+                "status 1 phase=Serving",
+                "status 1 phase=Withdrawn",
+                "status 1 phase=Closing",
+                "counts 1 reports_late=none",
+                "end 1 exit=5 label=deposed",
+                "start 2",
+                "counts 2 reports_late=none",
+                "end 2 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
+            let reading = newest(&stage.state).unwrap();
+            assert_eq!((reading.withdrawal, reading.withdrawn_us), (None, None));
         },
     );
 }
