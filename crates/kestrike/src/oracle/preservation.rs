@@ -243,7 +243,9 @@ fn among(set: &[&Row], row: &Row) -> bool {
 }
 
 /// When the last `fact` row of captured `entry`'s key and label ahead of
-/// `activation` was recorded.
+/// `activation` was recorded. The row is taken by its key, its label and its
+/// place: this holds neither its hypothesis and device profile nor whether
+/// the recovery ledger would count it.
 ///
 /// An exclusion stays true once it is true, whatever other effect was open,
 /// whatever binding stands beside it and on whichever side of the
@@ -287,7 +289,9 @@ fn unanswered<'r>(live: &[&'r Row], entry: &Row, at: Ordinal) -> Vec<&'r Row> {
 /// settles those invoked ahead of it that can take hold only below the tenure
 /// whose fence it was read behind, the first one activated behind it. One
 /// that may take hold there or above may have removed the entry behind the
-/// read, so its row stays.
+/// read, so its row stays. A publication of another label whose own clock
+/// sample cannot fit the clock of its fill's tenure still counts here as one
+/// that may have removed the entry.
 fn bound(
     rows: &[&Row],
     live: &[&Row],

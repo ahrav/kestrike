@@ -1682,6 +1682,9 @@ enum Step {
     Published(Label),
     /// The same, with a deadline that had passed ahead of it.
     PublishedLapsed(Label),
+    /// A timed-out publication of a label of the key, as recovery evidence
+    /// and no live request.
+    PublishedInEvidence(Label),
     Excluded(Label),
     ExcludedFrozen,
     Bound,
@@ -1698,7 +1701,8 @@ enum Step {
 }
 
 /// A fact row of a captured entry decides it under an unanswered invalidation
-/// of its key, where both stand ahead of the activation. An exclusion on
+/// of its key, where the row and the invalidation's invocation stand ahead of
+/// the activation. An exclusion on
 /// either side of the invalidation takes the entry out of the members, and a
 /// restore of it fails, as does a hit of it, unless a live publication or
 /// replacement of its key and label may take hold in that very tenure and was
@@ -1709,8 +1713,9 @@ enum Step {
 /// behind the activation or on another label, with both facts and neither
 /// that restore nor that hit, and with a binding beside another unanswered
 /// effect that may have removed the entry or may still remove it. A further
-/// invalidation that cannot cover the entry, and a replacement whose deadline
-/// had passed, leave the binding to decide.
+/// invalidation that cannot cover the entry, a replacement whose deadline had
+/// passed and one that stands as recovery evidence with no live request leave
+/// the binding to decide.
 ///
 /// Another entry is captured ahead in every case, under a cancelled
 /// invalidation. An exclusion takes it out beside a timed-out publication of
@@ -1731,7 +1736,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
     let (excluded, bound) = (DurableFact::RecoveryExclusion, DurableFact::Binding);
     // The members, the served and the excused, or the violated rule, or `None` for an unknown exclusion.
     type Expected = Result<(u32, u32, usize), Option<&'static str>>;
-    let cases: [(&[Step], Expected); 29] = [
+    let cases: [(&[Step], Expected); 30] = [
         (
             &[Invalidated, Excluded(A), Activated, Missed],
             Ok((0, 0, 0)),
@@ -1854,6 +1859,16 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
         ),
         (
             &[
+                Invalidated,
+                PublishedInEvidence(B),
+                Bound,
+                Activated,
+                Missed,
+            ],
+            Err(Some(unserved)),
+        ),
+        (
+            &[
                 InvokedByClient,
                 Bound,
                 Activated,
@@ -1919,7 +1934,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
             s.close(open, Some(timed_out));
             s.fact(RECOVERED, J, C, excluded);
         }
-        let (mut invoked, mut shown) = (None, None);
+        let (mut invoked, mut shown, mut evidence) = (None, None, None);
         for &step in steps {
             match step {
                 OtherBound => {}
@@ -1955,6 +1970,10 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
                     let open = s.begin_publish(K, label, BODY, lapsed);
                     s.close(open, Some(timed_out));
                 }
+                PublishedInEvidence(label) => {
+                    let open = s.begin_publish(K, label, BODY, None);
+                    evidence = Some(s.close(open, Some(timed_out)));
+                }
                 Excluded(label) => s.fact(RECOVERED, K, label, excluded),
                 ExcludedFrozen => s.exclusion(RECOVERED, K, A, 1),
                 Bound => s.fact(RECOVERED, K, A, bound),
@@ -1982,7 +2001,12 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
                 }
             }
         }
-        let history = s.finish();
+        // Every row of a publication in evidence, its fill among them, stands under the recovery hypothesis.
+        let history = edited(&s.finish(), |rows| {
+            for row in rows.iter_mut().filter(|row| Some(row.op) == evidence) {
+                row.evidence = Evidence::Abstract(RECOVERED);
+            }
+        });
         let verdict = check(&history);
         assert!(
             matches!(verdict, Verdict::Pass(_)),
