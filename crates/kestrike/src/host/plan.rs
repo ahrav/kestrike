@@ -71,7 +71,7 @@
 //!   cap, so no plan a layout fits refuses a load for either count. An equal layout does not show that a warm
 //!   load installs: the text of [`Plan::vet`] names the limits it leaves to the load.
 //!
-//! The recovery's I/O share is the whole host's, for a host of one owner. The storage is sized for a base page of
+//! The storage is sized for a base page of
 //! 4 KiB, and on a host of another page size the storage's initialization refuses. The plan rounds its metadata
 //! prefix up to four units of 4 KiB, the root's largest unit, so the prefix is a whole number of blocks for an
 //! atomic persistence unit of 4, 8 or 16 KiB, and for sealed metadata, whose blocks are 4 KiB. An atomic unit
@@ -173,12 +173,14 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::time::Duration;
 
 use super::config::Config;
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use super::duties::{Ahead, blocks_let_in, publish_ahead_due};
 use super::duties::{Composes, Filed, Periods};
 use super::incarnation::{PassShape, Serving};
 use super::inputs::Inputs;
 use super::lane::Plane;
 use super::supervise::{SPACED_NAME, spaced_of};
-use crate::bind::{NvmeBinding, identity_reach};
+use crate::bind::{NvmeBinding, identity_reach, share};
 use crate::failover::bounds::Bounds;
 use crate::failover::identity::Split;
 use crate::failover::planned::Deadline;
@@ -235,6 +237,7 @@ const RESERVATIONS: [&str; 1] = ["registrant_max"];
 const WIRE: [&str; 2] = ["port", "client"];
 /// The key the endpoint's peers are counted from, a peer for each `client.<n>`.
 const CLIENTS: [&str; 1] = ["client"];
+const OWNERS: [&str; 1] = ["owners"];
 
 /// The inclusive metadata length cap of an object.
 const METADATA_CAP: usize = 64;
@@ -243,16 +246,16 @@ const OBJECT_LIMIT: u64 = EXTENT_PAYLOAD - METADATA_CAP as u64;
 const EXTENTS: usize = (OBJECT_LIMIT + METADATA_CAP as u64).div_ceil(EXTENT_PAYLOAD) as usize;
 const _: () = assert!(EXTENTS == 1);
 /// The minimum delta layout uses [`SUFFIX_SMALL`].
-const JOURNAL_MIN: u64 =
+pub(crate) const JOURNAL_MIN: u64 =
     2 * (SUFFIX_SMALL.step + SUFFIX_SMALL.margin) + SUFFIX_SMALL.limits.uncertified;
 /// The minimum delta region size in blocks for [`SUFFIX`].
 const SUFFIX_REGION: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncertified;
 /// The changes of one tenure that the delta region is sized for, for each key of the configuration. Under [`SUFFIX`] a
 /// block is sealed at the poll behind its first record, so one client's changes behind the suffix's opening take
 /// a block each.
-const CHANGES_A_KEY: u64 = 4;
+pub(crate) const CHANGES_A_KEY: u64 = 4;
 /// [`Plan::recorded`] accepts `JOURNAL_MAX` when that delta-block limit reproduces the recorded layout.
-const JOURNAL_MAX: u64 = 16_384;
+pub(crate) const JOURNAL_MAX: u64 = 16_384;
 /// [`Plan::recorded`] accepts `JOURNAL_LONG` on every device kind when that delta-block limit reproduces the
 /// recorded layout.
 const JOURNAL_LONG: u64 = 65_536;
@@ -351,7 +354,7 @@ const ONE_LINK: usize = 14_336;
 /// that the view keeps from data use. [`receive`] gives the pool's count.
 const RECEIVE: (u32, u32) = (1024, 600);
 /// Checkpoint slots of the volume's layout, one above the format's least.
-const SLOTS: u64 = 4;
+pub(crate) const SLOTS: u64 = 4;
 /// The capture policy's time ceiling, in nanoseconds of the turn clock.
 const CAPTURE_CEILING_NS: u64 = 60_000_000_000;
 /// Each checkpoint unit in a capture pass consumes two I/O units of the recovery I/O share.
@@ -451,7 +454,7 @@ pub(super) const SUFFIX_SMALL: SuffixBounds = SuffixBounds {
 /// `AttachShape::suffix_queue`. With `step = uncertified` and `margin = uncertified / 2`, `suffix_bounds` returns
 /// the row when `held <= region`, with `held = 2 * (step + margin) + uncertified` evaluated using saturating `u64`
 /// arithmetic. Every result carries `flush_ns` and `rest_ns`.
-fn suffix_bounds(
+pub(crate) fn suffix_bounds(
     (flush_ns, rest_ns): (u32, u32),
     (uncertified, queue, gathered): (u64, usize, u64),
     region: u64,
@@ -526,6 +529,17 @@ fn refused(keys: &'static [&'static str]) -> impl Fn(String) -> Refused {
     move |refusal| Refused { keys, refusal }
 }
 
+fn counted(mapped: Option<&NvmeBinding>, owners: u8) -> Result<(), Refused> {
+    let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
+    let most = AttachShape::owners_most(kind);
+    if owners <= most {
+        return Ok(());
+    }
+    Err(refused(&OWNERS)(format!(
+        "{owners} owners pass the {most} that share one device of kind `{kind}`"
+    )))
+}
+
 /// Returns the calling thread's permitted CPUs other than the returned CPU, and that CPU. The returned CPU is the
 /// one the thread runs on where its number is below the native environment's core limit, and the thread's lowest
 /// permitted CPU below the limit otherwise.
@@ -587,7 +601,7 @@ fn layout(keys: u64, largest: u64, spare: u32, most: u64) -> Result<Layout, Stri
 /// open owes, which the duties count as the byte trigger, and where a roll asks its start. The duties feed the
 /// byte trigger no changed
 /// bytes, so it stands at its type's bound.
-fn capture(slots: usize, (paced, pressed): (u64, u64)) -> CaptureConfig {
+pub(crate) fn capture(slots: usize, (paced, pressed): (u64, u64)) -> CaptureConfig {
     CaptureConfig {
         n_max: slots,
         slot_bound: slots,
@@ -631,11 +645,12 @@ fn warm_windows(buffer_bytes: u32) -> usize {
 /// The recovery limits of a volume of `slots` slots and `payload` payload units, on `cpus`: room for the charges
 /// of the warm load's [`warm_windows`] of `buffer_bytes` each, and for its guard, which holds a bit for each slot and
 /// each payload unit in words of 64.
-fn recovery(
+pub(crate) fn recovery(
     cpus: CpuSet,
     slots: usize,
     payload: usize,
     (buffer_bytes, share): (u32, u64),
+    owners: u8,
 ) -> Result<RecoveryLimits, String> {
     let guard = (slots.div_ceil(64).checked_add(payload.div_ceil(64)))
         .and_then(|words| words.checked_mul(8));
@@ -654,9 +669,9 @@ fn recovery(
         output_bytes,
         adopt: jobs,
         io: HostShare {
-            bytes: share,
+            bytes: share.saturating_mul(u64::from(owners)),
             interval: 1_000_000,
-            owners: 1,
+            owners: u32::from(owners),
         },
     })
 }
@@ -918,6 +933,12 @@ pub(super) fn lowered(
     Ok(Requests::of(shaped, clients)?.counted(config))
 }
 
+/// The work of one turn's maintenance call of an owner over `storage`: the storage's least, which is never
+/// zero, times `multiple`, the count a shape states for its kind ([`Shaped::maintain`]).
+pub(crate) fn maintain_work<P: Platform>(storage: &Storage<P>, multiple: u32) -> usize {
+    (storage.maintain_minimum()).saturating_mul(multiple as usize)
+}
+
 /// `config` with the maintenance watermarks of an owner whose PUT cap is `puts`, over `keys` keys, validated.
 ///
 /// The low-unit mark is the structural floor the storage states for that cap and that allowance, found by the
@@ -927,7 +948,7 @@ pub(super) fn lowered(
 /// The retired allowance holds `rest.units` above the greater of the PUT cap's charge and the charge of the
 /// REMOVE records of two log commands of `gathered` blocks each. The free-slot floor is the greater of the spare
 /// slots, `config.volume.slot_count - keys`, and the kind's share of the slots with `rest.slots` above it.
-fn watermarked(
+pub(crate) fn watermarked(
     mut config: StorageConfig,
     (keys, above): (usize, usize),
     (requests, puts): (u32, (u32, u32)),
@@ -1096,7 +1117,7 @@ pub struct Plan {
     hugepages: PathBuf,
     /// Whether the configuration puts its host on the no-IOMMU allowlist, for the dataplane's DMA policy.
     no_iommu: bool,
-    owner: OwnerConfig,
+    pub(crate) owner: OwnerConfig,
     /// The capture policy's configuration, which the policy's constructor judged on an unspent budget of the
     /// start's size.
     capture: CaptureConfig,
@@ -1111,6 +1132,8 @@ pub struct Plan {
     suffix: SuffixBounds,
     /// The slots one walk turn of a capture pass visits.
     walk_slots: u32,
+    /// The interval between the units of a pass that nothing waits for, 0 where it is the paced one.
+    spread_unit_ns: u64,
     rest: Rest,
     keeps: bool,
     /// The tuple stores delta-block limits: the selected limit first, then the limits the device kind admits for
@@ -1165,6 +1188,54 @@ impl Plan {
         Self::of(config, recovery, mapped)
     }
 
+    pub fn of_owner(
+        config: &Config,
+        recovery: CpuSet,
+        mapped: Option<&NvmeBinding>,
+        index: u8,
+    ) -> Result<Self, Refused> {
+        let owners = config.owners;
+        counted(mapped, owners)?;
+        let Some(own) = config.owner(index) else {
+            return Err(refused(&OWNERS)(format!(
+                "owner {index} is none of the {owners} owners, or its endpoint number passes 32 bits"
+            )));
+        };
+        if owners == 1 {
+            return Self::starting(&own, recovery, mapped);
+        }
+        let range = Split::new(owners, index)
+            .zip(mapped)
+            .and_then(|(split, drive)| {
+                let volume = split.name(&drive.volume)?;
+                Some(NvmeBinding {
+                    volume,
+                    ..drive.clone()
+                })
+            });
+        let Some(range) = range else {
+            return Err(refused(&OWNERS)(format!(
+                "the mapped entry names no drive that splits into {owners} ranges: a drive of several owners \
+                 is named `vol-` and 15 digits, and its count is 2 to {}",
+                Split::MOST
+            )));
+        };
+        Self::takes_stated(&own, Some(&range))?;
+        Self::of_range(&own, recovery, &range)
+    }
+
+    fn whole(config: &Config, mapped: Option<&NvmeBinding>) -> Result<(), Refused> {
+        let owners = config.owners;
+        counted(mapped, owners)?;
+        if owners != 1 {
+            return Err(refused(&OWNERS)(format!(
+                "{owners} owners share the device, each over a range of its own, and this plan is one \
+                 owner's over the whole device"
+            )));
+        }
+        Ok(())
+    }
+
     /// Returns the plan of `config` for a volume whose record holds the layout `recorded`. The plan uses the
     /// delta-block limit under which `config` lays out `recorded`.
     ///
@@ -1180,6 +1251,7 @@ impl Plan {
         recorded: &Layout,
     ) -> Result<Self, Refused> {
         Self::takes_stated(config, mapped)?;
+        Self::whole(config, mapped)?;
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
         let stated = (Form::admitted(AttachShape::delta_region(kind)).into_iter())
             .find(|form| Self::laid(config, *form).as_ref() == Some(recorded));
@@ -1230,6 +1302,15 @@ impl Plan {
     ///   commands, in the plan's words.
     /// - The wire's keys for a port or a client address [`Wire::new`] refuses.
     pub fn of(
+        config: &Config,
+        recovery: CpuSet,
+        mapped: Option<&NvmeBinding>,
+    ) -> Result<Self, Refused> {
+        Self::whole(config, mapped)?;
+        Self::sized(config, recovery, mapped)
+    }
+
+    fn sized(
         config: &Config,
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
@@ -1302,6 +1383,7 @@ impl Plan {
             extents: 1,
             open_writes: OPEN_WRITES,
             free_slots,
+            owners: u16::from(config.owners),
             ..HostGrant::planned(kind)
         };
         let driver = DriverGrant::expected(kind, report);
@@ -1314,6 +1396,7 @@ impl Plan {
         })?;
         let walk_slots = AttachShape::walk_slots(kind);
         let pass = AttachShape::pass_share_stated(kind, config.volume_bytes_per_sec);
+        let spread_unit_ns = AttachShape::pass_spread(kind).map_or(0, unit_ns);
         let payload_parts = mapped.map_or(1, |entry| AttachShape::payload_parts(entry.kind));
         let sizing = refused(&SIZING);
         let typed = |keys: &'static [&'static str], words: &str| refused(keys)(words.to_owned());
@@ -1419,8 +1502,14 @@ impl Plan {
             nodes: node_zero(),
             // `watermarked` sets the watermarks, from figures the validated configuration states.
             maintenance: None,
-            recovery: self::recovery(recovery, slots, payload, (shape.buffer_bytes, pass.0))
-                .map_err(&sizing)?,
+            recovery: self::recovery(
+                recovery,
+                slots,
+                payload,
+                (shape.buffer_bytes, pass.0),
+                config.owners,
+            )
+            .map_err(&sizing)?,
         };
         let storage = StorageConfig {
             page_size: 4096,
@@ -1544,6 +1633,7 @@ impl Plan {
             checks,
             suffix,
             walk_slots,
+            spread_unit_ns,
             rest,
             keeps,
             region: (form, Form::admitted(AttachShape::delta_region(kind))),
@@ -1583,6 +1673,15 @@ impl Plan {
                 mapped.kind, mapped.volume
             )));
         };
+        let owners = config.owners;
+        counted(Some(mapped), owners)?;
+        if split.count() != owners {
+            return Err(refused(&OWNERS)(format!(
+                "range {} of {} stands under an `owners` of {owners}, and a range's count is that key's",
+                split.index(),
+                split.count()
+            )));
+        }
         let Some((base, length)) = split.span(mapped.capacity) else {
             return Err(refused(&VOLUME)(format!(
                 "a drive of {} bytes leaves one of {} ranges no whole GiB",
@@ -1600,13 +1699,20 @@ impl Plan {
                 mapped.capacity
             )));
         }
-        let mut planned = Self::of(config, recovery, Some(mapped))?;
+        let mut planned = Self::sized(config, recovery, Some(mapped))?;
         planned.range = Some((split, Slice { base, length }));
         Ok(planned)
     }
 
     pub fn range(&self) -> Option<Split> {
         self.range.map(|(split, _)| split)
+    }
+
+    pub fn permitted(&self, process: &[u32]) -> Vec<u32> {
+        self.range().map_or_else(
+            || process.to_vec(),
+            |range| share(process, range.count(), range.index()),
+        )
     }
 
     pub fn local(&self) -> bool {
@@ -1694,6 +1800,10 @@ impl Plan {
         self.budgets
     }
 
+    pub fn recovery_share(&self) -> HostShare {
+        self.storage.volume().recovery.io
+    }
+
     /// For attach kinds that keep tails, the tuple gives the kept-bytes table capacity followed by the volume
     /// slot count.
     pub fn kept_tails(&self) -> Option<(usize, usize)> {
@@ -1766,6 +1876,26 @@ impl Plan {
         })
     }
 
+    pub fn body_checks_apart(
+        &self,
+        owner: Option<u32>,
+        node_of: impl Fn(u32) -> Option<u32>,
+    ) -> Option<String> {
+        let owner = owner?;
+        let node = |cpu: usize| node_of(u32::try_from(cpu).ok()?);
+        let apart = self.checks.cpus.iter().filter_map(|cpu| {
+            let other = node(*cpu).filter(|other| *other != owner)?;
+            Some(format!("CPU {cpu} of node {other}"))
+        });
+        let apart: Vec<String> = apart.collect();
+        (!apart.is_empty()).then(|| {
+            format!(
+                "body checks: the owner's thread stands on node {owner}, and its checks on {}",
+                apart.join(", ")
+            )
+        })
+    }
+
     pub fn body_checkers(&self) -> usize {
         self.checks.asked
     }
@@ -1820,6 +1950,7 @@ impl Plan {
             walk_slots: self.walk_slots,
             defer_blocks: delta_blocks(&self.layout) / SLOTS,
             stated_blocks: self.stated_blocks_a_second(),
+            spread_unit_ns: self.spread_unit_ns,
         };
         Serving {
             plane: Some(plane),
@@ -1849,8 +1980,7 @@ impl Plan {
         match storage.floor_terms().and_then(|terms| terms.marks) {
             None => Err("the storage answers no maintenance watermarks".to_owned()),
             marks if marks == planned => Ok(OwnerConfig {
-                maintain_work: (storage.maintain_minimum())
-                    .saturating_mul(self.shaped.maintain as usize),
+                maintain_work: maintain_work(storage, self.shaped.maintain),
                 ..self.owner
             }),
             marks => Err(format!(
@@ -1865,6 +1995,18 @@ impl Plan {
     }
 
     pub fn inputs<P: Platform>(
+        &self,
+        shard: Shard,
+        holder: Holder,
+        places: (&Storage<P>, Option<&NvmeBinding>),
+    ) -> Option<Inputs> {
+        let later = self.range().is_some_and(|range| range.index() > 0);
+        (!later)
+            .then(|| self.unheaded(shard, holder, places))
+            .flatten()
+    }
+
+    pub(super) fn unheaded<P: Platform>(
         &self,
         shard: Shard,
         holder: Holder,
@@ -2353,9 +2495,14 @@ pub mod sizing;
 
 #[cfg(test)]
 #[path = "plan_tests.rs"]
-pub(super) mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
-pub(crate) use tests::{planned_shape, start_refusal};
+pub(crate) use tests::{
+    cpus, planned_pace, planned_shape, planned_suffix, shared_by, start_refusal,
+};
+#[cfg(test)]
+#[path = "plan_owners_tests.rs"]
+mod owners_tests;
 #[cfg(test)]
 #[path = "plan_range_tests.rs"]
 mod range_tests;

@@ -181,3 +181,42 @@ fn a_thread_of_two_that_panics_fails_the_set_and_resumes_its_panic_in_take() {
     drop(leases);
     assert_eq!(pool.report().free, 4);
 }
+
+#[test]
+fn each_checking_thread_of_an_owner_s_thread_carries_that_owner_s_index_in_its_name() {
+    let named = |calling: &str| {
+        let started = || {
+            let cpus = last_two();
+            let ring = keyed(&KEY, 1);
+            let set: BodyCheckers<'static, u32> =
+                Checkers::start(4, &cpus, &ring).expect("the set starts");
+            let names = std::fs::read_dir("/proc/self/task").expect("the process's tasks");
+            let names = names
+                .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok());
+            let names: Vec<String> = names.map(|name| name.trim_end().to_owned()).collect();
+            assert!(set.end().is_empty());
+            (names, cpus.len())
+        };
+        let thread = std::thread::Builder::new().name(calling.to_owned());
+        thread
+            .spawn(started)
+            .expect("the thread starts")
+            .join()
+            .expect("it ends")
+    };
+    for owner in ["2", "3"] {
+        let (names, threads) = named(&format!("owner-{owner}"));
+        let own = format!("body-check-{owner}");
+        assert_eq!(
+            names.iter().filter(|name| **name == own).count(),
+            threads,
+            "{names:?}"
+        );
+    }
+    let (names, threads) = named("main-of-one");
+    let plain = names.iter().filter(|name| *name == "body-check").count();
+    assert!(
+        plain >= threads,
+        "one owner's threads keep their name: {names:?}"
+    );
+}

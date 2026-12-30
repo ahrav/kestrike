@@ -219,8 +219,8 @@ use spdk_sys as sys;
 
 use super::burst::{Burst, BurstError, BurstRefusal, Port, Unproven};
 use super::dataplane::{
-    Claimed, DataplaneError, StartupReport, Unstopped, allowed_devices, attach_port, claim,
-    current, start_port, stations, stop_allowed, stop_port,
+    Claimed, DataplaneError, POOLS, StartupReport, Unstopped, allowed_devices, attach_port, claim,
+    current, owners_devices, start_port, stations, stop_allowed, stop_port,
 };
 use super::dma::{DmaObserved, DmaPolicy, DmaReport, NativeDma};
 use super::ena::{
@@ -228,7 +228,8 @@ use super::ena::{
     unported, unreset, unstopped,
 };
 use super::env::{
-    EnvConfig, EnvError, Environment, Reservation, Unfinished, echo, probe_words, probed,
+    EnvConfig, EnvError, Environment, PciAddress, Reservation, Unfinished, echo, probe_words,
+    probed,
 };
 use super::handoff::Handoff;
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
@@ -870,6 +871,11 @@ pub enum Returned<'b, 'e> {
 pub(crate) trait Stages<P: Platform> {
     /// Whether `mappings` are this host's, from this boot.
     fn current(&mut self, mappings: &Mappings) -> Result<(), DataplaneError>;
+    fn several(
+        &mut self,
+        drive: &Mappings,
+        owners: &[Mappings],
+    ) -> Result<Vec<PciAddress>, DataplaneError>;
     /// Reserves the process's one environment: `None` where another start holds or spent it.
     fn reserve(&mut self) -> Option<Reservation<'static>>;
     /// The calling thread's core, which owns the environment.
@@ -1232,6 +1238,14 @@ impl<P: Platform> Stages<P> for Native {
         current(&Host::system(), mappings)
     }
 
+    fn several(
+        &mut self,
+        drive: &Mappings,
+        owners: &[Mappings],
+    ) -> Result<Vec<PciAddress>, DataplaneError> {
+        owners_devices(&Host::system(), drive, owners)
+    }
+
     fn reserve(&mut self) -> Option<Reservation<'static>> {
         Environment::reserve()
     }
@@ -1338,7 +1352,7 @@ impl<P: Platform> Stages<P> for Native {
         device: &DeviceLease,
         budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError> {
-        PacketMempool::header(arena, registration, device, c"kestrike-hdr", budget)
+        PacketMempool::header(arena, registration, device, POOLS[0], budget)
     }
 
     fn payload_pool<'a>(
@@ -1349,8 +1363,7 @@ impl<P: Platform> Stages<P> for Native {
         descriptors: u32,
         budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError> {
-        let name = c"kestrike-pay";
-        PacketMempool::payload(arena, registration, device, name, descriptors, budget)
+        PacketMempool::payload(arena, registration, device, POOLS[1], descriptors, budget)
     }
 
     fn receive_pool<'a>(
@@ -1360,7 +1373,7 @@ impl<P: Platform> Stages<P> for Native {
         device: &DeviceLease,
         budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError> {
-        PacketMempool::receive(view, registration, device, c"kestrike-rx", budget)
+        PacketMempool::receive(view, registration, device, POOLS[2], budget)
     }
 
     fn start_port(
@@ -2440,6 +2453,8 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
         }
     }
 }
+
+pub(crate) mod several;
 
 #[cfg(test)]
 #[path = "bringup_custody_tests.rs"]

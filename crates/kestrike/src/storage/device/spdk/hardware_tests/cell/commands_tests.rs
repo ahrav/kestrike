@@ -8754,7 +8754,7 @@ fn an_owner_whose_error_stream_is_a_full_device_reaches_its_hold_behind_an_unpro
         arm,
         tenure,
         body("\npub(crate) fn end_published_by("),
-        body("\nfn usage("),
+        body("\npub(crate) fn usage("),
         body("\nimpl Deferred {"),
     ];
     for span in spans {
@@ -19968,6 +19968,13 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
         })
     };
     let alone = || sample().without_volume().with_eni();
+    let fifth = |marks: &'static [&'static str]| -> Edit {
+        Box::new(move |text| {
+            let text = text.replacen("format=4\n", "format=5\n", 1);
+            let marks: String = marks.iter().map(|mark| format!("{mark}\n")).collect();
+            format!("{text}{marks}")
+        })
+    };
     let whole = || Ok(Some(sample_serial()));
     let refused = |why: &str| Err(why.to_owned());
     let same = || -> Edit { Box::new(str::to_owned) };
@@ -20114,6 +20121,83 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
             "an ENI alone with a blank last line",
             alone(),
             added(""),
+            Ok(None),
+        ),
+        (
+            true,
+            "format 5 with the volume's mark",
+            sample(),
+            fifth(&["nvme.mark=4711"]),
+            whole(),
+        ),
+        (
+            true,
+            "format 5 with a mark that ends in CR LF",
+            sample(),
+            fifth(&["nvme.mark=4711\r"]),
+            whole(),
+        ),
+        (
+            true,
+            "format 5 with no mark",
+            sample(),
+            fifth(&[]),
+            Ok(None),
+        ),
+        (
+            true,
+            "format 5 with the volume's mark twice",
+            sample(),
+            fifth(&["nvme.mark=4711", "nvme.mark=4711"]),
+            Ok(None),
+        ),
+        (
+            true,
+            "format 5 with a mark of a leading zero",
+            sample(),
+            fifth(&["nvme.mark=04711"]),
+            Ok(None),
+        ),
+        (
+            true,
+            "format 5 with the mark of an ENI beside a volume alone",
+            sample(),
+            fifth(&["nvme.mark=4711", "eni.mark=4712"]),
+            Ok(None),
+        ),
+        (
+            true,
+            "a mark in format 4",
+            sample(),
+            added("nvme.mark=4711"),
+            Ok(None),
+        ),
+        (
+            true,
+            "format 5 with a volume, an ENI and both marks",
+            sample().with_eni(),
+            fifth(&["nvme.mark=4711", "eni.mark=4712"]),
+            refused("an ENI"),
+        ),
+        (
+            true,
+            "format 5 with a volume, an ENI and the volume's mark alone",
+            sample().with_eni(),
+            fifth(&["nvme.mark=4711"]),
+            Ok(None),
+        ),
+        (
+            true,
+            "format 5 with an ENI alone and its mark",
+            alone(),
+            fifth(&["eni.mark=4712"]),
+            refused("an ENI"),
+        ),
+        (
+            true,
+            "format 5 with an ENI alone and both marks",
+            alone(),
+            fifth(&["nvme.mark=4711", "eni.mark=4712"]),
             Ok(None),
         ),
     ];
@@ -21634,9 +21718,10 @@ fn an_unwinding_scope_s_write_waits_for_a_full_stream_no_longer_than_its_bound()
     AGAIN.set(true);
     let whole = written_until(sink.as_raw_fd(), &lines, ROOMY);
     AGAIN.set(false);
+    let met = super::said::MET.get();
     assert_eq!(
         whole, 2,
-        "a file that answers the flag with EAGAIN takes both lines"
+        "a file that answers the flag with EAGAIN takes both lines; its last write returned {met:?}, a count or -1 beside an error number"
     );
     assert!(began.elapsed() < ROOMY / 2, "{:?}", began.elapsed());
     let text = format!("{}\n{}\n", lines[0], lines[1]);
@@ -21835,6 +21920,49 @@ fn an_unwinding_scope_s_write_to_a_file_that_refuses_the_flag_moves_the_stream_s
     );
     assert_eq!(dropped, 0, "a socket that refuses the flag takes no line");
     drop((near, far));
+}
+
+/// A flagged write that takes its first error for the stream's end drops both lines of a file with room.
+#[test]
+fn an_unwinding_scope_s_write_whose_flagged_write_fails_for_memory_or_space_lands_by_the_plain_write()
+ {
+    use super::said::{MET, REFUSED, written_until};
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::time::{Duration, Instant};
+    const ROOMY: Duration = Duration::from_secs(40);
+    let lines = vec!["queued ahead of the span".to_owned(), "x".repeat(9_000)];
+    for number in [libc::ENOMEM, libc::ENOSPC] {
+        let scratch = Scratch::new();
+        let taking = scratch.path().join("taking");
+        let mut sink = std::fs::File::create(&taking).unwrap();
+        sink.write_all(b"written ahead of the unwind\n").unwrap();
+        REFUSED.set(Some(number));
+        let taken = written_until(sink.as_raw_fd(), &lines, ROOMY);
+        REFUSED.set(None);
+        let met = MET.get();
+        assert_eq!(taken, 2, "error {number}: the last write returned {met:?}");
+        sink.write_all(b"written behind the unwind\n").unwrap();
+        let text = format!(
+            "written ahead of the unwind\n{}\n{}\nwritten behind the unwind\n",
+            lines[0], lines[1]
+        );
+        let held = std::fs::read_to_string(&taking).unwrap();
+        assert!(held == text, "error {number}: each line stands once");
+    }
+    // A flagged write that would block still waits out the call's bound and takes no second way. The stream is a pipe: a regular file takes plain writes from its first line on.
+    const WAIT: Duration = Duration::from_millis(50);
+    let (mut far, near) = std::io::pipe().unwrap();
+    REFUSED.set(Some(libc::EAGAIN));
+    let began = Instant::now();
+    let taken = written_until(near.as_raw_fd(), &lines, WAIT);
+    REFUSED.set(None);
+    assert_eq!((taken, MET.get()), (0, Some((-1, Some(libc::EAGAIN)))));
+    assert!(began.elapsed() >= WAIT, "{:?}", began.elapsed());
+    drop(near);
+    let mut held = String::new();
+    std::io::Read::read_to_string(&mut far, &mut held).unwrap();
+    assert_eq!(held, "");
 }
 
 #[test]
@@ -22802,7 +22930,7 @@ fn gated_start(cell: &Cell, named: bool) -> Value {
         false => "cold-open",
     };
     serde_json::json!({
-        "form": 1,
+        "form": 2,
         "run": cell.exercise.base.run,
         "cycle": cell.exercise.base.cycle,
         "ordinal": 1,
@@ -23016,14 +23144,15 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         }
         queue
     };
-    let changed: [(&str, Value); 32] = [
+    let changed: [(&str, Value); 33] = [
         ("queue", 2.into()),
         ("queue", serde_json::json!([2, 1, 128, 96])),
         ("queue", serde_json::json!({})),
         ("queue", granted("commands", None)),
         ("queue", granted("pairs", Some("1".into()))),
         ("queue", granted("depth", Some(96.into()))),
-        ("form", 2.into()),
+        ("form", 1.into()),
+        ("form", 3.into()),
         ("run", "made-run-2".into()),
         ("cycle", 5.into()),
         ("ordinal", 2.into()),
@@ -23144,6 +23273,43 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
         noted(line(&short).as_bytes());
         let code = judged(&cell, &mut mem, &row("one pair granted of two"));
         assert_eq!(code, expected, "{open:?}: a stated grant");
+    }
+}
+
+/// The literal fixture keeps the form 1 compatibility check independent of the record writer.
+#[test]
+fn check_takes_a_gated_start_s_record_of_form_1_with_its_twelve_members_and_no_queue() {
+    for open in [Opened::Warm, Opened::Cold] {
+        let (cell, mut mem) = gated_cell(open);
+        cell.pattern_published();
+        let base = &cell.exercise.base;
+        let before = format!(
+            "{{\"checkpoint_named\":false,\"cycle\":{},\"first_publish\":{{\"cause\":\"cold-open\",\"turn_us\":7}},\"form\":1,\"keys\":{},\"ordinal\":1,\"owner\":\"gated\",\"played\":[\"attachment-listing\"],\"run\":\"{}\",\"seed\":{},\"seeded\":[\"shard-0\"],\"why\":\"both owners stand\"}}\n",
+            base.cycle, cell.exercise.keys, base.run, cell.exercise.seed,
+        );
+        let noted = |line: &str| {
+            state::publish(&cell.held(), &record_name("gated", 1), line.as_bytes()).unwrap();
+        };
+        let queued = before.replace("\"run\":", "\"queue\":null,\"run\":");
+        let unqueued = before.replace("\"form\":1", "\"form\":2");
+        for (what, line) in [
+            ("form 1 with a queue", queued),
+            ("form 2 with none", unqueued),
+        ] {
+            assert_ne!(line, before, "{what}");
+            noted(&line);
+            let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+            assert_eq!((exit, out.as_str()), (2, ""), "{open:?}: {what}");
+        }
+        noted(&before);
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!(exit, 0, "{open:?}: {out}");
+        let result = tagged(&out, "RESULT").unwrap_or_else(|| panic!("{open:?}: {out}"));
+        let expected = match open {
+            Opened::Warm => "opened warm",
+            _ => "opened cold",
+        };
+        assert_eq!(result["reason_code"], expected, "{open:?}");
     }
 }
 

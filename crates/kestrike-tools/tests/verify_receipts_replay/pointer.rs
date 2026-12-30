@@ -1,7 +1,8 @@
 //! The pointer rule's cases at the command line: one table over one fixture family. Each case
 //! builds a checkout from the recorded admission checkout, the checkout's own Quint models, the
 //! binder's runner and the binder's record of the catalog, with two verification ledgers and a
-//! formal ledger, commits it as the root and runs the built tool on it. A case states the
+//! formal ledger, commits it as the root and runs the built tool on it. A row copies a further
+//! file of the checkout where a case of its record reads one. A case states the
 //! falsifier it refutes, what the admission would pass without the rule, and the refusals the
 //! report holds by code, record and a part of the reason.
 //!
@@ -592,6 +593,14 @@ const MONITOR: &[&[&str]] = &[
 /// A project file whose list holds a second frozen path behind a comment line that opens with
 /// U+001F, which one of the list's two readers takes as white space and the other does not.
 const PROJECT_UNIT: &str = "frozen_paths:\n  - verification/e/statements/\n\u{1f}# a comment\n  - verification/e/others/\n";
+/// The committed traces that `detect-replay` and `route-replay` both bind. The Quint runner
+/// lists the inputs of either case only over a checkout that holds them.
+const TRACES: &[Edit] = &[
+    Copied("crates/kestrike/src/failover/detect_route_fixtures/conflict_ab.itf.json"),
+    Copied("crates/kestrike/src/failover/detect_route_fixtures/conflict_ba.itf.json"),
+    Copied("crates/kestrike/src/failover/detect_route_fixtures/gray.itf.json"),
+    Copied("crates/kestrike/src/failover/detect_route_fixtures/incident.itf.json"),
+];
 const RECORD_TIP_THREE: &str = r#"{"status": "held-bounded", "bounds": "three binders", "check": "quint:binder-unlink-only-after-restores-model@{tip}"}"#;
 const CHECK_SHORT: &str = r#""quint:binder-unlink-only-after-restores-model@{short}""#;
 const RECORD_SHORT: &str = r#"{"status": "held-bounded", "bounds": "two binders", "check": "quint:binder-unlink-only-after-restores-model@{short}"}"#;
@@ -2550,6 +2559,21 @@ const CASES: &[Case] = &[
     Case { name: "an open row's judge names a project file the base lacks, beside a credited row",
         falsifier: "PT4: the comparison with the base holds a project file that no credited row's judge names to the base's list, and refuses a head whose open row comes to name a new one",
         base: &[ROW_CREDITED], head: &[&[Write(NAMED, "frozen_paths:\n  - verification/e/kept/\n"), Set(E, "rows/2", ROW_NAMED_OPEN)]], ..BASE_E },
+    Case { name: "a held status on a record with the replay of the detect traces, on a target without the route model",
+        falsifier: "PT2: a target omits the route model, whose committed traces the replay of the detect traces binds beside its own family's, and a change of that model touches no path under the held status",
+        tip: &[TRACES, &[Set(CATALOG, "records/4/tests/3", r#""detect-replay""#), Set(F, "targets/0/paths/2", r#""quint/detect.qnt""#)]],
+        head: &[CREDIT_TIP],
+        refused: &[("ledger-link", P, "its target's paths hold no quint/route.qnt, a model that a case of its record reads$")], ..ON_F },
+    Case { name: "a held status on a record with the replay of the route traces, on a target without the detect model",
+        falsifier: "PT2: a target omits the detect model, whose committed traces the replay of the route traces binds beside its own family's, and a change of that model touches no path under the held status",
+        tip: &[TRACES, &[Set(CATALOG, "records/4/tests/3", r#""route-replay""#), Set(F, "targets/0/paths/2", r#""quint/route.qnt""#)]],
+        head: &[CREDIT_TIP],
+        refused: &[("ledger-link", P, "its target's paths hold no quint/detect.qnt, a model that a case of its record reads$")], ..ON_F },
+    Case { name: "a held status on a record with the replays of the detect and the route traces, on a target that holds both models",
+        falsifier: "a target that lists every model its record's cases read is refused",
+        tip: &[TRACES, &[Set(CATALOG, "records/4/tests/3", r#""detect-replay""#), Set(CATALOG, "records/4/tests/4", r#""route-replay""#),
+            Set(F, "targets/0/paths/2", r#""quint/detect.qnt""#), Set(F, "targets/0/paths/3", r#""quint/route.qnt""#)]],
+        head: &[CREDIT_TIP], ..ON_F },
 ];
 
 /// Fails unless each of `cases` runs as it states. `run` gives a case's run, and the failure names each case whose
