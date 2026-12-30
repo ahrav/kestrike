@@ -1776,9 +1776,12 @@ Beside this step: [what the code does](#the-code-at-step-4).
   `moved` beside `Held` with every listed shard of the installed color done (COMPLETE): a listed member of the
   wave holds no restart of the release with full evidence, as behind a handoff or a takeover that moved it to
   a host of another color ahead of its restart, or the canary's shard left its host or the zone ahead of the
-  canary's full evidence. No act of the gate clears it under the installed release: record the shard and its
-  owner, escalate, and restart the shard by the `Start` of another release id through step 2, as for a
-  re-listed shard of a color recorded done.
+  canary's full evidence. No act of the gate clears it under the installed release: send the `Start` of
+  another release id through step 2, as for a re-listed shard of a color recorded done. Name in it alone the
+  colors that hold an owner for which the controller's record shows no restart of the installed release. Where a
+  `Rollback` installed that release, send a `Rollback` of a new id through [RB-rollback](RB-rollback.md) step 2.
+  In the zone loop's fixture that release restarted 56 of 96 owners and read `Done`, and one that named both
+  colors restarted all 96. Escalate where the record does not show each owner's restart.
   `receipts` beside `Held` reads one of two bounds (`Gate::check_in_place`). One is the budget of rows: the gate's
   abandoned and unreleased actions together number 4,096 (`MAX_HOSTS`), which `gate.unreleased` and
   `gate.abandoned_rows` show beside `gate.rows_max`. An unreleased action leaves the count when it verifies, and an abandoned one on the tick that drops its row (HANDED). At the bound the gate admits no new restart and no new handoff. An abandoned row then leaves as a writer outside the gate moves its shard's record, a takeover for any row and an owner's restart for a handoff's row, as the install of another release id ends the slot and the canary that hold a restart's row, or as the shard's removal is recorded (step 8): read the two counts on each status, and escalate where they stand at the bound past this step's Timeout. The other is the bound of releases with a canary
@@ -1786,7 +1789,7 @@ Beside this step: [what the code does](#the-code-at-step-4).
 - **Expected invariant:** the gate rechecks the input each tick and resumes admissions by itself when a zone input
   clears.
 - **Timeout:** `{wave_hold_alarm_us}`. `gate.hold_alarm` reads true once the wave took no step or `Held` stood unbroken for that long, and `wave-held` fires on that status ([RB-route-deploy](RB-route-deploy.md)).
-- **Deviation:** the hold outlasts the bound: escalate. For `host-unhealthy`, name in the escalation the host and the shard whose entry holds or is silent, with the page taken for that shard. For `operator-hold`, name in the escalation the run that set the hold and its reason, as [RB-zone-hold](RB-zone-hold.md) step 1 records them; where that step names no setter, say so and give the reason as unknown. For `own-build`, name the installed release; the read of the reconciler's running build is `TBD - BLOCKS EXECUTION` ([RB-activation](RB-activation.md) step 11). For `roll`, name in the escalation the owner whose entry
+- **Deviation:** the hold outlasts the bound: escalate, but for `moved` with every listed shard done, whose way on is the Action's release. For `host-unhealthy`, name in the escalation the host and the shard whose entry holds or is silent, with the page taken for that shard. For `operator-hold`, name in the escalation the run that set the hold and its reason, as [RB-zone-hold](RB-zone-hold.md) step 1 records them; where that step names no setter, say so and give the reason as unknown. For `own-build`, name the installed release; the read of the reconciler's running build is `TBD - BLOCKS EXECUTION` ([RB-activation](RB-activation.md) step 11). For `roll`, name in the escalation the owner whose entry
   reads the flag, with what the `handoff-due` row read on it. For `busy`, name the host and each
   unreleased action that holds it or stands on the retry's shard (the gate's action list and each action's admission time:
   `TBD - BLOCKS EXECUTION`, the readback the code section names), with what `entries.exit.status` reads for each
