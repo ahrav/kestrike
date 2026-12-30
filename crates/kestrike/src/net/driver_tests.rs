@@ -52,6 +52,7 @@ mod occupied;
 mod offers;
 mod owners;
 mod purges;
+mod put_ahead_boots;
 mod questions;
 mod refused_sends;
 mod session_limits;
@@ -1030,6 +1031,10 @@ impl<'m> Scene<'_, 'm> {
 
     /// Starts the next owner at the address, over a spare storage and from a boot nonce of its own: it holds no session, no object and no coverage, and serves a later tenure of the shard.
     fn launch(&mut self) {
+        self.launch_under(FOUR_SLOTS);
+    }
+
+    fn launch_under(&mut self, config: super::OwnerConfig) {
         let (storage, device) = self.spares.pop().expect("a spare storage");
         let nonce = crate::entropy::fixed_draws([0xA0 + self.launched; 16]);
         self.launched += 1;
@@ -1038,7 +1043,7 @@ impl<'m> Scene<'_, 'm> {
             storage,
             self.owner_receive,
             vec![self.address.rejoin()],
-            (FOUR_SLOTS, &PRINCIPALS[..1]),
+            (config, &PRINCIPALS[..1]),
             nonce,
         )
         .map_err(|(refused, _)| refused)

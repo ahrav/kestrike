@@ -557,9 +557,7 @@ impl<'a> UploadCore<'a> {
     }
 
     pub(super) fn owner_takes(&mut self, epoch: u64, put_ahead: u16) {
-        if self.takes_ahead.0 != epoch {
-            self.takes_ahead = (epoch, put_ahead);
-        }
+        self.takes_ahead = (epoch, put_ahead);
     }
 
     fn uploads<'r>(&'r self, requests: &'r ClientRequests<'_>) -> impl Iterator<Item = &'r Upload> {
