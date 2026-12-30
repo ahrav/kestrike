@@ -2338,6 +2338,35 @@ fn nominate_starts_no_nomination_behind_a_standard_error_that_refused_its_three_
     }
 }
 
+/// The word's report, written out: the volume, the incarnation of the child that serves, the tick of its
+/// service and the `(g, owner, E)` of the last witness's target, in that order, and `witness=none` for a
+/// nomination that wrote no witness. The three numbers of the target differ from one another and from
+/// the two of the child, so a report with fields in another order, or with a member of the target left
+/// out, fails. The case holds the line's text and runs no nomination: no case runs the word to status 0.
+#[test]
+fn nominate_s_report_names_the_volume_the_child_and_the_last_witness_s_target_in_that_order() {
+    use kestrike::failover::detect::host::Revalidated;
+    use kestrike::failover::retire::Target;
+    let witness = Revalidated {
+        shard: shard(1),
+        target: Target {
+            generation: ShardGeneration::new(7).expect("a generation"),
+            owner: kestrike::failover::records::Host::new(11).expect("a host"),
+            attempts: 3,
+        },
+        until_us: 9,
+    };
+    let child = (5, 4_000_123);
+    assert_eq!(
+        crate::nominate::reported(volume(SERVED), child, Some(&witness)),
+        "nominate volume=vol-0123456789abcdef0 incarnation=5 serving_us=4000123 witness=7.11.3\n"
+    );
+    assert_eq!(
+        crate::nominate::reported(volume(SERVED), child, None),
+        "nominate volume=vol-0123456789abcdef0 incarnation=5 serving_us=4000123 witness=none\n"
+    );
+}
+
 const SERVED: &str = "vol-0123456789abcdef0";
 const MADE: &str = "vol-0a";
 const STRAY: &str = "vol-0b";

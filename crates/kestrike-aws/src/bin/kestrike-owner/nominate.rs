@@ -72,6 +72,7 @@ use std::time::Duration;
 use kestrike::bind::supervise::{Run, recorded, running};
 use kestrike::bind::{Host, Mappings, pause};
 use kestrike::failover::attachments::InstanceId;
+use kestrike::failover::detect::host::Revalidated;
 use kestrike::failover::poll::Holder;
 use kestrike::failover::reconcile::StandbyGate;
 use kestrike::failover::records::VolumeId;
@@ -187,6 +188,28 @@ statuses:
 /// statuses.
 pub(crate) fn usage() -> String {
     format!("{FORMS}{PREMISE}{FENCE}{LIMIT}{START}{STARTED}{STATUSES}")
+}
+
+/// The word's report, one line: the volume, the incarnation of the child that serves and the tick of
+/// its service on the supervisor's record, and the `(g, owner, E)` of the target that the last witness
+/// named, `none` where the nomination wrote no witness.
+pub(crate) fn reported(
+    volume: VolumeId,
+    (incarnation, serving_us): (u64, u64),
+    witness: Option<&Revalidated>,
+) -> String {
+    let witness = witness.map_or_else(
+        || "none".to_owned(),
+        |witness| {
+            let target = witness.target;
+            let (g, owner, e) = (target.generation.get(), target.owner.get(), target.attempts);
+            format!("{g}.{owner}.{e}")
+        },
+    );
+    let volume = volume.as_str();
+    format!(
+        "nominate volume={volume} incarnation={incarnation} serving_us={serving_us} witness={witness}\n"
+    )
 }
 
 /// The wait between two looks at the store's records or at the supervisor's record.
@@ -349,18 +372,7 @@ impl<S: Store> Nominate<'_, S> {
         let Some((incarnation, serving_us)) = served.get() else {
             return self.ended(FAILED, "the nomination ended with no child that serves");
         };
-        let witness = witness.map_or_else(
-            || "none".to_owned(),
-            |witness| {
-                let target = witness.target;
-                let (g, owner, e) = (target.generation.get(), target.owner.get(), target.attempts);
-                format!("{g}.{owner}.{e}")
-            },
-        );
-        let volume = volume.as_str();
-        let report = format!(
-            "nominate volume={volume} incarnation={incarnation} serving_us={serving_us} witness={witness}\n"
-        );
+        let report = reported(volume, (incarnation, serving_us), witness.as_ref());
         let written = self.out.write_all(report.as_bytes());
         match written.and_then(|()| self.out.flush()) {
             Ok(()) => DONE,
