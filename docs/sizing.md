@@ -118,11 +118,13 @@ device. An owner's start plans on the kind that its host's mappings file records
 queue pairs are that kind's, so for an owner of kind `nvme` or `hdd` give
 `--kind` with that word: the command then prints the figures of a start on
 that kind, and refuses the volume's two rates, which such a start refuses as
-well. With `--config FILE` in the place of the
+well. For kind `hdd` a last line `queue` gives the most writes that the owner
+holds open (`open_writes`), and that count on a host whose EBS controller gives
+a queue pair 64 entries (`open_writes_at_64_entries`). With `--config FILE` in the place of the
 values, the command reads an owner's configuration and the mappings file of its
 state directory, plans as that owner's start does, and prints one line: the
-bounds that the plan asks of the volume (`shape=`), the kind and the checking
-threads. The owner prints the bounds it runs under the same names once it is
+bounds that the plan asks of the volume (`shape=`), the kind, the checking
+threads and, for kind `hdd`, `open_writes_at_64_entries=`. The owner prints the bounds it runs under the same names once it is
 open. They are lower where its driver keeps fewer commands than the plan asks.
 The kind is its operator's statement of
 the device, and an owner reads no volume type: `ebs` states an `io2` volume
@@ -2024,6 +2026,22 @@ Where the driver of an `hdd` device keeps 24 commands at a transfer of
 reads and 15 writes, 8 gets and 15 puts. Where it keeps 16, the table is 16:
 8 reads and 7 writes, 8 gets and 7 puts. A driver that keeps fewer than 16 is
 refused at the start.
+
+A large get of an owner on `hdd` is as fast as the queue that the host type's
+EBS controller gives. A queue pair of 256 entries or more takes each read and
+each write above 65,536 bytes in up to 4 equal parts. A shorter one takes a
+write of at most 262,144 bytes as one command, and cuts the reads as far as
+their share of the queue holds them. A queue pair of 64 entries holds 48
+commands: 27 for reads, 16 for the writes of fills, and 5 for the journal's
+longest command and one checkpoint unit. Six large gets at once then leave in 4
+parts each, a seventh in 2 and an eighth in one, and at most 16 writes stand
+open, where 32 do on the longer queue. A queue pair of 38 entries or fewer cuts
+no read. Uncut gets wait as long as one command of their length: in one pair
+of a trial on an `st1` volume of 12,800 GiB, at nine tenths of its rate, 90 of
+100 gets of four sizes ended within 22.8 ms, where raw reads in 4 parts ended
+within 9.6 ms. No volume was read with cut gets on a queue of 64 entries, nor
+the rate of fills under 16 open writes there. The owner's start prints
+`part_bytes=`, and `write_part_bytes=` beside it where the two differ.
 
 On a simulated rotating disk that bounds an owner's rate, objects of one
 lifetime under the table's turn keep the rate of long-lived ones. Lifetimes

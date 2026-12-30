@@ -8583,6 +8583,49 @@ fn three_blocks_sealed_beside_a_read_back_the_device_holds_persist_ahead_of_its_
     );
 }
 
+#[test]
+fn the_write_past_the_bound_on_open_writes_waits_and_the_journal_s_blocks_persist_beside_those_that_hold_it()
+ {
+    use super::super::super::device::{PoolKind, Refusal};
+    use super::super::super::volume_fixture::{BUFFER, TABLE, maintenance_len, pools_maintained};
+    use super::super::volume_tests::{last_submitted, write, write_set};
+    for (most, table) in [(2, 8), (16, 48)] {
+        let storage = storage(1);
+        let platform = TestPlatform::heap(4096);
+        let receive = (most + 7, BUFFER);
+        let maintained = (2, maintenance_len());
+        let buffers = pools_maintained(platform, (4, BUFFER), receive, maintained, 0);
+        TABLE.set(Some(table));
+        let (mut dev, _possible, _stage, first) = three_sealed_blocks(&storage, &buffers);
+        TABLE.set(None);
+        dev.volume.bound_open_writes(most);
+        let mut reservations = Vec::new();
+        for nth in 0..=most {
+            let (reservation, set) = write_set(&storage, &mut dev.volume, 1);
+            reservations.push(reservation);
+            let buffer = buffers.acquire(PoolKind::ReceiveWrite).unwrap();
+            let taken = write(&mut dev.volume, set, buffer, 0).map_err(|(_, refusal)| refusal);
+            if nth < most {
+                assert_eq!(taken, Ok(IO_UNIT as u32), "write {nth}");
+                dev.control.hold(last_submitted(&dev.control));
+            } else {
+                assert_eq!(taken, Err(Refusal::TableFull { abandoned: 0 }));
+            }
+        }
+        assert_eq!(log_ends(&storage), (first + 3, first), "premise: {most}");
+        for _ in 0..8 {
+            tick(&mut dev.volume, &dev.control);
+        }
+        assert_eq!(
+            (log_ends(&storage), dev.volume.write_room()),
+            ((first + 3, first + 3), 0),
+            "{most}: (the log's head and durable end, the fills' room) while the device holds the writes"
+        );
+        drop(dev);
+        drop(reservations);
+    }
+}
+
 /// UNIT-BESIDE-JOURNAL under a pass that pairs its commands: the device holds a read-back and the write of the next
 /// unit, each of which takes one place of the fills' writes, and three blocks sealed beside them persist. A pass that
 /// does not pair its commands is refused the second, and a second read-back is refused while the first one's bytes
