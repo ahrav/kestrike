@@ -38,8 +38,6 @@ use super::attach::{Owner, Volume, map_token};
 use super::metadata::{Command, Target};
 use crate::failover::planned::Writes;
 
-pub(super) const HOLD_WRITES: u32 = 2;
-
 /// JOIN-WAIT: With `hold_full` enabled and write room available, a run remains eligible for a hold for this many microseconds on the owner's clock, measured from its opening turn.
 pub(super) const HOLD_WAIT_US: u64 = 25;
 
@@ -1106,7 +1104,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 self.order.sent(&self.report);
                 self.recovery.submitted_write(&self.storage.readiness);
-                self.count_turn_write();
+                self.count_turn_write(len);
                 if !ordered {
                     let sealed = match self.by_place() {
                         true => 1,
@@ -1367,7 +1365,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .filter(|&&index| self.runs[index as usize].state == RunState::Sealed)
             .count() as u32;
         sealed
-            .max(HOLD_WRITES.saturating_sub(self.at_device()))
+            .max(self.pace.hold().saturating_sub(self.at_device()))
             .min(waiting)
     }
 
@@ -1417,7 +1415,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let run = &self.runs[index as usize];
         run.state == RunState::Open
             && run.len < self.class_join(run.small)
-            && self.at_device() >= HOLD_WRITES
+            && self.at_device() >= self.pace.hold()
     }
 
     fn fill_first(&mut self) {
@@ -1602,7 +1600,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                         }
                     }
                     self.recovery.submitted_write(&self.storage.readiness);
-                    self.count_turn_write();
+                    self.count_turn_write(range.byte_len());
                     self.observe_recorded_loss();
                 }
                 Err(Rejected { buffer, refusal }) => {
@@ -1678,6 +1676,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(crate) fn begin_write_turn(&mut self, commands: u32, now_us: u64) {
         self.turn_writes = Some(commands);
         self.turn_us = Some(now_us);
+        self.pace.begin_turn(now_us);
     }
 
     /// On a volume that no owner turn drives, `turn_write_room` returns `u32::MAX`.
@@ -1701,7 +1700,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Counts one submitted payload command against the owner turn's allowance.
     #[inline]
-    pub(super) fn count_turn_write(&mut self) {
+    pub(super) fn count_turn_write(&mut self, len: u32) {
+        self.pace.sent(len);
         if let Some(left) = &mut self.turn_writes {
             *left = left.saturating_sub(1);
         }

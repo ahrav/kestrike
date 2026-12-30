@@ -187,6 +187,9 @@ test_module! { mod no_room_order_tests; }
 mod open;
 pub(crate) use open::Coded;
 pub use open::OpenReason;
+mod pace;
+#[cfg(test)]
+mod pace_tests;
 mod placement;
 pub use placement::PlacementRefusal;
 pub(crate) use placement::place;

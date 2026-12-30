@@ -890,8 +890,6 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
             slots: Some(seat.slots),
             limits: seat.limits,
             part: seat.limits.transfer,
-            pace: super::super::super::parts::Pace::at(None),
-            attached: Instant::now(),
             slice: seat.slice,
             reservation_limits: None,
             own: None,

@@ -1370,6 +1370,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         match result {
             Ok(token) => {
                 map_token(&mut self.tokens, token, Owner::Metadata(cell as u32));
+                if !reads {
+                    self.pace.sent(range.byte_len());
+                }
                 if bootstrap {
                     command.stamp = Sample::NONE;
                 }
