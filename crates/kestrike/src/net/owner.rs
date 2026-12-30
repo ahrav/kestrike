@@ -2093,13 +2093,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             staged.charge(checks.unwrap_or(usize::MAX))?;
             Ok((sessions, requests, serve, put))
         });
-        let (sessions, requests, serve, put) = match built {
+        let (sessions, requests, serve, mut put) = match built {
             Ok(parts) => parts,
             Err(error) => return refuse(OwnerError::Budget(error), bundle, transport),
         };
         *budget = staged;
         let pays = config.put.commands >= 2 && config.put.command_bytes >= 2 * segment_len;
         bundle.volume.turns_pay_a_pair(pays);
+        bundle.volume.count_clients(put.take_clients());
         let Bundle {
             cache,
             registration,
