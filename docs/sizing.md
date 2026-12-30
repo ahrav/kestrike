@@ -1365,7 +1365,9 @@ tree take for each owner of one `nvme` drive:
   address, bound in a directory of its own
   ([the state root](runbooks/failover/RB-bind-volume.md#the-root-of-a-drive-that-several-owners-share)).
   The owners share one base UDP port, so a client tells them apart by
-  address.
+  address. Behind these binds one `init` of a lab build over the owners'
+  configuration writes the host key and the assignment of each owner's range
+  into each `owner.<k>`.
 - **Processors.** An owner of a local drive asks five: one to poll on, one for
   recovery and three for its body checks. The check of a process of several
   owners asks the same five of each owner's share (`OWNER_PROCESSORS` in
@@ -1383,7 +1385,8 @@ tree take for each owner of one `nvme` drive:
   (`crates/kestrike/src/host/owners_fit.rs`).
   A killed owner's files keep its pages until a start of that owner lifts its
   mark or the host boots, so each start of a neighbour asks its own of what
-  those files leave free.
+  those files leave free. Its budgets count for the host's memory as long, and
+  its processors are free at once.
 - **Memory.** The bytes are the plan's at the most keys that each range
   admits: the engine budget, the start's allowance and the capture's headroom
   of each owner. The allowance holds what a replay of the whole delta

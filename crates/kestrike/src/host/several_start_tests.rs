@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -10,6 +11,7 @@ use super::{Readied, Site, Unreadied, readied};
 use crate::bind::authority_tests::Setup;
 use crate::bind::fixture::owner_dir;
 use crate::bind::mappings_tests::{eni, sample};
+use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::bind::{
     BOOT_MARK_NAME, DEVICE_LOCKS, DeviceKind, Mappings, NvmeBinding, OWNER_PROCESSORS, OwnerLock,
     PAGED_RANGES, Seating, ahead_of,
@@ -335,14 +337,19 @@ fn a_refusal_behind_the_mark_s_lay_leaves_no_directory_and_no_mark() {
     let mut moved = world.drive.clone();
     moved.nvme.as_mut().unwrap().bdf = "0000:00:1e.0".to_owned();
     moved.write(&world.root.join("mappings")).unwrap();
+    // The owner's record is refused as well, so the line shows that the drive's record is read ahead of it.
+    world.recorded(1, &earlier);
     let another = "the mappings record another device entry under the owner lock than the owners were planned on: ";
     let refused = world.refused();
     assert!(refused.starts_with(another), "{refused}");
 }
 
+/// The host has no free page. An admission ahead of the mark's judgment would answer with the pages, which is no act
+/// for a person and another status.
 #[test]
-fn a_mark_that_the_lift_left_refuses_the_start_ahead_of_every_owner_s_lock() {
+fn a_mark_that_the_lift_left_refuses_the_start_ahead_of_the_host_s_table_and_every_owner_s_lock() {
     let world = World::new(true);
+    world.free(0);
     fs::write(world.mark(), "no boot's id").unwrap();
     let touched = Rc::new(Cell::new(false));
     let seen = Rc::clone(&touched);
@@ -351,5 +358,151 @@ fn a_mark_that_the_lift_left_refuses_the_start_ahead_of_every_owner_s_lock() {
         panic!("the mark holds no boot's id");
     };
     assert!(line.contains("holds no boot's id"), "{line}");
+    fs::write(world.mark(), &world.record.boot).unwrap();
+    let unread = world.changed(|site| site.shown = None, |_| Ok(()));
+    let Err(Unreadied::Marked(line)) = unread.map(drop) else {
+        panic!("the host's boot id does not read, so the lift passes the mark over");
+    };
+    assert!(
+        line.contains("the host's boot id cannot be read; reboot the host"),
+        "{line}"
+    );
     assert!(!touched.get() && world.mark().exists());
+}
+
+/// A process that served from `owner.<k>` by itself, or a client there, ended with no stop shown. Its mark stands in
+/// that directory alone.
+#[test]
+fn an_owner_s_own_mark_refuses_the_process_ahead_of_its_record_and_each_later_start_of_that_owner()
+{
+    let world = World::new(true);
+    PAGED_RANGES.set(Some(PAGE));
+    let own = world.owner(0).join(BOOT_MARK_NAME);
+    let earlier = Mappings {
+        boot: EARLIER.to_owned(),
+        ..world.record.clone()
+    };
+    world.recorded(0, &earlier);
+    let (at, boot) = (own.clone(), world.record.boot.clone());
+    let refused = world.acting("ownerLockHeld", move || fs::write(&at, boot).unwrap());
+    let Err(Unreadied::Marked(line)) = refused.map(drop) else {
+        panic!(
+            "a mark that reaches the directory ahead of its lock's holder is read behind the lock"
+        );
+    };
+    let named = format!(
+        "owner 0 in {}: {BOOT_MARK_NAME} holds this boot's id: ",
+        world.owner(0).display()
+    );
+    let act = "reboot the host before the next start";
+    assert!(line.starts_with(&named) && line.ends_with(act), "{line}");
+    assert!(own.exists(), "the owner's mark stays");
+    assert_eq!((world.starts(), world.mark().exists()), (0, false));
+
+    world.recorded(0, &world.record);
+    fs::write(&own, EARLIER).unwrap();
+    let started = world.ready();
+    assert!(!own.exists(), "a mark of an earlier boot ends with it");
+    let state = world.owner(0);
+    let lock = || started.cards.lock(0, &state).map(drop);
+    assert_eq!(lock(), Ok(()), "the first start takes the kept lock");
+    fs::write(&own, &world.record.boot).unwrap();
+    let refused = lock().expect_err("a process served there between two starts of the owner");
+    assert!(refused.contains("holds this boot's id"), "{refused}");
+}
+
+/// A lift takes the mark away and leaves the files of a range whose lock is held. The table counts the ended owner
+/// while they stand, so a host sized for one process has room for this one only behind their removal. A mark that a
+/// person removed is no lift, and the files behind it stay.
+#[test]
+fn a_start_tries_the_files_that_a_lift_left_again_ahead_of_the_host_s_table() {
+    let world = World::new(false);
+    ready(world.started(|_| Ok(())));
+    let locks = world.setup.host().under_root(Path::new(DEVICE_LOCKS));
+    let left = {
+        let lock = OwnerLock::acquire(&world.root).unwrap();
+        let two = std::num::NonZeroU32::new(2).unwrap();
+        lock.held_ranges(&world.pool, two).unwrap()
+    };
+    let range = left.range(0).unwrap().made().unwrap();
+    range.mapped("arena", 4096, |_| Ok(())).unwrap();
+    let (state, dir) = (world.owner(0), range.path().to_owned());
+    let line = format!("4096 \"0\" {}\n", state.display());
+    fs::write(locks.join("budgets.0"), line).unwrap();
+    let held = locks.join("budgets.0.held");
+    fs::write(&held, format!("{}\n", dir.display())).unwrap();
+
+    let counted = format!("(ended, its files stand under {})", dir.display());
+    let kept = |named: &str| {
+        let short = world.started(|_| Ok(())).map(drop);
+        let Err(Unreadied::Failed(short)) = short else {
+            panic!("the file stays, and the host has no room beside it: {short:?}");
+        };
+        assert!(short.contains(&counted) && short.contains(named), "{short}");
+        assert!(dir.join("arena").exists(), "{short}");
+    };
+    left.start().made().unwrap().proven().unwrap();
+    kept("no lock shows that its start ended");
+    left.killed_but(u32::MAX);
+    let start = left.start().made().unwrap().path().to_owned();
+    fs::set_permissions(&start, fs::Permissions::from_mode(0o1700)).unwrap();
+    kept("no lift and no clean end proved its devices stopped");
+
+    left.start().made().unwrap().proven().unwrap();
+    ready(world.started(|_| Ok(())));
+    assert_eq!(
+        world.starts(),
+        0,
+        "the ended process's directories are gone"
+    );
+    assert!(!held.exists(), "and its entry counts no more");
+}
+
+/// What the second try gave back is gone whatever the start comes to, and what it left is a person's to know. Each
+/// step behind it that refuses the start says both.
+#[test]
+fn every_refusal_behind_the_second_try_says_what_went_back_and_what_stays() {
+    type Step = (&'static str, fn(&World));
+    let steps: [Step; 3] = [
+        ("cell-unstopped", |_| ()),
+        ("owner 1 in ", |world| {
+            let earlier = Mappings {
+                boot: EARLIER.to_owned(),
+                ..world.record.clone()
+            };
+            world.recorded(1, &earlier);
+        }),
+        ("the hugepage pool ", |_| ()),
+    ];
+    for (step, (refusal, plant)) in steps.into_iter().enumerate() {
+        let world = World::new(true);
+        let two = std::num::NonZeroU32::new(2).unwrap();
+        let left = |stays: bool| {
+            let lock = OwnerLock::acquire(&world.root).unwrap();
+            let left = lock.held_ranges(&world.pool, two).unwrap();
+            let range = left.range(0).unwrap().made().unwrap();
+            let laid = match stays {
+                true => fs::create_dir(range.path().join("no-file")).is_ok(),
+                false => range.mapped("arena", 4096, |_| Ok(())).is_ok(),
+            };
+            assert!(laid, "premise: the ended start's entry");
+            left.start().made().unwrap().proven().unwrap();
+            left.killed_but(u32::MAX);
+        };
+        left(false);
+        left(true);
+        plant(&world);
+        let fault = (RecordStep::Create, Scripted::Errno(libc::EIO));
+        let faults: &[_] = if step == 0 { &[fault] } else { &[] };
+        let started = || world.started(|_| Ok(())).map(drop);
+        let (refused, _) = scripted_run(faults, |_| {}, started);
+        let Err(Unreadied::Failed(line)) = refused else {
+            panic!("step {step} fails: {refused:?}");
+        };
+        let went =
+            "1 file of 4096 bytes in length of this owner's earlier starts went back to the pool";
+        assert!(line.contains(refusal), "{step}: {line}");
+        assert!(line.contains(went), "{step}: {line}");
+        assert!(line.contains(" stay: "), "{step}: {line}");
+    }
 }

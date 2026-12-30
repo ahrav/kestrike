@@ -568,6 +568,31 @@ fn counted(mapped: Option<&NvmeBinding>, owners: u8) -> Result<(), Refused> {
     )))
 }
 
+/// The entry that owner `index` of `owners` is lent: the drive's own under the name of that owner's range.
+pub(super) fn range_entry(
+    mapped: Option<&NvmeBinding>,
+    owners: u8,
+    index: u8,
+) -> Result<NvmeBinding, Refused> {
+    counted(mapped, owners)?;
+    let range = Split::new(owners, index)
+        .zip(mapped)
+        .and_then(|(split, drive)| {
+            let volume = split.name(&drive.volume)?;
+            Some(NvmeBinding {
+                volume,
+                ..drive.clone()
+            })
+        });
+    range.ok_or_else(|| {
+        refused(&OWNERS)(format!(
+            "the mapped entry names no drive that splits into {owners} ranges: a drive of several owners \
+             is named `vol-` and {DRIVE_DIGITS} digits, and its count is 2 to {}",
+            Split::MOST
+        ))
+    })
+}
+
 /// Returns the calling thread's permitted CPUs other than the returned CPU, and that CPU. The returned CPU is the
 /// one the thread runs on where its number is below the native environment's core limit, and the thread's lowest
 /// permitted CPU below the limit otherwise.
@@ -1244,22 +1269,7 @@ impl Plan {
         if owners == 1 {
             return Self::starting(&own, recovery, mapped);
         }
-        let range = Split::new(owners, index)
-            .zip(mapped)
-            .and_then(|(split, drive)| {
-                let volume = split.name(&drive.volume)?;
-                Some(NvmeBinding {
-                    volume,
-                    ..drive.clone()
-                })
-            });
-        let Some(range) = range else {
-            return Err(refused(&OWNERS)(format!(
-                "the mapped entry names no drive that splits into {owners} ranges: a drive of several owners \
-                 is named `vol-` and {DRIVE_DIGITS} digits, and its count is 2 to {}",
-                Split::MOST
-            )));
-        };
+        let range = range_entry(mapped, owners, index)?;
         Self::takes_stated(&own, Some(&range))?;
         Self::of_range(&own, recovery, &range)
     }

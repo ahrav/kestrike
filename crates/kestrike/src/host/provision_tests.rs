@@ -14,19 +14,22 @@ use super::{
     File, Place, Places, Provision, Signs, Unplaced, Unprovisioned, identity, lab_assignment,
     lab_key, line, placed, standing, user,
 };
-use crate::bind::mappings_tests::sample;
+use crate::bind::authority_tests::Setup;
+use crate::bind::mappings_tests::{eni, sample};
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::bind::{
-    DeviceKind, HeldDirectory, Host, Mappings, OwnerLock, PROCFS_USER, identity_reach,
+    DeviceKind, HeldDirectory, Host, Mappings, NvmeBinding, OwnerLock, PROCFS_USER, identity_reach,
 };
 use crate::entropy::EntropyError;
 use crate::exact_child::{self, ExactChild, Outcome};
 use crate::failover::admission::{AdmissionError, admit};
-use crate::failover::assignment::{Assignment, AssignmentError};
+use crate::failover::assignment::{Assignment, AssignmentError, Content};
+use crate::failover::identity::Incarnation;
 use crate::failover::records::Reach;
 use crate::host::config::Config;
 use crate::host::config::tests::{Scratch, VALID, edited};
 use crate::host::keys::{KeysError, PrincipalKeys};
+use crate::host::recover_reach_tests::mapped;
 use crate::net::KeyError;
 
 /// The instance and the volume of the sample mappings.
@@ -375,7 +378,7 @@ fn an_assignment_that_stands_with_a_deletion_observation_no_start_admits_is_not_
     let stand = |observed: Option<bool>| {
         let assignment = Assignment {
             delete_on_termination: observed,
-            ..lab_assignment(HOST, VOLUME.into())
+            ..lab_assignment(HOST, VOLUME.into(), 1)
         };
         let signed = assignment.sign(&key).expect("the signer takes the fields");
         fs::write(rig.state.path("assignment"), signed).unwrap();
@@ -2601,4 +2604,415 @@ fn a_provision_leaves_a_whole_file_at_the_host_key_s_displaced_name_and_ends_as_
         "(whether the provision opened the displaced name's file for data, control: whether the watch \
          reports a read of the file)"
     );
+}
+
+/// The drive that the owners' cases divide, and the names of its two ranges.
+const DRIVE: &str = "vol-0123456789abcd";
+const RANGES: [&str; 2] = ["vol-0123456789abcd20", "vol-0123456789abcd21"];
+
+/// The metadata of the host that the owners' cases sign for.
+struct Metadata;
+
+impl crate::bind::Metadata for Metadata {
+    fn get(&self, path: &str) -> io::Result<String> {
+        Ok(match path {
+            "instance-id" => INSTANCE.to_owned(),
+            "placement/availability-zone" => HOST.az.to_owned(),
+            _ => panic!("the admission reads no {path}"),
+        })
+    }
+}
+
+/// The entry of the drive or of a range of it, under `volume`.
+fn drive(volume: &str) -> NvmeBinding {
+    NvmeBinding {
+        volume: volume.to_owned(),
+        ..mapped(DeviceKind::Nvme)
+    }
+}
+
+fn private_dir(path: &Path) {
+    fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+}
+
+impl Rig {
+    /// The root of [`DRIVE`] for the count of owners that `owners` states, with two owners' directories below it,
+    /// each bound to an interface alone.
+    fn shared(owners: u8) -> Self {
+        let rig = Self::new();
+        let root = Mappings {
+            nvme: Some(drive(DRIVE)),
+            ..sample(None)
+        };
+        root.write(&rig.state.path("mappings")).unwrap();
+        for owner in 0..RANGES.len() {
+            private_dir(&rig.owner(owner, ""));
+            let own = Mappings {
+                nvme: None,
+                eni: Some(eni(0)),
+                ..sample(None)
+            };
+            own.write(&rig.owner(owner, "mappings")).unwrap();
+        }
+        let text = rig.text(&rig.files.path("principals.1"), &[]);
+        let text = format!("{text}owners={owners}\n");
+        drop(rig.files.file("owner.conf", text.as_bytes(), 0o600));
+        rig
+    }
+
+    /// The entry `name` of an owner's directory.
+    fn owner(&self, owner: usize, name: &str) -> PathBuf {
+        self.state.path(&format!("owner.{owner}")).join(name)
+    }
+
+    /// The entries of the files directory, of the root and of both owners' directories, the locks' files left out: the
+    /// first lock of a directory makes its own.
+    fn all(&self) -> Vec<Vec<(OsString, u32, Vec<u8>)>> {
+        let mut all = self.entries().to_vec();
+        all.extend((0..RANGES.len()).map(|owner| listed(&self.owner(owner, ""))));
+        for listed in &mut all {
+            listed.retain(|(name, _, _)| name != "bind.lock");
+        }
+        all
+    }
+
+    /// One provision of the root and of each owner, with the line of its end.
+    fn each(
+        &self,
+        entropy: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
+    ) -> Result<String, String> {
+        let lock = self.lock();
+        self.provision().0.each(&lock, HOST, entropy).0
+    }
+
+    /// What the start of the range `volume` reads in the directory of `owner`: the volume that its binding names.
+    fn read(&self, owner: usize, volume: &str) -> Result<String, AdmissionError> {
+        let setup = Setup::new();
+        let lock = OwnerLock::acquire(&self.owner(owner, "")).expect("the owner's lock");
+        lock.lend_entry(drive(volume))
+            .expect("the lock takes the range's entry");
+        let admitted = lock.admitted_binding(setup.host(), &Metadata);
+        admitted.map(|(_, binding)| binding.volume)
+    }
+
+    /// Signs `assignment` under the root's host key over the assignment of owner 1.
+    fn signed_over(&self, assignment: Assignment) {
+        let key = fs::read(self.state.path("host.key")).unwrap();
+        let key: [u8; 32] = key.try_into().unwrap();
+        fs::write(self.owner(1, "assignment"), assignment.sign(&key).unwrap()).unwrap();
+    }
+
+    fn named(&self, owner: usize) -> String {
+        let dir = self.owner(owner, "");
+        let dir = dir.to_str().unwrap().trim_end_matches('/').to_owned();
+        format!("owner {owner} of {} in {dir}", RANGES[owner])
+    }
+}
+
+/// EACH-OWNER: behind one provision the start of each range admits the assignment in its owner's directory over the
+/// entry of its own range, and the root keeps the drive's. Rejects a provision that signs for the root alone and one
+/// that signs for the drive in each directory. A second one changes no byte.
+#[test]
+fn a_root_of_two_owners_gets_an_assignment_for_each_range_and_a_second_run_changes_no_byte() {
+    let rig = Rig::shared(2);
+    let [first, second] = [rig.named(0), rig.named(1)];
+    assert_eq!(
+        rig.each(draws()),
+        Ok(format!(
+            "the principal key file written, the host key written, the assignment written; \
+             {first}: the host key written, the assignment written; \
+             {second}: the host key written, the assignment written; no shipped build starts several owners"
+        ))
+    );
+    for (owner, range) in RANGES.iter().enumerate() {
+        assert_eq!(rig.read(owner, range).as_deref(), Ok(*range));
+        let lock = OwnerLock::acquire(&rig.owner(owner, "")).unwrap();
+        let assignment = lock.verified_assignment().unwrap();
+        let fields = assignment.fields();
+        let shard = ["shard-1", "shard-2"][owner];
+        assert_eq!((&*fields.shard, fields.content), (shard, Content::Format));
+        assert_eq!(fields.incarnation, Incarnation::new(1).unwrap());
+        for name in ["host.key", "assignment"] {
+            let mode = fs::metadata(rig.owner(owner, name)).unwrap().mode() & 0o7777;
+            assert_eq!(mode, 0o600, "{name} of owner {owner}");
+        }
+        let key = fs::read(rig.owner(owner, "host.key")).unwrap();
+        assert_eq!(key, [[1; 16], [2; 16]].concat(), "the host's one key");
+    }
+    let root = rig.lock().verified_assignment().unwrap();
+    assert_eq!(&*root.fields().volume, DRIVE);
+    let before = rig.all();
+    assert_eq!(
+        rig.each(no_draw),
+        Ok(format!(
+            "the principal key file kept, the host key kept, the assignment kept; \
+             {first}: the host key kept, the assignment kept; \
+             {second}: the host key kept, the assignment kept; no shipped build starts several owners"
+        ))
+    );
+    assert_eq!(rig.all(), before);
+}
+
+/// The start of a range refuses the files of its neighbour, which verify under the host's one key.
+#[test]
+fn the_start_of_a_range_refuses_the_assignment_of_its_neighbour() {
+    let rig = Rig::shared(2);
+    rig.each(draws()).unwrap();
+    fs::copy(rig.owner(0, "assignment"), rig.owner(1, "assignment")).unwrap();
+    assert_eq!(rig.read(1, RANGES[1]), Err(AdmissionError::Volume));
+    assert_eq!(rig.read(0, RANGES[0]).as_deref(), Ok(RANGES[0]));
+}
+
+const OWNERS_CUT_CASE: &str = "host::provision::tests::a_provision_that_ends_between_two_owners_leaves_no_wrong_assignment_and_the_next_one_finishes_it";
+
+/// A process that dies at a rename of owner 1's files leaves owner 0's assignment whole and none for owner 1. The next
+/// provision writes what is absent and changes no byte of what stands. Rejects a write of owner 1's assignment ahead
+/// of its bytes, and a second run that refuses the half.
+#[test]
+fn a_provision_that_ends_between_two_owners_leaves_no_wrong_assignment_and_the_next_one_finishes_it()
+ {
+    if exact_child::is_child(OWNERS_CUT_CASE) {
+        exact_child::report(&exact_child::entered(OWNERS_CUT_CASE));
+        let env = |key: &str| std::env::var(key).unwrap_or_else(|_| panic!("{key} is set"));
+        let conf = PathBuf::from(env(CUT_CONF));
+        let at: usize = env(CUT_AT).parse().expect("the rename's number");
+        let config = Config::load(&conf).expect("the parent's configuration");
+        let provision = Provision::admitted(&conf, &config, &Host::system()).expect("the places");
+        let lock = OwnerLock::acquire(&config.state).expect("the root's lock");
+        let mut renames = 0;
+        let observe = move |step| {
+            renames += usize::from(step == RecordStep::Rename);
+            if step == RecordStep::Rename && renames == at {
+                // SAFETY: `_exit` ends this child, which runs this one case, with no cleanup of the writer.
+                unsafe { libc::_exit(CUT_STATUS) }
+            }
+        };
+        let (ended, _) = scripted_run(&[], observe, || provision.each(&lock, HOST, draws()));
+        panic!("the provision passed rename {at}: {:?}", ended.0);
+    }
+    // Ahead of rename 6 stand the key file, the root's two files and owner 0's two.
+    for (at, second) in [
+        ("6", "the host key written, the assignment written"),
+        ("7", "the host key kept, the assignment written"),
+    ] {
+        let rig = Rig::shared(2);
+        let conf = rig.files.path("owner.conf");
+        let env = [
+            (CUT_CONF, conf.as_os_str()),
+            (CUT_AT, std::ffi::OsStr::new(at)),
+        ];
+        let child = ExactChild::spawn(OWNERS_CUT_CASE, &env).expect("the child starts");
+        let outcome = child.finish(Instant::now() + Duration::from_secs(60));
+        let cut =
+            matches!(&outcome, Outcome::Failed { status, .. } if status.code() == Some(CUT_STATUS));
+        assert!(cut, "the child exits at rename {at}: {outcome:?}");
+        assert_eq!(rig.read(0, RANGES[0]).as_deref(), Ok(RANGES[0]), "{at}");
+        assert!(!rig.owner(1, "assignment").exists(), "{at}");
+        let stood = fs::read(rig.owner(0, "assignment")).unwrap();
+        let again = rig.each(no_draw).expect("the next provision finishes");
+        let ends = format!(
+            "; {}: {second}; no shipped build starts several owners",
+            rig.named(1)
+        );
+        assert!(again.ends_with(&ends), "{at}: {again}");
+        assert_eq!(rig.read(1, RANGES[1]).as_deref(), Ok(RANGES[1]), "{at}");
+        assert_eq!(fs::read(rig.owner(0, "assignment")).unwrap(), stood, "{at}");
+    }
+}
+
+/// A write that fails for owner 1 names the owner whose assignment stands and the one whose does not.
+#[test]
+fn a_failed_write_of_one_owner_says_which_owners_assignments_stand() {
+    let rig = Rig::shared(2);
+    let creates = [Scripted::Pass; 5].map(|pass| (RecordStep::Create, pass));
+    let denied = (RecordStep::Create, Scripted::Errno(libc::EACCES));
+    let outcomes = [&creates[..], &[denied]].concat();
+    let (ended, _) = scripted_run(&outcomes, |_| {}, || rig.each(draws()));
+    let error = io::Error::from_raw_os_error(libc::EACCES);
+    assert_eq!(
+        ended,
+        Err(format!(
+            "{}: the host key is not written: {error}; of the three files these stand: the principal key \
+             file, the host key, the assignment; owners whose assignment stands: 0; owners with none: 1",
+            rig.named(1)
+        ))
+    );
+    rig.each(no_draw).expect("a second provision finishes");
+    assert_eq!(rig.read(1, RANGES[1]).as_deref(), Ok(RANGES[1]));
+}
+
+/// RANGE-BY-NAME: a file of owner 1 that is not this host's for this range is refused by what it names, ahead of the
+/// first write of any directory: owner 0's files are absent and stay so. Rejects a provision that checks an owner's
+/// directory behind the writes of the one ahead of it.
+#[test]
+fn an_owner_s_file_of_another_host_drive_or_count_is_refused_by_name_and_nothing_is_written() {
+    let range = |volume: &str| lab_assignment(HOST, volume.to_owned(), 2);
+    let elsewhere = Signs {
+        instance: "i-0fffffffffffffff0",
+        ..HOST
+    };
+    let own = RANGES[1];
+    let rows = [
+        (
+            lab_assignment(elsewhere, own.to_owned(), 2),
+            format!("another host's: it names {own} on i-0fffffffffffffff0"),
+        ),
+        (
+            range("vol-fedcba987654321"),
+            format!("another drive's: it names vol-fedcba987654321 on {INSTANCE}"),
+        ),
+        (
+            range("vol-fedcba9876543221"),
+            format!("another drive's: it names vol-fedcba9876543221 on {INSTANCE}"),
+        ),
+        (
+            range("vol-0123456789abcd41"),
+            format!("of another count of owners: it names vol-0123456789abcd41 on {INSTANCE}"),
+        ),
+        (
+            range(DRIVE),
+            format!("the whole drive's: it names {DRIVE} on {INSTANCE}"),
+        ),
+        (
+            range(RANGES[0]),
+            format!("another owner's: it names {} on {INSTANCE}", RANGES[0]),
+        ),
+    ];
+    let behind = "it is kept as it stands and nothing is written; of the three files these stand: the \
+                  principal key file, the host key, the assignment; owners whose assignment stands: 1; \
+                  owners with none: 0";
+    let refused = |plant: &dyn Fn(&Rig), why: &str| {
+        let rig = Rig::shared(2);
+        rig.each(draws()).unwrap();
+        for name in ["host.key", "assignment"] {
+            fs::remove_file(rig.owner(0, name)).unwrap();
+        }
+        plant(&rig);
+        let before = rig.all();
+        let line = format!("{}: {why}; {behind}", rig.named(1));
+        assert_eq!(rig.each(no_draw), Err(line));
+        assert_eq!(rig.all(), before, "{why}");
+    };
+    for (assignment, whose) in rows {
+        let plant = |rig: &Rig| rig.signed_over(assignment.clone());
+        let why = format!(
+            "the assignment that stands is {whose}, and this run signs for {own} on {INSTANCE}"
+        );
+        refused(&plant, &why);
+    }
+    // A host key of another host, with an assignment for this range under it.
+    let other_key = |rig: &Rig| {
+        let signed = range(own).sign(&[9; 32]).unwrap();
+        fs::write(rig.owner(1, "assignment"), signed).unwrap();
+        fs::write(rig.owner(1, "host.key"), [9; 32]).unwrap();
+    };
+    let why = "the host key that stands is another than the one in the drive's state directory";
+    refused(&other_key, why);
+}
+
+/// A root that is not bound for the count of owners that the configuration names gets no file: an owner's directory
+/// that is absent, held or not bound, one that records a volume, a count above the kind's and a drive whose name
+/// takes no range.
+#[test]
+fn a_root_that_is_not_bound_for_each_owner_gets_no_file() {
+    let refused = |owners: u8, plant: &dyn Fn(&Rig) -> Option<OwnerLock>, why: &str| {
+        let rig = Rig::shared(owners);
+        let held = plant(&rig);
+        let before = rig.all();
+        let ended = rig.each(draws()).unwrap_err();
+        assert!(
+            ended.starts_with(&why.replace("@", &rig.named(1))),
+            "{ended}"
+        );
+        assert!(
+            ended.ends_with(
+                "; none of the three files stands; owners whose assignment stands: none; owners with none: 0, 1"
+            ),
+            "{ended}"
+        );
+        assert_eq!(rig.all(), before, "{why}");
+        drop(held);
+    };
+    let moved = |rig: &Rig| {
+        fs::remove_file(rig.owner(1, "mappings")).unwrap();
+        None
+    };
+    refused(
+        2,
+        &moved,
+        "@: the mappings cannot be read, are a file another user owns",
+    );
+    let taken = |rig: &Rig| Some(OwnerLock::acquire(&rig.owner(1, "")).unwrap());
+    refused(2, &taken, "@: the state directory's lock is held; ");
+    let whole = |rig: &Rig| {
+        let own = Mappings {
+            nvme: Some(drive(DRIVE)),
+            ..sample(None)
+        };
+        own.write(&rig.owner(1, "mappings")).unwrap();
+        None
+    };
+    refused(2, &whole, "@: the mappings record a volume");
+    let long = |rig: &Rig| {
+        let root = Mappings {
+            nvme: Some(drive("vol-0123456789abcdef0")),
+            ..sample(None)
+        };
+        root.write(&rig.state.path("mappings")).unwrap();
+        None
+    };
+    let split = "the values of owners are refused: the mapped entry names no drive that splits into 2 ranges";
+    refused(2, &long, split);
+    let shared = |rig: &Rig| {
+        sample(None).write(&rig.state.path("mappings")).unwrap();
+        None
+    };
+    let most =
+        "the values of owners are refused: 2 owners pass the 1 that share one device of kind `ebs`";
+    refused(2, &shared, most);
+
+    let rig = Rig::shared(4);
+    let ended = rig.each(draws()).unwrap_err();
+    let absent = format!(
+        "owner 2 of vol-0123456789abcd42 in {}: the state directory's lock: ",
+        rig.state.path("owner.2").display()
+    );
+    assert!(ended.starts_with(&absent), "{ended}");
+    assert!(
+        ended.ends_with("stands: none; owners with none: 0, 1, 2, 3"),
+        "{ended}"
+    );
+}
+
+/// A reset over the root of two owners removes the local records of the root and of each `owner.<k>` and keeps every
+/// identity. One whose lock of an owner is held names that owner and removes nothing. Rejects a reset that empties the
+/// store alone, behind which each owner's record names a tenure of the ended cycle.
+#[test]
+fn a_reset_of_a_root_of_two_owners_removes_each_owner_s_local_records_or_nothing() {
+    let rig = Rig::shared(2);
+    rig.each(draws()).unwrap();
+    let identities = rig.all();
+    let retained = "authority-refused-0a1b";
+    let records = [
+        rig.state.path("authority"),
+        rig.owner(0, "authority"),
+        rig.owner(1, "authority"),
+        rig.owner(1, retained),
+    ];
+    for record in &records {
+        fs::write(record, b"a local record").unwrap();
+    }
+    let before = rig.all();
+    let held = OwnerLock::acquire(&rig.owner(1, "")).unwrap();
+    let dir = rig.state.path("owner.1");
+    let refused = format!(
+        "owner 1 in {}: the state directory's lock is held; nothing is removed",
+        dir.display()
+    );
+    assert_eq!(rig.provision().0.reset(&mut rig.lock()), Err(refused));
+    assert_eq!(rig.all(), before);
+    drop(held);
+    assert_eq!(rig.provision().0.reset(&mut rig.lock()), Ok(records.len()));
+    fs::remove_dir(rig.state.path("soak-store")).unwrap();
+    assert_eq!(rig.all(), identities);
 }

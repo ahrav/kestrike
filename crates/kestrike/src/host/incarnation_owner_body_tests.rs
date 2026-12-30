@@ -46,6 +46,8 @@ enum Act {
     LosePortAlone,
     LoseWatchdog,
     Stick(Fault, Comes),
+    /// The range holds both roots of a layout with another block length, as a drive that was split otherwise before.
+    OtherSplit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +82,11 @@ enum Line {
     },
     Told(usize),
     Served(usize),
+    /// The incarnation ended with no serving turn.
+    Unserved {
+        owner: usize,
+        open: String,
+    },
     ClientDropped {
         owner: usize,
         storage: usize,
@@ -645,6 +652,9 @@ fn tenure<'s>(
     if act == Act::LoseWatchdog {
         sim.unwatched.store(true, Ordering::Release);
     }
+    if act == Act::OtherSplit {
+        *range.world.lock().unwrap() = Some(Carried(split_before()));
+    }
     let lent = Lent::take(sim, owner);
     let (fault, comes) = match act {
         Act::Stick(fault, comes) => (Some(fault), comes),
@@ -786,6 +796,12 @@ fn tenure<'s>(
         attempts: shard_now(&lent.world().store).attempts,
         hit: ran.client == Some((SessionState::Active, Some(Fetched::Complete))),
     });
+    if turn.get() == 0 {
+        sim.log(Line::Unserved {
+            owner,
+            open: format!("{:?}", ending.open),
+        });
+    }
     let planned = ending.exit == Exit::Stopped;
     Tenure {
         label: Some(if planned {
@@ -804,6 +820,20 @@ fn tenure<'s>(
         returned: Some(seat),
         proof: lease.map(|lease| lease.drained(at)).or(proof),
         stuck,
+    }
+}
+
+/// A range that awaits its first format over the two roots of another layout.
+fn split_before() -> World {
+    use crate::storage::{Slot, volume_fixture as volume};
+    let media = crate::storage::device::sim::media(volume::MEDIA);
+    for (slot, at) in [(Slot::A, 0), (Slot::B, 8192)] {
+        let root = volume::root_of_unit(8192, FormatId([0x5a; 16]), 9, slot);
+        media.borrow_mut()[at..at + 8192].copy_from_slice(&root);
+    }
+    World {
+        unformatted: Some(media),
+        ..World::fresh()
     }
 }
 
@@ -1363,6 +1393,53 @@ fn a_start_that_a_part_refuses_runs_the_end_from_that_part_and_the_range_starts_
         );
         assert_eq!(played.sim.count(&Line::Served(0)), 1, "{lines:?}");
         settled(&played.sim, lines);
+    });
+}
+
+/// The second range of a drive that was split otherwise before holds the roots of the earlier layout. Its owner's
+/// first start is refused by its format ahead of the first serving turn. An owner that took the process's end with it
+/// would end a neighbour whose range is sound.
+#[test]
+fn an_owner_whose_range_holds_another_split_s_roots_ends_ahead_of_live_and_its_sibling_serves_on() {
+    let id = format!(
+        "{MODULE}::an_owner_whose_range_holds_another_split_s_roots_ends_ahead_of_live_and_its_sibling_serves_on"
+    );
+    crate::exact_child::run(&id, DEADLINE, || {
+        let sim = Sim::new(0);
+        sim.act(1, &[Act::OtherSplit]);
+        let mut from = None;
+        let mut script = || {
+            if from.is_none() && sim.ranges[1].ends.load(Ordering::Acquire) > 0 {
+                from = Some(sim.turns(0));
+            }
+            if from.is_some_and(|from| sim.turns(0) >= from + 3) {
+                sim.stop.store(true, Ordering::Release);
+            }
+        };
+        let (over, held) = ran(&sim, &mut script);
+        let lines = sim.lines();
+        assert_eq!((over, held), (Over::Requested, Vec::new()), "{lines:?}");
+        let refused = Line::Unserved {
+            owner: 1,
+            open: "Refused(Fresh(Activation(Held(Roots(FormatMismatch)))))".to_owned(),
+        };
+        let short = position(&lines, 0, |line| *line == refused);
+        let ended =
+            |of| move |line: &Line| matches!(line, Line::Ended { owner, .. } if *owner == of);
+        let own = position(&lines, short, ended(1));
+        let sibling = position(&lines, 0, ended(0));
+        assert!(
+            own < sibling,
+            "the sibling serves on behind the refused owner's end: {lines:?}"
+        );
+        assert_eq!(sim.count(&Line::Served(1)), 0, "{lines:?}");
+        let (began, unsettled) = (sim.began(0), opens(&lines, 0).len());
+        assert_eq!(
+            (began, unsettled),
+            (1, 1),
+            "one incarnation, to the process's stop: {lines:?}"
+        );
+        settled(&sim, &lines);
     });
 }
 

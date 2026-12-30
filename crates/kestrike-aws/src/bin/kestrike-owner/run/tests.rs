@@ -62,8 +62,8 @@ use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{Lines, kept_panic, panicked, quiet_panics, tell};
 use super::start::{
-    Seated, Start, Words, cleaned, closed, finished, guarded, held_under, left, mapped, on,
-    permits_format,
+    Seated, Start, Words, cleaned, closed, finished, guarded, held_under, left, mapped, on, over,
+    permits_format, settled,
 };
 use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{
@@ -1377,6 +1377,54 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
         !mark.exists(),
         "a start that acquired nothing leaves no mark"
     );
+    removed([files, state]);
+}
+
+/// The files of an ended start can stand behind a mark that a lift took away, as where that start's own lock was held.
+/// A start of one owner says that they stand and leaves them, whether the bit of a proof stands on their directory or
+/// not: they wait for the host's boot.
+#[test]
+fn a_run_of_one_owner_leaves_the_files_of_an_earlier_start_whatever_a_lift_noted_on_them() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let _locks = locking();
+    let (files, state, config) = keyed_host("run-files");
+    drop(OwnerLock::acquire(&state).expect("the lock's entry is made"));
+    let pool = files.join("pool");
+    let numbers = std::fs::metadata(&state).expect("the state directory's numbers");
+    let own = pool.join(format!(
+        "kestrike-held-{:x}-{:x}",
+        numbers.dev(),
+        numbers.ino()
+    ));
+    let pooled = format!("hugepages={}\n", pool.display());
+    let config = changed(&config, "pool.conf", "hugepages=/dev/hugepages\n", &pooled);
+    let run = || {
+        let ran = ran_in(&line(&config, "3", "stopped"), Some(BOOT));
+        (ran.status, ran.err)
+    };
+    std::fs::create_dir(&pool).expect("the pool");
+    let bare = run();
+    assert_eq!(bare.0, 1, "{}", bare.1);
+    let start = own.join("0");
+    let private = |of| std::fs::Permissions::from_mode(of);
+    for (made, of) in [(&own, 0o700), (&start, 0o1700)] {
+        std::fs::create_dir(made).expect("a directory of the pool");
+        std::fs::set_permissions(made, private(of)).expect("the directory's mode");
+    }
+    std::fs::write(start.join("arena"), [0; 4096]).expect("the ended start's file");
+    let stand = format!(
+        "kestrike-owner: run: 1 file of 4096 bytes in length stands in {} from an earlier start, and stay while \
+         the pool stays mounted and the files are left\n{}",
+        own.display(),
+        bare.1
+    );
+    for mode in [0o1700, 0o5700] {
+        std::fs::set_permissions(&start, private(mode)).expect("the start's mode");
+        let (status, lines) = run();
+        assert_eq!((status, &lines), (bare.0, &stand), "{mode:o}");
+        assert!(start.join("arena").exists(), "{mode:o}: {lines}");
+    }
     removed([files, state]);
 }
 
@@ -3654,6 +3702,74 @@ fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_l
             "{row}: {standing}"
         );
         drop(lock);
+        removed([files, state]);
+    }
+}
+
+const HANDLER_CASE: &str = "run::tests::no_exit_handler_runs_behind_a_device_that_was_left_and_each_runs_behind_a_proven_end";
+const HANDLER_RAN: &str = "an exit handler ran";
+
+/// A run's end in a process whose exit handler says that it ran.
+fn handled() {
+    extern "C" fn says() {
+        let _ = writeln!(std::fs::File::from(stderr()), "{HANDLER_RAN}");
+    }
+    fn stderr() -> OwnedFd {
+        io::stderr()
+            .as_fd()
+            .try_clone_to_owned()
+            .expect("standard error")
+    }
+    one_case_child();
+    // SAFETY: `says` is a function of the process and unwinds nowhere on an open standard error.
+    assert_eq!(unsafe { libc::atexit(says) }, 0);
+    let path = |name| PathBuf::from(std::env::var_os(name).expect("the case's directory"));
+    let (state, pool) = (path("LEFT_STATE"), path("LEFT_POOL"));
+    let leaves = std::env::var("LEFT_ROW").expect("the case's row") == "left";
+    let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let lines = Lines::over(io::sink(), std::fs::File::from(stderr()), 1).expect("the handoffs");
+    let ended = guarded(&mut lock, Some(BOOT), true, |lock| {
+        let files = lock.held_memory(&pool).expect("the start's directory");
+        std::fs::write(files.path().join("arena"), [7; 16]).expect("a file of the start");
+        match leaves {
+            true => left(true, || {
+                std::panic::resume_unwind(Box::new("a stage's panic"))
+            }),
+            false => Custody::Released(((End::Held, "a proven end".to_owned()), false)),
+        }
+    });
+    std::process::exit(over(settled(ended, lock), lines).into())
+}
+
+/// An exit handler of the native library's could close the device that the end left, or give its memory back.
+#[test]
+fn no_exit_handler_runs_behind_a_device_that_was_left_and_each_runs_behind_a_proven_end() {
+    if child::is_child(HANDLER_CASE) {
+        return handled();
+    }
+    for (row, status, words) in [("left", 13, LEFT_WORDS), ("proven", 4, "run: a proven end")] {
+        let (files, state, _) = lab_host(&format!("run-handler-{row}"), None);
+        let env = [
+            ("LEFT_ROW", std::ffi::OsStr::new(row)),
+            ("LEFT_STATE", state.as_os_str()),
+            ("LEFT_POOL", files.as_os_str()),
+        ];
+        let started = ExactChild::spawn_through(alone, HANDLER_CASE, &env).expect("the child");
+        let outcome = started.finish(Instant::now() + Duration::from_secs(60));
+        let child::Outcome::Failed {
+            status: ended,
+            stderr,
+            ..
+        } = &outcome
+        else {
+            panic!("{row}: {outcome:?}");
+        };
+        assert_eq!(ended.code(), Some(status), "{row}: {outcome:?}");
+        let said = stderr.iter().any(|line| line.ends_with(words));
+        assert!(said, "{row}: the run's line: {stderr:#?}");
+        let ran = stderr.iter().any(|line| line == HANDLER_RAN);
+        assert_eq!(ran, row == "proven", "{row}: {stderr:#?}");
+        assert_eq!(state.join(MARK).exists(), row == "left", "{row}");
         removed([files, state]);
     }
 }

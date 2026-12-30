@@ -139,6 +139,8 @@ struct World {
     /// The incarnation runs as D in C's place, a standby attached with no enrolled pair: it issues as the pair of
     /// D's local record and reads that record.
     unenrolled: bool,
+    /// The bytes of a device that awaits its first format, in place of a blank one.
+    unformatted: Option<Media>,
 }
 
 impl World {
@@ -151,6 +153,7 @@ impl World {
             media: Some(media),
             standby: false,
             unenrolled: false,
+            unformatted: None,
         }
     }
 
@@ -175,6 +178,7 @@ impl World {
             media: None,
             standby: false,
             unenrolled: false,
+            unformatted: None,
         }
     }
 
@@ -202,7 +206,10 @@ impl World {
     fn driver(&self) -> (Reserving, SimControl) {
         match &self.media {
             Some(media) => host_over(&self.registry, media, self.pair()),
-            None => crate::host::fencer_tests::host(&self.registry, fresh_own(), 1),
+            None => match &self.unformatted {
+                Some(media) => host_over(&self.registry, media, fresh_own()),
+                None => crate::host::fencer_tests::host(&self.registry, fresh_own(), 1),
+            },
         }
     }
 

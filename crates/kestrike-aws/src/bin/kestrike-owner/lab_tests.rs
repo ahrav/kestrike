@@ -1171,6 +1171,87 @@ fn init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte() {
     }
 }
 
+/// `init` over the root of a drive that two owners share writes the host key and an assignment in each `owner.<k>`,
+/// and its one line names each owner, its range and its directory. A staging file that it sweeps out of an owner's
+/// directory is named there. A second `init` keeps every file, and a `reset` keeps them too and removes each owner's
+/// local records.
+#[test]
+fn init_over_a_root_of_two_owners_names_each_owner_s_files_in_its_one_line() {
+    let _locks = locking();
+    let (files, state, config) = lab_host("init-owners", None);
+    let drive = NvmeBinding {
+        volume: "vol-0123456789abcd".into(),
+        ..mapping(DeviceKind::Nvme, 0xcd01)
+    };
+    record(&state, Some(&drive));
+    let owners = [0, 1].map(|owner| state.join(format!("owner.{owner}")));
+    for owner in &owners {
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(owner)
+            .expect("an owner's directory");
+        record(owner, None);
+    }
+    let left = owners[1].join("host.key.tmp");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&left)
+        .expect("a staging file");
+    file.write_all(&[7; 32]).expect("a whole host key");
+    let text = std::fs::read_to_string(&config).expect("the configuration");
+    std::fs::write(&config, text + "owners=2\n").expect("the count of owners");
+    let words = ["init", "--config", config.to_str().expect("a path of text")];
+    let line = |word: &str| {
+        let [first, second] = [0, 1].map(|owner: usize| {
+            let dir = owners[owner].display();
+            format!(
+                "owner {owner} of vol-0123456789abcd2{owner} in {dir}: the host key {word}, the assignment {word}"
+            )
+        });
+        format!(
+            "init: the principal key file {word}, the host key {word}, the assignment {word}; {first}; {second}; \
+             no shipped build starts several owners\n"
+        )
+    };
+    let (status, out, err) = invoked(&words, Some(INSTANCE));
+    assert_eq!((status, out), (Some(DONE), line("written")), "{err}");
+    let user = std::fs::metadata(&state)
+        .expect("the state directory")
+        .uid();
+    assert_eq!(
+        err,
+        format!(
+            "kestrike-owner: init: removed the staging entry \"host.key.tmp\" in {}: a file of user {user} with \
+             one name, 32 bytes that its record's proof accepts\n",
+            owners[1].display()
+        )
+    );
+    let before = [
+        snapshot([&files, &state]),
+        snapshot([&owners[0], &owners[1]]),
+    ];
+    let second = invoked(&words, Some(INSTANCE));
+    assert_eq!(second, (Some(DONE), line("kept"), String::new()));
+    let behind = [
+        snapshot([&files, &state]),
+        snapshot([&owners[0], &owners[1]]),
+    ];
+    assert_eq!(behind, before);
+    for owner in &owners {
+        std::fs::write(owner.join("authority"), b"a local record").expect("a local record");
+    }
+    let config = config.to_str().expect("a path of text");
+    let reset = invoked(&["reset", "--config", config], Some(INSTANCE));
+    let removed = "reset: 2 entries removed\n".to_owned();
+    assert_eq!(reset, (Some(DONE), removed, String::new()));
+    assert_eq!(snapshot([&owners[0], &owners[1]]), before[1]);
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
 /// `init` signs the assignment for the zone the host's metadata reports and publishes nothing where that zone
 /// cannot be read. A reader that fails, and one whose body is no zone's name, each end `init` with status 1
 /// ahead of the owner lock with no byte of either directory changed. A reader that names another zone than
@@ -1695,9 +1776,8 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
         .expect("the configuration's places");
     let mut other = OwnerLock::acquire(&other_state).expect("the other host's lock");
     let before = snapshot([&state, &other_state]);
-    let refused = provision
-        .reset(&mut other)
-        .expect_err("another directory's lock");
+    let (refused, _) = provision.reset(&mut other);
+    let refused = refused.expect_err("another directory's lock");
     assert!(
         refused.starts_with("the owner lock is of another directory"),
         "{refused}"
