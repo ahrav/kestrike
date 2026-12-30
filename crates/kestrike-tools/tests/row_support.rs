@@ -1,12 +1,10 @@
 //! Run independent test rows concurrently and return their results in input order.
 
-#![cfg(target_os = "linux")]
-
 use std::panic::resume_unwind;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-/// Bound concurrent child processes per table on wide hosts.
+/// Cap the worker count for a table that launches child processes.
 const WORKERS: usize = 8;
 
 /// Judge each row once, using at most one worker per available processor and at most
