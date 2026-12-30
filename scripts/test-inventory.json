@@ -480,6 +480,7 @@
           "tests": [
             "words::each_request_word_sends_its_line_and_exits_by_its_reply",
             "words::check_requests_prints_ok_only_for_a_status_its_own_seed_gives",
+            "words::check_requests_under_an_arm_holds_the_owners_of_the_last_two_puts_and_their_tenures",
             "format_set_prints_the_client_s_set_and_addresses_no_client"
           ]
         },
