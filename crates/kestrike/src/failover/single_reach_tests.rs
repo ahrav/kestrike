@@ -603,6 +603,10 @@ impl Store for FailingPage {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.0.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
+    }
 }
 
 fn failing_page(store: &Shared) -> Client<FailingPage, crate::storage::store::sim::MemLog> {
@@ -2843,6 +2847,10 @@ impl Store for BeforeShardWrite {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.0.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
     }
 }
 

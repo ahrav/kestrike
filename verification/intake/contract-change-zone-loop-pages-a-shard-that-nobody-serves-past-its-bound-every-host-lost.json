@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-pages-a-shard-that-nobody-serves-past-its-bound-every-host-lost",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-pages-a-shard-that-nobody-serves-past-its-bound changes in the clause on the surveys that change no count. A survey on which no host of the zone has a fresh report reads a shard unserved where the shard's owner's host reads lost, so the clock of such a shard runs on it. Before, every such survey left every clock as it stood, on the reason that it shows neither that somebody served nor that nobody did. A lost verdict takes a report silent past its window and an instance that the whole listing shows down, so it shows that the owner serves nothing: a zone that lost one host paged at the bound and a zone that lost every host never. A zone whose hosts are all silent beside running instances still runs no clock.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-pages-a-shard-that-nobody-serves-past-its-bound",
+    "reason": "Its invariant states the change in the clause that begins \"but for a shard whose owner's host reads lost on it\". The case a_zone_whose_every_host_is_lost_pages_for_each_shard_at_the_bound holds it, and a_zone_whose_every_host_is_silent_beside_a_running_instance_runs_no_clock holds what stays."
+  }
+}

@@ -150,8 +150,6 @@ impl Model {
         vec![turned.expect("a part holds the volume's run"), volume]
     }
 
-    /// The units a long run counts for the choice: its length, and for the run that ends at the payload's end
-    /// the units from its start to the last part's even end, one stride past that part's first unit.
     fn counted(&self, (start, len): (u64, u64)) -> u64 {
         let count = self.begins.len() as u64;
         if count == 1 || start + len != self.units {
@@ -271,8 +269,6 @@ fn histories_with_drawn_counts_keep_every_invariant() {
     }
 }
 
-/// The first leaf contains only part 0 runs, so selecting part 2 requires looking beyond it. The second
-/// reservation selects part 2 regardless of whether the allocator counts the first record out.
 #[test]
 fn two_records_in_a_row_take_two_parts_where_the_first_leaf_holds_one_part_s_runs() {
     let runs = |part: u64, count: u64| (0..count).map(move |run| (part * STRIDE + 100 * run, 59));
@@ -625,11 +621,6 @@ fn an_index_miss_past_many_edge_stretches_ends_inside_the_work_bound() {
     allocator.check(METADATA_UNITS);
 }
 
-/// A payload of 512 GiB that asks for eight parts has a share of 64 GiB, `2^24` units, and a stride one step of
-/// 256 MiB longer. Parts 0 to 6 hold a free run longer than the `2^24 - 1` units an index key's length field
-/// counts, so their seven keys hold one length and the runs take turns by part; part 7 holds the remaining
-/// 16,318,467 units. The free units hold 2,274,876 charges of 59 units, 4 past a multiple of 8, so the turn
-/// begins at part 4 and steps one part down with each record of 59 units: parts 4 down to 0.
 #[test]
 fn runs_of_2_24_units_and_more_take_turns_by_part() {
     let stride = (1 << 24) + 65_536;
@@ -693,12 +684,6 @@ fn the_turn_reaches_a_part_whose_long_runs_stand_in_an_earlier_leaf() {
     allocator.check(METADATA_UNITS);
 }
 
-/// Eight parts of a fresh volume hold one run each: parts 1 to 6 a stride, part 0 three units less, part 7 the
-/// rest. With a record out in parts 6 and 5, a new record goes to part 3, the longest run among the parts with
-/// zero records out across their half of the period; with one record out in each of parts 0 through 6, the allocator selects part 7,
-/// the shortest. With two out in parts 0 to
-/// 6 and one in part 7 it goes to part 7 again, and with every part at two it goes to part 6, the most units
-/// among equals.
 #[test]
 fn a_new_record_goes_to_the_part_with_the_fewest_records_out_and_then_the_most_units() {
     let part = |part: u64| (part * STRIDE).saturating_sub(3);

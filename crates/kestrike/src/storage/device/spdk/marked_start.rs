@@ -1,4 +1,4 @@
-//! `quiet_boot` removes a mark of the running boot once the volume's controller is proven quiet.
+//! `quiet_boot` removes a mark of the running boot after it proves the volume's controller and each recorded network function quiet.
 //!
 //! Invariants:
 //!
@@ -10,6 +10,7 @@
 //! - STANDING-READS: mapping reads and controller calls require a mark matching the running boot's id.
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::io;
 use std::path::Path;
@@ -19,12 +20,17 @@ use super::disk::{BoundClaim, PortClaim};
 use super::quiet::{self, Certificate, Controller, OnHost, Refusal};
 use super::quiet_port;
 use crate::bind::{
-    BOOT_MARK_NAME, EniBinding, Host, InstanceMark, Mappings, OwnerLock, SysfsKernel,
+    BOOT_MARK_NAME, EniBinding, Host, InstanceMark, Mappings, MappingsError, OwnerLock,
+    SysfsKernel, recorded_owners,
 };
 use crate::native::Unopened;
 
 /// Each refusal line of [`quiet_boot`] ends with these words.
 const REBOOT: &str = "reboot the host before the next start";
+
+/// The time of the act that an owner's directory asks for beside the reboot: a boot alone changes neither a record
+/// that no start serves nor an entry that is no directory, so the next kill's lift would be refused for it again.
+const BEHIND_THE_REBOOT: &str = "behind the reboot and ahead of the next start";
 
 #[derive(Debug)]
 pub(crate) struct Quieted {
@@ -48,6 +54,7 @@ pub(crate) struct Proven {
 impl Proven {
     fn for_record(
         record: &Mappings,
+        cards: &[Card],
         controller: Quieted,
         ports: Vec<quiet_port::Certificate>,
     ) -> Option<Self> {
@@ -59,12 +66,111 @@ impl Proven {
             let (at, mark) = (&function.eni.bdf, record.marks.eni);
             mark.is_some_and(|mark| ports.iter().any(|port| port.names(at, mark)))
         });
-        let none_over = record.eni.iter().count() == ports.len();
-        (quieted && each && none_over).then_some(Self {
+        let owners = cards.iter().all(|card| {
+            let at = &card.function.eni.bdf;
+            ports.iter().any(|port| port.names(at, card.mark))
+        });
+        let none_over = record.eni.iter().count() + cards.len() == ports.len();
+        (quieted && each && owners && none_over).then_some(Self {
             _controller: controller,
             _ports: ports,
         })
     }
+}
+
+pub(crate) struct Card {
+    owner: u32,
+    function: EniBinding,
+    mark: InstanceMark,
+    _claim: PortClaim,
+}
+
+struct Cards {
+    functions: Vec<Card>,
+    _locks: Vec<OwnerLock>,
+}
+
+/// The network function of each owner below the root: of each `owner.<k>` that holds a record, whatever the pool shows
+/// of its files, and of each range that the pool shows, whose owner then has to hold one.
+fn cards(
+    host: &Host,
+    lock: &OwnerLock,
+    pool: &Path,
+    root: &Mappings,
+    shown: (&str, &str),
+) -> Result<Cards, String> {
+    let ranges = lock.earlier_ranges(pool).map_err(|error| {
+        let pool = pool.display();
+        format!("the ranges of this state directory's earlier starts under {pool}: {error}")
+    })?;
+    let recorded = recorded_owners(lock).map_err(|error| {
+        let act = match error.kind() {
+            io::ErrorKind::NotADirectory => format!("; {BEHIND_THE_REBOOT}, remove that entry"),
+            _ => String::new(),
+        };
+        format!("the owners' records below this state directory did not list: {error}{act}")
+    })?;
+    let owners: BTreeSet<u32> = ranges.into_iter().chain(recorded).collect();
+    let (mut functions, mut locks) = (Vec::<Card>::new(), Vec::new());
+    let first = root.eni.as_ref().zip(root.marks.eni);
+    for owner in owners {
+        let state = lock.state_dir().join(format!("owner.{owner}"));
+        let lacked = |what: &dyn Display| format!("owner {owner} of the earlier process: {what}");
+        let held = OwnerLock::acquire_below(lock.directory(), &state, false).map_err(|error| {
+            let state = state.display();
+            lacked(&format_args!(
+                "the lock of its state directory {state}: {error}"
+            ))
+        })?;
+        let record = held
+            .mappings()
+            .map_err(|error| lacked(&format_args!("its mappings: {error:?}")))?;
+        record.check_current(shown.0, shown.1).map_err(|other| {
+            let act = match other {
+                MappingsError::Boot => format!(
+                    "; {BEHIND_THE_REBOOT}, release {} where the next start serves no owner {owner}",
+                    state.display()
+                ),
+                _ => String::new(),
+            };
+            lacked(&format_args!(
+                "its mappings are not this host's from this boot: {other:?}{act}"
+            ))
+        })?;
+        let Some(function) = record.eni else {
+            return Err(lacked(&"its mappings record no network function"));
+        };
+        let at = function.eni.bdf.clone();
+        let Some(mark) = record.marks.eni else {
+            return Err(lacked(&format_args!(
+                "its network function at {at} carries no mark of the instance its bind bound"
+            )));
+        };
+        locks.push(held);
+        let named =
+            |other: &EniBinding, stated: InstanceMark| other.eni.bdf == at && stated == mark;
+        let claimed = functions
+            .iter()
+            .any(|card| named(&card.function, card.mark));
+        if claimed || first.is_some_and(|(function, stated)| named(function, stated)) {
+            continue;
+        }
+        let claim = PortClaim::acquire(host, &function, Some(mark)).map_err(|error| {
+            lacked(&format_args!(
+                "the bound claim of its network function at {at}: {error:?}"
+            ))
+        })?;
+        functions.push(Card {
+            owner,
+            function,
+            mark,
+            _claim: claim,
+        });
+    }
+    Ok(Cards {
+        functions,
+        _locks: locks,
+    })
 }
 
 fn handed<C, R>(
@@ -197,7 +303,7 @@ pub(crate) fn under_mark(
     ahead: &Ahead,
     pool: &Path,
     controller: impl FnOnce(Bound<'_>, Lift<'_>) -> Result<(), Refusal>,
-    port: impl FnMut(&EniBinding, InstanceMark, PortLift<'_>) -> Result<(), quiet_port::Refusal>,
+    mut port: impl FnMut(&EniBinding, InstanceMark, PortLift<'_>) -> Result<(), quiet_port::Refusal>,
 ) -> Result<(), String> {
     let Some((instance, boot)) = shown else {
         return Ok(());
@@ -259,6 +365,8 @@ pub(crate) fn under_mark(
                 "the network function's bound claim: {error:?}"
             ))
         })?;
+    let cards =
+        cards(host, lock, pool, &mappings, (instance, boot)).map_err(|why| refused(&why))?;
     let bdf = entry.bdf.as_str();
     let bound = Bound {
         host,
@@ -269,7 +377,17 @@ pub(crate) fn under_mark(
         .map_err(|refusal| refused(&refusal))?
         .ok_or_else(|| refused(&format_args!("the controller's proof {UNHANDED}")))?;
     let functions = mappings.eni.iter().zip(mappings.marks.eni);
-    let ports = port_certificates(functions, port).map_err(|why| refused(&why))?;
+    let mut ports = port_certificates(functions, &mut port).map_err(|why| refused(&why))?;
+    for card in &cards.functions {
+        let function = std::iter::once((&card.function, card.mark));
+        let proved = port_certificates(function, &mut port).map_err(|why| {
+            refused(&format_args!(
+                "owner {} of the earlier process: {why}",
+                card.owner
+            ))
+        })?;
+        ports.extend(proved);
+    }
     let lifted = match ports.len() {
         0 => {
             "the proof of a quiet controller lifted it: this start took its memory ahead of the proof"
@@ -279,7 +397,8 @@ pub(crate) fn under_mark(
              took its memory ahead of the proofs"
         }
     };
-    let proven = Proven::for_record(&mappings, proof, ports).ok_or_else(|| refused(&UNCOVERED))?;
+    let proven = Proven::for_record(&mappings, &cards.functions, proof, ports)
+        .ok_or_else(|| refused(&UNCOVERED))?;
     let (gone, cleared) = lock.clear_earlier(pool, &proven);
     let gone = match (gone.is_empty(), &cleared) {
         (false, _) => format!("; {gone} of this owner's earlier starts went back to the pool"),

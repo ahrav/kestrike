@@ -144,7 +144,7 @@ pub fn is_az(name: &str) -> bool {
 }
 
 /// Number of lowercase hexadecimal digits after `vol-` in a split range's drive name.
-pub const DRIVE_DIGITS: usize = 15;
+pub const DRIVE_DIGITS: usize = 14;
 
 /// One range of a drive split into `count` equal ranges: `count` is 2 to [`Split::MOST`] and `index` is below it.
 ///

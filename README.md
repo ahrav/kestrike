@@ -83,6 +83,34 @@ cargo build --locked --release -p kestrike --bins      # target/release/kestrike
 cargo build --locked --release -p kestrike-aws --bins  # target/release/kestrike-owner
 ```
 
+Make a release build in an environment that carries neither the lab cfg
+`kestrike_lab` nor the marker `KESTRIKE_LAB_SETTER`: an exported flags
+variable, a compiler wrapper or a host's configuration can hand the compiler
+the cfg. The third command, which builds `kestrike-owner`, holds no refusal
+of the cfg. A build that inherits the cfg alone ends at the lab guard,
+LAB-GUARD in `crates/kestrike/src/host/gate.rs`. The guard authenticates no
+setter: a build whose environment carries the cfg and a marker that is not
+empty compiles the lab owner, under the same name. So check the file that
+the build wrote: run it with no argument. That file is
+`target/release/kestrike-owner` where neither the environment nor Cargo's
+configuration names a build target or another target directory, as
+`CARGO_BUILD_TARGET` and `CARGO_TARGET_DIR` do; where one is named, Cargo
+writes the file elsewhere, and a file at that path can be an older build's.
+A default build writes one line on the error stream and exits 2:
+
+```text
+kestrike-owner: refused: this build constructs no host gate, so it serves no volume and opens no device, table or store
+```
+
+A lab build writes that line at no command line. The first line it writes on
+the error stream opens
+`kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab`,
+and such a file stays on the lab host that built it and is no release
+artifact. `crates/kestrike-aws/src/bin/kestrike-owner/main.rs` holds the
+refusal's line as `REFUSAL` and the lab build's first line, up to the pair
+of digests that ends it, as `LAB`, and its head comment states when the
+program writes each.
+
 A build whose command gives no `KESTRIKE_SOURCE_REVISION`, as each command
 of this section, records no source revision, so each of the five programs of
 the second command answers `--version` with the word `unrecorded` and a
@@ -131,8 +159,9 @@ targets x86-64-v2.
 ## A first result without a device
 
 `kestrike_version`, a call of the C library, returns the generation of the
-library's ABI. Save this program as `first.c` in the repository's root. It
-includes the library's header:
+library's ABI, and the header states its own as `KESTRIKE_ABI_VERSION`. Save
+this program as `first.c` in the repository's root. It includes the library's
+header and prints both:
 
 ```c
 #include <stdio.h>
@@ -140,7 +169,8 @@ includes the library's header:
 #include <kestrike.h>
 
 int main(void) {
-    printf("kestrike_version() = %u\n", (unsigned)kestrike_version());
+    printf("kestrike_version() = %u, KESTRIKE_ABI_VERSION = %u\n", (unsigned)kestrike_version(),
+           (unsigned)KESTRIKE_ABI_VERSION);
     return 0;
 }
 ```
@@ -149,7 +179,7 @@ Compile and run it there:
 
 ```sh
 cc first.c -o first -I crates/kestrike-c/include -L target/release -Wl,-rpath,'$ORIGIN/target/release' -lkestrike_c
-./first    # kestrike_version() = 2
+./first    # one number twice: the generation of the library it loaded and of the header it was compiled against
 ```
 
 `kestrike-client check --state DIR` reads the `end` record of a client's state

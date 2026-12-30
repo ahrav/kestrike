@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-prefix-slot-placement-model-a-quarantined-slot-is-placed-into-again",
+  "kind": "contract-change",
+  "changed": "A tenure's set takes a slot again that an earlier capture of the tenure wrote and a settling success dropped, while the set was built to do so and no metadata write of the tenure ended in another way than a posted success (PossiblyNamed::drained, reuses and unavailable of crates/kestrike/src/storage/checkpoint.rs). The model quint/prefix.qnt kept such a slot in the quarantine for the tenure, and its stale step let a unit of any earlier capture land late. The invariant of prefix-slot-placement-model said that no later capture of the tenure places into the quarantine. It now says that a later capture places into a quarantined slot only while the flag stands: drain sets it ahead of the tenure's first write, and a unit command that ends in another way than a posted success clears it. A stale unit attempt is one of a command that ended so, under COMPLETED-LANDS-NO-LATER of docs/storage-assumptions.md, which the model assumes; with the flag down each unit is taken for one, as before. NamedSlotHoldsItsCapture and NoStaleLoad stand as they were. The eight replayed runs take no drain, so their states of the compared variables are unchanged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "prefix-slot-placement-model",
+    "reason": "That record holds the prefix model's placement rule. The runs reusedBehindSuccess and strayedKeepsTheQuarantine and two witnesses join its tests. Its control prefix-mutant-shrink-frees-slot, a shrink that frees a written slot whatever the flag reads, and the new control prefix-mutant-stray-leaves-the-flag, a unit command's bad end that leaves the flag up, each break NamedSlotHoldsItsCapture where the attempt of a failed unit command lands on the reused slot."
+  }
+}

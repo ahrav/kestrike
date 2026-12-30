@@ -745,3 +745,58 @@ fn over_random_arrivals_each_byte_is_written_once_in_the_order_of_places_and_eve
         arrivals(seed);
     }
 }
+
+struct Counted(Rc<Cell<u32>>);
+
+impl ServingClock for Counted {
+    fn now_us(&self) -> Option<u64> {
+        self.0.set(self.0.get() + 1);
+        Some(0)
+    }
+}
+
+#[test]
+fn a_turn_reads_the_serving_clock_as_often_beside_30_held_runs_as_beside_one() {
+    for runs in [1, 10, 30] {
+        let storage = broad_storage(2 * (HOLD + runs) + 4);
+        let arena = arena_with(4, 48);
+        let (mut volume, control) = broad(&storage, &arena);
+        let reads = Rc::new(Cell::new(0));
+        volume.authority.clock = Box::new(Counted(Rc::clone(&reads)));
+        let sets = adjacent(&storage, &mut volume, &vec![1; 2 * (HOLD + runs)]);
+        occupy(&mut volume, &arena, &control, &sets);
+        for run in HOLD..HOLD + runs {
+            assert_eq!(offer_set(&mut volume, &arena, &sets, 2 * run), Ok(()));
+        }
+        let turn = |volume: &mut TestVolume<'_, '_>| {
+            let mut out = Vec::with_capacity(8);
+            reads.set(0);
+            volume.begin_write_turn(8, 0);
+            volume.poll_terminals(0, &out);
+            volume.poll_storage_prepared(0, &mut out);
+            volume.flush_writes();
+            (
+                reads.get(),
+                accepted_writes(&control).len(),
+                volume.open_runs.len(),
+            )
+        };
+        assert_eq!(
+            turn(&mut volume),
+            (1, HOLD, runs),
+            "{runs} held runs: a turn of three flushes that sends nothing reads at its deadline pass alone"
+        );
+        control.tick(1);
+        assert_eq!(
+            turn(&mut volume),
+            (3, HOLD + 1, runs - 1),
+            "{runs} held runs: a second deadline pass behind the terminal, and one reading ahead of the write"
+        );
+        held_matches_census(&volume, "the runs beside the device");
+        volume.begin_write_turn(u32::MAX, 0);
+        drain_broad(&mut volume, &control);
+        for run in 0..HOLD + runs {
+            holds_its_bytes(&storage, &volume, &control, &sets, 2 * run);
+        }
+    }
+}

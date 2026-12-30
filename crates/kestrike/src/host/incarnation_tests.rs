@@ -369,6 +369,11 @@ struct Drive<'d> {
     closing: Box<dyn FnMut()>,
     /// The attach error the connect returns in place of the driver.
     refused: Option<SpdkAttachError>,
+    /// `connect` advances the step clock by `connect_us` microseconds; a drive with a nonzero `connect_us`
+    /// starts that clock at [`STEPS_BASE_US`]. When `refused` is `None` and
+    /// `connect_us >= ADMIN_LIMIT_US`, `connect` returns its driver unready with
+    /// [`SpdkAttachError::HostIdUnconfirmed`].
+    connect_us: u64,
     /// Closes the storage ahead of the incarnation, so the volume's attach refuses.
     closed: bool,
     /// Issues the storage's facade ahead of the incarnation, so a tenure's start-up is refused ahead of the
@@ -381,6 +386,8 @@ struct Drive<'d> {
     patience_us: u64,
     /// The window of the bounds the incarnation's inputs hold, in place of the fixtures' unbounded one.
     window: Option<u64>,
+    /// The request limit that the incarnation's store returns.
+    request_us: Option<u64>,
     /// Runs at each reading of the turn clock behind the point where the bring-up ended short, with the device's
     /// control and the reading's count from one. The first is the reading a volume's drain starts at.
     drain: Draining,
@@ -516,11 +523,13 @@ impl Drive<'_> {
             stopping: Box::new(|| {}),
             closing: Box::new(|| {}),
             refused: None,
+            connect_us: 0,
             closed: false,
             issued: false,
             crowded: false,
             patience_us: u64::MAX,
             window: None,
+            request_us: Some(1),
             drain: Box::new(|_, _| {}),
             reading: Box::new(|_, _, _| {}),
             serving: linked(),
@@ -613,6 +622,18 @@ struct Ran {
     /// reading and the incarnation's end, respectively. The third is true where the first such call follows
     /// the arena's last map or populate call.
     locks: (usize, usize, bool),
+}
+
+const ADMIN_LIMIT_US: u64 = 30_000_000;
+/// Where the step clock of a drive with a `connect_us` starts, so a wait differs from a reading.
+const STEPS_BASE_US: u64 = 1 << 40;
+
+struct StepsAhead<'c>(&'c dyn ServingClock, &'c Cell<u64>);
+
+impl ServingClock for StepsAhead<'_> {
+    fn now_us(&self) -> Option<u64> {
+        Some(self.0.now_us()? + self.1.get())
+    }
 }
 
 /// The custody a caller's stop was handed.
@@ -819,11 +840,13 @@ fn incarnation_over(
         mut stopping,
         mut closing,
         refused,
+        connect_us,
         closed,
         issued,
         crowded,
         patience_us,
         window,
+        request_us,
         mut drain,
         mut reading,
         serving,
@@ -891,7 +914,10 @@ fn incarnation_over(
         Some(_) => Box::new(Ticking::default()),
         None => Box::new(Driving::new(&control, faults)),
     };
-    let recorder = Recorder::new(&world.store);
+    let ahead = Cell::new(if connect_us == 0 { 0 } else { STEPS_BASE_US });
+    let steps = StepsAhead(&*steps, &ahead);
+    let mut recorder = Recorder::new(&world.store);
+    recorder.request_us = request_us;
     let client = Client::open(recorder.clone(), log).unwrap();
     let local = records.unwrap_or_else(|| world.local());
     let (mut local, mut plane) = (local, fresh_tests::plane_of(&holder));
@@ -971,10 +997,15 @@ fn incarnation_over(
         resolves.then(|| instance_of(host))
     };
     let halting = stop;
+    let waited = &ahead;
     let connect = move || {
         connecting();
         halting.store(stop_at_connect, Ordering::Release);
-        match (refused, unready) {
+        waited.set(waited.get() + connect_us);
+        let late = (connect_us >= ADMIN_LIMIT_US).then_some(SpdkAttachError::HostIdUnconfirmed(
+            crate::storage::HostIdFailure::Timeout,
+        ));
+        match (refused, unready.or(late)) {
             (Some(error), _) => Err(ConnectError::Attach(error)),
             (None, Some(error)) => {
                 let install = crate::storage::device::connect::Unready::Install(error);
@@ -1003,7 +1034,7 @@ fn incarnation_over(
         device: Device {
             connect,
             arena,
-            clock: &*steps,
+            clock: &steps,
             single: None,
         },
         clock,
@@ -1273,6 +1304,7 @@ fn incarnation_over(
         },
         client: incarnated.client,
         unreceived: incarnated.unreceived,
+        counted: incarnated.counted,
     });
     let events = events.take();
     if let Some(ending) = &ending {
@@ -1390,6 +1422,63 @@ fn serving_periods_that_pass_the_window_of_the_inputs_bounds_start_no_incarnatio
         assert!(!connected.get(), "no connect");
         assert!(ending.client.is_some(), "the client returns");
         assert_eq!(ran.status, RecoveryStatus::NO_ATTEMPT);
+    }
+}
+
+#[test]
+fn a_store_whose_request_can_outlast_the_periods_store_deadline_starts_no_incarnation() {
+    let stated = linked().periods.store_deadline_us();
+    let told = |ran: &Ran| {
+        let lines = std::str::from_utf8(&ran.opens)
+            .expect("the lines are text")
+            .lines();
+        lines.map(str::to_owned).collect::<Vec<_>>()
+    };
+    for (request_us, serves) in [
+        (Some(stated), true),
+        (Some(stated + 1), false),
+        (None, true),
+    ] {
+        let (world, link) = (World::warm(false), Link::default());
+        let connected = Rc::new(Cell::new(false));
+        let connecting = Rc::clone(&connected);
+        let ran = incarnation(
+            &world,
+            &link,
+            Drive {
+                request_us,
+                connecting: Box::new(move || connecting.set(true)),
+                ..Drive::plain()
+            },
+        );
+        let lines = told(&ran);
+        let unstated = format!(
+            "store states no longest request, so its store_deadline_us rests on the deployment's word: \
+             volume={} incarnation=3 store_deadline_us={stated}",
+            inputs().holder().volume.as_str()
+        );
+        assert_eq!(
+            lines.iter().filter(|line| **line == unstated).count(),
+            usize::from(request_us.is_none()),
+            "{request_us:?}: {lines:?}"
+        );
+        let ending = ran.ending.expect("an owner role ends its incarnation");
+        assert_eq!(connected.get(), serves, "{request_us:?}");
+        if serves {
+            assert_eq!(ending.exit, Exit::Stopped, "{request_us:?}");
+            continue;
+        }
+        let fault = Exit::Fault(format!(
+            "incarnation: a store request can outlast the periods' store deadline: request_us={} \
+             store_deadline_us={stated}",
+            stated + 1
+        ));
+        assert_eq!(ending.open, Opening::Refused(Cause::Exit(fault.clone())));
+        assert_eq!((ending.exit, ending.left), (fault, None));
+        let requests = ran.recorder.take();
+        assert!(requests.is_empty(), "no store request: {requests:?}");
+        assert_eq!(link.status.take(), None, "no Starting status");
+        assert!(ending.client.is_some(), "the client returns");
     }
 }
 
@@ -1905,6 +1994,10 @@ impl Store for Watched {
 
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -2942,11 +3035,13 @@ fn a_bring_up_held_on_a_clock_refusal_writes_its_line_to_the_sink_and_nothing_to
     let calls = ran.order.iter().filter(|entry| traced.contains(entry));
     assert_eq!(
         calls.collect::<Vec<_>>(),
-        [&"sink", &"told"],
-        "the trace holds the sink's one call ahead of the report, and no call of the record writer"
+        [&"sink", &"sink", &"told"],
+        "the trace holds the sink's two calls ahead of the report, and no call of the record writer"
     );
     let (record, sink) = ran.lines;
-    let line = String::from_utf8(sink).expect("the line is text");
+    let lines = String::from_utf8(sink).expect("the lines are text");
+    let (wait, line) = lines.split_once('\n').expect("two lines");
+    assert!(wait.starts_with("line=connect-wait "), "{wait}");
     assert!(
         line.ends_with(" cause=Clock reason=MissingInput sub_reason=Missing\n"),
         "{line}"
@@ -3385,7 +3480,6 @@ const ONE_UNIT: PassShape = PassShape {
     run_units: 1,
     walk_slots: crate::failover::records::UNIT_ENTRIES as u32,
     defer_blocks: 0,
-    stated_blocks: 0,
     spread_unit_ns: 0,
 };
 
@@ -3640,7 +3734,12 @@ fn the_duties_keep_whether_their_host_gate_requires_the_granted_shape() {
 fn a_request_intake_with_no_composition_of_the_next_start_is_refused_from_the_serving_inputs() {
     let judged = |serving: &Serving| {
         let unlimited = EngineBudget::unlimited();
-        unserved(serving, &inputs().bounds(), unlimited, (false, true))
+        unserved(
+            serving,
+            (&inputs().bounds(), None),
+            unlimited,
+            (false, true),
+        )
     };
     for mask in [[false, false, true, false], [true; 4]] {
         let uncomposed = Serving {
@@ -10609,16 +10708,16 @@ fn an_incarnation_whose_time_namespace_is_unread_ends_the_same_way() {
 }
 
 #[test]
-fn a_first_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_every_write_and_of_the_connect()
+fn a_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_every_write_and_of_the_connect()
  {
     use crate::bind::DeviceKind;
     use crate::host::plan::Plan;
     use crate::host::plan::tests::{configured, cpus, shared_by};
-    use crate::host::ranges::first_start;
+    use crate::host::ranges::one_layout;
     use crate::host::recover_reach_tests::mapped;
     use crate::storage::device::connect::Connected;
-    const DRIVE: &str = "vol-0123456789abcde";
-    const LAST: &str = "vol-0123456789abcde21";
+    const DRIVE: &str = "vol-0123456789abcd";
+    const LAST: &str = "vol-0123456789abcd21";
     let entry = |name: &str| crate::bind::NvmeBinding {
         volume: name.to_owned(),
         capacity: 5_625_000_000_000,
@@ -10626,14 +10725,19 @@ fn a_first_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_ever
     };
     let whole = Plan::of(&configured(), cpus(), Some(&entry(DRIVE))).unwrap();
     let ranged = Plan::of_range(&shared_by(2), cpus(), &entry(LAST)).unwrap();
-    for (plan, own, other) in [(&whole, DRIVE, LAST), (&ranged, LAST, DRIVE)] {
+    for (plan, own, other, epoch, role) in [
+        (&whole, DRIVE, LAST, 0, Role::Fresh),
+        (&ranged, LAST, DRIVE, 0, Role::Fresh),
+        (&whole, DRIVE, LAST, 2, Role::Restart),
+        (&ranged, LAST, DRIVE, 2, Role::Restart),
+    ] {
         let named = |name: &str| VolumeRecord {
             volume: VolumeId::new(name).unwrap(),
             ..fresh_tests::volume_record()
         };
         let shard = ShardRecord {
             active: VolumeId::new(own).unwrap(),
-            ..fresh_tests::shard_record(0)
+            ..fresh_tests::shard_record(epoch)
         };
         let store = fresh_tests::store(shard, named(own));
         let live = VolumeRecord {
@@ -10669,10 +10773,18 @@ fn a_first_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_ever
             connects.set(connects.get() + 1);
             Err(ConnectError::Attach(SpdkAttachError::Connect))
         };
-        let vet = |client: &mut Client<Recorder, MemLog>,
-                   role: Role,
-                   volume: &VolumeRecord,
-                   _: &ShardRecord| first_start(plan, client, role, volume);
+        let shown = [("", Some(DRIVE)), ("owner.1", Some(LAST))];
+        let root = crate::host::ranges::tests::drive_root(&format!("vetted-{own}-{epoch}"), &shown);
+        let state = if own == DRIVE {
+            root.clone()
+        } else {
+            root.join("owner.1")
+        };
+        let vet =
+            |client: &mut Client<Recorder, MemLog>,
+             role: Role,
+             volume: &VolumeRecord,
+             _: &ShardRecord| one_layout(plan, client, (role, &state), volume);
         let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
         let begun = begin(
             (
@@ -10705,7 +10817,7 @@ fn a_first_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_ever
             "{UNVETTED}: the drive is live under another layout: the volume record of {other} is Active"
         );
         assert_eq!(ended.exit, Exit::Fault(fault), "{own}");
-        assert_eq!(ended.role, Some(Role::Fresh), "{own}");
+        assert_eq!(ended.role, Some(role), "{own}");
         assert!(
             matches!(ended.device, crate::host::fencer::Release::Unconnected),
             "{own}"

@@ -5,8 +5,9 @@ use crate::storage::record::mechanisms;
 
 use super::datagram::HEADER_LEN;
 use super::frame::{
-    AUTHENTICATED_LEN, Direction, Field, FrameError, Header, Kind, PUT_AHEAD, Status, canonical,
-    checked, encode, encode_with_body_crc, mac_input_for, parse, seal,
+    AUTHENTICATED_LEN, Direction, FLAGS_AT, Field, FrameError, Header, InRun, Kind, Leader,
+    PUT_AHEAD, Status, canonical, checked, encode, encode_with_body_crc, following_put_data,
+    mac_input_for, parse, seal,
 };
 
 use super::frame_reference::VERSION;
@@ -1857,6 +1858,39 @@ fn every_mechanism_encodes_and_parses_every_golden_header_as_the_bitwise_crc() {
     }
 }
 
+/// Each frame of a body's run, written from the run's first, is the golden frame of its own fields: every index of a body of 31 fragments whose last is short, under sequences whose low and high bytes change.
+#[test]
+fn a_frame_written_from_its_run_s_first_is_the_golden_frame_of_its_own_fields() {
+    for (mechanism, crc) in mechanisms() {
+        for (first, sequence) in [(0, 41), (3, 0xFE), (17, 0xFFFF_FFFF_FFF0)] {
+            let golden = |index: u32| Raw {
+                sequence: sequence + u64::from(index - first),
+                tag: [0; 16],
+                ..Raw::data(64, 253_824 - 4_000, index)
+            };
+            let leader = golden(first).bytes();
+            let leader = Leader::of(leader.first_chunk().unwrap());
+            for index in first..31 {
+                let raw = golden(index);
+                let own = InRun {
+                    sequence: raw.sequence,
+                    index,
+                    offset: raw.offset,
+                    datagram_len: raw.payload.len() as u32,
+                    body_crc: bitwise_crc32c(&raw.payload),
+                };
+                let mut out = [0xA5; HEADER_LEN];
+                leader.encode_behind(crc, &own, &mut out);
+                assert_eq!(
+                    out[..],
+                    raw.bytes()[..HEADER_LEN],
+                    "{mechanism}: fragment {index} behind {first}"
+                );
+            }
+        }
+    }
+}
+
 /// The encoded header of `header` as one received datagram.
 fn encoded(header: &Header) -> Vec<u8> {
     let mut out = [0u8; HEADER_LEN];
@@ -1974,6 +2008,73 @@ fn put_data_names_its_first_fragment_in_the_high_bytes_of_its_offset() {
     let mut empty = cut(0, 0, 8068);
     empty.offset = 8192 << 48;
     fails(&empty.bytes(), Kind::PutData, Field::Offset);
+}
+
+#[test]
+fn a_put_data_frame_follows_another_exactly_where_it_parses_and_names_the_same_upload() {
+    let crc = crc();
+    let one = Raw::put_data(10, 40_000, 1).bytes();
+    let before = one.first_chunk().unwrap();
+    let upload = |bytes: &[u8]| {
+        let header = parse(crc, bytes, false).ok()?.header();
+        Some(Header {
+            sequence: 0,
+            index: 0,
+            offset: header.offset >> 48,
+            datagram_len: 0,
+            tag: [0; 16],
+            ..header
+        })
+    };
+    let mut taken = 0;
+    for index in [2, 4] {
+        let sent = Raw::put_data(10, 40_000, index).bytes();
+        let values = |at: usize| [0x00, 0x01, 0x80, 0xFF, sent[at] ^ 0x01, sent[at] ^ 0x10];
+        for (at, value) in (0..HEADER_LEN).flat_map(|at| values(at).map(|value| (at, value))) {
+            let mut bytes = sent.clone();
+            bytes[at] = value;
+            reseal(&mut bytes);
+            let follows = upload(&bytes).filter(|header| Some(*header) == upload(&one));
+            let frame = following_put_data(crc, before, &bytes);
+            assert_eq!(
+                frame.map(|frame| frame.header()),
+                follows
+                    .and(parse(crc, &bytes, false).ok())
+                    .map(|frame| frame.header()),
+                "fragment {index}, byte {at} = {value:#04x}"
+            );
+            taken += usize::from(frame.is_some());
+        }
+        let mut recut = Raw::put_data(10, 40_000, index);
+        recut.offset = (8_000 + 8_192 * u64::from(index - 1)) | (8_192 - 8_000) << 48;
+        let len = (40_010 - (8_000 + 8_192 * (index as usize - 1))).min(8_192);
+        recut.payload.resize(len, 0);
+        let recut = recut.bytes();
+        assert!(
+            parse(crc, &recut, false).is_ok(),
+            "premise: another first fragment"
+        );
+        assert!(following_put_data(crc, before, &recut).is_none());
+        let mut ahead = [&sent[..FLAGS_AT], &[PUT_AHEAD], &sent[FLAGS_AT + 1..]].concat();
+        reseal(&mut ahead);
+        let ahead_of = ahead.first_chunk().unwrap();
+        assert!(
+            following_put_data(crc, ahead_of, &ahead).is_none(),
+            "sent ahead"
+        );
+        let mut stale = sent.clone();
+        stale[64] ^= 1;
+        assert!(
+            following_put_data(crc, before, &stale).is_none(),
+            "its header crc is stale"
+        );
+        assert!(following_put_data(crc, before, &sent[..sent.len() - 1]).is_none());
+        assert!(following_put_data(crc, before, &sent[..HEADER_LEN - 1]).is_none());
+    }
+    assert!(
+        taken > 100,
+        "premise: the edits of a fragment's own fields leave it a follower"
+    );
 }
 
 #[test]

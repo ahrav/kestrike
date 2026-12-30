@@ -554,16 +554,20 @@ fn drawn(seed: u64, length: usize) -> Result<(), String> {
 
 #[test]
 fn every_generated_history_of_one_handoff_meets_the_judge_s_four_questions() {
-    let mut found = Vec::new();
-    let mut count = walk(&Run::sent(), 4, &mut found);
-    for root in ROOTS {
-        let mut run = Run::sent();
+    let walks = on_threads(1 + ROOTS.len(), |at| {
+        let (mut run, mut found) = (Run::sent(), Vec::new());
+        let (root, depth) = match at {
+            0 => (&[][..], 4),
+            _ => (ROOTS[at - 1], 3),
+        };
         for &step in root {
             assert!(run.enabled(step), "{step:?} of {root:?}");
             (run.step(step)).unwrap_or_else(|error| panic!("{error}, behind {:?}", run.trail));
         }
-        count += walk(&run, 3, &mut found);
-    }
+        (walk(&run, depth, &mut found), found)
+    });
+    let (counts, found): (Vec<usize>, Vec<_>) = walks.into_iter().unzip();
+    let (count, mut found) = (counts.iter().sum::<usize>(), found.concat());
     let ends = on_threads(20_000, |seed| drawn(seed as u64, 12).err());
     found.extend(ends.into_iter().flatten());
     found.sort_by_key(|line| line.len());
