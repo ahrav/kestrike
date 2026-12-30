@@ -235,6 +235,8 @@ pub use spdk::CanaryError;
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use spdk::QuietProven;
 pub use spdk::connect;
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use spdk::held;
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
 pub use spdk::measure;
@@ -251,10 +253,10 @@ pub(crate) use spdk::{
     scripted_table, scripted_writes, withdraw_with,
 };
 pub use spdk::{
-    DRAIN_BOUND_US, DeviceClaim, Drive, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin,
-    LatencyHistogram, LendRefusal, Lent, LimitsError, Reading, Seat, SeatPhase, Slice,
-    SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle,
-    StatisticsReceipt, Turn,
+    DRAIN_BOUND_US, DeviceClaim, Drive, EbsStatistics, HeadRead, HostIdFailure, IdentityPart,
+    LatencyBin, LatencyHistogram, LendRefusal, Lent, LimitsError, PROOF_BOUND_US, Reading, Seat,
+    SeatPhase, Slice, SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure,
+    StatisticsHandle, StatisticsReceipt, Turn,
 };
 pub(crate) use spdk::{MAX_COMMAND, Native, Spdk};
 #[cfg(any(test, kestrike_lab))]

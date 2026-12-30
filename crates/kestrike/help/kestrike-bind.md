@@ -3,8 +3,8 @@ both to `vfio-pci` for Kestrike, or releases them back to their
 kernel drivers.
 
 ```text
-kestrike-bind --wc-manifest <file> <devices> [--allow-no-iommu] [--earlier-boot] [--state-dir /run/kestrike]
-    [--other-state-dir <dir>]...
+kestrike-bind --wc-manifest <file> <devices> [--allow-no-iommu] [--earlier-boot] [--owner-file <file>]
+    [--state-dir /run/kestrike] [--other-state-dir <dir>]...
 kestrike-bind --release [--volume vol-0123456789abcdef0 [--detached]] [--state-dir /run/kestrike]
     [--other-state-dir <dir>]...
 kestrike-bind --move-kept --state-dir <dir>
@@ -160,6 +160,22 @@ and leaves its value as the host set it.
 state directory's record of an earlier boot, and runs only over such a
 record that names its devices, as stated below for a bind behind a
 reboot.
+
+`--owner-file` is an option of a bind that names an ENI: the absolute path
+of the configuration of the owners that share one drive. A bind with
+`--state-dir <root>/owner.<k>` below the record of a drive needs it, and
+every other bind refuses it. The bind plans that owner from the file,
+whose `state` is `<root>`, and judges the host for all of the file's
+`owners` at once: their budgets against `MemTotal`, their processors
+against those that the command itself may run on, and the free hugepages
+of 2 MiB against the sum of their arenas and of the native environment's
+heap, 1,974,208 bytes for its probe and 622,016 for each owner's port. A
+host that lacks one of them, a file that does not load, and an option that
+is missing or out of place end the bind at exit 1 with one line,
+`owners: <refusal>`, which names the sum and what the host has. The bind
+has then checked no device and written no driver file and no record. The
+judgment holds nothing
+for the later start, which finds the host as it is by then.
 
 An owner binds its volume and its ENI; a client binds its ENI alone. Each
 `--peer` names a peer's IPv4 address, whose next-hop MAC the bind records.
@@ -1877,6 +1893,12 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   release no device of the directory, bind none and remove no such
   entry. The mark of another boot bars neither command, and neither
   removes it. `--move-kept` reads no mark: it moves no device.
+- `Root(<rule>) { state_dir: .. }`: at a bind, the state directory, its
+  record or the command breaks a rule of a drive that several owners
+  share, as stated below under the root of a shared drive. `<rule>` is
+  `DriveAlone`, `FunctionAlone` or `Inside`, and the line names the
+  directory that breaks it. The bind took no device lock and wrote no
+  driver file and no record.
 - `Network(<device>)`: at a release, no single network device with the
   recorded MAC was found on the recorded ENI. The release answers it at
   one of two places, and the line does not say which. Ahead of every
@@ -2212,6 +2234,45 @@ reaches this far for each kind a bind takes:
 
 On no kind does the verdict judge the shape of a workload's run, its
 queue depth and its largest transfer.
+
+The root of a shared drive. One process of several owners shares one
+drive, and its state root holds one record for each device: the drive's
+in the root itself, and the interface of owner `<k>` in the directory
+`owner.<k>` below it, `<k>` from 0 to 3. No build that this text ships
+with starts such a process: the binds are stated for the state they
+leave. Bind the drive first, with `--volume` and no `--eni`, then each
+interface with `--eni`, its `--peer` addresses, `--owner-file` and no
+`--volume`:
+
+```sh
+kestrike-bind --wc-manifest <file> --volume <id> --kind nvme --serial <text> --state-dir <root>
+kestrike-bind --wc-manifest <file> --eni <id> --peer <ipv4> --owner-file <file> --state-dir <root>/owner.0 --other-state-dir <root>
+```
+
+Each bind names with `--other-state-dir` the directories that stand by
+then: one that is not made yet is refused as a directory that could not
+be read. A bind in such a root also reads the root's other records
+itself, named or not, ahead of every check of a device, and refuses:
+
+- `Root(DriveAlone)` where the record of the root, or a bind in it, names
+  an interface while an `owner.<k>` holds or asks for a record.
+- `Root(FunctionAlone)` where the record of an `owner.<k>`, or a bind in
+  it, names a volume.
+- `Root(Inside)` for every other state directory inside one that holds a
+  record, `owner.4` and `owner.0/owner.0` among them.
+- `OtherOwner` where another `owner.<k>` of the root records the same
+  ENI, of this boot or of an earlier one.
+
+Two binds of one root at once can each miss the other's record, so make
+them one behind the other. A directory called `owner.<k>` whose parent
+holds no record is one owner's own directory and takes a volume and an
+interface as before.
+
+A release acts on its own directory alone: the release of one interface
+leaves the drive and the other owners bound. Stop the process, release
+the interfaces, and release the drive last: the record of an interface
+alone reads as a client's once the root holds no record. The mark of the
+boot bars the directory that holds it and no other.
 
 Release each binding before installing another build or changing the
 running kernel or VFIO modules: a release that restores devices applies

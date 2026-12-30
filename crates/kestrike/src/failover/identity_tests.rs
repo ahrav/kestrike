@@ -333,7 +333,8 @@ fn every_string_but_a_drive_s_name_a_count_and_an_index_below_it_is_no_range() {
         "vol-0123456789abcde200",
         "vol-0123456789abcde00",
         "vol-0123456789abcde10",
-        "vol-0123456789abcde50",
+        "vol-0123456789abcde88",
+        "vol-0123456789abcde90",
         "vol-0123456789abcde90",
         "vol-0123456789abcde22",
         "vol-0123456789abcde23",
@@ -364,10 +365,11 @@ fn every_string_but_a_drive_s_name_a_count_and_an_index_below_it_is_no_range() {
     let refused = [
         (0, 0),
         (1, 0),
-        (5, 0),
+        (9, 0),
         (2, 2),
         (3, 3),
         (4, 4),
+        (8, 8),
         (4, 255),
         (255, 0),
     ];
@@ -388,7 +390,7 @@ fn a_range_s_name_gives_one_drive_count_and_index_also_where_the_drive_s_name_en
     for drive in drives {
         assert_eq!(Split::of(drive), None, "{drive}");
         for (count, index) in
-            (2..=4u8).flat_map(|count| (0..count).map(move |index| (count, index)))
+            (2..=8u8).flat_map(|count| (0..count).map(move |index| (count, index)))
         {
             let split = Split::new(count, index).unwrap();
             let name = split.name(drive).unwrap();
@@ -399,7 +401,7 @@ fn a_range_s_name_gives_one_drive_count_and_index_also_where_the_drive_s_name_en
             assert_eq!(earlier, None, "{name} names two ranges");
         }
     }
-    assert_eq!(seen.len(), 36);
+    assert_eq!(seen.len(), 140);
     let first = Split::new(2, 0).unwrap();
     for drive in [
         "vol-0",

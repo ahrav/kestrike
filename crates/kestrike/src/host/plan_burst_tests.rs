@@ -140,6 +140,7 @@ fn beside_a_pass() -> Waited {
 #[test]
 fn beside_the_last_run_of_a_pass_no_record_of_a_burst_waits_longer_than_two_milliseconds_and_two_writes()
  {
+    let _memory = super::holding_mib(510);
     let waited = beside_a_pass();
     assert!(
         waited.passes > 0 && waited.last_runs >= 2 && waited.whole_commands > 0 && waited.cuts > 30,

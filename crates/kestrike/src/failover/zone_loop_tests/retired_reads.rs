@@ -1,6 +1,6 @@
 use crate::failover::records::{Host, Reach, VolumeId, VolumeState};
 use crate::failover::report::ReportError;
-use crate::failover::sim::{host, layout};
+use crate::failover::sim::{host, layout, on_threads};
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
 use crate::failover::zone_loop::sources::Unreachable;
@@ -77,9 +77,17 @@ fn lost_beside(retired: u64, cost_us: u64, started: bool) -> Told {
 #[test]
 fn a_lost_host_beside_retired_hosts_at_7_ms_is_taken_over_on_the_tick_of_a_zone_with_none() {
     let groups = |hosts: u64| hosts.div_ceil(AT_ONCE as u64);
-    for (retired, started) in [(823, false), (4_048, false), (4_048, true)] {
-        let beside = lost_beside(retired, 7_000, started);
-        let alone = lost_beside(0, 7_000, started);
+    let rows = [
+        (823, false),
+        (4_048, false),
+        (4_048, true),
+        (0, false),
+        (0, true),
+    ];
+    let told = on_threads(rows.len(), |at| lost_beside(rows[at].0, 7_000, rows[at].1));
+    let (told, zones_of_none) = told.split_at(3);
+    for (&(retired, started), beside) in rows.iter().zip(told) {
+        let alone = &zones_of_none[usize::from(started)];
         let row = format!("{retired} retired, started at the loss: {started}");
         assert_eq!(alone.taken_over.len(), alone.lost_owners, "{row}");
         assert_eq!(beside.taken_over, alone.taken_over, "{row}");
