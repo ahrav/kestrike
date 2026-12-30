@@ -134,6 +134,7 @@ pub(crate) fn bare(name: &str, role: RecordedRole) -> VolumeEntry {
         write_failed: None,
         holds_refused: None,
         holdings: crate::failover::report::Holdings::UNAVAILABLE,
+        connect_us: None,
     }
 }
 
@@ -2740,6 +2741,7 @@ mod field_by_field {
                 free_units,
                 slots_floor,
             },
+            connect_us: None,
         })
     }
     fn take_exit(r: &mut Bytes<'_>) -> Result<Option<Exit>, ReportError> {
@@ -4409,6 +4411,7 @@ fn largest(at: usize) -> VolumeEntry {
         write_failed: None,
         holds_refused: None,
         holdings: crate::failover::report::Holdings::UNAVAILABLE,
+        connect_us: None,
     }
 }
 
@@ -4513,6 +4516,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
                 suffix_wide: Some(u64::from(COUNT_MOST)),
                 ..kept
             }),
+            connect_us: Some(u64::MAX),
             ..*entry
         })
         .collect();
@@ -4533,9 +4537,15 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
             })
             .collect();
         let slot = (u64::MAX - 1, u64::MAX);
-        let sealed = super::form_tests::sealed_as::<ENTRY_13>(schema, id, &host, &widest, slot);
-        let len = if schema == 15 { MAX_LEN } else { 78_562 };
-        assert_eq!((sealed.len(), MAX_LEN), (len, 78_571), "schema {schema}");
+        use super::form_tests::sealed_as;
+        let (sealed, len) = match schema {
+            15 => (sealed_as::<ENTRY_15>(15, id, &host, &widest, slot), MAX_LEN),
+            _ => (
+                sealed_as::<ENTRY_13>(schema, id, &host, &widest, slot),
+                78_562,
+            ),
+        };
+        assert_eq!((sealed.len(), MAX_LEN), (len, 79_723), "schema {schema}");
         let report = Reader::default().accept(&sealed, key_of).unwrap();
         let expected = HostReport {
             schema,
@@ -4543,7 +4553,12 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
                 unstarted_owners: host.unstarted_owners.filter(|_| schema >= 15),
                 ..host
             },
-            entries: widest,
+            entries: (widest.into_iter())
+                .map(|entry| VolumeEntry {
+                    connect_us: entry.connect_us.filter(|_| schema >= 15),
+                    ..entry
+                })
+                .collect(),
             ..expected.clone()
         };
         assert_eq!(report, expected, "schema {schema}");
@@ -7182,8 +7197,6 @@ fn the_label_tables_and_the_wire_table_change_only_with_the_schema() {
 /// `HELD` pins each contract label table in seven columns, one per schema from 9 through 15.
 /// A pin holds the table's label count and the first eight bytes of the SHA-256 of its label names in code order.
 /// In the SHA-256 input, one line feed follows each name.
-/// The status reader uses the columns of schemas 9 through 14 for link versions 10 through 15, respectively, to decode
-/// entry, phase and end labels.
 #[rustfmt::skip]
 const HELD: [(&str, [(usize, &str); 7]); 25] = [
     ("role", [(4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837")]),
@@ -7277,8 +7290,8 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
     let contract = contract();
     assert_eq!(
         (READS, SCHEMA, link::READS, link::VERSION),
-        ((9, 15), 14, (10, 15), 15),
-        "HELD states schemas 9 to 15, of which statuses of link versions 10 to 15 carry 9 to 14"
+        ((9, 15), 14, (10, 16), 15),
+        "HELD states schemas 9 to 15, which statuses of link versions 10 to 16 carry"
     );
     let listed = contract["labels"].as_object().unwrap().keys();
     assert_eq!(
@@ -7309,8 +7322,7 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
         ..report.entries[0]
     };
     let entries = [plain];
-    let versions = (link::READS.0..=link::READS.1).chain([link::VERSION]);
-    let forms = (READS.0..=READS.1).zip(versions);
+    let forms = (READS.0..=READS.1).zip(link::READS.0..=link::READS.1);
     for (column, (schema, version)) in forms.enumerate() {
         let held = |table: &str| held_labels(&contract, table, column);
         let form = (
@@ -7325,7 +7337,8 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
             10 => sealed_as::<ENTRY_10>(form.0, form.1, form.2, form.3, form.4),
             11 => sealed_as::<ENTRY_11>(form.0, form.1, form.2, form.3, form.4),
             12 => sealed_as::<ENTRY_12>(form.0, form.1, form.2, form.3, form.4),
-            _ => sealed_as::<ENTRY_13>(form.0, form.1, form.2, form.3, form.4),
+            13 | 14 => sealed_as::<ENTRY_13>(form.0, form.1, form.2, form.3, form.4),
+            _ => sealed_as::<ENTRY_15>(form.0, form.1, form.2, form.3, form.4),
         };
         let first = HEADER_LEN + host_len(schema).unwrap();
         let host = first.min(ENTRY);
@@ -7406,7 +7419,7 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
         let (held, found) = (pins[5].0, pins[5].0 + 1);
         let refusal = format!(
             "`{table}` lists {found} labels where schema 14 holds {held}; a label joins a table under a new number \
-             alone: the report takes schema 16 and the link version 16, and `Tables::at` and `HELD` state each \
+             alone: the report takes schema 16 and the link version 17, and `Tables::at` and `HELD` state each \
              table at that schema"
         );
         assert_eq!(pinned(&planted), Err(refusal));
