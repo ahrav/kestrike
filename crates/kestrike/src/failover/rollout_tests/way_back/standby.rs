@@ -8,7 +8,7 @@ fn stood_by(world: &World, at: u64) -> Vec<Shard> {
     records.map(|record| record.shard).collect()
 }
 
-fn sickens(world: &mut World, at: u64) {
+pub(super) fn sickens(world: &mut World, at: u64) {
     world.unhealthy.push(host(at));
     for at in stood_by(world, at) {
         let row = (ShardState::StandbyUnhealthy, Some(Blocker::StandbySilent));
