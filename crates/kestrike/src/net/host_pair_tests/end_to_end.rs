@@ -755,12 +755,12 @@ fn a_program_past_its_share_is_left_standing_and_a_tool_past_its_share_is_gone()
 }
 
 /// WHOLE TRANSCRIPT: a pair program that prints its lines and then a line that is no UTF-8
-/// text, and ends at status 0, fails the case by its name, its process number and the read's
-/// error behind the lines ahead of the cut, and no comparison starts, though the comparison's
-/// stand-in would pass. A program that prints its lines and such a line and stays fails the
-/// case the same way, is handed back, still runs and holds its pipe, until this case ends it.
-/// (The case rejects a build that returns a cut transcript as a whole one, and a build that
-/// ends the program or closes its pipe.)
+/// text, and ends at status 0, fails the case by its name, its process number, the read's
+/// error and the reap of the tool behind the lines ahead of the cut, and no comparison starts,
+/// though the comparison's stand-in would pass. A program that prints its lines and such a
+/// line and stays fails the case the same way, is handed back, still runs and holds its pipe,
+/// until this case ends it. (The case rejects a build that returns a cut transcript as a whole
+/// one, and a build that ends the program or closes its pipe.)
 #[test]
 fn a_transcript_cut_at_a_line_that_is_no_text_fails_the_case_and_starts_no_later_child() {
     let (program, report) = (printing(PROGRAM, 0), printing(recorded!("passing.out"), 0));
@@ -772,7 +772,7 @@ fn a_transcript_cut_at_a_line_that_is_no_text_fails_the_case_and_starts_no_later
         .and_then(|rest| rest.split_once(", "))
         .expect(&said);
     let broke = "broke the read of its standard output (stream did not contain valid UTF-8) and \
-                 was killed, ";
+                 was killed, Ok(";
     assert!(rest.starts_with(broke), "{said}");
     assert_eq!(
         relayed,
@@ -856,10 +856,14 @@ fn an_input_of_another_kind_or_past_the_bound_fails_ahead_of_the_first_child() {
 
 /// INPUTS HELD: a run whose pair program appends one space to the workload file, to the
 /// record or to the targets file starts its three children, relays the comparison's report
-/// and fails behind it by a sentence that names that file. Where the comparison of such a
-/// run ends at status 1, the comparison's own sentence stands. (The case rejects a build
-/// that passes a run whose input was replaced, and a build whose second read hides the
-/// comparison's word.)
+/// and fails behind it by a sentence that names that file. So does a run whose comparison,
+/// behind its closing line and ahead of its exit, moves a new file of the same length and
+/// other bytes over one of the three. Where the comparison of a run with an appended space
+/// ends at status 1, the comparison's own sentence stands. (The case rejects a build that
+/// passes a run whose input was replaced, a build whose second read hides the comparison's
+/// word, a build whose second read compares lengths, one that reads again through the
+/// descriptors of its first read, and one whose second read stands ahead of the comparison's
+/// end.)
 #[test]
 fn an_input_replaced_during_the_run_fails_the_case_behind_the_comparison() {
     let (program, report) = (printing(PROGRAM, 0), recorded!("passing.out"));
@@ -867,23 +871,46 @@ fn an_input_replaced_during_the_run_fails_the_case_behind_the_comparison() {
         let lines = printing(PASSING, 0);
         format!("printf ' ' >> \"${{0%/*}}/{name}\"\n{lines}")
     };
-    for name in ["workload.json", "baseline.json", "targets.json"] {
-        let (pair, compare) = (appending(name), printing(report, 0));
-        let (dir, ended, relayed, started) = ran([&program, &pair, &compare], HELD, ("none", WIDE));
-        let replaced = format!(
-            "{}/{name}: its SHA-256 is not the one that the case read ahead of its first child",
-            dir.display()
+    // Behind the report and ahead of its exit the stand-in lays a new file beside the input,
+    // the input's bytes with a space for each line feed, and moves it over the input.
+    let moving = |name: &str| {
+        let (new, old) = (
+            format!("\"${{0%/*}}/{name}.new\""),
+            format!("\"${{0%/*}}/{name}\""),
         );
-        assert_eq!(said(ended), replaced);
-        assert_eq!(
-            relayed,
-            [PROGRAM, PASSING, report]
-                .concat()
-                .lines()
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(started.lines().count(), 3, "{started}");
-        fs::remove_dir_all(dir).unwrap();
+        let moved = format!("tr '\\n' ' ' < {old} > {new}\nmv {new} {old}\nexit 0\n");
+        printing_then(report, &moved)
+    };
+    let files = [
+        ("workload.json", WORKLOAD),
+        ("baseline.json", recorded!("baseline.json")),
+        ("targets.json", recorded!("targets.json")),
+    ];
+    for (name, text) in files {
+        let scenes = [
+            (appending(name), printing(report, 0), text.len() + 1),
+            (printing(PASSING, 0), moving(name), text.len()),
+        ];
+        for (pair, compare, bytes) in scenes {
+            let bodies: [&str; 3] = [&program, &pair, &compare];
+            let (dir, ended, relayed, started) = ran(bodies, HELD, ("none", WIDE));
+            let replaced = format!(
+                "{}/{name}: its SHA-256 is not the one that the case read ahead of its first child",
+                dir.display()
+            );
+            assert_eq!(said(ended), replaced);
+            assert_eq!(
+                relayed,
+                [PROGRAM, PASSING, report]
+                    .concat()
+                    .lines()
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(started.lines().count(), 3, "{started}");
+            let left = fs::read(dir.join(name)).unwrap();
+            assert_eq!(left.len(), bytes, "the bytes that the run left of {name}");
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
     let (pair, compare) = (appending("targets.json"), printing(report, 1));
     let (dir, ended, _, started) = ran([&program, &pair, &compare], HELD, ("none", WIDE));
@@ -896,9 +923,14 @@ fn an_input_replaced_during_the_run_fails_the_case_behind_the_comparison() {
 
 /// WHOLE TRANSCRIPT: a pair program whose lines and one further line hold 1,048,576 bytes in
 /// all passes the run, and each line is relayed; with one byte more in that line the case
-/// fails by the pair program's name, its process number and the bound, relays no part of the
-/// line that crosses the bound and starts no comparison. (The case rejects a build that keeps
-/// every line, and a build that cuts a transcript at the bound and takes it as whole.)
+/// fails by the pair program's name, its process number, the bound and the reap of the tool,
+/// relays no part of the line that crosses the bound and starts no comparison. A pair program
+/// that prints behind its lines bytes with no line end, up to one byte past the bound, and
+/// then stays with its pipe open fails the case the same way inside its share of twenty
+/// seconds, by the reap of a child that signal 9 ended. (The case rejects a build that keeps
+/// every line, a build that cuts a transcript at the bound and takes it as whole, and a build
+/// whose reader takes whole lines and counts behind them, which waits for a line end that
+/// does not come.)
 #[test]
 fn a_transcript_past_its_bound_fails_the_case_by_the_child_s_name_and_the_bound() {
     let (program, report) = (printing(PROGRAM, 0), recorded!("passing.out"));
@@ -917,21 +949,38 @@ fn a_transcript_past_its_bound_fails_the_case_by_the_child_s_name_and_the_bound(
     assert_eq!(started.lines().count(), 3, "{started}");
     fs::remove_dir_all(dir).unwrap();
 
-    let pair = long(fitting + 1);
-    let (dir, ended, relayed, started) = ran([&program, &pair, &compare], HELD, ("none", WIDE));
-    let said = said(ended);
-    let numbered = said.strip_prefix("measure-pair, process ");
-    let (_, rest) = numbered
-        .and_then(|rest| rest.split_once(", "))
-        .expect(&said);
-    let more = "printed more than 1048576 bytes and was killed, ";
-    assert!(rest.starts_with(more), "{said}");
-    assert_eq!(
-        relayed,
-        [PROGRAM, PASSING].concat().lines().collect::<Vec<_>>()
+    // One byte more in the further line, behind which the stand-in ends; and bytes with no
+    // line end that bring the transcript one byte past the bound, behind which the stand-in
+    // stays, its pipe open, past its share.
+    let open = format!(
+        "head -c {} /dev/zero | tr '\\0' x\nexec sleep 60\n",
+        fitting + 2
     );
-    assert_eq!(started.lines().count(), 2, "{started}");
-    fs::remove_dir_all(dir).unwrap();
+    let scenes = [
+        (long(fitting + 1), WIDE, "Ok("),
+        (
+            printing_then(PASSING, &open),
+            [120_000, 20_000, 120_000],
+            "unix_wait_status(9)",
+        ),
+    ];
+    for (pair, shares, reap) in scenes {
+        let bodies: [&str; 3] = [&program, &pair, &compare];
+        let (dir, ended, relayed, started) = ran(bodies, HELD, ("none", shares));
+        let said = said(ended);
+        let numbered = said.strip_prefix("measure-pair, process ");
+        let (_, rest) = numbered
+            .and_then(|rest| rest.split_once(", "))
+            .expect(&said);
+        let more = "printed more than 1048576 bytes and was killed, Ok(";
+        assert!(rest.starts_with(more) && rest.contains(reap), "{said}");
+        assert_eq!(
+            relayed,
+            [PROGRAM, PASSING].concat().lines().collect::<Vec<_>>()
+        );
+        assert_eq!(started.lines().count(), 2, "{started}");
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 /// The manifest's profile gives the case a deadline above the sum of its three shares, and
