@@ -118,7 +118,7 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
             354 + 573,
             354 + 611,
             354 + 611,
-            363 + 656
+            363 + 697
         )
     );
     let sixth = Reader::default().accept(&fourteen, key).unwrap();
@@ -747,7 +747,7 @@ fn a_full_schema_12_report_is_max_len_bytes_inside_the_bound_and_accepts_to_its_
     );
     assert_eq!(
         (22 * 4_096 - bytes.len(), 22 * 4_096 - MAX_LEN),
-        (16_414, 5_781),
+        (16_414, 533),
         "REPORT-BOUNDED's 90,112 bytes"
     );
     let report = Reader::default().accept(&bytes, key).unwrap();
@@ -1122,6 +1122,8 @@ pub(crate) fn fourteenth(entry: VolumeEntry) -> VolumeEntry {
         put_refusals: PutRefusals::UNAVAILABLE,
         fills_waiting: None,
         store_silent: None,
+        exceeded: None,
+        grown_bytes: None,
         ..entry
     }
 }
@@ -1195,6 +1197,84 @@ fn nine_counts_of_the_uploads_and_the_store_stand_in_bytes_620_to_656_and_each_r
     assert_eq!(earlier(counted), earlier(plain));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     assert_eq!(writer.seal(&state(), &[counted], 0, 0).unwrap(), fourteen);
+}
+
+#[test]
+fn an_entry_s_last_41_bytes_are_the_volume_s_four_exceeded_times_its_grown_capacity_and_their_presence()
+ {
+    let plain = kept(Some(5), Some(3), Some(3));
+    let id = (host(1), &KEY, [9; 16]);
+    let fourteen = sealed_as::<ENTRY_13>(14, id, &state(), &[plain], (1, 0));
+    let read = |last: &[u8]| {
+        let mut members = plain.encode_as::<ENTRY_15>().unwrap()[611..].to_vec();
+        members[45..].copy_from_slice(last);
+        let bytes = behind_an_entry(&fourteen, 15, &[0; 9], &members);
+        assert_eq!(bytes.len(), 363 + 697);
+        let report = Reader::default().accept(&bytes, key)?;
+        let again = sealed_as::<ENTRY_15>(15, id, &state(), &report.entries, (1, 0));
+        assert_eq!(again, bytes);
+        Ok::<_, ReportError>(report.entries[0])
+    };
+    let numbers = |first: u8| -> Vec<u8> {
+        (first..first + 5)
+            .flat_map(|at| [at, 0, 0, 0, 0, 0, 0, 1])
+            .collect()
+    };
+    let last = |numbers: &[u8], present: u8| [numbers, &[present]].concat();
+    let exceeded = Exceeded {
+        volume_iops_us: 0x1000_0000_0000_0001,
+        volume_throughput_us: 0x1100_0000_0000_0001,
+        instance_iops_us: 0x1200_0000_0000_0001,
+        instance_throughput_us: 0x1300_0000_0000_0001,
+    };
+    let grown = 0x1400_0000_0000_0001;
+    let (mut times, mut capacity) = (numbers(0x10), numbers(0x10));
+    times[32..].fill(0);
+    capacity[..32].fill(0);
+    let none = Exceeded {
+        volume_iops_us: 0,
+        volume_throughput_us: 0,
+        instance_iops_us: 0,
+        instance_throughput_us: 0,
+    };
+    for (bytes, exceeded, grown_bytes) in [
+        (last(&numbers(0x10), 3), Some(exceeded), Some(grown)),
+        (last(&times, 1), Some(exceeded), None),
+        (last(&capacity, 2), None, Some(grown)),
+        (last(&[0; 40], 0), None, None),
+        (last(&[0; 40], 1), Some(none), None),
+        (last(&[0; 40], 2), None, Some(0)),
+        (last(&[0; 40], 3), Some(none), Some(0)),
+    ] {
+        let stated = VolumeEntry {
+            exceeded,
+            grown_bytes,
+            ..plain
+        };
+        assert_eq!(read(&bytes), Ok(stated), "{bytes:?}");
+        let earlier =
+            |entry: VolumeEntry| (entry.encode_as::<ENTRY_13>(), entry.encode_as::<ENTRY_12>());
+        assert_eq!(earlier(stated), earlier(plain));
+        let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
+        assert_eq!(writer.seal(&state(), &[stated], 0, 0).unwrap(), fourteen);
+    }
+    for bit in 2..8 {
+        let bytes = last(&[0; 40], 1 << bit);
+        assert_eq!(read(&bytes), Err(ReportError::Flag), "bit {bit}");
+    }
+    for at in 0..40 {
+        for present in [0, 1, 2] {
+            let mut bytes = last(&[0; 40], present);
+            bytes[at] = 1;
+            let marked = present == if at < 32 { 1 } else { 2 };
+            let refused = read(&bytes).err();
+            assert_eq!(
+                refused,
+                (!marked).then_some(ReportError::Flag),
+                "byte {at} under {present}"
+            );
+        }
+    }
 }
 
 const FORMER: &str = include_str!("../fixtures/report-schema-9-cases.json");

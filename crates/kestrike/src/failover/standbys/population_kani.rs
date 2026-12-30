@@ -793,6 +793,8 @@ mod verification {
             put_refusals: crate::failover::report::PutRefusals::UNAVAILABLE,
             fills_waiting: None,
             store_silent: None,
+            exceeded: None,
+            grown_bytes: None,
         }
     }
 

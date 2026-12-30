@@ -138,6 +138,8 @@ pub(crate) fn bare(name: &str, role: RecordedRole) -> VolumeEntry {
         put_refusals: PutRefusals::UNAVAILABLE,
         fills_waiting: None,
         store_silent: None,
+        exceeded: None,
+        grown_bytes: None,
     }
 }
 
@@ -2748,6 +2750,8 @@ mod field_by_field {
             put_refusals: PutRefusals::UNAVAILABLE,
             fills_waiting: None,
             store_silent: None,
+            exceeded: None,
+            grown_bytes: None,
         })
     }
     fn take_exit(r: &mut Bytes<'_>) -> Result<Option<Exit>, ReportError> {
@@ -4421,6 +4425,8 @@ fn largest(at: usize) -> VolumeEntry {
         put_refusals: PutRefusals::UNAVAILABLE,
         fills_waiting: None,
         store_silent: None,
+        exceeded: None,
+        grown_bytes: None,
     }
 }
 
@@ -4537,6 +4543,13 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
             },
             fills_waiting: Some(COUNT_MOST),
             store_silent: Some(COUNT_MOST),
+            exceeded: Some(Exceeded {
+                volume_iops_us: u64::MAX,
+                volume_throughput_us: u64::MAX,
+                instance_iops_us: u64::MAX,
+                instance_throughput_us: u64::MAX,
+            }),
+            grown_bytes: Some(u64::MAX),
             ..*entry
         })
         .collect();
@@ -4565,7 +4578,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
                 78_562,
             ),
         };
-        assert_eq!((sealed.len(), MAX_LEN), (len, 84_331), "schema {schema}");
+        assert_eq!((sealed.len(), MAX_LEN), (len, 89_579), "schema {schema}");
         let report = Reader::default().accept(&sealed, key_of).unwrap();
         let expected = HostReport {
             schema,

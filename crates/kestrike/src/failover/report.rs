@@ -174,7 +174,7 @@ pub const ENTRY_10: usize = ENTRY_9 + ENDED_EXIT;
 pub const ENTRY_11: usize = ENTRY_10 + DISPUTED;
 pub const ENTRY_12: usize = ENTRY_11 + OWNER_COUNTS;
 pub const ENTRY_13: usize = ENTRY_12 + VOLUME_COUNTS;
-pub const ENTRY_15: usize = ENTRY_13 + CONNECT + UPLOAD_COUNTS;
+pub const ENTRY_15: usize = ENTRY_13 + CONNECT + UPLOAD_COUNTS + DEVICE_COUNTS;
 pub const ENTRY_LEN: usize = match entry_len(SCHEMA) {
     Some(len) => len,
     None => panic!("the sealed schema has an entry length"),
@@ -187,6 +187,7 @@ const OWNER_COUNTS: usize = 2 * 9 + 5 + 2;
 const VOLUME_COUNTS: usize = 5 * 4 + GAUGE + 1;
 const CONNECT: usize = 9;
 const UPLOAD_COUNTS: usize = 9 * 4;
+const DEVICE_COUNTS: usize = 5 * 8 + 1;
 /// Volume, shard, role, `(g, a)`, the volume-state, serving, flags, withdrawal, refusal, enumeration and watermark
 /// bytes, the flagged Report age (9), the flagged own-record count (5), the flagged checkpoint, the flagged
 /// checkpoint age and capture counts (3 × 9), the exit code and operation (17) and four pressure gauges.
@@ -312,12 +313,12 @@ const _: () = assert!(
         && ENTRY_11 == 548
         && ENTRY_12 == 573
         && ENTRY_13 == 611
-        && ENTRY_15 == 656
+        && ENTRY_15 == 697
         && HOST_10 == 256
         && HOST_11 == 265
         && HOST_LEN == 274
         && HOST_15 == 283
-        && MAX_LEN == 84_331
+        && MAX_LEN == 89_579
 );
 const _: () = assert!(
     MAX_LEN <= 90_112
@@ -327,8 +328,8 @@ const _: () = assert!(
         && SCHEMA <= READS.1
 );
 const _: () = assert!(
-    90_112 - MAX_LEN == 5_781 && MAX_ENTRIES == 128,
-    "REPORT-BOUNDED leaves 5,781 bytes at 128 entries, 45 an entry, and stands inside one quarter of the store's \
+    90_112 - MAX_LEN == 533 && MAX_ENTRIES == 128,
+    "REPORT-BOUNDED leaves 533 bytes at 128 entries, 4 an entry, and stands inside one quarter of the store's \
      item limit, so an entry that grows past them needs another form"
 );
 
@@ -957,6 +958,8 @@ pub struct VolumeEntry {
     pub put_refusals: PutRefusals,
     pub fills_waiting: Option<u32>,
     pub store_silent: Option<u32>,
+    pub exceeded: Option<Exceeded>,
+    pub grown_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -976,6 +979,14 @@ pub struct PutRefusals {
     pub retired: Option<u32>,
     pub client: Option<u32>,
     pub other: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Exceeded {
+    pub volume_iops_us: u64,
+    pub volume_throughput_us: u64,
+    pub instance_iops_us: u64,
+    pub instance_throughput_us: u64,
 }
 
 /// The last recovery attempt's status. `kind` is present whenever a field other than `attempts` is, and `check`,
@@ -1879,6 +1890,8 @@ impl VolumeEntry {
             put_refusals: PutRefusals::UNAVAILABLE,
             fills_waiting: None,
             store_silent: None,
+            exceeded: None,
+            grown_bytes: None,
         }
     }
 
@@ -2255,6 +2268,19 @@ fn put_entry<const N: usize>(e: &VolumeEntry, out: &mut [u8; N]) {
         ] {
             w.u32(count.map_or(u32::MAX, |count| count.min(COUNT_MOST)));
         }
+        let times = e.exceeded.map_or([0; 4], |x| {
+            [
+                x.volume_iops_us,
+                x.volume_throughput_us,
+                x.instance_iops_us,
+                x.instance_throughput_us,
+            ]
+        });
+        for time in times {
+            w.u64(time);
+        }
+        w.u64(e.grown_bytes.unwrap_or(0));
+        w.u8(u8::from(e.exceeded.is_some()) | u8::from(e.grown_bytes.is_some()) << 1);
     }
     debug_assert!(w.at == N, "the fields cover the entry");
 }
@@ -2995,6 +3021,23 @@ fn take_fields<const N: usize>(
             other,
         };
         (out.fills_waiting, out.store_silent) = (fills_waiting, store_silent);
+        let times = [f.u64(), f.u64(), f.u64(), f.u64()];
+        let (grown, present) = (f.u64(), f.u8());
+        let (timed, grew) = (present & 1 != 0, present & 2 != 0);
+        flag(present <= 3 && (timed || times == [0; 4]) && (grew || grown == 0))?;
+        let [
+            volume_iops_us,
+            volume_throughput_us,
+            instance_iops_us,
+            instance_throughput_us,
+        ] = times;
+        out.exceeded = timed.then_some(Exceeded {
+            volume_iops_us,
+            volume_throughput_us,
+            instance_iops_us,
+            instance_throughput_us,
+        });
+        out.grown_bytes = grew.then_some(grown);
     }
     debug_assert!(f.at == N, "the fields cover the entry");
     let hold = (out.recovery.outcome, out.recovery.next)
