@@ -96,9 +96,11 @@
 //! the bring-up or the opening of the session ends the load ahead of its first PUT, behind the same close
 //! and stop, and a `SIGTERM` anywhere in that span, a second one among them, sets the flag and ends
 //! nothing by itself. Under its port a client case writes nothing to its standard streams, since a write
-//! that no reader takes would wait with the port up: `fill` keeps its pass lines, the close report and
-//! the closing line, `check` the close report and the `RESULT` line, and each writes them behind its
-//! runner's return, a failed case among them; `fill` fails there too, so a failed fill has run the
+//! that no reader takes would wait with the port up: `fill` keeps the count of its passes that published
+//! whole, the close report and the closing line, `check` the close report and the `RESULT` line, and
+//! each writes them behind its runner's return, a failed case among them. What `fill` keeps is the same
+//! for every count of passes, a load that no run ends among them: it holds no line for a pass. `fill`
+//! fails there too, so a failed fill has run the
 //! runner's release. A `SIGKILL`, as every other end that the handler does not serve, is a kill of a
 //! process that holds a card's queues: the card can go on writing into memory that was the process's and
 //! can send such memory to the other host. So `fill` runs on a host that carries no other measured owner,
@@ -935,8 +937,9 @@ fn under_the_handler<T>(run: impl FnOnce() -> T) -> std::thread::Result<T> {
     ran
 }
 
-/// The body of `fill` over the bound port. It writes nothing to a standard stream: its pass lines and
-/// the close report go to `kept`, in their order. It hands back the port behind its stop, whether or not
+/// The body of `fill` over the bound port. It writes nothing to a standard stream: one line with the
+/// count of the passes that published whole and the close report go to `kept`, in that order, so what
+/// it keeps does not grow with the load's passes. It hands back the port behind its stop, whether or not
 /// that stop was proven, with the closing line and whether the case passes; the runner stops a port that
 /// is not stopped once more and holds where that stop is not shown.
 fn fill_the_keys<'e>(
@@ -962,15 +965,18 @@ fn fill_the_keys<'e>(
     };
     let closing = match carried_client(who, view, &releases, sources, burst, &mut pump) {
         Ok(mut client) => {
+            // A pass counts once its last key ended published: `loaded` tells a pass at its end.
+            let mut whole = 0u32;
             let ended = loaded(
                 &mut client,
                 &mut pump,
                 load,
                 (WAIT_US, SETTLE_US),
                 Serving::requested,
-                |pass, _| kept.push(format!("fill: pass {pass} published")),
+                |_, _| whole += 1,
             );
             let (report, closing) = finished(client, pump.now_us(), &ended, Serving::asked(), stop);
+            kept.push(format!("fill: passes published whole: {whole}"));
             kept.push(report);
             closing
         }
@@ -1547,7 +1553,9 @@ fn a_load_ends_at_its_first_put_that_is_not_published_with_that_put_on_one_line(
 
 /// A load that is asked to stop starts no further PUT and keeps no wait. Over a load of three passes of
 /// two keys, a request that reads true from its fourth reading on ends the load behind three PUTs, with
-/// the third, key 0 of the second pass, named as its last; the test owner answered three PUTs and no
+/// the third, key 0 of the second pass, named as its last; the load told one pass as ended, the first,
+/// which is the count `fill` keeps: a load that told a pass at its first PUT would count two. The test
+/// owner answered three PUTs and no
 /// more, and the pump's clock stays below the wait. A request that stands ahead of the first PUT ends the
 /// load with none named and none made. A request ends a wait the load keeps: over one pass of two keys,
 /// whose third reading stands ahead of the wait, a request that reads true from the fifth reading on,
@@ -1579,8 +1587,10 @@ fn a_load_that_is_asked_to_stop_starts_no_further_put_and_its_closing_line_names
         };
         let began = pump.now_us();
         let waits = (SIM_WAIT_US, SIM_SETTLE_US);
-        let ended = loaded(client, pump, &load, waits, from(4), |_, _| ());
+        let mut whole = 0;
+        let ended = loaded(client, pump, &load, waits, from(4), |_, _| whole += 1);
         assert_eq!(ended, third);
+        assert_eq!(whole, 1, "the passes that published whole");
         assert_eq!(pump.owner.answered(), 3);
         assert!(
             pump.now_us() - began < SIM_SETTLE_US,
