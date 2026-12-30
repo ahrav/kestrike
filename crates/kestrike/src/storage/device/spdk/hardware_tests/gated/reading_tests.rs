@@ -8485,14 +8485,25 @@ fn an_entry_past_the_bound_of_the_report_s_file_is_no_report() {
 /// What the park of a held tenure found: the trip record that stood, the lines of the writes record behind
 /// its header, the medium's bytes, the count of the commands the tenure's devices had accepted, the
 /// names of the state directory's entries, and the bytes of the gated record of start 1, which the tenure's
-/// owner writes ahead of its open, or `None` where no entry stood at that name.
+/// owner writes ahead of its open: `None` where no entry stood at that name, and the fault of a read that
+/// failed in another way.
 struct AtPark {
     trip: Option<Trip>,
     lines: Vec<Value>,
     medium: Vec<u8>,
     accepted: u64,
     entries: Vec<String>,
-    gated: Option<Vec<u8>>,
+    gated: Result<Option<Vec<u8>>, String>,
+}
+
+/// The bytes of the entry at `path`: `None` where no entry stands there, and the fault of a read that fails
+/// in another way, so that no other fault reads as absence.
+fn stood(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// A cycle's first tenure as [`hung`] ran it: its outcome, what its park found, or `None` where no hold
@@ -8580,7 +8591,7 @@ fn hung_by(
                 medium: media.borrow().clone(),
                 accepted: count(),
                 entries: entries_of(&dir),
-                gated: std::fs::read(dir.join(record_name("gated", 1))).ok(),
+                gated: stood(&dir.join(record_name("gated", 1))),
             });
             raised.store(true, Ordering::Release);
         });

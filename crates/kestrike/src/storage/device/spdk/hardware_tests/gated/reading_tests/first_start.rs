@@ -61,24 +61,31 @@ struct Cut {
     reader: u64,
     /// The refused open record of start 1 that the case's returning park left, which the case took out.
     refused: Vec<u8>,
+    /// The attach facts of the simulated device, as the simulation gives them to each attach of the cycle.
+    facts: AttachFacts,
 }
 
-/// What one run of the check's command gave: its exit, its one `RESULT` object and the tags of its lines.
+/// What one run of the check's command gave: its exit, its one `RESULT` object, the tags of its lines and its
+/// whole output.
 #[derive(Debug)]
 struct Printed {
     exit: i32,
     result: Option<Value>,
     tags: Vec<String>,
+    text: String,
 }
 
 impl Printed {
-    /// The exit with the verdict and the code of the `RESULT` line, where one was printed.
+    /// The exit with the verdict and the code of the `RESULT` line, where one was printed. A run that printed
+    /// lines and no `RESULT` line among them reads as a failed verdict whose code is that output, so a
+    /// comparison with a refusal, which prints nothing, does not take it.
     fn read(&self) -> (i32, Option<(bool, String)>) {
         let stated = |result: &Value| {
             let (ok, reason) = verdict(result);
             (ok, reason.to_owned())
         };
-        (self.exit, self.result.as_ref().map(stated))
+        let stray = || (!self.text.is_empty()).then(|| (false, format!("printed: {}", self.text)));
+        (self.exit, self.result.as_ref().map(stated).or_else(stray))
     }
 }
 
@@ -132,10 +139,12 @@ impl Cut {
             .map(|(_, result)| serde_json::from_str::<Value>(result).unwrap());
         let result = results.next();
         assert!(results.next().is_none(), "one RESULT line at most: {text}");
+        let tags = lines.iter().map(|(tag, _)| (*tag).to_owned()).collect();
         Printed {
             exit,
             result,
-            tags: lines.iter().map(|(tag, _)| (*tag).to_owned()).collect(),
+            tags,
+            text,
         }
     }
 
@@ -227,12 +236,16 @@ fn cut_direct<T: Send>(
     }
     assert_eq!(entries_of(dir), at_park.entries, "{name}: behind the park");
     // The first owner wrote its start's record ahead of the held write, and nothing wrote it again.
-    let gated = at_park.gated.as_deref();
-    let gated = gated.unwrap_or_else(|| panic!("{name}: the gated record of start 1 at the park"));
-    let behind = std::fs::read(dir.join(record_name("gated", 1))).ok();
+    assert!(
+        matches!(at_park.gated, Ok(Some(_))),
+        "{name}: the gated record of start 1 at the park: {:?}",
+        at_park.gated
+    );
+    let gated = at_park.gated.as_ref().ok().and_then(Option::as_deref);
+    let behind = stood(&dir.join(record_name("gated", 1)));
     assert_eq!(
-        behind.as_deref(),
-        Some(gated),
+        behind.as_ref().map(Option::as_deref),
+        Ok(gated),
         "{name}: the gated record of start 1 behind the park's return"
     );
     let trip = at_park.trip.expect("the trip record at the park");
@@ -275,6 +288,10 @@ fn cut_direct<T: Send>(
         instant,
         reader,
         refused,
+        facts: crate::storage::volume_fixture::facts_for(
+            shape().bytes,
+            arena.config().pool(PoolKind::ReceiveWrite).buffer_len,
+        ),
     };
     let requested = AtomicBool::new(false);
     let open = dir.join(record_name("open", reader));
@@ -589,22 +606,27 @@ fn each_part_of_the_proof_that_fails_keeps_the_refusal() {
             let attach = attach.cloned().expect("an attach's line with its facts");
             let wrote = |line: &&Value| line.get("write").is_some();
             let next = ahead.iter().filter(wrote).count() as u64;
-            // A write's line states `qualified` as its attach's facts derive it, and the replay takes no
-            // other: of the two lines, the one the replay takes behind `ahead` is the wrapper's.
+            // A write's line states `qualified` as its attach's facts derive it. The case derives the flag from
+            // the simulation's own facts of the device and the write's range, by the cache's rule and as the
+            // wrapper does, and from no answer of the replay, which it then holds to that line.
+            let profile = PersistenceProfile::derive(&cut.facts).ok();
             let written = |ahead: &[Value], number: u64, start: u64| {
                 let digest = sha256_of(&[0x3c; PIECE]);
-                let stated = |qualified: bool| {
-                    json!({
-                        "write": number, "attach": attach, "start": start, "len": PIECE,
-                        "sha256": [digest], "qualified": qualified,
-                    })
-                };
-                let taken = |line: &Value| {
-                    let lines = [ahead, std::slice::from_ref(line)].concat();
-                    reading::replay(&record_of(&lines)).is_ok()
-                };
-                let mut lines = [false, true].map(stated).into_iter();
-                lines.find(taken).expect("a write's line")
+                let range = DeviceRange::new(start, PIECE as u32).expect("a unit's range");
+                let qualified = profile
+                    .as_ref()
+                    .is_some_and(|profile| profile.qualifies(range));
+                let line = json!({
+                    "write": number, "attach": attach, "start": start, "len": PIECE,
+                    "sha256": [digest], "qualified": qualified,
+                });
+                let lines = [ahead, std::slice::from_ref(&line)].concat();
+                let taken = reading::replay(&record_of(&lines)).is_ok();
+                assert!(
+                    taken,
+                    "{name}: the replay takes a write of a unit at {start}"
+                );
+                line
             };
             // One write of a unit at `start` ahead of the held line, with a completion's line or with none.
             let fed = |start: u64, ok: Option<bool>| {
@@ -912,56 +934,65 @@ fn the_proof_of_a_cut_cycle_is_taken_under_the_cycle_s_own_words_alone() {
 /// publishes the pattern record. The check keeps a refusal, exit 2 with no line and no report: a second read
 /// of the record that stood ahead of the ledger's read would find none and judge the cycle as one that sent no
 /// act. The case calls the cell's check below its command, so
-/// it runs in every PID namespace, and it holds its proof and its hook to one run each behind the fixture's
-/// return: a fixture that returned with the cycle not run would fail it.
+/// it runs in every PID namespace. The cycle's run returns the counts of its proof and of its hook, and the case
+/// holds them to one each: a run that returned ahead of its cycle has no counts of one to return.
 #[test]
 fn a_pattern_record_written_behind_the_check_s_first_read_keeps_a_refusal() {
     for instant in STATES {
         let name = instant.name();
-        let (asked, scanned) = (AtomicU32::new(0), Arc::new(AtomicU32::new(0)));
-        cut_direct(instant, (2, Unit::Left), |cut| {
-            let (dir, exercise) = (cut.dir(), cut.exercise());
-            let seen = hostless();
-            let filled = |exercise: &Exercise, last: u64, open: &Opening| {
-                asked.fetch_add(1, Ordering::Relaxed);
-                let header = exercise.header();
-                drop(Book::create(dir, &header).unwrap());
-                let workload = std::fs::read(fixture()).unwrap();
-                let (record, stands) = commands::patterned(exercise, &workload).unwrap();
-                assert!(!stands, "{name}: no pattern record ahead of the proof");
-                let (place, ran) = (dir.to_path_buf(), Arc::clone(&scanned));
-                SCANNED.set(Some(Box::new(move || {
-                    ran.fetch_add(1, Ordering::Relaxed);
-                    // The check holds the ledger's lock from here to its return.
-                    let second = Book::open(&place, &header).map(drop);
-                    assert_eq!(second, Err("the ledger has another writer".to_owned()));
-                    state::publish(&place, PATTERN_RECORD, record.as_bytes()).unwrap();
-                })));
-                held_ahead(instant, exercise, last, open)
-            };
-            let mut out = Vec::new();
-            let seams = (commands::answering, commands::remote);
-            let proving = Seam::proving(&filled);
-            let exit = commands::checked(&exercise, &seen, seams, &mut clock_us, &mut out, proving);
-            assert!(SCANNED.take().is_none(), "{name}: the hook was taken");
-            assert_eq!((exit, out.as_slice()), (2, &[][..]), "{name}");
-            let report = dir.join(record_name("check", 2));
-            assert!(!report.exists(), "{name}: no report");
-            let (ledger, _) = Book::open(dir, &exercise.header())
-                .unwrap()
-                .expect("the ledger the fill left");
-            assert!(ledger.lines.is_empty(), "{name}: {:?}", ledger.lines);
-        });
-        let ran = (
-            asked.load(Ordering::Relaxed),
-            scanned.load(Ordering::Relaxed),
-        );
+        let ran = second_read(instant);
         assert_eq!(
             ran,
             (1, 1),
             "{name}: the proof was asked and the hook ran, once each"
         );
     }
+}
+
+/// The cycle of [`a_pattern_record_written_behind_the_check_s_first_read_keeps_a_refusal`] under `instant`, with
+/// its assertions on the check: how often the proof was asked and how often the hook ran.
+fn second_read(instant: Instant) -> (u32, u32) {
+    let name = instant.name();
+    let (asked, scanned) = (AtomicU32::new(0), Arc::new(AtomicU32::new(0)));
+    cut_direct(instant, (2, Unit::Left), |cut| {
+        let (dir, exercise) = (cut.dir(), cut.exercise());
+        let seen = hostless();
+        // The ledger's bytes as the proof's callback created it: its header alone.
+        let created = std::cell::RefCell::new(None);
+        let filled = |exercise: &Exercise, last: u64, open: &Opening| {
+            asked.fetch_add(1, Ordering::Relaxed);
+            let header = exercise.header();
+            drop(Book::create(dir, &header).unwrap());
+            created.replace(Some(std::fs::read(dir.join(LEDGER)).unwrap()));
+            let workload = std::fs::read(fixture()).unwrap();
+            let (record, stands) = commands::patterned(exercise, &workload).unwrap();
+            assert!(!stands, "{name}: no pattern record ahead of the proof");
+            let (place, ran) = (dir.to_path_buf(), Arc::clone(&scanned));
+            SCANNED.set(Some(Box::new(move || {
+                ran.fetch_add(1, Ordering::Relaxed);
+                // The check holds the ledger's lock from here to its return.
+                let second = Book::open(&place, &header).map(drop);
+                assert_eq!(second, Err("the ledger has another writer".to_owned()));
+                state::publish(&place, PATTERN_RECORD, record.as_bytes()).unwrap();
+            })));
+            held_ahead(instant, exercise, last, open)
+        };
+        let mut out = Vec::new();
+        let seams = (commands::answering, commands::remote);
+        let proving = Seam::proving(&filled);
+        let exit = commands::checked(&exercise, &seen, seams, &mut clock_us, &mut out, proving);
+        assert!(SCANNED.take().is_none(), "{name}: the hook was taken");
+        assert_eq!((exit, out.as_slice()), (2, &[][..]), "{name}");
+        let report = dir.join(record_name("check", 2));
+        assert!(!report.exists(), "{name}: no report");
+        // The ledger stands byte for byte as it was created, read ahead of any open that would repair it.
+        let stands = std::fs::read(dir.join(LEDGER)).unwrap();
+        assert_eq!(Some(stands), created.take(), "{name}: the ledger's bytes");
+    });
+    (
+        asked.load(Ordering::Relaxed),
+        scanned.load(Ordering::Relaxed),
+    )
 }
 
 /// The row of the further records' table whose status record the proof still takes.
@@ -985,14 +1016,18 @@ const FRESH_NAMED: &str =
 /// keeps the refusal, exit 2 with no line, one at a time: no gated record of start 1; one under another seed,
 /// under another key count, short of a member, and with a first Publish, with its turn or with none; one
 /// whose members disagree with a write ahead of the open, by a named checkpoint beside its seeded store, by a
-/// `queue` object, by the restart's word among what was played, or by form 1, which states no `queue`; an
+/// `queue` object, by the restart's word among what was played, by nothing played, or by form 1, which states
+/// no `queue`; an
 /// entry at the name of start 1's check report; a status of start 1 that holds an entry, one that counts an
-/// answered request, one whose record states an entry over a status that holds none, and one that does not
+/// answered request, one whose record states an entry over a status that holds none or no entry over a status
+/// that holds one, and one that does not
 /// read; and an entry at the
-/// name of start 2's endings record. And the second open is held to what such a first start leaves: behind a
+/// name of start 2's endings record. A refusal prints nothing at all: a run that printed a line of another tag
+/// and no `RESULT` reads as no refusal. And the second open is held to what such a first start leaves: behind a
 /// first start whose record names no checkpoint, a warm second open and a cold one coded as a first
-/// acquisition's read `check:3`, exit 0; the same warm open passes behind a first start whose record names a
-/// checkpoint and no seeded store; and behind that first start too a cold open coded as a first
+/// acquisition's read `check:3`, exit 0; the same warm open reads `check:3` behind a first start whose record
+/// names a checkpoint and no seeded store, since the restart's own session states the epoch 4, which is no later
+/// than the least such a held start had; and behind that first start too a cold open coded as a first
 /// acquisition's, beside its own start's record of no named checkpoint, reads `check:3`, since the held start
 /// counted its attempt whatever its store named.
 #[test]
@@ -1048,9 +1083,7 @@ fn the_records_a_held_first_start_leaves_keep_the_cut_cycle_judged_and_hold_its_
             former["form"] = json!(1);
             former.as_object_mut().unwrap().remove("queue");
             // A first start whose store named a checkpoint seeded nothing.
-            let mut named = ahead.clone();
-            named["checkpoint_named"] = json!(true);
-            named["seeded"] = json!([]);
+            let named = named(&ahead);
             // Statuses of the case's own, as an owner ahead of its open states them: with no entry of the
             // volume and no answered request, with an entry, and with an answered request. The proof's reader
             // holds a status record to the cycle's run, cycle and start, which `stated` gives each. It has no
@@ -1078,6 +1111,10 @@ fn the_records_a_held_first_start_leaves_keep_the_cut_cycle_judged_and_hold_its_
             let entered = String::from_utf8(stated(&unserved)).unwrap();
             assert!(entered.contains("\"entry\":false"), "{name}: {entered}");
             let entered = entered.replace("\"entry\":false", "\"entry\":true");
+            // The record's own member states no entry over a status that holds one.
+            let unentered = String::from_utf8(stated(&served)).unwrap();
+            assert!(unentered.contains("\"entry\":true"), "{name}: {unentered}");
+            let unentered = unentered.replace("\"entry\":true", "\"entry\":false");
             let blank = b"{}\n".to_vec();
             let rows: Vec<Wrong<'_>> = vec![
                 (UNSERVED, status.as_str(), Some(stated(&unserved)), None),
@@ -1172,6 +1209,12 @@ fn the_records_a_held_first_start_leaves_keep_the_cut_cycle_judged_and_hold_its_
                     None,
                 ),
                 (
+                    "a status of start 1 whose record states no entry over a status with one",
+                    status.as_str(),
+                    Some(unentered.into_bytes()),
+                    None,
+                ),
+                (
                     "a status of start 1 that does not read",
                     status.as_str(),
                     Some(blank.clone()),
@@ -1203,15 +1246,9 @@ fn the_records_a_held_first_start_leaves_keep_the_cut_cycle_judged_and_hold_its_
             // later than the least a held start had behind a named checkpoint, so each row reads rule 3's code.
             let (opened, started) = (record_name("open", 2), record_name("gated", 2));
             let (cold, second) = (cut.record(&opened), cut.record(&started));
-            let (mut warm, mut fresh, mut loaded) = (cold.clone(), cold.clone(), second.clone());
-            warm["open"] = json!("warm");
-            warm["reason_code"] = json!(OPENED_WARM);
-            if warm.get("warm_reads_peak").is_some() {
-                warm["warm_reads_peak"] = json!(1);
-            }
+            let (warm, loaded) = warmed(&cold, &second);
+            let mut fresh = cold.clone();
             fresh["reason_code"] = json!(OPENED_FRESH);
-            loaded["checkpoint_named"] = json!(true);
-            loaded["first_publish"]["cause"] = json!("time-ceiling");
             put(&opened, &line(&warm));
             put(&started, &line(&loaded));
             read.push((WARM, cut.checked().read()));
@@ -1302,11 +1339,14 @@ fn a_gated_record_replaced_behind_the_proof_s_read_gives_no_proof() {
 
 /// The rule on the second open takes the checkpoint note from the proof's own read of start 1's gated record.
 /// Behind the proof's answer the record is taken away, or stands again with a named checkpoint and no seeded
-/// store, and the second open is a warm one beside its own start's record of a named checkpoint. Each reads
-/// `check:3`, exit 0: read again behind the proof, the record would name a checkpoint or stand nowhere, and
-/// the warm open would pass.
+/// store, and the second open is a warm one beside its own start's record of a named checkpoint, under the
+/// epoch 6, which a restart behind a named checkpoint can have, over an owner of the case's own that answers a
+/// miss of every key under that session. Each reads `check:3`, exit 0: read again behind the proof, the record
+/// would name a checkpoint or stand nowhere, and the warm open would pass.
 #[test]
 fn the_note_of_the_proof_s_read_rules_the_second_open() {
+    const TAKEN: &str = "the record taken away";
+    const NAMED: &str = "the record with a named checkpoint";
     for instant in STATES {
         let name = instant.name();
         let read = cut_direct(instant, (2, Unit::Left), |cut| {
@@ -1319,24 +1359,14 @@ fn the_note_of_the_proof_s_read_rules_the_second_open() {
                 record_name("gated", 2),
             );
             let ahead = cut.record(&gated);
-            let mut named = ahead.clone();
-            named["checkpoint_named"] = json!(true);
-            named["seeded"] = json!([]);
-            // A warm second open, as a start whose store named a checkpoint leaves it.
-            let (mut warm, mut loaded) = (cut.record(&opened), cut.record(&started));
-            warm["open"] = json!("warm");
-            warm["reason_code"] = json!(OPENED_WARM);
-            if warm.get("warm_reads_peak").is_some() {
-                warm["warm_reads_peak"] = json!(1);
-            }
-            loaded["checkpoint_named"] = json!(true);
-            loaded["first_publish"]["cause"] = json!("time-ceiling");
-            put(&opened, &line(&warm));
+            let named = named(&ahead);
+            // A warm second open, as a start whose store named a checkpoint leaves it, under a later epoch
+            // than a held start behind a named checkpoint had at the least.
+            let later = (1 << 32) | 6;
+            let (warm, loaded) = warmed(&cut.record(&opened), &cut.record(&started));
+            put(&opened, &line(&sessioned(&warm, later)));
             put(&started, &line(&loaded));
-            let rows = [
-                ("the record taken away", None),
-                ("the record with a named checkpoint", Some(line(&named))),
-            ];
+            let rows = [(TAKEN, None), (NAMED, Some(line(&named)))];
             let mut read = Vec::new();
             for (what, behind) in rows {
                 let asked = std::cell::Cell::new(None);
@@ -1350,7 +1380,8 @@ fn the_note_of_the_proof_s_read_rules_the_second_open() {
                     proven
                 };
                 let mut out = Vec::new();
-                let seams = (commands::answering, commands::remote);
+                let answers = |_: &Exercise, _: &Acts, _: &Opening| Ok(Missing(later));
+                let seams = (commands::answering, answers);
                 let proving = Seam::proving(&swapped);
                 let seen = hostless();
                 let exit =
@@ -1363,9 +1394,8 @@ fn the_note_of_the_proof_s_read_rules_the_second_open() {
         // Each row was asked the proof, which stated a seeded store with no named checkpoint, and each reads
         // rule 3's code.
         let rule = Some((false, "check:3".to_owned()));
-        let expected: Vec<_> = (read.iter())
-            .map(|(what, ..)| (*what, Some(Some((false, true))), 0, rule.clone()))
-            .collect();
+        let stated = Some(Some((false, true)));
+        let expected = [(TAKEN, stated, 0, rule.clone()), (NAMED, stated, 0, rule)];
         assert_eq!(read, expected, "{name}");
     }
 }
@@ -1390,6 +1420,8 @@ impl Call for Missing {
 #[test]
 fn a_second_open_under_the_first_attempt_s_epoch_reads_check_3() {
     const OWN: &str = "the restart's own session";
+    const FIRST: &str = "the first epoch behind no named checkpoint";
+    const FIRST_NAMED: &str = "the first epoch behind a named checkpoint";
     for instant in STATES {
         let name = instant.name();
         let read = cut_direct(instant, (2, Unit::Left), |cut| {
@@ -1398,9 +1430,7 @@ fn a_second_open_under_the_first_attempt_s_epoch_reads_check_3() {
             let line = |record: &Value| format!("{record}\n").into_bytes();
             let (gated, opened) = (record_name("gated", 1), record_name("open", 2));
             let ahead = cut.record(&gated);
-            let mut named = ahead.clone();
-            named["checkpoint_named"] = json!(true);
-            named["seeded"] = json!([]);
+            let named = named(&ahead);
             let cold = cut.record(&opened);
             let own = cold["session"].as_u64().expect("the second open's session");
             let generation = (own >> 32, cold["generation"].as_u64());
@@ -1414,18 +1444,8 @@ fn a_second_open_under_the_first_attempt_s_epoch_reads_check_3() {
             reused["session"] = json!(first);
             let rows = [
                 (OWN, &cold, &ahead, own),
-                (
-                    "the first epoch behind no named checkpoint",
-                    &reused,
-                    &ahead,
-                    first,
-                ),
-                (
-                    "the first epoch behind a named checkpoint",
-                    &reused,
-                    &named,
-                    first,
-                ),
+                (FIRST, &reused, &ahead, first),
+                (FIRST_NAMED, &reused, &named, first),
             ];
             let mut read = Vec::new();
             for (what, open, start, session) in rows {
@@ -1447,12 +1467,12 @@ fn a_second_open_under_the_first_attempt_s_epoch_reads_check_3() {
             put(&gated, &line(&ahead));
             read
         });
-        let expected: Vec<_> = (read.iter())
-            .map(|(what, ..)| match *what {
-                OWN => (*what, 0, Some((true, "opened cold".to_owned()))),
-                _ => (*what, 0, Some((false, "check:3".to_owned()))),
-            })
-            .collect();
+        let rule = Some((false, "check:3".to_owned()));
+        let expected = [
+            (OWN, 0, Some((true, "opened cold".to_owned()))),
+            (FIRST, 0, rule.clone()),
+            (FIRST_NAMED, 0, rule),
+        ];
         assert_eq!(read, expected, "{name}");
     }
 }
@@ -1480,16 +1500,26 @@ fn warmed(cold: &Value, second: &Value) -> (Value, Value) {
     (warm, loaded)
 }
 
+/// The open record `open` under `session`, with the generation that the session states.
+fn sessioned(open: &Value, session: u64) -> Value {
+    let mut open = open.clone();
+    open["session"] = json!(session);
+    open["generation"] = json!(session >> 32);
+    open
+}
+
 /// What the proof read of the first start's store rules more sessions out. Behind a named checkpoint the held
 /// start had the second attempt's epoch at the least, 4, so a second open under that epoch reads `check:3`,
 /// exit 0; under the epoch behind it, 6, a warm second open passes, as a restart that loads the checkpoint
-/// gives it. Behind a store that the first start seeded, which stands at generation 1, a second open of
-/// generation 2 reads `check:3`. Each owner answers a miss of every key under the session that its open record
-/// states.
+/// gives it, and an open coded as a first acquisition's still reads `check:3`. Behind a store that the first
+/// start seeded, which stands at generation 1, a second open of generation 2 reads `check:3`. Each owner
+/// answers a miss of every key under the session that its open record states.
 #[test]
 fn a_second_open_under_a_session_that_the_first_start_s_store_rules_out_reads_check_3() {
     const NEXT: &str = "the second attempt's epoch behind a named checkpoint";
     const LATER: &str = "a later epoch behind a named checkpoint, opened warm";
+    const FRESH_LATER: &str =
+        "a later epoch behind a named checkpoint, coded as a first acquisition's";
     const MOVED: &str = "generation 2 behind a seeded store";
     for instant in STATES {
         let name = instant.name();
@@ -1507,17 +1537,20 @@ fn a_second_open_under_a_session_that_the_first_start_s_store_rules_out_reads_ch
             let (cold, second) = (cut.record(&opened), cut.record(&started));
             let own = cold["session"].as_u64().expect("the second open's session");
             assert_eq!(own, (1 << 32) | 4, "{name}: the restart's own session");
-            let sessioned = |open: &Value, session: u64| {
-                let mut open = open.clone();
-                open["session"] = json!(session);
-                open["generation"] = json!(session >> 32);
-                open
-            };
             let (warm, loaded) = warmed(&cold, &second);
+            let mut fresh = cold.clone();
+            fresh["reason_code"] = json!(OPENED_FRESH);
             let (later, moved) = ((1 << 32) | 6, (2 << 32) | 4);
             let rows = [
                 (NEXT, cold.clone(), &named, &second, own),
                 (LATER, sessioned(&warm, later), &named, &loaded, later),
+                (
+                    FRESH_LATER,
+                    sessioned(&fresh, later),
+                    &named,
+                    &second,
+                    later,
+                ),
                 (MOVED, sessioned(&cold, moved), &ahead, &second, moved),
             ];
             let mut read = Vec::new();
@@ -1546,6 +1579,7 @@ fn a_second_open_under_a_session_that_the_first_start_s_store_rules_out_reads_ch
         let expected = [
             (NEXT, 0, rule.clone()),
             (LATER, 0, Some((true, OPENED_WARM.to_owned()))),
+            (FRESH_LATER, 0, rule.clone()),
             (MOVED, 0, rule),
         ];
         assert_eq!(read, expected, "{name}");
