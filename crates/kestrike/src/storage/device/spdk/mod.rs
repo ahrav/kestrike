@@ -9,7 +9,7 @@
 //!   native call, refuses a namespace with metadata or protection
 //!   information, a sector size that does not divide 4 KiB or an optimal
 //!   I/O boundary that is no power of two, forms the
-//!   [`DeviceAcceptance`](super::DeviceAcceptance) record from that copy,
+//!   [`DeviceAcceptance`](super::DeviceAcceptance) record from that copy.
 //! - A submit is refused before SPDK sees it at the admission depth, for a
 //!   range past the capacity, a read past the transfer limit or a write
 //!   larger than both the driver's `long_write()` and the transfer limit, once the driver is
@@ -20,6 +20,11 @@
 //!   do not encode it; a buffer outside the installed range is
 //!   `InvalidRange`. SPDK's `-ENOMEM` is `QueueFull`, `-ENXIO` latches
 //!   `DeviceGone`, any other error is `InvalidRange`; 0 is accepted custody.
+//! - A read on a device of kind `nvme` is accepted custody once staging holds
+//!   it, ahead of any native call. The next pick whose sink has room, or the
+//!   next `ring`, submits the held reads, the last accepted first. A native
+//!   refusal there turns the driver gone and leaves the read in staging until
+//!   a proven stop.
 //! - Native callbacks write terminals into preallocated staging records. A
 //!   pick with a full sink returns before any native call. Otherwise it
 //!   delivers at most the sink's room, polls SPDK with a nonzero limit no
@@ -185,8 +190,9 @@ pub(crate) use disk::held;
 pub use disk::{DeviceClaim, HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk};
 #[cfg(test)]
 pub(crate) use disk_tests::{
-    Call, Scripted, ScriptedAdmin, calls, pause, refuse_submit_as_gone, scripted_answers,
-    scripted_freed, scripted_medium, scripted_registrants, scripted_reservations, scripted_writes,
+    Call, Medium, Scripted, ScriptedAdmin, calls, pause, refuse_submit_as_gone, scripted_answers,
+    scripted_drive, scripted_freed, scripted_loss, scripted_medium, scripted_range,
+    scripted_registrants, scripted_reservations, scripted_writes, scripted_written,
 };
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]

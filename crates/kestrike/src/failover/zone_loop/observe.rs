@@ -66,8 +66,8 @@ use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::{Cause, Decision, Health, Phase, RECEIPT_CAUSE_LEN, Receipt, unserved};
 use crate::failover::reconcile::{PageZero, Reconciler, replaced, unused};
 use crate::failover::records::{
-    CoveragePage, Host, Reach, SINGLE_REACH_LEN, ShardRecord, VOLUME_MAX, VolumeId, VolumeRecord,
-    VolumeState,
+    CodecError, CoveragePage, Host, Reach, SINGLE_REACH_LEN, ShardRecord, VOLUME_MAX, VolumeId,
+    VolumeRecord, VolumeState,
 };
 use crate::failover::report::{HostReport, ReportError, TAG_LEN, VolumeEntry};
 use crate::failover::standbys::{ActiveVolume, Census};
@@ -370,6 +370,8 @@ pub struct Observation {
     pub refused: Vec<(Host, ReportError)>,
     /// Each zone host whose report read returned no report while this loop holds an accepted report of the host.
     pub absent: Vec<Host>,
+    /// `undecoded` preserves the read order of replacement receipts and volume records that fail to decode.
+    pub undecoded: Vec<(Key, CodecError)>,
 }
 
 impl Observation {
@@ -449,6 +451,28 @@ impl RefusedReports {
         }
         self.0 = held;
         changes
+    }
+}
+
+/// `UndecodedLookups` retains each key's latest `CodecError` until a complete lookup tick omits the key from
+/// [`Observation::undecoded`].
+#[derive(Debug, Clone, Default)]
+pub struct UndecodedLookups(BTreeMap<Key, CodecError>);
+
+impl UndecodedLookups {
+    /// `changes` returns entries from `observation.undecoded` in read order when the key is new or its `CodecError`
+    /// has changed, and retains the latest `CodecError` for each key in `observation.undecoded`. An observation
+    /// with `complete.store` and `complete.volumes` set made every lookup of its tick, so `changes` first drops
+    /// each retained key that observation omits; `changes` returns the key and its `CodecError` on that key's next
+    /// decode failure.
+    pub fn changes(&mut self, observation: &Observation) -> Vec<(Key, CodecError)> {
+        let read = &observation.undecoded;
+        if observation.complete.store && observation.complete.volumes {
+            self.0
+                .retain(|key, _| read.iter().any(|(named, _)| named == key));
+        }
+        let fresh = |&&(key, error): &&(Key, CodecError)| self.0.insert(key, error) != Some(error);
+        read.iter().filter(fresh).copied().collect()
     }
 }
 
@@ -799,6 +823,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.latest = Some(id.clone());
         self.unread_now.clear();
         self.named.clear();
+        self.undecoded.clear();
         let floor_us = self.bounds.config().tick_us.div_ceil(2);
         let advanced = (self.counted_us)
             .is_none_or(|counted_us| now_us.saturating_sub(counted_us) >= floor_us);
@@ -846,6 +871,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     dropped: 0,
                     refused: Vec::new(),
                     absent: Vec::new(),
+                    undecoded: Vec::new(),
                 };
             }
         };
@@ -1009,6 +1035,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             dropped: refused.len(),
             refused,
             absent,
+            undecoded: std::mem::take(&mut self.undecoded),
         }
     }
 
@@ -1514,7 +1541,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Ok(Some(_)) => {
                     self.uncounted.insert(volume);
                 }
-                Ok(None) | Err(Source::Store(StoreError::Codec(_))) => {}
+                Ok(None) => {}
+                Err(Source::Store(StoreError::Codec(error))) => {
+                    self.undecoded.push((Key::Volume(volume), error));
+                }
                 Err(_) => count = None,
             }
         }
@@ -1594,7 +1624,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Ok(_) => {
                     self.issuers.remove(&shard);
                 }
-                Err(Source::Store(StoreError::Codec(_))) => undecoded = true,
+                Err(Source::Store(StoreError::Codec(error))) => {
+                    undecoded = true;
+                    self.undecoded.push((Key::Replacement(shard), error));
+                }
                 Err(_) => answered = false,
             }
         }
@@ -1617,7 +1650,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     self.uncounted.insert(volume);
                 }
                 Ok(None) => recordless = true,
-                Err(Source::Store(StoreError::Codec(_))) => undecoded = true,
+                Err(Source::Store(StoreError::Codec(error))) => {
+                    undecoded = true;
+                    self.undecoded.push((Key::Volume(volume), error));
+                }
                 Err(_) => answered = false,
             }
         }

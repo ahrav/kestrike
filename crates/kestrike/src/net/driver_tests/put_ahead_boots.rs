@@ -123,3 +123,52 @@ fn behind_a_boot_that_takes_no_fragment_ahead_uploads_go_ahead_to_a_boot_that_ta
     two_boots(0, 1);
     two_boots(0, 2);
 }
+
+#[test]
+fn a_put_s_begin_and_prepare_leave_in_one_turn_and_a_lone_fragment_with_them() {
+    use Kind::{PutBegin, PutData, PutPrepare};
+    let rows: [(u32, usize, &[Kind], &[Kind]); 4] = [
+        (0, 1_000, &[PutBegin, PutPrepare, PutData], &[]),
+        (1, 24_000, &[PutBegin, PutPrepare], &[]),
+        (
+            16,
+            24_000,
+            &[PutBegin, PutPrepare],
+            &[PutData, PutData, PutData],
+        ),
+        (0, 24_000, &[PutBegin], &[]),
+    ];
+    for (ahead_large, len, first, second) in rows {
+        let mut owner = taking(1);
+        owner.put.ahead_large = ahead_large;
+        let sizes = Sizes {
+            owner,
+            shape: Some(Shape {
+                units: 512,
+                slots: 16,
+            }),
+            // Fragments ahead of READY take at most half of the client's source slots, so six let all three go.
+            sources: Some(6),
+            ..SIZES
+        };
+        scene_of(0x852, slot_zero, &[], sizes, 1, |mut scene| {
+            opened(&mut scene, 1);
+            let (asked, bytes) = put_of(len, 3);
+            let put = scene.submit(key(9), asked, &bytes, 400_000);
+            scene.silent = true;
+            let mut seen = 0;
+            let turns = [(); 3].map(|()| {
+                scene.round();
+                let mut kinds = Vec::new();
+                standing(&scene, 1, |kind, _| kinds.push(kind));
+                kinds.split_off(std::mem::replace(&mut seen, kinds.len()))
+            });
+            assert_eq!(turns, [&[][..], first, second], "{ahead_large} {len}");
+            scene.silent = false;
+            assert_eq!(scene.end(put, 4_000).outcome, Outcome::Published);
+            let get = scene.submit(key(9), Request::Get, &[], 400_000);
+            assert_eq!(scene.end(get, 4_000).bytes(), &bytes[..]);
+            scene.drain();
+        });
+    }
+}

@@ -6915,7 +6915,7 @@ fn a_roll_that_falls_due_between_the_units_of_a_spaced_pass_takes_the_standing_c
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum First {
     MeetsAPass,
-    RunsItsOwn,
+    StartsItsExit,
 }
 
 /// What [`a_restart_sent_again`] showed.
@@ -7005,9 +7005,9 @@ fn a_restart_sent_again(
                         capture.policy.changed_bytes(u64::MAX);
                         phase = 2;
                     }
-                    First::RunsItsOwn => {
+                    First::StartsItsExit => {
                         let record = read.expect("the tenure holds its record");
-                        duties.deliver(&request_at(&record, Kind::Restart, 2, 2, 1_000));
+                        duties.deliver(&request_at(&record, Kind::Restart, 2, 2, 300));
                         duties.view_at = 0;
                         phase = 3;
                     }
@@ -7028,6 +7028,7 @@ fn a_restart_sent_again(
                     duties.view_at = 0;
                     phase = 4;
                 }
+                3 if resumed && quiet => capture.policy.changed_bytes(u64::MAX),
                 _ => {}
             }
         },
@@ -7119,16 +7120,16 @@ fn a_restart_sent_again_past_the_reach_or_a_minute_later_waits_for_the_pass() {
 }
 
 #[test]
-fn a_restart_sent_again_behind_one_that_ran_its_own_pass_drops_that_pass_within_the_same_reach() {
+fn a_restart_sent_again_behind_one_that_ended_inside_its_exit_drops_a_pass_within_the_same_reach() {
     let margin = super::step_tests::wide().margin;
-    let ran = (First::RunsItsOwn, 0);
-    let again = a_restart_sent_again(past_half(), margin, Meets::Between, ran);
+    let started = (First::StartsItsExit, 0);
+    let again = a_restart_sent_again(past_half(), margin, Meets::Between, started);
     let (head, cut, half) = again.met.expect("the second request was delivered");
     assert!(head - cut > half, "premise: {again:?}");
     assert_eq!(
         (&again.exit, again.passes),
         (&Exit::Rerun(crate::host::Rerun::Planned), (1, 1)),
-        "the first restart started its machine and ended at its deadline inside its own pass: {again:?}"
+        "the first restart started its machine and ended at its deadline, and the second drops the pass behind it: {again:?}"
     );
     assert_eq!(again.record.cut, cut, "the standing checkpoint: {again:?}");
 }
@@ -7378,5 +7379,58 @@ fn a_kept_checkpoint_stands_only_while_the_view_and_the_read_name_it() {
         seen.get(),
         Some([true, false, false, false]),
         "named by both, a view of a later cut, no read, and the cut of an earlier checkpoint: {met:?}"
+    );
+}
+
+/// A request accepted while a due roll waits for its admission takes over the tenure's exit with the checkpoint for
+/// which the roll dropped the pass: it starts over that checkpoint up to three quarters of the region, and runs a
+/// pass of its own one block past them. An accepted restart starts no elective pass (`Duties::restart_accepted`);
+/// beside an accepted transfer one starts while the log goes on, and the transfer drops it as well.
+#[test]
+fn a_request_accepted_behind_a_due_roll_s_drop_starts_over_the_checkpoint_the_roll_kept() {
+    use crate::failover::planned::ExitKind;
+    let region = crate::storage::warm_sim::region();
+    let behind_the_roll = |request: fn(&ShardRecord) -> Vec<u8>, behind: u64| {
+        let kept = Rc::new(Cell::new(None));
+        let probe = Rc::clone(&kept);
+        let looks = move |_: &TestOwner<'_>, duties: &mut TestDuties<'_>| {
+            if probe.get().is_none() {
+                let record = *(duties.read.as_ref())
+                    .expect("the tenure holds its record")
+                    .value();
+                let waits = duties.roll_waits_over(record.cut);
+                duties.deliver(&request(&record));
+                probe.set(Some(waits));
+            }
+        };
+        let met = an_exit_whose_log_goes_on((Asks::Roll, Meets::Between), (behind, region), looks);
+        assert_eq!(
+            kept.get(),
+            Some(true),
+            "premise: the roll kept its cut and waits: {met:?}"
+        );
+        (met.started, met.passes)
+    };
+    let half = region / 2;
+    let ran = [
+        behind_the_roll(restart_request, half + 1),
+        behind_the_roll(restart_request, kept_reach()),
+        behind_the_roll(transfer_request, kept_reach()),
+        behind_the_roll(restart_request, kept_reach() + 1),
+    ];
+    let restart = Some(ExitKind::Restart);
+    let transfer = Some(ExitKind::Transfer {
+        target: crate::failover::takeover::tests::c_host(),
+    });
+    assert_eq!(
+        ran,
+        [
+            (restart, (1, 1)),
+            (restart, (1, 1)),
+            (transfer, (1, 2)),
+            (restart, (2, 1)),
+        ],
+        "the wrong form ends the roll's kept cut at the request's acceptance, and the request runs the pass that the \
+         roll dropped"
     );
 }

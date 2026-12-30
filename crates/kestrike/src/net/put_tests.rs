@@ -52,7 +52,7 @@ use super::serve::ServeConfig;
 use super::served::Requests;
 use super::session::{Caps, RekeyError};
 
-mod suffix_log;
+pub(super) mod suffix_log;
 
 pub(crate) struct Scene<'s, 'm> {
     pub(crate) owner: TestOwner<'s, 'm, 'm>,
@@ -5749,14 +5749,8 @@ fn an_ended_upload_returns_its_ring_for_the_next() {
     });
 }
 
-/// The peer observation reads only the lanes marked as counting a write
-/// command, and names each marked lane's upload by the lane's recorded
-/// holder. So after every turn each upload that counts a command is marked,
-/// and each marked lane's holder is a live upload of that peer on that lane:
-/// a cancelled upload that drains its writes, a published one, and the
-/// uploads that take their lanes next leave no mark behind.
 #[test]
-fn every_marked_lane_names_the_live_upload_that_counts_its_commands() {
+fn the_count_of_grants_stands_through_a_cancel_and_the_uploads_behind_it() {
     scene(&PRINCIPALS, |mut scene| {
         scene.audit = Some(Box::new(|owner| {
             assert_eq!(owner.check_put_holding(), Ok(()));
@@ -8531,8 +8525,13 @@ fn the_deadline_heap_pops_like_a_model() {
             1 if !model.is_empty() => {
                 let at = next(model.len() as u64) as usize;
                 let deadline_us = next(1_000);
-                heap.lower(model[at].1, deadline_us);
-                model[at].0 = model[at].0.min(deadline_us);
+                if next(2) == 0 {
+                    heap.lower(model[at].1, deadline_us);
+                    model[at].0 = model[at].0.min(deadline_us);
+                } else {
+                    heap.set(model[at].1, deadline_us);
+                    model[at].0 = deadline_us;
+                }
             }
             2 if !model.is_empty() => {
                 let (_, slot) = model.swap_remove(next(model.len() as u64) as usize);

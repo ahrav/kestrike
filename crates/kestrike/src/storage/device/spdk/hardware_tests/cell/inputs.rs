@@ -411,6 +411,8 @@ words of a run under product:
     KESTRIKE_CELL_CHANGED_BYTE      1, where one fill of each paced phase carries one changed byte in the body laid
                                     ahead of it. Each phase states how the owner dropped it and is no row
     KESTRIKE_CELL_KEYS_ABOVE        the keys that the plan holds above the population, 0 where unset
+    KESTRIKE_CELL_TTL_S             the life of each object that the peers put, in seconds, 1 to 4294967 and 3600 where
+                                    unset. A run that reads its keys for longer names a longer one
     KESTRIKE_CELL_ENGINE_BYTES      the owner's engine memory, 268435456 where unset
     KESTRIKE_CELL_PEER              ahead, which an unset variable reads, where the peer lays each body ahead of
                                     its fill, or client, where it runs the product's client
@@ -883,11 +885,16 @@ RECORD counts under payload_writes, for each of the five phases, the payload wri
 in the phase's timed loop and the segments they carried, as commands and members; a phase that did not run reads
 0 for both.
 RECORD states under drive_seconds, for each of the five phases, one list for each second of the phase's timed
-loop, counted from the loop's reading ahead of its first poll of the driver. A second's list holds four members:
+loop, counted from the loop's reading ahead of its first poll of the driver. A second's list holds nine members:
 the least count of write commands outstanding at the driver when a poll of the second began; the median time,
 in microseconds, of the write commands whose end a poll of the second saw; the sum, in microseconds, of the
-gaps between two polls that end in the second and are longer than half the phase's median of those times; and
-the bytes of the write commands that the driver ended whole. null stands for a member the second lacks. A phase
+gaps between two polls that end in the second and are longer than half the phase's median of those times;
+the bytes of the write commands that the driver ended whole; the payload write commands that the driver took
+under 131072 bytes, those from there to under 258048 bytes, and those of 258048 bytes and more; the write
+commands that begin below the payload, which are the journal's, a checkpoint's and the roots'; and the reads and
+writes that begin elsewhere than where the command that the driver took before them ended. One write of the
+journal between two adjoining payload commands counts once in the eighth member and twice in the ninth. The
+ninth member is null on a drive whose reads carry no time. null stands for a member the second lacks. A phase
 that did not run, or whose loop sent no write command, reads an empty list. measure-composed spells reads the
 member.
 Exit 0: every phase ran, generator is of the probe's form, the samples file was published, and the judge

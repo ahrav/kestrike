@@ -2536,6 +2536,7 @@ where
         refusal: class,
         unreceived: _,
         counted: _,
+        passes: _,
     } = incarnated;
     let waited = matches!(
         (&exit, &outcome),

@@ -245,6 +245,7 @@ pub struct Inputs<'a> {
     /// from the previous turn's time. A status withheld for more turns reports a read age below its true age.
     pub statuses: &'a [Status],
     pub other_version_statuses: u64,
+    pub unstarted_owners: Option<u64>,
     pub heartbeats: &'a [&'a [u8]],
     pub probes: &'a [&'a [u8]],
     pub sync: Option<Synced<'a>>,
@@ -274,6 +275,7 @@ impl Inputs<'_> {
     pub const NONE: Inputs<'static> = Inputs {
         statuses: &[],
         other_version_statuses: 0,
+        unstarted_owners: None,
         heartbeats: &[],
         probes: &[],
         sync: None,
@@ -1295,7 +1297,7 @@ impl Agent {
             entries_refused: Some(refused),
             other_version_frames: Some(self.other_version_frames),
             other_version_statuses: Some(self.other_version_statuses),
-            unstarted_owners: None,
+            unstarted_owners: inputs.unstarted_owners,
         };
         match self.writer.seal(&host, &entries, inputs.wall_us, now) {
             Ok(report) => {
@@ -1362,7 +1364,7 @@ impl Agent {
     /// it does not say whether the receipt takes the status, and it does not say whether the entry encodes
     /// under the status's phase and exit label, without which a seal leaves out an entry this function
     /// returns. `Agent::takes`, which the supervisor's sealer calls, asks all three.
-    fn own_entry(status: &Status) -> Option<VolumeEntry> {
+    pub(crate) fn own_entry(status: &Status) -> Option<VolumeEntry> {
         let entry = VolumeEntry {
             ended_exit: None,
             ..status.entry?

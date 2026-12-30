@@ -121,6 +121,8 @@ macro_rules! unit_test {
 }
 
 pub mod agent;
+#[cfg(any(test, kestrike_lab))]
+mod built_here;
 pub mod cause;
 pub mod config;
 pub mod cycle;
@@ -145,6 +147,9 @@ pub mod panic_note;
 pub mod plan;
 #[cfg(any(test, kestrike_lab))]
 mod provision;
+pub mod range_process;
+pub mod range_serves;
+pub mod range_tenure;
 pub mod ranges;
 pub mod recover;
 pub mod renewal;
@@ -157,9 +162,12 @@ mod supervise_kani;
 #[cfg(any(test, kani))]
 mod supervise_rules;
 pub mod time_namespace;
+pub mod turns;
 
 pub use crate::net::serving::StopWord;
 pub use agent::Agent;
+#[cfg(kestrike_lab)]
+pub use built_here::{BuiltElsewhere, BuiltHere};
 pub use duties::Duties;
 pub use exit::{Exit, Refusal, Rerun};
 pub use gate::HostGate;

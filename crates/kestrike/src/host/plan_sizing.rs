@@ -3,7 +3,7 @@
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 
-use super::{Form, Plan, Refused, carried, pass_ns, unit_ns};
+use super::{Form, Plan, Refused, carried, pass_ns, pass_units, unit_ns};
 use crate::bind::NvmeBinding;
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
@@ -92,7 +92,8 @@ impl Sizing {
             let interval = (unit_ns(paced), unit_ns(pressed));
             let pass_ns = pass_ns(config.keys_max, interval.1, AttachShape::pass_slot_ns(kind));
             let volume = config.volume_bytes;
-            let most = AttachShape::new_delta_region(kind, rates, pass_ns, volume);
+            let pass = (pass_ns, pass_units(config.keys_max));
+            let most = AttachShape::new_delta_region(kind, rates, pass, volume);
             let layout = Plan::laid(
                 config,
                 Form {
