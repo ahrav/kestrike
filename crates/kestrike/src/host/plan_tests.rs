@@ -7521,6 +7521,20 @@ struct Changed {
     record: ShardRecord,
 }
 
+/// [`object_key`] with the four bytes behind its first eight counted up until the key lies on page `n % pages`:
+/// objects in a row take pages in a row. The count stops at 2^20, so a page function that never gives the page
+/// fails the case and does not hold it.
+fn object_key_on(n: u8, pages: NonZeroU16) -> [u8; 32] {
+    let page = u16::from(n) % pages.get();
+    let mut key = object_key(n);
+    let found = (0_u32..1 << 20).any(|salt| {
+        key[8..12].copy_from_slice(&salt.to_le_bytes());
+        page_of(&key, pages) == page
+    });
+    assert!(found, "a key of page {page}");
+    key
+}
+
 fn changed_each(
     config: Config,
     (tenures, seconds): (u64, u64),
@@ -7530,7 +7544,9 @@ fn changed_each(
     let mut volume = Volume::fresh(&plan, config.volume_bytes);
     let object = vec![0x5A_u8; 1024];
     let changes = seconds * 10_000 / pace;
-    let named = |change: u64| (object_key((change % 16) as u8 + 1), 1 + change / 16);
+    let pages = volume.shard().pages;
+    let keys: Vec<[u8; 32]> = (1..=16).map(|n| object_key_on(n, pages)).collect();
+    let named = |change: u64| (keys[(change % 16) as usize], 1 + change / 16);
     let (mut put_next, mut refused, mut acknowledged) = (0_u64, 0_u64, 0_u64);
     let (mut published, mut late) = (0_u64, 0_u64);
     let mut cached: Vec<u64> = Vec::new();
