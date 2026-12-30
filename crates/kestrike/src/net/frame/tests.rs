@@ -1091,10 +1091,11 @@ fn invalidate_and_versioned_begin_vectors_hold_their_fields() {
     }
 }
 
-/// The corpus tools hold a file to a type and a length through the one handle they open and follow no link. In a scratch directory the reader reads a regular file of the bound's length whole and refuses a file one byte longer, a directory and a symbolic link to the file it reads. The writer refuses that link and leaves the file behind it as it stood, replaces a regular file's whole content, and writes nothing where the bytes pass the bound. A reader that read by path would follow the link and read the longer file.
+/// The corpus tools open a seed through one handle and follow no symbolic link at the seed's own name: the reader holds the file it opened to a regular file of the bound's length at the most, and the writer holds it to a regular file and the bytes it is given to the bound. The directories on the path to a seed are the checkout's own and resolve as usual, so a regeneration through a linked directory reads, removes and writes in that link's target. In a scratch directory the reader reads a regular file of the bound's length whole and refuses a file one byte longer, a directory and a symbolic link to the file it reads. The writer refuses that link and leaves the file behind it as it stood, replaces a regular file's whole content, and writes nothing where the bytes pass the bound. A reader that read by path would follow the link and read the longer file.
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[test]
-fn the_corpus_tools_follow_no_link_and_refuse_a_directory_and_a_file_past_the_bound() {
+fn the_corpus_tools_follow_no_link_at_a_seeds_name_and_refuse_a_directory_and_a_file_past_the_bound()
+ {
     use std::io::ErrorKind;
     let dir = crate::scratch::own_dir(&std::env::temp_dir(), "frame-seeds", 0o700);
     let whole = vec![7; SEED_FILE_MAX as usize];
