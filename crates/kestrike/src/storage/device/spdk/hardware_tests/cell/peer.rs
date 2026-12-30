@@ -31,14 +31,14 @@ pub(crate) struct Wire {
     pub(crate) config: OwnerConfig,
 }
 
-/// Common GET places that each peer leaves free. A finished get keeps its place until its peer's receipt, so peers that ask every place find none for a moment and the owner refuses a get.
+/// Common GET places that each peer leaves free, at most a quarter of its part. A finished get keeps its place until its peer's receipt, so peers that ask every place find none for a moment and the owner refuses a get.
 const SPARE_GETS: u32 = 8;
 
 impl Wire {
-    /// The most requests one peer asks: its own share, and an even part of the gets that the peers hold in common less [`SPARE_GETS`].
+    /// The most requests one peer asks: its own share, and an even part of the gets that the peers hold in common less the spare ones of [`SPARE_GETS`].
     pub(super) fn requests(&self) -> u32 {
         let common = self.config.common_gets / PEERS as u32;
-        self.config.peer_requests + common.saturating_sub(SPARE_GETS)
+        self.config.peer_requests + common - SPARE_GETS.min(common / 4)
     }
 
     /// One session's request slots, then its shares of gets, large PUTs and small PUTs.
