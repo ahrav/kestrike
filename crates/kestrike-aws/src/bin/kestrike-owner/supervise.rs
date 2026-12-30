@@ -160,6 +160,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use kestrike::bind::supervise::page::{Edge, Request, Unanswered, asked};
 use kestrike::bind::supervise::{
     Failed, POLICY, Program, Stopped, Supervision, file_sha256, newest, supervise,
 };
@@ -169,13 +170,15 @@ use kestrike::failover::report::BuildIdentity;
 use kestrike::host::config::Config;
 use kestrike::host::lab::{LabStop, lab_provision};
 use kestrike::host::link::StatusCell;
-use kestrike::host::time_namespace::Source;
+use kestrike::host::time_namespace::{Source, check};
 use kestrike::native::Handoff;
+use kestrike::storage::{BootClock, ServingClock};
 
 use crate::run::{Words, exited};
 
 /// A stop request was carried out and no child is left; for `status`, the record was read and its lines
-/// were handed to standard output; for `launch`, the three digests were read and printed.
+/// were handed to standard output; for `launch`, the three digests were read and printed; for `page`, an
+/// answer came and was printed.
 pub(crate) const STOPPED: u8 = 0;
 /// The command ended short behind a configuration it accepted.
 pub(crate) const FAILED: u8 = 1;
@@ -185,9 +188,10 @@ pub(crate) const REFUSED: u8 = 2;
 /// A child's store cycle ended: the supervisor started no next child, and the next start follows a reset.
 pub(crate) const CYCLE: u8 = 9;
 
-/// The three command lines this module answers.
+/// The four command lines this module answers.
 const USAGE: &str = "usage: kestrike-owner supervise --config FILE\n       kestrike-owner status --config FILE\n       \
-                     kestrike-owner launch --config FILE";
+                     kestrike-owner launch --config FILE\n       \
+                     kestrike-owner page --config FILE --run NAME --at open|close";
 
 /// Lines the handoff in front of standard error holds at a time: the shell says a line where a record
 /// write, a start or a forward fails, and the word one line at its end.
@@ -204,9 +208,11 @@ fn said(err: &mut dyn Write, line: impl std::fmt::Display) {
 }
 
 /// The process's own invocation, whose words behind its name are `words`: the status of `supervise`, of
-/// `status` or of `launch`, or `None` where the first word is none of them. The binary's entry has set the
+/// `status`, of `launch` or of `page`, or `None` where the first word is none of them. The binary's entry
+/// has set the
 /// write signals ignored
-/// ahead of it, so a write of the record at the file size limit fails as a write. `launch` prints through a
+/// ahead of it, so a write of the record at the file size limit fails as a write. `launch` and `page` print
+/// through a
 /// duplicate of the standard output's descriptor, whose write returns the error that the process's own
 /// handle hides for a descriptor open for reading alone.
 pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
@@ -220,6 +226,10 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
             // The kernel's name of this process's executable, the text that `supervise` starts as each child.
             // Where the executable's file was replaced or removed it ends ` (deleted)`, which stays on it.
             Some(launch(rest, std::env::current_exe(), out, &mut err))
+        }
+        "page" => {
+            let out = out.as_fd().try_clone_to_owned().map(File::from);
+            Some(page(rest, out, &mut err))
         }
         _ => None,
     }
@@ -499,4 +509,63 @@ pub(crate) fn launch(
         (Ok(_), Ok(_), Ok(_)) => STOPPED,
         _ => FAILED,
     }
+}
+
+/// The word `page`: hands one request for a reading of the volume's statistics page, for the run and the
+/// edge its command line names, to the owner that serves the configuration's state directory on this host,
+/// through the page exchange of that directory (`kestrike::bind::supervise::page`), and writes the
+/// owner's answer, the lines of the reading and nothing else, to `out`, the standard output's duplicate.
+/// The word takes no gate, no owner lock and no device. It holds its process to the initial time
+/// namespace ahead of its first clock reading, as the owner does, so its deadline is a reading of the
+/// owner's boot clock.
+///
+/// The status is [`STOPPED`] only where an answer came and `out` took its lines; [`FAILED`] where the time
+/// namespace is refused, where no answer came, the exchange's directory being absent or refused among the
+/// causes, with `out` left empty and one line on `err` that says which and, behind a request that was
+/// placed, whether an owner took it, and also where `out` refused the lines, with the line on `err` that
+/// names the stream; and [`REFUSED`] for a command line of another form than
+/// `--config FILE --run NAME --at open|close`, a run that is no name of a request among them, and for a
+/// configuration that is refused.
+pub(crate) fn page(words: &[OsString], out: io::Result<File>, err: &mut dyn Write) -> u8 {
+    let named = match words {
+        [_, _, run, name, at, edge] if run == "--run" && at == "--at" => name
+            .to_str()
+            .zip(edge.to_str().and_then(Edge::of))
+            .filter(|(name, edge)| Request::new(name, *edge, 0, 0).is_some()),
+        _ => None,
+    };
+    let Some(named) = named else {
+        let _ = writeln!(err, "{USAGE}");
+        return REFUSED;
+    };
+    let (_, config) = match configured("page", &words[..2], err) {
+        Ok(configured) => configured,
+        Err(status) => return status,
+    };
+    if let Err(refused) = check(&Source::host()) {
+        said(err, format_args!("page: {refused}"));
+        return FAILED;
+    }
+    let clock = BootClock::default();
+    let answer = asked(&config.state, named, || clock.now_us(), std::thread::sleep);
+    let unanswered = match answer {
+        Ok(lines) => match out.and_then(|mut out| out.write_all(&lines)) {
+            Ok(()) => return STOPPED,
+            Err(error) => format!("standard output: {error}"),
+        },
+        Err(Unanswered::Absent) => {
+            "no answer: the state directory holds no directory page-requests, which a serving owner \
+             makes at its start"
+                .to_owned()
+        }
+        Err(Unanswered::Refused(error)) => format!("no answer: {error}"),
+        Err(Unanswered::Silent { taken }) => {
+            let owner = if taken { "an owner" } else { "no owner" };
+            format!(
+                "no answer came by two seconds behind the request's deadline: {owner} took the request"
+            )
+        }
+    };
+    said(err, format_args!("page: {unanswered}"));
+    FAILED
 }

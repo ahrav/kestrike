@@ -219,7 +219,8 @@ fn a_supervision_s_end_names_the_word_s_status() {
 fn a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_of_the_record() {
     let (files, state, config) = lab_host("supervise-refused", None);
     let usage = "usage: kestrike-owner supervise --config FILE\n       kestrike-owner status --config FILE\n       \
-                 kestrike-owner launch --config FILE\n";
+                 kestrike-owner launch --config FILE\n       \
+                 kestrike-owner page --config FILE --run NAME --at open|close\n";
     let absent = files.join("absent.conf");
     let absent = absent.to_str().expect("a path of text");
     let config = config.to_str().expect("a path of text");
@@ -1019,7 +1020,8 @@ fn launched() {
     let said = format!("kestrike-owner: launch: standard output: {refused}\n");
     assert_eq!(answered_over(&unwritable, &files, &line), (Some(1), said));
     let usage = "usage: kestrike-owner supervise --config FILE\n       kestrike-owner status --config FILE\n       \
-                 kestrike-owner launch --config FILE\n";
+                 kestrike-owner launch --config FILE\n       \
+                 kestrike-owner page --config FILE --run NAME --at open|close\n";
     for form in [
         &["launch"][..],
         &["launch", "--config"],
