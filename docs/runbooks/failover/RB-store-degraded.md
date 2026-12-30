@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 87 |
+| Revision | 88 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -170,7 +170,7 @@
   unknown.** It always did for a coverage page. For the shard record it does so inside the first request's deadline
   (`Client::again` in `storage/store/client.rs`): a restart's bump and its closing write up to eight times
   more, behind pauses of 1 ms to 100 ms, and a tenure's opening writes, its journal step and its checkpoint writes up
-  to three times more, behind pauses of a thirty-second to an eighth of the view period. In another session's simulated runs 0 of
+  to six times more, behind pauses of 10 ms at the most, then of twice the last, to an eighth of the view period. In another session's simulated runs 0 of
   30 restarts ended `held` where the store refused 22 and 33 in 100 of those writes. A restart still ends `held`
   where each of them was throttled, or where a later one got no answer. The page is
   `unknown-recovery-write`, and the owner's entry reads `entries.phase` `held`, `entries.recovery.store`
@@ -182,7 +182,7 @@
   can take the shard over meanwhile ([a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host)).
   An owner that serves beside such a table answers its GETs. In those runs it refused none of 330 PUTs a second at
   22 to 39 in 100, and at 735 PUTs a second at most 3 in 1,000. The caller sends a refused PUT again. A throttled
-  write of a tenure holds the owner's store lane in pauses for up to 7/32 of the view period, so its next view of the
+  write of a tenure holds the owner's store lane in pauses for up to 3/8 of the view period, so its next view of the
   record can come that much later.
 - Ownership writes wait: a restart bump that fails holds, a record read that fails ends the process
   `Rerun::Records`, and the next incarnation runs once the supervisor reruns it (`host/exit.rs`). Behind an outage that holds a third or later such start more than one restart grace behind the first, the shards of a host whose owner process kept restarting can move to their standbys once the store answers again: that is the host health rule and no second fault, and the new owner's entry at the record's tenure shows it by `entries.recovery.kind` `takeover` ([RB-activation step 1](RB-activation.md#step-1-the-supervisor-backs-off-and-keeps-retrying)). A bump whose
