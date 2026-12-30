@@ -147,6 +147,8 @@ fn a_put_s_begin_and_prepare_leave_in_one_turn_and_a_lone_fragment_with_them() {
                 units: 512,
                 slots: 16,
             }),
+            // Fragments ahead of READY take at most half of the client's source slots, so six let all three go.
+            sources: Some(6),
             ..SIZES
         };
         scene_of(0x852, slot_zero, &[], sizes, 1, |mut scene| {
