@@ -2099,6 +2099,7 @@
             "failover::rollout::tests::rule_rows::control_the_generation_wait_s_row_taken_out_admits_each_pair_that_this_row_alone_refuses",
             "failover::rollout::tests::rule_rows::a_build_that_charges_a_start_the_records_of_1_027_blocks_is_refused_beside_one_that_records_to_the_region_s_end",
             "failover::rollout::tests::rule_rows::control_the_suffix_bound_s_row_taken_out_admits_the_older_build_beside_one_that_records_to_the_region_s_end",
+            "failover::rollout::tests::rule_rows::a_writer_of_a_move_is_refused_beside_a_build_that_reads_the_records_with_a_place_alone",
             "failover::rollout::tests::rule_rows::a_writer_of_a_shared_page_is_refused_beside_each_build_that_reads_less_of_it_and_this_reader_stands_beside_both",
             "failover::rollout::tests::rule_rows::a_standby_s_build_that_reads_less_of_a_shared_page_refuses_its_writer_as_target_and_as_present",
             "failover::rollout::tests::rule_rows::control_a_shared_page_s_row_taken_out_admits_the_writer_of_its_form",

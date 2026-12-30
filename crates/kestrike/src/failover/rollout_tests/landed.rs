@@ -28,9 +28,9 @@ const LANDED: &[Row] = &[
     ("Receipt", (1, 4), (1, 1)),
     ("HostRecord", (2, 2), (2, 2)),
     ("Activation", (1, 1), (1, 1)),
-    ("RecordHeader", (3, 3), (3, 3)),
+    ("RecordHeader", (3, 4), (3, 3)),
     ("RecoveryBlock", (32772, 32773), (32772, 32773)),
-    ("CheckpointUnit", (0, 3), (3, 3)),
+    ("CheckpointUnit", (0, 4), (3, 3)),
     ("Watermark", (2, 3), (3, 3)),
     ("Assignment", (3, 3), (3, 3)),
     ("Frame", (5, 5), (5, 5)),
@@ -45,7 +45,7 @@ const LANDED: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (3, u32::MAX), (3, 3)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 4), (2, 3)),
+    ("SuffixRun", (0, 5), (2, 3)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -78,7 +78,7 @@ const TABLE: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (3, u32::MAX), (3, 3)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 5), (2, 3)),
+    ("SuffixRun", (0, 6), (2, 3)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -948,8 +948,7 @@ fn the_checkpoint_unit_s_break_ends_at_the_reader_s_row_and_this_build_reads_wha
         writes: (2, 2),
     };
     assert_eq!(ends, [reader]);
-    let row = landed.expect("the family has a landed row");
-    assert_eq!((row.reads, row.writes), ((0, 3), (3, 3)));
+    assert_eq!(landed, Some(current));
     assert_eq!((current.reads, current.writes), ((0, 4), (3, 3)));
     let without: Vec<Break> = (BREAKS.into_iter())
         .filter(|each| each.family != name)
@@ -1190,10 +1189,10 @@ fn this_build_writes_run_form_3_on_hdd_alone_and_is_refused_beside_each_build_th
     let named_reader = with((0, 2), (0, 0));
     let named_writer = with((0, 2), (2, 2));
     let long_reader = with((0, 3), (2, 2));
-    let writer = with((0, 5), (2, 3));
+    let writer = with((0, 6), (2, 3));
     assert_eq!(
         current, writer,
-        "this build reads versions 0 to 5 and writes 2 and 3"
+        "this build reads versions 0 to 6 and writes 2 and 3"
     );
     assert_eq!(
         [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd].map(AttachShape::run_form),

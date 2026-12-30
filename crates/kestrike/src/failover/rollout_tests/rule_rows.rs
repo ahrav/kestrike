@@ -359,13 +359,13 @@ fn run_failures() -> Vec<String> {
 #[test]
 fn a_writer_of_run_form_3_is_refused_beside_each_build_that_reads_less_in_both_roles_and_stands_beside_the_reader_of_longer_commands()
  {
-    let reads = (0, 5);
+    let reads = (0, 6);
     let writes = (2, 3);
     let this = with_row(FormatSet::current(), RUN, Versions { reads, writes });
     assert_eq!(
         FormatSet::current(),
         this,
-        "this build reads versions 0 to 5 and writes 2 and 3"
+        "this build reads versions 0 to 6 and writes 2 and 3"
     );
     assert!(!RUN.loop_rule());
     let long = run_row((0, 3), 3);
@@ -544,7 +544,16 @@ fn a_writer_of_a_shared_page_is_refused_beside_each_build_that_reads_less_of_it_
             assert!(installed, "{kind}: {pair}");
         }
     }
-    assert_eq!((this, this.sharing(true, true)), (reader, writer));
+    let moves = |page: FormatSet| {
+        let Versions { reads, writes } = page.versions(RUN);
+        let reads = (reads.0, 6);
+        with_row(page, RUN, Versions { reads, writes })
+    };
+    let expected = (moves(reader), moves(writer));
+    assert_eq!(
+        (this, this.sharing(true, true).moving(true, false)),
+        expected
+    );
 }
 
 #[test]
@@ -652,16 +661,19 @@ fn move_pairs() -> Vec<Pair> {
 #[test]
 fn a_writer_of_a_move_is_refused_beside_a_build_that_reads_the_records_with_a_place_alone() {
     let [page, reader, mover] = move_builds();
-    let sharing = FormatSet::current().sharing(true, true);
-    assert_eq!(sharing.moving(false, false), page);
-    assert_eq!(sharing.moving(true, false), reader);
-    assert_eq!(sharing.moving(true, true), mover);
+    let this = FormatSet::current();
+    assert_eq!(this.sharing(true, true).moving(true, true), mover);
     assert_eq!(unrefused(&move_pairs(), UNREAD_MOVE), Vec::<String>::new());
     for (present, target, pair) in [
-        (page, reader, "the reader of a MOVE over the page's writer"),
-        (reader, page, "the page's writer over the reader of a MOVE"),
-        (reader, mover, "the writer of a MOVE over its reader"),
-        (mover, reader, "the reader of a MOVE over its writer"),
+        (page, this, "this build over the page's writer"),
+        (this, page, "the page's writer over this build"),
+        (this, mover, "the writer of a MOVE over this build"),
+        (mover, this, "this build over the writer of a MOVE"),
+        (
+            reader,
+            mover,
+            "the writer of a MOVE over the page's writer that reads one",
+        ),
     ] {
         for (command, kind) in commands() {
             let (outcome, installed) = decided(command, present, target);
