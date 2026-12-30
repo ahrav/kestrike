@@ -47,10 +47,10 @@
 //!   its tenure the `(g, 2E)` of the `(g, owner, E)` its refusal names ([`held_tenure`]), a record the restart read
 //!   or the one its acknowledged bump wrote. A bump for which the store client returned a denial, a rejection or a
 //!   failed condition builds none, and a hand-over can be given up, so a report without the entry does not show that
-//!   no restart held. The tenure identifies that record and can equal the tenure of the
-//!   earlier session that set `E`. Every other field reads null or unavailable, so the entry starts a series of
-//!   its recovery part alone. The decoder accepts an entry of phase held beside a tenure and a refused recovery
-//!   part whose next step is `hold` only in one of the held shapes.
+//!   no restart held. The tenure identifies that record and can equal the tenure of the earlier session that set
+//!   `E`. Every other field of the entry handed over reads null or unavailable, so the entry starts a series of its
+//!   recovery part alone. The decoder accepts an entry of phase held beside a tenure and a refused recovery part
+//!   whose next step is `hold` only in one of the held shapes.
 //! - WAITING-TARGET: a waiting standby's entry whose last attempt is a takeover carries the [`held_tenure`] of the
 //!   takeover's target `(g, owner, E)` as its tenure ([`VolumeEntry::waiting_takeover`]). That tenure is the
 //!   predecessor's, the session the takeover would preempt.

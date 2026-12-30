@@ -865,7 +865,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   baseline and the batch:
   - Routing definition in force at the baseline, with its members.
   - Routing definition in force at the batch, with its members.
-  - Same population: `yes`, `no` or `unknown`; `unknown` where a definition or its members were not read.
+  - Same population: `yes`, `no` or `unknown`; `unknown` where a definition or its members were not read. No step
+    of this runbook reads a routing definition: name the source where another record gave one. This record decides no
+    batch.
   - Evidence: what shows each definition and its members at its time.
   - Each rate or share cited beside the routing definition: its source, the rule that counted its numerator at the
     baseline and at the batch, the raw outcome counts and the denominator; `unknown` where a stratum of the stored

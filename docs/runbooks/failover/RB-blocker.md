@@ -3076,7 +3076,7 @@ While the remedy is open, the operator does not:
   `Replacing`, with its `phase` (`Open`, `Issued` or `Created`) and its `volume`, which names the created volume
   at `Created` and reads `null` before; and each row whose `state` reads `ReplacementHeld` with `blocker`
   `CorrelatedHold`. The label `Created` shows that the attempt's create call, or the read that settled it, returned
-  that volume and that the receipt recorded it behind the volume's own record, and no more: it says nothing of an
+  that volume, or on a record of single reach that the loop took the disk that a listing showed, and that the receipt recorded it behind the volume's own record, and no more: it says nothing of an
   attach, of a format or of the shard record. Count the zone's `replacements_inflight_max` units as the loop counts them (`fn replacements`
   and `pending` in `failover/zone_loop/plan.rs`, REPLACE): a receipt holds one unit where it is pending, reads
   `held: false` and stands at `Issued` or `Created`, whatever its shard's row reads. A receipt is pending where
