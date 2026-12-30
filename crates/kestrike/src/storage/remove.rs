@@ -263,6 +263,8 @@ enum Step<'k> {
         refuse: bool,
         /// The time of the removal's suffix record; `None` reads the clock for it.
         at: Option<u64>,
+        /// The suffix uses this PUT count to determine whether it can admit the removal.
+        granted: u64,
     },
     /// The step commits either way: the ordering point of an invalidation
     /// of `key`. The hold revokes `key`'s current attempt when `spares`
@@ -293,6 +295,13 @@ impl Step<'_> {
     fn at(self) -> Option<u64> {
         match self {
             Self::OnlyIfFound { at, .. } => at,
+            Self::Always { .. } | Self::Required => None,
+        }
+    }
+
+    fn granted(self) -> Option<u64> {
+        match self {
+            Self::OnlyIfFound { granted, .. } => Some(granted),
             Self::Always { .. } | Self::Required => None,
         }
     }
@@ -340,7 +349,7 @@ impl<P: Platform> Storage<P> {
         &self,
         fingerprint: u64,
         id: AllocationId,
-        (refuse_replacing, at): (bool, Option<u64>),
+        (refuse_replacing, at, granted): (bool, Option<u64>, u64),
         tries: usize,
         budget: &mut WorkBudget,
     ) -> Result<Retirement<'_, P>, RemoveError> {
@@ -359,6 +368,7 @@ impl<P: Platform> Storage<P> {
             Step::OnlyIfFound {
                 refuse: refuse_replacing,
                 at,
+                granted,
             },
             |candidate, budget| {
                 budget.debit(WorkKind::Comparison)?;
@@ -390,7 +400,7 @@ impl<P: Platform> Storage<P> {
         budget: &mut WorkBudget,
     ) -> Result<RetireOutcome, RemoveError> {
         let fingerprint = self.route(key).map_or(0, |route| route.fingerprint());
-        self.remove_exact(fingerprint, id, (false, None), tries, budget)
+        self.remove_exact(fingerprint, id, (false, None, 0), tries, budget)
             .map(Retirement::record)
     }
 
@@ -854,6 +864,10 @@ fn clear_member(
         let Some((identity, cause)) = &removal else {
             return Ok(());
         };
+        if (step.granted()).is_some_and(|puts| !walk.0.suffix.admits_removal(puts)) {
+            pool.suffix_wake(&walk.0.suffix);
+            return Err(Ending::History);
+        }
         let Some(now) = now() else {
             return Err(Ending::History);
         };

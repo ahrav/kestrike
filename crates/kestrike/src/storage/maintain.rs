@@ -1628,7 +1628,6 @@ impl<P: Platform> Storage<P> {
                 return;
             }
             if evicted.commit == Some(Commit::History) {
-                // No removal record fits until the suffix writes, certifies, extends or hands off; a later call retries.
                 refused.store(0, Ordering::Relaxed);
                 report.headroom.done = true;
                 return;

@@ -558,6 +558,7 @@ impl<P: Platform> Storage<P> {
         let mut tables = access.tables();
         framed.stale_marks += usize::from(apply_mark(&mut tables, live));
         let candidate = choose(&mut tables, budget);
+        let granted = tables.state.ledger.filling as u64;
         if let Some(victim) = &candidate {
             // The commit's walk reads the victim's base bucket first, after
             // the shard gate's exchange; hinted here, from the fingerprint
@@ -576,7 +577,7 @@ impl<P: Platform> Storage<P> {
             if let Some(interpose) = INTERPOSE_BEFORE_COMMIT.with(std::cell::Cell::take) {
                 interpose();
             }
-            let commit = self.commit(live, &victim, (refuse_replacing, at), budget);
+            let commit = self.commit(live, &victim, (refuse_replacing, at, granted), budget);
             #[cfg(test)]
             if let Some(observe) = OBSERVE_COMMIT.with(std::cell::Cell::get) {
                 observe(victim.id, Some(commit));
@@ -694,14 +695,14 @@ impl<P: Platform> Storage<P> {
         &self,
         live: &Pool,
         victim: &Victim,
-        (refuse_replacing, at): (bool, Option<u64>),
+        step: (bool, Option<u64>, u64),
         budget: &mut WorkBudget,
     ) -> Commit {
         let Victim {
             id: victim,
             fingerprint,
         } = *victim;
-        let step = (refuse_replacing, at);
+        let (refuse_replacing, ..) = step;
         match self.remove_exact(fingerprint, victim, step, COMMIT_TRIES, budget) {
             Ok(retirement) => {
                 // `expire_step` passes `false` for `refuse_replacing`, and its commit records `Departure::Expired`.
