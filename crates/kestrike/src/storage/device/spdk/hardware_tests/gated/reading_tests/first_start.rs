@@ -6,6 +6,7 @@
 //! in every namespace.
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicU32;
 
 use super::super::super::cell::channel::{Call, Replied, Reply};
 use super::super::super::cell::commands::{self, Seam, Seen, Var, readied};
@@ -922,20 +923,22 @@ fn the_proof_of_a_cut_cycle_is_taken_under_the_cycle_s_own_words_alone() {
 /// its header alone. The proof is asked between those two reads, so the case leaves the two entries from the
 /// proof's place and hands the cell's check that proof. The check then reads the record's absence again
 /// behind the ledger's lock and keeps a refusal, exit 2 with no line and no report: judged on the first
-/// read, the cycle would count as one that sent no act.
+/// read, the cycle would count as one that sent no act. The case calls the cell's check below its command, so
+/// it runs in every PID namespace, and it holds its proof to one call behind the fixture's return: a fixture
+/// that returned with the cycle not run would fail it.
 #[test]
 fn a_pattern_record_written_behind_the_check_s_first_read_keeps_a_refusal() {
     for instant in STATES {
         let name = instant.name();
-        let Some(()) = cut(instant, (2, Unit::Left), |cut| {
+        let asked = AtomicU32::new(0);
+        cut_direct(instant, (2, Unit::Left), |cut| {
             let (dir, exercise) = (cut.dir(), cut.exercise());
             let seen = Seen {
                 boot: None,
                 host_time: false,
             };
-            let asked = std::cell::Cell::new(0);
             let filled = |exercise: &Exercise, last: u64, open: &Opening| {
-                asked.set(asked.get() + 1);
+                asked.fetch_add(1, Ordering::Relaxed);
                 drop(Book::create(dir, &exercise.header()).unwrap());
                 let workload = std::fs::read(fixture()).unwrap();
                 let (record, stands) = commands::patterned(exercise, &workload).unwrap();
@@ -947,7 +950,6 @@ fn a_pattern_record_written_behind_the_check_s_first_read_keeps_a_refusal() {
             let seams = (commands::answering, commands::remote);
             let proving = Seam::proving(&filled);
             let exit = commands::checked(&exercise, &seen, seams, &mut clock_us, &mut out, proving);
-            assert_eq!(asked.get(), 1, "{name}: the proof was asked");
             assert_eq!((exit, out.as_slice()), (2, &[][..]), "{name}");
             let report = dir.join(record_name("check", 2));
             assert!(!report.exists(), "{name}: no report");
@@ -955,9 +957,9 @@ fn a_pattern_record_written_behind_the_check_s_first_read_keeps_a_refusal() {
                 .unwrap()
                 .expect("the ledger the fill left");
             assert!(ledger.lines.is_empty(), "{name}: {:?}", ledger.lines);
-        }) else {
-            return;
-        };
+        });
+        let asked = asked.load(Ordering::Relaxed);
+        assert_eq!(asked, 1, "{name}: the proof was asked once");
     }
 }
 
