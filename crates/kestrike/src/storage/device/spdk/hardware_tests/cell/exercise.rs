@@ -257,7 +257,9 @@ Required variables:
                              and end records, the custody mark, the owner socket, the owner file,
                              its scope record, the release's handoff directory and the soak-store
                              directory of its authority's draw, with a staging name for the tenure
-                             record and one for the publishes behind it) pass 16384, and refuses
+                             record and one for the publishes behind it), with one more for each
+                             record that a gated start leaves ahead of its tenure record, its
+                             takeover's form and its instant, pass 16384, and refuses
                              behind its attach where the entries and the 11 of
                              that reserve it has yet to write pass 16384; its
                              check at its handback that its start is still the last reads the start
