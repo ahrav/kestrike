@@ -87,7 +87,7 @@ impl Mappings {
         not(test),
         allow(
             dead_code,
-            reason = "the lab provisioning calls it, and that module compiles in tests and in a lab build"
+            reason = "its cases alone call it: the lab provisioning creates through a held directory"
         )
     )]
     pub(crate) fn create_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
