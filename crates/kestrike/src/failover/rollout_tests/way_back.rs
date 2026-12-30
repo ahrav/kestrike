@@ -89,9 +89,13 @@ impl Return {
     }
 
     fn succeed(&mut self) {
+        self.succeed_by(true, self.world.now_us + TICK_US);
+    }
+
+    fn succeed_by(&mut self, record: bool, now_us: u64) {
         let mut heir = Gate::new(self.bounds);
-        let now_us = self.world.now_us + TICK_US;
-        heir.rebuild(self.gate.logged(), [], self.gate.handover(), now_us)
+        let handed = record.then(|| self.gate.handover());
+        heir.rebuild(self.gate.logged(), [], handed, now_us)
             .unwrap();
         self.gate = heir;
     }
@@ -423,6 +427,26 @@ fn a_successor_counts_each_pair_of_a_restart_that_another_gate_admitted() {
 }
 
 #[test]
+fn a_successor_goes_on_beside_the_owners_that_the_record_shows_out_ahead_and_one_over_the_log_holds()
+ {
+    for lost in [1, 2, WINDOW_TICKS + 1, WINDOW_TICKS + 2] {
+        for (record, ahead) in [(true, true), (false, false)] {
+            let mut run = beside(8, 1, 3, Shape::Starting);
+            run.until(1 + BOUND_TICKS + lost);
+            let name = format!("{lost} ticks behind the first admission, record {record}");
+            assert!(run.on_the_build() > 0 && !run.admitted.is_empty(), "{name}");
+            let begun = run.admitted.len();
+            run.succeed_by(record, run.world.now_us + TICK_US);
+            run.tick(vec![rollback(A, release(2, OLD))]);
+            run.until(3 * BOUND_TICKS + 8 * WINDOW_TICKS);
+            assert_eq!(run.admitted.len() > begun, ahead, "{name}: {:?}", run.last);
+            assert_eq!(run.on_the_build() == 0, ahead, "{name}");
+            assert_eq!(run.last == (State::Done, None), ahead, "{name}");
+        }
+    }
+}
+
+#[test]
 fn control_a_sound_rollback_reads_done_on_the_tick_on_which_a_start_over_the_same_zone_does() {
     for hosts in [8, 24, 40, 96] {
         for layout in [Layout::Paired, Layout::BareCanary, Layout::Pool] {
@@ -485,7 +509,7 @@ fn behind_a_successor_that_holds_for_a_pair_out_ahead_a_rollback_of_another_rele
     run.tick(Vec::new());
     assert_eq!((run.admitted.len(), run.gate.unreleased().count()), (1, 0));
     run.world.inputs.operator = false;
-    run.succeed();
+    run.succeed_by(false, run.world.now_us + TICK_US);
     let first = run.ticks + 1;
     run.tick(vec![rollback(A, release(2, OLD))]);
     run.until(first + 2 * BOUND_TICKS);
