@@ -1990,7 +1990,7 @@ fn a_large_put_that_waits_for_its_run_is_granted_ahead_of_the_end_of_a_block_s_i
 #[test]
 fn a_power_cut_during_an_early_seal_loses_no_put_older_than_the_interval_and_two_writes_and_serves_no_other_bytes()
  {
-    let _memory = super::holding_mib(730);
+    let _memory = super::holding_mib(740);
     let objects = BODIES.map(|body| vec![0x5A_u8; body]);
     let config = full_config();
     let plan = planned(&config).expect("the configuration plans");
