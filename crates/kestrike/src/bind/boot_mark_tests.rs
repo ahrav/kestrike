@@ -812,10 +812,14 @@ fn an_admission_that_cannot_list_its_directory_refuses_ahead_of_its_look_at_the_
 /// and the scripted failure is left unspent, since no entry's mount was compared. The first two causes are
 /// scripted at two seams that stand in the held directory: the thread's next comparison of an entry's mount
 /// with its directory's fails with an input/output error, and every `statx` answer on the thread lacks its
-/// mount ID. Neither fails one descriptor's read alone: the first stands in for the whole comparison, and
-/// the second fails the directory's read first. The other four causes are scripted at the read itself: the
+/// mount ID. Neither fails one descriptor's read alone: the first stands in the place of the whole
+/// comparison, which then reads neither mount, and
+/// the second fails the directory's read, which the comparison makes first and leaves at, so the entry's
+/// mount is not read. The other four causes are scripted at the read itself: the
 /// thread's next read of a place fails for a descriptor that is no directory,
-/// the entry's, or for one that is, the directory's, and the other descriptor's read runs. Two of them fail
+/// the entry's, or for one that is, the directory's. The comparison reads the directory's mount first: where
+/// the entry's read is the one scripted, the directory's read runs ahead of it and gives its mount ID, and
+/// where the directory's is, the comparison leaves there and the entry's mount is not read. Two of them fail
 /// it with an input/output error, and the admission refuses by the words of a mount that does not read. Two
 /// fail it with the error of a call the kernel does not have, whose kind is the one of a missing mount ID,
 /// and the admission refuses by the words of a mount ID the kernel does not give: they script the read's
@@ -2026,7 +2030,9 @@ fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads(
 ///   error is the refusal, in the place of `Displaced`, and the mark stands at the mark's name.
 /// - The removal's file loses its link behind the pin of the look at the process's name. The look finds the
 ///   removal's file with no link left, and the removal makes no unlink and no return and looks at that name
-///   once more. Where the name links nothing, it ends behind a directory sync with `ok`. Where another
+///   once more. The count the look reads is the file's over all its names, and each row gives the removal's
+///   file one name: no row gives it a second link, which would hide the loss of its name from the look.
+///   Where the name links nothing, it ends behind a directory sync with `ok`. Where another
 ///   writer's mark of the running boot stands there, it refuses as `Displaced` in the process's name, by
 ///   its printed words, that mark stands at the process's name by its inode and its bytes, and the boot's
 ///   next admission is refused by it in that name. Where the look that follows finds that mark on another
