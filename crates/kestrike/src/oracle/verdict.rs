@@ -202,7 +202,8 @@ pub(crate) enum Inconclusive {
     /// label once and the joint
     /// order is asked inside one activation, so no one legal order says
     /// which publication a row of the label names, and the key's captured
-    /// entries are neither required nor live-only.
+    /// entries are neither required nor live-only; an entry whose restore
+    /// damage excuses stays required.
     Republished {
         op: OpId,
     },
