@@ -243,7 +243,9 @@ they cite, and each action's source. The other files of the comparison stand
 outside them: a later change of a script, a unit file, a data file or a
 delegated runbook moves no digest of the entry that delegates to it, and that
 entry reads no `STALE` for the change, so a new rehearsal of it follows such a
-change by the recorder's word alone. A delegated runbook is the file of its own entry, and a
+change by the recorder's word alone. The meaning of a `{parameter}` stands in
+the section "Parameters", which a digest covers only where the runbook links
+that section. A delegated runbook is the file of its own entry, and a
 change of it reads that entry `STALE` where the entry holds a recorded digest.
 The entry of a recorded rehearsal then takes these members:
 
@@ -270,7 +272,9 @@ The entry of a recorded rehearsal then takes these members:
   a gap. `NOT_MET`: the rehearsal did not reach the outcome. `INVALID`: the
   rehearsal does not count, as where its environment was not the one its rung
   names. A run by the runbook's author is no rehearsal and enters no entry:
-  `check` refuses an entry whose executor is its author.
+  `check` refuses an entry whose executor is its author. It compares the two
+  handles as texts, with letter case, blanks around them and one leading `@`
+  set aside, and knows no person: a full name beside a handle goes in.
 - The `sha256` of each action is the SHA-256 of the file its `path` names.
 
 A page can be the file of more than one entry: `RB-blocker.md` is the file of
@@ -321,7 +325,18 @@ traffic and that the rehearsal alone uses. At `game-day` the executor runs
 each step as written in staging, inside a run of a package of the game-day
 catalog and against the fault that package injects. An entry lists the rungs
 its rehearsal reached; `check` takes the list as the recorder's word and reads
-no rehearsal record.
+no rehearsal record. It holds the word to two facts of the tree, and each keeps
+the `runbooks` gate open. A `game-day` rung stands only where a package of the
+game-day catalog lists the runbook, injects a fault (its `mode` is no
+`tabletop`) and is not blocked. A plain `VERIFIED` at a live rung stands only
+where no Action of the page carries the mark of a step without a command in its
+first line.
+The rest is the recorder's word. No member names the package a rehearsal ran
+in, so a `game-day` rung that a free package allows may still come from
+another one. Nobody checks an `isolated-live` rung of a page whose Actions
+name their commands. Of `verified_revision`, `date` and `record_sha256`
+`check` holds the form alone: it looks up no commit, compares no day with a
+clock and reads no rehearsal record.
 
 `bash scripts/tool.sh readiness pin` then writes `runbooks_sha256` from the
 changed index. `check` refuses the first member it cannot take and names it.
@@ -329,6 +344,14 @@ Behind the refusal of a `verified_revision` that is no commit, such as the
 runbook's `Revision` number, and of a `rehearsal` of other keys, such as one
 without `record_sha256`, a second line, `readiness: the runbook index: `,
 names the member at fault as a path from the index's top.
+
+Close the recording with one read: `.runbooks[<id>]` in the document that
+`readiness check` prints is the `status` you wrote. Where it reads `STALE`,
+the recorded digests cover other bytes than the tree holds. `check` ends at
+exit 0 for that too, with an empty standard error, and the runbook's header
+keeps its word. So a header that reads `VERIFIED` says what the last recorder
+wrote; whether it still holds is this one read, and a reader who relies on the
+word takes it first.
 
 ## Changing a runbook or the rows it answers
 
@@ -1226,8 +1249,16 @@ escalation owner with the printed lines. A reply that holds its consumed
 capacity under the table's name and no item prints
 `no item:` and the key the read asked for: the strongly consistent read shows
 that no item stands under that key as
-written. A step that states a rule for that absence follows it, and every
-other step takes the reply as it takes a record that cannot be read. On an
+written, in the table that the request reached. The printed lines are the same
+where the three values lead to an empty table of the same name, in another
+account for example. So prove the place before a step acts on an absence: read
+`Table.TableId` with the `describe-table` command of
+[RB-control-plane](RB-control-plane.md) step 3 under the same three values, and
+compare it with the `TableId` in the running reconciler's line
+`store table ... opened`. Equal, a step that states a rule for that absence
+follows it. A decoded record proves no place: a restored copy of the table
+keeps its bytes, `namespace:` among them. Without the proof, and in every
+other step, take the reply as a record that cannot be read. On an
 HTTP 200 whose body is cut short, is empty or is a page of a party on the
 path, the AWS CLI ends with status 0 and prints `None` for each field of the
 query: the commands print `item unreadable` for that output, and it shows
@@ -1543,11 +1574,11 @@ step that needs one stops.
 | `{takeover_wait}` | The wait for a standby's takeover: the whole Timeout of step H1 of [RB-blocker](RB-blocker.md), and the time added to `RESTART_GRACE_US` behind a stop in its steps T2 and V2 and in step K2 of [RB-attach-slots](RB-attach-slots.md). | site |
 | `{store_poll}`, `{zone_hold_review}` | Two intervals: between the reads of RB-store-degraded's step 2, and between the reviews of a zone hold. | site |
 | `{handoff_deadline}`, `{stall_window}` | The deadline of a handoff request, and the stall row's window for a zone: six times the zone's configured `report_period_us`, and with another span step 5 of [RB-activation](RB-activation.md) keeps the gate closed. | site |
-| `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}`, `{wave_authorization_us}` | The wave values of [RB-wave](RB-wave.md): the two caps, the observation window, the progress bound, the bounds of the hold alarm, the retry and the spacing, and the longest life of an authorization. `rollout::Bounds::new` refuses a zero for each but `{wave_spacing_us}`, a `{wave_progress_us}` at or below `{wave_window_us}` and a `{wave_hold_alarm_us}` below it. | site |
+| `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}`, `{wave_authorization_us}` | The wave values of [RB-wave](RB-wave.md): the two caps, the observation window, the progress bound, the bounds of the hold alarm, the retry and the spacing, and the longest life of an authorization. `rollout::Bounds::new` refuses a zero for each but `{wave_spacing_us}`, a `{wave_progress_us}` at or below `{wave_window_us}` and a `{wave_hold_alarm_us}` below it. The site sets `{wave_window_us}` above the longest time that an owner of its own is out at a restart ([RB-wave](RB-wave.md#what-the-code-does)). | site |
 | `{stall_stop_max}`, `{return_batch}` | Counts: the most other shards of a host that a stop of its owner process may list, and the hosts a zone return starts at a time. | site |
 | `{origin_load_budget}` | The origin request rate a returning zone may add above `{origin_baseline}`. | site |
 | `{security_owner}` | The person who decides that a principal's key is revoked in [RB-client-key](RB-client-key.md), and who holds the principal's new key. | site |
-| `{owner_inventory}`, `{owner_config}` | The operator file's list of the owner configurations that name a client's principal, each with its host, its path and its shard, and the path of one of them on its host. | site |
+| `{owner_inventory}`, `{owner_config}` | The operator file's list of the owner configurations, each with its host, its path, its shard and the principals it names, and the path of one of them on its host. | site |
 | `{client_host}`, `{client_state}` | The host of a principal's service, and the state directory of its `kestrike-client` there (`--state`). `{client_unit}` of RB-client-key is the unit on that host. | site |
 | `{standby_wait}`, `{owner_wait}` | Two waits of RB-client-key: for a restarted standby to wait again, and for the shard of a restarted owner to serve again. | site |
 | `{limit_ms}` | The deadline of a `kestrike-client` request word's request, in milliseconds (`--limit-ms`). The word itself waits up to one minute longer. | site |
@@ -1833,10 +1864,12 @@ version and the count alone; a run's first admission names the version alone.
 
 ### The repair of a refused edit
 
-Leave the unit running: a restart admits the file on disk with no comparison, or stops on one that fails a check. The
-repair restores the previous content at a higher version, under the same lock. Take one more reply first, and go on
-only where it reads `active` under the baseline's `InvocationID`. Under another value the loop has started again and
-`$kept` is no content that it holds: make no repair by this rule. A run that admitted the file on disk gives the edit
+Leave the unit running: a restart stops on a file that fails a check, and compares a repair with no earlier directory.
+The repair restores the previous content at a higher version, under the same lock. Take one more reply first, and go
+on only where it reads `active` under the baseline's `InvocationID`. Under another value the loop has started again,
+and `$kept` is a content that it states only where its document reads `refused` with a `succession` for the bytes at
+`{directory_file}`: such a run refuses what the run before it refused, and the repair goes on under the new
+`InvocationID`. Else make no repair by this rule. A run that admitted the file on disk gives the edit
 its first end, and a unit that stopped on the file goes by exit 2 of
 [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service). With no kept copy, or with a refused
 version that cannot be read, escalate.

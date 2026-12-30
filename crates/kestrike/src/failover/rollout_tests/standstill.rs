@@ -62,6 +62,7 @@ fn a_step_of_the_wave_starts_the_count_and_a_handoff_or_a_host_that_rolls_does_n
     world.complete(&next);
     for number in [3, 4] {
         world.entry(number).roll_active = Some(true);
+        world.entry(number).exit = exit(operation(9), ExitStatus::Exited);
     }
     let waits = |alarm| (State::Verifying, Some(Reason::HostCap), alarm);
     assert_eq!(read(&mut gate, &mut world, 20, vec![]), waits(false));
@@ -71,8 +72,9 @@ fn a_step_of_the_wave_starts_the_count_and_a_handoff_or_a_host_that_rolls_does_n
     let (mut beside, mut at) = (gate.clone(), world.clone());
     let another = vec![start(A, release(2, NEW))];
     assert_eq!(read(&mut beside, &mut at, 1, another), waits(false));
-    world.entry(4).roll_active = None;
-    world.entry(3).roll_active = None;
+    for number in [3, 4] {
+        world.entry(number).roll_active = None;
+    }
     let steps = (State::Admitting, None, false);
     assert_eq!(read(&mut gate, &mut world, 1, vec![]), steps);
     let last = gate.unreleased().next().copied().unwrap();

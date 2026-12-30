@@ -4,7 +4,8 @@
 //! while its reply remains pending.
 
 use super::frame::{Kind, Status};
-use super::owner::OwnerConfig;
+use super::owner::{DrainStage, OwnerConfig};
+use super::owner_drain_tests::{commits, fenced};
 use super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, client_config, key};
 use super::parked_tests::drive;
 use super::put::{PutConfig, PutReport, take_progress_visits};
@@ -14,10 +15,16 @@ use super::put_tests::{
 };
 use super::put_waiter_bound_tests::settle;
 use super::upload::UploadOutcome;
+use crate::failover::records::{Layout, Suffix};
+use crate::storage::checkpoint::SuffixLimits;
+use crate::storage::store::Client;
+use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
     CacheVersion, ExtentReservation, IO_UNIT, ReserveError, SuffixShort, WorkBudget,
 };
+
+type Lane = Client<Shared, MemLog>;
 
 /// `UNITS` exceeds the fragmented volume's 41-unit upper bound on free-run length.
 const UNITS: u32 = 50;
@@ -587,26 +594,54 @@ fn a_waiting_claim_that_meets_the_clean_reserve_waits_on_and_its_span_s_end_coun
 /// Opens the owner's suffix log by the storage's own call, under the owner's shard and session, with its reserved
 /// end `end` blocks from its start and limits under which no flush comes due inside a scene, so each record stands
 /// in the open block and the head stays at the start.
+pub(super) fn asks_until(scene: &mut Scene<'_, '_>, (at, serial): (u64, u64), until_us: u64) {
+    while scene.turn * 100 < until_us {
+        let shape = prepare(serial, 100, 60_000);
+        let again = scene.frame(1, Kind::PutPrepare, at, 10, shape);
+        scene.inject(1, &again);
+        scene.polls(10);
+        let replies = answers(scene, 1);
+        assert_eq!(
+            replies,
+            [(Kind::PutAuthority, None)],
+            "the owner holds the PUT, which waits"
+        );
+    }
+}
+
+pub(super) const JOURNAL: SuffixLimits = SuffixLimits {
+    flush_ns: u32::MAX,
+    queue_blocks: 8,
+    oldest_ns: 1 << 41,
+    uncertified: 16,
+    rest_ns: 50_000_000,
+};
+
 pub(super) fn open_log(scene: &Scene<'_, '_>, end: u64) {
-    use crate::failover::records::Suffix;
-    use crate::storage::checkpoint::SuffixLimits;
+    open_log_over(
+        scene,
+        (JOURNAL, crate::failover::sim::layout()),
+        (0, end),
+        0,
+    );
+}
+
+pub(super) fn open_log_over(
+    scene: &Scene<'_, '_>,
+    (limits, layout): (SuffixLimits, Layout),
+    (start, end): (u64, u64),
+    floor: u64,
+) {
     let tenure = scene.owner.tenure();
     let identity = (crate::storage::Crc32c::detect(), tenure.shard());
     let own = Suffix {
         session: tenure.get(),
-        start: 0,
-        certified: 0,
+        start,
+        certified: start,
         end,
     };
-    let limits = SuffixLimits {
-        flush_ns: u32::MAX,
-        queue_blocks: 8,
-        oldest_ns: 1 << 41,
-        uncertified: 16,
-        rest_ns: 50_000_000,
-    };
-    let layout = crate::failover::sim::layout();
-    let opened = (scene.storage).with_suffix(|log| log.open(identity, (limits, &layout), own, 0));
+    let opened =
+        (scene.storage).with_suffix(|log| log.open(identity, (limits, &layout), own, floor));
     assert_eq!(
         opened,
         Ok(true),
@@ -617,9 +652,10 @@ pub(super) fn open_log(scene: &Scene<'_, '_>, end: u64) {
 /// The wrong form grants the PREPARE at once: the client then sends its bytes, the fill writes them, and the
 /// publication's record is refused at the reserved end, so the PUT ends `ObjectPressure` behind its bytes.
 #[test]
-fn a_prepare_short_of_journal_room_waits_for_it_ahead_of_its_grant_and_ends_object_pressure_at_its_span()
+fn a_prepare_short_of_journal_room_waits_while_its_client_asks_and_ends_object_pressure_one_answer_ahead_of_its_deadline()
  {
     const SPAN_US: u64 = 63_000;
+    const WAIT_MS: u32 = 200;
     let config = OwnerConfig {
         put: PutConfig {
             run_wait_us: SPAN_US,
@@ -640,7 +676,11 @@ fn a_prepare_short_of_journal_room_waits_for_it_ahead_of_its_grant_and_ends_obje
             );
             let object = super::owner_tests::payload(100, 23);
             let at = request(1, 1);
-            let serial = scene.begin(1, at, 10);
+            let begun = scene.turn * 100;
+            let begin = scene.frame(1, Kind::PutBegin, at, 10, |header| {
+                header.remaining_ms = WAIT_MS;
+            });
+            let serial = scene.one(1, &begin).allocation;
             let (before, rest) = (scene.owner.put_report(), held(&scene));
             let written = scene.owner.volume_report().writes_submitted;
             let header = scene.frame(
@@ -653,6 +693,12 @@ fn a_prepare_short_of_journal_room_waits_for_it_ahead_of_its_grant_and_ends_obje
             let began = scene.turn * 100;
             scene.inject(1, &header);
             scene.polls(3);
+            assert_eq!(
+                answers(&mut scene, 1),
+                [],
+                "{case}: the PREPARE draws no reply"
+            );
+            asks_until(&mut scene, (at, serial), began + 2 * SPAN_US);
             let report = scene.owner.put_report();
             assert_eq!(
                 (answers(&mut scene, 1), report.run_waiters, held(&scene)),
@@ -692,14 +738,16 @@ fn a_prepare_short_of_journal_room_waits_for_it_ahead_of_its_grant_and_ends_obje
                 );
                 return;
             }
-            while scene.turn * 100 < began + SPAN_US + 1_000 {
+            let deadline = begun + u64::from(WAIT_MS) * 1_000;
+            asks_until(&mut scene, (at, serial), deadline - 4_000);
+            while scene.turn * 100 < deadline - 2_000 {
                 scene.polls(1);
             }
             let report = scene.owner.put_report();
             assert_eq!(
                 answers(&mut scene, 1),
                 [(Kind::PutError, Some(Status::ObjectPressure))],
-                "{case}: the wait ends at the run wait's span with the journal's status: {report:?}"
+                "{case}: the wait ends ahead of the deadline with the journal's status: {report:?}"
             );
             assert_eq!(
                 (
@@ -770,6 +818,40 @@ fn a_prepare_asks_journal_room_for_the_puts_that_hold_a_grant_and_itself_and_not
             (vec![], 1, 1),
             "the second asks room for the granted PUT's record and its own, and waits: {report:?}"
         );
+    });
+}
+
+#[test]
+fn each_prepare_waits_behind_the_one_grant_and_takes_it_when_the_put_that_holds_it_is_cancelled() {
+    run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
+        open_log(&scene, 6);
+        assert_eq!(
+            scene.storage.suffix_admits(2),
+            Some(Err(SuffixShort::Room)),
+            "premise: the journal has room for one record"
+        );
+        let mut holder: Option<(usize, u64, u8, u64)> = None;
+        for turn in 0..5 {
+            let (peer, name) = (turn as usize % 2, 10 + turn);
+            let at = request(peer as u16, u64::from(turn) + 1);
+            let serial = scene.begin(peer, at, name);
+            let shape = super::put_tests::prepare(serial, 100, 60_000);
+            let header = scene.frame(peer, Kind::PutPrepare, at, name, shape);
+            scene.inject(peer, &header);
+            scene.polls(3);
+            if let Some((other, held, key, granted)) = holder {
+                assert_eq!(answers(&mut scene, peer), [], "turn {turn}: waits");
+                let stop = super::put_tests::cancel(granted);
+                let header = scene.frame(other, Kind::PutCancel, held, key, stop);
+                scene.inject(other, &header);
+                scene.polls(4);
+                let ended = [(Kind::PutError, Some(Status::Cancelled))];
+                assert_eq!(answers(&mut scene, other), ended, "turn {turn}");
+            }
+            let ready = vec![(Kind::PutReady, None)];
+            assert_eq!(answers(&mut scene, peer), ready, "turn {turn}: granted");
+            holder = Some((peer, at, name, serial));
+        }
     });
 }
 
@@ -1389,4 +1471,292 @@ fn a_waiter_three_eighths_into_its_span_leaves_a_later_fill_its_free_hole() {
         );
         drop(pins);
     });
+}
+
+const NAMED: u8 = 10;
+
+fn body_at(version: u64) -> Vec<u8> {
+    super::owner_tests::payload(100, 40 + version)
+}
+
+fn resident(scene: &Scene<'_, '_>) -> Option<u64> {
+    let mut reader = scene.storage.register().unwrap();
+    let lease = reader
+        .lookup(&key(NAMED), 4, &mut WorkBudget::new(1 << 16))
+        .ok()?;
+    let mut facts = Vec::new();
+    scene.storage.slot_facts_into(&mut facts).unwrap();
+    Some(facts[lease.id().slot_index()].version)
+}
+
+fn frames(scene: &mut Scene<'_, '_>, peer: usize) -> (Vec<(Kind, Option<Status>)>, Vec<u64>) {
+    let sent = scene.sent(peer);
+    let puts = (sent.iter().filter(|frame| frame.kind.is_put()))
+        .map(|frame| (frame.kind, error(frame)))
+        .collect();
+    let invalidated = (sent.iter().filter(|frame| frame.kind == Kind::Invalidated))
+        .map(|frame| frame.request)
+        .collect();
+    (puts, invalidated)
+}
+
+fn prepare_at(scene: &mut Scene<'_, '_>, peer: usize, at: u64, version: u64) -> u64 {
+    let begin = scene.frame(peer, Kind::PutBegin, at, NAMED, |header| {
+        header.remaining_ms = 10_000;
+        header.offset = version;
+    });
+    let authority = scene.one(peer, &begin);
+    assert_eq!(
+        (authority.kind, error(&authority)),
+        (Kind::PutAuthority, None),
+        "premise: a BEGIN at version {version} is admitted"
+    );
+    let lengths = prepare(authority.allocation, 100, 60_000);
+    let header = scene.frame(peer, Kind::PutPrepare, at, NAMED, lengths);
+    scene.inject(peer, &header);
+    authority.allocation
+}
+
+fn send_body(scene: &mut Scene<'_, '_>, peer: usize, at: u64, serial: u64, version: u64) {
+    let (data, bytes) = scene.fragment_from(peer, at, serial, NAMED, &body_at(version), 0);
+    scene.inject_edited(peer, &data, &bytes, |_| {});
+}
+
+fn purge_copy(scene: &mut Scene<'_, '_>, at: u64, (low, high): (u64, u64)) {
+    let frame = scene.frame(1, Kind::Invalidate, at, NAMED, |header| {
+        header.allocation = low;
+        header.offset = high;
+    });
+    scene.inject(1, &frame);
+}
+
+fn acknowledged(scene: &mut Scene<'_, '_>, lane: &mut Lane) -> Vec<u64> {
+    let mut entries = Vec::new();
+    (scene.owner)
+        .cover_pending(lane, &mut entries, 0)
+        .expect("the coverage page write");
+    scene.polls(2);
+    frames(scene, 1).1
+}
+
+fn behind_a_log_with_no_room(body: impl FnOnce(&mut Scene<'_, '_>, &mut Lane, &Shared, u64)) {
+    const SPAN_US: u64 = 63_000;
+    let config = OwnerConfig {
+        put: PutConfig {
+            run_wait_us: SPAN_US,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    run_wait_scene(fragmentable_storage(), config, |mut scene| {
+        let (store, mut lane) = fenced(&mut scene);
+        let first = request(0, 1);
+        let serial = prepare_at(&mut scene, 0, first, 2);
+        scene.polls(2);
+        send_body(&mut scene, 0, first, serial, 2);
+        scene.turns(10);
+        let _ = scene.sent(0);
+        assert_eq!(resident(&scene), Some(2), "premise: version 2 is resident");
+        open_log(&scene, 0);
+        let waiting = prepare_at(&mut scene, 1, request(1, 1), 8);
+        scene.polls(3);
+        assert_eq!(
+            (frames(&mut scene, 1), scene.owner.put_report().run_waiters),
+            ((vec![], vec![]), 1),
+            "premise: the log's reserved end stands at its head, and the upload of version 8 waits at the \
+             journal's door"
+        );
+        body(&mut scene, &mut lane, &store, waiting);
+    });
+}
+
+#[test]
+fn no_version_that_an_invalidate_names_is_published_behind_its_first_copy_where_the_log_refused_its_removal()
+ {
+    for (interval, named) in [((1, 8), true), ((3, 5), false)] {
+        behind_a_log_with_no_room(|scene, lane, store, waiting| {
+            let case = format!("an INVALIDATE of versions {interval:?}");
+            let pages = commits(store, NAMED);
+            purge_copy(scene, request(2, 1), interval);
+            scene.polls(1);
+            let behind = frames(scene, 1);
+            assert_eq!(
+                (
+                    resident(scene),
+                    scene.owner.held_invalidations(),
+                    commits(store, NAMED)
+                ),
+                (Some(2), 0, pages),
+                "{case}: the log refuses the removal's record, so version 2 stays resident, the owner holds no \
+                 pair and the store sees no page write"
+            );
+            assert_eq!(
+                scene.fetch(NAMED),
+                body_at(2),
+                "{case}: a GET is served version 2"
+            );
+            (scene.storage.with_suffix(|log| log.extend(16))).expect("the capture mutex is free");
+            scene.polls(2);
+            let mut after = frames(scene, 1).0;
+            if after == [(Kind::PutReady, None)] {
+                send_body(scene, 1, request(1, 1), waiting, 8);
+            }
+            scene.turns(10);
+            after.extend(frames(scene, 1).0);
+            let published = after.iter().any(|(kind, _)| *kind == Kind::PutResult);
+            assert_eq!(
+                (published, resident(scene)),
+                (!named, Some(if named { 2 } else { 8 })),
+                "{case}: the store's room comes ahead of the INVALIDATE's next copy. No version that the \
+                 INVALIDATE names is published behind its first copy, and a version above its high end is; the \
+                 wrong form publishes version 8 behind the first copy of an INVALIDATE of versions 1 to 8: \
+                 {after:?}"
+            );
+            let ended = match named {
+                true => vec![(Kind::PutError, Some(Status::Contended))],
+                false => vec![],
+            };
+            assert_eq!(
+                behind,
+                (ended, vec![]),
+                "{case}: the pass behind the first copy ends the waiting upload that the interval names, and \
+                 the refused copy draws no INVALIDATED"
+            );
+            purge_copy(scene, request(2, 2), interval);
+            scene.polls(2);
+            assert_eq!(
+                scene.owner.held_invalidations(),
+                1,
+                "{case}: the next copy finds room for its record and is held"
+            );
+            assert_eq!(
+                (
+                    acknowledged(scene, lane),
+                    resident(scene),
+                    scene.owner.put_report().run_waiters
+                ),
+                (vec![request(2, 2)], (!named).then_some(8), 0),
+                "{case}: the next copy is acknowledged and removes what it names"
+            );
+        });
+    }
+}
+
+#[test]
+fn an_upload_begun_behind_a_refused_invalidate_at_a_version_that_it_names_is_ended_by_the_next_copy()
+ {
+    behind_a_log_with_no_room(|scene, lane, _, _| {
+        purge_copy(scene, request(2, 1), (1, 8));
+        scene.polls(1);
+        assert_eq!(
+            frames(scene, 1),
+            (vec![(Kind::PutError, Some(Status::Contended))], vec![]),
+            "the pass behind the refused copy ends the waiting upload of version 8; the wrong form leaves it at \
+             the door"
+        );
+        prepare_at(scene, 0, request(1, 1), 8);
+        scene.polls(3);
+        assert_eq!(
+            (frames(scene, 0), scene.owner.put_report().run_waiters),
+            ((vec![], vec![]), 1),
+            "a BEGIN of version 8 ahead of the next copy is admitted, since the refused copy holds no coverage, \
+             and its upload waits at the door"
+        );
+        (scene.storage.with_suffix(|log| log.extend(1))).expect("the capture mutex is free");
+        assert_eq!(
+            scene.storage.suffix_admits(1),
+            Some(Err(SuffixShort::Room)),
+            "premise: one block more holds a removal's record and no upload's"
+        );
+        purge_copy(scene, request(2, 2), (1, 8));
+        scene.polls(1);
+        assert_eq!(
+            (
+                frames(scene, 0),
+                resident(scene),
+                scene.owner.held_invalidations()
+            ),
+            (
+                (vec![(Kind::PutError, Some(Status::Contended))], vec![]),
+                None,
+                1
+            ),
+            "the next copy removes the resident and ends the upload of version 8 that began behind the first copy"
+        );
+        assert_eq!(
+            acknowledged(scene, lane),
+            [request(2, 2)],
+            "the next copy is acknowledged"
+        );
+        (scene.storage.with_suffix(|log| log.extend(16))).expect("the capture mutex is free");
+        scene.turns(10);
+        assert_eq!(
+            (
+                frames(scene, 0).0,
+                frames(scene, 1).0,
+                resident(scene),
+                scene.owner.put_report().run_waiters
+            ),
+            (vec![], vec![], None, 0),
+            "the door opens on no upload, and nothing is published"
+        );
+        let above = request(0, 1);
+        let serial = prepare_at(scene, 1, above, 9);
+        scene.polls(2);
+        send_body(scene, 1, above, serial, 9);
+        scene.turns(10);
+        assert_eq!(
+            resident(scene),
+            Some(9),
+            "an upload above the interval publishes behind them: each ended upload gave its record, its place \
+             and its index right back once"
+        );
+    });
+}
+
+#[test]
+fn a_drain_ends_an_upload_that_waits_at_the_journal_s_door_in_its_own_call() {
+    const SPAN_US: u64 = 63_000;
+    let config = OwnerConfig {
+        put: PutConfig {
+            run_wait_us: SPAN_US,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    for stage in [DrainStage::Fills, DrainStage::Mutations] {
+        run_wait_scene(fragmentable_storage(), config, |mut scene| {
+            open_log(&scene, 5);
+            let at = request(1, 1);
+            let serial = scene.begin(1, at, 10);
+            let header = scene.frame(1, Kind::PutPrepare, at, 10, prepare(serial, 100, 60_000));
+            scene.inject(1, &header);
+            scene.polls(3);
+            assert_eq!(
+                (answers(&mut scene, 1), scene.owner.put_report().run_waiters),
+                (vec![], 1),
+                "premise: the upload waits at the journal's door"
+            );
+            scene.owner.drain(stage, scene.turn * 100);
+            assert_eq!(
+                (scene.live(), scene.owner.put_report().run_waiters),
+                (0, 0),
+                "{stage:?}: the drain's own call ends the waiting upload; the wrong form leaves it at the door to \
+                 the end of its span"
+            );
+            scene.polls(1);
+            assert_eq!(
+                answers(&mut scene, 1),
+                [(Kind::PutError, Some(Status::OwnerUnavailable))],
+                "{stage:?}: its client reads OwnerUnavailable in the drain's turn"
+            );
+            (scene.storage.with_suffix(|log| log.extend(16))).expect("the capture mutex is free");
+            scene.turns(10);
+            assert_eq!(
+                (answers(&mut scene, 1), scene.visible(10)),
+                (vec![], false),
+                "{stage:?}: the door opens on no upload, and nothing is published"
+            );
+        });
+    }
 }

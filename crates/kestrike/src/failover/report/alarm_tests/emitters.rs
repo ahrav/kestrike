@@ -518,6 +518,7 @@ fn the_load_guard_gives_the_load_refusal() {
         n_max: 8,
         record_chunk_len: 8192,
         extents: 1,
+        tails: false,
     };
     let empty = LoadLimits {
         payload_end: 0,

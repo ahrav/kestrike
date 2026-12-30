@@ -55,6 +55,13 @@ impl Gets {
         (held == request).then_some(entry)
     }
 
+    #[inline]
+    pub(super) fn entry_at(&self, endpoint: usize, slot: u16) -> Option<u32> {
+        let slot = usize::from(slot);
+        let place = (slot < self.slots).then(|| endpoint * self.slots + slot)?;
+        Some((*self.places.get(place)?)?.1)
+    }
+
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.places.iter().flatten().count()

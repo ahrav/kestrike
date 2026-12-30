@@ -221,6 +221,41 @@ fn an_ask_whose_turn_comes_at_the_first_ask_s_deadline_is_not_sent() {
 }
 
 #[test]
+fn a_pause_shorter_than_the_deadline_is_refused_where_it_would_cross_it() {
+    let (store, asking, mut client) = clocked();
+    asking.every.set(Some(Arm::Throttled { commit: false }));
+    let sent = store.0.borrow().requests(&key());
+    assert_eq!(
+        written(&mut client, (400_000, 800_000)).err(),
+        Some(StoreError::Unknown)
+    );
+    assert_eq!(
+        asks(&asking),
+        [Ask::Full, Ask::Rest],
+        "asks at 0 and 400 ms; the wrong form counts the deadline from the pause's start and pauses to 1,200 ms"
+    );
+    assert_eq!(asking.clock.get(), Some(400_000));
+    let read = 1;
+    assert_eq!(store.0.borrow().requests(&key()), sent + read + 2);
+}
+
+#[test]
+fn a_zero_pause_behind_a_spent_deadline_reads_the_clock() {
+    let (_, asking, mut client) = clocked();
+    asking.every.set(Some(Arm::Throttled { commit: false }));
+    assert_eq!(
+        written(&mut client, (FULL_US, FULL_US)).err(),
+        Some(StoreError::Unknown)
+    );
+    asking.clock.set(Some(FULL_US));
+    assert_eq!(
+        client.pause(0),
+        Some(FULL_US),
+        "the wrong form refuses a zero pause and the caller reads no clock"
+    );
+}
+
+#[test]
 fn a_store_with_no_clock_is_asked_once() {
     let store = seeded();
     let (asking, mut client) = opened(Asking::over(&store));

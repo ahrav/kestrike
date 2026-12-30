@@ -231,7 +231,7 @@ fn sibling_a_bind_of_an_eni_whose_device_lock_is_free_moves_it_and_frees_the_loc
     let binder = new_binder(&fixture);
 
     let bound = bind_and_look(|| observed(&fixture, ENI_BDF).0, &binder);
-    let lock_after = DeviceLock::acquire(&fixture.device_locks(), ENI_BDF)
+    let lock_after = super::fixture::device_acquired_once_free(&fixture.device_locks(), ENI_BDF)
         .map(drop)
         .map_err(|error| error.kind());
 
