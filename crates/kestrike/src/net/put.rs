@@ -2912,9 +2912,6 @@ impl<'m> PutCore<'m> {
         checked: Result<(Admitted, &Header), Status>,
         now_us: u64,
     ) -> bool {
-        if self.placed(requests, place).is_none() {
-            return false;
-        }
         let Some(put) = requests.put_mut(place.table) else {
             return false;
         };
@@ -2959,8 +2956,6 @@ impl<'m> PutCore<'m> {
             index: place.index,
             base: put.base,
         });
-        self.wait(place.table.slot());
-        self.owe_ack(place.table.slot());
     }
 
     /// `refuse_place` ends the claim of `place` for a frame that failed its whole check. A fragment that waits in the lane leaves its place free, and the upload goes on. A fragment the fill took marks the fill as refuted and ends the upload with `IntegrityError`.
@@ -2971,9 +2966,6 @@ impl<'m> PutCore<'m> {
         place: Place,
         now_us: u64,
     ) {
-        if self.placed(requests, place).is_none() {
-            return;
-        }
         let window = self.config.window;
         let Some(put) = requests.put_mut(place.table) else {
             return;
@@ -3061,6 +3053,8 @@ impl<'m> PutCore<'m> {
             }
             lane.ring[at] = Some(lease);
             self.pass_place(put, place);
+            self.wait(table.slot());
+            self.owe_ack(table.slot());
             return true;
         } else {
             return false;
@@ -4294,7 +4288,7 @@ impl<'m> PutCore<'m> {
         self.idle(requests, table);
     }
 
-    /// For a lending upload, `count` ends the upload with `IntegrityError` if `count_lent` returns `false`. It calls [`offer`](Self::offer) only when `counted` changes and reaches `consumed`.
+    /// `count` puts a ready upload whose fragments passed into the waiting set and owes its ACK. For a lending upload, `count` ends the upload with `IntegrityError` if `count_lent` returns `false`. It calls [`offer`](Self::offer) only when `counted` changes and reaches `consumed`.
     pub(super) fn count<'s, 'a, C, P: Platform, D: Disk>(
         &mut self,
         requests: &mut Requests<C, Put<'s, 'a, P>>,
@@ -4307,6 +4301,11 @@ impl<'m> PutCore<'m> {
         let Some(put) = requests.put_mut(table) else {
             return;
         };
+        if !matches!(put.stage, Some(Stage::Ready(_))) {
+            return;
+        }
+        self.wait(table.slot());
+        self.owe_ack(table.slot());
         if !put.lends() {
             return;
         }

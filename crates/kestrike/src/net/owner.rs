@@ -4376,11 +4376,23 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         #[cfg(test)]
         step(Step::Verdicts);
+        // The verdicts of one upload come in runs, and the upload is looked at once behind each run.
+        let mut run = None;
         while let Some(verdict) = self.checks.take() {
-            if let Err(reason) = self.settle_verdict(&verdict, now_us) {
-                self.report.handled -= 1;
-                self.drop_as(reason, 1);
+            let table = verdict.place.table();
+            if let Some(ended) = run.take_if(|open| *open != table) {
+                self.count_run(ended, now_us);
             }
+            match self.settle_verdict(&verdict, now_us) {
+                Ok(()) => run = Some(table),
+                Err(reason) => {
+                    self.report.handled -= 1;
+                    self.drop_as(reason, 1);
+                }
+            }
+        }
+        if let Some(ended) = run {
+            self.count_run(ended, now_us);
         }
         self.publish_ended(now_us);
     }
@@ -4393,7 +4405,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 true => Unsettled::upload(DropReason::Body),
                 false => Unsettled::frame(DropReason::Unauthenticated),
             };
-            self.settle_checked(place, Some(Err(refused)), lost, now_us);
+            let held = self.put.placed(&self.requests, place).is_some();
+            self.settle_checked(place, held.then_some(Err(refused)), lost, now_us);
             return Err(refused.reason);
         }
         let checked = self
@@ -4417,7 +4430,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
-    /// The return value indicates whether the upload accepted the frame. Volume loss takes precedence over `checked` and ends the upload with `OwnerUnavailable`. Otherwise, a refusal with `ends == false` affects only the frame; a refusal with `ends == true` or a missing check result ends the upload with `IntegrityError`.
+    /// `checked` is `None` where the lane no longer holds the frame of `place`; the call then changes nothing. The return value indicates whether the upload accepted the frame, whose caller then owes the upload one [`count_run`](Self::count_run). Volume loss takes precedence over a check's result and ends the upload with `OwnerUnavailable`. Otherwise, a refusal with `ends == false` affects only the frame; a refusal with `ends == true` ends the upload with `IntegrityError`.
     fn settle_checked(
         &mut self,
         place: Place,
@@ -4426,29 +4439,31 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         now_us: u64,
     ) -> bool {
         let (requests, serve) = (&mut self.requests, &mut self.serve);
+        let Some(checked) = checked else {
+            return false;
+        };
         let settled = match checked {
             _ if lost => Err(Status::OwnerUnavailable),
-            Some(Ok((session, ref header))) => Ok((session, header)),
-            Some(Err(Unsettled { ends: false, .. })) => {
+            Ok((session, ref header)) => Ok((session, header)),
+            Err(Unsettled { ends: false, .. }) => {
                 self.put.refuse_place(requests, serve, place, now_us);
                 return false;
             }
-            Some(Err(_)) | None => Err(Status::IntegrityError),
+            Err(_) => Err(Status::IntegrityError),
         };
-        let passed = self
-            .put
-            .settle_place(requests, serve, place, settled, now_us);
-        if passed {
-            self.put.count(
-                &mut self.requests,
-                &mut self.serve,
-                &mut self.volume,
-                self.receive,
-                place.table(),
-                now_us,
-            );
-        }
-        passed
+        (self.put).settle_place(requests, serve, place, settled, now_us)
+    }
+
+    /// Looks once at the upload `table` behind fragments of it that passed.
+    fn count_run(&mut self, table: RequestId, now_us: u64) {
+        self.put.count(
+            &mut self.requests,
+            &mut self.serve,
+            &mut self.volume,
+            self.receive,
+            table,
+            now_us,
+        );
     }
 
     #[cfg(test)]
@@ -4534,7 +4549,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         for (at, resent) in resent.into_iter().enumerate() {
             if let Some(place) = places[at] {
-                let passed = self.settle_checked(place, checked[at], lost, now_us);
+                // An earlier place of the group can have ended the upload, and with it this place.
+                let held = self.put.placed(&self.requests, place).is_some();
+                let missing = Err(Unsettled::upload(DropReason::Body));
+                let settled = held.then(|| checked[at].unwrap_or(missing));
+                let passed = self.settle_checked(place, settled, lost, now_us);
+                if passed {
+                    self.count_run(place.table(), now_us);
+                }
                 outcomes[at] = Some(match checked[at] {
                     Some(Err(refused)) => Err(refused.reason),
                     _ => declined(passed),
