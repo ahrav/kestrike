@@ -109,6 +109,8 @@ struct Given<'g> {
     lock: &'g OwnerLock,
     lines: &'g Handoff,
     admitted: several::Admitted,
+    /// Whether the start laid its mark of the boot ahead of the bring-up.
+    lays: bool,
 }
 
 fn started<'l, C, R>(
@@ -123,12 +125,15 @@ where
     let platform = TestPlatform::heap(4096);
     process.memory = Some(platform.log());
     process.script.asked.borrow_mut().clear();
+    let laid = given
+        .lays
+        .then(|| given.lock.lay_boot_mark(&given.drive.boot).unwrap());
     run(
         &mut process.stages,
         &admitting(),
         (given.drive, given.owners),
         &given.admitted,
-        (given.lock, None),
+        (given.lock, laid, None),
         process.supervisor.clone(),
         given.lines,
         platform,
@@ -198,6 +203,7 @@ fn a_drive_that_ran_ends_behind_the_reset_of_functions_no_owner_attached_and_a_k
             lock: &setup.lock,
             lines: &lines,
             admitted: admitted(drives::OWNERS),
+            lays: true,
         };
         let state = State(setup.state.clone());
         let laid = Some(drive.boot.as_bytes().to_vec());
@@ -306,6 +312,7 @@ fn each_refused_step_releases_in_one_order_what_the_steps_ahead_of_it_took_and_s
             lock: &lock,
             lines: &lines,
             admitted: admitted(2),
+            lays: true,
         };
         process.script.fail.set(Some(stage));
         let taken = watched(&process, Vec::new());
@@ -319,7 +326,7 @@ fn each_refused_step_releases_in_one_order_what_the_steps_ahead_of_it_took_and_s
         assert_eq!(
             at(&taken, RecordStep::Link),
             [(0, 0)],
-            "{stage:?}: the mark is laid ahead of the arena and of the probe"
+            "{stage:?}: the start's mark is the one that is laid"
         );
         assert_eq!(state.mark(), None, "{stage:?}: a whole release lifts it");
         for card in cards.iter().filter(|_| stage != Stage::Arena) {
@@ -366,6 +373,7 @@ fn a_function_whose_reset_is_not_shown_keeps_the_memory_and_the_mark_and_the_oth
             lock: &lock,
             lines: &lines,
             admitted: admitted(2),
+            lays: true,
         };
         process.script.fail.set(Some(stage));
         let mut controller = Controller::of(&process);
@@ -432,6 +440,7 @@ fn a_release_step_that_refuses_keeps_the_arena_and_the_mark_and_runs_no_later_st
             lock: &lock,
             lines: &lines,
             admitted: admitted(2),
+            lays: true,
         };
         process.script.fail.set(Some(stage));
         process.script.plant.set(Some(plant));
@@ -469,6 +478,7 @@ fn an_environment_that_fails_behind_its_probe_keeps_the_process_and_the_mark() {
             lock: &lock,
             lines: &lines,
             admitted: admitted(2),
+            lays: true,
         };
         process.script.fail.set(Some(Stage::Environment));
         process.script.plant.set(plant);
@@ -486,7 +496,7 @@ fn an_environment_that_fails_behind_its_probe_keeps_the_process_and_the_mark() {
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_start_that_is_not_admitted_or_not_the_boot_s_first_reaches_no_device_and_takes_no_memory() {
+fn a_start_that_is_not_admitted_or_laid_no_mark_reaches_no_device_and_takes_no_memory() {
     let _live = Live::enter();
     let inventory = |named| StartError::Inventory(DataplaneError::Inventory(named));
     type Row = (
@@ -514,7 +524,7 @@ fn a_start_that_is_not_admitted_or_not_the_boot_s_first_reaches_no_device_and_ta
             2,
             Some(StartError::CallerClaim(Refused)),
         ),
-        ("a marked boot", |_| {}, 2, None),
+        ("a start that laid no mark", |_| {}, 2, None),
     ];
     for (named, change, count, refusal) in rows {
         let (state, drive) = (State::new(), drive());
@@ -523,8 +533,6 @@ fn a_start_that_is_not_admitted_or_not_the_boot_s_first_reaches_no_device_and_ta
         listed(&process, CONTROLLER_AT);
         let mut owners = owners(&drive);
         change(&mut owners);
-        let marked = refusal.is_none();
-        let standing = marked.then(|| lock.lay_boot_mark(&drive.boot).unwrap());
         let (_, lines) = handoff();
         let given = Given {
             drive: &drive,
@@ -532,6 +540,7 @@ fn a_start_that_is_not_admitted_or_not_the_boot_s_first_reaches_no_device_and_ta
             lock: &lock,
             lines: &lines,
             admitted: admitted(count),
+            lays: refusal.is_some(),
         };
         let mut controller = Controller::of(&process);
         controller.refuses = refusal == Some(StartError::CallerClaim(Refused));
@@ -547,7 +556,11 @@ fn a_start_that_is_not_admitted_or_not_the_boot_s_first_reaches_no_device_and_ta
         let memory = process.memory.as_ref().unwrap();
         assert!(memory.all().is_empty(), "{named}: no call of the platform");
         assert!(!process.latched(), "{named}: the environment is unspent");
-        assert_eq!(state.mark(), standing.and(laid()), "{named}");
+        assert_eq!(
+            state.mark(),
+            None,
+            "{named}: no device is taken, so the mark is lifted"
+        );
     }
 }
 
