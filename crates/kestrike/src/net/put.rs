@@ -3864,7 +3864,8 @@ impl<'m> PutCore<'m> {
         let mut from = 0;
         while let Some(slot) = next_set(&self.occupied, from) {
             from = slot + 1;
-            let ahead = requests.live_put(slot).map(|(_, put)| put.ahead);
+            let live = requests.live_put(slot).filter(|(_, put)| !put.draining());
+            let ahead = live.map(|(_, put)| put.ahead);
             if let Some(Ahead::Open { until_us: at, .. } | Ahead::Held { answer_us: at }) = ahead
                 && at <= now_us
             {
