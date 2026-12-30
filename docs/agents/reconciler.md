@@ -783,7 +783,9 @@ a second write that can commit, planned while the first debt charged, the
 volume's debt counts for its
 own placement as well, until the debt's evidence or its bound ends it. A
 write of a second reconciler that lands between two reads of one tick is
-charged at the next tick, with one exception: the restart read sends the
+charged at the next tick, and at no tick where the record no longer reads
+`fresh` with that one attach event by then, as behind a rejection by that
+tick's own step, with one exception: the restart read sends the
 reads of its due volumes ahead of its other reads, so a receipt and an
 attach that land behind those reads and ahead of the pass's read of an
 omitted shard whose records name the volume are charged at that same
