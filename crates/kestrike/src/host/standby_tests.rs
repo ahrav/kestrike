@@ -1302,17 +1302,33 @@ fn a_takeover_s_attach_error_is_its_cause_where_its_check_names_none() {
 /// names C owner at `E + 1`; the connect refuses, so the incarnation ends `Rerun(Takeover)` with no device
 /// command and nothing to stop, and the former owner's registration still holds the reservation. The next
 /// start reads the role `Restart` and runs the same-host restart, whose lineage arm preempts that
-/// registration through the fencer: Report, the lineage preempt, Report, with C's pair the one holder at
-/// `E + 2`. A takeover that sent a device command ahead of its connect, or that ended otherwise than as a
-/// rerun behind its committed write, fails the first half; a restart that took another arm than the
-/// lineage's leaves the former owner's registration and fails the second.
+/// registration through the fencer, with C's pair the one holder at `E + 2`. The two rows are two tables.
+/// In the first, C's pair is registered beside the former owner's, and the restart sends Report, the
+/// lineage preempt, Report. In the second the table holds the former owner's registration alone, as a
+/// cycle's first takeover finds it, since a standby that waits at its proven stop has sent no command:
+/// the restart sends Report, Register, the lineage preempt, Report. A takeover that sent a device command
+/// ahead of its connect, or that ended otherwise than as a rerun behind its committed write, fails the
+/// first half; a restart that took another arm than the lineage's leaves the former owner's registration
+/// and fails the second, and one that preempted with no registration of its own fails the second row.
 #[test]
 fn a_takeover_whose_connect_finds_no_handle_reruns_and_the_next_start_preempts_the_former_owner() {
+    let alone = || shared_table(vec![registrant(own(), 1, true)]);
+    let rows: [(fn() -> Control, &[&str]); 2] = [
+        (own_holds, &["report", "lineage", "report"]),
+        (alone, &["report", "register", "lineage", "report"]),
+    ];
+    for (table, sent) in rows {
+        takes_over_with_no_handle(table(), sent);
+    }
+}
+
+/// One row of the case above over `registry`: the takeover with no handle, and the restart behind it,
+/// which sends `sent`.
+fn takes_over_with_no_handle(registry: Control, sent: &[&str]) {
     use super::recover_tests::{Identity, restarted_as, tenure};
     use crate::storage::SpdkAttachError;
     let store = store(shard_record(), with_c());
     fence_owner(&store);
-    let registry = own_holds();
     let witness = witness_of(&store);
     let now = Cell::new(0);
     let run = Standby {
@@ -1348,7 +1364,7 @@ fn a_takeover_whose_connect_finds_no_handle_reruns_and_the_next_start_preempts_t
         Box::new(ZeroClock),
     );
     let tenure = tenure(restarted);
-    assert_eq!(commands(&registry), ["report", "lineage", "report"]);
+    assert_eq!(commands(&registry), sent);
     assert!(tenure.lineage(), "the restart took its lineage arm");
     assert_eq!(holders(&registry), [c_pair()]);
     let again = taken(&taken(&shard_record(), c_host()), c_host());
