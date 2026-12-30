@@ -4297,6 +4297,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/rollout/gate/way_back.rs",
+     "symbol": "pub(super) fn outlives",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/rollout/gate/spells.rs",
      "symbol": "pub(super) fn hear",
      "sha256": null
