@@ -94,6 +94,8 @@ const MAKERS: &[(&str, &str)] = &[
         "every_recorded_seam_row_is_used",
     ),
     ("src/host_stop/launch.rs", "command"),
+    // `real_git` asks `/bin/sh`, by its path, where the fixture's environment finds Git.
+    ("src/measurement_frame/tracked_tree.rs", "real_git"),
     (
         "src/restart/guard.rs",
         "a_run_s_working_directory_may_gain_a_profile_file_and_no_other_entry",

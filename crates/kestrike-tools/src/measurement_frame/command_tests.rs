@@ -34,7 +34,7 @@ use crate::measurement_frame::records_support::{build, committed, object};
 use crate::measurement_frame::report::comparison_support::{
     BASE, Comparison, IDLE, PATCH, TARGET, WARM, passing_gate, scored_campaign,
 };
-use crate::measurement_frame::report::{Judges, report_by};
+use crate::measurement_frame::report::{Judges, Own, report_by};
 use crate::measurement_frame::report_support::{
     Campaign, at, at_mut, holding, id_at, pinned, supported, word,
 };
@@ -43,7 +43,7 @@ use crate::measurement_frame::test_support::{
     Opens, counts, items, members, padded_key, shell_word,
 };
 use crate::measurement_frame::tracked_tree::commit;
-use crate::measurement_frame::{Sources, check, level, load, pin, report, ticket};
+use crate::measurement_frame::{Sources, check, level, load, own_commit, pin, report, ticket};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::sizing_worksheet::check_support::command_support::input as worksheet_input;
@@ -746,6 +746,188 @@ fn the_row_of_a_base_with_the_log_checks_over_the_log_its_member_holds() {
     let (rewritten, log) = (members(&rewritten), members(&log));
     assert_eq!(rewritten.without("statistics"), log.without("statistics"));
     assert_ne!(rewritten.get("statistics"), log.get("statistics"));
+}
+
+/// `check --base` reads the log of the commit its base names: a commit's id, a branch, `HEAD`, and
+/// a tag's name or id where the tag ends at a commit. Each tree's first commit holds one log and
+/// carries an annotated tag and a branch; `HEAD` is a second commit, which holds the other log.
+/// The recorded row of the first commit's log stands at the tag's id, at the tag's name and at the
+/// branch, and the recorded row of the other log at `HEAD`, byte for byte, for a first commit with
+/// the log and for one with a rewritten log in turn. That rejects a base held to a commit's own
+/// id, as a campaign's revision is, which would refuse the tag's id; a base whose log goes unread,
+/// which would pass the rewritten log; and a read that takes `HEAD` for every name.
+#[test]
+fn check_reads_its_base_s_log_at_a_tag_s_id_its_name_a_branch_and_head() {
+    use crate::measurement_frame::tracked_tree::{annotated, git};
+    let log = input("log");
+    let rewritten = match row("a base with a rewritten log").get("committed") {
+        Some(Value::String(rewritten)) => rewritten.to_string(),
+        other => panic!("the row holds its committed log, not {other:?}"),
+    };
+    let rows = [
+        ("a base with the log", &log),
+        ("a base with a rewritten log", &rewritten),
+    ];
+    for (tagged, later) in [(0, 1), (1, 0)] {
+        let (at_base, base_log) = rows[tagged];
+        let (at_head, head_log) = rows[later];
+        let tree = tree(&[(LOG, base_log.as_bytes())]);
+        let root = tree.root();
+        let base = commit(root, at_base);
+        let id = annotated(root, "tagged", &base, &base);
+        git(root, &["branch", "side", &base]);
+        let head = root.join(LOG);
+        std::fs::remove_file(&head).expect("the committed log is removed");
+        written(&head, head_log.as_bytes());
+        assert_ne!(commit(root, at_head), base);
+        let mut sources = tree.sources();
+        for named in [id.as_str(), "tagged", "side"] {
+            replayed(at_base, &mut sources, named);
+        }
+        replayed(at_head, &mut sources, "HEAD");
+    }
+}
+
+/// `check --base` refuses a base that names a path in a commit, and reads the log of a base that
+/// names a commit by its message. The tree's first commit holds the rewritten log of the recorded
+/// row `a base with a rewritten log` and the files `notes` and `notes^{commit}`, for which Git's
+/// one lookup of `HEAD:notes^{commit}` prints a blob's id; `HEAD` is a second commit, which holds
+/// the inputs' log under a message that the searched text does not match. `check --base
+/// HEAD:notes` exits 2 with the refusal of a revision that names no commit and prints no open
+/// list. `check --base` with `:/` and the first commit's message gives the recorded refusal of
+/// the rewritten row, and `check --base HEAD` replays the recorded row of a base with the log.
+/// That rejects a check that takes the printed id for the commit, reads no log at it and skips
+/// its comparison, one that skips the comparison at a base found by a message, and one that
+/// reads `HEAD` for such a base.
+#[test]
+fn check_refuses_a_base_that_names_a_path_in_a_commit() {
+    let name = "a base with the log";
+    let rewritten = match row("a base with a rewritten log").get("committed") {
+        Some(Value::String(rewritten)) => rewritten.to_string(),
+        other => panic!("the row holds its committed log, not {other:?}"),
+    };
+    let tree = tree(&[
+        (LOG, rewritten.as_bytes()),
+        ("notes", b"notes\n"),
+        ("notes^{commit}", b"other\n"),
+    ]);
+    let found = "Hold a rewritten log";
+    let base = commit(tree.root(), found);
+    let head = tree.root().join(LOG);
+    std::fs::remove_file(&head).expect("the committed log is removed");
+    written(&head, input("log").as_bytes());
+    assert_ne!(commit(tree.root(), name), base);
+    let mut sources = tree.sources();
+    let inputs = Inputs::of(row(name));
+    let args = recorded_args(row(name), &inputs.path(), "HEAD:notes");
+    assert_eq!(
+        ran(&args, &mut sources),
+        Ran {
+            exit: 2,
+            out: String::new(),
+            err: "measurement-frame: refused: revision 'HEAD:notes' names no commit of this \
+                  repository\n"
+                .to_owned(),
+        }
+    );
+    replayed(
+        "a base with a rewritten log",
+        &mut sources,
+        &format!(":/{found}"),
+    );
+    replayed(name, &mut sources, "HEAD");
+}
+
+/// `check --base` ends as a fault at a base that a search by a message finds past a damaged
+/// commit. Two tips hold one message, and the newer's object file, in the case's own store, holds
+/// a third commit's bytes: the fixture's own Git ends the search with exit 0, the older commit's
+/// id and an error on its standard error. `check` exits 2 with the refusal line that holds that
+/// status and those words, and prints no open list. That rejects a check that takes the id
+/// beside the error and compares the older commit's log.
+#[test]
+fn check_ends_as_a_fault_at_a_base_found_by_a_message_past_a_damaged_commit() {
+    use crate::measurement_frame::tracked_tree::{answer, damaged, environ, git, output};
+    let row = row("a base with the log");
+    let tree = tree(&[(LOG, input("log").as_bytes())]);
+    let root = tree.root();
+    let message = "One message of two tips";
+    let older = commit(root, message);
+    git(root, &["branch", "side"]);
+    written(&root.join("newer"), b"newer\n");
+    let newer = commit(root, message);
+    assert_ne!(newer, older);
+    let identity = ["-c", "user.name=case", "-c", "user.email=case@example.com"];
+    let kept = format!("{older}^{{tree}}");
+    let made = ["commit-tree", "-m", "Another message", kept.as_str()];
+    let third = answer(root, &[&identity[..], &made[..]].concat());
+    damaged(root, &newer, &third);
+    let base = format!(":/{message}");
+    let lookup = [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        base.as_str(),
+    ];
+    let searched = output(root, &environ(), &lookup);
+    assert!(
+        searched.status.code() == Some(0)
+            && String::from_utf8_lossy(&searched.stdout).trim() == older
+            && !searched.stderr.is_empty(),
+        "Git prints the older commit at exit 0 and reports an error: {searched:?}"
+    );
+    let mut sources = tree.sources();
+    let inputs = Inputs::of(row);
+    let found = ran(&recorded_args(row, &inputs.path(), &base), &mut sources);
+    assert_eq!(
+        found,
+        Ran {
+            exit: 2,
+            out: String::new(),
+            err: format!(
+                "measurement-frame: refused: git rev-parse of '{base}' exited 0: {}\n",
+                String::from_utf8_lossy(&searched.stderr).trim()
+            ),
+        }
+    );
+}
+
+/// `check --base` ends as a fault at a base below which Git cannot read a tree. The tree's first
+/// commit holds the log; the bases are a commit whose root tree names a tree the store lacks as
+/// `verification` and a commit object whose root tree the store lacks. The fixture's own Git ends
+/// its listing of the log's path with a failure at each, and `check` exits 2 with the refusal
+/// line that holds that status and those words, and prints no open list. That rejects a check
+/// that reads such a base as one with no log and skips its comparison.
+#[test]
+fn check_ends_as_a_fault_at_a_base_whose_tree_git_cannot_read() {
+    use crate::measurement_frame::tracked_tree::{environ, output, unread};
+    let row = row("a base with the log");
+    let tree = tree(&[(LOG, input("log").as_bytes())]);
+    commit(tree.root(), "a base with the log");
+    let mut sources = tree.sources();
+    for base in unread(tree.root()) {
+        let spec = format!(":(literal){LOG}");
+        let listing = output(
+            tree.root(),
+            &environ(),
+            &["ls-tree", "-z", "--full-tree", &base, "--", &spec],
+        );
+        assert!(!listing.status.success(), "{listing:?}");
+        let inputs = Inputs::of(row);
+        let found = ran(&recorded_args(row, &inputs.path(), &base), &mut sources);
+        assert_eq!(
+            found,
+            Ran {
+                exit: 2,
+                out: String::new(),
+                err: format!(
+                    "measurement-frame: refused: git ls-tree of '{base}:{LOG}' exited {}: {}\n",
+                    crate::python::returncode(listing.status),
+                    String::from_utf8_lossy(&listing.stderr).trim()
+                ),
+            }
+        );
+    }
 }
 
 #[test]
@@ -1571,9 +1753,8 @@ fn passing_row() -> &'static Value {
         .expect("the recorded document holds the passing row")
 }
 
-/// `standing` reports `campaign` through `report_by` with the digests, records and log the entry
-/// passes, the held read of those records, the hit gate's passing binding and the manifest of
-/// `supported`.
+/// `standing` reports `campaign` as [`checked_by`] does, with a check that passes the baseline's
+/// id, as a checkout that holds both commits passes it.
 #[allow(clippy::too_many_arguments)]
 fn standing(
     sources: &mut Sources,
@@ -1585,6 +1766,61 @@ fn standing(
     manifest_sha256: &Text,
     _: &ObligationIds,
     _: &Lane<'_>,
+    judges: Judges<'_>,
+) -> Result<Value, Refusal> {
+    let mut own = |_: &Sources, _: &Text| Ok(());
+    checked_by(
+        &mut own,
+        sources,
+        records,
+        log,
+        campaign,
+        campaign_sha256,
+        manifest_sha256,
+        judges,
+    )
+}
+
+/// `lacking` reports `campaign` as [`checked_by`] does, with the check of the baseline's id that
+/// the public `report` makes: `own_commit` on the `Sources` the entry passes, the case's own tree.
+#[allow(clippy::too_many_arguments)]
+fn lacking(
+    sources: &mut Sources,
+    records: &Records,
+    log: &Value,
+    campaign: &Value,
+    campaign_sha256: &Text,
+    _: &Value,
+    manifest_sha256: &Text,
+    _: &ObligationIds,
+    _: &Lane<'_>,
+    judges: Judges<'_>,
+) -> Result<Value, Refusal> {
+    let mut own = own_commit;
+    checked_by(
+        &mut own,
+        sources,
+        records,
+        log,
+        campaign,
+        campaign_sha256,
+        manifest_sha256,
+        judges,
+    )
+}
+
+/// `checked_by` reports `campaign` through `report_by` with the digests, records and log the
+/// entry passes, the held read of those records, `own` as the check of the baseline's id, the hit
+/// gate's passing binding and the manifest of `supported`.
+#[allow(clippy::too_many_arguments)]
+fn checked_by(
+    own: &mut Own<'_>,
+    sources: &mut Sources,
+    records: &Records,
+    log: &Value,
+    campaign: &Value,
+    campaign_sha256: &Text,
+    manifest_sha256: &Text,
     judges: Judges<'_>,
 ) -> Result<Value, Refusal> {
     let mut held = holding(records);
@@ -1599,6 +1835,7 @@ fn standing(
         manifest_sha256,
         judges.frame,
         held.as_mut(),
+        own,
         &binding,
         &per_request,
     )
@@ -1849,6 +2086,57 @@ fn a_target_key_that_no_id_hashes_ends_the_report_with_no_receipt() {
         }
     );
     assert!(!twin.receipt().exists());
+}
+
+/// `ticket` refuses a receipt that a checkout with both commits wrote where the baseline's commit
+/// is absent. `report` through `standing`, whose check of the baseline passes as a checkout that
+/// holds both commits passes it, writes a receipt that holds no reason of the baseline. `ticket`
+/// over the same campaign through `lacking`, whose check is `own_commit` on the case's tree, a
+/// repository that holds no object of the baseline's id, exits 2 with the refusal of a receipt of
+/// other bytes and prints nothing. `report` through `lacking` writes the receipt that this second
+/// checkout derives, with the baseline's reason, and `ticket` prints its block with the bound
+/// verdict `INCONCLUSIVE` and exit 1. That rejects a `ticket` that takes the baseline's check as
+/// passed, which prints the first receipt's verdict in a checkout that cannot establish the
+/// baseline.
+#[test]
+fn a_receipt_written_with_both_commits_is_refused_by_ticket_where_the_baseline_s_is_absent() {
+    use crate::measurement_frame::tracked_tree::{environ, output};
+    let twin = Twin::new(&valued(regressing));
+    let missing = output(twin.tree.root(), &environ(), &["cat-file", "-e", BASE]);
+    assert!(!missing.status.success(), "the tree holds no object {BASE}");
+    let unestablished = format!(
+        "revision '{BASE}' names no commit of this repository, so the campaign's baseline is \
+         unestablished"
+    );
+    let reasons = |twin: &Twin| -> Vec<String> {
+        items(at(&twin.read_receipt(), "reasons"))
+            .iter()
+            .map(|reason| string(reason).to_string())
+            .collect()
+    };
+    assert_eq!(twin.report(&mut standing).exit, 1);
+    assert!(!reasons(&twin).contains(&unestablished));
+    refused_with(
+        &twin.ticket(COMMIT, &mut lacking),
+        &format!(
+            "receipt {} is not the bytes campaign {} derives under this script, the hit gate, \
+             the committed records, the manifest and the evidence files",
+            twin.receipt().display(),
+            twin.scratch.0.join("campaign.json").display()
+        ),
+    );
+    assert_eq!(twin.report(&mut lacking).exit, 1);
+    assert!(reasons(&twin).contains(&unestablished));
+    let found = twin.ticket(COMMIT, &mut lacking);
+    assert_eq!((found.exit, found.err.as_str()), (1, ""));
+    let lines: Vec<&str> = found.out.lines().collect();
+    assert_eq!(
+        lines[1..3],
+        [
+            "Bound verdict: INCONCLUSIVE",
+            "Merges as a performance change: no"
+        ]
+    );
 }
 
 #[test]

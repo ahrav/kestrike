@@ -41,8 +41,11 @@ pub type Derived = [(&'static str, Control); 2];
 /// records' pins, the campaign's revision and baseline and, under a policy version whose id takes
 /// the target, the class, the field and the projected stratum of the target's cell key, whatever the
 /// campaign's own `campaign` member holds; as `hosts` the object
-/// [`admit_hosts`](super::admit_hosts) returns; and `frame`,
-/// `statistics` and `policy` as records that passed their whole check.
+/// [`admit_hosts`](super::admit_hosts) returns; `frame`,
+/// `statistics` and `policy` as records that passed their whole check; and `established`, which is
+/// false where the campaign's baseline is unestablished, its commit having failed the check that
+/// `report` makes of it ahead of the call, and true for every other campaign, one with no baseline
+/// among them.
 ///
 /// Block `i` of the `n` blocks of one set, class and posture takes as its seeded order the arms of slots
 /// `4i` to `4i + 3` of [`schedule`] under `seed` and the cell (set, class, posture), with no null block,
@@ -63,8 +66,12 @@ pub type Derived = [(&'static str, Control); 2];
 /// The section holds, in this order, `contrast`, `revision`, `baseline` (null where the campaign holds
 /// none), `blocks` (each group's count of blocks, usable or not, under `class/posture/set`),
 /// `calibration`, `bounds` (each stratum's entries by class, posture and key) and `reasons`: the
-/// one-build reason where the baseline equals the revision, each failed check of each block in group
-/// order, then the outcome keys that no contrast reads. The family reason and a stratum's pooled reason
+/// one-build reason where the baseline equals the revision as the campaign writes them and `established`
+/// holds, each failed check of each block in group
+/// order, then the outcome keys that no contrast reads. Two written arms that are equal are one
+/// commit id and one patch digest, so the baseline's check answers for both; where `established` is
+/// false the reasons of the ids stand in the receipt in that reason's place, and the section
+/// names both arms as written. The family reason and a stratum's pooled reason
 /// stand in the reasons of each of its entries, ahead of the member's input reasons. Each group's count
 /// enters `blocks` through [`Object::insert`], which compares the key with every member before it, so
 /// building `blocks` takes quadratic time in the number of groups.
@@ -85,6 +92,7 @@ pub fn measure(
     frame: &Value,
     statistics: &Value,
     policy: &Value,
+    established: bool,
 ) -> Result<(Object, Derived), Refusal> {
     let members = object(campaign, "campaign")?;
     let blocks: &[Value] = match members.get("blocks") {
@@ -95,7 +103,7 @@ pub fn measure(
     let contrast = index(campaign, "campaign", "contrast")?;
     let baseline = members.get("baseline");
     let mut reasons = Vec::new();
-    if equal(baseline.unwrap_or(&Value::Null), revision) {
+    if established && equal(baseline.unwrap_or(&Value::Null), revision) {
         reasons.push(Text::from(ONE_BUILD));
     }
     let mut runs: BTreeMap<&Text, usize> = BTreeMap::new();

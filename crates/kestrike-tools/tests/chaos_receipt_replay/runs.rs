@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 
@@ -242,6 +242,52 @@ fn the_judges_start_with_the_tools_own_environment() {
 #[test]
 fn an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp() {
     let tree = Tree::new(COPY);
+    // The tool judges its scratch parent ahead of the replay and reads an unset or empty `TMPDIR`
+    // as `/tmp`, so both rounds need a `/tmp` it accepts. A run with `TMPDIR` removed gives that
+    // judgment. `expected` states a second time, over this case's own reading of `/tmp`, the rule of
+    // `exposed` in `crates/kestrike-tools/src/chaos_replay/receipt.rs`. The run is taken as a pass
+    // only where that reading gives no refusal, and as a skip only where it gives one and the tool
+    // exits 1 with that whole line, nothing on standard output and no mark of a judge: a refusal
+    // which the reading does not give fails the case, and so does a `/tmp` the tool accepts where
+    // the reading refuses it.
+    let status = fs::metadata("/tmp").expect("/tmp stats");
+    // SAFETY: `geteuid` takes no argument, touches no memory of the caller and always succeeds.
+    let user = unsafe { libc::geteuid() };
+    let expected = if ![user, 0].contains(&status.uid()) {
+        Some("it belongs to another account than the effective user and root")
+    } else if status.mode() & 0o022 != 0 && status.mode() & 0o1000 == 0 {
+        Some("group or others can write it and it has no sticky bit")
+    } else {
+        None
+    };
+    let mut command = tree.command();
+    command
+        .env("UNDER", fs::canonicalize("/tmp").expect("/tmp resolves"))
+        .env_remove("TMPDIR");
+    let asked = finished(started(&mut command));
+    let refusal = expected.map(|sentence| {
+        format!("chaos-receipt-replay: the scratch tree cannot be made under /tmp: {sentence}\n")
+    });
+    match (asked.code, asked.stderr.as_str(), refusal) {
+        // The judge's record of this run is removed, so each round reads its own.
+        (Some(0), "", None) => drop(place(&tree)),
+        (Some(1), told, Some(refusal))
+            if told == refusal && asked.stdout.is_empty() && !tree.marked(".where").exists() =>
+        {
+            let reason = told.trim_end();
+            assert!(
+                std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+                "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
+            );
+            eprintln!("skipped: the scratch tree case needs a /tmp the tool accepts: {reason}");
+            return;
+        }
+        (code, error, refusal) => panic!(
+            "the run with TMPDIR removed ended with {code:?} where the case's reading of /tmp \
+             gives {refusal:?}: {error}{}",
+            asked.stdout
+        ),
+    }
     for set in [false, true] {
         let mut command = tree.command();
         command.env("UNDER", fs::canonicalize("/tmp").expect("/tmp resolves"));

@@ -253,7 +253,10 @@ fn exited(child: &mut Child, limit: Duration, name: &str) -> Result<ExitStatus, 
     }
 }
 
-fn reported(words: &[u8]) -> Option<String> {
+/// `reported` is the first line of `words`, the standard error of a Git child, that opens with
+/// `error:` or `fatal:`, with each byte sequence that is no UTF-8 written as U+FFFD, or `None`
+/// where no line opens so. Git writes the two words in English under `LC_ALL=C`.
+pub fn reported(words: &[u8]) -> Option<String> {
     let lines = String::from_utf8_lossy(words);
     let told = |line: &&str| line.starts_with("error:") || line.starts_with("fatal:");
     lines.lines().find(told).map(str::to_owned)
@@ -516,7 +519,11 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
     Ok(found)
 }
 
-fn canonical(path: &[u8]) -> bool {
+/// `canonical` holds for a path as Git writes an entry's path from the top of a tree: each
+/// component, the bytes between two `/` and at either end, is a name other than the empty one,
+/// `.` and `..`. The empty path, a leading and a trailing `/` and `//` each give an empty
+/// component.
+pub fn canonical(path: &[u8]) -> bool {
     let whole = |piece: &[u8]| !matches!(piece, b"" | b"." | b"..");
     path.split(|&byte| byte == b'/').all(whole)
 }
