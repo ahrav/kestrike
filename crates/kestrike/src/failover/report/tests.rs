@@ -7369,6 +7369,8 @@ fn a_disputed_count_above_the_unread_count_that_holds_it_refuses() {
     }
 }
 
+/// Entries whose one-bit edits reach the decoder's field rules, with a retention account of each first damage and
+/// one of none among them.
 fn answer_bases() -> Vec<VolumeEntry> {
     let serving = owner_serving().1[0];
     let read = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
@@ -7394,6 +7396,16 @@ fn answer_bases() -> Vec<VolumeEntry> {
         held_unrefused(&serving, Metadata::Collided),
     ];
     bases.extend(CLASSES.iter().map(|(class, ..)| clocked(Some(*class))));
+    let firsts = [None].into_iter().chain(DAMAGES.iter().copied().map(Some));
+    bases.extend(firsts.map(|first_damage| VolumeEntry {
+        retention: Some(Retention {
+            first_damage,
+            failed_units: u32::from(first_damage.is_some_and(|first| first != Damage::Unread)),
+            unread_units: u32::from(first_damage == Some(Damage::Unread)),
+            ..undamaged(0)
+        }),
+        ..bare("vol-0a", RecordedRole::Owner)
+    }));
     bases
 }
 
