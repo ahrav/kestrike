@@ -247,10 +247,14 @@ fn a_second_host_s_seed_is_refused_over_the_first_s_record_and_its_session_reads
 /// A seed over a standing shard record is held to the volume's record, which the create does not read
 /// there. The control is the matching repeat: the second seed of host 7 over its own records returns the
 /// first one's line, and behind a session's bump of the shard's record a third returns the line of version
-/// 2 and writes nothing, where a seed that printed a constant version would state version 1. A seed of host 7 under another instance, and one with another layout, are each refused
-/// over those records, and a seed over a store that holds the shard's record and its page and no volume
-/// record, as a table whose volume record was emptied does, is refused as well. No refusal commits a write.
-/// A seed that read no volume record behind its create would return its line in all three.
+/// 2 and writes nothing, where a seed that printed a constant version would state version 1. A seed of
+/// host 7 under another instance, and one with another layout, are each refused over those records, and a
+/// seed over a store that holds the shard's record and its page and no volume record, as a table whose
+/// volume record was emptied does, is refused as well. A seed that read no volume record behind its create
+/// would return its line in all three. The seed's host is held to its live attach alone: over a record
+/// that keeps an attach of host 7 under an earlier instance, the detach behind it and a live attach under
+/// the seed's, the seed returns its line, where a seed that held every retained attach would refuse it,
+/// and a seed under the earlier instance is refused. No refusal commits a write.
 #[test]
 fn a_seed_over_a_standing_shard_record_is_held_to_the_volume_s_record() {
     let (state, nvme) = host("owner-store-fit");
@@ -267,7 +271,7 @@ fn a_seed_over_a_standing_shard_record_is_held_to_the_volume_s_record() {
     );
     assert_eq!(
         seeded(&mut lock, &nvme, store.clone(), &seed(7)),
-        Ok(bumped)
+        Ok(bumped.clone())
     );
     let keys = [
         Key::Shard(shard()),
@@ -308,6 +312,49 @@ fn a_seed_over_a_standing_shard_record_is_held_to_the_volume_s_record() {
         [2, 1, 1],
         "no seed behind the bump commits a write"
     );
+    // The host's instance was replaced: the record keeps its attach under the earlier instance, the detach
+    // behind it and a live attach under the seed's instance.
+    let key = Key::Volume(volume());
+    let (expect, value) = {
+        let sim = store.0.borrow();
+        let standing = sim.current(&key).expect("the volume's record");
+        (standing.version, standing.value.clone())
+    };
+    let mut replaced = VolumeRecord::decode(&value).expect("the record decodes");
+    let attach = replaced.events[0];
+    replaced.events = vec![
+        AttachmentEvent {
+            instance: other.owner.1.into(),
+            ..attach
+        },
+        AttachmentEvent {
+            seq: 1,
+            kind: EventKind::Detach,
+            instance: None,
+            ..attach
+        },
+        AttachmentEvent { seq: 2, ..attach },
+    ];
+    replaced.next = 3;
+    let exact = Write::Exact {
+        expect,
+        value: replaced.encode(),
+    };
+    assert!(matches!(
+        store.clone().write(&key, &exact),
+        Outcome::Committed(_)
+    ));
+    assert_eq!(
+        seeded(&mut lock, &nvme, store.clone(), &seed(7)),
+        Ok(bumped),
+        "a live attach under the seed's instance behind an ended one under another"
+    );
+    assert_eq!(
+        seeded(&mut lock, &nvme, store.clone(), &other),
+        unfit("binds the host's attach to another instance than the seed's"),
+        "the live attach is the seed's host's latest"
+    );
+    assert_eq!(commits(&store), [2, 1, 2], "neither seed commits a write");
 
     let (bare, nvme) = host("owner-store-fit-bare");
     let mut emptied = Shared::new();

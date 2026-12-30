@@ -250,8 +250,8 @@ fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32)
 /// does, creates nothing and returns that record's version where it names the same shard, generation,
 /// volume, owner, pages and reach. Behind the create the volume's record is read by the same session and
 /// held to the seed, since a create that finds the shard's record reads none: the line is returned only
-/// where that record stands, names the seed's shard and layout, and binds no attach of the seed's host to
-/// another instance.
+/// where that record stands, names the seed's shard and layout, and binds the live attach of the seed's
+/// host, its latest retained event where that event attaches it, to no other instance.
 ///
 /// # Errors
 ///
@@ -263,8 +263,8 @@ fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32)
 /// refused `Conflict`, and a volume's record that stands with no record of the shard, as a seed that
 /// ended between its two creates leaves it, is refused `VolumeRecorded` by every later seed, until the
 /// table's records of the volume are emptied; and, with nothing changed, a volume's record that is absent or does not read, that
-/// names another shard or layout, or that binds an attach of the seed's host to another instance, each of
-/// which a seed over a standing shard record would otherwise pass.
+/// names another shard or layout, or that binds the live attach of the seed's host to another instance,
+/// each of which a seed over a standing shard record would otherwise pass.
 pub(crate) fn seeded<S: Store>(
     lock: &mut OwnerLock,
     nvme: &NvmeBinding,
@@ -321,10 +321,11 @@ pub(crate) fn seeded<S: Store>(
     if (held.shard, held.layout) != (Some(shard), seed.layout) {
         return Err(unfit("names another shard or layout than the seed's"));
     }
-    let attached = held.events.iter();
-    let mut attached =
-        attached.filter(|event| (event.kind, event.host) == (EventKind::Attach, host));
-    if attached.any(|event| event.instance != Some(instance)) {
+    // The seed's host is held to its live attach, its latest retained event where that event attaches it:
+    // an attach under an instance since replaced stays in the record behind its end and refuses no seed.
+    let live = held.latest(host).map(|(_, event)| event);
+    let live = live.filter(|event| event.kind == EventKind::Attach);
+    if live.is_some_and(|event| event.instance != Some(instance)) {
         return Err(unfit(
             "binds the host's attach to another instance than the seed's",
         ));
