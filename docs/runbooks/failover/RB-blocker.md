@@ -1581,7 +1581,8 @@ whose saved state it cannot take, and whose refusal meets every condition above,
 is rolled out in steps, each sized by the origin's load and the refill. A wave of such a build halts
 `load-damage` at its first restart that reopens cold over a shard record that named a checkpoint at the
 restart's admission ([RB-wave](RB-wave.md) step 5). A device whose shard record is spent holds
-in its place. The step size is a working value, and no measurement sets it. Two bounds on an origin's load stand in this
+in its place. The table of parameters of [README](README.md) names no step size: the operator file has to state it and
+who sets it. The step size is a working value, and no measurement sets it. Two bounds on an origin's load stand in this
 repository for this device kind, and neither is this step's nor stands for the other. `ebs.origin-load` of
 `verification/measurement/targets/targets-ebs.json` is the measurement frame's: a count of requests in the span of one
 restart, beside `ebs.refill-time` in seconds. `origin-load` of `verification/readiness/gamedays.json` is the game day's:
