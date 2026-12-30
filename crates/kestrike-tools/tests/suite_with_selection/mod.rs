@@ -946,7 +946,9 @@ impl Case {
         let mut command = self.command(&tree(), planned, &[]);
         command.stdout(out).stderr(Stdio::piped());
         // SAFETY: `setup` is `ignore_sigchld`, `ignore_sigint` or `limit_file_size` of this file, each of
-        // which makes async-signal-safe system calls alone and touches no memory the parent shares.
+        // which makes async-signal-safe system calls alone and touches no memory the parent shares, or
+        // `refuse_one_byte_reads_at_a_place`, which makes two system calls and allocates nothing where
+        // the kernel takes its filter; where the kernel refuses it, its panic aborts the started process.
         unsafe { command.pre_exec(setup) };
         Tool(command.spawn().expect("the tool starts"))
     }
@@ -2620,13 +2622,36 @@ fn a_line_feed_between_two_calls_that_cannot_be_written_ends_the_tool_1_behind_t
     let limit = usize::try_from(FILE_LIMIT).expect("the limit is a length");
     planned.step("library").chunks.push(out("z".repeat(limit)));
     let ended = case.ended(case.start_after(&planned, Stdio::piped(), limit_file_size));
+    ends_behind(&ended, "cannot write", "File too large (os error 27)");
+}
+
+/// A last byte that cannot be read between two calls is a fault as well: the tool ends 1 behind a line
+/// that names the calls' file and starts no further call of that stream and no listing. The kernel
+/// answers each read of one byte at a named place with `EIO`, as a failing device does, and the first
+/// call of the row `library` writes one line; the other calls write nothing. A tool that takes the
+/// failed read for a file that ends its last line starts the row's second call.
+#[test]
+fn a_last_byte_between_two_calls_that_cannot_be_read_ends_the_tool_1_behind_the_file_s_name() {
+    let case = Case::new();
+    let mut planned = plan(&[], &[], 0);
+    planned
+        .step("library")
+        .chunks
+        .push(out("a line\n".to_owned()));
+    let setup = refuse_one_byte_reads_at_a_place;
+    let ended = case.ended(case.start_after(&planned, Stdio::piped(), setup));
+    ends_behind(&ended, "cannot read", "Input/output error (os error 5)");
+}
+
+/// Holds a run to the fault `fault` with the error `error` on the file of the stream `library` between
+/// that stream's two calls: the tool ended 1 behind its one line, which names the file, and started
+/// neither the stream's second call nor a listing.
+fn ends_behind(ended: &Ended, fault: &str, error: &str) {
     assert_eq!(ended.code, 1, "{}", ended.err);
+    let file = format!("{}/library.txt", ended.work());
     assert_eq!(
         ended.err,
-        format!(
-            "suite-with-selection: cannot write {}/library.txt: File too large (os error 27)\n",
-            ended.work()
-        )
+        format!("suite-with-selection: {fault} {file}: {error}\n")
     );
     let started = steps(&ended.records);
     let behind = ["library-doc", LIST[0], IGNORED[0]];
@@ -4528,6 +4553,14 @@ fn unblock(number: i32) -> io::Result<()> {
 fn default_sigpipe() -> io::Result<()> {
     dispose(libc::SIGPIPE, Action::Default)?;
     unblock(libc::SIGPIPE)
+}
+
+/// Has the kernel answer each `pread64` of one byte of the process that calls it, and of what it
+/// starts, with `EIO`: the read by which the tool looks at a file's last byte at its place. A read of
+/// more bytes passes, as the loader's are.
+fn refuse_one_byte_reads_at_a_place() -> io::Result<()> {
+    crate::process_support::argument_answered(libc::SYS_pread64, 2, 1, libc::EIO);
+    Ok(())
 }
 
 /// Sets the soft file size limit of the process that calls it to [`FILE_LIMIT`] bytes and keeps its hard
