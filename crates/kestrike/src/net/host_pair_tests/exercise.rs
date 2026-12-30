@@ -155,7 +155,8 @@
 //! `owner-supervised` and `owner-supervised-sigkill`. Each drives the lab build of the owner program by
 //! its words and binds the volume inside itself, so it is given no mappings file. The volume is one whose
 //! data may be lost, and `scripts/bind-holders.sh` showed no process that holds it right ahead of the
-//! case's start. Each case runs on a host that carries no other measured owner, no client of another
+//! case's start. In the first case one probe runs between that scan and the bind: the default build's
+//! `start`, which binds nothing and ends at status 2. Each case runs on a host that carries no other measured owner, no client of another
 //! run, no other job and no process whose memory matters. Behind a kill on a host with no IOMMU the mark
 //! of the boot and the pool's files are left, and that host is restored as the profiles' texts state: by
 //! the owner's next start under the mark, which proves its devices quiet and lifts the mark, or, where
