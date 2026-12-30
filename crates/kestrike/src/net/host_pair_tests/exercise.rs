@@ -2598,6 +2598,8 @@ type Taken = (
 /// one input and names the rule that then fails with no key read. A check that passed a fresh open, a
 /// tenure at or below the former owner's, one pair on both hosts, or a former owner that never ended, ended
 /// under another label or served again, fails its row; so does one that took an unread file for a pass.
+/// A tenure stands above another by its generation first: the row of a later generation at a lower epoch
+/// than the former owner's passes, and a check that compared the two members each by itself fails it.
 #[test]
 fn a_takeover_s_check_holds_the_tenure_the_two_pairs_and_the_former_owner_s_end() {
     let above = (Opened::Warm, (3, 6));
@@ -2611,9 +2613,15 @@ fn a_takeover_s_check_holds_the_tenure_the_two_pairs_and_the_former_owner_s_end(
         record: record_of(behind),
         ..former()
     };
-    let rows: [Taken; 15] = [
+    let rows: [Taken; 16] = [
         ("each rule holds", above, former(), None),
         ("a cold open", (Opened::Cold, (3, 6)), former(), None),
+        (
+            "a later generation at a lower epoch",
+            (Opened::Warm, (4, 3)),
+            former(),
+            None,
+        ),
         (
             "the next generation's first tenure, fresh",
             (Opened::Fresh, (4, FIRST_EPOCH)),
