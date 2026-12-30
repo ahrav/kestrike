@@ -160,7 +160,7 @@ fn hits_whose_receipts_come_500_us_late_are_carried_as_hits_with_receipts_at_onc
     let longest = |carried: &Carried| carried.rounds.iter().max().copied();
     assert_eq!(late.rounds.len(), at_once.rounds.len());
     assert!(
-        100 * spent(&late) <= 101 * spent(&at_once) && longest(&late) <= Some(8),
+        100 * spent(&late) <= 101 * spent(&at_once) && longest(&late) <= longest(&at_once),
         "{} hits took {} rounds, {:?} at the most, and {} and {:?} with receipts at once",
         late.rounds.len(),
         spent(&late),
