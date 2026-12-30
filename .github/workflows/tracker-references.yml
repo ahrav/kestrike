@@ -35,17 +35,24 @@ jobs:
           exec timeout --kill-after=30s 5m
           rustup toolchain install "$STABLE" --profile minimal
       - name: Configure the scanner build
+        id: build
+        env:
+          INPUTS: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/kestrike-tools/Cargo.toml', 'crates/kestrike-tools/build.rs', '.cargo/config.toml', '.github/workflows/tracker-references.yml') }}
         run: |
           mkdir -p "$RUNNER_TEMP/tracker-cargo"
           printf '%s\n' '[profile.dev]' 'debug = 0' \
             '[profile.dev.package.kestrike-tools]' 'opt-level = 0' \
             > "$RUNNER_TEMP/tracker-cargo/config.toml"
+          echo "prefix=tracker-$RUNNER_OS-$RUNNER_ARCH-$STABLE-$INPUTS-" >> "$GITHUB_OUTPUT"
+          source_tree=$(git rev-parse --verify HEAD:crates/kestrike-tools/src)
+          echo "source=$source_tree" >> "$GITHUB_OUTPUT"
       - name: Restore Rust incremental compilation data
         id: compiler
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: target/tools/*/debug/incremental
-          key: tracker-${{ runner.os }}-${{ runner.arch }}-${{ env.STABLE }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/kestrike-tools/Cargo.toml', '.cargo/config.toml', '.github/workflows/tracker-references.yml') }}
+          key: ${{ steps.build.outputs.prefix }}${{ steps.build.outputs.source }}
+          restore-keys: ${{ steps.build.outputs.prefix }}
       - name: Tracker references
         env:
           RUSTUP_TOOLCHAIN: ${{ env.STABLE }}

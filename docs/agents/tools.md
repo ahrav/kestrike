@@ -162,7 +162,9 @@ the releases it ran. On every call the launcher:
    off. The launcher also sets `CARGO_BUILD_BUILD_DIR=target/tools`, which outranks a configured
    `build.build-dir`, so the build's fingerprints and lock stay under `target/tools`. With `--target`, the
    repository's `target.<cfg>.rustflags` apply to the binary and its dependencies and not to build scripts.
-   A tool is then the same program whatever lane starts it. Ahead of Cargo, the launcher starts the pinned
+   The lanes share the workspace build profile. The hosted `tracker-references` job sets a private
+   `CARGO_HOME` and builds the scanner without optimization or debug information to shorten the check.
+   Ahead of Cargo, the launcher starts the pinned
    `rustc -vV` itself in the build's environment, and a rustc that exits nonzero or cannot start fails the
    call as a failed build does: with Cargo's cache, a call that compiles nothing starts no rustc of
    Cargo's, so this check is the one rustc start of a warm call. A toolchain whose `rustc -vV` succeeds

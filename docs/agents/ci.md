@@ -8744,8 +8744,10 @@ records with `"outcome": "timeout"`, without a class:
   this job builds the scanner without optimization or debug information.
   It gives Cargo a private configuration under the runner's temporary
   directory. The job restores Rust's incremental compilation data for the
-  runner platform, toolchain, manifests, lockfile, Cargo configuration and
-  workflow. Only a successful push run on `main` fills a missing entry.
+  runner platform, toolchain, manifests, lockfile, tools build script, Cargo
+  configuration, workflow and tools source tree. When the source tree changes,
+  the job can start with the most recent entry matching the other inputs.
+  Only a successful push run on `main` fills a missing entry for that tree.
   The launcher builds the tool and scans the checked-out tree on every run,
   including a cache hit. Closing a pull request cancels its pending or
   running scan through the same concurrency group and starts no runner.
