@@ -1296,6 +1296,66 @@ fn a_takeover_s_attach_error_is_its_cause_where_its_check_names_none() {
     }
 }
 
+/// The path of a waiting standby whose controller stands at its proven stop, with the connect a caller
+/// gives it there: one that finds no handle and refuses with the authority's binding, as the owner
+/// program's does. A witness behind the fence's mark starts the takeover; its compare-and-swap commits and
+/// names C owner at `E + 1`; the connect refuses, so the incarnation ends `Rerun(Takeover)` with no device
+/// command and nothing to stop, and the former owner's registration still holds the reservation. The next
+/// start reads the role `Restart` and runs the same-host restart, whose lineage arm preempts that
+/// registration through the fencer: Report, the lineage preempt, Report, with C's pair the one holder at
+/// `E + 2`. A takeover that sent a device command ahead of its connect, or that ended otherwise than as a
+/// rerun behind its committed write, fails the first half; a restart that took another arm than the
+/// lineage's leaves the former owner's registration and fails the second.
+#[test]
+fn a_takeover_whose_connect_finds_no_handle_reruns_and_the_next_start_preempts_the_former_owner() {
+    use super::recover_tests::{Identity, restarted_as, tenure};
+    use crate::storage::SpdkAttachError;
+    let store = store(shard_record(), with_c());
+    fence_owner(&store);
+    let registry = own_holds();
+    let witness = witness_of(&store);
+    let now = Cell::new(0);
+    let run = Standby {
+        refused: Some(SpdkAttachError::Authority(AdmissionError::Binding)),
+        ..standby(c_host(), c_record(), &registry, &now)
+    };
+    let stood = stood(&store, &run, &mut |_, _| Some(witness), &no_persist);
+    assert_eq!(stood.exit, Some(Exit::Rerun(Rerun::Takeover)));
+    assert_eq!((stood.tenure, stood.device), (None, "unconnected"));
+    assert!(commands(&registry).is_empty(), "no device command");
+    assert_eq!(writes(&stood.calls), [Key::Shard(shard())], "the one CAS");
+    assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+    let holders = |registry: &Control| -> Vec<_> {
+        let entries = &registry.borrow().entries;
+        let held = entries.iter().filter(|entry| entry.holder);
+        held.map(|entry| entry.pair).collect()
+    };
+    assert_eq!(holders(&registry), [own()], "the former owner's pair holds");
+
+    let next = role(&mut client(&store), shard(), &holder_of(c_host()));
+    assert_eq!(next, Ok(Role::Restart));
+    let (arena, clock) = (arena_with(16, 9), Ticking::default());
+    let identity = Identity {
+        host: c_host(),
+        pair: c_pair(),
+        local: c_record,
+    };
+    let (disk, _control) = driver_of(&registry, c_pair(), 2);
+    let restarted = restarted_as(
+        identity,
+        &store,
+        (disk, &arena, &clock),
+        Box::new(ZeroClock),
+    );
+    let tenure = tenure(restarted);
+    assert_eq!(commands(&registry), ["report", "lineage", "report"]);
+    assert!(tenure.lineage(), "the restart took its lineage arm");
+    assert_eq!(holders(&registry), [c_pair()]);
+    let again = taken(&taken(&shard_record(), c_host()), c_host());
+    assert_eq!(shard_now(&store).attempts, again.attempts, "`E + 2`");
+    assert_eq!(shard_now(&store).owner, c_host());
+}
+
 /// A takeover whose compare-and-swap was acknowledged and whose first Report is accepted and never completes ends
 /// the incarnation `Rerun(Takeover)` with the fencer's table, which still owns that Report and which the harness
 /// ends through a proven stop.

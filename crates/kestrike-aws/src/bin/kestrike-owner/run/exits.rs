@@ -45,9 +45,6 @@ pub(crate) enum End {
     /// The incarnation ended, or left its park, on a fault: a park that a failed turn clock's own stop ended
     /// is left on the clock's fault.
     Fault = 6,
-    /// The records name this host standby or in no role: this build runs no standby's wait, and no recovery
-    /// ran.
-    Waits = 7,
     /// A line of the run was not written whole: the last line on standard error names the two handoffs'
     /// tallies, and the line ahead of it the end.
     Unwritten = 8,
@@ -61,7 +58,7 @@ pub(crate) enum End {
 }
 
 /// Each end with its status and the words the usage text gives it, in status order.
-pub(crate) const ENDS: [(End, u8, &str); 12] = [
+pub(crate) const ENDS: [(End, u8, &str); 11] = [
     (
         End::Stopped,
         End::Stopped.status(),
@@ -99,12 +96,6 @@ pub(crate) const ENDS: [(End, u8, &str); 12] = [
         End::Fault,
         End::Fault.status(),
         "the incarnation ended, or left its park, on a fault",
-    ),
-    (
-        End::Waits,
-        End::Waits.status(),
-        "the records name this host standby or in no role; this build runs no standby's wait, and no \
-         recovery ran",
     ),
     (
         End::Unwritten,
@@ -177,7 +168,7 @@ impl End {
 ///   fault.
 /// - A start that ended short, a refusal and a start the mark of the boot refused ran no incarnation, so the
 ///   label of the volume's last end stands: the label that start carried.
-/// - A waiting role ended with no exit of the closed set, the status of a line that was not written whole
+/// - The status of a line that was not written whole
 ///   hides the exit, and a status outside the table is no end of `run`: each names no label.
 /// - Behind a refusal and behind the end of a store cycle the supervisor starts no child, and each waits for
 ///   an operator: no restart changes a refused configuration, key file or value of the start, and the start
@@ -194,7 +185,7 @@ pub(crate) fn exited(status: i32, carried: Option<Label>) -> Exited {
         Some(End::Held) => Some(Label::Held),
         Some(End::Deposed) => Some(Label::Deposed),
         Some(End::Fault | End::Cycle) => Some(Label::Fault),
-        Some(End::Waits | End::Unwritten) | None => None,
+        Some(End::Unwritten) | None => None,
     };
     Exited {
         label,

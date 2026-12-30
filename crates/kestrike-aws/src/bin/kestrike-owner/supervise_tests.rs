@@ -55,8 +55,8 @@ fn each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_star
         .collect();
     assert_eq!(
         statuses,
-        (0..=11).collect::<Vec<i32>>(),
-        "the table's twelve statuses"
+        [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11],
+        "the table's eleven statuses"
     );
     for carried in [None, Some(Label::Held), Some(Label::Fault)] {
         let named = [

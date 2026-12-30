@@ -17,7 +17,7 @@
 //! its doubles. So the gates' construction, the store client's open, the bring-up and the incarnation's call
 //! are held by no case of this module.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::io::{self, BufRead, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
@@ -41,7 +41,6 @@ use kestrike::host::cycle::CycleEnd;
 use kestrike::host::lab::LabStop;
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
-use kestrike::host::recover::Role;
 use kestrike::host::{Exit, Refusal, Rerun};
 use kestrike::native::{
     Cause, DataplaneError, DmaObserved, Ended, EnvError, Held, OpenRoad, OpenRoads, PinError,
@@ -61,7 +60,7 @@ use super::start::{
     Custody, Seated, Start, Words, cleaned, closed, finished, guarded, left, mapped, on,
     permits_format,
 };
-use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
+use super::tenure::{Cycle, Outcome, Parking, Turns, Waited, lane_behind, park, reading};
 use crate::lab_tests::{
     SHUT, identity_host, lab_host, locking, mapping, opened, record, seed_table, snapshot,
     spawning, tabled, verified,
@@ -87,8 +86,6 @@ const USAGE: &str = concat!(
     "serving, as on a stop request\n",
     "  5  a later tenure of the shard exists\n",
     "  6  the incarnation ended, or left its park, on a fault\n",
-    "  7  the records name this host standby or in no role; this build runs no standby's wait, and no ",
-    "recovery ran\n",
     "  8  a line of the run was not written whole; the last line on standard error names the tallies of ",
     "the two streams, and the line ahead of it the end\n",
     "  9  a store request ended unknown or failed as unavailable, or the cycle's end is not proven, as ",
@@ -126,7 +123,7 @@ const PAIRS: [(&str, Option<Label>); 11] = [
 fn the_usage_text_and_the_statuses_are_one_table() {
     assert_eq!(usage(), USAGE);
     let statuses: Vec<u8> = ENDS.iter().map(|(_, status, _)| *status).collect();
-    assert_eq!(statuses, (0..=11).collect::<Vec<u8>>());
+    assert_eq!(statuses, [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11]);
     let named = [
         End::Stopped,
         End::Failed,
@@ -135,13 +132,12 @@ fn the_usage_text_and_the_statuses_are_one_table() {
         End::Held,
         End::Deposed,
         End::Fault,
-        End::Waits,
         End::Unwritten,
         End::Cycle,
         End::Marked,
         End::Planned,
     ];
-    let numbers = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+    let numbers = [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11];
     assert_eq!(named.map(End::status), numbers, "each end by its number");
     let listed: Vec<End> = ENDS.iter().map(|(end, ..)| *end).collect();
     assert_eq!(listed, named, "each row holds the end of its number");
@@ -1747,7 +1743,7 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
 /// refused at its claim is released as a start that ended short, with the refusal as the run's line, and a
 /// body that ran, here an incarnation a stop ended, with a release that ran to its end, is released with
 /// that incarnation's end and line. Its release is the one the composition's stop leaves, which hands the
-/// release a stopped port and so runs no hand-back of the transport; a standby's run, which returns its
+/// release a stopped port and so runs no hand-back of the transport; a run that returns its
 /// transport with no stop, is released behind the release that hands it back. The stopped body behind a
 /// release that is held at the caller's detach, with both stops proven and the registration undone, is
 /// released with the held stage in its line, and the reading says that the owner lock stays with the
@@ -1845,12 +1841,16 @@ fn the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody() 
     let ended = "ended stopped: Stopped";
     assert_eq!(read(Some(came_up)), format!("released Stopped: {ended}"));
     let waited = Ended {
-        body: Ok(Outcome::Standby),
+        body: Ok(Outcome::Ended {
+            exit: Exit::Rerun(Rerun::Takeover),
+            left: None,
+            cycle: Cycle::Whole,
+            install: None,
+        }),
         release: whole(&down),
     };
-    let standby = "the records name this host standby; this build runs no standby's wait, and no recovery \
-                   ran";
-    assert_eq!(read(Some(waited)), format!("released Waits: {standby}"));
+    let taken = "ended takeover: Rerun(Takeover)";
+    assert_eq!(read(Some(waited)), format!("released Rerun: {taken}"));
     let attached = Ended {
         body: Ok(stopped()),
         release: Err(Held {
@@ -1953,12 +1953,11 @@ fn an_exit_ends_the_run_by_its_label_and_a_park_by_its_own_end() {
 /// the cycle, 9, for a request that ended unknown and for one that failed as unavailable, whether a serving
 /// turn read it and ended the tenure on the fault it gives or the client's tally named it behind a stop; the
 /// same exits with no cycle's end keep their own statuses, 6 and 0. A cycle whose end is not proven takes
-/// status 9 as well, with words of its own, whatever the exit. A host the records name standby, and a
-/// host in no role, end with the waiting role's status, 7, and the standby's line says that this build runs
-/// no standby's wait. An end that gives a cycle's end the status of its exit, so that its starter starts
-/// again with no reset, fails it; so does one that ends a standby's wait with the status of a stop.
+/// status 9 as well, with words of its own, whatever the exit. A waiting role's wait that a takeover's write
+/// ended names its label and takes the status of a rerun, 3. An end that gives a cycle's end the status of
+/// its exit, so that its starter starts again with no reset, fails it.
 #[test]
-fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role() {
+fn an_incarnation_ends_by_its_exit_or_by_a_store_cycle_s_end() {
     let ended = |exit: Exit, left, cycle, install| Outcome::Ended {
         exit,
         left,
@@ -2019,12 +2018,9 @@ fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role()
         told(ended(Exit::Retired, None, Cycle::Unproven, None)),
         (9, line)
     );
-
-    let standby = "the records name this host standby; this build runs no standby's wait, and no recovery \
-                   ran";
-    assert_eq!(told(Outcome::Standby), (7, standby.to_owned()));
-    let unnamed = "the records name this host in no role (Unnamed); no recovery ran";
-    assert_eq!(told(Outcome::Waits(Role::Unnamed)), (7, unnamed.to_owned()));
+    let taken = ended(Exit::Rerun(Rerun::Takeover), None, Cycle::Whole, None);
+    let line = "ended takeover: Rerun(Takeover)";
+    assert_eq!(told(taken), (3, line.to_owned()));
 }
 
 /// CYCLE-ENDS-THE-RUN, the reading at an incarnation's end. The cycle is whole behind a client that came
@@ -2088,64 +2084,93 @@ fn a_run_reads_its_cycle_as_whole_only_behind_a_returned_client_and_exits_that_d
     );
 }
 
-/// STANDBY-ENDS, the two callers of the composition's park. Ahead of every stop a call is a standby's wait:
-/// it sets the stop request, marks the wait, answers that its period passed and sleeps for no time, also at
-/// a second call and where a stop request stands already at the first. Behind the composition's stop a call
-/// is an exit's park: it sets no stop request, sleeps its whole bound in slices of 50 ms and answers that
-/// the period did not pass, and answers that it passed once a second of sleep is counted, from which the
-/// count starts again; a stop request that stands behind a slice ends the call there. A park that waits out
-/// a standby's period, so that the wait reads its role and goes on, one that ends a parked exit's period
-/// with no sleep, and one that returns behind one slice of a longer bound each fail it.
+/// STANDBY-WAITS, the two callers of the composition's park. Ahead of every stop a call is the view period
+/// of a waiting role's wait: it marks the wait at its first call, sets no stop request, sleeps its bound in
+/// slices of 50 ms and answers that the period did not pass, and answers that it passed once a second of
+/// sleep is counted, from which the count starts again; a stop request that stands behind a slice ends the
+/// call there with the period not passed, which the wait reads next. Behind the composition's stop a call
+/// is an exit's park and waits the same way. A park that ends a wait's period with no sleep and a stop
+/// request, as a build with no wait does, one that answers a passed period behind every call, so that the
+/// wait reads its role at each bound, and one that returns behind one slice of a longer bound each fail it.
 #[test]
-fn a_park_ahead_of_every_stop_ends_a_standby_s_wait_and_one_behind_the_stop_waits_its_period() {
+fn a_park_waits_its_period_for_a_waiting_role_and_for_an_exit_and_marks_the_wait_ahead_of_every_stop()
+ {
+    for start in [Parking::Unstopped, Parking::Stopped] {
+        let (parking, parked) = (Cell::new(start), Cell::new(0_u64));
+        let marked = match start {
+            Parking::Stopped => Parking::Stopped,
+            _ => Parking::Standby,
+        };
+        let stop = AtomicBool::new(false);
+        let slept = Cell::new(Vec::new());
+        let sleeps = |time: Duration| {
+            let mut all = slept.take();
+            all.push(time.as_micros());
+            slept.set(all);
+        };
+        // A call of a bound of 500 ms sleeps ten slices of 50 ms and answers that the period did not pass.
+        assert!(
+            !park(&parking, &stop, &parked, 500_000, sleeps),
+            "{start:?}"
+        );
+        assert_eq!((slept.take(), parked.get()), (vec![50_000; 10], 500_000));
+        // The second ends the period at one second of counted sleep, and the count starts again.
+        assert!(park(&parking, &stop, &parked, 500_000, sleeps), "{start:?}");
+        assert_eq!((slept.take(), parked.get()), (vec![50_000; 10], 0));
+        assert_eq!(
+            (parking.get(), stop.load(Ordering::Acquire)),
+            (marked, false),
+            "{start:?}"
+        );
+        // A bound under the slice is slept whole and counted as it is.
+        assert!(!park(&parking, &stop, &parked, 7, sleeps));
+        assert_eq!((slept.take(), parked.get()), (vec![7], 7));
+        // A bound beyond the period ends at the period: 999,993 microseconds are left of it.
+        assert!(park(&parking, &stop, &parked, 3_000_000, sleeps));
+        let through: u128 = slept.take().iter().sum();
+        assert_eq!((through, parked.get()), (999_993, 0));
+        // A stop request that stands behind a slice ends the call there, with the period not passed.
+        stop.store(true, Ordering::Release);
+        assert!(!park(&parking, &stop, &parked, 500_000, sleeps));
+        assert_eq!((slept.take(), parked.get()), (vec![50_000], 50_000));
+        assert_eq!(parking.get(), marked, "{start:?}");
+    }
+}
+
+/// STANDBY-WAITS, what a waiting role's wait does around its park. The first call ahead of every stop stops
+/// the controller ahead of its first sleep, so no role read of the wait stands ahead of that stop, and no
+/// later call stops anything; each call ahead of every stop looks once for a witness, behind its sleep; a
+/// call behind the composition's stop, an exit's park, stops nothing and looks for none. A period that
+/// stopped its controller behind its first sleep, one that stopped it at each call, one that looked for no
+/// witness, and one that looked from an exit's park each fail it.
+#[test]
+fn a_waiting_role_s_first_period_stops_its_controller_ahead_of_its_sleep_and_each_looks_for_a_witness()
+ {
     let (parking, parked) = (Cell::new(Parking::Unstopped), Cell::new(0_u64));
     let stop = AtomicBool::new(false);
-    let unslept = |_: Duration| panic!("a standby's wait is ended, not slept");
-    for call in 1..=2 {
-        assert!(
-            park(&parking, &stop, &parked, 500_000, unslept),
-            "call {call}"
-        );
-        assert_eq!(
-            (parking.get(), stop.load(Ordering::Acquire), parked.get()),
-            (Parking::Standby, true, 0),
-            "call {call}"
-        );
-    }
-    // A stop request that stands at the first call, as one that landed in the role read, changes nothing.
-    let (parking, stop) = (Cell::new(Parking::Unstopped), AtomicBool::new(true));
-    assert!(park(&parking, &stop, &parked, 500_000, unslept));
-    assert_eq!(parking.get(), Parking::Standby);
-
-    let (parking, parked) = (Cell::new(Parking::Stopped), Cell::new(0_u64));
-    let stop = AtomicBool::new(false);
-    let slept = Cell::new(Vec::new());
-    let sleeps = |time: Duration| {
-        let mut all = slept.take();
-        all.push(time.as_micros());
-        slept.set(all);
+    let did = RefCell::new(Vec::new());
+    let call = |bound_us: u64| {
+        let waited = Waited {
+            parking: &parking,
+            stop: &stop,
+            parked: &parked,
+        };
+        waited.period(
+            bound_us,
+            |_| did.borrow_mut().push("sleep"),
+            || did.borrow_mut().push("quiesce"),
+            || did.borrow_mut().push("look"),
+        )
     };
-    // A call of a bound of 500 ms sleeps ten slices of 50 ms and answers that the period did not pass.
-    assert!(!park(&parking, &stop, &parked, 500_000, sleeps));
-    assert_eq!((slept.take(), parked.get()), (vec![50_000; 10], 500_000));
-    // The second ends the period at one second of counted sleep, and the count starts again.
-    assert!(park(&parking, &stop, &parked, 500_000, sleeps));
-    assert_eq!((slept.take(), parked.get()), (vec![50_000; 10], 0));
-    assert_eq!(
-        (parking.get(), stop.load(Ordering::Acquire)),
-        (Parking::Stopped, false)
-    );
-    // A bound under the slice is slept whole and counted as it is.
-    assert!(!park(&parking, &stop, &parked, 7, sleeps));
-    assert_eq!((slept.take(), parked.get()), (vec![7], 7));
-    // A bound beyond the period ends at the period: 999,993 microseconds are left of it.
-    assert!(park(&parking, &stop, &parked, 3_000_000, sleeps));
-    let through: u128 = slept.take().iter().sum();
-    assert_eq!((through, parked.get()), (999_993, 0));
-    // A stop request that stands behind a slice ends the call there, with the period not passed.
-    stop.store(true, Ordering::Release);
-    assert!(!park(&parking, &stop, &parked, 500_000, sleeps));
-    assert_eq!((slept.take(), parked.get()), (vec![50_000], 50_000));
+    assert!(!call(100_000));
+    assert_eq!(did.take(), ["quiesce", "sleep", "sleep", "look"]);
+    assert_eq!(parking.get(), Parking::Standby);
+    assert!(!call(50_000));
+    assert_eq!(did.take(), ["sleep", "look"], "a later period of the wait");
+    parking.set(Parking::Stopped);
+    assert!(!call(50_000));
+    assert_eq!(did.take(), ["sleep"], "an exit's park");
+    assert!(!stop.load(Ordering::Acquire));
 }
 
 /// A clock that gives no reading while it holds a suspend, as the boot clock does, and none at all where
@@ -2211,10 +2236,7 @@ fn the_turn_clock_goes_on_behind_a_suspend_and_a_failed_clock_steps_on_and_owns_
     assert_eq!(turns.turn(Some(5_000), &stop, pauses), 2_900);
     assert!(stop.load(Ordering::Acquire));
     let last = (0..98).map(|_| turns.turn(None, &stop, pauses)).last();
-    assert_eq!(
-        (last, turns.last(), paused.get()),
-        (Some(100_900), 100_900, 100_000)
-    );
+    assert_eq!((last, paused.get()), (Some(100_900), 100_000));
     let fault = || Exit::Fault("clock: the boot clock gave no reading".to_owned());
     assert_eq!(turns.ended(Exit::Stopped, None), (fault(), None));
     let (exit, left) = retired();
@@ -2364,7 +2386,7 @@ impl Write for Behind {
 /// takes that write only once the run's last line stands written on standard error, so an end that returns
 /// without the drain leaves the stream empty and the line's tally unwritten. Behind the end the stream
 /// holds that line and no second line of the open's tag, standard error holds the run's own line, which
-/// names the standby, and the status is the waiting role's. An end that forgets its handoffs, or that reads
+/// names the stop, and the status is the stop's. An end that forgets its handoffs, or that reads
 /// their tallies and returns, fails it.
 #[test]
 fn a_run_s_end_returns_behind_the_write_of_each_line_its_handoffs_took() {
@@ -2378,14 +2400,18 @@ fn a_run_s_end_returns_behind_the_write_of_each_line_its_handoffs_took() {
     let open = "open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Stopped\n";
     let took = (&lines.out).write(open.as_bytes());
     assert_eq!(took.ok(), Some(open.len()), "the handoff takes the line");
-    let (end, line) = closed(Outcome::Standby);
-    assert_eq!(finished(end, line, lines), 7);
+    let (end, line) = closed(Outcome::Ended {
+        exit: Exit::Stopped,
+        left: None,
+        cycle: Cycle::Whole,
+        install: None,
+    });
+    assert_eq!(finished(end, line, lines), 0);
     let written = out.text();
     assert_eq!(written, open);
     let opens = written.lines().filter(|line| line.starts_with("open "));
     assert_eq!(opens.count(), 1, "one line of the open's tag");
-    let own = "kestrike-owner: run: the records name this host standby; this build runs no standby's wait, \
-               and no recovery ran\n";
+    let own = "kestrike-owner: run: ended stopped: Stopped\n";
     assert_eq!(err.text(), own);
 }
 

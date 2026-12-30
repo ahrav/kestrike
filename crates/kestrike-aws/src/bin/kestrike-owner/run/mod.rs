@@ -67,9 +67,14 @@
 //! - The library writes each open's line, once, to the handoff in front of standard output; the binary formats
 //!   no open. A refused open's line stands ahead of the stop, and the run's end drains the handoff, so the
 //!   journal of the process's standard output holds one line for each open.
-//! - This build runs no standby's wait. A host the records name standby ends its run at the wait's first view
-//!   period, ahead of its first role read, with the status of a waiting role and one line on standard error
-//!   that says so; a host in no role the incarnation function runs ends with the same status.
+//! - A host the records name standby, or name in no role, waits: the incarnation function runs its standby
+//!   arm (STANDBY-WAITS of the tenure's file). At the wait's first view period, ahead of its first role
+//!   read, the run stops the controller that its stage attached to its proven stop, so a waiting role
+//!   holds no disk handle; it holds its port and, on a host with no IOMMU, the mark of the boot. The wait
+//!   enrolls the host's pair once the records show its attach, takes a lab witness from the state
+//!   directory into its nominations, and ends on a stop request, on a change of its role, or behind a
+//!   takeover's committed write: the connect of that takeover finds no handle and refuses, the run ends
+//!   as a rerun, and the next start runs the same-host restart over the record that names this host owner.
 //! - A mark of the running boot is lifted by a proven stop of this process alone, and a mark of another boot
 //!   by the admission that reads it stale. The run reads no option, no environment word and no operator's
 //!   word for a mark.
