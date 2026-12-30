@@ -780,6 +780,8 @@ mod hit_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 test_module! { mod holder_panic_tests; }
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod horizon;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod image;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 test_module! { mod in_flight_headroom_tests; }
@@ -821,6 +823,8 @@ test_module! { mod lease_fault_tests; }
 test_module! { mod lease_limit_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod lenses;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod loaded_order_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 test_module! { mod locator_start_tests; }
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1241,7 +1245,8 @@ pub use device::{
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
-    DRAIN_BOUND_US, Drive, HeadRead, LendRefusal, Lent, PROOF_BOUND_US, Seat, SeatPhase, Turn,
+    DRAIN_BOUND_US, Drive, HeadRead, HeadWord, Leased, LendRefusal, Lent, PROOF_BOUND_US, Seat,
+    SeatPhase, Turn,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
@@ -1267,6 +1272,8 @@ pub use extent::{
 pub use finalize::{Blockers, Finalization, FinalizeError, Phase, Progress};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use gate::GateError;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use horizon::FOLLOWED;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use image::FillImage;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1279,7 +1286,7 @@ pub use join::{
     Sought, SoughtError,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use kept::PLACE_BYTES as KEPT_PLACE_BYTES;
+pub use kept::KeptBytes;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use lease::{ExtentLease, LeaseReport};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1328,6 +1335,7 @@ pub use publish::{PublishError, Replacement};
 pub use readiness::{ReadinessError, State as Readiness};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use record::HEADER_VERSION as RECORD_HEADER_VERSION;
+pub(crate) use record::header_bytes as record_header_bytes;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use record::take_zero_run_builds;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1395,10 +1403,10 @@ pub(crate) use recovery::look::first as first_look;
 pub use recovery::look::{HeldBack, Unwritten};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::suffix::BOUND_VERSION as SUFFIX_BOUND_VERSION;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::suffix::{INVALIDATE_ROOM, SuffixRefusal, sealed_cut};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::suffix::{SuffixBacklog, SuffixLog, SuffixShort};
-#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use recovery::suffix::{SuffixRefusal, sealed_cut};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::unwritten_tests::armed as unwritten_armed;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1459,7 +1467,7 @@ pub use volume::{
     HitFold, HitNote, HitResult, HitTaker, KeyReadError, LoadedEnds, MAX_CPUS, MAX_READ_AHEAD,
     MemberCount, NOTE_WORDS, NextStart, OpenReason, PhaseReport, PlanMember, PlanShort,
     RECOVERY_PHASES, RECOVERY_TRANSITIONS, RESULT_WORDS, ReadCount, ReadEvent, ReadOp, ReadRefusal,
-    ReadRefused, ReadStatus, RecordShort, RecoveryLimits, RecoveryPhase, RecoveryReport,
+    ReadRefused, ReadStatus, RecordShort, RecoveryLimits, RecoveryPhase, RecoveryReport, RunBounds,
     StartRefusal, TickConfig, TickReport, Transition, ValidatedChunk, VerifiedReadInfo, Volume,
     VolumeConfig, VolumeGeometry, VolumeReport, VolumeWatermarks, WriteProgress, result_words,
 };

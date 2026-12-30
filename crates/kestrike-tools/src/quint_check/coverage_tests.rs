@@ -449,47 +449,89 @@ fn every_case_gives_the_recorded_fields_argv_and_input_texts_and_each_control_fa
 /// One row for each coverage case of `added_cases.json`, in that document's order, but for the
 /// replay, which stands last: the case, a recorded case with the same argv, and SHA-256 digests for
 /// the case's `coverage.qnt` and `case.qnt`.
-const ADDED: [[&str; 4]; 7] = [
+const ADDED: [[&str; 4]; 14] = [
     [
         "coverage-run-repeatRestsOnAcknowledgedWrite",
         "coverage-run-fencedBeforeFirstFill",
-        "9dcd5e81765d0c448445ef24bb3795475e56939d2dac3a01bf0cfd84fe89960f",
+        "920a7827933e2fea22bda82c289b4faff16e693b6e49aabe6d32a746684be90e",
         "d554f9fe350ebc0115ce946c64761b1cc472e4fb6ec01b0d72bcd02988e14d43",
     ],
     [
         "coverage-mutant-repeat-from-coverage",
         "coverage-mutant-ack-on-failed-reply",
-        "4a95180ab9f926d27b167587be04526f7823fffe008dcd8a6a6355661abe8a20",
+        "a90b4fd10e0ceb552e6bd6667bfdee5a798fe6a8ec91f02c02a100e098133038",
         "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
     ],
     [
         "coverage-mutant-repeat-on-committed-timeout",
         "coverage-mutant-ack-on-failed-reply",
-        "ee30d06f818e46f4ca361c6473ff3e79d3c2de35729d0fa133ded72bd8733cd9",
+        "e4ea4e72487fcf749019d7d38e5504c97eedca408989676a9832cd1cbbe80d28",
         "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
     ],
     [
         "coverage-run-repeatBesideSuccessorsFences",
         "coverage-run-fencedBeforeFirstFill",
-        "9dcd5e81765d0c448445ef24bb3795475e56939d2dac3a01bf0cfd84fe89960f",
+        "920a7827933e2fea22bda82c289b4faff16e693b6e49aabe6d32a746684be90e",
         "3fc97247ec5aa791f083fa7eaa55a784361fca593669524db1d68ffd69c431ad",
     ],
     [
         "coverage-mutant-repeat-without-acknowledged-write",
         "coverage-mutant-ack-on-failed-reply",
-        "2461ce3e78ed2093d38d9038a53bc6d226543c31b021ce43fc49d43373612ef2",
+        "67be58a47f5d0496241bfa8abcf9b52c344522a878abd9d2320e12115e69515f",
         "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
     ],
     [
         "coverage-run-repeatRestsOnSuccessorsFenceWrite",
         "coverage-run-fencedBeforeFirstFill",
-        "9dcd5e81765d0c448445ef24bb3795475e56939d2dac3a01bf0cfd84fe89960f",
+        "920a7827933e2fea22bda82c289b4faff16e693b6e49aabe6d32a746684be90e",
         "866e762dfcab3f5c6eba6be362983bb088978b1af8f77e14dcca760bad162c8c",
     ],
     [
         "coverage-mutant-repeat-before-fenced",
         "coverage-mutant-ack-on-failed-reply",
-        "d7052b687dec7fe9d74062dbc4515dfe6b87057f867d958b0c47acf59619a3b2",
+        "dbf486206c3e75aa7d0ec63c19b4586984d1ccc8e17c2c75146435e99ab76205",
+        "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
+    ],
+    [
+        "coverage-run-heldEntriesShareOneWrite",
+        "coverage-run-fencedBeforeFirstFill",
+        "920a7827933e2fea22bda82c289b4faff16e693b6e49aabe6d32a746684be90e",
+        "67a7a09aa0a9848a542ea60cbd064c0282c6fc0639cc4f1620581cc90333542b",
+    ],
+    [
+        "coverage-run-heldBesideAWriteLeavesWithTheNext",
+        "coverage-run-fencedBeforeFirstFill",
+        "920a7827933e2fea22bda82c289b4faff16e693b6e49aabe6d32a746684be90e",
+        "016e35db913451cafd0b07cf5de337df3feab1752cadbbd771a984d146dd37c0",
+    ],
+    [
+        "coverage-run-answerWaitsForTheWriteThatCarriedIt",
+        "coverage-run-fencedBeforeFirstFill",
+        "920a7827933e2fea22bda82c289b4faff16e693b6e49aabe6d32a746684be90e",
+        "8db256df6487af721abb8eb1f9e93b3745f7a937846457e14d46eaf4341e4404",
+    ],
+    [
+        "coverage-run-answersBehindTheWithdrawal",
+        "coverage-run-fencedBeforeFirstFill",
+        "920a7827933e2fea22bda82c289b4faff16e693b6e49aabe6d32a746684be90e",
+        "5e161f26b6edd658f4f868e5ca5dc4e3464bf8d1f158db44146ac92d85daf329",
+    ],
+    [
+        "coverage-mutant-answer-on-a-write-that-did-not-carry-it",
+        "coverage-mutant-ack-on-failed-reply",
+        "39ec353cd436670ac75da9a3e1174fcea87a57f09608c2d9abfb9deedeec7bfb",
+        "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
+    ],
+    [
+        "coverage-mutant-answer-on-an-unlearned-commit",
+        "coverage-mutant-ack-on-failed-reply",
+        "fe909145500e4d4512e531968558c47a23843313a614898cdca61a4565006ddb",
+        "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
+    ],
+    [
+        "coverage-mutant-hold-leaves-the-resident",
+        "coverage-mutant-fill-before-fenced",
+        "d7c1c81cffac220451970b056dc5852faea5a8ff19e830309480460d22255226",
         "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
     ],
 ];
@@ -647,14 +689,12 @@ fn the_replay_s_argv_names_its_test_and_its_case_text_binds_the_defaults() {
     assert_eq!(texts[1], ("case.qnt".into(), case.into()));
 }
 
-/// The declaration names one committed trace for each registered run whose recipe holds no `repeat`, in the runs'
-/// order and with the run's count of steps, 215 together.
 #[test]
 fn the_replay_declares_a_trace_for_each_run_with_its_steps() {
     let steps = [
-        16usize, 20, 16, 6, 4, 10, 12, 13, 16, 12, 19, 19, 17, 18, 17,
+        16usize, 20, 16, 6, 4, 10, 12, 13, 16, 12, 19, 19, 17, 18, 17, 20, 14,
     ];
-    assert_eq!(steps.iter().sum::<usize>(), 215);
+    assert_eq!(steps.iter().sum::<usize>(), 249);
     let replay = replay();
     let declared = DISPATCH.replay_steps(&replay).unwrap().unwrap();
     assert_eq!(declared, steps.map(Integer::from));
@@ -673,6 +713,8 @@ fn the_replay_declares_a_trace_for_each_run_with_its_steps() {
         "repeatRestsOnAcknowledgedWrite",
         "repeatBesideSuccessorsFences",
         "repeatRestsOnSuccessorsFenceWrite",
+        "answerWaitsForTheWriteThatCarriedIt",
+        "answersBehindTheWithdrawal",
     ];
     assert!(repeats.iter().all(|run| runs.contains(run)));
     let runs = runs.into_iter().filter(|run| !repeats.contains(run));

@@ -23,7 +23,7 @@ use crate::storage::volume_fixture::facts_for;
 use crate::storage::warm_cycle::{Captured, warmed};
 use crate::storage::{
     AttachError, AttachFacts, BufferArena, CommandToken, CompletionSink, DeviceGeometry,
-    DeviceRange, Disk, DmaRange, EngineBudget, IO_UNIT, QuiesceStatus, RefusalReason,
+    DeviceRange, Disk, DmaRange, EngineBudget, IO_UNIT, KeptBytes, QuiesceStatus, RefusalReason,
     ReservationCommand, ReservationLimits, ServingAuthority, SubmitRefusal, TickConfig,
     ValidatedBufferConfig, Volume,
 };
@@ -80,6 +80,8 @@ pub(crate) struct Values {
     /// `kept_tails` reports whether the host's plan configures kept tails for the volume's kind, regardless of the place count.
     #[serde(skip)]
     pub(crate) kept_tails: bool,
+    #[serde(skip)]
+    pub(crate) kept_bytes: KeptBytes,
 }
 
 fn is_unset(value: &bool) -> bool {
@@ -109,6 +111,7 @@ impl Values {
             gets: None,
             packets: None,
             kept_tails: false,
+            kept_bytes: KeptBytes::NONE,
         }
     }
 
@@ -275,6 +278,7 @@ impl Record {
                 gets: None,
                 packets: None,
                 kept_tails: false,
+                kept_bytes: KeptBytes::NONE,
             })
         };
         let values = read().map_err(|error: String| format!("{VARIABLE}: {error}"))?;
@@ -337,7 +341,7 @@ impl Record {
         let read_buffer_bytes = super::binding::read_buffer(kind, rated)?;
         let tick = super::binding::tick(kind, rated)?;
         let kept_tails = super::binding::keeps(kind, rated)?;
-        let row = crate::storage::AttachShape::named(kind);
+        let (best_fit, hold_full) = super::binding::fit(kind);
         Ok(record.map(|record| Self {
             parts: Some(super::binding::parts(kind)),
             tick,
@@ -346,8 +350,9 @@ impl Record {
                 write_buffers,
                 read_buffer_bytes,
                 kept_tails,
-                best_fit: row.is_some_and(|row| row.best_fit),
-                hold_full: row.is_some_and(|row| row.hold_full),
+                kept_bytes: super::binding::kept_bytes(kind, KeptBytes::NONE),
+                best_fit,
+                hold_full,
                 ..record.values
             },
             ..record
@@ -561,9 +566,7 @@ unsafe impl Disk for Dry {
         self.facts.as_ref()
     }
 
-    fn ring(&mut self) -> u32 {
-        0
-    }
+    super::binding::dry_ring!();
 }
 
 pub(crate) struct Planner {

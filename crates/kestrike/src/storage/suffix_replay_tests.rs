@@ -62,8 +62,9 @@
 //!   is held to the part the driver sealed under its LSN; its bytes are read once it is the front or lands. Where the
 //!   model has none pending, the log hands out a block only behind a split record's append. The replay keeps that
 //!   block, and the unit the log hands out for its LSN behind the `seal` must hold the same bytes.
-//! - Each unit of the region: the block that `delta::open` reads there, by its LSN, session and record, or the bytes
-//!   the image was made with where the model holds its empty block.
+//! - Each unit of the region: the block that `delta::open` reads there, by its LSN, session, command and record, or the
+//!   bytes the image was made with where the model holds its empty block. No run here holds a damaged block at a
+//!   compared state, and a flag set on a landed one fails its unit.
 //! - The payload units held for a removal: those whose newest removal's position `reusable` refuses against the
 //!   durable prefix, with no right outstanding and admission open. The driver pairs the unit with the position its
 //!   append returned; no slot is retired, so no slot's stored position is read.
@@ -151,7 +152,7 @@ use super::keyops_replay_tests::altered;
 use super::ledger::EngineBudget;
 use super::record::Crc32c;
 use super::recovery::checkpoint_tests::canonical;
-use super::recovery::delta::{self, Cause, PART_HEADER, Record, identity_of, room};
+use super::recovery::delta::{self, BlockHole, Cause, PART_HEADER, Record, identity_of, room};
 use super::recovery::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
 use super::recovery::suffix_tests::take;
 use super::recovery::{
@@ -276,7 +277,7 @@ pub(super) fn first_module() -> &'static [u8] {
 
 /// How the replay drives the log: as the table of the module doc says, or with the one departure a control makes.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Driver {
+enum Driver {
     Faithful,
     /// A `complete` step lands its block and makes no call of `written`.
     WrittenDropped,
@@ -381,10 +382,10 @@ impl Mutation {
 
 /// The model's `Suffix`: an earlier tenure's as the record keeps it.
 #[derive(Debug, Clone, Copy, serde::Deserialize)]
-pub(super) struct Earlier {
+struct Earlier {
     session: u64,
     start: u64,
-    pub(super) certified: u64,
+    certified: u64,
     end: u64,
 }
 
@@ -419,7 +420,7 @@ pub(super) struct State {
     named: bool,
     held: BTreeSet<u64>,
     phase: String,
-    ev: String,
+    pub(super) ev: String,
 }
 
 /// State `i` of `trace`, or the variable that is missing or outside its type.
@@ -453,7 +454,7 @@ impl State {
     }
 
     /// The suffixes that the stored record holds at this state: those of the model's chain, then the tenure's own.
-    fn suffixes(&self) -> (Vec<Suffix>, Suffix) {
+    pub(super) fn suffixes(&self) -> (Vec<Suffix>, Suffix) {
         let recorded = |suffix: &Earlier| Suffix {
             session: session_of(suffix.session),
             start: suffix.start,
@@ -567,9 +568,21 @@ pub(super) fn declared(trace: &Value, i: usize) -> Result<(&str, &str), String> 
         .ok_or_else(|| "recipe".into())
 }
 
-/// The session that model session `session` stands for: the first tenure's is [`SESSION`].
+/// The session that model session `session` stands for: the first tenure's is [`SESSION`]. One past the range of the
+/// sessions stands for the last of them, which no record holds.
 fn session_of(session: u64) -> u64 {
-    SESSION - 2 + session
+    (SESSION - 2).saturating_add(session)
+}
+
+/// Opens `bytes` with [`delta::open`] as a block of the LSN and session of the model's `block`.
+fn open_as<'a>(block: &Block, bytes: &'a mut [u8]) -> Result<delta::Decoded<'a>, BlockHole> {
+    let expected = delta::Block {
+        shard: shard(),
+        session: session_of(block.session),
+        lsn: block.lsn as u64,
+    };
+    let (crc, atomic) = (Crc32c::detect(), BlockWrite::Atomic);
+    delta::open(crc, atomic, expected, expected.session, bytes, Vec::new())
 }
 
 pub(super) fn replay_layout() -> Layout {
@@ -780,6 +793,7 @@ impl Replay {
         members.iter().map(entry).collect()
     }
 
+    /// The entry that the driver holds for model id `id`.
     pub(super) fn entry(&self, id: u64) -> Option<&CaptureEntry> {
         self.entries.get(&id)
     }
@@ -1095,6 +1109,7 @@ impl Replay {
             match &mut record {
                 Record::Insert(new) | Record::Replace { new, .. } => new.version += 1,
                 Record::Remove { identity, .. } => identity.version += 1,
+                Record::Move(moved) => moved.identity.version += 1,
             }
         }
         if let (Driver::AnotherLastExtent, Record::Insert(new) | Record::Replace { new, .. }) =
@@ -1124,7 +1139,7 @@ impl Replay {
                 if m.kind != Kind::Rem {
                     world.capture.joined(true);
                 }
-                self.observe(m, position);
+                self.observe(m, Some(position));
                 if matches!(self.driver, Driver::OpenDropped) {
                     world.log().close();
                 }
@@ -1150,10 +1165,16 @@ impl Replay {
         }
     }
 
-    /// Takes the record of `m`, which the log holds at `position`, into the driver's account and makes no call. `append`
-    /// ends in it, and so does a change whose storage appended the record itself.
-    pub(super) fn observe(&mut self, m: Mutation, position: u64) {
+    /// Takes the record of `m`, which the log holds, into the driver's account and makes no call. `append` ends in it, and
+    /// so does a change whose storage appended the record itself. `position` is the one that the payload unit of a removed
+    /// entry waits for.
+    ///
+    /// # Panics
+    ///
+    /// Where a record that removes an entry comes with no position.
+    pub(super) fn observe(&mut self, m: Mutation, position: Option<u64>) {
         if m.kind != Kind::Ins {
+            let position = position.expect("the position of a removal");
             self.removals.insert(m.old_unit, position);
             self.members.remove(&m.old);
         }
@@ -1225,22 +1246,7 @@ impl Replay {
             (true, 0) => (2, &body[..FIRST_PART]),
             (true, _) => (2, &body[FIRST_PART..]),
         };
-        let expected = delta::Block {
-            shard: shard(),
-            session: session_of(block.session),
-            lsn: block.lsn as u64,
-        };
-        let (crc, mut bytes) = (Crc32c::detect(), bytes.to_vec());
-        let atomic = BlockWrite::Atomic;
-        let parts = delta::open(
-            crc,
-            atomic,
-            expected,
-            expected.session,
-            &mut bytes,
-            Vec::new(),
-        );
-        match parts.as_deref() {
+        match open_as(block, &mut bytes.to_vec()).as_deref() {
             Ok([(head, read)]) => {
                 (head.kind, head.seq, head.index, head.count, *read)
                     == (kind, part.seq, part.index, count, body)
@@ -1306,6 +1312,11 @@ impl Replay {
         {
             return Err("early block".into());
         }
+        self.parts_stand(st)
+    }
+
+    /// Holds each pending block of the model state `st` to the part that the driver sealed under its LSN.
+    fn parts_stand(&self, st: &State) -> Result<(), String> {
         let sealed = |block: &Block| block.session == st.session && self.part(block).is_some();
         match st.pending.iter().all(sealed) {
             true => Ok(()),
@@ -1353,10 +1364,16 @@ impl Replay {
         if blocks != st.pending.len() + uncounted {
             return Err("pending blocks".into());
         }
-        if !landed {
+        if landed {
+            if self.offered(log)?.is_some() {
+                return Err("outstanding write".into());
+            }
+        } else if self.units.is_some() {
+            // The storage's volume writes this log. A block taken here and handed back as failed would make the volume's
+            // first write of it a resend. The block's bytes are read on the medium once it lands, or by `drained`.
+            self.parts_stand(st)?;
+        } else {
             self.front(log, st)?;
-        } else if self.offered(log)?.is_some() {
-            return Err("outstanding write".into());
         }
         let durable = log.durable();
         self.landed_units(world, st)?;
@@ -1371,7 +1388,8 @@ impl Replay {
         Ok(())
     }
 
-    /// Compares each unit of the region with the block that the model state `st` holds there.
+    /// Compares each unit of the region with the block that the model state `st` holds there. The unit of a block that
+    /// the model marks damaged fails its payload checksum behind a header of the block's own LSN and session.
     pub(super) fn landed_units(&self, world: &mut World<'_>, st: &State) -> Result<(), String> {
         let first = world.units() - BLOCKS;
         if st.region.len() as u64 != BLOCKS {
@@ -1381,10 +1399,19 @@ impl Replay {
             let unit = world.unit(first + at);
             let agrees = match st.region.get(&at.to_string()) {
                 Some(block) if block.lsn < 0 => {
-                    (block.lsn, block.session, block.recs.is_empty()) == (-1, 0, true)
+                    let sentinel = (block.lsn, block.session, block.damaged, block.command);
+                    sentinel == (-1, 0, false, -1)
+                        && block.recs.is_empty()
                         && unit.iter().all(|&byte| byte == UNWRITTEN)
                 }
-                Some(block) => self.reads(block, unit),
+                Some(block) if block.damaged => {
+                    let hole = open_as(block, &mut unit.to_vec()).err();
+                    self.part(block).is_some() && hole == Some(BlockHole::Chunk)
+                }
+                Some(block) => {
+                    let command = delta::command(block.lsn as u64, unit);
+                    self.reads(block, unit) && command as i64 == block.command
+                }
                 None => false,
             };
             if !agrees {
@@ -1395,7 +1422,8 @@ impl Replay {
     }
 
     /// Compares the store's record, the checkpoint it names, the floor a publish handed the log and the tenure's phase
-    /// with the model state `st`. The log is closed exactly where the model lost the tenure.
+    /// with the model state `st`. The phase is `serving` where the world's log is open. Behind a loss the caller's world
+    /// holds a log that never opened, so `lost` stands there against the caller's word and no answer of a storage.
     pub(super) fn stored(&self, world: &mut World<'_>, st: &State) -> Result<(), String> {
         let record = *read(world.client).value();
         let (chain, own) = st.suffixes();
@@ -1404,9 +1432,8 @@ impl Replay {
             true => "serving",
             false => "lost",
         };
+        self.named_checkpoint(world, st)?;
         for (component, agrees) in [
-            ("stored cut", record.cut == st.cut),
-            ("stored name", record.checkpoint.is_some() == st.named),
             (
                 "stored suffix",
                 suffixes.map(|(last, _)| *last) == Some(own),
@@ -1420,6 +1447,19 @@ impl Replay {
             if !agrees {
                 return Err(component.into());
             }
+        }
+        Ok(())
+    }
+
+    /// Compares the cut of the store's record, the checkpoint it names and the floor a publish handed the log with the
+    /// model state `st`.
+    pub(super) fn named_checkpoint(&self, world: &mut World<'_>, st: &State) -> Result<(), String> {
+        let record = *read(world.client).value();
+        if record.cut != st.cut {
+            return Err("stored cut".into());
+        }
+        if record.checkpoint.is_some() != st.named {
+            return Err("stored name".into());
         }
         // The record names a checkpoint at every driven state, and what follows reads its slot.
         let named = record.checkpoint.ok_or("unnamed record")?;
@@ -1441,7 +1481,7 @@ impl Replay {
     /// Reads what the last driven state `st` leaves unread in the log: each block still pending, then the open record
     /// in the block that a seal gives it, each compared as [`front`](Self::front) does. The world ends here, so no
     /// acknowledgment and no seal among these calls is a step of the model.
-    fn drained(&mut self, world: &mut World<'_>, mut st: State) -> Result<(), String> {
+    pub(super) fn drained(&mut self, world: &mut World<'_>, mut st: State) -> Result<(), String> {
         if let Some(lsn) = self.landed.take() {
             world.log().written(lsn as u64);
         }
@@ -1775,7 +1815,10 @@ fn a_driver_that_departs_from_the_model_and_a_log_under_a_wider_limit_fail_at_th
 #[test]
 fn an_altered_suffix_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(&str, &str, Edit); 64] = [
+    let rows: [(&str, &str, Edit); 65] = [
+        ("tombLost", "state 3: region unit 0", |trace| {
+            region(trace, 3, 0)["damaged"] = true.into();
+        }),
         ("tombLost", "state 0: event", |trace| {
             *var(trace, 0, "ev") = "fill".into();
         }),

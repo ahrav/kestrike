@@ -76,7 +76,7 @@
 //!   unit of a written slot are not compared.
 //! - The model's record of each payload, row and tombstone write that a unit holds or a removal names, and the cut of
 //!   each written slot, by the LSN its pass sealed and its two row writes.
-//! - The coverage pages, which are empty and unsaturated: no step acknowledges an invalidation.
+//! - The coverage pages, which are empty and unsaturated: no step commits or acknowledges an invalidation.
 //! - The phase, by who stands and, once a `World` stands, by whether the record's owner holds the shared reservation.
 //! - The damaged units, by the `World`'s damage rows with no repair behind them. Ahead of a `World` there is none.
 //!
@@ -274,6 +274,7 @@ struct State {
     tombs: BTreeSet<i64>,
     pend_tomb: BTreeSet<i64>,
     acked: BTreeSet<i64>,
+    covered: BTreeSet<i64>,
     phase: String,
     recovered: BTreeSet<i64>,
     lost: BTreeSet<i64>,
@@ -284,11 +285,22 @@ struct State {
 }
 
 impl State {
-    /// State `state` of a trace, or the member that is missing or outside its type. It refuses a state whose `live` or
-    /// `img` leaves out a key or unit of the model or names another, or whose free or quarantined units do.
+    /// State `state` of a trace, or the member that is missing or outside its type or is a map that holds a key twice.
+    /// It refuses a state whose `live` or `img` leaves out a key or unit of the model or names another, or whose free or
+    /// quarantined units do.
     fn read(state: &Value) -> Result<Self, String> {
         let st = itf::from_value(state[ST].clone());
         let st: Self = st.map_err(|error| format!("model state: {error}"))?;
+        for (map, keys) in [
+            ("img", st.img.len()),
+            ("meta", st.meta.len()),
+            ("live", st.live.len()),
+            ("cuts", st.cuts.len()),
+        ] {
+            if state[ST][map]["#map"].as_array().map(Vec::len) != Some(keys) {
+                return Err(format!("model state: {map} holds a key twice"));
+            }
+        }
         let units = 0..rows(SLOTS)[0] + BLOCKS as i64;
         let total = st.live.keys().copied().eq(KEYS) && st.img.keys().copied().eq(units.clone());
         let named = st.free.union(&st.quar).all(|unit| units.contains(unit));
@@ -790,7 +802,10 @@ impl<'s> Replay<'s> {
             let page = page(&self.records, at);
             !page.saturated && page.entries.is_empty()
         });
-        holds("coverage pages", empty && st.acked.is_empty())?;
+        holds(
+            "coverage pages",
+            empty && st.acked.is_empty() && st.covered.is_empty(),
+        )?;
         self.tombs_agree(st)
     }
 
@@ -1312,7 +1327,7 @@ fn a_load_under_a_standing_defect_fails_at_the_recover() {
 #[test]
 fn an_altered_preserve_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(&str, &str, Edit); 82] = [
+    let rows: [(&str, &str, Edit); 83] = [
         ("warmTakeover", "state 1: resident slots", |trace| {
             *at(trace, 1, ("live", 0)) = int(0);
         }),
@@ -1473,6 +1488,9 @@ fn an_altered_preserve_trace_fails_at_the_state_it_changes() {
         ("warmTakeover", "state 1: coverage pages", |trace| {
             *st(trace, 1, "acked") = set(&[1]);
         }),
+        ("warmTakeover", "state 1: coverage pages", |trace| {
+            *st(trace, 1, "covered") = set(&[1]);
+        }),
         ("faultLocal", "state 6: unit 1", |trace| {
             *at(trace, 6, ("img", 1)) = int(2);
         }),
@@ -1596,16 +1614,16 @@ fn an_altered_preserve_trace_fails_at_the_state_it_changes() {
 
 /// A trace of another model text, one whose states are not one more than its recorded steps or its recipe's entries, one
 /// of another length than its run's, and one that records another action than its recipe's, also behind the loss, are
-/// refused by name, as is an entry whose arguments do not read or name a key the model lacks. A recipe
-/// entry that names its recorded action with another key, Publish, tombstone or unit of the model reaches the driver and
-/// fails at that step.
+/// refused by name, as is an entry whose arguments do not read or name a key the model lacks and a state whose map
+/// holds a key twice. A recipe entry that names its recorded action with another key, Publish, tombstone or unit of the
+/// model reaches the driver and fails at that step.
 #[test]
 fn a_preserve_trace_of_another_model_text_step_count_or_recipe_is_refused() {
     fn recipe(trace: &mut Value, at: usize) -> &mut Value {
         &mut trace["#meta"]["preserve"]["recipe"][at]
     }
     type Edit = fn(&mut Value);
-    let rows: [(&str, Edit); 14] = [
+    let rows: [(&str, Edit); 15] = [
         ("fixture model digest", |trace| {
             trace["#meta"]["preserve"]["model_sha256"] = "stale".into();
         }),
@@ -1642,6 +1660,10 @@ fn a_preserve_trace_of_another_model_text_step_count_or_recipe_is_refused() {
         }),
         ("state 1: recipe", |trace| {
             *recipe(trace, 0) = "fill(256)".into();
+        }),
+        ("state 1: model state: live holds a key twice", |trace| {
+            let rows = st(trace, 1, "live")["#map"].as_array_mut().unwrap();
+            rows.push(rows[0].clone());
         }),
         ("state 3: recipe", |trace| {
             *recipe(trace, 2) = "capture(0)".into();

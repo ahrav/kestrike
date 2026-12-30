@@ -591,8 +591,9 @@ impl PoolRule {
 /// The role's stage with the page-edge check behind its own check: over the
 /// verified registration and ahead of the receive view, the pools and the
 /// port's start, so a wrong translation at a page edge fails the case while
-/// the device holds no descriptor.
-struct Edges<'c, C>(&'c mut C);
+/// the device holds no descriptor. Each member of the role's stage, its
+/// claim among them, answers through the wrapper as it does without it.
+pub(crate) struct Edges<'c, C>(pub(crate) &'c mut C);
 
 impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
     type Error = C::Error;
@@ -600,6 +601,13 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
     /// The role is the wrapped stage's: the page-edge check brings no device.
     fn brings_device(&self) -> bool {
         self.0.brings_device()
+    }
+
+    /// The claim is the wrapped stage's, and so is its refusal: the bring-up
+    /// asks it behind the inventory's check and ahead of every acquisition,
+    /// the environment's stage among them.
+    fn claim(&mut self) -> Result<(), C::Error> {
+        self.0.claim()
     }
 
     fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), C::Error> {

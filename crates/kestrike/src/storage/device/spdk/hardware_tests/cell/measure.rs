@@ -82,11 +82,19 @@ pub(crate) fn load_figures(text: &str) -> Option<String> {
         .then(|| figures.join(" "))
 }
 
-/// `opened` returns the regular file at `path`, opened for reading, and `None` for any other entry. It takes the entry through [`state::unfollowed`], by the directory ahead of the path's last name and that name: the entry is pinned with no link followed at its last name and nothing opened for data, its type is read on the pin, and a regular file is opened through the pin's descriptor path and handed on only where its device and inode are the pin's. An open for data of a device node runs its driver, and one of a FIFO releases a writer that waits on it or waits for one itself, so no entry is opened for data ahead of the read of its type. For an entry of another type that helper hands on the pin, which `opened` refuses by its own read of the type. A last name that is not UTF-8 reads as no entry.
-fn opened(path: &Path) -> Option<File> {
-    let (dir, name) = (path.parent()?, path.file_name()?.to_str()?);
-    let file = state::unfollowed(dir, name).ok()??;
-    file.metadata().ok()?.is_file().then_some(file)
+/// `opened` returns the regular file at `path`, opened for reading, `Ok(None)` where no entry stands at the path's last name, and an error for any other entry. It takes the entry through [`state::unfollowed`], by the directory ahead of the path's last name and that name: the entry is pinned with no link followed at its last name and nothing opened for data, its type is read on the pin, and a regular file is opened through the pin's descriptor path and handed on only where its device and inode are the pin's. An open for data of a device node runs its driver, and one of a FIFO releases a writer that waits on it or waits for one itself, so no entry is opened for data ahead of the read of its type. For an entry of another type that helper hands on the pin, which `opened` refuses by its own read of the type. A path with no directory ahead of its last name, or whose last name is not UTF-8, is an error.
+fn opened(path: &Path) -> io::Result<Option<File>> {
+    let name = path.file_name().and_then(|name| name.to_str());
+    let Some((dir, name)) = path.parent().zip(name) else {
+        return Err(io::Error::other("the path names no entry"));
+    };
+    let Some(file) = state::unfollowed(dir, name)? else {
+        return Ok(None);
+    };
+    match file.metadata()?.is_file() {
+        true => Ok(Some(file)),
+        false => Err(io::Error::other("the entry is no regular file")),
+    }
 }
 
 fn within(file: File, limit: usize) -> Option<Vec<u8>> {
@@ -99,7 +107,7 @@ fn within(file: File, limit: usize) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 fn bounded(path: &Path, limit: usize) -> Option<Vec<u8>> {
-    within(opened(path)?, limit)
+    within(opened(path).ok()??, limit)
 }
 
 /// `mount` returns the mount id of `file` and whether `file` is the root of that mount. A call that returns 0 and wrote no record reads as one that gave no mount id.
@@ -140,6 +148,16 @@ fn base(root: &Path, own: libc::c_long) -> Option<(File, u64)> {
 }
 
 fn shown(root: &Path, own: libc::c_long, path: &Path, limit: usize) -> Option<Vec<u8>> {
+    shown_or_absent(root, own, path, limit).ok().flatten()
+}
+
+/// `shown_or_absent` is one checked read of the entry at `path` under `root`, with its three answers kept apart. `Ok(Some)` holds the bytes of a regular file that stands on the mount of `root`, `limit` of them at most. `Ok(None)` is an absent entry: no entry stands at the path's last name in the directory the path leads to, so a caller that needs the kernel's own absence hands a path through a directory it holds by [`held_directory`]. Every other outcome is an error: a root that [`base`] does not admit, a link at the last name, an entry of another type, an entry on another mount than the root's, and a file past `limit` or one that does not read. The steps are [`opened`]'s and the comparison of the two mounts, with the root held across it.
+pub(crate) fn shown_or_absent(
+    root: &Path,
+    own: libc::c_long,
+    path: &Path,
+    limit: usize,
+) -> io::Result<Option<Vec<u8>>> {
     shown_where(root, own, path, limit, |_| true)
 }
 
@@ -149,13 +167,18 @@ fn shown_where(
     path: &Path,
     limit: usize,
     admits: impl FnOnce(&File) -> bool,
-) -> Option<Vec<u8>> {
-    let (_held, base) = base(root, own)?;
-    let file = opened(path)?;
-    if mount(&file)?.0 != base || !admits(&file) {
-        return None;
+) -> io::Result<Option<Vec<u8>>> {
+    let unshown = |why: &str| io::Error::other(why.to_owned());
+    let (_held, base) = base(root, own).ok_or_else(|| unshown("the root shows no mount"))?;
+    let Some(file) = opened(path)? else {
+        return Ok(None);
+    };
+    if mount(&file).map(|(id, _)| id) != Some(base) || !admits(&file) {
+        return Err(unshown("the entry is on another mount than its root"));
     }
-    within(file, limit)
+    let read = within(file, limit);
+    read.map(Some)
+        .ok_or_else(|| unshown("the entry is past its bound or did not read"))
 }
 
 pub(crate) fn shown_directory(sys: &Path, dir: &Path) -> io::Result<()> {
@@ -163,9 +186,14 @@ pub(crate) fn shown_directory(sys: &Path, dir: &Path) -> io::Result<()> {
 }
 
 fn sys_directory(sys: &Path, dir: &Path) -> io::Result<File> {
+    held_directory(sys, libc::SYSFS_MAGIC, dir)
+}
+
+/// `held_directory` returns the directory at `dir`, opened with no link followed at its last name, where it stands on the mount of `root`, a root that [`base`] admits for the file system type `own`. A name looked up through the returned descriptor is looked up in that directory, whatever `dir` names later, so a name that is missing there is missing from a directory of the root's mount.
+pub(crate) fn held_directory(root: &Path, own: libc::c_long, dir: &Path) -> io::Result<File> {
     let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
     let opened = (OpenOptions::new().read(true).custom_flags(flags)).open(dir)?;
-    let found = base(sys, libc::SYSFS_MAGIC).zip(mount(&opened));
+    let found = base(root, own).zip(mount(&opened));
     match found.is_some_and(|((_held, base), (id, _))| base == id) {
         true => Ok(opened),
         false => Err(io::Error::other("the directory is on another mount")),
@@ -3141,6 +3169,7 @@ pub(crate) fn checked_over(
         Some(bytes) => Some(Record::budgeted(record, concurrency, bytes)),
         None => record,
     };
+    let mut owners = (0, 0);
     plan.shape.record = budgeted(None, plan.shape.concurrency);
     let stating = match budget {
         Some(_) => "KESTRIKE_CELL_ENGINE_BYTES, KESTRIKE_CELL_WORKLOAD",
@@ -3150,7 +3179,7 @@ pub(crate) fn checked_over(
     workload.held(&plan.shape)?;
     binding::head_form! {
         if arena == Arena::Cell {
-            super::counted::owner_planned(var, (&plan, inputs.bytes, &workload.kind))?;
+            owners = super::counted::owner_planned(var, (&plan, inputs.bytes, &workload.kind))?;
         }
     }
     // A stated rate is judged here whether or not a shape record is named, under the reservation limits the
@@ -3229,7 +3258,11 @@ pub(crate) fn checked_over(
     let read = inputs.shape.as_ref().and(plan.shape.record.as_ref());
     let shape = read.map(Record::json);
     let step = inputs.step.map(taken).transpose()?;
-    let hugepages = hugepaged(inputs.hugepages, arena.pools(&plan.shape), free_pages)?;
+    let hugepages = hugepaged(
+        inputs.hugepages,
+        (arena.pools(&plan.shape), owners),
+        free_pages,
+    )?;
     Ok(Checked {
         inputs,
         workload,
@@ -3334,7 +3367,7 @@ fn free_pages(count: &Path) -> Option<u64> {
 /// `free_pages_of` reads `count` only through a sysfs descriptor on the same mount as `sys`.
 pub(crate) fn free_pages_of(sys: &Path, count: &Path) -> Option<u64> {
     let sysfs = |file: &File| on(file, libc::SYSFS_MAGIC);
-    let bytes = shown_where(sys, libc::SYSFS_MAGIC, count, ATTRIBUTE_BYTES, sysfs)?;
+    let bytes = shown_where(sys, libc::SYSFS_MAGIC, count, ATTRIBUTE_BYTES, sysfs).ok()??;
     let count = String::from_utf8(bytes).ok()?;
     let count = count.trim();
     let canonical = count == "0" || !count.starts_with('0');
@@ -3342,10 +3375,13 @@ pub(crate) fn free_pages_of(sys: &Path, count: &Path) -> Option<u64> {
     (canonical && digits).then(|| count.parse().ok()).flatten()
 }
 
-/// All counts use 2 MiB pages. The rounded-up arena page count must fit both `share` and the combined free count on the configured pool nodes. The host-wide free count must cover `share`. The returned `free` field reports the host-wide count. Arena bring-up binds the backing to the configured pool nodes and fails if any page lands on another node.
+/// All counts use 2 MiB pages. The rounded-up arena page count and `owners`, the pages of the owners' arenas, must together fit `share`. The arena's pages and `near`, those of the owners' on the same nodes, must fit the combined free count on the configured pool nodes. The host-wide free count must cover `share`. The returned `free` field reports the host-wide count. Arena bring-up binds the backing to the configured pool nodes and fails if any page lands on another node.
 pub(crate) fn hugepaged(
     share: Option<u64>,
-    pools: Result<crate::storage::ValidatedBufferConfig, String>,
+    (pools, (owners, near)): (
+        Result<crate::storage::ValidatedBufferConfig, String>,
+        (u64, u64),
+    ),
     free: impl Fn(&Path) -> Option<u64>,
 ) -> Result<Option<serde_json::Value>, String> {
     let Some(share) = share else {
@@ -3353,9 +3389,16 @@ pub(crate) fn hugepaged(
     };
     let pools = pools.map_err(|why| format!("hugepages: {why}"))?;
     let arena = arena_pages(&pools);
-    if arena > share {
+    let (all, takes) = match owners {
+        0 => (arena, "the arena takes"),
+        owners => (
+            arena.saturating_add(owners),
+            "the command's arena and its owners' take",
+        ),
+    };
+    if all > share {
         return Err(format!(
-            "hugepages: the arena takes {arena} pages of 2 MiB, above the share of {share}"
+            "hugepages: {takes} {all} pages of 2 MiB, above the share of {share}"
         ));
     }
     let unread = "hugepages: the count of free pages of 2 MiB is unread";
@@ -3374,9 +3417,16 @@ pub(crate) fn hugepaged(
         bound = bound.saturating_add(free);
         named.push(node.to_string());
     }
-    if bound < arena {
+    let (all, take) = match near {
+        0 => (arena, "the arena takes"),
+        near => (
+            arena.saturating_add(near),
+            "the command's arena and its owner's take",
+        ),
+    };
+    if bound < all {
         return Err(format!(
-            "hugepages: {bound} free pages of 2 MiB on the arena's nodes ({}), fewer than the {arena} the arena takes",
+            "hugepages: {bound} free pages of 2 MiB on the arena's nodes ({}), fewer than the {all} {take}",
             named.join(",")
         ));
     }

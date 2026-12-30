@@ -525,6 +525,12 @@ fn records(
                 };
                 let payload = limits.payload_start..limits.payload_end;
                 let (removed, inserted) = match record {
+                    Record::Move(moved) => {
+                        let outside = !payload.contains(&moved.to);
+                        let hole = (BlockHole::Content, true, Some(start));
+                        failed = failed.or(outside.then_some(hole));
+                        continue;
+                    }
                     Record::Insert(entry) => (None, Some(entry)),
                     Record::Remove { identity, .. } => (Some(identity), None),
                     Record::Replace { old, new, .. } => (Some(old), Some(new)),

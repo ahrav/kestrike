@@ -883,11 +883,11 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
     assert_eq!(record(&setup, "cell-gated.1"), start);
     assert_eq!(record(&setup, "cell-open.1"), open);
     let expected = serde_json::json!({
-        "form": 2, "run": "simulated", "cycle": 1, "ordinal": 1, "owner": "gated",
+        "form": 3, "run": "simulated", "cycle": 1, "ordinal": 1, "owner": "gated",
         "why": super::owner::WHY, "checkpoint_named": false,
         "seeded": ["page-1-0", "shard-1", "volume-vol-0123456789abcdef0"],
         "played": ["attachment-listing"], "first_publish": start["first_publish"],
-        "seed": SEED, "keys": KEYS, "queue": null,
+        "seed": SEED, "keys": KEYS, "queue": null, "ceiling_ns": 1_000_000, "recovery": null,
     });
     assert_eq!(start, expected);
     let turn = start["first_publish"]["turn_us"].as_u64();
@@ -912,6 +912,11 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
     assert_eq!((rig.stops, drivers.get(), rig.attached()), (2, 2, false));
     assert_eq!(second.installed, 0);
     let (start, open) = at_open.borrow()[1].clone();
+    assert_eq!(
+        start["recovery"],
+        serde_json::json!({"installed": 0, "omitted": 0, "replayed": 0}),
+        "a warm restart behind a tenure with no act"
+    );
     assert_eq!(
         (&start["checkpoint_named"], &start["seeded"]),
         (&true.into(), &serde_json::json!([]))
@@ -1162,6 +1167,11 @@ fn a_restart_over_a_record_that_names_no_checkpoint_states_the_open_as_its_first
     );
     assert_eq!(start["first_publish"]["cause"], "cold-open", "{start}");
     assert!(start["first_publish"]["turn_us"].is_u64(), "{start}");
+    assert_eq!(
+        start.get("recovery"),
+        Some(&serde_json::Value::Null),
+        "{start}"
+    );
 }
 
 fn refused_with_no_driver(setup: &Setup, run: Run<'_>, code: &str) -> Tenured {
@@ -1574,7 +1584,7 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
                   let(stated,_)=queued(json!({}),granted(capped.attach_facts()));\
                   *scope.queue.lock().unwrap_or_else(PoisonError::into_inner)=stated[\"\"].clone();\
                   letcapped=inside.borrow_mut().wrap(capped,pair);\
-                  Ok((Relayed::tapped(capped,tap),pair,attacher))}";
+                  Ok((Relayed::tapped(capped,tap,Rc::clone(&replayed)),pair,attacher,))}";
     assert_eq!(connect.matches(handed).count(), 1, "{connect}");
     // A restart over a device that one host reaches takes its driver from the adapter's `restart`, with the
     // record the connect read, the reach the incarnation's read named and the entry the fencer kept.
@@ -5753,9 +5763,7 @@ fn a_clock_that_fails_ahead_of_recovery_ends_clock_with_no_bump_and_no_driver() 
     );
 }
 
-/// The reading a tenure validates ahead of its recovery is the recovery's start: the incarnation takes no reading
-/// of its own between that one and its sequence. Of the clock's readings the first two, the preflight's and the
-/// recovery's entry, come ahead of the driver's start, and the third finds the driver started.
+/// The driver starts between the third and fourth clock readings.
 #[test]
 fn the_recovery_starts_at_its_entry_reading_and_the_next_reading_finds_the_driver_started() {
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -5773,7 +5781,7 @@ fn the_recovery_starts_at_its_entry_reading_and_the_next_reading_finds_the_drive
     let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
     assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
     let seen = seen.borrow();
-    assert_eq!(seen[..3], [0, 0, 1], "{seen:?}");
+    assert_eq!(seen[..4], [0, 0, 0, 1], "{seen:?}");
 }
 
 /// A waiting role takes no reading of the turn clock behind the recovery's entry reading: with a clock that

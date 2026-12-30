@@ -49,6 +49,10 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/tools/lane_probe/command.rs", "probe"),
     ("src/tools/suite_with_selection/calls.rs", "cargo"),
     ("src/tools/suite_with_selection/mod.rs", "architecture"),
+    // `started` starts `pkg-config` through the standard library's own start, in an emptied
+    // environment that holds the caller's `PATH` and the two search path variables, so the
+    // standard library searches that `PATH` for the bare program name.
+    ("src/tools/native_install/reader.rs", "started"),
     // These register `exec_last` last, behind a hook of their own where they have one.
     ("src/bounded_start.rs", "spawned"),
     ("src/chaos_harness/judging.rs", "started"),
