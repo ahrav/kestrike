@@ -6,6 +6,8 @@
 
 use core::fmt;
 
+use crate::storage::AttachShape;
+
 /// The 128-bit extended host identifier of one attachment. The fresh path draws it unless a valid local record of the same binding and key incarnation has landed, and every later run and restart of the attachment uses the recorded value while that record decodes. The all-zero value refuses, because the device reports it for a controller with no identifier.
 /// `VolumeRecord::enroll` keeps the host IDs of a volume record's enrolled pairs distinct.
 /// The 8-byte alignment pads a Report [`Registrant`](super::evidence::Registrant) to 32 bytes, four whole 8-byte words.
@@ -144,7 +146,7 @@ pub fn is_az(name: &str) -> bool {
 /// Number of lowercase hexadecimal digits after `vol-` in a split range's drive name.
 pub const DRIVE_DIGITS: usize = 15;
 
-/// One range of a drive split into `count` equal ranges: `count` is 2 to 4 and `index` is below it.
+/// One range of a drive split into `count` equal ranges: `count` is 2 to [`Split::MOST`] and `index` is below it.
 ///
 /// A range name starts with `vol-` and [`DRIVE_DIGITS`] lowercase hexadecimal digits, followed by `count` and
 /// `index` as one decimal digit each.
@@ -155,8 +157,10 @@ pub struct Split {
 }
 
 impl Split {
+    pub const MOST: u8 = AttachShape::NVME_OWNERS;
+
     pub fn new(count: u8, index: u8) -> Option<Self> {
-        ((2..=4).contains(&count) && index < count).then_some(Self { count, index })
+        ((2..=Self::MOST).contains(&count) && index < count).then_some(Self { count, index })
     }
 
     pub fn count(self) -> u8 {

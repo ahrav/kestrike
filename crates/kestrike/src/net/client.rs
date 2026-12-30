@@ -825,15 +825,15 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
 
     /// The request ID carried by upload `id`'s frames; `id` is the
     /// request-table handle.
-    #[cfg(test)]
-    pub(super) fn put_wire(&self, id: RequestId) -> Option<u64> {
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn put_wire(&self, id: RequestId) -> Option<u64> {
         self.requests.upload(id).map(|upload| upload.wire())
     }
 
     /// The request ID carried by GET `id`'s frames; `id` is the
     /// request-table handle.
-    #[cfg(test)]
-    pub(super) fn get_wire(&self, id: RequestId) -> Option<u64> {
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn get_wire(&self, id: RequestId) -> Option<u64> {
         self.requests.fetch(id).map(|fetch| fetch.wire())
     }
 

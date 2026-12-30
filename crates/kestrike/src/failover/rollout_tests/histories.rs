@@ -7,6 +7,7 @@ use super::gate::tick;
 use super::rules::handoff;
 use super::*;
 use crate::failover::report::Restart;
+use crate::failover::sim::on_threads;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -563,7 +564,8 @@ fn every_generated_history_of_one_handoff_meets_the_judge_s_four_questions() {
         }
         count += walk(&run, 3, &mut found);
     }
-    found.extend((0..20_000).filter_map(|seed| drawn(seed, 12).err()));
+    let ends = on_threads(20_000, |seed| drawn(seed as u64, 12).err());
+    found.extend(ends.into_iter().flatten());
     found.sort_by_key(|line| line.len());
     assert!(
         found.is_empty(),

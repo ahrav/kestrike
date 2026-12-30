@@ -1153,6 +1153,14 @@ fn outside_the_start_form(path: &str) -> bool {
             | "holds_tests/gone.rs"
             | "owner_tests/reach.rs"
             | "replace_tests/act.rs"
+            | "counted.rs"
+            | "lent.rs"
+            | "owners.rs"
+            | "owners_tests.rs"
+            | "shipped.rs"
+            | "shipped_tests.rs"
+            | "shipped_ebs_tests.rs"
+            | "shipped_hdd_tests.rs"
     ) || path.starts_with("binding/")
 }
 

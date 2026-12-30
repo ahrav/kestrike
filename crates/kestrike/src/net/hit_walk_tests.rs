@@ -80,7 +80,7 @@ fn taken(
         endpoint: ENDPOINT,
         session: |_: ReadOp| session,
     };
-    lent.handed(OP, range.clone(), note, result);
+    lent.handed(OP, range.clone(), note, result, None);
     let taken = walks.take(OP, &(range.start..upto), session);
     Taken {
         crcs: taken.body_crcs.to_vec(),
@@ -202,6 +202,39 @@ fn the_join_of_a_read_s_two_commands_hands_no_digest_for_the_fragment_the_second
 }
 
 #[test]
+fn two_results_of_one_read_handed_ahead_of_both_takes_each_keep_their_own_fragments() {
+    let keys = keys();
+    let bytes = payload(8 * 8192, 36);
+    let len = bytes.len() as u64;
+    let half = 4 * 8192;
+    let note = noted(Some(SESSION));
+    let mut walk = ThreadWalk::new(Crc32c::detect());
+    let pieces = chunks(len, 0, 0..8);
+    let first = folded(&mut walk, &keys, Some(&note), &bytes, &pieces[..4]);
+    let second = folded(&mut walk, &keys, Some(&note), &bytes, &pieces[4..]);
+    let mut walks = Walks::new(Crc32c::detect(), 4, 17);
+    let mut budget = crate::storage::EngineBudget::new(1 << 20);
+    walks.hold_behind(&mut budget).expect("a row of results");
+    let ring = ring();
+    let mut lent = Lent {
+        walks: &mut walks,
+        ring: &ring,
+        endpoint: ENDPOINT,
+        session: |_: ReadOp| Some(SESSION),
+    };
+    lent.handed(OP, 0..half, &note, &first, None);
+    lent.handed(OP, half..len, &note, &second, None);
+    for (range, fragments) in [(0..half, 0..4), (half..len, 4..8)] {
+        let taken = walks.take(OP, &range, Some(SESSION));
+        assert_eq!(taken.whole, 0b1111, "{range:?}");
+        assert_eq!(taken.digests, digests(&keys.hash, &bytes, fragments));
+        assert_eq!(taken.body_crcs, expected(&bytes, &range, range.end));
+    }
+    let again = walks.take(OP, &(half..len), Some(SESSION));
+    assert_eq!((again.whole, again.body_crcs.len()), (0, 0), "taken once");
+}
+
+#[test]
 fn a_result_hands_no_digest_to_another_session_under_another_epoch_or_without_a_session() {
     let bytes = payload(40_000, 33);
     let len = bytes.len() as u64;
@@ -292,4 +325,145 @@ fn a_take_short_of_the_command_hands_the_fragments_that_end_within_it_and_a_long
         [u64::MAX; crate::storage::RESULT_WORDS],
         "no note, no result"
     );
+}
+
+fn cut_folded(
+    keys: [&Keys; 2],
+    note: &HitNote,
+    bytes: &[u8],
+    pieces: &[Range<u64>],
+    cut: u64,
+) -> [HitResult; 2] {
+    let head: Vec<_> = (pieces.iter())
+        .filter(|piece| piece.start < cut)
+        .map(|piece| piece.start..piece.end.min(cut))
+        .collect();
+    let rest: Vec<_> = (pieces.iter())
+        .filter(|piece| piece.end > cut)
+        .map(|piece| piece.start.max(cut)..piece.end)
+        .collect();
+    let crc = Crc32c::detect();
+    let half = |keys, half: &[_]| folded(&mut ThreadWalk::new(crc), keys, Some(note), bytes, half);
+    [half(keys[0], &head), half(keys[1], &rest)]
+}
+
+#[test]
+fn the_results_of_two_cut_commands_hand_each_fragment_as_one_thread_s_walks_do() {
+    let (current, bytes) = (keys(), payload(241_011, 37));
+    let stale = Keys {
+        epoch: ring().epoch() + 1,
+        ..keys()
+    };
+    let (len, header) = (bytes.len() as u64, 148);
+    let edge = 16 * 8192 - header;
+    let note = noted(Some(SESSION));
+    let commands = [
+        (0..edge, chunks(len, header, 0..16), 65_536),
+        (edge..len, chunks(len, header, 16..30), 188_416),
+    ];
+    for (threads, made) in [
+        ([&current, &current], [0x7fff, 0x7ffe]),
+        ([&current, &stale], [0x00ff, 0x00fe]),
+        ([&stale, &current], [0x7f00, 0x7f00]),
+    ] {
+        let mut walks = Walks::new(Crc32c::detect(), 4, 17);
+        let mut budget = crate::storage::EngineBudget::new(1 << 20);
+        walks.hold_behind(&mut budget).expect("a row of results");
+        let ring = ring();
+        let mut lent = Lent {
+            walks: &mut walks,
+            ring: &ring,
+            endpoint: ENDPOINT,
+            session: |_: ReadOp| Some(SESSION),
+        };
+        for (range, pieces, cut) in &commands {
+            let [head, rest] = cut_folded(threads, &note, &bytes, pieces, *cut);
+            lent.handed(OP, range.clone(), &note, &head, Some(&rest));
+        }
+        for ((range, _, _), made) in commands.iter().zip(made) {
+            let taken = walks.take(OP, range, Some(SESSION));
+            assert_eq!(taken.whole, made, "{range:?}");
+            assert_eq!(taken.body_crcs, expected(&bytes, range, range.end));
+            let first = range.start / 8192;
+            for at in (0..15_u64).filter(|at| made >> at & 1 == 1) {
+                let own = digests(&current.hash, &bytes, first + at..first + at + 1);
+                assert_eq!(
+                    taken.digests[at as usize],
+                    own[0],
+                    "fragment {}",
+                    first + at
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cut_command_with_a_half_that_made_no_result_hands_nothing() {
+    let (keys, bytes) = (keys(), payload(120_000, 38));
+    let len = bytes.len() as u64;
+    let note = noted(Some(SESSION));
+    let pieces = chunks(len, 148, 0..15);
+    let [head, rest] = cut_folded([&keys, &keys], &note, &bytes, &pieces, 57_344);
+    let none = [0; crate::storage::RESULT_WORDS];
+    for (halves, count) in [
+        ((&head, &rest), 15),
+        ((&head, &none), 0),
+        ((&none, &rest), 0),
+    ] {
+        let mut walks = Walks::new(Crc32c::detect(), 4, 17);
+        let ring = ring();
+        let mut lent = Lent {
+            walks: &mut walks,
+            ring: &ring,
+            endpoint: ENDPOINT,
+            session: |_: ReadOp| Some(SESSION),
+        };
+        lent.handed(OP, 0..len, &note, halves.0, Some(halves.1));
+        let taken = walks.take(OP, &(0..len), Some(SESSION));
+        assert_eq!(taken.body_crcs.len(), count);
+        assert_eq!(taken.whole, (1 << count) - 1);
+    }
+}
+
+#[test]
+fn a_result_whose_count_is_not_the_command_s_fragments_hands_nothing() {
+    let (keys, bytes) = (keys(), payload(68_064, 39));
+    let len = bytes.len() as u64;
+    let note = noted(Some(SESSION));
+    let mut walk = ThreadWalk::new(Crc32c::detect());
+    let mut walks = Walks::new(Crc32c::detect(), 4, 17);
+    let made = folded(
+        &mut walk,
+        &keys,
+        Some(&note),
+        &bytes,
+        &chunks(len, 148, 0..10),
+    );
+    let inside = 8192 - 148..len;
+    for (range, count, taken_of) in [
+        (0..len, 9, 9),
+        (0..len, 8, 0),
+        (0..len, 10, 0),
+        (0..len, 0, 0),
+        (inside.clone(), 9, 9),
+        (8192..len, 9, 0),
+        (0..len - 8192, 9, 0),
+        (0..len, 9, 9),
+    ] {
+        let mut result = made;
+        result[0] = made[0] & !0xff | count;
+        let upto = range.end;
+        let taken = taken(
+            &mut walks,
+            Some(SESSION),
+            range.clone(),
+            upto,
+            &note,
+            &result,
+        );
+        let case = format!("{count} fragments for {range:?}");
+        assert_eq!(taken.crcs.len(), taken_of, "{case}");
+        assert_eq!(taken.whole, (1 << taken_of) - 1, "{case}");
+    }
 }
