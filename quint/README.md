@@ -6034,7 +6034,7 @@ first module.
 
 ### Stale attempt at a reused unit
 
-[attempt.qnt](attempt.qnt), module `suffixAttempt`, asks what happens when an
+[attempt.qnt](attempt.qnt), module `attempt`, asks what happens when an
 earlier write attempt lands on a unit that the same tenure freed and reused. It
 stands on the first module of `suffix.qnt` for the records, the index entries and
 the recovery, and holds by itself what that module's `fill` does in one step.
@@ -6132,10 +6132,10 @@ under the builds that [Close of admission](#close-of-admission) names. The model
 is a file of its own because the former projection over `preserve.qnt` stood at
 19.9 of the 20,000,000 characters that Apalache takes for one case, and that
 model writes a fill's bytes and publishes its entry in one step. A case over
-`attempt.qnt` with the first module of `suffix.qnt` makes 18.7 to 19.8 million,
+`attempt.qnt` with the first module of `suffix.qnt` makes 18.8 to 19.7 million,
 by the length of the text that Quint hands to Apalache:
-`attempt-removed-safety` is the largest at 19,778,015, `attempt-joined-safety`
-makes 19,124,916 and `attempt-safety` 18,891,091. Each definition of the file
+`attempt-removed-safety` is the largest at 19,675,535, `attempt-joined-safety`
+makes 19,097,429 and `attempt-safety` 18,893,722. Each definition of the file
 counts in every case, whether the case's step reaches it or not. So the
 module's frame keeps the suffix model's variables through that model's own
 frame actions, and `joinedStep`, `joinedSafety` and the witnesses of a joined

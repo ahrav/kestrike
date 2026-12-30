@@ -241,7 +241,7 @@ pub(super) fn inputs(case: &Case, source: &Path, suffix: String) -> Result<Input
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
     let bound = BOUND.to_string();
     let text = format!(
-        "module suffixCase {{\n  import suffixAttempt(BOUND = {}).* from \"./attempt\"\n{}{}}}\n",
+        "module suffixCase {{\n  import attempt(BOUND = {}).* from \"./attempt\"\n{}{}}}\n",
         forms::setting(case, "BOUND", &bound),
         f.extra,
         grouped(Some(&recipe))
