@@ -92,8 +92,13 @@ impl Clocks for Scripted {
         1_700_000_000.25
     }
 
-    /// Each sleep between attempts lasts 50 ms.
-    fn sleep(&mut self, _: &mut Record<'_>, length: Duration) -> Result<(), Interrupted> {
+    /// The observer waits for a lock by pauses and makes no other sleep.
+    fn sleep(&mut self, _: &mut Record<'_>, _: Duration) -> Result<(), Interrupted> {
+        panic!("the wait between two attempts at a lock is a pause");
+    }
+
+    /// Each pause between attempts lasts 50 ms.
+    fn pause(&mut self, _: &mut Record<'_>, length: Duration) -> Result<(), Interrupted> {
         assert_eq!(length, Duration::from_millis(50));
         assert!(self.sleeps < 10_000, "the wait ends within 10,000 sleeps");
         std::thread::sleep(Duration::from_millis(1));

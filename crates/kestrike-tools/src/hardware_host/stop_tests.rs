@@ -87,7 +87,12 @@ impl Clocks for Scripted {
         0.0
     }
 
-    fn sleep(&mut self, record: &mut Record<'_>, length: Duration) -> Result<(), Interrupted> {
+    /// `stopped` waits between two walks by a pause and makes no other sleep.
+    fn sleep(&mut self, _: &mut Record<'_>, _: Duration) -> Result<(), Interrupted> {
+        panic!("the wait between two walks is a pause");
+    }
+
+    fn pause(&mut self, record: &mut Record<'_>, length: Duration) -> Result<(), Interrupted> {
         assert_eq!(length, POLL, "each sleep is one poll");
         assert!(!record.is_armed(), "the proof's record stays unarmed");
         assert!(
