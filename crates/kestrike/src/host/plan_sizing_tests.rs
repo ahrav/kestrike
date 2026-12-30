@@ -4114,9 +4114,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "Such an owner wrote some 4,800 blocks a second. A pass begins with half of the region left, 32,768 \
          blocks, so 1.8 million objects are the most there, and at 1.78 million the least room read was 296 blocks.",
     );
+    assert_eq!(Split::MOST, 8, "the ranges of one drive");
     page.states(
         "A drive filled with 79 million objects at nine tenths of its rate asks four owners by the table's \
-         count, and a drive takes four ranges at the most (`Split::new` in \
+         count, and a drive takes eight ranges at the most (`Split::new` in \
          `crates/kestrike/src/failover/identity.rs`). No drive was read with four owners at that rate: at 3.8 us \
          an object and 1,200 blocks a second each would hold 7.2 million, some 29 million on the drive.",
     );
@@ -5606,6 +5607,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states("one start can fill an instance type that passes 625,000,000 bytes a second to its volumes,");
     page.states(
         "In the runs without it a fill's 99th percentile was 69.1 us with four places and 274 us with one.",
+    );
+    page.states(
+        "The drive's own command time: 147.5 of 155 us in the mean at nine tenths of the raw drive's rate",
     );
     let unheld: Vec<u64> = numbers(&page.raw)
         .filter(|number| *number >= 100 && !page.held.contains(number))

@@ -1965,9 +1965,34 @@ old count of owners first, until a start's line ends
 `the next start goes on`, and change the count then: a start with the count
 lowered to one asks the host's table ahead of its lift, and on a host short of
 memory the ended owners' files refuse it there each time. The
-plan's 8 is a bound: the count that a drive carries is read on a drive, pair
-by pair. A program that plans one owner over the whole drive refuses a file
-that states more.
+plan's 8 is a bound, and
+[How many owners a local drive takes](#how-many-owners-a-local-drive-takes)
+gives the counts read on a drive. A program that plans one owner over the
+whole drive refuses a file that states more.
+
+### How many owners a local drive takes
+
+Take the count of the smallest objects that carry the load. Behind the count of
+each row one owner more adds nothing, but for the 8, which is the most that the
+plan admits. The figures are of 30 December 2026, each read on one local drive
+of an i9g instance:
+
+| What the drive serves | Owners | What limits the row at that count |
+| --- | --- | --- |
+| Hits of 1,000 and of 4,096 bytes | 4 | The drive's own command time: 147.5 of 155 us in the mean at nine tenths of the raw drive's rate |
+| Hits of four sizes from 8,076 to 241,011 bytes | 2 | The drive |
+| Fills of the same four sizes, alone or 5 in 100 beside hits | 3 | The owner's own work beside a body's fragments: 6.5 us where the bar leaves 3.9. The 99th percentile misses the bar at every count |
+| Fills of 1,000 bytes | 8 | The owner's thread: 4 to 5 us a fill. The 90th and the 99th percentile miss the bar |
+
+For small hits take no odd count above one: with five owners three of them
+waited longer for the drive than the other two. The counts rest on trials of
+one pair of runs each, owners beside the raw drive. Hits of 4,096 bytes with four
+owners were also read in ten pairs. The entry of 2026-12-30 in
+[the decisions](DECISIONS.md) that opens "Small hits of a local NVMe drive take
+four owners" gives the bar, the figures and what is inferred. A drive of
+small objects can need more owners for its keys than for its rate: the table of
+what the journal's region of an `nvme` owner carries, under
+[How a tenure ends](#how-a-tenure-ends), gives the most objects of one owner.
 
 ### What a host needs for several owners of one drive
 
@@ -3373,7 +3398,7 @@ behind such a write:
   over this region. The two had none refused, on either of two drives, with
   11,192 blocks free at the least and passes of 13.8 to 14.1 s. A drive filled
   with 79 million objects at nine tenths of its rate asks four owners by the
-  table's count, and a drive takes four ranges at the most (`Split::new` in
+  table's count, and a drive takes eight ranges at the most (`Split::new` in
   `crates/kestrike/src/failover/identity.rs`). No drive was read with four owners
   at that rate: at 3.8 us an object and 1,200 blocks a second each would hold 7.2
   million, some 29 million on the drive. A region of 262,144 blocks was read as
