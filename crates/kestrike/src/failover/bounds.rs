@@ -4,7 +4,7 @@
 //!
 //! The bound assumes each Report reaches certification within `T_report`, the next submission occurs as soon as both the period has elapsed and the pending Report has completed, and the clock error stays within `tau`. A scheduling stall of arbitrary length delays a submission past that point, and the window can then close between two Reports that each meet their deadline.
 //!
-//! - PATIENCE: a serving Report renews the window while its certification stands at most `R` behind its submission, where `R` is the bounds' patience ([`Bounds::report_patience`]). `R` is `T_report` for every bounds [`Bounds::new`] returns. A belief counts from its Report's submission, whatever the time of its certification, so the answer's delay shortens what is left of the window and takes nothing from its premise (Gray and Cheriton, *Leases: An Efficient Fault-Tolerant Mechanism for Distributed File Cache Consistency*, 1989: the term a holder may use is the granted term less the delay of the messages that carried it). `Bounds::patient`, which the crate's test build alone compiles, returns the greatest `R` under which `delta > max(P_report, R) + R + tau` and `delta > P_report + R + T_report + tau`, or `T_report` where that value lies below it. Under the first, WINDOW-OUTLIVES-RENEWAL holds with `R` in the deadline's place. Under the second, a Report given up at `R` leaves the next one its deadline inside the window of the Report before both.
+//! - PATIENCE: a serving Report renews the window while its certification stands at most `R` behind its submission, where `R` is the bounds' patience ([`Bounds::report_patience`]). `R` is `T_report` for every bounds [`Bounds::new`] returns. A belief counts from its Report's submission, whatever the time of its certification, so the answer's delay shortens what is left of the window and takes nothing from its premise (Gray and Cheriton, *Leases: An Efficient Fault-Tolerant Mechanism for Distributed File Cache Consistency*, 1989: the term a holder may use is the granted term less the delay of the messages that carried it). `Bounds::patient`, which the crate's test build alone compiles, returns the greatest `R` under which `delta > max(P_report, R) + R + 1 + T_report + tau`, or `T_report` where that value lies below it. One Report is pending at a time, so the Report behind one that renewed goes out at most `max(P_report, R)` behind that one's submission. Certified inside its patience, it finds the window of the one that renewed open, which is WINDOW-OUTLIVES-RENEWAL with `R` in the deadline's place. Given up one unit behind its patience, it leaves the Report behind it its deadline inside that window.
 
 /// The most recorded pairs a volume record holds. A Report that lists every recorded pair is conclusive only under
 /// a registrant bound `N_reg` of at least this value.
@@ -94,17 +94,19 @@ impl Bounds {
     }
 
     /// PATIENCE: these bounds with the greatest patience the window holds under `clock_error`, the value
-    /// [`Bounds::new`] took: the lesser of `(delta - tau - 1) / 2` and `delta - tau - P_report - T_report - 1`, and
-    /// `T_report` where that is less. The first term keeps `delta > max(P_report, R) + R + tau` where `R` is at
-    /// least `P_report`, and the second keeps it below `P_report`.
+    /// [`Bounds::new`] took. With `x = delta - tau - T_report - 2`, each difference held at zero, it is the lesser
+    /// of `x / 2` and `x - P_report`, and `T_report` where that is less. The first term holds the inequality where
+    /// `R` is at least `P_report`, and the second where it is below.
     #[cfg(test)]
     pub(crate) fn patient(self, clock_error: u64) -> Self {
-        let room = self.window.saturating_sub(clock_error).saturating_sub(1);
-        let retried = room
-            .saturating_sub(self.report_period)
-            .saturating_sub(self.report_deadline);
+        let room = self
+            .window
+            .saturating_sub(clock_error)
+            .saturating_sub(self.report_deadline)
+            .saturating_sub(2);
+        let patience = (room / 2).min(room.saturating_sub(self.report_period));
         Self {
-            report_patience: (room / 2).min(retried).max(self.report_deadline),
+            report_patience: patience.max(self.report_deadline),
             ..self
         }
     }

@@ -96,30 +96,32 @@ fn registrant_bound_covers_the_recorded_pairs_at_the_record_cap() {
     );
 }
 
-/// PATIENCE: the patience of each row, worked by hand as the lesser of `(delta - tau - 1) / 2` and
-/// `delta - tau - P_report - T_report - 1`, and the deadline where that is less. Rows are
+/// PATIENCE: the patience of each row, worked by hand. With `x = delta - tau - T_report - 2`, held at zero, it is
+/// the lesser of `x / 2` and `x - P_report`, held at zero, and the deadline where that is less. Rows are
 /// `(delta, T_report, P_report, tau, patience)`.
-const PATIENT: [(u64, u64, u64, u64, u64); 7] = [
-    // 9,999 / 2 = 4,999 beside 10,000 - 100 - 100 - 1 = 9,799.
-    (10_000, 100, 100, 0, 4_999),
-    // 9,998,999 / 2 = 4,999,499 beside 9,998,999 - 1,000,000 - 100,000 = 8,898,999.
-    (10_000_000, 100_000, 1_000_000, 1_000, 4_999_499),
-    // A period above half the window: 4,999 beside 9,999 - 6,000 - 100 = 3,899, which is below the period.
-    (10_000, 100, 6_000, 0, 3_899),
-    // 94 / 2 = 47 beside 94 - 20 - 10 = 64.
-    (100, 10, 20, 5, 47),
-    // A window one above its bound of 35: 30 / 2 = 15 beside 30 - 20 - 10 = 0, so the deadline stands.
+const PATIENT: [(u64, u64, u64, u64, u64); 8] = [
+    // x = 9,898: 4,949 beside 9,798.
+    (10_000, 100, 100, 0, 4_949),
+    // x = 9,898,998: 4,949,499 beside 8,898,998.
+    (10_000_000, 100_000, 1_000_000, 1_000, 4_949_499),
+    // A period above half the window, x = 9,898: 4,949 beside 3,898, which is below the period.
+    (10_000, 100, 6_000, 0, 3_898),
+    // The same with a clock error of 7, x = 9,891: 4,945 beside 3,891.
+    (10_000, 100, 6_000, 7, 3_891),
+    // x = 83: 41 beside 63.
+    (100, 10, 20, 5, 41),
+    // A window one above its bound of 35, x = 19: 9 beside 19 - 20, held at zero, so the deadline stands.
     (36, 10, 20, 5, 10),
-    // 249 / 2 = 124 beside 249 - 100 - 100 = 49, below the deadline of 100.
+    // x = 148: 74 beside 48, both below the deadline of 100.
     (250, 100, 100, 0, 100),
-    // A deadline above the period: 999 / 2 = 499 beside 999 - 10 - 300 = 689.
-    (1_000, 300, 10, 0, 499),
+    // A deadline above the period, x = 698: 349 beside 688.
+    (1_000, 300, 10, 0, 349),
 ];
 
-/// The two inequalities PATIENCE states for a patience `r`.
+/// The inequality PATIENCE states for a patience `r`.
 fn holds(row: (u64, u64, u64, u64, u64), r: u64) -> bool {
     let (delta, t_report, p_report, tau, _) = row;
-    delta > p_report.max(r) + r + tau && delta > p_report + r + t_report + tau
+    delta > p_report.max(r) + r + 1 + t_report + tau
 }
 
 #[test]
@@ -146,16 +148,21 @@ fn patient_bounds_take_the_greatest_patience_the_window_holds_or_keep_the_deadli
         match patience > t_report {
             true => assert!(
                 holds(row, patience) && !holds(row, patience + 1),
-                "{row:?}: both inequalities hold at the patience and one fails a unit above it"
+                "{row:?}: the inequality holds at the patience and fails a unit above it"
             ),
             false => assert!(
                 !holds(row, t_report + 1),
-                "{row:?}: no patience above the deadline holds both inequalities"
+                "{row:?}: no patience above the deadline holds the inequality"
             ),
         }
     }
     assert!(
-        PATIENT.iter().any(|row| row.4 == row.1) && PATIENT.iter().any(|row| row.4 < row.2),
-        "the rows hold a patience at its deadline and one below its period"
+        PATIENT.iter().any(|row| row.4 == row.1)
+            && PATIENT.iter().any(|row| row.1 < row.4 && row.4 < row.2)
+            && PATIENT
+                .iter()
+                .any(|row| row.3 > 0 && row.1 < row.4 && row.4 < row.2),
+        "the rows hold a patience at its deadline, one that the period's term decides and one of those under a \
+         clock error"
     );
 }

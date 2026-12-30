@@ -542,9 +542,9 @@ fn two_late_answers_naming_another_holder_leave_admission_to_end_at_the_window_s
     tenure.volume.close();
 }
 
-/// PATIENCE of `failover::bounds` for the fixture's bounds: the lesser of `(WINDOW - 1) / 2`, which is 4,999, and
-/// `WINDOW - PERIOD - DEADLINE - 1`, which is 9,799.
-const PATIENCE: u64 = 4_999;
+/// PATIENCE of `failover::bounds` for the fixture's bounds: with `x = WINDOW - DEADLINE - 2`, which is 9,898, the
+/// lesser of `x / 2`, which is 4,949, and `x - PERIOD`, which is 9,798.
+const PATIENCE: u64 = 4_949;
 
 /// A tenure under the fixture's bounds made patient.
 fn patient<'s, 'a>(
@@ -724,5 +724,67 @@ fn a_patient_tenure_s_late_report_submitted_ahead_of_a_clock_fault_renews_nothin
         ((Some(ANSWERED), Some(ANSWERED + WINDOW)), [Ok(token); 4]),
         "the Report submitted behind the close renewed the window from its own submission"
     );
+    tenure.volume.close();
+}
+
+/// The chain PATIENCE holds the window against: a Report answered at its patience, the one behind it given up
+/// one unit behind its own, and the next one answered at its deadline, one unit ahead of the first one's window
+/// end.
+#[test]
+fn a_patient_tenure_s_report_given_up_behind_one_answered_at_its_patience_leaves_no_gate_shut() {
+    const SECOND: u64 = ASKED + PATIENCE;
+    const THIRD: u64 = SECOND + PATIENCE + 1;
+    const ANSWERED: u64 = THIRD + DEADLINE;
+    const { assert!(ANSWERED + 1 == ASKED + WINDOW) };
+    let storage = storage_with(|_| {});
+    let arena = arena();
+    let mut tenure = patient(&storage, &arena);
+    let token = tenure.token;
+    tenure.silent(ASKED);
+    tenure.answering(SECOND, Some(1));
+    let renewed = Shown {
+        window: (Some(ASKED), Some(ASKED + WINDOW)),
+        ..open(token, Some(SECOND), 2)
+    };
+    assert_eq!(
+        tenure.shown(&arena),
+        renewed,
+        "answered at its patience, the Report of ASKED renewed from its submission, and the second went out"
+    );
+    tenure.silent(THIRD - 1);
+    assert_eq!(
+        tenure.shown(&arena),
+        renewed,
+        "at its patience the second Report is still the one Report out"
+    );
+    tenure.silent(THIRD);
+    let given_up = Shown {
+        detached: 1,
+        quarantined: 1,
+        out: Some(THIRD),
+        asked: 3,
+        ..renewed
+    };
+    assert_eq!(
+        tenure.shown(&arena),
+        given_up,
+        "one unit behind its patience the pass gave the second Report up and the turn submitted the third"
+    );
+    tenure.silent(ANSWERED - 1);
+    assert_eq!(
+        tenure.shown(&arena),
+        given_up,
+        "two units ahead of the window's end every gate admits"
+    );
+
+    tenure.answering(ANSWERED, Some(2));
+    let shown = tenure.shown(&arena);
+    assert_eq!(
+        (shown.window, shown.gates, shown.late, shown.detached),
+        ((Some(THIRD), Some(THIRD + WINDOW)), [Ok(token); 4], 1, 0),
+        "the third Report, answered at its deadline and one unit ahead of the window's end, renewed from its \
+         own submission, and the second one's late terminal ended custody alone"
+    );
+    assert_eq!(tenure.volume.authority_report_counts().given_up, 1);
     tenure.volume.close();
 }

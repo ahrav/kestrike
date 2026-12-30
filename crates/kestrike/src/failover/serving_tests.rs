@@ -1712,10 +1712,10 @@ fn a_get_answers_as_the_read_does_but_for_the_withhold() {
 }
 
 /// PATIENCE of `failover::bounds`. The fixture's bounds hold a window of 100, a deadline of 10, a period of 20
-/// and a clock error of 5, so their patience is 47: `(100 - 5 - 1) / 2`, the lesser beside
-/// `100 - 5 - 20 - 10 - 1`, which is 64. A Report certified 11 behind its submission is late for the bounds as
-/// built. Under the patient bounds it renews from its own submission, as one certified 47 behind does, and one
-/// certified 48 behind is late.
+/// and a clock error of 5, so their patience is 41: with `x = 100 - 5 - 10 - 2`, which is 83, the lesser of
+/// `x / 2` and `x - 20`, which is 63. A Report certified 11 behind its submission is late for the bounds as
+/// built. Under the patient bounds it renews from its own submission, as one certified 41 behind does, and one
+/// certified 42 behind is late.
 #[test]
 fn a_patient_machine_renews_on_a_report_certified_inside_its_patience_and_on_none_behind_it() {
     let session = crate::storage::next_session();
@@ -1730,7 +1730,7 @@ fn a_patient_machine_renews_on_a_report_certified_inside_its_patience_and_on_non
     let patient = bounds().patient(5);
     assert_eq!(
         (bounds().report_patience(), patient.report_patience()),
-        (10, 47),
+        (10, 41),
         "premise: the deadline, and the patience worked above"
     );
     let renewed = |until| Outcome::Moved {
@@ -1776,12 +1776,12 @@ fn a_patient_machine_renews_on_a_report_certified_inside_its_patience_and_on_non
         "the window ends one window behind the late Report's submission, whenever it was certified"
     );
     assert_eq!(
-        machine.step(own(1, 80, 127)),
+        machine.step(own(1, 80, 121)),
         renewed(180),
         "at the patience"
     );
     assert_eq!(
-        machine.step(own(1, 90, 138)),
+        machine.step(own(1, 90, 132)),
         Outcome::Stayed(Reason::ReportLate),
         "one unit behind the patience"
     );
