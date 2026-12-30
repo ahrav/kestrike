@@ -357,10 +357,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.tails.leaves = !waits;
     }
 
+    /// Each tick calls this, so the test for an ended upload or a page to settle stands ahead of both calls.
+    #[inline]
     pub(super) fn turn_of_tails(&mut self) {
         self.tails.refused = false;
-        self.settle_answered();
-        self.settle_tails(false);
+        if self.tails.ended != 0 || !self.tails.settles.is_empty() {
+            self.settle_answered();
+            self.settle_tails(false);
+        }
     }
 
     pub(super) fn cut_page(&mut self, index: u32) {
