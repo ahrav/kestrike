@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use crate::hardware_host::{
     Clocks, Custody, CustodyError, EventError, Observer, ObserverError, POLL, StopError,
+    TRANSCRIPT_BYTES, read_within,
 };
 use crate::hardware_lane::{OBSERVER_SECONDS, is_episode_name};
 use crate::host_stop::{Delivered, Interrupted, Record};
@@ -545,6 +546,7 @@ pub(super) fn failure(error: &ObserverError) -> bool {
         | ObserverError::Write(_) => true,
         ObserverError::Interrupted(_)
         | ObserverError::Undecodable { .. }
+        | ObserverError::TooLong { .. }
         | ObserverError::Malformed { .. }
         | ObserverError::Line { .. }
         | ObserverError::Unterminated { .. }
@@ -561,18 +563,27 @@ fn member<'e>(event: &'e Object, name: &'static str) -> Result<&'e Value, Error>
         ))))
 }
 
-/// The bytes of `stream` from `offset` to its end, or none where its open, its seek or its read
-/// fails or its name holds no regular file. The open goes through [`open_regular`], which does
-/// not wait for a FIFO's writer and gives the file only where its descriptor names a regular
-/// file.
+/// The bytes of `stream` from `offset` on, at most [`TRANSCRIPT_BYTES`] of them, or none where
+/// its open, its seek or its read fails or its name holds no regular file. The open goes through
+/// [`open_regular`], which does not wait for a FIFO's writer and gives the file only where its
+/// descriptor names a regular file. A stream that holds more behind the offset than the budget
+/// gives the rest at the relay's next turns, from the offset its caller moves.
 fn past(stream: &Path, offset: u64) -> Option<Vec<u8>> {
     let Ok(Opened::File(mut file)) = open_regular(stream) else {
         return None;
     };
     file.seek(SeekFrom::Start(offset)).ok()?;
+    let most = u64::try_from(TRANSCRIPT_BYTES).unwrap_or(u64::MAX);
     let mut data = Vec::new();
-    file.read_to_end(&mut data).ok()?;
+    file.take(most).read_to_end(&mut data).ok()?;
     Some(data)
+}
+
+/// The text of a case's transcript at `path` for a read during the case, by the host module's
+/// reader within [`TRANSCRIPT_BYTES`]: none for a transcript the reader does not return and for
+/// one past the budget, of which the lane reads no part as the case's output.
+pub(super) fn transcript(path: &Path) -> Option<Text> {
+    read_within(path, TRANSCRIPT_BYTES).unwrap_or(None)
 }
 
 /// `resolved` canonicalizes the longest existing leading part of the absolute `custody` and appends

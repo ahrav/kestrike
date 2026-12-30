@@ -182,6 +182,11 @@ pub fn observer_failure(error: ObserverError, observer: &Observer) -> Failure {
         (ObserverError::Undecodable { log }, _) => {
             Failure::Unreadable(logged("the observer log ", &log, " is no UTF-8"))
         }
+        (ObserverError::TooLong { log, most }, _) => Failure::Unreadable(logged(
+            "the observer log ",
+            &log,
+            &format!(" is longer than {most} bytes"),
+        )),
         (ObserverError::Malformed { log, error }, _) => Failure::Unreadable(logged(
             "the observer log ",
             &log,

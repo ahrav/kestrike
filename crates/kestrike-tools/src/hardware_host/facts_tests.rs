@@ -18,8 +18,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::{
-    FactsError, Kernel, Replaced, Unread, device_identities, host_facts, read, read_made,
-    read_within, text_looked, word,
+    FactsError, Kernel, Refused, Unread, bytes_within, device_identities, host_facts, read,
+    read_made, read_within, text_looked, word,
 };
 use crate::cpuinfo::cpu_model;
 use crate::hardware_host::registry::recording;
@@ -1261,7 +1261,10 @@ fn memlock_reads_through_the_64_bit_getter_into_the_64_bit_record() {
 /// Once the name is taken away and another regular file stands there, it refuses the path, for a
 /// file of other bytes and for one of the same bytes, and reads no text of it: a reader that
 /// compares no file, or that compares what the files hold, reads the planted one. A name with no
-/// entry and a directory there give none, as the plain reader does for them.
+/// entry and a directory there give none, as the plain reader does for them. The read is within
+/// its caller's budget: the file of 16 bytes reads at a budget of 16 and is refused as too long
+/// at 15, where a reader with no bound returns it; the bytes' reader holds the same budget, and
+/// returns the file's bytes as they stand.
 #[test]
 fn read_made_reads_a_path_only_where_it_holds_the_file_its_caller_holds_open() {
     let tree = Scratch::new("host-made");
@@ -1269,13 +1272,19 @@ fn read_made_reads_a_path_only_where_it_holds_the_file_its_caller_holds_open() {
     fs::write(&made, "the case's line\n").expect("the file is written");
     fs::hard_link(&made, &linked).expect("the second name is made");
     let held = fs::File::open(&made).expect("the file opens");
-    let text = |path: &Path| match read_made(path, &held) {
+    let within = |path: &Path, most: usize| match read_made(path, &held, most) {
         Ok(text) => Ok(text.map(|text| text.to_string())),
-        Err(Replaced) => Err("another file"),
+        Err(Refused::Replaced) => Err("another file"),
+        Err(Refused::TooLong) => Err("too long"),
     };
+    let text = |path: &Path| within(path, 16);
     let line = Ok(Some("the case's line".to_owned()));
     assert_eq!(text(&made), line);
     assert_eq!(text(&linked), line);
+    assert_eq!(within(&made, 15), Err("too long"));
+    let bytes = |most: usize| bytes_within(&made, most).map_err(|_| "too long");
+    assert_eq!(bytes(16), Ok(Some(b"the case's line\n".to_vec())));
+    assert_eq!(bytes(15), Err("too long"));
     for planted in ["planted\n", "the case's line\n"] {
         fs::remove_file(&made).expect("the name is taken away");
         fs::write(&made, planted).expect("another file is written");

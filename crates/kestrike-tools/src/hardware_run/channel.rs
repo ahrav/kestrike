@@ -19,10 +19,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
 use super::controller::{Gate, Left, Marks, ask_marked};
-use super::lane::{Case, Lane};
+use super::lane::{Case, Lane, transcript};
 use super::role::Execution;
 use crate::environ::{self, Environ};
-use crate::hardware_host::{Clocks, POLL, read};
+use crate::hardware_host::{Clocks, POLL};
 use crate::hardware_lane::CHANNEL;
 use crate::json::{Object, Value};
 use crate::python::repr;
@@ -343,7 +343,7 @@ impl Relay {
     /// bytes or more, at a second frame, and at a failed acknowledgement write.
     fn frame(&mut self, line: &[u8], stopping: bool, relayed: &mut Relayed) -> bool {
         let request = lossy(&line[..line.len().min(FRAME)]);
-        let texts: Vec<Option<Text>> = self.streams.iter().map(|stream| read(stream)).collect();
+        let texts: Vec<Option<Text>> = self.streams.iter().map(|at| transcript(at)).collect();
         let unread = self
             .streams
             .iter()

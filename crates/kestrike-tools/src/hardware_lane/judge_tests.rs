@@ -5499,7 +5499,7 @@ fn a_receipt_is_read_from_a_regular_file_alone_and_its_open_waits_for_no_writer(
     for path in [pipe, directory] {
         let named = path.clone().into_os_string();
         let read = crate::gameday::test_support::within_deadline("a receipt's read", move || {
-            super::read_receipt(&named).map_err(|sentence| sentence.to_string())
+            super::read_receipt(&named, 64).map_err(|sentence| sentence.to_string())
         });
         let at = shown(&path);
         let refused = format!("the receipt {at} cannot be read: the entry is no regular file");
@@ -5509,8 +5509,70 @@ fn a_receipt_is_read_from_a_regular_file_alone_and_its_open_waits_for_no_writer(
     fs::write(&receipt, r#"{"hardware": {}}"#).expect("the receipt is written");
     let held = fs::File::open(&receipt).expect("the receipt opens");
     let descriptor = OsString::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
-    let (place, document) = super::read_receipt(&descriptor).expect("the descriptor's file reads");
+    let read = super::read_receipt(&descriptor, 16);
+    let (place, document) = read.expect("the descriptor's file reads");
     assert_eq!(place, resolved(&receipt));
     let written = json::parse(r#"{"hardware": {}}"#).expect("the receipt is JSON");
     assert_eq!(document, written);
+}
+
+/// The judge reads no file of a run past its budget of bytes, and a longer file is a defect in
+/// words of its own, with no part of it judged. A receipt of 16 bytes reads at a budget of 16 and
+/// is a rejected input at 15, by a sentence with the budget. The owner's standard output
+/// transcript, lengthened by one byte past the budget of a transcript, and the log, lengthened
+/// one byte past its own, each leave the profile uncredited by the sentence of a file that is
+/// longer than its budget: a judge that reads a file to its end credits the transcript, whose
+/// added bytes are no line, and names the log by the bytes behind its last line. The three
+/// budgets are the host module's, which the lane and the fault controller read by.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_of_a_run_past_the_judge_s_budget_is_a_defect_and_no_part_of_it_is_judged() {
+    use super::run_files::{LOG_BYTES, RECEIPT_BYTES, TRANSCRIPT_BYTES};
+    use crate::hardware_host as host;
+
+    let budgets = [RECEIPT_BYTES, LOG_BYTES, TRANSCRIPT_BYTES];
+    let hosts = [host::RECEIPT_BYTES, host::LOG_BYTES, host::TRANSCRIPT_BYTES];
+    assert_eq!(budgets, hosts);
+    assert_eq!(budgets, [16_777_216, 67_108_864, 67_108_864]);
+    let scratch = Scratch::new("hardware-lane-receipt-budget");
+    let receipt = scratch.0.join("receipt.json");
+    fs::write(&receipt, r#"{"hardware": {}}"#).expect("the receipt is written");
+    let named = receipt.clone().into_os_string();
+    let read = |most: usize| {
+        let read = super::read_receipt(&named, most);
+        read.map(drop).map_err(|sentence| sentence.to_string())
+    };
+    assert_eq!(read(16), Ok(()));
+    let at = shown(&receipt);
+    let long = format!("the receipt {at} is longer than 15 bytes");
+    assert_eq!(read(15), Err(long));
+    let lengthened = |path: &Path, budget: usize| {
+        let past = u64::try_from(budget).expect("the budget fits") + 1;
+        let file = fs::OpenOptions::new().write(true).open(path);
+        let sized = file.and_then(|file| file.set_len(past));
+        sized.expect("the file is lengthened");
+    };
+    refuses(
+        "the standard output transcript is longer than the budget of a transcript",
+        |run, _| lengthened(&run.join(OWNER_STDOUT), TRANSCRIPT_BYTES),
+        |run, _| {
+            let at = shown(&run.join(OWNER_STDOUT));
+            let long = format!(
+                "has a standard output transcript at {at} that is longer than 67108864 bytes"
+            );
+            vec![uncredited("owner", OWNER_CASE, &long)]
+        },
+    );
+    refuses(
+        "the log is longer than the budget of a log",
+        |_, log| lengthened(log, LOG_BYTES),
+        |_, log| {
+            let log = shown(log);
+            let long = format!(
+                "has no exit event: the observer's log {log} is longer than 67108864 bytes"
+            );
+            let client = uncredited("client", CLIENT_CASE, &long);
+            vec![uncredited("owner", OWNER_CASE, &long), client]
+        },
+    );
 }

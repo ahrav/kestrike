@@ -18,11 +18,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::held::{Held, held};
-use super::lane::{Case, Error, Lane, failure};
+use super::lane::{Case, Error, Lane, failure, transcript};
 use crate::environ::Environ;
 use crate::hardware_host::{
-    Clocks, Leader, Marked, POLL, dumping, group_alive, read, send, unmark_sentinel,
-    write_custody_marker,
+    Clocks, Leader, Marked, POLL, dumping, group_alive, send, unmark_sentinel, write_custody_marker,
 };
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
@@ -471,7 +470,8 @@ impl<C: Clocks> Lane<'_, C> {
 
     /// `note_ready` appends a `ready` event with `case.id` in the `case` field when the role's
     /// readiness string occurs in the stripped stdout text followed by the stderr text and `entry`
-    /// lacks a `ready` key. The entry stores the returned event or `null` under `ready`. After the
+    /// lacks a `ready` key. A stream that the reader does not return, or that is longer than the
+    /// lane's budget of a transcript, gives no text to that search. The entry stores the returned event or `null` under `ready`. After the
     /// append succeeds, `note_ready` reads the monotonic clock and stores the reading in `ready_at`.
     /// It returns `Ok(Some(stop))` when `failure(&error)` is true and propagates other append errors
     /// as `Error::Observer`.
@@ -488,8 +488,8 @@ impl<C: Clocks> Lane<'_, C> {
         if entry.get("ready").is_some() {
             return Ok(None);
         }
-        let mut output = read(start.stdout).unwrap_or_default();
-        output.push_text(&read(start.stderr).unwrap_or_default());
+        let mut output = transcript(start.stdout).unwrap_or_default();
+        output.push_text(&transcript(start.stderr).unwrap_or_default());
         if !output.contains(ready) {
             return Ok(None);
         }
@@ -779,10 +779,11 @@ fn panicked(payload: Box<dyn Any + Send>) -> Error {
 
 /// The sentence under which the kill point withholds the kill, from one read of the case's
 /// output, or `None` where the kill goes out. Standard output and standard error are each read
-/// whole as [`Lane::note_ready`] reads them, and the lines of each apart, so the last line of
+/// within the lane's budget of a transcript as [`Lane::note_ready`] reads them, and the lines of each apart, so the last line of
 /// standard output and the first of standard error are never one line. A custody notice is a line
 /// of either that ends with [`NOTICE_END`], and it gives the notice's sentence, also where the
-/// other stream gave no text. With no notice, a stream that gave no text gives the sentence of an
+/// other stream gave no text. With no notice, a stream that gave no text, one past the budget
+/// among them, gives the sentence of an
 /// output that cannot be read: the lane knows nothing of what such a case wrote, and the kill
 /// would free its memory.
 ///
@@ -792,7 +793,7 @@ fn panicked(payload: Box<dyn Any + Send>) -> Error {
 /// has met a fault and has not yet written its notice is killed.
 fn withheld(start: &Start<'_>) -> Option<&'static str> {
     let end = Text::from(NOTICE_END);
-    let streams = [start.stdout, start.stderr].map(read);
+    let streams = [start.stdout, start.stderr].map(transcript);
     let noticed = |text: &Text| text.splitlines().iter().any(|line| line.ends_with(&end));
     if streams.iter().flatten().any(noticed) {
         Some("kill withheld: the case's output holds a custody notice")

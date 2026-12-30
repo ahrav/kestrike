@@ -7,7 +7,10 @@
 //! with `O_NONBLOCK` and reads through that descriptor only if it refers to a regular file. A path
 //! that names a FIFO, a device or a directory yields no readable receipt, as a missing file does,
 //! so the lane takes no credit, and the open of a FIFO returns without waiting for a writer. The
-//! read takes the whole file: the lane writes the receipt with the run's authority. Invalid UTF-8
+//! read stops at the host module's budget of a receipt, and a longer file is no readable receipt:
+//! the lane writes the receipt with the run's authority, and the budget guards the controller's
+//! memory. The scan of the log keeps one line at a time and no more of it than a path can be
+//! long. Invalid UTF-8
 //! sequences, including surrogate encodings, make the receipt unreadable. The JSON reader refuses
 //! a leading byte order mark, so a receipt that starts with one is unreadable. Under `O_NONBLOCK`
 //! the open fails at once for a file under another process's write lease, and that file yields no
@@ -35,6 +38,7 @@ use super::seconds::{Seconds, whole_float};
 use super::section::Verdict;
 use super::whole::pure;
 use crate::fixtures::close;
+use crate::hardware_host::RECEIPT_BYTES;
 use crate::hardware_lane::HELD;
 use crate::host_stop::{Files, Record};
 use crate::json::{self, Integer, Object, Value};
@@ -416,9 +420,17 @@ fn receipt_line(log: &Path, close: impl FnOnce(File) -> io::Result<()>) -> Optio
     scanned.ok()?
 }
 
-/// A line ends at `\n` or `\r`, and `line` holds the bytes of one line at a time.
+/// The most bytes of a receipt's path behind [`RECEIPT_LINE`]: the kernel takes no longer path
+/// (`PATH_MAX`), so a longer line names no file, and the scan keeps no more of a line.
+const RECEIPT_PATH_BYTES: usize = 4096;
+
+/// A line ends at `\n` or `\r`, and `line` holds the bytes of one line at a time, at most one
+/// byte more than [`RECEIPT_LINE`] and [`RECEIPT_PATH_BYTES`] bytes of path: the scan's memory
+/// does not follow a line's length. A receipt line whose path is longer names no receipt, and is
+/// the log's last receipt line where it stands last.
 fn last_receipt(mut log: impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<Text>> {
     line.clear();
+    let kept = RECEIPT_LINE.len() + RECEIPT_PATH_BYTES + 1;
     let mut receipt = None;
     loop {
         let filled = match log.fill_buf() {
@@ -429,11 +441,13 @@ fn last_receipt(mut log: impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<
         let ended = filled.is_empty();
         let cut = filled.iter().position(|byte| matches!(byte, b'\n' | b'\r'));
         let taken = cut.unwrap_or(filled.len());
-        line.extend_from_slice(&filled[..taken]);
+        let room = kept.saturating_sub(line.len());
+        line.extend_from_slice(&filled[..taken.min(room)]);
         log.consume(cut.map_or(taken, |cut| cut + 1));
         if cut.is_some() || ended {
             if let Some(path) = line.strip_prefix(RECEIPT_LINE.as_bytes()) {
-                receipt = Some(Text::from(String::from_utf8_lossy(path).into_owned()));
+                let named = path.len() <= RECEIPT_PATH_BYTES;
+                receipt = named.then(|| Text::from(String::from_utf8_lossy(path).into_owned()));
             }
             line.clear();
         }
@@ -646,9 +660,9 @@ fn other_launch(names: &[Value; 4], launch: Option<&Value>) -> Option<Text> {
 }
 
 /// `regular_closed` opens `path` through [`nonblocking`] and passes the opened file to
-/// `read_checked`.
+/// `read_checked` with the budget of a receipt, [`RECEIPT_BYTES`].
 fn regular_closed(path: &Path, close: impl FnOnce(File) -> io::Result<()>) -> io::Result<Vec<u8>> {
-    read_checked(nonblocking(path)?, close)
+    read_checked(nonblocking(path)?, RECEIPT_BYTES, close)
 }
 
 /// `nonblocking` opens `path` for reading with `O_NONBLOCK | O_NOCTTY`, so the FIFO open returns
@@ -662,10 +676,16 @@ fn nonblocking(path: &Path) -> io::Result<File> {
 }
 
 /// `read_checked` checks the type of `file`'s descriptor before reading and rejects nonregular
-/// files with [`io::ErrorKind::InvalidInput`]. It reads a regular file whole through that
-/// descriptor. `close` takes the file after a failed type check or a completed read attempt. A
-/// `close` error overrides the check or read result.
-fn read_checked(mut file: File, close: impl FnOnce(File) -> io::Result<()>) -> io::Result<Vec<u8>> {
+/// files with [`io::ErrorKind::InvalidInput`]. It reads a regular file through that descriptor,
+/// by a read that stops one byte past `most`, and rejects a file of more than `most` bytes with
+/// [`io::ErrorKind::InvalidData`]: no part of such a file is returned. `close` takes the file
+/// after a failed type check or a completed read attempt. A `close` error overrides the check
+/// or read result.
+fn read_checked(
+    file: File,
+    most: usize,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
     let read = file.metadata().and_then(|metadata| {
         if !metadata.is_file() {
             return Err(io::Error::new(
@@ -673,8 +693,13 @@ fn read_checked(mut file: File, close: impl FnOnce(File) -> io::Result<()>) -> i
                 "not a regular file",
             ));
         }
+        let past = u64::try_from(most).unwrap_or(u64::MAX).saturating_add(1);
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).map(|_| bytes)
+        (&file).take(past).read_to_end(&mut bytes)?;
+        match bytes.len() > most {
+            true => Err(io::Error::new(io::ErrorKind::InvalidData, "too long")),
+            false => Ok(bytes),
+        }
     });
     close(file)?;
     read

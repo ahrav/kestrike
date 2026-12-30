@@ -882,6 +882,14 @@ fn an_observer_failure_reaches_a_mark_and_an_event_by_its_kind() {
         refused.to_string(),
         scratch.filled("[Errno 13] Permission denied: '<d>/malformed/obs/e1.jsonl'")
     );
+    let long = ObserverError::TooLong {
+        log: text("a/log"),
+        most: 8,
+    };
+    assert_eq!(
+        observer_failure(long, &log).to_string(),
+        "the observer log a/log is longer than 8 bytes"
+    );
     let cut = ObserverError::Unterminated { log: text("a/log") };
     assert_eq!(
         observer_failure(cut, &log).to_string(),

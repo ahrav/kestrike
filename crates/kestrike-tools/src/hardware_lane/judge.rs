@@ -352,8 +352,10 @@ const OPTIONS: [Opt; 5] = [
 /// resolves, a link on the receipt's own path or the working directory changed behind that read
 /// moves no later read; where it does not resolve, the judge reads the spelling it was given. A
 /// link at a transcript's or the log's name is followed when that file is opened. It reads each
-/// transcript and each observer's log whole at the places that file's path, the receipt's
-/// `episode` and the `id`s of its cases name, with no bound on a transcript's size, so the caller
+/// transcript and each observer's log at the places that file's path, the receipt's
+/// `episode` and the `id`s of its cases name, each within the judge's budget of its kind, and a
+/// log or a transcript past its budget leaves the profile uncredited, as a receipt past its
+/// budget is a rejected input; the caller
 /// trusts the receipt's directory and the directory `observer` beside it as well: a receipt copied
 /// beside another run's files is held to those files, and a pair of transcripts copied beside a
 /// receipt that stands alone in its directory is credited where it prints what the receipt
@@ -483,7 +485,7 @@ fn judged<E: fmt::Display, R: fmt::Display>(
     })?;
     let (places, receipts): (Vec<PathBuf>, Vec<Value>) = paths
         .iter()
-        .map(|path| read_receipt(path))
+        .map(|path| read_receipt(path, run_files::RECEIPT_BYTES))
         .collect::<Result<Vec<_>, Text>>()?
         .into_iter()
         .unzip();
@@ -538,14 +540,19 @@ fn judged<E: fmt::Display, R: fmt::Display>(
 /// it: where the path resolves, a link on the receipt's own path or the working directory changed
 /// behind this call moves neither read. A link at a transcript's or the log's name is followed
 /// when that file is opened. The sentence of a receipt that cannot be read or decoded names `path`
-/// as it was given.
-fn read_receipt(path: &OsString) -> Result<(PathBuf, Value), Text> {
+/// as it was given, and so does the sentence of a receipt of more than `most` bytes, of which no
+/// part is decoded.
+fn read_receipt(path: &OsString, most: usize) -> Result<(PathBuf, Value), Text> {
     let named = Text::from_os(path).repr();
     let unread = |cause: String| text!("the receipt ", named, " cannot be read: ", cause);
     let spelled = PathBuf::from(OsString::from_vec(paths::pure_os(path.as_bytes())));
     let place = fs::canonicalize(&spelled).unwrap_or(spelled);
     let file = run_files::regular(&place).map_err(unread)?;
-    let bytes = read_open(file, close).map_err(|error| unread(error.to_string()))?;
+    let bytes = read_open(file, most, close).map_err(|error| unread(error.to_string()))?;
+    if bytes.len() > most {
+        let long = format!(" is longer than {most} bytes");
+        return Err(text!("the receipt ", named, long));
+    }
     let text = std::str::from_utf8(&bytes).map_err(|error| {
         text!(
             "the receipt ",

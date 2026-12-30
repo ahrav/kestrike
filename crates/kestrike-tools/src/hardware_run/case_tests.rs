@@ -2233,3 +2233,34 @@ fn a_file_put_at_a_transcript_s_name_fails_the_case_and_is_not_read_as_the_trans
         assert_eq!(ran.get("exit"), integer(0), "{stream}");
     }
 }
+
+/// A transcript of one byte more than the budget of a transcript fails the role behind the case
+/// by a sentence with its path and the budget, and the entry holds none of the five members read
+/// from a transcript: no part of the file is read as what the case printed. The transcript is
+/// the passing summary with a hole behind it. A lane that reads a transcript to its end records
+/// that summary and fails nothing.
+#[test]
+fn a_transcript_past_the_budget_fails_the_case_and_no_part_of_it_is_read() {
+    let bench = Bench::new("transcript-budget", plain());
+    let host = bench.host();
+    let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+    let case = object(&cases(execution.role())[0]).clone();
+    let mut entry = parsed(r#"{"id":"the::case"}"#);
+    let id = Text::from("the::case");
+    let (out, err) = (bench.at("out"), bench.at("err"));
+    let past = u64::try_from(crate::hardware_host::TRANSCRIPT_BYTES).expect("the budget fits") + 1;
+    let hole = OpenOptions::new().write(true).open(&out);
+    let sized = hole.and_then(|hole| hole.set_len(past));
+    sized.expect("the hole is made");
+    handed(&mut execution, &out, &err);
+    let ended = execution.after_case(&case, &id, &mut entry, Some(0), &out, &err, false);
+    assert!(ended.is_ok());
+    let failure = execution.first_failure().map(ToString::to_string);
+    let long = format!(
+        "the::case has a transcript at '{}/out' that is longer than 67108864 bytes",
+        bench.root()
+    );
+    assert_eq!(failure, Some(long));
+    assert!(entry.remove("end").is_some());
+    assert_eq!(entry, parsed(r#"{"id":"the::case","exit":0}"#));
+}

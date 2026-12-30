@@ -8,6 +8,12 @@
 //! A device name joins the PCI devices directory as a pure POSIX path: an absolute name replaces the
 //! directory and `..` stays, so a name can leave the `/sys` root. The module trusts the roots and the
 //! names its caller gives and reads them with the caller's authority.
+//!
+//! The module's reader also serves the hardware lane's reads of a run's files, a case's
+//! transcripts and a role's receipt, and holds the byte budgets of those reads and of the
+//! observer's log: [`TRANSCRIPT_BYTES`], [`RECEIPT_BYTES`] and [`LOG_BYTES`]. Each is a guard of
+//! the host's memory, and a file past its budget is refused whole, with no prefix of it read
+//! as the file.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -268,22 +274,61 @@ enum Unread {
     Other,
 }
 
-/// The file at a path is another than the one its caller holds open.
-pub(crate) struct Replaced;
+/// The file at a path is not read as the file its caller made: it is longer than the caller's
+/// budget, or it is another file than the one the caller holds open.
+pub(crate) enum Refused {
+    TooLong,
+    Replaced,
+}
 
-/// `read_made` reads `path` as [`read`] does where the regular file it opens is the one `made`
-/// holds open: the two descriptors report one device and one inode. A file keeps both numbers
-/// for as long as a descriptor of it stays open, so while the caller holds `made` no other file
-/// answers for the one it names. It returns `Ok(None)` wherever `read` returns `None`.
+/// The most bytes the lane reads of one of a case's two transcripts. The number is a guard of the
+/// host's memory and no model of a run: no recorded run of the tree holds a transcript to ground
+/// it. A case that prints 35 KiB in every second of the longest deadline the committed manifest
+/// declares, 1,800 seconds, stays under it, and the lane holds a transcript some four times at
+/// its peak, so the two streams of a case at the budget cost about 512 MiB.
+pub const TRANSCRIPT_BYTES: usize = 64 << 20;
+
+/// The most bytes read of an episode's observer log, by the observer under its lock and so by
+/// the lane and the fault controller. A guard of the host's memory, as [`TRANSCRIPT_BYTES`] is,
+/// with no recorded run of the tree behind it: an event is a line of some hundreds of bytes, so
+/// the budget holds more than 100,000 events, against the tens that the roles of an episode of
+/// the committed manifest append.
+pub const LOG_BYTES: usize = 64 << 20;
+
+/// The most bytes the lane and the fault controller read of a role's receipt. A guard of the
+/// host's memory, as [`TRANSCRIPT_BYTES`] is, with no recorded run of the tree behind it: the
+/// receipt of the committed manifest's largest role, ten cases with their events, is some
+/// 100 KiB by its members, and the budget stands more than 100 times above that.
+pub const RECEIPT_BYTES: usize = 16 << 20;
+
+/// `read_made` reads `path` as [`read_within`] does where the regular file it opens is the one
+/// `made` holds open: the two descriptors report one device and one inode. A file keeps both
+/// numbers for as long as a descriptor of it stays open, so while the caller holds `made` no
+/// other file answers for the one it names. It returns `Ok(None)` wherever `read` returns `None`.
 ///
 /// # Errors
 ///
-/// `read_made` returns [`Replaced`] where the file it opened is another than `made`'s, or the
-/// status of either descriptor cannot be read; it reads no byte of such a file.
-pub(crate) fn read_made(path: &Path, made: &File) -> Result<Option<Text>, Replaced> {
+/// `read_made` returns [`Refused::Replaced`] where the file it opened is another than `made`'s,
+/// or the status of either descriptor cannot be read, and reads no byte of such a file; and
+/// [`Refused::TooLong`] where the read returns more than `most` bytes.
+pub(crate) fn read_made(path: &Path, made: &File, most: usize) -> Result<Option<Text>, Refused> {
     let lookup = |path: &Path| fs::metadata(path).map(drop);
-    match text_looked(path, usize::MAX, lookup, Some(made)) {
-        Err(Unread::Other) => Err(Replaced),
+    match text_looked(path, most, lookup, Some(made)) {
+        Err(Unread::Other) => Err(Refused::Replaced),
+        Err(Unread::TooLong) => Err(Refused::TooLong),
+        found => Ok(found.unwrap_or(None)),
+    }
+}
+
+/// `bytes_within` is [`read_within`] for the bytes as the file holds them, with no decoding: the
+/// bytes of a regular file of at most `most` bytes, and `Ok(None)` wherever `read` returns `None`.
+///
+/// # Errors
+///
+/// `bytes_within` returns [`TooLong`] where the read returns more than `most` bytes.
+pub(crate) fn bytes_within(path: &Path, most: usize) -> Result<Option<Vec<u8>>, TooLong> {
+    match bytes_looked(path, most, |path| fs::metadata(path).map(drop), None) {
+        Err(Unread::TooLong) => Err(TooLong),
         found => Ok(found.unwrap_or(None)),
     }
 }
@@ -303,13 +348,25 @@ fn text_within(path: &Path, most: usize) -> Result<Option<Text>, Unread> {
 
 /// [`text_within`] with `lookup` as its one lookup of the path's pure form and, where `made` is
 /// given, with [`Unread::Other`] for an opened file that is another than the one `made` names by
-/// its device and inode.
+/// its device and inode. The text is that of the bytes [`bytes_looked`] returns.
 fn text_looked(
     path: &Path,
     most: usize,
     lookup: impl FnOnce(&Path) -> io::Result<()>,
     made: Option<&File>,
 ) -> Result<Option<Text>, Unread> {
+    let bytes = bytes_looked(path, most, lookup, made)?;
+    let decoded = |bytes: Vec<u8>| newlines(String::from_utf8_lossy(&bytes).into_owned());
+    Ok(bytes.map(|bytes| Text::from(decoded(bytes)).strip()))
+}
+
+/// The one open and the one bounded read behind every reader of this module.
+fn bytes_looked(
+    path: &Path,
+    most: usize,
+    lookup: impl FnOnce(&Path) -> io::Result<()>,
+    made: Option<&File>,
+) -> Result<Option<Vec<u8>>, Unread> {
     let pure = paths::pure_bytes(path.as_os_str().as_bytes());
     let pure = Path::new(OsStr::from_bytes(&pure));
     if pure.as_os_str().as_bytes().contains(&0) {
@@ -341,8 +398,7 @@ fn text_looked(
     if bytes.len() > most {
         return Err(Unread::TooLong);
     }
-    let text = newlines(String::from_utf8_lossy(&bytes).into_owned());
-    Ok(Some(Text::from(text).strip()))
+    Ok(Some(bytes))
 }
 
 /// An object from each of `names`, in order, to `<vendor>:<device>` read from the files `vendor` and

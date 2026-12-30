@@ -20,7 +20,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use super::{EventError, Held, Observer, ObserverError, settled};
+use super::{EventError, Held, LOG_BYTES, Observer, ObserverError, settled};
 use crate::hardware_host::probe::{DIRECTORY, Reaped, alone, childless, chosen, finished, sigchld};
 use crate::hardware_host::within::{fifo, within};
 use crate::hardware_host::{Clocks, System, reserve_host};
@@ -1725,7 +1725,7 @@ fn a_failed_read_of_the_log_is_a_read_error() {
         text: Text::from("e.jsonl"),
     };
     let held = File::open(&log).expect("a directory opens for reading");
-    match super::read_text(&held, &named) {
+    match super::read_text(&held, &named, LOG_BYTES) {
         Err(ObserverError::Read(error)) => assert_eq!(error.raw_os_error(), Some(libc::EISDIR)),
         other => panic!("the read of a directory fails: {other:?}"),
     }
@@ -2479,4 +2479,49 @@ fn an_append_unlocks_behind_its_readings_and_its_write() {
     let length = fs::metadata(&log).expect("the log stands").len();
     assert_eq!(unlocks.lengths, [length]);
     assert!(free(&log), "the append left its lock free");
+}
+
+/// A log of more bytes than the budget of a log is refused whole by a read and by an append, in
+/// words that name the log and the budget, and an append writes nothing to it. The log is a
+/// whole event with its line feed and a hole behind it, one byte past the budget: a read with no
+/// bound takes the hole as a line and fails by that line, and an append with none fails by the
+/// line that no line feed ends. The log's reader holds the budget as an argument: a log of 9
+/// bytes reads whole at a budget of 9 and is refused at 8, so the refusal stands one byte past
+/// the budget and not below it.
+#[test]
+fn a_log_past_its_budget_is_refused_whole_by_a_read_and_by_an_append() {
+    let scratch = Scratch::new("observer-budget");
+    let log = scratch.0.join("e.jsonl");
+    fs::write(&log, "{\"a\": 1}\n").expect("written");
+    let named = super::Log {
+        path: log.clone(),
+        text: Text::from("the log"),
+    };
+    let text = |most: usize| {
+        let file = File::open(&log).expect("opens");
+        super::read_text(&file, &named, most).map_err(|error| error.to_string())
+    };
+    assert_eq!(text(9), Ok("{\"a\": 1}\n".to_owned()));
+    let refused = "the observer log the log is longer than 8 bytes";
+    assert_eq!(text(8), Err(refused.to_owned()));
+    let past = u64::try_from(LOG_BYTES).expect("the budget fits") + 1;
+    let file = File::options().write(true).open(&log).expect("opens");
+    file.set_len(past).expect("the hole is made");
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    let mut clocks = Scripted::constant(READING);
+    let observer = observer(scratch.0.as_os_str(), "e");
+    let long = format!(
+        "the observer log {} is longer than 67108864 bytes",
+        log.display()
+    );
+    let read = observer.events(&mut clocks, &mut record).map(drop);
+    assert_eq!(read.map_err(|error| error.to_string()), Err(long.clone()));
+    let appended = observer.append(&mut clocks, &mut record, "x", Object::new());
+    assert_eq!(
+        appended.map(drop).map_err(|error| error.to_string()),
+        Err(long)
+    );
+    let kept = fs::metadata(&log).expect("the log stands").len();
+    assert_eq!(kept, past, "the append writes nothing");
 }

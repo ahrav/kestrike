@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{Case, Error, Host, Lane, Role};
-use crate::hardware_host::{Clocks, EventError, ObserverError, POLL, System};
+use crate::hardware_host::{Clocks, EventError, ObserverError, POLL, System, TRANSCRIPT_BYTES};
 use crate::hardware_run::recorded::{Family, SCRIPTS, admitted, output, rows_of};
 use crate::host_stop::{Interrupted, Record};
 use crate::json::{self, Object, Value};
@@ -688,6 +688,13 @@ fn each_kind_of_observer_error_is_a_recorded_failure_or_an_error_of_the_case() {
         ),
         (ObserverError::Undecodable { log: log() }, false),
         (
+            ObserverError::TooLong {
+                log: log(),
+                most: 8,
+            },
+            false,
+        ),
+        (
             ObserverError::Malformed {
                 log: log(),
                 error: malformed(),
@@ -1135,4 +1142,25 @@ fn a_fifo_at_a_stream_s_name_is_skipped_with_no_wait_and_the_next_stream_relays(
         )
     });
     assert_eq!(relayed, (Ok(()), 0, 13, 1));
+}
+
+/// The lane's reads of a transcript during a case stop at the budget of a transcript. A stream
+/// whose hole reaches five bytes past the budget gives the relay's read the budget's count of
+/// bytes from its start and the five behind them from there, so the relay goes on at its next
+/// turn; a read to the stream's end returns it whole at the first. The reader of a whole
+/// transcript gives no text of that stream, of which no part is read as the case's output, and
+/// gives the text of a stream within the budget.
+#[test]
+fn a_transcript_past_the_lane_s_budget_is_read_in_turns_by_the_relay_and_whole_by_no_reader() {
+    let scratch = Scratch::new("lane-budget");
+    let (long, short) = (scratch.0.join("long"), scratch.0.join("short"));
+    let budget = u64::try_from(TRANSCRIPT_BYTES).expect("the budget fits");
+    let hole = File::create(&long).expect("the stream is made");
+    hole.set_len(budget + 5).expect("the hole is made");
+    fs::write(&short, "READY\n").expect("the stream is written");
+    let read = |offset: u64| super::past(&long, offset).map(|bytes| bytes.len());
+    assert_eq!(read(0), Some(TRANSCRIPT_BYTES));
+    assert_eq!(read(budget), Some(5));
+    assert_eq!(super::transcript(&long), None);
+    assert_eq!(super::transcript(&short), Some(Text::from("READY")));
 }

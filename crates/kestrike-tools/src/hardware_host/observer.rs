@@ -2,7 +2,8 @@
 //! nonblank lines, numbers its event one past that count unless a caller's `ordinal` field replaces
 //! the number, and writes the event and a line feed behind the log's last byte; a log that holds
 //! text and does not end at a line boundary refuses the append, which then writes nothing. Every
-//! open of the log waits on no FIFO and takes a regular file alone.
+//! open of the log waits on no FIFO and takes a regular file alone, and every read of it stops at
+//! the host module's budget of a log: a longer log is refused whole.
 
 use std::cmp::Ordering;
 use std::ffi::OsStr;
@@ -15,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::clock::Clocks;
+use super::facts::LOG_BYTES;
 use crate::fixtures::close;
 use crate::host_stop::{Interrupted, Record};
 use crate::json::{self, Integer, Object, Value};
@@ -75,6 +77,12 @@ pub enum ObserverError {
     /// The log's bytes are no UTF-8.
     Undecodable {
         log: Text,
+    },
+    /// The log holds more than `most` bytes, the reader's budget of a log; none of it is read as
+    /// the log, and an append writes nothing.
+    TooLong {
+        log: Text,
+        most: usize,
     },
     /// A nonempty line of a read is no JSON value.
     Malformed {
@@ -149,6 +157,9 @@ impl fmt::Display for ObserverError {
             Self::Clock(error) => write!(f, "the monotonic clock cannot be read: {error}"),
             Self::Read(error) => write!(f, "the observer log cannot be read: {error}"),
             Self::Undecodable { log } => write!(f, "the observer log {log} is no UTF-8"),
+            Self::TooLong { log, most } => {
+                write!(f, "the observer log {log} is longer than {most} bytes")
+            }
             Self::Malformed { log, error } => {
                 write!(f, "the observer log {log} is malformed: {error}")
             }
@@ -261,7 +272,7 @@ impl Observer {
     ///
     /// [`ObserverError::Open`], the shared lock's [`ObserverError::Lock`], [`ObserverError::Held`],
     /// [`ObserverError::Interrupted`] and [`ObserverError::Clock`], [`ObserverError::Read`] for a failed
-    /// read or close, [`ObserverError::Undecodable`] for invalid UTF-8, [`ObserverError::Lock`] for a
+    /// read or close, [`ObserverError::TooLong`] for a log past [`LOG_BYTES`], [`ObserverError::Undecodable`] for invalid UTF-8, [`ObserverError::Lock`] for a
     /// failed unlock behind a read that gave its text, and [`ObserverError::Malformed`] for the first
     /// nonempty line that fails to parse as JSON.
     pub fn events(
@@ -278,7 +289,7 @@ impl Observer {
             Err(error) => return Err(ObserverError::Open(error)),
         };
         let held = self.lock(&file, Share::Shared, log, clocks, record)?;
-        let read = read_text(&file, log);
+        let read = read_text(&file, log, LOG_BYTES);
         let unlocked = held.release();
         let closed = close(file);
         let text = settled(read, unlocked, closed)?;
@@ -316,6 +327,7 @@ impl Observer {
     /// # Errors
     ///
     /// [`ObserverError::Depth`], the directory, the open, the lock, the read,
+    /// [`ObserverError::TooLong`] for a log past [`LOG_BYTES`],
     /// [`ObserverError::Undecodable`], [`ObserverError::Unterminated`], [`ObserverError::Line`] for
     /// the first nonblank line that is no
     /// JSON value, the clock, [`NODE`]'s read, the write, and [`ObserverError::Written`] behind a
@@ -448,7 +460,7 @@ impl Observer {
             )
             .map_err(ObserverError::Open)?;
         let held = self.lock(&file, Share::Exclusive, log, clocks, record)?;
-        let text = read_text(&file, log)?;
+        let text = read_text(&file, log, LOG_BYTES)?;
         if !text.is_empty() && !text.ends_with('\n') {
             return Err(ObserverError::Unterminated {
                 log: log.text.clone(),
@@ -746,10 +758,20 @@ fn settled(
     read
 }
 
-/// The whole file from its start as UTF-8, with `\r\n` and `\r` read as `\n`.
-fn read_text(mut file: &File, log: &Log) -> Result<String, ObserverError> {
+/// The file from its start as UTF-8, with `\r\n` and `\r` read as `\n`, through a read that stops
+/// one byte past `most`: a log of more bytes is [`ObserverError::TooLong`], whatever it holds.
+fn read_text(file: &File, log: &Log, most: usize) -> Result<String, ObserverError> {
+    let past = u64::try_from(most).unwrap_or(u64::MAX).saturating_add(1);
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(ObserverError::Read)?;
+    file.take(past)
+        .read_to_end(&mut bytes)
+        .map_err(ObserverError::Read)?;
+    if bytes.len() > most {
+        return Err(ObserverError::TooLong {
+            log: log.text.clone(),
+            most,
+        });
+    }
     String::from_utf8(bytes)
         .map(newlines)
         .map_err(|_| ObserverError::Undecodable {

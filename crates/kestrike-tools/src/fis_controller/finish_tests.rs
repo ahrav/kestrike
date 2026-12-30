@@ -219,6 +219,37 @@ fn the_log_s_scan_holds_one_line_at_a_time_whatever_ends_its_lines() {
     }
 }
 
+/// A receipt line names a receipt only where its path is at most 4,096 bytes, the longest path
+/// the kernel takes. A path of that length is the receipt. A line one byte longer names none,
+/// also behind an earlier receipt line, whose place it takes as the log's last receipt line; a
+/// line of chatter of any length leaves the earlier receipt standing. The scan keeps no more of
+/// a line than a receipt line can be long, whatever the line's length: a scan that keeps a line
+/// whole holds a megabyte at the last two rows.
+#[test]
+fn a_receipt_line_past_a_path_s_length_names_no_receipt_and_the_scan_keeps_no_longer_line() {
+    let path = |length: usize| format!("/{}", "p".repeat(length - 1));
+    let megabyte = 1 << 20;
+    let rows = [
+        (format!("receipt: {}\n", path(4096)), Some(path(4096))),
+        (format!("receipt: {}\n", path(4097)), None),
+        (format!("receipt: /first\nreceipt: {}\n", path(4097)), None),
+        (
+            format!("receipt: /first\n{}\n", "x".repeat(megabyte)),
+            Some("/first".to_owned()),
+        ),
+        (
+            format!("receipt: /first\nreceipt: {}", path(megabyte)),
+            None,
+        ),
+    ];
+    for (at, (log, named)) in rows.into_iter().enumerate() {
+        let mut line = Vec::new();
+        let found = last_receipt(Cursor::new(log.into_bytes()), &mut line).expect("the log reads");
+        assert_eq!(found, named.map(|named| Text::from(named.as_str())), "{at}");
+        assert!(line.capacity() <= 2 * 4112, "{at}: {}", line.capacity());
+    }
+}
+
 /// The closure increments `closed` before it calls `close(file)`. It returns a `close` error
 /// directly and injects `EIO` only if `close` succeeds and the count in `closed` is `failing`.
 fn closing(closed: &Cell<usize>, failing: usize) -> impl Fn(File) -> io::Result<()> + '_ {
@@ -818,15 +849,48 @@ fn the_type_check_reads_the_opened_descriptor_whatever_stands_at_its_name() {
     let status = fs::metadata(&path).expect("the name's status reads");
     assert!(status.is_file(), "a check by the name would admit it");
     let closed = Cell::new(0);
-    let read = read_checked(fifo, closing(&closed, 0)).map_err(|error| error.kind());
+    let read = read_checked(fifo, receipt.len(), closing(&closed, 0)).map_err(|error| error.kind());
     assert_eq!((read, closed.get()), (Err(io::ErrorKind::InvalidInput), 1));
 
     let regular = opened(&path);
     fs::remove_file(&path).expect("the file's name is removed");
     fs::create_dir(&path).expect("a directory takes the name");
     let closed = Cell::new(0);
-    let read = read_checked(regular, closing(&closed, 0)).ok();
+    let read = read_checked(regular, receipt.len(), closing(&closed, 0)).ok();
     assert_eq!((read, closed.get()), (Some(receipt.to_vec()), 1));
+    removed(scratch);
+}
+
+/// A receipt is read within the reader's budget and refused whole one byte past it: at a budget
+/// of its own length the file's bytes are returned, and at one byte less the read is refused as
+/// invalid data and returns no byte, with the descriptor closed once either way. A read with no
+/// bound returns the file at both budgets. Through the receipt's own reader a file of one byte
+/// more than the budget of a receipt is no readable receipt, and the same receipt with blanks
+/// behind it up to the budget reads.
+#[test]
+fn a_receipt_past_the_reader_s_budget_is_refused_whole() {
+    let scratch = Scratch::new("fis-receipt-budget");
+    let receipt = br#"{"hardware": {"credited": true}}"#;
+    let path = named(&scratch.0, Named::Regular, receipt);
+    for (most, read) in [
+        (receipt.len(), Ok(receipt.to_vec())),
+        (receipt.len() - 1, Err(io::ErrorKind::InvalidData)),
+    ] {
+        let closed = Cell::new(0);
+        let found = read_checked(opened(&path), most, closing(&closed, 0));
+        assert_eq!(found.map_err(|error| error.kind()), read, "{most}");
+        assert_eq!(closed.get(), 1, "{most}");
+    }
+    let name = Text::from_os(path.as_os_str());
+    let budget = u64::try_from(crate::hardware_host::RECEIPT_BYTES).expect("the budget fits");
+    for (length, readable) in [(budget, true), (budget + 1, false)] {
+        let mut blank = receipt.to_vec();
+        blank.resize(usize::try_from(length).expect("the length fits"), b' ');
+        fs::write(&path, &blank).expect("the receipt is written");
+        let reading = read_receipt(Some(&name), close).map(|reading| reading.data.len());
+        let whole = readable.then_some(blank.len());
+        assert_eq!(reading, whole, "{length}");
+    }
     removed(scratch);
 }
 

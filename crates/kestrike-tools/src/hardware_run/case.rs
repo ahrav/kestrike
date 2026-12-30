@@ -39,8 +39,10 @@
 //! module's reader with a bound, which stops one byte past [`LISTING_BYTES`], and a longer one
 //! fails the role and leaves the case unstarted, with neither count recorded. So does a listing
 //! that the reader does not return: the lane records no count of a file it did not read. A case's two
-//! transcripts are read whole behind the start, and the observer's log is read whole ahead of the
-//! start and behind it.
+//! transcripts are read behind the start, each within the host module's budget of a transcript,
+//! and a longer one fails the role as an unread one does, with no part of it read as the case's
+//! output. The observer's log is read ahead of the start and behind it, within the observer's
+//! budget of a log.
 //!
 //! The entry's `summary`, `executed`, `witness_counts`, `missing_witnesses` and `closed` are read
 //! from the case's two transcripts. A transcript that the host module's reader does not return
@@ -544,7 +546,8 @@ impl Execution<'_> {
     /// `after_case` records the case's exit and its exit event, then what its two transcripts
     /// print. It reads each transcript by its name and holds the file it opens there to the
     /// handle the lane kept of the file it made for the case: a transcript that the host module's
-    /// reader does not return, and one whose name holds another file than that one, each fail the
+    /// reader does not return, one longer than the budget of a transcript, and one whose name
+    /// holds another file than that one, each fail the
     /// role ahead of
     /// every verdict, by a sentence with its path that is the role's first failure where no
     /// earlier one stands, and the entry then holds none of `summary`, `executed`,
@@ -611,21 +614,20 @@ impl Execution<'_> {
         }
         let mut output = Text::new();
         for ((path, between), made) in [(stdout, ""), (stderr, "\n")].into_iter().zip(&made) {
-            let at = || Text::from_os(path.as_os_str()).repr();
-            let transcript = match hh::read_made(path, made) {
+            let transcript = match hh::read_made(path, made, hh::TRANSCRIPT_BYTES) {
                 Ok(Some(transcript)) => transcript,
-                Ok(None) => {
-                    self.fail(text!(
-                        id,
-                        " has a transcript at ",
-                        at(),
-                        " that cannot be read"
-                    ));
-                    return Ok(());
-                }
-                Err(hh::Replaced) => {
-                    let other = " that is not the file the lane gave the case";
-                    self.fail(text!(id, " has a transcript at ", at(), other));
+                unread => {
+                    let why = match unread {
+                        Err(hh::Refused::Replaced) => {
+                            Text::from(" that is not the file the lane gave the case")
+                        }
+                        Err(hh::Refused::TooLong) => {
+                            text!(" that is longer than ", hh::TRANSCRIPT_BYTES, " bytes")
+                        }
+                        _ => Text::from(" that cannot be read"),
+                    };
+                    let at = Text::from_os(path.as_os_str()).repr();
+                    self.fail(text!(id, " has a transcript at ", at, why));
                     return Ok(());
                 }
             };
