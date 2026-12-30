@@ -122,6 +122,12 @@ thread_local! {
     pub(crate) static MOUNTED: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
     /// Setting `UNCOMPARED` to `Some(errno)` makes the next comparison of a reopened file with its pin on this thread fail with that errno.
     pub(crate) static UNCOMPARED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// Setting `UNPLACED` to `Some((directory, errno))` makes the next [`Place::of`] on this thread whose
+    /// descriptor is a directory, for `true`, or is none, for `false`, fail with that errno ahead of its
+    /// `statx`. Every other read of a place runs, so a case fails the directory's mount read of
+    /// [`HeldDirectory::mounts`] alone, or the entry's alone.
+    pub(crate) static UNPLACED: std::cell::Cell<Option<(bool, i32)>> =
+        const { std::cell::Cell::new(None) };
 }
 
 impl Place {
@@ -134,6 +140,13 @@ impl Place {
     ///
     /// `of` propagates `statx` failures and returns `Unsupported` if the kernel omits the mount ID or inode.
     pub(crate) fn of(held: &File) -> io::Result<Self> {
+        #[cfg(test)]
+        if let Some((directory, errno)) = UNPLACED.get()
+            && held.metadata()?.is_dir() == directory
+        {
+            UNPLACED.set(None);
+            return Err(io::Error::from_raw_os_error(errno));
+        }
         let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
         // SAFETY: the path is an empty NUL-terminated string, which `AT_EMPTY_PATH` reads as the descriptor
         // itself. The borrow of `held` keeps the descriptor open through the call, and `found` is writable for
