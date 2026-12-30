@@ -861,7 +861,7 @@ fn settled(
 /// stood; the configuration's path; the key file's directory, held by the descriptor through which the
 /// admission's walk judged it, with the key file's name in it, by which the provision stages, looks up,
 /// loads, creates and syncs the key file, and the key file's path, which its lines to an operator name
-/// and by which nothing is resolved;
+/// and which a reset alone resolves, once, in [`Provision::kept`];
 /// the key file's bytes; and the configuration's
 /// clients and PUT grant, under which a key file that stands is loaded.
 #[derive(Debug)]
