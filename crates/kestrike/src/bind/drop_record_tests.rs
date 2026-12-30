@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 use super::authority_tests::states;
 use super::{DROP_RECORD_NAME, DropRecord, OwnerLock};
+use crate::failover::record::RecordError;
 use crate::failover::records::Host;
 use crate::failover::report::{FellBack, RecoveryStatus};
 use crate::failover::retire::Target;
@@ -193,3 +194,125 @@ fn the_reader_notes_a_kept_record_and_gives_no_attempt_and_a_line_for_one_that_i
     fs::remove_dir(&file).unwrap();
 }
 
+/// `record()` sealed by hand in [`KEPT`], with `change` applied to its first 28 bytes and the crc32c of the
+/// changed bytes, as the crate's own checksum gives it, behind them: a record whose one departure from the
+/// form is the change.
+fn sealed(change: impl FnOnce(&mut [u8])) -> Vec<u8> {
+    let mut bytes = KEPT.to_vec();
+    change(&mut bytes[..28]);
+    let crc = crate::storage::Crc32c::detect().checksum(&bytes[..28]);
+    bytes[28..].copy_from_slice(&crc.to_le_bytes());
+    bytes
+}
+
+/// The codec writes the one form and reads it back: the record of the hand-written bytes encodes to them
+/// and they decode to it, and each refusal and each cause the fallback drops behind takes the code of its
+/// place, one past its place among the variants its type declares.
+#[test]
+fn the_record_encodes_to_its_32_bytes_and_decodes_from_them_with_each_refusal_and_cause_at_its_code()
+ {
+    assert_eq!(record().encode(), Ok(KEPT));
+    assert_eq!(DropRecord::decode(&KEPT), Ok(record()));
+    let refusals = [
+        LoadRefusal::Limits,
+        LoadRefusal::Memory,
+        LoadRefusal::Bounds,
+        LoadRefusal::Key,
+        LoadRefusal::Slot,
+        LoadRefusal::Overlap,
+        LoadRefusal::Units,
+        LoadRefusal::Entries,
+        LoadRefusal::StaleWrite,
+        LoadRefusal::Unreadable,
+        LoadRefusal::Unrestorable,
+        LoadRefusal::OtherEncoding,
+    ];
+    let causes = [LoadCause::Saved, LoadCause::Limit];
+    for (refusal, code) in refusals.into_iter().zip(1_u8..) {
+        for (cause, class) in causes.into_iter().zip(1_u8..) {
+            let coded = DropRecord {
+                fell_back: FellBack { refusal, cause },
+                ..record()
+            };
+            let bytes = coded.encode().expect("a cause the fallback drops behind");
+            assert_eq!((bytes[4], bytes[5]), (code, class), "{refusal:?} {cause:?}");
+            assert_eq!(
+                bytes,
+                sealed(|head| head[4..6].copy_from_slice(&[code, class]))[..]
+            );
+            assert_eq!(DropRecord::decode(&bytes), Ok(coded));
+        }
+    }
+    // The tenure's three numbers stand whole: the largest generation the records hold, an owner and an `E`
+    // above 32 and 16 bits.
+    let wide = DropRecord {
+        tenure: tenure(u64::from(u32::MAX), 0x0102_0304_0506_0708, 0x0A0B_0C0D),
+        ..record()
+    };
+    let bytes = wide.encode().unwrap();
+    assert_eq!(
+        bytes[8..28],
+        [
+            0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 8, 7, 6, 5, 4, 3, 2, 1, 0x0D, 0x0C, 0x0B, 0x0A
+        ]
+    );
+    assert_eq!(DropRecord::decode(&bytes), Ok(wide));
+}
+
+/// A departure from the form behind the checksum: its name, and the change of the record's first 28 bytes that
+/// makes it.
+type Departure = (&'static str, fn(&mut [u8]));
+
+/// The encoder refuses a cause the fallback does not drop behind, and the decoder refuses, each by its own
+/// check, every departure from the form: another length, another version, a checksum that does not match,
+/// a refusal's or a cause's code outside its table, a padding byte that is not zero, and a generation or an
+/// owner of zero. The departures behind the checksum are sealed with their own crc32c, so the field's check
+/// is the one that refuses.
+#[test]
+fn the_codec_refuses_a_cause_that_holds_and_each_departure_from_the_form_by_its_own_check() {
+    for cause in [LoadCause::Clock, LoadCause::Later] {
+        let held = DropRecord {
+            fell_back: FellBack { cause, ..FELL },
+            ..record()
+        };
+        assert_eq!(held.encode(), Err(RecordError::Field), "{cause:?}");
+    }
+    let decode = |bytes: &[u8]| DropRecord::decode(bytes);
+    assert_eq!(decode(&KEPT[..31]), Err(RecordError::Length));
+    let mut long = KEPT.to_vec();
+    long.push(0);
+    assert_eq!(decode(&long), Err(RecordError::Length));
+    assert_eq!(decode(&[]), Err(RecordError::Length));
+    assert_eq!(
+        decode(&sealed(|head| head[0] = 2)),
+        Err(RecordError::Version)
+    );
+    for at in 0..32 {
+        let mut torn = KEPT;
+        torn[at] ^= 0x10;
+        let refused = match at {
+            0..4 => RecordError::Version,
+            _ => RecordError::Torn,
+        };
+        assert_eq!(decode(&torn), Err(refused), "byte {at}");
+    }
+    let fields: [Departure; 8] = [
+        ("the refusal's code 0", |head| head[4] = 0),
+        ("the refusal's code 13", |head| head[4] = 13),
+        ("the cause's code 0", |head| head[5] = 0),
+        ("the cause's code 3", |head| head[5] = 3),
+        ("the first padding byte", |head| head[6] = 1),
+        ("the second padding byte", |head| head[7] = 1),
+        ("a generation of zero", |head| head[8..16].fill(0)),
+        ("an owner of zero", |head| head[16..24].fill(0)),
+    ];
+    for (departure, change) in fields {
+        assert_eq!(
+            decode(&sealed(change)),
+            Err(RecordError::Field),
+            "{departure}"
+        );
+    }
+    // The sealing itself passes the record it starts from, so each refusal above is its change's.
+    assert_eq!(decode(&sealed(|_| {})), Ok(record()));
+}
