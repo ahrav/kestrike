@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 100 |
+| Revision | 101 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it: the new host takes standby roles as shards need them and owns a shard only behind a takeover or a handoff. So the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). Of a host lost without notice, this runbook holds the retirement alone: once no shard record names it owner or standby, [step 4](#step-4-retire-the-old-host) retires it by its part on a host lost with no drain. |
@@ -826,9 +826,21 @@ For the shard of each role, the named host:
    debt the loop holds against it (ATTACH-DEBT in `failover/zone_loop/plan.rs`). Count the debts from the
    records: read `replacement#<shard>` of every shard of the zone, as item 6 reads the receipts, whatever the
    shard's row reads and whether the directory lists the shard, and for each receipt at `Created` of a
-   generation above its shard record's, read the record `volume#<volume id>` of the volume it names. Count one
-   debt against the host where that record's first event is an attach that names the host, for a shard that
-   every survey of the last `debt_max_us` read. Where that record
+   generation above its shard record's, read the record `volume#<volume id>` of the volume it names. Where
+   that record reads `Fresh` and holds one event, an attach, count one debt against the host that event names,
+   for a shard that every survey of the last `debt_max_us` read, once a survey has read the record in that
+   state: that survey sets the debt on that host, and nothing the loop reads or writes later moves it. A
+   survey has read it so where two reads of yours show the record the same and, between them, you read a
+   document and behind it a document that counts whose `tick` is two or more above the first one's: the survey
+   of that tick ran between your two reads. Until then count one debt against each host this proof covers.
+   Where that record reads `Retired` or later, or holds a further event, count one debt against each host this
+   proof covers, for `debt_max_us` at the most. No survey sets a debt by such a record, so a debt that an
+   attach record write of the loop started stays on that write's host, and where that write was lost no record
+   names that host. The loop starts no debt of the volume behind a read that shows such a record, and it ends
+   each debt `debt_max_us` after its start at the latest. So count nothing for the volume once a document that
+   counts reads an `observed_us` of `debt_max_us` or more above that of an earlier document of the same run,
+   whose `tick` is two or more above the `tick` of a document that you read behind your read of the record.
+   Where that record
    holds no event, count one debt against each host this proof covers: a write of that event by the loop that
    returned an error and can still commit starts the debt on the host the loop chose, and no record names that
    host. For a shard the directory omits, or one that a survey of that time left unread, the record does not
@@ -886,7 +898,10 @@ For the shard of each role, the named host:
    the `Main process exited` line of a run that ended by a status above 0, and the service manager's
    `Stopping` and `Stopped` lines for the unit behind a run that a stop ended. The documents count for nothing,
    and the check is taken again once the unit reads `active`. For a shard that every survey of the last
-   `debt_max_us` read, the count from the records is the most the loop charges the host: a host that this count
+   `debt_max_us` read, the count this item takes from the records is never below what the loop charges a host:
+   the loop holds one debt for a volume, on the host of the record's attach event where a survey read the
+   record at `Fresh` with that one event, and otherwise on the host of its own attach record write, which the
+   count of each host covers. A host that this count
    leaves room passes, and a host that it leaves none can pass in the loop once a debt has ended. For a shard
    the directory omits, or one that a survey of that time left unread, the loop holds a debt up to
    `debt_max_us` after it started, also past the flip that ends the receipt, so the receipts of this read do
