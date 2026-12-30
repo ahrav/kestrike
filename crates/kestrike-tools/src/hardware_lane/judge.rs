@@ -288,10 +288,14 @@ const OPTIONS: [Opt; 5] = [
 /// such an `end` event, or a start event of the case that does not equal the recorded one,
 /// between the two,
 /// one that holds a start event of the role between the last exit event and that `end` event,
+/// one whose first such `end` event does not name that last exit event, by a `last_exit` that
+/// is an integer equal to the integer `ordinal` of that exit event in the log,
 /// or one whose first such `end` event holds another `status` than the integer 0, the role's
 /// code when the lane appends the event. Another run of the role that appends to that log at the
-/// same time can take this credit from a whole run or give it to one that ended otherwise, and a
-/// receipt given every event of another run as its own is not told from that run's.
+/// same time can take this credit from a whole run, and a
+/// receipt given every event of another run as its own is not told from that run's. An `end`
+/// event of a lane that wrote no `last_exit` names no exit event, so the receipt of such a
+/// lane's whole run is refused.
 /// Behind the reads of every receipt, two
 /// or more receipts whose files left no defect are held to one run, and each has at most one
 /// more reason, which names its role: a case of its own whose recorded exit event holds no text
@@ -305,20 +309,28 @@ const OPTIONS: [Opt; 5] = [
 /// episode, profile, role and case of such a recorded event, another exit event that does not
 /// equal it, or a start event that does not equal the one the case records, or two start events
 /// that do not equal each other where it records none, as another attempt of the case
-/// leaves them. Those reasons come in the order of the roles' names, whatever the order of the
+/// leaves them; or a log beside it that holds two `end` events of the episode, profile and role
+/// of one of those receipts that do not equal each other, as another attempt of the role leaves
+/// its own, also one that the lane refused ahead of its first start. Those reasons come in the
+/// order of the roles' names, whatever the order of the
 /// receipt paths. No directory and no log's identity is compared, so the receipts of one run
 /// credit under one artifacts directory and under two, each with the run's log beside it. A rerun
 /// under the first run's episode whose roles append to the first run's log is not told apart
-/// where the other attempt left no start and no exit event of a judged role and case; a whole
-/// pair whose log holds another attempt's start or exit event of such a case is refused; nor is a
+/// where the other attempt left no start and no exit event of a judged role and case and no
+/// `end` event of a judged role; a whole
+/// pair whose log holds an exit or a start event of such a case that does not equal the
+/// recorded one, or two `end` events of such a role that do not equal each other, is refused, so
+/// a role whose refusal ahead of its first start left an `end` event and that started
+/// again under the same episode earns no credit beside a peer's receipt; nor is a
 /// log written or joined by hand told apart; and a receipt handed over beside a copy of the log
 /// that does not hold another role's exit event, as a copy cut ahead of it or kept to its own
 /// role's lines, is refused, though its run was whole. The rule holds the exit events the
 /// receipts record to each log and does not show that a role's transcripts came from the run of
 /// those events, so a receipt of another run that is given this run's start and exit events as
 /// its own is not told apart. Two runs whose recorded exit events equal each other in every
-/// member, as the same readings behind two boots of one host would give them, are not told
-/// apart. A profile that the receipts' own values
+/// member, as the same readings behind two boots of one host would give them, are told apart
+/// only by start events that differ or, within one log, by `end` events that differ. A profile
+/// that the receipts' own values
 /// leave uncredited keeps the reasons of [`judge_profile`] alone.
 ///
 /// `judge` writes one line to `out` and returns the corresponding exit code:

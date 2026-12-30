@@ -321,6 +321,11 @@ among them, and where the delegated-scope case of `chaos_recorded::` fails.
 The rule for a chaos change stands in `AGENTS.md`, and its contract
 check is
 `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
+Before you read a finding of a run by hand as the change's, compare it with
+the same command's output at the ref's base, as the hook does: a finding that
+the base's output lacks is the change's, you still report a finding that both
+print, and an incomplete comparison is no pass.
+
 With `git config --local core.hooksPath .githooks`, the pre-push hook runs
 three rows on the pushed tips that need them: the contract check
 (`bash scripts/tool.sh chaos-validate-contract` with the arguments above)

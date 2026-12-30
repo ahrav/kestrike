@@ -77,6 +77,7 @@ Beside the section, three rules hold:
 ## Rules for a change
 
 - Never stash or discard working changes. Preserve concurrent user edits.
+- Before updating, pushing or landing a PR, follow [Source pushes](docs/agents/ci.md#source-pushes).
 - Before changing Rust code, read `docs/agents/code-style.md` and
   `docs/agents/design.md`. Search for existing functionality before
   adding types or helpers. Name the safety invariant each protocol change preserves.
@@ -159,7 +160,8 @@ Beside the section, three rules hold:
   base list, so review reports a pull request that adds an entry to
   `verification/control-less.json`, as
   [the lane evidence rules](docs/agents/ci.md#lane-evidence-and-flaky-tests)
-  state. After a change to an `invariant` of the catalog, name the base:
+  state. After a change to an `invariant` of the catalog or to a contract
+  under `failover/report/`, name the base:
   `bash scripts/tool.sh verify-receipts admit --base origin/main` refuses a
   changed `invariant` that no new `contract-change` row names, as
   [the intake rules](docs/agents/ci.md#intake) state.
@@ -204,11 +206,8 @@ Beside the section, three rules hold:
   (`crates/kestrike-tools/src/chaos_contract/`, `crates/kestrike-tools/src/chaos_judges/`,
   `crates/kestrike-tools/src/chaos_harness/`), or to an input of the harness or judge build digest, run
   `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
-  A pass prints nothing and exits 0. Before you read a finding of a run by hand as the change's,
-  compare it with the same command's output at the ref's base, as the hook does
-  ([The pre-push rows](docs/agents/chaos.md#the-pre-push-rows)): a finding that the base's output
-  lacks is the change's, you still report a finding that both print, and an incomplete comparison
-  is no pass. At a tip with a contract, shared inputs are the
+  A pass prints nothing and exits 0. How you read a finding of a run by hand stands under
+  [The pre-push rows](docs/agents/chaos.md#the-pre-push-rows). At a tip with a contract, shared inputs are the
   tools crate's sources and build inputs and the files in the harness and judge digests, including the launcher, manifests, lockfile,
   Cargo configuration, toolchain file and workflow pin, the ledger and project, the checked claim `chaos/READINESS.md`, and
   run, receipt and fixture data under `chaos/runs/`, `chaos/receipts/`, `chaos/tests/`,

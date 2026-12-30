@@ -1,8 +1,10 @@
 //! The one reader of `pkg-config`'s answers: the list of the queries, the closed form of an answer as a
-//! table, the one check that refuses every answer outside that form, and the start of a query. The build
-//! script, the library's cases and the word `answer` of the tool `native-install` include this file, so
-//! the build, the selector, the link plan, `native/install.sh record` and the lane script take an answer's
-//! words from one rule and split no answer themselves.
+//! table, the one check that refuses every answer outside that form, and the start of a query. The word
+//! `answer` of the tool `native-install` reads through this module, and the build script and the
+//! library's cases of `spdk-sys` include this file by its path, so
+//! the build, the selector, the link plan, `native/install.sh record`, `regenerate.sh` and the lane script
+//! take an answer's words from one rule and split no answer themselves. The file stands among the
+//! tools crate's sources, so each list of that crate's build inputs holds it.
 //!
 //! `pkg-config` writes an answer from an install's metadata files, which this crate does not write. The
 //! reader therefore states one closed form and refuses every answer outside it by the query's name, ahead
@@ -15,7 +17,8 @@
 //! | A3 | The answer's last byte is a line feed. |
 //! | A4 | Each byte ahead of that line feed is a space (0x20) or a word byte ([`word_byte`]): 0x21 to 0x7E without the backslash (0x5C). A second line feed is neither. |
 //! | A5 | A word is a maximal run of word bytes. Spaces part the words, and several spaces part as one does. |
-//! | A6 | The answer of a query of one value ([`Holds::Word`]) is exactly one word. |
+//! | A6 | The answer of a query of one value ([`Holds::Word`], [`Holds::Directory`]) is exactly one word. |
+//! | A7 | The answer of a directory variable ([`Holds::Directory`]), libdpdk's library directory and its include root, is one word that opens with a slash. The build and the lane script ask both, `native/install.sh record` and `regenerate.sh` the include root alone, and the digest script is given it: each would resolve a relative path from a working directory of its own. |
 //!
 //! pkgconf 1.8.0, the `pkg-config` the rows were measured on, prints a variable's value byte for byte as
 //! the metadata file holds it. In a flags answer it writes a backslash ahead of a space inside one flag, a
@@ -25,7 +28,12 @@
 //! answer or by the backslash in a flags answer, and no reader takes an escaped word apart or reads a byte
 //! of it as another character. A word holds no white space and no line feed, so the word `answer` prints
 //! an answer's words one a line, and a script reads each line as one word.
+//!
+//! The reader starts `pkg-config` under its caller's `PATH` and the two search path variables and no
+//! other variable, so an answer is the install's metadata read by that program alone: no variable of
+//! the caller that pkgconf reads changes it.
 
+use std::env;
 use std::ffi::OsStr;
 use std::io::{self, Read as _};
 use std::process::{Child, Command, Stdio};
@@ -36,14 +44,17 @@ use std::vec::Vec;
 /// The most bytes of an answer (row A2).
 pub const ANSWER_BYTES_MAX: usize = 65_536;
 
-/// What the reader takes of a query's answer (rows A1 and A6).
+/// What the reader takes of a query's answer (rows A1, A6 and A7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Holds {
     /// The exit status alone: `pkg-config --exists` prints nothing, and what a process prints for it
     /// is not read.
     Status,
-    /// Exactly one word: a variable's value or a module's version.
+    /// Exactly one word: the prefix variable's value or a module's version.
     Word,
+    /// Exactly one word that opens with a slash: the value of a variable that names a directory
+    /// which a holder opens.
+    Directory,
     /// Any count of words: compile flags, libraries or search paths.
     Words,
 }
@@ -61,10 +72,11 @@ const fn query(words: &'static [&'static str], holds: Holds) -> Query {
 
 /// The queries the build asks of the install, in the order `metadata::answers` takes what each gave:
 /// libdpdk's library directory, include root and prefix, the compile flags, SPDK's and libdpdk's static
-/// libraries, and the library search paths of the two SPDK modules.
+/// libraries, and the library search paths of the two SPDK modules. The prefix stays a word of any
+/// first byte: `select::record_directory` gives a relative prefix no record's directory.
 pub static BUILD: [Query; 8] = [
-    query(&["--variable=libdir", "libdpdk"], Holds::Word),
-    query(&["--variable=includedir", "libdpdk"], Holds::Word),
+    query(&["--variable=libdir", "libdpdk"], Holds::Directory),
+    query(&["--variable=includedir", "libdpdk"], Holds::Directory),
     query(&["--variable=prefix", "libdpdk"], Holds::Word),
     query(
         &["--cflags", "libdpdk", "spdk_nvme", "spdk_env_dpdk"],
@@ -119,7 +131,7 @@ fn refusal<S: AsRef<OsStr>>(words: &[S], row: &str, what: &str) -> String {
     let words: Vec<String> = words.iter().map(shown).collect();
     std::format!(
         "pkg-config {} {what} (row {row} of the table of an answer in \
-         crates/spdk-sys/native/answer.rs)",
+         crates/kestrike-tools/src/tools/native_install/reader.rs)",
         words.join(" ")
     )
 }
@@ -138,13 +150,21 @@ pub fn asked<const N: usize>(
 
 /// Starts `pkg-config` on `query`, restricted to the metadata directories `path` names. The standard
 /// output of a query that answers by its status alone goes nowhere.
+///
+/// The process starts in an emptied environment: the caller's `PATH`, by which the program is found,
+/// and the two search path variables. pkgconf leaves a flag out of an answer where it names a
+/// directory of `CPATH`, `C_INCLUDE_PATH` or `LIBRARY_PATH`, and reads a sysroot and a value for each
+/// variable of a module from variables of its own names; the build names none of them to Cargo, so no
+/// variable of the caller reaches the process but its `PATH`.
 fn started(path: &OsStr, query: &Query) -> io::Result<Child> {
     let answer = match query.holds {
         Holds::Status => Stdio::null(),
-        Holds::Word | Holds::Words => Stdio::piped(),
+        Holds::Word | Holds::Directory | Holds::Words => Stdio::piped(),
     };
     Command::new("pkg-config")
         .args(query.words)
+        .env_clear()
+        .envs(env::var_os("PATH").map(|found| ("PATH", found)))
         .env("PKG_CONFIG_PATH", path)
         .env("PKG_CONFIG_LIBDIR", path)
         .stdout(answer)
@@ -235,12 +255,19 @@ pub fn checked(
         .filter(|word| !word.is_empty())
         .map(|word| String::from_utf8_lossy(word).into_owned())
         .collect();
-    if query.holds == Holds::Word && words.len() != 1 {
+    if matches!(query.holds, Holds::Word | Holds::Directory) && words.len() != 1 {
         let what = std::format!(
             "answered {} words where the query has one value",
             words.len()
         );
         return refused("A6", &what);
+    }
+    let relative = |word: &&String| query.holds == Holds::Directory && !word.starts_with('/');
+    if let Some(word) = words.first().filter(relative) {
+        let what = std::format!(
+            "answered the word `{word}`, which opens with no slash where the query has a directory"
+        );
+        return refused("A7", &what);
     }
     Ok(words)
 }

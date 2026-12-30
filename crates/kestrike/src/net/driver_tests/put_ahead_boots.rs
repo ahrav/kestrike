@@ -115,9 +115,11 @@ fn two_boots(first: u32, second: u32) {
 #[test]
 fn behind_a_boot_that_takes_fragments_ahead_a_boot_that_takes_none_publishes_each_small_upload() {
     two_boots(1, 0);
+    two_boots(2, 0);
 }
 
 #[test]
 fn behind_a_boot_that_takes_no_fragment_ahead_uploads_go_ahead_to_a_boot_that_takes_them() {
     two_boots(0, 1);
+    two_boots(0, 2);
 }
