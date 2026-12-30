@@ -643,7 +643,10 @@ impl Execution<'_> {
         });
         if role.get("kill").is_some() {
             // A stored kill that holds `ended` found the leader ended ahead of the lane's send.
-            let ended = |killed: &Value| matches!(killed, Value::Object(kill) if kill.get("ended").is_some());
+            let ended = |killed: &Value| match killed {
+                Value::Object(kill) => kill.get("ended").is_some(),
+                _ => false,
+            };
             if entry.get("custody").is_some() && entry.get("killed").is_some() {
                 self.fail(text!(id, "'s process group outlived its scheduled SIGKILL"));
             } else if entry.get("killed").is_none_or(ended) || status != Some(-libc::SIGKILL) {

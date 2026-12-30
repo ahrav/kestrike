@@ -300,7 +300,8 @@ impl Observer {
     /// [`ObserverError::Undecodable`], [`ObserverError::Line`] for the first nonblank line that is no
     /// JSON value, the clock, [`NODE`]'s read, the write, and [`ObserverError::Written`] behind the
     /// write, where the whole line stands in the log: over [`ObserverError::Lock`] for a failed
-    /// unlock, which returns ahead of the close, and over [`ObserverError::Write`] for a failed close.
+    /// unlock, which returns ahead of the close, and over [`ObserverError::Write`] for a failed
+    /// close.
     ///
     /// The calling process must ignore `SIGXFSZ`, so that a write past the soft file size limit fails
     /// with `EFBIG`. A write that stores part of the line before it fails leaves that part in the log.
