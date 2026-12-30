@@ -1571,8 +1571,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(super) fn request(pool: &Pool, id: AllocationId, key: &Key) -> RawRead {
         // The columns' stores precede the publication's `Release` install, or the restored install's `Release` exchange, in one gate hold. A lookup's right comes from an `Acquire` load of the slot word that reads that write or its release sequence; a follower's comes after `fill::observe`'s `Acquire` load of the departed fill record, which pairs with the `Release` store `depart_held` makes after `bind`; the publisher's own lease follows `bind` on its thread. The held right keeps the return from clearing the columns, so relaxed loads see the slot's record generation and cache version.
         let slot = id.slot().0;
+        let locator = pool.records()[slot].locator();
+        // Admission hints the kept tag and tail bytes for a possible read on first submit.
+        if may_keep_tail(locator) {
+            pool.kept().hint(slot);
+        }
         RawRead {
-            locator: pool.records()[slot].locator(),
+            locator,
             key: *key,
             allocation: id.record_tag(),
             session: pool.generations()[slot].load(Ordering::Relaxed),
@@ -2399,6 +2404,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// See [`CommandTable::disk_mut`] for driver access conditions.
     pub fn disk_mut(&mut self) -> Option<&mut D> {
         self.table.disk_mut()
+    }
+
+    /// The volume's driver while the table still reaches it.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn disk_reached(&self) -> Option<&D> {
+        self.table.reached()
     }
 
     /// The device and Identify data the volume's driver established at attach; see [`Disk::attach_facts`].
