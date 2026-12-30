@@ -2190,6 +2190,7 @@ const TERM_CASE: &str =
 #[test]
 fn a_load_that_no_run_ends_stops_itself_on_sigterm_and_ends_at_0() {
     if exact_child::is_child(TERM_CASE) {
+        exact_child::child_only();
         let ran = under_the_handler(|| {
             simulated(1, |mut client, pump| {
                 let endless = Load {
@@ -2280,6 +2281,7 @@ fn a_word_that_is_set_and_is_no_text_is_refused_by_its_name() {
     use std::os::unix::ffi::OsStrExt;
 
     if exact_child::is_child(WORDS_CASE) {
+        exact_child::child_only();
         exact_child::report(&format!("{:?}", Load::of(&word).err()));
         // What a reader gave: the number it read, or the message of the panic it refused with.
         let said = |read: std::thread::Result<u64>| match read {
@@ -2338,6 +2340,7 @@ fn sigterm_action() -> libc::sighandler_t {
 #[test]
 fn the_handler_stands_through_a_fallback_stop_behind_a_body_that_unwound() {
     if exact_child::is_child(UNWIND_CASE) {
+        exact_child::child_only();
         let before = sigterm_action();
         let mut inside = None;
         let ran = under_the_handler(|| {
