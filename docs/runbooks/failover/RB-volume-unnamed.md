@@ -359,8 +359,8 @@ the record again (`stepped` in `host/duties.rs`).
   volume that a pending receipt records as created on a shard of shared reach; the Global abort does. It takes that
   directory's owner lock: beside a running owner, or a second word, it ends with status 1 and reads no record. A table
   that holds no record of the volume ends it with status 1 and `failed Store(Absent)`. A state directory that holds no
-  watermark log, as one that no `reset --config FILE fresh` has seeded since its last reset, ends it with status 1 and
-  a line that names that word, with no record read. Its line gives the version at which it read each record and the version at which it wrote it, `not written`
+  watermark log, as one in which no `reset --config FILE` has run to its end, ends it with status 1 and a line that
+  names that word, with no record read. Its line gives the version at which it read each record and the version at which it wrote it, `not written`
   for a record that it did not write, and `already retired` for a volume that was retired before. Status 0 is an act
   that ran to its end, 1 a refusal or a failure that left no write open, 2 a refused command line or configuration, 8
   an act that ran to its end whose line standard output refused, and 12 a write whose outcome stayed open, which the

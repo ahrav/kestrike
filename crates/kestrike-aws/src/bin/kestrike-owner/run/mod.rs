@@ -60,7 +60,7 @@
 //!   entries and loads the watermark itself, and sends the store no request: these stand ahead of the
 //!   client and of its tally, on a start that reaches no incarnation as well, and one that fails ends the
 //!   start short, with status 1. The open records no watermark, so a state directory with no watermark log
-//!   is refused there: the seed alone records one. Every record the incarnation reads or writes goes
+//!   is refused there: a reset alone records one. Every record the incarnation reads or writes goes
 //!   through that one client.
 //! - The dataplane's values and the endpoint's caps come from the judged plan, each by one call, and the
 //!   serving values from the plan as well. Nothing of them is read from the configuration a second time.

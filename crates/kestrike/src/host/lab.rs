@@ -11,8 +11,8 @@
 //!   while the state directory's `bind.lock` entry stays bound to the file the lock was taken on, from the
 //!   acquisition's open until no guard of the lock is held, which is the caller's to hold and held by no
 //!   type; the store's own conditional writes are what two hosts share. `lab_seed` is the seed of a cycle's start, behind the reset: it
-//!   records the empty watermark and creates the volume's record and the shard's, with the host number it
-//!   is given as the shard's owner. `lab_layout` sends the store one read of the volume's record and returns
+//!   opens over the watermark log the reset recorded and creates the volume's record and the shard's, with
+//!   the host number it is given as the shard's owner. `lab_layout` sends the store one read of the volume's record and returns
 //!   its layout, with no client, no watermark and no lock, for a plan ahead of the lock.
 //! - [`LabListing`]: the configured listing, which names the configuration's own attachment in place of a
 //!   control plane's listing; `Config::listing` is its one constructor.
@@ -28,9 +28,10 @@
 //!   provision `init` runs once a host: the principal key file, the host key and the assignment the host signs
 //!   itself, each only where absent. Its `reset` is the reset of a cycle's start: it removes the store
 //!   session's watermark log and the volume's local records, empties the file store's directory, empties in
-//!   place the supervisor's record, the open file and the registrant file where they stand, keeps the
-//!   host's identity and seeds nothing; the seed is `lab_seed`, which the binary's `reset --config FILE
-//!   fresh` runs behind it under the same lock. A
+//!   place the supervisor's record, the open file and the registrant file where they stand, records the
+//!   session's empty watermark last, the log's first record, so a host that seeds nothing opens its
+//!   session behind its reset, keeps the host's identity and seeds no record of the store; the seed is
+//!   `lab_seed`, which the binary's `reset --config FILE fresh` runs behind it under the same lock. A
 //!   restart and a takeover run none, and it leaves the volume's bytes as they are and reads none of them:
 //!   the wipe of a volume ahead of a cycle is its operator's, and no code checks it. The
 //!   provision holds the admitted

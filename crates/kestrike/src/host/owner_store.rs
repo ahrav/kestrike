@@ -12,10 +12,11 @@
 //!   lock exclusively, and the client [`opened`] returns keeps that borrow for its life, so the log has one
 //!   writer in the process, and the file lock keeps every other process's out under the two conditions the
 //!   lab door states of it.
-//! - SEED-ALONE-RECORDS-A-LOG: a host records the empty watermark before its first client opens, and only
-//!   then. [`seeded`] records it, where the log's name links nothing, and no other function of the module
-//!   does: [`opened`] over a state directory with no watermark log is refused as an open over a lost log,
-//!   whatever the store holds.
+//! - RESET-RECORDS-THE-LOG: a host records the empty watermark before its first client opens, and only
+//!   then. [`first_log`] records it, where the log's name links nothing, and its one caller is the reset of
+//!   a cycle's start, behind its emptying: a host that seeds nothing opens behind its reset as the host
+//!   that seeds does. No open records one: [`opened`] and [`seeded`] over a state directory with no
+//!   watermark log are refused as an open over a lost log, whatever the store holds.
 //! - MAPPING-BEFORE-STORE: [`opened`] and [`seeded`] refuse a mapping of another reach than `Shared`, one the
 //!   driver does not attach, and one that differs from the binding the locked directory's mappings record,
 //!   in that order, ahead of the log's first read and of the store's first request.
@@ -120,12 +121,26 @@ fn unopened(error: &io::Error) -> String {
     match error.kind() {
         io::ErrorKind::NotFound => {
             "owner store: the state directory holds no watermark log, and an open records none: a \
-             session's first open follows `reset --config FILE fresh`, and a log that stood and is gone is \
-             a lost log, behind which the cycle starts again at a reset"
+             reset records it (`reset --config FILE`), and a log that stood and is gone is a lost log, \
+             behind which the cycle starts again at a reset"
                 .to_owned()
         }
         _ => format!("owner store: the watermark log: {error}"),
     }
+}
+
+/// Records the empty watermark of the session under `lock`, the watermark log's first record, where the
+/// log's name links nothing (RESET-RECORDS-THE-LOG). Its caller is the reset, behind its removal of the log
+/// that stood.
+///
+/// # Errors
+///
+/// As the text its caller prints to its operator: the log's name refused, a staging entry the sweep kept,
+/// and the record's own failure, a log that stands among them.
+pub(crate) fn first_log(lock: &OwnerLock) -> Result<(), String> {
+    let (mut log, _) = log(lock)?;
+    log.seed()
+        .map_err(|error| format!("owner store: the watermark log's first record: {error}"))
 }
 
 /// The store session of the owner under `lock`: the client over `store`, checked against the watermark log
@@ -140,7 +155,7 @@ fn unopened(error: &io::Error) -> String {
 /// # Errors
 ///
 /// Each as the text its caller prints to its operator: the three refusals of MAPPING-BEFORE-STORE; a staging
-/// entry of the log that the sweep kept; no watermark log (SEED-ALONE-RECORDS-A-LOG); and a log that
+/// entry of the log that the sweep kept; no watermark log (RESET-RECORDS-THE-LOG); and a log that
 /// `Client::open` refuses.
 pub(crate) fn opened<'l, S: Store>(
     lock: &'l mut OwnerLock,
@@ -184,8 +199,8 @@ fn paged(keys: u64, intervals: usize, limit: usize) -> Option<(NonZeroU16, NonZe
     Some((pages, cap))
 }
 
-/// Seeds the session of the owner under `lock` over `store`: records the empty watermark, opens the client
-/// over it and creates, each by a conditional create, the volume's record and the shard's with its empty
+/// Seeds the session of the owner under `lock` over `store`: opens the client over the watermark log the
+/// reset recorded and creates, each by a conditional create, the volume's record and the shard's with its empty
 /// coverage pages (`Reconciler::create_first`). The shard's record names the cell's one shard at generation
 /// 1 and `E = 0`, the mapping's volume as active, `seed`'s host as owner and the store's namespace; the
 /// volume's record holds `seed`'s layout and that host's first attach, bound to its instance. Returns the
@@ -196,9 +211,10 @@ fn paged(keys: u64, intervals: usize, limit: usize) -> Option<(NonZeroU16, NonZe
 /// # Errors
 ///
 /// Each as the text its caller prints to its operator: the three refusals of MAPPING-BEFORE-STORE; a
-/// watermark log that stands, since a seed follows a reset, with nothing written; coverage pages the store's
-/// limit does not hold; and the refusal of the create, with the watermark recorded: a record of the shard
-/// that names another owner or volume is refused `Conflict`.
+/// staging entry of the log that the sweep kept; coverage pages the store's limit does not hold; no
+/// watermark log, since a seed follows a reset (RESET-RECORDS-THE-LOG), and a log that `Client::open`
+/// refuses; and the refusal of the create: a record of the shard that names another owner or volume is
+/// refused `Conflict`.
 pub(crate) fn seeded<S: Store>(
     lock: &mut OwnerLock,
     nvme: &NvmeBinding,
@@ -206,14 +222,7 @@ pub(crate) fn seeded<S: Store>(
     seed: &Seed,
 ) -> Result<String, String> {
     let volume = mapped(lock, nvme)?;
-    let (mut log, _) = log(lock)?;
-    log.seed().map_err(|error| match error.kind() {
-        io::ErrorKind::AlreadyExists => {
-            "owner store: a watermark log stands in the state directory, and a seed follows a reset"
-                .to_owned()
-        }
-        _ => format!("owner store: the watermark log's first record: {error}"),
-    })?;
+    let (log, _) = log(lock)?;
     let shard = shard();
     let limit = store.limit(&Key::Page(shard, 0));
     let (host, instance) = seed.owner;

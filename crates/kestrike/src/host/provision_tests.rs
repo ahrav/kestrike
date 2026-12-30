@@ -684,9 +684,10 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
         assert_eq!((rig.entries(), fs::read(&entry).unwrap()), before, "{what}");
         fs::remove_file(&entry).unwrap();
     }
-    // A file of its own in that store directory goes.
+    // A file of its own in that store directory goes, and with it the session's log, which the reset that
+    // ran to its end above recorded and each reset that does so records again.
     fs::write(store.join("watermark"), b"a record").unwrap();
-    assert_eq!(reset(&mut lock), Ok(1));
+    assert_eq!(reset(&mut lock), Ok(2));
     assert_eq!(fs::read(&keys).unwrap(), b"a key file");
     for (file, what) in [
         (&config, "the configuration"),
@@ -708,17 +709,18 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
         assert_eq!(ended, Err(unread), "{what}");
         assert_eq!(rig.entries(), before, "{what}: nothing is removed");
     }
-    assert_eq!(reset(&mut lock), Ok(1));
+    assert_eq!(reset(&mut lock), Ok(2), "the record and the log");
     // A key file that does not stand is not compared, and the reset goes on.
     fs::remove_file(&keys).unwrap();
     assert_eq!(provision.kept().map(|held| held.len()), Ok(1));
-    assert_eq!(reset(&mut lock), Ok(0));
+    assert_eq!(reset(&mut lock), Ok(1), "the log alone");
 }
 
 /// A reset empties the supervisor's record and the open file in place and counts neither as removed: each
 /// keeps its name and its inode, so a supervisor that holds the record appends on from its new end, and a
 /// state directory that holds neither gains neither. The registrant file is emptied in place as the open
-/// file is, and a reset makes none. Ahead of the first removal each of the two names is held
+/// file is, and a reset makes none. The one file a reset makes is the session's watermark log, last, with
+/// the bytes of a log's first record, and the next reset counts it among its removals. Ahead of the first removal each of the two names is held
 /// to a regular file with one link that is no kept file: under the key file's own file at the open file's
 /// name, under a record that has a second name, and under a directory at the record's name, the reset ends
 /// with its line, the store's entry stands and no file is emptied, the file behind the second name among
@@ -741,6 +743,15 @@ fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept
     let stand = |path: &Path| fs::exists(path).unwrap();
     assert_eq!((stand(&record), stand(&open)), (false, false));
     assert!(!stand(&registrant), "a reset makes no registrant file");
+    let first = rig.files.path("first-log");
+    let recorded =
+        crate::storage::store::FileLog::new(first.clone()).and_then(|mut log| log.seed());
+    recorded.expect("a log's first record");
+    assert_eq!(
+        fs::read(rig.state.path("watermark")).ok(),
+        fs::read(&first).ok(),
+        "the reset's last act is the session's log, at its first record"
+    );
 
     let mut supervisor = fs::OpenOptions::new();
     let mut supervisor = supervisor.append(true).create(true).open(&record).unwrap();
@@ -752,8 +763,8 @@ fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept
     let registered = identity(&registrant).unwrap();
     assert_eq!(
         provision.reset(&mut lock),
-        Ok(1),
-        "the store's entry alone is removed"
+        Ok(2),
+        "the store's entry and the log of the reset before are removed, and no record file"
     );
     assert_eq!(fs::read(&record).unwrap(), b"");
     assert_eq!(fs::read(&open).unwrap(), b"");

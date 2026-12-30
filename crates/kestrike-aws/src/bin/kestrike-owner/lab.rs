@@ -23,9 +23,10 @@
 //!   process holds it, an owner among them, and removes the store session's watermark log and the volume's
 //!   local records, empties the file store's directory of the state directory, which an earlier build or
 //!   the soak's bound run wrote, and behind them, in place, the supervisor's record, the open file and the
-//!   registrant file. It sends the table nothing: the table's records of the volume are the cell's to
-//!   empty. It keeps the
-//!   host key, the assignment and the key file, and it seeds nothing; the key file is kept while the paths
+//!   registrant file. Last it records the session's empty watermark, the log's first record, so a `run`
+//!   opens its store session behind a reset on a host that seeds nothing, as a standby's host is. It sends
+//!   the table nothing: the table's records of the volume are the cell's to empty. It keeps the
+//!   host key, the assignment and the key file, and it seeds no record; the key file is kept while the paths
 //!   stay as they were admitted, since the places are judged once, at the admission, and a move of the key
 //!   file's directory behind it, which the same user or root can make, is not seen; where a store directory
 //!   stood at the admission, another one under its name at the reset's first step is refused with nothing
@@ -38,8 +39,8 @@
 //!   mapped volume, plans the configuration for it as a start does for a volume with no record, and opens
 //!   the configuration's table, so a configuration the plan refuses, mappings that do not read and a table
 //!   that does not open each end it with nothing removed. Under the lock it runs the reset above and, behind
-//!   a reset that ran to its end, the seed (`lab_seed`): the watermark log's first record, the volume's
-//!   record with the plan's layout, and the record of shard 1 at its first generation with the
+//!   a reset that ran to its end, the seed (`lab_seed`), over the watermark log the reset recorded: the
+//!   volume's record with the plan's layout, and the record of shard 1 at its first generation with the
 //!   configuration's own host as the owner, that host's first attach bound to the instance its `owner.<n>`
 //!   line names. Its line states the entries removed and the seed's line. A table that already holds the
 //!   shard's record under the same owner, volume and pages is left as it is and the seed's line states that
@@ -304,7 +305,7 @@ impl<S: Store + Send> Lab<'_, S> {
     }
 
     /// `reset`, and behind a reset that ran to its end the seed of `reset --config FILE fresh`
-    /// (`lab_seed`), under the same hold of the owner lock: the watermark log's first record, the volume's
+    /// (`lab_seed`), under the same hold of the owner lock: the volume's
     /// record with the plan's layout and the shard's with the configuration's own host as its owner. A
     /// reset that ended short seeds nothing.
     fn reset(&mut self, path: &Path, fresh: bool) -> u8 {
