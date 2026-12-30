@@ -2662,14 +2662,21 @@ The code tells a volume of another format from a damaged one by the root pair:
   `metadata-unsupported` reads `entries.metadata` `unsupported` in phase `recovering` or `withdrawn`, and no alarm
   row reads `foreign-format`, `format-mismatch` or `slot-unreadable`. On this tree the serving duties
   publish an owner's entry only once a bring-up reaches `Live` (`host/duties.rs`, `mod status`), and ahead of
-  that the host code builds a final status with an entry for six ends alone (`host/recover.rs`): a restart
+  that the host code builds a status with an entry for eleven ends alone. Seven are final statuses, which
+  an incarnation hands over as it ends (`host/recover.rs`): a restart
   held at a named check (`held_status`; a restart held behind a bump the store refused other than as unsent
   hands over no entry), a bring-up held on a refused warm load or one ending `collided` or `metadata-failed` in
   the held-load form of [RB-hold-device step D1](RB-hold-device.md#step-d1-read-the-hold) (`held_load_status`),
   a fresh
   first acquisition that refused with no retirement request and reruns (`fresh_rerun_status`), a bring-up that
   ended on a setup fault (`setup_fault_status`), a bring-up that held over a root of an unsupported version
-  (`unsupported_status`) and a bring-up whose first format the volume's guard held back (`held_back_status`), so which entry and which exit label of a bring-up that parked, held or faulted reach the host
+  (`unsupported_status`), a bring-up whose first format the volume's guard held back (`held_back_status`) and a
+  bring-up that held with its authority withdrawn on a suspension (`suspended_status`). Four are parked
+  statuses, which the park behind the end publishes as it begins and again ahead of each status period: a shared-reach restart refused on a
+  shard record that no host can complete on (`uncompletable_status`), a restart refused for want of a holder
+  (`unheld_status`) and a bring-up whose authority stands over a device whose metadata reads `other-device` or
+  `blank-device` (`device_status`), each built in `host/recover.rs`, and a single-reach sequence that refused
+  (`single_refused_status` in `host/incarnation.rs`). So which entry and which exit label of a bring-up that parked, held or faulted reach the host
   report is set by the supervisor, which stands in a lab build alone and ships on no tree ([production reach](README.md#production-reach-on-this-tree)). An
   owner with no entry reads silent: step 2's deviation.
 
