@@ -47,8 +47,7 @@ pub trait Children {
     /// `read` returns a crash with the reason the child returned no document.
     fn read(&mut self, evidence: &Path, reading: Reading, limit: Limit) -> Result<Value, Crash>;
 
-    /// `judge` returns the refusals `recredit` gives the lane of `receipt` from `evidence`, a
-    /// list of refusal objects, computed under `limit`.
+    /// On success, `judge` returns a list of refusal objects computed under `limit`.
     ///
     /// # Errors
     ///
@@ -232,9 +231,12 @@ fn ci_member<'a>(receipt: &'a Object, name: &str) -> &'a Value {
     }
 }
 
-/// One artifact's receipt for a lane: its directory, the receipt, and the codes of its
-/// refusals, or `None` for a receipt that credit has yet to judge.
-type Found = (PathBuf, Object, Option<Vec<Text>>);
+/// One artifact's receipt for a lane: its directory, the receipt, the codes of its refusals,
+/// or `None` for a receipt that credit has yet to judge, and the mark the aggregate sent for
+/// the read that gave the receipt, the `judge` of its [`Reading`]. The mark records what the
+/// aggregate asked of that read and is no proof that the child ran the scan's judgment. An
+/// empty list of those codes is taken for a judgment only from a read sent with the mark set.
+type Found = (PathBuf, Object, Option<Vec<Text>>, bool);
 
 /// `uncovered` returns why `receipt` leaves its lane's `domain` uncovered: no execution, other
 /// executed names than the domain's, or another execution count than the declared one.
@@ -275,9 +277,11 @@ fn uncovered(receipt: &Object, domain: &Domain) -> Option<Text> {
 ///
 /// An artifact is a directory directly below `lanes`; they are read in the order of their
 /// names. Where `domains` selects the barrier lane, an artifact the first read answers as that
-/// lane's scan is read once more, with the judgment, behind every other artifact. An artifact
-/// the read refuses, and one with no receipt, is kept by name for its lane's reason. A receipt
-/// of another attempt than the expected one is listed in `other` and left out. A receipt whose
+/// lane's scan is read once more, with the judgment, behind every other artifact. A scan that
+/// any other read answers, one under an unselected barrier lane or one of the second read, is
+/// no document: the artifact is refused and marked as the barrier lane's. An artifact the
+/// read refuses, and one with no receipt, is kept by name for its lane's reason. A receipt of
+/// another attempt than the expected one is listed in `other` and left out. A receipt whose
 /// artifact's name does not end in `-<run>-<attempt>` of its own `ci` carries the refusal
 /// `identity`, and credit does not judge it again.
 ///
@@ -285,22 +289,39 @@ fn uncovered(receipt: &Object, domain: &Domain) -> Option<Text> {
 /// first refused artifact or the first receiptless artifact whose name opens with the lane's
 /// prefix; more than one receipt; a receipt that fails [`identity_gap`]; a completion other
 /// than `completed`; a refusal, of the artifact's own or of the lane's second judgment; and a
-/// receipt that leaves the domain uncovered. `blocks` returns the Quint records withheld at an
-/// external gate, which the Quint lane's entry lists. A pending job with no receipt gets one
-/// more entry.
+/// receipt that leaves the domain uncovered. The artifact's own refusals are the list its read
+/// gave and the `identity` its name earned. Where it has either, they are the lane's judgment
+/// and no second judgment starts; where it has neither, the second judgment starts. An empty
+/// list with no `identity` is taken for a judgment only from a read sent with the mark `judge`
+/// set, the second read of a selected barrier lane's scan, and for the barrier lane alone:
+/// from any other read, and for every other lane, it is the lane's own `unbound-input`, the
+/// code of a second judgment that returned no list, and no second judgment starts. The mark
+/// is what the aggregate asked of the read: it does not show that the child ran the scan's
+/// judgment. `blocks` returns the Quint records withheld at an external gate, which the Quint
+/// lane's entry lists. A pending job with no receipt gets one more entry.
 ///
 /// Where `domains` leaves the barrier lane out, a refused artifact is that lane's where the
-/// read marked it or its name opens with `evidence-barriers-`. With such an artifact and no
-/// receipt for the lane, the lane `barriers` is incomplete with the first such artifact and
-/// its refusal. With such an artifact the job `barriers` gets no pending entry, so an unread
-/// barrier artifact never reads as a lane that did not run.
+/// read marked it, where it answered a scan, or where its name opens with
+/// `evidence-barriers-`. With such an artifact and no receipt for the lane, the lane
+/// `barriers` is incomplete with the first such artifact and its refusal. With such an
+/// artifact the job `barriers` gets no pending entry, so an unread barrier artifact never
+/// reads as a lane that did not run.
 ///
 /// # Errors
 ///
 /// `aggregate` returns a `ValueError` fault for an expected revision, run or attempt that is
 /// false by Python's truth, a `Crash` fault for a `lanes` that is a symbolic link, a system
 /// fault where `lanes` cannot be listed, the crash of [`identity_gap`] and the fault of
-/// `blocks`.
+/// `blocks`. It returns the crash of an artifact's read, and the fault of [`rejudged`] for a
+/// lane's second judgment, where that crash is one of [`Crash::found_no_room`]: a refused
+/// reservation, a child's or this process's over a child's document, ends the aggregate, and
+/// is neither an artifact left unread nor a lane refused under `unbound-input`.
+///
+/// An advisory lane keeps its own entry: behind an artifact of a selected lane of
+/// [`ADVISORY_JOBS`], which [`artifact_prefix`] tells by the artifact's name, and behind that
+/// lane's second judgment, such a crash is taken as every other crash is. The artifact is left
+/// unread in the crash's words or the lane reads `unbound-input`, and the aggregate goes on,
+/// since the lane's entry never makes the aggregate incomplete.
 pub fn aggregate(
     lanes: &Path,
     event: &str,
@@ -346,18 +367,25 @@ pub fn aggregate(
         };
         let what = text!("reading ", name);
         let reading = Reading { selected, judge };
+        let advisory = domains.keys().any(|(job, module)| {
+            advisory_job(job) && name.starts_with(&artifact_prefix(job, module.as_ref()))
+        });
         let read = match children.read(&evidence, reading, share.limit) {
+            Err(crash) if crash.found_no_room() && !advisory => return Err(crash.into()),
             _ if share.passed(children) => Artifact::unmarked(late(&what, share.allowed)),
             Ok(document) => Artifact::of(&what, document),
             Err(crash) => Artifact::unmarked(crash.sentence().clone()),
         };
         let (receipt, mut codes) = match read {
-            Artifact::Scan if !judge => {
+            Artifact::Scan if selected && !judge => {
                 queue.push_back((evidence, true));
                 continue;
             }
-            // A read that judges returns the judgment, so a second `scan` is no document.
+            // A scan is the first reply for a selected barrier lane's artifact alone. Under an
+            // unselected lane, and from the read asked to judge, a `scan` is no document; the
+            // reply names the artifact as the barrier lane's, so it is refused under the mark.
             Artifact::Scan => {
+                marked.insert(name.clone());
                 refused.push((name, text!(what, " returned no artifact document")));
                 continue;
             }
@@ -399,7 +427,7 @@ pub fn aggregate(
         found
             .entry(key)
             .or_default()
-            .push((evidence, receipt, codes));
+            .push((evidence, receipt, codes, judge));
     }
     // Every second read follows the first reads, so the list takes the order of the
     // artifacts' names here.
@@ -426,6 +454,7 @@ pub fn aggregate(
         };
         let entries = found.get(key).map_or(&[][..], Vec::as_slice);
         let domain = domains.get(key);
+        let advisory = domain.is_some() && advisory_job(job);
         let reason = match (domain, entries) {
             (None, []) => {
                 let Some((artifact, refusal)) = barred else {
@@ -450,12 +479,7 @@ pub fn aggregate(
                 " event does not select"
             )),
             (Some(_), []) => {
-                let prefix = if *job == "loom" {
-                    let module = module.clone().unwrap_or_else(|| Text::from("None"));
-                    text!("evidence-loom-", module, "-")
-                } else {
-                    text!("evidence-", job, "-")
-                };
+                let prefix = artifact_prefix(job, module.as_ref());
                 let unsafe_tree = refused.iter().find(|(name, _)| name.starts_with(&prefix));
                 let held = unread.iter().find(|name| name.starts_with(&prefix));
                 Some(match (unsafe_tree, held) {
@@ -470,7 +494,7 @@ pub fn aggregate(
                     ),
                 })
             }
-            (Some(domain), [(evidence, receipt, codes)]) => {
+            (Some(domain), [(evidence, receipt, codes, judged)]) => {
                 let completion = receipt.get("completion").unwrap_or(&Value::Null);
                 let completed = Value::String(Completion::Completed.word().into());
                 if let Some(gap) = identity_gap(receipt, expected)? {
@@ -478,9 +502,15 @@ pub fn aggregate(
                 } else if !python::equal(completion, &completed) {
                     Some(text!("completion ", said(completion)))
                 } else {
+                    // A lane is complete only behind a judgment, and the aggregate asks a read
+                    // to judge for the barrier lane's scan alone: the empty list of a read's
+                    // document is taken for a judgment only from a read sent with the mark set,
+                    // which `judged` holds, and only under the barrier lane's key.
+                    let scanned = *judged && *key == barriers;
                     let codes = match codes {
+                        Some(codes) if codes.is_empty() && !scanned => unbound(),
                         Some(codes) => codes.clone(),
-                        None => rejudged(children, ends, receipt, evidence),
+                        None => rejudged(children, ends, receipt, evidence, advisory)?,
                     };
                     if codes.is_empty() {
                         uncovered(receipt, domain)
@@ -496,7 +526,7 @@ pub fn aggregate(
             }
         };
         let held = match entries {
-            [(evidence, receipt, _)] => Some(Held {
+            [(evidence, receipt, _, _)] => Some(Held {
                 executions: receipt.get("executions").cloned().unwrap_or(Value::Null),
                 executed: receipt
                     .get("executed")
@@ -506,8 +536,6 @@ pub fn aggregate(
             }),
             _ => None,
         };
-        let advisory =
-            domain.is_some() && job.to_str().is_some_and(|job| ADVISORY_JOBS.contains(&job));
         verdict.complete &= reason.is_none() || advisory;
         verdict.lanes.push(Entry {
             lane,
@@ -538,27 +566,60 @@ pub fn aggregate(
     Ok(verdict)
 }
 
+/// `unbound` is the codes of a lane for which the aggregate takes no judgment's list of
+/// refusals: the lane's own `unbound-input`, alone.
+fn unbound() -> Vec<Text> {
+    vec![Text::from("unbound-input")]
+}
+
+/// `advisory_job` holds for a job of [`ADVISORY_JOBS`], whose lane is advisory where the
+/// event selects it.
+fn advisory_job(job: &Text) -> bool {
+    job.to_str().is_some_and(|job| ADVISORY_JOBS.contains(&job))
+}
+
+/// `artifact_prefix` is what the name of an artifact of the lane `job` and `module` opens
+/// with: `evidence-loom-<module>-` for a Loom lane and `evidence-<job>-` for every other. It
+/// is how the aggregate tells whose an artifact is that gave no receipt.
+fn artifact_prefix(job: &Text, module: Option<&Text>) -> Text {
+    if *job == "loom" {
+        let module = module.cloned().unwrap_or_else(|| Text::from("None"));
+        text!("evidence-loom-", module, "-")
+    } else {
+        text!("evidence-", job, "-")
+    }
+}
+
 /// `rejudged` returns the codes of the refusals the lane's second judgment gives, from a child
 /// bounded by the aggregate's time left. A judgment that returns no list of refusals, and one
 /// reached with no time left, gives the lane's own `unbound-input`.
+///
+/// # Errors
+///
+/// `rejudged` returns the fault of a judgment whose crash is one of
+/// [`Crash::found_no_room`], whenever the child ended: a refused reservation, the child's or
+/// this process's over the child's document, says nothing of the lane's evidence, so it is no
+/// refusal of the lane. For an `advisory` lane it returns no such fault: the judgment gave no
+/// list of refusals, as for every other crash.
 fn rejudged(
     children: &mut dyn Children,
     ends: Duration,
     receipt: &Object,
     evidence: &Path,
-) -> Vec<Text> {
-    let unbound = || vec![Text::from("unbound-input")];
+    advisory: bool,
+) -> Result<Vec<Text>, Fault> {
     let Some(share) = Share::of(children, ends) else {
-        return unbound();
+        return Ok(unbound());
     };
-    let judged = children.judge(receipt, evidence, share.limit);
+    let judged = match children.judge(receipt, evidence, share.limit) {
+        Err(crash) if crash.found_no_room() && !advisory => return Err(crash.into()),
+        judged => judged,
+    };
     if share.passed(children) {
-        return unbound();
+        return Ok(unbound());
     }
-    judged
-        .ok()
-        .and_then(|refusals| codes_of(&refusals))
-        .unwrap_or_else(unbound)
+    let codes = judged.ok().and_then(|refusals| codes_of(&refusals));
+    Ok(codes.unwrap_or_else(unbound))
 }
 
 /// What the `aggregate` command reports for a [`Verdict`].

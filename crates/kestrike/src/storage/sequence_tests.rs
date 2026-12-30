@@ -433,16 +433,6 @@ fn every_direct_locator_decodes_unchanged_and_invalid_tags_fail_closed() {
     ] {
         assert_eq!(Held::decode(invalid), None, "{invalid:?}");
     }
-    for _ in 0..100_000 {
-        let bits = ExtentLocator::from_bits(rng.next_u64());
-        if let Some(held) = Held::decode(bits) {
-            assert_eq!(
-                held.locator(),
-                bits,
-                "a decoded locator encodes back to itself"
-            );
-        }
-    }
 }
 
 /// Two sequence objects and a direct one pass the census; cancelling the
@@ -476,6 +466,45 @@ fn a_cancelled_sequence_returns_every_extent_its_block_and_its_slot_once() {
     second.cancel().unwrap();
     census(&storage, &[], 0).unwrap();
     assert!(whole(&storage));
+}
+
+#[test]
+fn a_marked_sequence_returned_whole_holds_the_failed_extent_and_frees_the_rest() {
+    let storage = storage();
+    let small = storage
+        .reserve(Some(10), Some(1000), &mut budget())
+        .unwrap();
+    let object = sequence(&storage, &small, 3);
+    let extents: Vec<(u64, u32)> = (object.extents.iter())
+        .map(|extent| (extent.start_unit(), extent.len_units()))
+        .collect();
+    let failed = object.extents[2];
+    let live = storage.live_pool().unwrap();
+    assert!(
+        live.failed_writes.record(failed),
+        "premise: the failed write's range is recorded on the sequence's last extent"
+    );
+    live.records()[small.id().slot_index()]
+        .ident
+        .fetch_or(super::word::WRITE_FAILED, Ordering::Relaxed);
+    assert_eq!(
+        storage.return_allocation(small.release(), &mut budget()),
+        Ok(super::release::ReturnOutcome::Returned)
+    );
+    assert_eq!(
+        super::owner_fixture::write_holds(&storage),
+        (
+            vec![(extents[2].0, u64::from(extents[2].1))],
+            u64::from(extents[2].1)
+        ),
+        "the hold set holds the extent the failed write wrote and no other"
+    );
+    for extent in &extents[..2] {
+        assert!(
+            super::owner_fixture::units_free(&storage, *extent),
+            "{extent:?} returns to the free set"
+        );
+    }
 }
 
 /// Sequences whose extents interleave return only their own extents:

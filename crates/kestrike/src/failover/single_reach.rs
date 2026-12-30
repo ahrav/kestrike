@@ -36,12 +36,6 @@
 //!   `host::recover_reach_tests::a_checkpoint_named_behind_the_fresh_bump_parks_at_e_one`).
 //!   At `E = 1` the next restart refuses the named checkpoint as `SingleReachCheck::Unconfirmed` while the hold
 //!   stands (HoldUntilConfirmed).
-//! - RereadJudges: the fresh sequence rereads the shard record.
-//!   A later tenure yields `Superseded`, a named checkpoint yields
-//!   `Named`, journal ancestry yields `SuffixOnly`, and a failed read yields `SingleReachCheck::Reread`. `Named`,
-//!   `SuffixOnly` and `Reread` park the incarnation at the bumped `E`
-//!   (`tests::a_record_raced_behind_a_confirming_write_whose_reply_is_lost_ends_with_the_reread_s_check`,
-//!   `tests::single_reach_check_reread_when_the_read_behind_a_refused_or_lost_confirming_write_fails`).
 //! - HoldUntilConfirmed: the fresh sequence writes the hold of its attachment after its host-local record write and
 //!   before its enrollment and bump, and returns `SingleReachCheck::Hold` if the hold write fails. Each sequence
 //!   releases the hold after the store acknowledges the sequence's exact-version write of a record that names no
@@ -61,15 +55,23 @@
 //!   `tests::negative_control_a_restart_that_ignores_the_hold`,
 //!   `tests::negative_control_a_restart_that_skips_the_check_of_its_committed_record_under_the_hold`).
 //! - PageCapAtStepOne: each sequence returns `SingleReachCheck::Coverage` with `FencingRefusal::PageCap` in its
-//!   record step when `ShardRecord::page_cap` is below the encoded length of an empty page. Both sequences return
-//!   the refusal before any write or device call
+//!   record step when `ShardRecord::page_cap` is below the encoded length of an empty page, by the fencing's own
+//!   judgment (`Fencing::page_bytes`), which the takeover and the shared-reach restart and fresh sequences make as
+//!   well ahead of their first write. Both sequences return the refusal before any write or device call
 //!   (`tests::a_page_cap_below_the_empty_page_refuses_in_each_record_step_before_any_write_or_device_call`).
 //! - PossibleCheckpoint: the restart refuses `SingleReachCheck::Named` before its connect when the record names a
-//!   checkpoint on any of seven grounds: a slot outside the volume record's layout, a capture of zero, a unit count
-//!   of zero or above the layout's slot units, a byte range the layout cannot address, a session of another
-//!   generation, an odd epoch, or an epoch outside `2..=2E`
+//!   checkpoint on any of seven grounds. Three rest on the volume record's layout and stand in
+//!   `restart::layout_holds`, which the takeover and the shared-reach restart call as well ahead of their first
+//!   write: a slot outside the layout, a unit count of zero or above the layout's slot units, and a byte range the
+//!   layout cannot address. Four rest on the capture and the session and stand here alone: a capture of zero, a
+//!   session of another generation, an odd epoch, and an epoch outside `2..=2E`
 //!   (`tests::a_restart_over_a_checkpoint_no_session_of_its_record_captured_refuses_before_its_connect`,
 //!   `tests::a_restart_over_a_named_checkpoint_of_zero_units_refuses_before_its_connect`).
+//! - WindowCeiling: each sequence refuses `SingleReachCheck::Window` in its record step when the serving window of
+//!   its bounds exceeds `WINDOW_MAX_US`
+//!   (`tests::a_window_above_the_ceiling_refuses_in_each_record_step_and_starts_once_corrected`).
+//! - GenerationWait: the attach gate records the last close of an unlabeled tenure above generation 1 at
+//!   `GENERATION_WAIT_US` past its own clock reading (`storage::volume::fence`).
 
 use sha2::{Digest, Sha256};
 
@@ -81,21 +83,92 @@ use crate::failover::fresh::{Activated, LocalRecords};
 use crate::failover::poll::{Contradiction, Holder, contradiction};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    CreationSource, EXECUTION, Enrollment, Execution, Layout, Lineage, NamedCheckpoint, Reach,
-    Record, ShardRecord, SuccessorRule, TenureBinding, VolumeRecord,
+    CreationSource, EXECUTION, Enrollment, Execution, Layout, Lineage, PastLimit, Reach, Record,
+    ShardRecord, SuccessorRule, TenureBinding, VolumeRecord,
 };
 use crate::failover::restart::{
-    self, Driver, FENCE_ROUNDS, Failed, Local, LocalSource, Restarted, bump_target, exhausted,
+    self, Driver, FENCE_ROUNDS, Failed, Local, LocalSource, Restarted, THROTTLE_HOLDS, bump_target,
+    exhausted,
 };
 use crate::failover::retire::{Role, Target, Trigger};
 use crate::host::Acquired;
 use crate::net::ownership::Shard;
-use crate::storage::checkpoint::READ_LEN;
 use crate::storage::page_coverage::{FenceRefused, Fencing};
 use crate::storage::store::{
     Client, Enrolled, Key, Read, Refusal, Store, StoreError, WatermarkLog,
 };
-use crate::storage::{Fenced, Session, SessionRefusal, SpdkAttachError};
+use crate::storage::{
+    Fenced, ReservationLimits, Session, SessionRefusal, SpdkAttachError, StartRefusal,
+};
+
+/// WindowCeiling: the longest serving window, in microseconds, that a single-reach sequence starts with. Raising it
+/// requires that `GENERATION_WAIT_US` in every build that can run a successor already covers the raised window.
+/// Raising `WINDOW_MAX_US` above the [`WAIT_CEILINGS`] ceiling for [`WAIT_VERSION`] requires a new row and a new
+/// version.
+pub const WINDOW_MAX_US: u64 = 10_000_000;
+
+/// GenerationWait: how far past its gate's clock reading, in microseconds, an unlabeled tenure above generation 1
+/// records its last close. The displaced owner can run another build, so the wait covers the highest `WINDOW_MAX_US`
+/// of every build whose owner can still run.
+pub const GENERATION_WAIT_US: u64 = 20_000_000;
+
+/// The wait's length assumes that each serving clock runs within this many parts per million of true time.
+pub(crate) const CLOCK_RATE_PPM: u64 = 226_000;
+
+/// The generation wait version this build writes. The [`WAIT_CEILINGS`] row of this version bounds `WINDOW_MAX_US`.
+/// Raising `WINDOW_MAX_US` above that row's ceiling requires a new row and a new version. Lowering `WINDOW_MAX_US`
+/// keeps the row and the version.
+pub(crate) const WAIT_VERSION: u32 = 1;
+
+/// For each version, the longest serving window in microseconds that a build declaring it starts a single-reach
+/// sequence with. A row keeps its value in every later build, since an owner of an earlier build can still serve
+/// up to that ceiling. The build's assertions accept a row whose value changes in place, and the literal row in
+/// `rollout_tests/rule_rows.rs` holds each row to its declared value.
+pub(crate) const WAIT_CEILINGS: [(u32, u64); 1] = [(1, 10_000_000)];
+
+/// The inclusive range of versions this build reads: `GENERATION_WAIT_US` on the fastest clock outlasts the
+/// [`WAIT_CEILINGS`] ceiling of each version in the range on the slowest clock. A version leaves the range when
+/// `GENERATION_WAIT_US` on the fastest clock is at most that version's ceiling on the slowest clock. The range
+/// contains [`WAIT_VERSION`], so a build whose `GENERATION_WAIT_US` on the fastest clock is at most the ceiling of
+/// its own `WAIT_VERSION` row on the slowest clock declares a new version with a lower ceiling.
+pub(crate) const WAIT_COVERS: (u32, u32) = (1, 1);
+
+const fn ceiling(version: u32) -> Option<u64> {
+    let mut at = 0;
+    while at < WAIT_CEILINGS.len() {
+        if WAIT_CEILINGS[at].0 == version {
+            return Some(WAIT_CEILINGS[at].1);
+        }
+        at += 1;
+    }
+    None
+}
+
+const _: () = {
+    let mut version = WAIT_COVERS.0;
+    while version <= WAIT_COVERS.1 {
+        let Some(ceiling_us) = ceiling(version) else {
+            panic!("each version in `WAIT_COVERS` has a row in `WAIT_CEILINGS`");
+        };
+        assert!(
+            GENERATION_WAIT_US * (1_000_000 - CLOCK_RATE_PPM)
+                > ceiling_us * (1_000_000 + CLOCK_RATE_PPM),
+            "`GENERATION_WAIT_US` on the fastest clock outlasts the ceiling of each version in `WAIT_COVERS` on \
+             the slowest clock"
+        );
+        version += 1;
+    }
+};
+
+const _: () = assert!(
+    WAIT_COVERS.0 <= WAIT_VERSION && WAIT_VERSION <= WAIT_COVERS.1,
+    "`WAIT_COVERS` holds `WAIT_VERSION`"
+);
+
+const _: () = assert!(
+    matches!(ceiling(WAIT_VERSION), Some(bound) if WINDOW_MAX_US <= bound),
+    "`WINDOW_MAX_US` stays within the row of `WAIT_VERSION` in `WAIT_CEILINGS`: a higher ceiling takes a new version"
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Statement {
@@ -125,7 +198,7 @@ pub enum Start {
 pub trait Device {
     fn built(&self) -> Statement;
 
-    fn admit(&mut self, reach: Reach) -> Result<(), Start>;
+    fn admit(&mut self, own: Pair, reach: Reach) -> Result<(), Start>;
 
     fn start(&mut self, reach: Reach) -> Result<(), Start>;
 
@@ -139,6 +212,8 @@ pub enum SingleReachCheck {
     Records(StoreError),
     Deposed,
     Reach(Reach),
+    PastLimit(PastLimit),
+    Window(u64),
     Fresh,
     Restart,
     Volume(Trigger),
@@ -240,11 +315,14 @@ pub struct Restart<'a> {
     pub reach: Reach,
     pub execution: Execution,
     pub peers: &'a [Peer],
+    pub bounds: Bounds,
     pub intervals: usize,
 }
 
 impl Restart<'_> {
-    /// ```
+    /// The compiler reports E0624 when another crate calls `Restart::run`:
+    ///
+    /// ```compile_fail,E0624
     /// use kestrike::failover::restart::LocalSource;
     /// use kestrike::failover::single_reach::{Device, HoldSource, Restart};
     /// use kestrike::storage::store::{Client, Store, WatermarkLog};
@@ -258,28 +336,13 @@ impl Restart<'_> {
     ///     let _ = restart.run(client, local, device);
     /// }
     /// ```
-    ///
-    /// ```compile_fail,E0277
-    /// use kestrike::failover::restart::LocalSource;
-    /// use kestrike::failover::single_reach::{Device, HoldSource, Restart};
-    /// use kestrike::storage::store::{Client, Store, WatermarkLog};
-    ///
-    /// fn run<S: Store, L: WatermarkLog>(
-    ///     restart: &Restart<'_>,
-    ///     client: &mut Client<S, L>,
-    ///     local: &impl LocalSource,
-    ///     device: &mut impl Device,
-    /// ) {
-    ///     let _ = restart.run(client, local, device);
-    /// }
-    /// ```
-    pub fn run<S: Store, L: WatermarkLog>(
+    pub(crate) fn run<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
         local: &impl HoldSource,
         device: &mut impl Device,
     ) -> Result<(Acquired<Restarted>, Enrolled), Refused> {
-        let (shard, volume) = records(client, self.shard, &self.holder, self.reach)?;
+        let (shard, volume) = records(client, self.shard, &self.holder, self.reach, &self.bounds)?;
         let (record, volume) = (*shard.value(), volume.into_value());
         let read = Target::of(&record);
         let refuse = |check| Refused {
@@ -306,7 +369,8 @@ impl Restart<'_> {
         }
         connect(device, own, record.reach).map_err(refuse)?;
         let binding = binding(&self.holder, self.execution);
-        let (session, committed) = bump(client, &shard, binding, read)?;
+        let (session, committed) =
+            client.again(THROTTLE_HOLDS, |client| bump(client, &shard, binding, read))?;
         let target = session.target();
         let bumped = |check| Refused {
             check,
@@ -372,32 +436,45 @@ fn binding(holder: &Holder, execution: Execution) -> TenureBinding {
     }
 }
 
+/// The layout's grounds (`restart::layout_holds`), then the grounds on the capture and the session.
 fn possible(record: &ShardRecord, layout: &Layout) -> bool {
+    restart::layout_holds(record, layout) && captured(record)
+}
+
+fn captured(record: &ShardRecord) -> bool {
     record.checkpoint.is_none_or(|named| {
         let epoch = u64::from(named.session as u32);
-        named.slot < layout.slots
-            && named.capture != 0
-            && (1..=layout.slot_units).contains(&named.units)
-            && addressable(&named, layout)
+        named.capture != 0
             && named.session >> 32 == record.generation.get()
             && epoch % 2 == 0
             && (2..=2 * u64::from(record.attempts)).contains(&epoch)
     })
 }
 
-/// `addressable` returns true exactly when `layout.check_floor()` succeeds and both the named checkpoint's end byte
-/// offset and the layout's end byte offset are at most `u64::MAX - READ_LEN`.
-fn addressable(named: &NamedCheckpoint, layout: &Layout) -> bool {
-    let unit = crate::storage::IO_UNIT as u64;
-    let fits = |units: u64| {
-        units
-            .checked_mul(unit)
-            .is_some_and(|end| end.checked_add(READ_LEN).is_some())
-    };
-    let end = layout
-        .prefix_unit(named.slot, 0)
-        .and_then(|first| first.checked_add(u64::from(named.units)));
-    layout.check_floor().is_ok() && end.is_some_and(fits) && fits(layout.units)
+/// # Errors
+///
+/// `admits` returns `Reserved` before checkpoint validation when `reservation` is `Some`.
+pub(crate) fn admits(
+    record: &ShardRecord,
+    bounds: &Bounds,
+    reservation: Option<ReservationLimits>,
+) -> Result<(), StartRefusal> {
+    if let Some(driver) = reservation {
+        return Err(StartRefusal::Reserved { driver });
+    }
+    windowed(bounds).map_err(StartRefusal::Window)?;
+    match captured(record) {
+        true => Ok(()),
+        false => Err(StartRefusal::Named),
+    }
+}
+
+fn windowed(bounds: &Bounds) -> Result<(), u64> {
+    let window = bounds.window();
+    match window > WINDOW_MAX_US {
+        true => Err(window),
+        false => Ok(()),
+    }
 }
 
 /// A page-cap refusal stops the record step before the bump.
@@ -408,7 +485,7 @@ fn page_cap(record: &ShardRecord) -> Result<(), SingleReachCheck> {
 }
 
 /// An entry that binds no instance passes, as in the restart's enrollment check.
-fn other_instance(holder: &Holder, volume: &VolumeRecord) -> bool {
+pub(super) fn other_instance(holder: &Holder, volume: &VolumeRecord) -> bool {
     volume
         .live(holder.host)
         .and_then(|live| volume.event(live))
@@ -421,6 +498,7 @@ fn records<S: Store, L: WatermarkLog>(
     shard: Shard,
     holder: &Holder,
     reach: Reach,
+    bounds: &Bounds,
 ) -> Result<(Read<ShardRecord>, Read<VolumeRecord>), Refused> {
     let refuse = |check| Refused {
         check,
@@ -440,6 +518,10 @@ fn records<S: Store, L: WatermarkLog>(
     if reach == Reach::Shared || record.reach != reach {
         return Err(refuse(SingleReachCheck::Reach(record.reach)));
     }
+    if let Err(past) = record.within_limit() {
+        return Err(refuse(SingleReachCheck::PastLimit(past)));
+    }
+    windowed(bounds).map_err(|window| refuse(SingleReachCheck::Window(window)))?;
     Ok((shard, volume))
 }
 
@@ -455,6 +537,9 @@ fn judge(
             return Err(SingleReachCheck::AttachPending);
         }
         Some(Contradiction::Retire(trigger)) => return Err(SingleReachCheck::Volume(trigger)),
+        Some(Contradiction::Unnamed) => {
+            return Err(SingleReachCheck::Volume(Trigger::VolumeState));
+        }
         Some(Contradiction::Ended) => return Err(SingleReachCheck::Local(Local::Ended)),
     }
     exhausted(shard).map_err(SingleReachCheck::Exhausted)
@@ -517,13 +602,13 @@ pub struct Fresh {
 }
 
 impl Fresh {
-    pub fn run<S: Store, L: WatermarkLog>(
+    pub(crate) fn run<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
         local: &mut impl HoldRecords,
         device: &mut impl Device,
     ) -> Result<(Acquired<Activated>, Enrolled), Refused> {
-        let (shard, volume) = records(client, self.shard, &self.holder, self.reach)?;
+        let (shard, volume) = records(client, self.shard, &self.holder, self.reach, &self.bounds)?;
         let record = *shard.value();
         let read = Target::of(&record);
         let refuse = |check| Refused {
@@ -540,10 +625,6 @@ impl Fresh {
         }
         if record.checkpoint.is_some() {
             return Err(refuse(SingleReachCheck::Named));
-        }
-        if record.label.is_some() {
-            let field = StoreError::Codec(crate::failover::records::CodecError::Field);
-            return Err(refuse(SingleReachCheck::Records(field)));
         }
         let host = self.holder.host;
         if other_instance(&self.holder, held) {
@@ -595,7 +676,8 @@ impl Fresh {
                 recovery: Some(read),
             });
         }
-        device.admit(shard.value().reach).map_err(|start| Refused {
+        let admitted = device.admit(own, shard.value().reach);
+        admitted.map_err(|start| Refused {
             check: start.into(),
             recovery: Some(read),
         })?;
@@ -694,6 +776,9 @@ impl Fresh {
         match record.succeeds(bumped.value()) {
             Ok(()) => {}
             Err(SuccessorRule::Tenure) => return Err(SingleReachCheck::Superseded),
+            Err(SuccessorRule::Ancestry) if !record.ancestry.as_slice().is_empty() => {
+                return Err(SingleReachCheck::SuffixOnly);
+            }
             Err(rule) => return Err(SingleReachCheck::Reread(StoreError::Successor(rule))),
         }
         if !record.ancestry.as_slice().is_empty() {

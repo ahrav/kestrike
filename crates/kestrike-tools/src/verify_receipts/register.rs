@@ -2,6 +2,8 @@
 //! reads each `*.json` regular file once with a [`REGISTER_BYTES`] limit relative to the descriptor
 //! of the directory that listed it, and closes every descriptor it opened before it returns. Each
 //! refusal names its entry relative to the register and reaches the caller's sink in read order.
+//! A read whose buffer or whose parser finds no room refuses no entry, and a listing whose
+//! list of names finds no room refuses no directory: each ends the scan as a fault.
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, OsStr};
@@ -17,7 +19,8 @@ use std::path::Path;
 
 use super::fault::Fault;
 use super::shared::{
-    NUMBER_BYTES, READ_DEPTH, bounded_read, depth, longest_number, spelled, system,
+    Crash, NUMBER_BYTES, READ_DEPTH, Unread, bounded_read, depth, longest_number, refused_room,
+    spelled, system, unreserved,
 };
 use crate::json::{self, Object, StrictError, Text, Unfit, Unnumber, Value};
 use crate::python;
@@ -30,29 +33,21 @@ const LINK: &str = "is a link; the register holds regular files";
 const STRANGER: &str = "is no row or exclusion of the register";
 const UNLISTED: &str = "the register directory cannot be listed: ";
 
-/// `strict_json` reads `text` as one JSON value whose objects hold each member name once and whose
-/// numbers are finite, through [`try_strict_json`].
+/// `try_strict_json` reads `text` as one JSON value whose objects hold each member name once and
+/// whose numbers are finite, in one parse, and reports a reservation that the reader's allocator
+/// refuses to its caller, apart from a text that is no strict JSON.
 ///
 /// # Errors
 ///
-/// `strict_json` reports the first error: a number of more than [`NUMBER_BYTES`] bytes; then, in
-/// the text's order, `holds <token>, which is no JSON value` for `NaN`, `Infinity` and `-Infinity`
-/// and `holds <token>, which is no finite number` for a token whose nearest double is infinite,
-/// each at its token, `repeats the member <repr>` where the repeating object closes, and the
-/// reader's own sentence for any other fault and for a reservation the allocator refuses; then a
-/// text that reads and nests deeper than [`READ_DEPTH`] levels.
-pub(super) fn strict_json(text: &str) -> Result<Value, String> {
-    try_strict_json(text).unwrap_or_else(|unfit| Err(unfit.to_string()))
-}
-
-/// `try_strict_json` reads what [`strict_json`] reads, in one parse, and reports a reservation
-/// that the reader's allocator refuses to its caller, apart from a text that is no strict JSON.
-/// The inner result is [`strict_json`]'s for every text whose read finds room.
-///
-/// # Errors
+/// The inner error is the first fault of the text: a number of more than [`NUMBER_BYTES`]
+/// bytes; then, in the text's order, `holds <token>, which is no JSON value` for `NaN`,
+/// `Infinity` and `-Infinity` and `holds <token>, which is no finite number` for a token whose
+/// nearest double is infinite, each at its token, `repeats the member <repr>` where the
+/// repeating object closes, and the reader's own sentence for any other fault; then a text that
+/// reads and nests deeper than [`READ_DEPTH`] levels.
 ///
 /// The outer error is the reader's refused reservation, which says nothing of what the text
-/// holds: a caller that reads a failed read as an absent document must pass it on as a fault.
+/// holds: a caller passes it on as a fault of its run and reports no fault of the text for it.
 pub(super) fn try_strict_json(text: &str) -> Result<Result<Value, String>, Unfit> {
     if longest_number(text) > NUMBER_BYTES {
         return Ok(Err(format!(
@@ -253,7 +248,7 @@ pub(crate) fn open_followed(
     }
 }
 
-/// The directory whose entries name this process's descriptors.
+/// The directory whose entries name the calling thread's descriptors.
 #[cfg(target_os = "linux")]
 pub(crate) const DESCRIPTORS: &str = "/proc/thread-self/fd";
 
@@ -367,9 +362,35 @@ pub(crate) fn reopened_within(
     Ok(file)
 }
 
+/// `kept` appends a copy of `name` to `names`, and reserves the room for the copy's bytes and
+/// for its place in the list fallibly.
+///
+/// # Errors
+///
+/// The error of [`refused_room`] for the reservation the allocator refuses: the name's bytes
+/// with their terminator, or one more place of the list.
+fn kept(names: &mut Vec<CString>, name: &CStr) -> io::Result<()> {
+    let bytes = name.to_bytes_with_nul();
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(bytes.len())
+        .map_err(|_| refused_room(bytes.len()))?;
+    copy.extend_from_slice(bytes);
+    names
+        .try_reserve(1)
+        .map_err(|_| refused_room(size_of::<CString>()))?;
+    // The bytes are a C string's: they hold one NUL, their last byte.
+    names.push(CString::from_vec_with_nul(copy).expect("a C string ends in its one NUL"));
+    Ok(())
+}
+
 /// `names` lists the entries of the open `directory` other than `.` and `..`. It reads them through
 /// a duplicate descriptor, which shares the read position of `directory`, and closes the duplicate
 /// before it returns.
+///
+/// # Errors
+///
+/// The error of a system call that fails, and the error of [`refused_room`] where the
+/// allocator refuses the list a reservation of [`kept`].
 fn names(directory: &File) -> io::Result<Vec<CString>> {
     // SAFETY: `directory` keeps the descriptor open, and `F_DUPFD_CLOEXEC` takes an integer minimum
     // descriptor as its third argument.
@@ -403,8 +424,11 @@ fn names(directory: &File) -> io::Result<Vec<CString>> {
         // projection addresses the first byte of `d_name` even when the record holds fewer bytes
         // than the field's declared length.
         let name = unsafe { CStr::from_ptr((&raw const (*entry).d_name).cast::<libc::c_char>()) };
-        if name != c"." && name != c".." {
-            names.push(name.to_owned());
+        if name != c"."
+            && name != c".."
+            && let Err(error) = kept(&mut names, name)
+        {
+            break Err(error);
         }
     };
     // SAFETY: `stream` is open and closed here once, which closes `copy`.
@@ -445,18 +469,35 @@ fn open_directory(
 
 /// `object_of` opens the entry `name` of `directory` with `O_NONBLOCK`, reads it through
 /// [`bounded_read`] with the [`REGISTER_BYTES`] limit, decodes the bytes as UTF-8 and reads the
-/// text with [`strict_json`]. `object_of` returns `Ok(None)` for a parsed JSON value of any type
-/// other than object.
-fn object_of(directory: &File, name: &CStr) -> Result<Option<Object>, String> {
+/// text with [`try_strict_json`]. The inner result is `Ok(None)` for a parsed JSON value of any
+/// type other than object, and the reason for an entry that does not open, that the bounded
+/// read refuses or fails on, that is no UTF-8 or that is no strict JSON.
+///
+/// # Errors
+///
+/// The outer error is a refused reservation, as `<n> more bytes do not fit in memory`: the
+/// read buffer's ([`Unread::NoRoom`]) or the parser's. Either says nothing of what the entry
+/// holds.
+fn object_of(directory: &File, name: &CStr) -> Result<Result<Option<Object>, String>, String> {
     let named = Path::new(OsStr::from_bytes(name.to_bytes()));
-    let file = open_at(Some(directory), name, libc::O_NONBLOCK)
-        .map_err(|error| Fault::system(named, &error).reason().to_string())?;
-    let bytes = bounded_read(file, REGISTER_BYTES).map_err(|unread| unread.to_string())?;
-    let text = str::from_utf8(&bytes).map_err(|error| error.to_string())?;
-    Ok(match strict_json(text)? {
+    let file = match open_at(Some(directory), name, libc::O_NONBLOCK) {
+        Ok(file) => file,
+        Err(error) => return Ok(Err(Fault::system(named, &error).reason().to_string())),
+    };
+    let bytes = match bounded_read(file, REGISTER_BYTES) {
+        Ok(bytes) => bytes,
+        Err(Unread::NoRoom(room)) => return Err(room),
+        Err(unread) => return Ok(Err(unread.to_string())),
+    };
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => return Ok(Err(error.utf8_error().to_string())),
+    };
+    let read = try_strict_json(&text).map_err(|unfit| unfit.to_string())?;
+    Ok(read.map(|value| match value {
         Value::Object(members) => Some(members),
         _ => None,
-    })
+    }))
 }
 
 /// `read_register` returns the objects of the `*.json` regular files of the open `directory` by
@@ -465,18 +506,36 @@ fn object_of(directory: &File, name: &CStr) -> Result<Option<Object>, String> {
 /// same directory. It reports to `refuse`, under `prefix` and the entry's name: a failed kind read,
 /// a link, and an entry that is neither a directory nor a regular file named `<stem>.json` with a
 /// stem of one byte or more. Under `prefix` and the stem it reports a file that [`object_of`]
-/// cannot read or that holds another value than an object. A listing that fails causes
-/// `read_register` to call `refuse` with `prefix` stripped of trailing `/` characters, using `.` if
-/// the result is empty. It then returns two empty collections.
-fn read_register(directory: &File, prefix: &str, refuse: &mut Sink<'_>) -> (Files, Vec<CString>) {
+/// cannot read or that holds another value than an object. A listing that a system call fails
+/// causes `read_register` to call `refuse` with `prefix` stripped of trailing `/` characters,
+/// using `.` if the result is empty. It then returns two empty collections.
+///
+/// # Errors
+///
+/// `read_register` returns the crash `unreadable register entry <prefix><name>: <n> more bytes
+/// do not fit in memory` for a file whose read buffer or whose parse the allocator refuses a
+/// reservation, and reports no refusal for that file. It returns the crash `unreadable
+/// register directory <the stripped prefix>: <n> more bytes do not fit in memory` for a
+/// listing whose list of names the allocator refuses a reservation ([`unreserved`]), and
+/// reports no refusal for that directory: such a listing says nothing of what the directory
+/// holds.
+fn read_register(
+    directory: &File,
+    prefix: &str,
+    refuse: &mut Sink<'_>,
+) -> Result<(Files, Vec<CString>), Fault> {
     let (mut found, mut nested) = (Files::default(), Vec::new());
     let mut listed = match names(directory) {
         Ok(listed) => listed,
         Err(error) => {
             let whole = prefix.trim_end_matches('/');
             let record = if whole.is_empty() { "." } else { whole };
+            if unreserved(&error) {
+                let listed = text!("unreadable register directory ", record);
+                return Err(Crash::no_room(text!(listed, ": ", error.to_string())).into());
+            }
             refuse(record.into(), text!(UNLISTED, system(&error, None)));
-            return (found, nested);
+            return Ok((found, nested));
         }
     };
     listed.sort_by_cached_key(|name| Text::from_os(OsStr::from_bytes(name.to_bytes())));
@@ -499,7 +558,11 @@ fn read_register(directory: &File, prefix: &str, refuse: &mut Sink<'_>) -> (File
             (libc::S_IFREG, Some(stem)) if !stem.is_empty() => {
                 let stem = Text::from_os(OsStr::from_bytes(stem));
                 let record = text!(prefix, stem);
-                match object_of(directory, &name) {
+                let read = object_of(directory, &name).map_err(|room| {
+                    let entry = text!("unreadable register entry ", prefix, entry);
+                    Crash::no_room(text!(entry, ": ", room))
+                })?;
+                match read {
                     Ok(Some(file)) => found.keep(stem, file),
                     Ok(None) => refuse(record, text!(entry, " is no JSON object")),
                     Err(error) => refuse(record, text!(entry, " is no JSON object: ", error)),
@@ -508,13 +571,17 @@ fn read_register(directory: &File, prefix: &str, refuse: &mut Sink<'_>) -> (File
             _ => refuse(record, STRANGER.into()),
         }
     }
-    (found, nested)
+    Ok((found, nested))
 }
 
 /// `read_exclusions` returns the objects of the directory `exclusions` of the open register `root`
 /// where `nested` names it. It reports every other name of `nested`, and every directory inside
 /// `exclusions`, to `refuse` with `STRANGER`.
-fn read_exclusions(root: &File, nested: &[CString], refuse: &mut Sink<'_>) -> Files {
+///
+/// # Errors
+///
+/// `read_exclusions` returns the fault of [`read_register`].
+fn read_exclusions(root: &File, nested: &[CString], refuse: &mut Sink<'_>) -> Result<Files, Fault> {
     let mut exclusions = Files::default();
     for name in nested {
         let name = OsStr::from_bytes(name.to_bytes());
@@ -525,14 +592,14 @@ fn read_exclusions(root: &File, nested: &[CString], refuse: &mut Sink<'_>) -> Fi
         let Some(directory) = open_directory(name, Some(root), "exclusions", refuse) else {
             continue;
         };
-        let (found, deeper) = read_register(&directory, "exclusions/", refuse);
+        let (found, deeper) = read_register(&directory, "exclusions/", refuse)?;
         exclusions = found;
         for other in deeper {
             let other = Text::from_os(OsStr::from_bytes(other.to_bytes()));
             refuse(text!("exclusions/", other), STRANGER.into());
         }
     }
-    exclusions
+    Ok(exclusions)
 }
 
 /// `register_rows` returns the rows of the register `directory` and the files of its `exclusions`
@@ -540,11 +607,17 @@ fn read_exclusions(root: &File, nested: &[CString], refuse: &mut Sink<'_>) -> Fi
 /// that is a link or cannot be opened under `.`; such a register gives no row and no exclusion.
 /// `register_rows` reports refusals from the root scan first. It then visits root directories by
 /// name, scanning `exclusions` at its turn and reporting each other directory with `STRANGER`.
-pub fn register_rows(directory: &Path, refuse: &mut Sink<'_>) -> (Files, Files) {
+///
+/// # Errors
+///
+/// `register_rows` returns the fault of [`read_register`]: a file whose read or whose parse
+/// finds no room, and a directory whose listing finds no room for its names, ends the scan,
+/// since such a read says nothing of what the file or the directory holds.
+pub fn register_rows(directory: &Path, refuse: &mut Sink<'_>) -> Result<(Files, Files), Fault> {
     let Some(root) = open_directory(spelled(directory).as_os_str(), None, ".", refuse) else {
-        return (Files::default(), Files::default());
+        return Ok((Files::default(), Files::default()));
     };
-    let (rows, nested) = read_register(&root, "", refuse);
-    let exclusions = read_exclusions(&root, &nested, refuse);
-    (rows, exclusions)
+    let (rows, nested) = read_register(&root, "", refuse)?;
+    let exclusions = read_exclusions(&root, &nested, refuse)?;
+    Ok((rows, exclusions))
 }

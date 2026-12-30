@@ -18,7 +18,7 @@ use crate::paths;
 
 #[cfg(test)]
 #[path = "top_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 /// Git stops its search for a repository before it enters a directory this variable lists.
 pub(crate) const CEILING: &str = "GIT_CEILING_DIRECTORIES";
@@ -66,19 +66,28 @@ pub(crate) fn ceiling(top: &Path, environ: &Environ) -> Result<Option<OsString>,
     Ok(Some(value))
 }
 
+pub(crate) fn bounded(top: &Path, environ: &Environ) -> Result<Environ, String> {
+    let mut given = environ.clone();
+    if let Some(value) = ceiling(top, environ)? {
+        environ::set(&mut given, CEILING, value);
+    }
+    Ok(given)
+}
+
 /// `below` reports a mismatch between `top` and the top level that `git -C <top>` with [`LEVEL`]
-/// printed in `found`. `below` compares the paths [`paths::resolve`] returns. It returns `None`
-/// when Git exits with a nonzero status or both paths resolve to the same path. A printed path
-/// that is relative or fails to resolve counts as a mismatch.
+/// printed in `found.stdout`. `below` returns `None` when Git exits unsuccessfully.
 pub(crate) fn below(top: &Path, found: &Output) -> Option<String> {
     if !found.status.success() {
         return None;
     }
-    let printed = found
-        .stdout
-        .strip_suffix(b"\n")
-        .unwrap_or(found.stdout.as_slice());
-    let level = Path::new(OsStr::from_bytes(printed));
+    apart(top, &found.stdout)
+}
+
+/// `apart` reports a mismatch between `top` and the top level that Git `printed` for it.
+/// `apart` returns `None` when the printed path is absolute and [`paths::resolve`] maps both
+/// paths to the same path.
+pub(crate) fn apart(top: &Path, printed: &[u8]) -> Option<String> {
+    let level = named(printed);
     let same = level.is_absolute()
         && matches!(
             (paths::resolve(top), paths::resolve(level)),
@@ -87,9 +96,19 @@ pub(crate) fn below(top: &Path, found: &Output) -> Option<String> {
     if same {
         return None;
     }
-    Some(format!(
+    Some(refusal(top, level))
+}
+
+pub(crate) fn named(printed: &[u8]) -> &Path {
+    Path::new(OsStr::from_bytes(
+        printed.strip_suffix(b"\n").unwrap_or(printed),
+    ))
+}
+
+pub(crate) fn refusal(top: &Path, level: &Path) -> String {
+    format!(
         "{} is not the top level of its repository, {}",
         top.display(),
         level.display()
-    ))
+    )
 }

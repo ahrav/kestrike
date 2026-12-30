@@ -4,10 +4,15 @@
 (*                                                                           *)
 (* The client asks for authority, prepares, waits for READY, supplies and    *)
 (* sends fragments within the owner's grant, and reports Published, Failed,  *)
-(* NotStarted or Unknown. The owner credits each fragment once, submits      *)
+(* NotStarted or Unknown. Toward a session that takes fragments ahead it     *)
+(* prepares with its BEGIN and supplies up to the session's count with no    *)
+(* READY. The owner admits the PREPARE, which gives the upload its place     *)
+(* among the fills of its key, holds the fragments that came ahead of that   *)
+(* and counts none of them until then. It credits each fragment once, submits *)
 (* each write range once with the header range last, publishes only when    *)
-(* every range completed under current authority, and drains an ended fill  *)
-(* until its writes end. Device terminals are keyed by serial and range.    *)
+(* every range completed under current authority on a volume not lost, and   *)
+(* drains an ended fill until its writes end. Device terminals are keyed by  *)
+(* serial and range.                                                         *)
 (* A GET holds its record until every command ends and delivers at most one *)
 (* Done, after which no chunk follows. Source custody, byte geometry and    *)
 (* session replay are lower-layer assumptions this model abstracts as the   *)
@@ -22,6 +27,7 @@ CONSTANTS
     Ranges,       \* write ranges; range 0 is the header, the rest carry payload
     Cover,        \* the payload range each fragment's bytes land in
     Window,       \* fragments the owner grants beyond its cumulative base
+    Early,        \* fragments a client may supply ahead of READY; 0 is none
     Chunks,       \* the published record's read commands, in payload order
     Ahead,        \* read commands a read holds beyond its current one
     Conflicts,    \* the network may deliver a duplicate with different bytes
@@ -46,7 +52,8 @@ Msg == [t : {"BEGIN", "PREPARE", "CANCEL", "AUTHORITY", "RESULT"}]
        \cup [t : {"ERROR"}, st : {"Cancelled", "TimedOut", "Contended", "ConflictingData",
                                   "DeviceError", "OwnerUnavailable", "Unknown"}]
 
-\* c: the client's upload; o: the owner's fill; ws: each serial's write ranges;
+\* c: the client's upload; o: the owner's fill, with the fragments it holds
+\* ahead of the PREPARE's admission in kept; ws: each serial's write ranges;
 \* dev: the device's outstanding writes; r: the read.
 VARIABLES c, net, o, ws, dev, stop, store, r
 vars == <<c, net, o, ws, dev, stop, store, r>>
@@ -64,7 +71,7 @@ Init ==
             abandoned |-> FALSE, closed |-> FALSE, grant |-> 0, base |-> 0, supplied |-> {},
             src |-> [i \in Frags |-> "free"], nic |-> {}]
     /\ net = {}
-    /\ o = [stage |-> "idle", credit |-> [i \in Frags |-> 0], data |-> [i \in Frags |-> 0],
+    /\ o = [stage |-> "idle", kept |-> {}, credit |-> [i \in Frags |-> 0], data |-> [i \in Frags |-> 0],
             conflict |-> FALSE, revoked |-> FALSE, succ |-> "none", sterm |-> FALSE,
             replay |-> TRUE, lost |-> FALSE]
     /\ ws = [s \in {1, 2} |-> [w \in Ranges |-> "none"]]
@@ -87,18 +94,25 @@ CAuthority ==
     /\ c.phase = "begin" /\ [t |-> "AUTHORITY"] \in net
     /\ c' = [c EXCEPT !.phase = "authority"] /\ UNCHANGED net /\ ClientStep
 
+\* A PREPARE leaves behind the AUTHORITY, or with the BEGIN toward a session
+\* that takes fragments ahead.
 CPrepare ==
-    /\ c.phase = "authority" /\ ~Decided
+    /\ c.phase = "authority" \/ (Early > 0 /\ c.phase = "begin" /\ c.handed)
+    /\ ~Decided
     /\ c' = [c EXCEPT !.phase = "prepared"] /\ Send([t |-> "PREPARE"]) /\ ClientStep
 
+\* The first answer to an early PREPARE can be the READY, or the RESULT alone.
 CReady ==
     /\ c.phase = "prepared"
     /\ \E m \in net : m.t = "READY" /\ c' = [c EXCEPT !.phase = "ready", !.grant = m.g]
     /\ UNCHANGED net /\ ClientStep
 
-\* Payload supply waits for READY and stays within the grant.
+\* Payload supply follows the PREPARE. It stays within the session's count
+\* ahead of READY and within the grant behind it.
 CSupply(i) ==
-    /\ c.phase = "ready" /\ ~Decided /\ ~c.cancelled /\ i \notin c.supplied /\ i <= c.grant
+    /\ \/ c.phase = "ready" /\ i <= c.grant
+       \/ c.phase = "prepared" /\ i <= Early
+    /\ ~Decided /\ ~c.cancelled /\ i \notin c.supplied
     /\ c' = [c EXCEPT !.supplied = @ \cup {i}, !.src[i] = "held"] /\ UNCHANGED net /\ ClientStep
 
 \* A send hands the slot's bytes to the NIC, which reads them until it returns them.
@@ -148,6 +162,12 @@ CExpire ==
     /\ c' = Release([c EXCEPT !.outcome = IF c.handed THEN "Unknown" ELSE "NotStarted"])
     /\ UNCHANGED net /\ ClientStep
 
+\* A client that ended without an answer asks the owner to give the upload up,
+\* also behind the close.
+CLeave ==
+    /\ Deadlines /\ c.outcome = "Unknown" /\ [t |-> "CANCEL"] \notin net
+    /\ Send([t |-> "CANCEL"]) /\ UNCHANGED c /\ ClientStep
+
 CAbandon ==
     /\ c.outcome = "Unknown" /\ ~c.abandoned
     /\ c' = [c EXCEPT !.abandoned = TRUE] /\ UNCHANGED net /\ ClientStep
@@ -170,18 +190,37 @@ NConflict(i) ==
 \* Owner.
 OwnerStep == UNCHANGED <<c, ws, dev, stop, store, r>>
 
-\* Ending sends the error, keeps the terminal row for replay, and drains the
-\* fill until its own writes end.
+\* Ending sends the error, keeps the terminal row for replay, gives back what
+\* came ahead, and drains the fill until its own writes end.
 Fail(st) ==
-    /\ o' = [o EXCEPT !.stage = IF @ = "ready" THEN "draining" ELSE "ended"]
+    /\ o' = [o EXCEPT !.stage = IF @ = "ready" THEN "draining" ELSE "ended", !.kept = {}]
     /\ Send([t |-> "ERROR", st |-> st])
 
 OBegin ==
     /\ o.stage = "idle" /\ [t |-> "BEGIN"] \in net
     /\ o' = [o EXCEPT !.stage = "authority"] /\ Send([t |-> "AUTHORITY"]) /\ OwnerStep
 
+\* The owner reads the PREPARE and asks for the upload's place, for which it can
+\* wait: a free run, room, or the room of its class.
 OPrepare ==
     /\ o.stage = "authority" /\ [t |-> "PREPARE"] \in net
+    /\ o' = [o EXCEPT !.stage = "claiming"] /\ UNCHANGED net /\ OwnerStep
+
+\* A fragment that comes in that wait is held within the session's count, and
+\* its hold can end ahead of the upload: its share is taken or its time is over.
+\* One that comes ahead of the PREPARE is dropped, and the client sends it again.
+OKeep(i) ==
+    /\ o.stage = "claiming" /\ i <= Early /\ i \notin o.kept /\ [t |-> "DATA", i |-> i, v |-> 1] \in net
+    /\ o' = [o EXCEPT !.kept = @ \cup {i}] /\ UNCHANGED net /\ OwnerStep
+
+OReturn ==
+    /\ o.stage = "claiming" /\ o.kept # {}
+    /\ o' = [o EXCEPT !.kept = {}] /\ UNCHANGED net /\ OwnerStep
+
+\* The PREPARE's admission: the upload has its place in its key's order, and
+\* fragments count from here on, the held ones first.
+OClaim ==
+    /\ o.stage = "claiming" /\ ~o.revoked
     /\ o' = [o EXCEPT !.stage = "ready"] /\ Send([t |-> "READY", g |-> Grant(0)]) /\ OwnerStep
 
 \* Each fragment credits once; a different duplicate fails the upload. The
@@ -195,7 +234,7 @@ OData ==
     /\ \E m \in net :
         /\ m.t = "DATA" /\ m.i <= Grant(Base(Credited))
         /\ IF o.credit[m.i] = 0
-           THEN /\ o' = [o EXCEPT !.credit[m.i] = 1, !.data[m.i] = m.v]
+           THEN /\ o' = [o EXCEPT !.credit[m.i] = 1, !.data[m.i] = m.v, !.kept = @ \ {m.i}]
                 /\ LET b == Base(Credited \cup {m.i}) IN Send([t |-> "ACK", b |-> b, g |-> Grant(b)])
            ELSE /\ o.data[m.i] # m.v /\ ~o.conflict /\ o' = [o EXCEPT !.conflict = TRUE]
                 /\ UNCHANGED net
@@ -214,14 +253,15 @@ OSubmit(w) ==
 
 Complete == \A w \in Ranges : ws[1][w] = "written"
 
-\* Publication needs every range written, current authority and no conflict.
+\* Publication needs every range written, current authority, no conflict and a
+\* volume that is not lost.
 OPublish ==
     /\ o.stage = "ready" /\ Complete /\ ~o.conflict /\ ~o.revoked /\ ~o.lost
     /\ store' = [s |-> 1, bytes |-> o.data] /\ o' = [o EXCEPT !.stage = "ended"]
     /\ Send([t |-> "RESULT"]) /\ UNCHANGED <<c, ws, dev, stop, r>>
 
 OFail ==
-    /\ o.stage \in {"authority", "ready"}
+    /\ o.stage \in {"authority", "claiming", "ready"}
     /\ \/ [t |-> "CANCEL"] \in net /\ Fail("Cancelled")
        \/ o.conflict /\ Fail("ConflictingData")
        \/ \E w \in Ranges : ws[1][w] = "failed" /\ Fail("DeviceError")
@@ -230,7 +270,7 @@ OFail ==
     /\ OwnerStep
 
 \* The owner's clock reaches the upload's deadline.
-OTimeout == Deadlines /\ o.stage \in {"authority", "ready"} /\ Fail("TimedOut") /\ OwnerStep
+OTimeout == Deadlines /\ o.stage \in {"authority", "claiming", "ready"} /\ Fail("TimedOut") /\ OwnerStep
 
 \* The fill aborts only after its own writes ended.
 ODrain ==
@@ -245,10 +285,10 @@ OExpire ==
     /\ net' = {m \in net : m.t \notin {"RESULT", "ERROR"}} \cup {[t |-> "ERROR", st |-> "Unknown"]}
     /\ OwnerStep
 
-\* Invalidation revokes the live fill; a successor with a new serial then
-\* takes the record and writes its own header.
+\* Invalidation revokes the live fill, also in the wait for its place; a
+\* successor with a new serial then takes the record and writes its own header.
 OInvalidate ==
-    /\ Successor /\ o.stage = "ready" /\ ~o.revoked
+    /\ Successor /\ o.stage \in {"claiming", "ready"} /\ ~o.revoked
     /\ o' = [o EXCEPT !.revoked = TRUE] /\ UNCHANGED net /\ OwnerStep
 
 SBegin ==
@@ -330,9 +370,9 @@ Done == (Finished \/ Held) /\ UNCHANGED vars
 \* unless a named terminal stutter covers it.
 Next ==
     \/ CBegin \/ CAuthority \/ CPrepare \/ CReady \/ CAck \/ CResult \/ CError
-    \/ CCancel \/ CExpire \/ CAbandon \/ CClose
+    \/ CCancel \/ CExpire \/ CLeave \/ CAbandon \/ CClose
     \/ \E i \in Frags : CSupply(i) \/ CSend(i) \/ CNicReturn(i) \/ NConflict(i)
-    \/ OBegin \/ OPrepare \/ OData \/ OPublish \/ OFail \/ OTimeout \/ ODrain \/ OExpire
+    \/ OBegin \/ OPrepare \/ (\E i \in Frags : OKeep(i)) \/ OReturn \/ OClaim \/ OData \/ OPublish \/ OFail \/ OTimeout \/ ODrain \/ OExpire
     \/ OInvalidate \/ SBegin \/ SFail \/ SPublish \/ OLose \/ (\E w \in Ranges : OSubmit(w))
     \/ DTerminal \/ DStop
     \/ RAdmit \/ RIssue \/ RTerminal \/ RChunk \/ RDone
@@ -348,7 +388,8 @@ TypeOK ==
     /\ c.outcome \in {"none", "Published", "Failed", "NotStarted", "Unknown"}
     /\ c.grant \in 0..N /\ c.base \in 0..N /\ c.supplied \subseteq Frags
     /\ c.src \in [Frags -> {"free", "held"}] /\ c.nic \subseteq Frags /\ net \subseteq Msg
-    /\ o.stage \in {"idle", "authority", "ready", "draining", "ended"}
+    /\ o.stage \in {"idle", "authority", "claiming", "ready", "draining", "ended"}
+    /\ o.kept \subseteq Frags
     /\ o.credit \in [Frags -> 0..2] /\ o.data \in [Frags -> 0..2]
     /\ o.conflict \in BOOLEAN /\ o.revoked \in BOOLEAN /\ o.sterm \in BOOLEAN
     /\ o.replay \in BOOLEAN /\ o.lost \in BOOLEAN
@@ -361,11 +402,13 @@ TypeOK ==
     /\ r.dones \in Nat /\ r.at_done \in 0..Chunks
 
 \* Publication by the PUT's serial: every fragment credited exactly once, every
-\* range written, no conflicting bytes, and authority current.
+\* range written, no conflicting bytes, authority current and the volume not lost.
+\* OLose needs an outstanding write of this serial, and a published serial has
+\* none, so a loss beside a publication was set before it.
 PublishedComplete ==
     store.s = 1 => /\ \A i \in Frags : o.credit[i] = 1
                    /\ \A w \in Ranges : ws[1][w] = "written"
-                   /\ ~o.conflict /\ ~o.revoked
+                   /\ ~o.conflict /\ ~o.revoked /\ ~o.lost
 
 \* A client Published needs the owner's publication; full receipt is not enough.
 PublishedNeedsResult == c.outcome = "Published" => store.s = 1
@@ -376,8 +419,17 @@ PublishedClientBytes == store.s = 1 => \A i \in Frags : store.bytes[i] = 1
 \* A known failure means the PUT's serial never published.
 FailedMeansUnpublished == c.outcome \in {"Failed", "NotStarted"} => store.s # 1
 
-\* Supply waits for READY.
-SupplyAfterReady == c.supplied # {} => c.phase \in {"ready", "received"}
+\* Supply follows the PREPARE, and ahead of READY it stays within the count
+\* that the session states.
+SupplyWithinCount ==
+    /\ c.supplied # {} => c.phase \in {"prepared", "ready", "received"}
+    /\ c.phase = "prepared" => c.supplied \subseteq 1..Early
+
+\* No fragment counts ahead of the PREPARE's admission.
+CreditBehindAdmission == o.stage \in {"idle", "authority", "claiming"} => Credited = {}
+
+\* An upload that ended holds no fragment, and one that counted is held no more.
+HeldGoesBack == (o.stage \in {"draining", "ended"} => o.kept = {}) /\ o.kept \cap Credited = {}
 
 \* A source slot frees only once retention and NIC access both ended, and an
 \* ended upload holds no slot it could send again.
@@ -403,7 +455,7 @@ ReadHeld == r.issued - r.chunks <= 1 + Ahead /\ Cardinality(r.cmds) <= 1 + Ahead
 
 Safety ==
     /\ PublishedComplete /\ PublishedNeedsResult /\ PublishedClientBytes
-    /\ FailedMeansUnpublished /\ SupplyAfterReady
+    /\ FailedMeansUnpublished /\ SupplyWithinCount /\ CreditBehindAdmission /\ HeldGoesBack
     /\ SourceCustody /\ NoDataAfterEnd /\ WriteCustody /\ SuccessorIsolated /\ HeaderLast
     /\ OneDone /\ ChunksVerified /\ ReadHeld
 
@@ -421,7 +473,7 @@ Service ==
     /\ \A i \in Frags : WF_vars(CSend(i)) /\ WF_vars(CNicReturn(i))
     /\ WF_vars(CBegin) /\ WF_vars(CAuthority) /\ WF_vars(CPrepare) /\ WF_vars(CReady)
     /\ WF_vars(CAck) /\ WF_vars(CResult) /\ WF_vars(CError) /\ WF_vars(CClose)
-    /\ WF_vars(OBegin) /\ WF_vars(OPrepare) /\ WF_vars(OData) /\ WF_vars(OPublish)
+    /\ WF_vars(OBegin) /\ WF_vars(OPrepare) /\ WF_vars(OClaim) /\ WF_vars(OData) /\ WF_vars(OPublish)
     /\ WF_vars(OFail) /\ WF_vars(ODrain) /\ WF_vars(SPublish)
     /\ \A w \in Ranges : WF_vars(OSubmit(w))
     /\ WF_vars(RAdmit) /\ WF_vars(RIssue) /\ WF_vars(RChunk) /\ WF_vars(RDone)
@@ -435,7 +487,7 @@ NoAbandonSpec == Spec /\ Supplier /\ Service /\ Clock /\ Device
 \* The upload reaches an outcome, an ended fill and the read drain, and a
 \* decided upload closes; without deadlines, it publishes and learns it.
 Decides == <>Decided
-Drains == [](o.stage \in {"authority", "ready", "draining"} => <>(o.stage \in {"idle", "ended"}))
+Drains == [](o.stage \in {"authority", "claiming", "ready", "draining"} => <>(o.stage \in {"idle", "ended"}))
 ReadDrains == [](r.phase = "reading" => <>(r.phase = "done" /\ r.cmds = {}))
 Releases == [](Decided => <>c.closed)
 Publishes == <>(c.outcome = "Published")

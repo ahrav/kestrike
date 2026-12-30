@@ -4,7 +4,11 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use kestrike_tools::host_stop::{Disk, LockError, ProbeError, lock, probe, stands};
+use kestrike_tools::host_stop::{
+    Disk, Files, LockError, ProbeError, in_memory, lock, probe, stands,
+};
+
+use crate::host_stop_support::tmpfs_mount;
 
 use super::{Fault, Observed, dir_in, listing, passed, scratch, start_window, window};
 
@@ -133,6 +137,56 @@ fn the_probe_refuses_a_directory_without_unnamed_files_or_their_link() {
         Err(ProbeError::Unnamed(error)) => assert_eq!(error.raw_os_error(), Some(libc::ENOTDIR)),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn the_systems_read_gives_a_file_systems_magic_number_and_two_of_them_keep_files_in_memory() {
+    let status = fs::File::open("/proc/self/status").expect("the status file opens");
+    let procfs = Disk.file_system(&status).expect("procfs answers fstatfs");
+    assert_eq!(procfs, 0x9fa0, "PROC_SUPER_MAGIC");
+    let kinds = [
+        (0x0102_1994, Some("tmpfs")),
+        (0x8584_58f6, Some("ramfs")),
+        (0x9fa0, None),
+        (0x794c_7630, None),
+        (0xef53, None),
+        (0, None),
+        (0x0102_1995, None),
+        (0x8584_58f5, None),
+        (u32::MAX, None),
+    ];
+    for (kind, name) in kinds {
+        assert_eq!(in_memory(kind), name, "{kind:#x}");
+    }
+    let Some(mount) = tmpfs_mount() else {
+        return;
+    };
+    let directory = fs::File::open(&mount).expect("the mount point opens");
+    assert_eq!(
+        Disk.file_system(&directory).expect("tmpfs answers fstatfs"),
+        0x0102_1994,
+        "TMPFS_MAGIC at {}",
+        mount.display()
+    );
+}
+
+#[cfg(all(
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn the_systems_read_returns_the_error_of_a_failing_fstatfs() {
+    let status = fs::File::open("/proc/self/status").expect("the status file opens");
+    let read = std::thread::spawn(move || {
+        crate::bounded_start::support::refused(libc::SYS_fstatfs, None, libc::EIO);
+        Disk.file_system(&status)
+    })
+    .join()
+    .expect("the reading thread ends");
+    assert_eq!(
+        read.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EIO))
+    );
 }
 
 /// The lookup reads a link as an entry: a file and a dangling link stand, a missing name does not, and

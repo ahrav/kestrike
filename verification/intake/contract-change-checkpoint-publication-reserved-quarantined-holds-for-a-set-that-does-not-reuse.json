@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-checkpoint-publication-reserved-quarantined-holds-for-a-set-that-does-not-reuse",
+  "kind": "contract-change",
+  "changed": "The invariant of checkpoint-publication-reserved-quarantined said that a slot which left the set or whose stage was abandoned behind a unit write is never reserved again. It now says so of a set whose reuses() is false, which each set of the record's cases is and every set of a shard that a second host can reach. A tenure whose shard only its own host reaches takes such a slot again while each write of its metadata area ended with a success status that the device posted. The record's reference names the same scope for its sentence on K captures a tenure.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-tenure-takes-its-journal-and-slots-again",
+    "reason": "The record states the second stage of a slot on single reach, with the case of shared reach as its control, and the two endings of the reuse: a failed unit write and a completion that is out."
+  }
+}

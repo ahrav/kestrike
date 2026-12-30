@@ -54,17 +54,23 @@ use std::path::Path;
 
 use super::admit::{Checkout, INVENTORY, WORKFLOW};
 use super::command::judged;
+use super::completion::Completion;
+use super::credit::{NO_CONTRACT_LINE, Refused, UNBOUND_DIGEST};
 use super::evidence::read_once;
 use super::fault::Fault;
-use super::pointer::WORKSPACE;
-use super::pointer_links::{Selection, record, texts};
+use super::pointer::{self, WORKSPACE};
+use super::pointer_links::{Selection, record, text, texts};
 use super::row::{Arm, LOCK, Run, Verdict};
 use super::row_copy::Scratch;
 use super::row_receipt::{Outcome, absolute, refusal};
+use super::shared::dict_of;
+use super::starts::STARTUP_FILES;
+use super::unheld::LANE_SCRIPT;
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Text, Value};
 use crate::plants::LOCKFILE_PATH;
 use crate::process::{self, INTERRUPT, Leader};
+use crate::python;
 use crate::red_green::evidence::STREAMS;
 use crate::red_green::expected::{heads, unframed};
 use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REPRODUCED, WATCHDOG};
@@ -72,7 +78,7 @@ use crate::selector::{self, Line, Summary, parse_summaries};
 use crate::test_run::{Stop, Supervised, supervised};
 use crate::text::strip_str;
 use crate::tools::cargo_config::{LIMIT, merged};
-use crate::tools::weaken_orderings::{TERM, scalars};
+use crate::tools::weaken_orderings::{NATIVE, TERM, scalars};
 
 #[cfg(test)]
 #[path = "row_workspace_tests.rs"]
@@ -96,18 +102,12 @@ const THREADS: (&str, &str) = ("RUST_TEST_THREADS", "4");
 /// its concise form, the executable's path: the lane judges its own listing and run by those
 /// headers and the test names under them, which a caller's verbose or quiet Cargo words
 /// otherwise or leaves out.
-const CONCISE: (&str, &str) = ("CARGO_TERM_VERBOSE", "false");
-/// The pins of the lane that are values: the toolchains' names, the native install's two
-/// versions, to which the lane's script holds the install, and the two commits it records.
-/// The hosted workflow states them, so the recipe gives the lane the judged commit's own.
-const PINS: [&str; 6] = [
-    "STABLE",
-    "NIGHTLY",
-    "SPDK_VERSION",
-    "DPDK_VERSION",
-    "SPDK_COMMIT",
-    "DPDK_COMMIT",
-];
+pub(super) const CONCISE: (&str, &str) = ("CARGO_TERM_VERBOSE", "false");
+/// The lane's pins of the toolchains, which are values as the pins of the native install,
+/// [`NATIVE`], are: the lane's script holds the install to its two versions and records its
+/// two commits. The hosted workflow states them all, so the recipe gives the lane the judged
+/// commit's own.
+const TOOLCHAINS: [&str; 2] = ["STABLE", "NIGHTLY"];
 /// The files of a workflow's step that the caller's environment may name. No child of the arm
 /// inherits them, so a child writes none of the caller's files.
 const STEP_FILES: [&str; 5] = [
@@ -121,12 +121,6 @@ const STEP_FILES: [&str; 5] = [
 /// attempt, by which the reproducer names its run directory, and the stored lane run's
 /// evidence.
 const RUN_NAMES: [&str; 3] = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "EVIDENCE"];
-/// The start-up files of a shell that the caller's environment may name. A Bash that is not
-/// interactive runs the file `BASH_ENV` names ahead of its script's first line, as the lane's
-/// script is run, and an interactive `sh` the file `ENV` names. No child of the arm inherits
-/// them: such a file can export each variable the arm took out or set, a step file among them.
-/// The command takes them out of its own Git calls' environment as well, by this list.
-pub(super) const STARTUP_FILES: [&str; 2] = ["BASH_ENV", "ENV"];
 /// The run id each rerun is given, so that the reproducer's run directory is one plain name
 /// under the artifacts directory beside the copy's worktree.
 const RUN_ID: &str = "row";
@@ -136,6 +130,21 @@ const RUN_ID: &str = "row";
 /// features that the members of a selection ask of it, so the build of one package can leave
 /// out code that a sibling turns on in the lane's run.
 const SELECTION: &str = "--workspace";
+/// The arrays of the lane's script that hold what the lane leaves out of its two builds of
+/// library test targets, in the lane's order: the first build holds the kernel library's test
+/// target, and the second, which finds that one built, the tools library's.
+const LIBRARY_SELECTIONS: [&str; 2] = ["library", "tools_library"];
+/// The words by which the lane's script builds a selection of library test targets, ahead of
+/// the selection's exclusions, with the Cargo of the caller's search path in the place of
+/// the lane's.
+const LIBRARY_BUILD: [&str; 6] = [
+    "cargo",
+    "test",
+    "--locked",
+    "--workspace",
+    "--no-run",
+    "--lib",
+];
 /// The variable that each rerun's environment holds as `1`: under it a case of the product's
 /// tests whose body cannot run on the host, a mount that the host refuses say, fails where
 /// it passes without it, as in the lane's own rerun of its mount cases. A rerun that passes
@@ -171,10 +180,13 @@ const LINE_BOUNDS: (usize, usize) = (200_000, 4_096);
 /// The target by which the reproducer takes a package's library, and the one kind of a Cargo
 /// target by which it finds that library's test executable among a build's artifacts: a
 /// library of another crate type alone, an `rlib` or a `proc-macro` say, is none it reruns.
-const LIBRARY: &str = "lib";
+pub(super) const LIBRARY: &str = "lib";
 /// The kinds of a Cargo target that are a library's. Cargo builds the unit tests of a library
 /// of each kind, which a lane's run reports under the library's own name.
 const LIBRARIES: [&str; 6] = ["lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"];
+/// The evidence file of the lane's `contract` step, which the lane runs behind its suite's
+/// judgment.
+const CONTRACT: &str = "contract.txt";
 
 /// The arm of the job `workspace`.
 pub(super) struct Workspace;
@@ -286,12 +298,12 @@ fn child(
 
 /// One test of a selection as the reproducer takes it.
 #[derive(Clone, Copy)]
-struct Rerun<'a> {
-    package: &'a str,
+pub(super) struct Rerun<'a> {
+    pub package: &'a str,
     /// The word by which the reproducer takes the target; of a record's test ahead of
     /// [`worded`], the name the declared inventory holds for the target, its test executable's.
-    target: &'a str,
-    test: &'a str,
+    pub target: &'a str,
+    pub test: &'a str,
 }
 
 /// `tests` is each test of the run's selection with the package and the target the reproducer
@@ -367,7 +379,13 @@ fn tests<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
 /// selected test's id, which each line that names the failed test holds, so that the row's own
 /// check would not be what rejects. The reproducer refuses such a text alike.
 fn selected<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
-    let tests = tests(run)?;
+    rerunnable(run, tests(run)?)
+}
+
+pub(super) fn rerunnable<'a>(
+    run: &Run<'_>,
+    tests: Vec<Rerun<'a>>,
+) -> Result<Vec<Rerun<'a>>, Fault> {
     if tests.is_empty() {
         return Err(refusal(format!(
             "the selection {} holds no test to rerun, so no run of it rejects a mutant",
@@ -781,7 +799,7 @@ fn stored(
 /// # Errors
 ///
 /// The caller names a home by a relative path and the working directory cannot be read.
-fn inherited(environ: &Environ) -> Result<Environ, Fault> {
+pub(super) fn inherited(environ: &Environ) -> Result<Environ, Fault> {
     let mut inherited = environ.clone();
     inherited.retain(|(name, _)| !name.as_encoded_bytes().starts_with(PROFILES.as_bytes()));
     let names = STEP_FILES.iter().chain(&STARTUP_FILES);
@@ -829,7 +847,7 @@ fn inherited(environ: &Environ) -> Result<Environ, Fault> {
 /// names a lock file or is no table; or its `env` table holds an entry under
 /// [`LOCKFILE_PATH`] or is no table. A refusal names its ground and no value of the
 /// configuration.
-fn unlocked(environ: &Environ, tree: &Path) -> Result<(), Fault> {
+pub(super) fn unlocked(environ: &Environ, tree: &Path) -> Result<(), Fault> {
     let stable = environ::get(environ, "STABLE").map(OsString::as_os_str);
     let config = merged(environ, tree.as_os_str(), stable, LIMIT).map_err(|unread| {
         refusal(format!(
@@ -907,8 +925,9 @@ fn children(caller: &Environ, workflow: &str, copy: &Scratch<'_>) -> Result<Envi
 /// # Errors
 ///
 /// Cargo does not start, exits other than 0 or prints no JSON, and the faults of the read of
-/// what it printed; and the refusals of [`workflow`] and of [`children`].
-fn listing(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Result<Value, String>, Fault> {
+/// what it printed, among them the crash of [`metadata`] for a parse that finds no room; and
+/// the refusals of [`workflow`] and of [`children`].
+pub(super) fn listing(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Result<Value, String>, Fault> {
     let argv = ["cargo", "metadata", "--format-version", "1", "--no-deps"].map(OsStr::new);
     let environ = children(run.environ, &workflow(run)?, copy)?;
     let status = match child(copy, "metadata", &argv, &environ)? {
@@ -929,8 +948,23 @@ fn listing(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Result<Value, String>, F
     let tree = copy.tree();
     let beside = tree.parent().unwrap_or(&tree);
     let printed = read_once(beside, "metadata.stdout", STREAM_LIMIT)?;
-    let parsed = json::parse(&String::from_utf8_lossy(&printed));
+    let parsed = metadata(&printed)?;
     parsed.map(Ok).map_err(|error| unlisted(&error))
+}
+
+/// `metadata` parses what Cargo printed for its metadata, with each byte sequence that is no
+/// UTF-8 read as U+FFFD. The inner error is the parser's refusal of the text.
+///
+/// # Errors
+///
+/// `metadata` returns the crash `cargo metadata printed an output whose read found no room:
+/// <n> more bytes do not fit in memory` for a parse that the allocator refuses a reservation:
+/// such a read says nothing of the packages, so it is no listing that holds none.
+fn metadata(printed: &[u8]) -> Result<Result<Value, json::Error>, Fault> {
+    json::try_parse(&String::from_utf8_lossy(printed)).map_err(|unfit| {
+        let room = "cargo metadata printed an output whose read found no room: ";
+        Fault::no_room("Crash", format!("{room}{unfit}"))
+    })
 }
 
 /// The targets of one package that Cargo tests, each as its name and its kinds.
@@ -995,7 +1029,7 @@ fn targets(listing: &Value, package: &str) -> Option<Tested> {
 /// judged commit's workspace, bears the executable's name as well: a run names an executable
 /// with no package, so a name that passed in that package's target, where the judge's own is
 /// not built, would credit the row.
-fn borne(listing: &Value, package: &str, target: &str) -> Result<String, Fault> {
+pub(super) fn borne(listing: &Value, package: &str, target: &str) -> Result<String, Fault> {
     let unborne = |why: String| {
         refusal(format!(
             "the lane's run names no one target for the judge's {package} {target}: {why}"
@@ -1066,7 +1100,7 @@ fn shown(targets: &[(String, Vec<String>)]) -> String {
 /// of an integration test of the package. The reproducer reads every other name as an
 /// integration test's, so the test target of a binary, an example or a bench is none it can
 /// rerun.
-fn unrerunnable(listing: &Value, package: &str, target: &str) -> Option<String> {
+pub(super) fn unrerunnable(listing: &Value, package: &str, target: &str) -> Option<String> {
     let Some(targets) = targets(listing, package) else {
         return Some(format!(
             "cargo metadata lists no package {package} of the judged commit"
@@ -1152,6 +1186,16 @@ fn worded(listing: &Value, tests: &[Rerun<'_>]) -> Result<Vec<String>, Fault> {
     Ok(words)
 }
 
+pub(super) struct Build {
+    pub reproducer_words: &'static [&'static str],
+    pub lane_variables: fn(&mut Environ),
+}
+
+const WORKSPACE_BUILD: Build = Build {
+    reproducer_words: &[SELECTION],
+    lane_variables: |_| {},
+};
+
 /// How the rerun of one test ended.
 enum Step {
     Passed,
@@ -1196,7 +1240,7 @@ fn halt(status: i32) -> Option<&'static str> {
 fn step(
     run: &Run<'_>,
     copy: &Scratch<'_>,
-    environ: &Environ,
+    (environ, build): (&Environ, &[&str]),
     at: usize,
     selected: Rerun<'_>,
 ) -> Result<Step, Fault> {
@@ -1217,12 +1261,15 @@ fn step(
         "row",
         "--run-id",
         RUN_ID,
-        SELECTION,
-        "--artifacts",
     ];
     let mut argv = vec![OsStr::new(SELF_IMAGE), tree.as_os_str()];
-    argv.extend(words.map(OsStr::new));
-    argv.push(artifacts.as_os_str());
+    argv.extend(
+        words
+            .into_iter()
+            .chain(build.iter().copied())
+            .map(OsStr::new),
+    );
+    argv.extend([OsStr::new("--artifacts"), artifacts.as_os_str()]);
     let ended = child(copy, &name, &argv, environ)?;
     let beside = tree.parent().unwrap_or(&tree);
     let said = read_once(beside, format!("{name}.stdout"), STREAM_LIMIT)?;
@@ -1263,6 +1310,94 @@ fn step(
     })
 }
 
+/// `excluded` is the words of the array `name` of `script`, the text of the lane's script at
+/// the judged commit: the members that the lane leaves out of one of its builds of library
+/// test targets, each behind `--exclude`. The array opens a line of the script, behind the
+/// line's spaces, and ends at the next `)`.
+///
+/// # Errors
+///
+/// The script holds no such array, or its words are not pairs of `--exclude` and a member's
+/// name: the build of a selection that the lane does not state would leave the kernel
+/// library's test compiler and the tools library's in one build.
+fn excluded<'a>(script: &'a str, name: &str) -> Result<Vec<&'a str>, Fault> {
+    let opening = format!("{name}=(");
+    let stated = script.match_indices(&opening).find_map(|(at, _)| {
+        let line = script[..at].rsplit('\n').next().unwrap_or_default();
+        let (words, _) = script[at + opening.len()..].split_once(')')?;
+        line.trim().is_empty().then_some(words)
+    });
+    let words: Vec<&str> = stated.into_iter().flat_map(str::split_whitespace).collect();
+    let member = |word: &str| {
+        !word.starts_with('-')
+            && word
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+    };
+    let paired = |pair: &[&str]| matches!(pair, ["--exclude", name] if member(name));
+    if stated.is_none() || !words.chunks(2).all(paired) {
+        return Err(refusal(format!(
+            "{LANE_SCRIPT} of the judged commit states no array {name} of --exclude and a member's name, the lane's selection of library tests"
+        )));
+    }
+    Ok(words)
+}
+
+/// `selections` builds the workspace's library test targets in the copy as the lane's script
+/// builds them: by the lane's two selections, [`LIBRARY_SELECTIONS`], in the lane's order,
+/// each as the words [`LIBRARY_BUILD`] and the selection's exclusions, which [`excluded`]
+/// reads of the judged commit's script. The first holds the kernel library's test target and
+/// leaves the tools library's out; the second finds the first's targets built. The
+/// reproducer's own build of a library's test, one Cargo call over every member, then
+/// compiles what both selections leave out and never the kernel library's test compiler and
+/// the tools library's together, which pass a build runner's memory. The reproducer's call is the
+/// build that a rerun's verdict rests on, and it is as it was. It returns the verdict of a
+/// build that a signal stopped.
+///
+/// # Errors
+///
+/// The judged commit holds no lane script of UTF-8 text; the refusal of [`excluded`]; the
+/// entry at the home's name is no directory of the caller's alone; a build does not start or
+/// ends other than at exit 0, as under a mutant that does not build.
+fn selections(
+    run: &Run<'_>,
+    copy: &Scratch<'_>,
+    environ: &Environ,
+) -> Result<Option<Verdict>, Fault> {
+    let unstated = || {
+        refusal(format!(
+            "{LANE_SCRIPT} is no UTF-8 file of the judged commit"
+        ))
+    };
+    let script = run.side.file(LANE_SCRIPT)?.ok_or_else(unstated)?;
+    let script = String::from_utf8(script).map_err(|_| unstated())?;
+    for name in LIBRARY_SELECTIONS {
+        let words = excluded(&script, name)?;
+        let argv: Vec<&OsStr> = LIBRARY_BUILD.iter().chain(&words).map(OsStr::new).collect();
+        copy.made("home")?;
+        match child(copy, &format!("build-{name}"), &argv, environ)? {
+            Ended::Exit(0) => {}
+            Ended::Exit(status) => {
+                return Err(refusal(format!(
+                    "the build of the lane's selection {name} of library tests gave no test executables: exit {status}"
+                )));
+            }
+            Ended::Signal(signal) => {
+                let reason =
+                    format!("signal {signal} stopped the build of the lane's selection {name}");
+                let incomplete = Outcome::Incomplete;
+                return Ok(Some(Verdict::ended(
+                    run.judge,
+                    incomplete,
+                    "interrupted",
+                    &reason,
+                )));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// `rerun` applies the row's mutant in the copy and reruns each of `tests` in order through
 /// the reproducer, with a build directory and a home directory beside the copy's worktree,
 /// under the lane's
@@ -1280,17 +1415,27 @@ fn step(
 /// test of an earlier rerun can leave a link or another entry at the name, below which a
 /// later test would write outside the copy. Each rerun holds [`REQUIRE_BODY`], so a case
 /// whose body does not run on the host fails, with no text of the row's, and leaves no
-/// verdict.
+/// verdict. Ahead of the first rerun of a selection that holds a library's test, under a
+/// `build` whose words for the reproducer name the workspace's selection, the
+/// workspace's library test targets are built by the lane's two selections, by
+/// [`selections`], and the copy is held to the judged commit and the mutant's line behind
+/// them.
 ///
 /// # Errors
 ///
 /// The mutant's old text does not stand exactly once in its target; the copy differs from the
 /// judged commit in another file than the target, or its `HEAD` names another commit, ahead
 /// of the first rerun or behind one; the children's environment is refused, by [`children`]; the
+/// refusals of [`selections`]; the
 /// entry at the home's name is no directory of the caller's alone ahead of a rerun; the reproducer
 /// gives no verdict on a test; a failed attempt is not the selected test's own failure; or a test fails without the row's expected text and none fails
 /// with it. Each leaves no receipt.
-fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdict, Fault> {
+pub(super) fn rerun(
+    run: &Run<'_>,
+    copy: &Scratch<'_>,
+    tests: &[Rerun<'_>],
+    build: &Build,
+) -> Result<Verdict, Fault> {
     let path = run.mutant.path;
     let file = copy.tree().join(path);
     let unread = |error: std::io::Error| Fault::system(&file, &error);
@@ -1309,13 +1454,25 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdi
     alone()?;
     let mut environ = children(run.environ, &workflow(run)?, copy)?;
     environ::set(&mut environ, REQUIRE_BODY, "1".into());
+    (build.lane_variables)(&mut environ);
+    // The lane's two builds stand ahead of a reproducer's call that builds over the
+    // workspace's packages, the workspace lane's: under the words of another lane's build,
+    // which name no such selection, the reproducer builds the test's own package alone.
+    let workspace = build.reproducer_words.contains(&SELECTION);
+    if workspace && tests.iter().any(|rerun| rerun.target == LIBRARY) {
+        let stopped = selections(run, copy, &environ)?;
+        alone()?;
+        if let Some(verdict) = stopped {
+            return Ok(verdict);
+        }
+    }
     let (mut ended, mut unrelated) = (None, None);
     for (at, selected) in tests.iter().enumerate() {
         copy.made("home")?;
         // The copy is held to the judged commit and the mutant's one line behind each rerun
         // that returned, ahead of any use of what the rerun said: a child that changed the
         // copy for one test, where a later one puts it back, leaves no verdict.
-        let stepped = step(run, copy, &environ, at, *selected)?;
+        let stepped = step(run, copy, (&environ, build.reproducer_words), at, *selected)?;
         alone()?;
         match stepped {
             Step::Passed => {}
@@ -1351,7 +1508,7 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdi
 /// # Errors
 ///
 /// The judged commit holds no workflow of UTF-8 text.
-fn workflow(run: &Run<'_>) -> Result<String, Fault> {
+pub(super) fn workflow(run: &Run<'_>) -> Result<String, Fault> {
     let unstated = || refusal(format!("{WORKFLOW} is no UTF-8 file of the judged commit"));
     let workflow = run.side.file(WORKFLOW)?.ok_or_else(unstated)?;
     String::from_utf8(workflow).map_err(|_| unstated())
@@ -1366,7 +1523,7 @@ fn workflow(run: &Run<'_>) -> Result<String, Fault> {
 /// The workflow states no such pin or states it empty: a lane under a caller's value would
 /// judge another toolchain or another install than the judged commit names. A pin in a form
 /// that reader takes as no entry is the refusal of [`entries`], ahead of this one.
-fn pin<'a>(stated: &'a [(String, String)], name: &str) -> Result<&'a str, Fault> {
+pub(super) fn pin<'a>(stated: &'a [(String, String)], name: &str) -> Result<&'a str, Fault> {
     match stated.iter().find(|(held, _)| held == name) {
         Some((_, value)) if !value.is_empty() => Ok(value),
         _ => Err(refusal(format!(
@@ -1395,11 +1552,11 @@ fn block() -> String {
 /// hosted workflow gives its jobs the value that YAML reads and a job its own override, so a
 /// lane under the text written could judge another toolchain
 /// or install than the hosted lane runs.
-fn entries(workflow: &str) -> Result<Vec<(String, String)>, Fault> {
+pub(super) fn entries(workflow: &str) -> Result<Vec<(String, String)>, Fault> {
     scalars(workflow).map_err(|reason| refusal(format!("{} {reason}", block())))
 }
 
-/// `pinned` sets each of [`PINS`] in `environ` to the value that `workflow` states for it, the
+/// `pinned` sets each of [`TOOLCHAINS`] and of [`NATIVE`] in `environ` to the value that `workflow` states for it, the
 /// text of the hosted workflow at the judged commit, over what the caller's environment holds
 /// under the name, each by [`pin`].
 ///
@@ -1409,7 +1566,7 @@ fn entries(workflow: &str) -> Result<Vec<(String, String)>, Fault> {
 /// does not state.
 fn pinned(environ: &mut Environ, workflow: &str) -> Result<(), Fault> {
     let stated = entries(workflow)?;
-    for name in PINS {
+    for name in TOOLCHAINS.into_iter().chain(NATIVE) {
         environ::set(environ, name, pin(&stated, name)?.into());
     }
     Ok(())
@@ -1442,7 +1599,7 @@ fn built(environ: &mut Environ, workflow: &str) -> Result<(), Fault> {
 /// `HOME` is unset or empty, a home that the caller does not name is the relative path
 /// `.rustup` or `.cargo`, which a child reads inside the scratch copy's worktree, where no
 /// install stands.
-fn housed(environ: &mut Environ, caller: &Environ, home: &Path) {
+pub(super) fn housed(environ: &mut Environ, caller: &Environ, home: &Path) {
     let stood = environ::get(caller, "HOME").cloned().unwrap_or_default();
     for (name, below) in HOMES {
         if environ::get(caller, name).is_none_or(|named| named.is_empty()) {
@@ -1450,6 +1607,64 @@ fn housed(environ: &mut Environ, caller: &Environ, home: &Path) {
         }
     }
     environ::set(environ, "HOME", home.into());
+}
+
+pub(super) fn stepped(
+    copy: &Scratch<'_>,
+    environ: &Environ,
+    steps: &[&str],
+    module: Option<&str>,
+    home: bool,
+) -> Result<Option<String>, Fault> {
+    let mut stopped = None;
+    for (at, step) in steps.iter().enumerate() {
+        if home {
+            // A step of the lane can leave a link or another entry at the home's name, below
+            // which the next step would write outside the copy. Under `home`, which the
+            // workspace lane's recipe and the Loom lane's ask, each step takes the home only
+            // where it reads, with no link followed, as a directory of the caller's alone.
+            copy.made("home")?;
+        }
+        let mut argv = vec!["/bin/sh", "-c", step];
+        argv.extend(module.iter().flat_map(|module| ["lane", *module]));
+        let argv: Vec<&OsStr> = argv.into_iter().map(OsStr::new).collect();
+        let name = format!("lane-{at}");
+        // The supervisor gives the negated number of a signal that ended a step's leader,
+        // and a shell 128 and the number for a command that a signal ended. A step so
+        // ended is an interruption where this process recorded no signal as well; every
+        // other status stays with the evidence.
+        stopped = match child(copy, &name, &argv, environ)? {
+            Ended::Signal(signal) => Some(format!("signal {signal} stopped the lane's run")),
+            Ended::Exit(status) if !(0..=128).contains(&status) => Some(format!(
+                "a signal ended the lane's step {name}: status {status}"
+            )),
+            Ended::Exit(_) => None,
+        };
+        if stopped.is_some() {
+            break;
+        }
+    }
+    copy.held()?;
+    copy.entire()?;
+    Ok(stopped)
+}
+
+pub(super) fn first_ended(beside: &Path) -> String {
+    let read = match read_once(beside, "lane-0.stderr", STREAM_LIMIT) {
+        Ok(read) => read,
+        Err(unread) => {
+            let why = unread.reason();
+            return format!("the error stream of the lane's first step could not be read: {why}");
+        }
+    };
+    let text = String::from_utf8_lossy(&read);
+    match text.lines().rev().find(|line| !line.trim().is_empty()) {
+        Some(line) => format!(
+            "the lane's first step ended its error stream with: {}",
+            pointer::shown(line.trim_end())
+        ),
+        None => "the lane's first step wrote nothing to its error stream".to_owned(),
+    }
 }
 
 impl Arm for Workspace {
@@ -1465,13 +1680,49 @@ impl Arm for Workspace {
         Ok(format!("{name} ... ok"))
     }
 
+    /// A lane whose suite's own judge turns the run down stops at that judgment, ahead of its
+    /// `contract` step, and writes no [`CONTRACT`]. `credit` refuses the absent file twice
+    /// under no record: as an evidence file whose digest the receipt does not bind, ahead of
+    /// the suite's own refusal, and as the contract case's missing line, ahead of the records'
+    /// refusals. The arm names those two refusals, by `credit`'s own words for them
+    /// ([`UNBOUND_DIGEST`] ahead of the file's name, and [`NO_CONTRACT_LINE`]), where
+    /// `receipt` shows that stop: it reads completed, its saved report is not credited, as
+    /// `credit` reads that report where it refuses the selection by it, and it binds no
+    /// digest of the file. Every other refusal stands: of a committed name, of a file that
+    /// differs from its digest and of another evidence file, and these two under a receipt
+    /// whose saved report is credited, since a lane that passed its suite goes on to the
+    /// step.
+    fn passed_over(&self, refused: &Refused, receipt: &Value) -> bool {
+        let reason = match (&refused.record, &refused.reason) {
+            (Value::Null, Value::String(reason)) => reason.to_str().unwrap_or_default(),
+            _ => return false,
+        };
+        let absent = match refused.code {
+            "unbound-input" => reason.strip_prefix(UNBOUND_DIGEST) == Some(CONTRACT),
+            "missing-result" => reason.ends_with(NO_CONTRACT_LINE),
+            _ => false,
+        };
+        let Value::Object(held) = receipt else {
+            return false;
+        };
+        let completed = text(held, "completion") == Some(Completion::Completed.word());
+        let selection = dict_of(held.get("selection").unwrap_or(&Value::Null));
+        let saved = dict_of(selection.get("report").unwrap_or(&Value::Null));
+        let credited = saved.get("credited").is_some_and(python::truthy);
+        let bound = matches!(
+            held.get("inputs"),
+            Some(Value::Object(inputs)) if inputs.get(CONTRACT).is_some()
+        );
+        absent && completed && !credited && !bound
+    }
+
     /// The lane's steps run in the copy's worktree with `EVIDENCE` naming `evidence`, the
     /// workflow's count of Cargo's jobs and of test threads, Cargo's terminal settings in their
     /// plain form, [`TERM`] and [`CONCISE`], whatever the caller holds under those names,
     /// none of the caller's step files or start-up files, no lock file's path of the caller's, under no Cargo configuration in effect at the worktree's top that names one, which [`unlocked`] refuses ahead of the first step, and a home directory
     /// beside the worktree, made by the recipe itself for the caller alone whatever the caller's umask, with no entry taken that stands at its name, under which the lane script keeps its build directory. The
     /// workflow's pins of the toolchains and of the native install are of two kinds. The
-    /// versions and the commits, [`PINS`], are values: the recipe reads them from the judged
+    /// versions and the commits, [`TOOLCHAINS`] and [`NATIVE`], are values: the recipe reads them from the judged
     /// commit's workflow and sets them over the caller's, by [`pinned`]. The places stay the
     /// caller's, since they name a host's own directories: `SPDK_PKG_CONFIG_PATH`, and the
     /// toolchain and Cargo homes, as [`inherited`] takes a home that the caller names and, for
@@ -1503,7 +1754,7 @@ impl Arm for Workspace {
     ///
     /// The judged commit holds no workflow of UTF-8 text or its workflow states a pin in no
     /// form [`pinned`] takes, ahead of the lane's first step; the refusal of [`inherited`]; the refusals of [`unlocked`], ahead of the lane's first step; the copy's directories cannot be
-    /// made; a child of the lane was not seen to stop; the copy departs from the judged commit
+    /// made; an entry at the home's name that is no directory of the caller's alone, ahead of a step; a child of the lane was not seen to stop; the copy departs from the judged commit
     /// behind the lane's steps; and the refusals of the receipt step.
     fn recipe(
         &self,
@@ -1530,27 +1781,7 @@ impl Arm for Workspace {
         }
         pinned(&mut environ, &workflow(run)?)?;
         unlocked(&environ, &copy.tree())?;
-        let mut stopped = None;
-        for (at, step) in RECIPE.iter().enumerate() {
-            let argv = ["/bin/sh", "-c", step].map(OsStr::new);
-            let name = format!("lane-{at}");
-            // The supervisor gives the negated number of a signal that ended a step's leader,
-            // and a shell 128 and the number for a command that a signal ended. A step so
-            // ended is an interruption where this process recorded no signal as well; every
-            // other status stays with the evidence.
-            stopped = match child(copy, &name, &argv, &environ)? {
-                Ended::Signal(signal) => Some(format!("signal {signal} stopped the lane's run")),
-                Ended::Exit(status) if !(0..=128).contains(&status) => Some(format!(
-                    "a signal ended the lane's step {name}: status {status}"
-                )),
-                Ended::Exit(_) => None,
-            };
-            if stopped.is_some() {
-                break;
-            }
-        }
-        copy.held()?;
-        copy.entire()?;
+        let stopped = stepped(copy, &environ, &RECIPE, None, true)?;
         if stopped.is_some() {
             return Ok(stopped);
         }
@@ -1630,7 +1861,7 @@ impl Arm for Workspace {
         let tests = selected(run)?;
         Scratch::within(run.top, run.environ, run.commit, |copy| {
             let Selection::Record(_) = run.judge.selection else {
-                return rerun(run, copy, &tests).map(Ok);
+                return rerun(run, copy, &tests, &WORKSPACE_BUILD).map(Ok);
             };
             let words = match listing(run, copy)? {
                 Ok(listing) => worded(&listing, &tests)?,
@@ -1647,7 +1878,7 @@ impl Arm for Workspace {
             }
             let tests = tests.iter().zip(&words);
             let tests = tests.map(|(rerun, target)| Rerun { target, ..*rerun });
-            rerun(run, copy, &tests.collect::<Vec<_>>()).map(Ok)
+            rerun(run, copy, &tests.collect::<Vec<_>>(), &WORKSPACE_BUILD).map(Ok)
         })
     }
 }

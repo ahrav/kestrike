@@ -96,6 +96,20 @@ pub(crate) fn arena_sized(read: u32, read_len: u32, receive: u32) -> BufferArena
     arena_sized_on(TestPlatform::heap(4096), read, read_len, receive)
 }
 
+#[cfg(test)]
+pub(crate) fn arena_classed(
+    receive: (u32, u32),
+    (count, buffer_len): (u32, u32),
+) -> BufferArena<TestPlatform> {
+    let mut pools = specs_with((8, BUFFER), receive, maintenance_len(), 0);
+    pools.push(PoolSpec {
+        kind: PoolKind::ReceiveSmall,
+        count,
+        buffer_len,
+    });
+    arena_of(TestPlatform::heap(4096), &pools)
+}
+
 /// [`arena_sized`] uses the test heap; this variant uses the supplied `platform`.
 #[cfg(test)]
 pub(crate) fn arena_sized_on<P: super::os::Platform>(
@@ -134,6 +148,15 @@ pub(crate) fn pools_on<P: super::os::Platform>(
 }
 
 #[cfg(test)]
+thread_local! {
+    pub(crate) static MAINTENANCE_LEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    pub(crate) static MAINTENANCE_COUNT: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
+    /// A nonzero `LONG_WRITE` is the long-write limit in bytes of each device `attach_granted` builds.
+    pub(crate) static LONG_WRITE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    pub(crate) static RECOVERY_ROOM: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
+}
+
+#[cfg(test)]
 pub(crate) fn pools_with<P: super::os::Platform>(
     platform: P,
     read: (u32, u32),
@@ -141,17 +164,59 @@ pub(crate) fn pools_with<P: super::os::Platform>(
     maintenance_len: u32,
     reservation: u32,
 ) -> BufferArena<P> {
-    pools_maintained(platform, read, receive, (1, maintenance_len), reservation)
+    let pools = specs_with(read, receive, maintenance_len, reservation);
+    arena_of(platform, &pools)
 }
 
 #[cfg(test)]
 pub(crate) fn pools_maintained<P: super::os::Platform>(
     platform: P,
+    read: (u32, u32),
+    receive: (u32, u32),
+    maintenance: (u32, u32),
+    reservation: u32,
+) -> BufferArena<P> {
+    arena_of(
+        platform,
+        &pool_specs(read, receive, maintenance, reservation),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn arena_of<P: super::os::Platform>(platform: P, pools: &[PoolSpec]) -> BufferArena<P> {
+    let validated = buffer_config(pools).validate().expect("valid");
+    BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX))
+        .expect("arena")
+}
+
+#[cfg(test)]
+pub(crate) fn specs_with(
+    read: (u32, u32),
+    receive: (u32, u32),
+    maintenance_len: u32,
+    reservation: u32,
+) -> Vec<PoolSpec> {
+    let maintenance_len = maintenance_len.max(MAINTENANCE_LEN.with(std::cell::Cell::get));
+    let maintenance = (MAINTENANCE_COUNT.get(), maintenance_len);
+    pool_specs(read, receive, maintenance, reservation)
+}
+
+#[cfg(test)]
+pub(crate) fn buffer_config(pools: &[PoolSpec]) -> BufferConfig<'_> {
+    BufferConfig {
+        hugepage: HugepageSize::TwoMiB,
+        nodes: NodeMask::from_nodes(&[0]).expect("node 0"),
+        pools,
+    }
+}
+
+#[cfg(test)]
+fn pool_specs(
     (read, read_len): (u32, u32),
     (receive, receive_len): (u32, u32),
     (maintenance, maintenance_len): (u32, u32),
     reservation: u32,
-) -> BufferArena<P> {
+) -> Vec<PoolSpec> {
     let mut pools = vec![
         PoolSpec {
             kind: PoolKind::ReadResponse,
@@ -176,15 +241,7 @@ pub(crate) fn pools_maintained<P: super::os::Platform>(
             buffer_len: 4096,
         });
     }
-    let validated = BufferConfig {
-        hugepage: HugepageSize::TwoMiB,
-        nodes: NodeMask::from_nodes(&[0]).expect("node 0"),
-        pools: &pools,
-    }
-    .validate()
-    .expect("valid");
-    BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX))
-        .expect("arena")
+    pools
 }
 
 #[cfg(test)]
@@ -213,12 +270,17 @@ pub(crate) fn facts(max_transfer: u32) -> AttachFacts {
 
 /// The attach facts of a `capacity`-byte device with 512-byte sectors, a device-wide atomic unit of [`unit`] bytes and a `max_transfer`-byte command limit.
 pub(crate) fn facts_for(capacity: u64, max_transfer: u32) -> AttachFacts {
+    facts_modelled(EBS.model, capacity, max_transfer)
+}
+
+pub(crate) fn facts_modelled(model: &'static str, capacity: u64, max_transfer: u32) -> AttachFacts {
     let one_block = ONE_BLOCK.get();
     let awupf = match one_block {
         Some(_) => 0,
         None => u16::try_from(unit() / 512 - 1).expect("a unit of at most BUFFER bytes"),
     };
     let fields = Fields {
+        model,
         awupf,
         nsfeat: 0,
         nawupf: 0,
@@ -232,10 +294,14 @@ pub(crate) fn facts_for(capacity: u64, max_transfer: u32) -> AttachFacts {
         },
         ..EBS
     };
-    AttachFacts {
+    let mut facts = AttachFacts {
         block_write: one_block.unwrap_or(BlockWrite::Atomic),
         ..facts_sized(fields, capacity / 512)
+    };
+    if let Some(kind) = KIND.get() {
+        kind(&mut facts);
     }
+    facts
 }
 
 thread_local! {
@@ -262,6 +328,30 @@ impl OneBlock {
 impl Drop for OneBlock {
     fn drop(&mut self) {
         ONE_BLOCK.set(None);
+    }
+}
+
+thread_local! {
+    static KIND: std::cell::Cell<Option<fn(&mut AttachFacts)>> = const { std::cell::Cell::new(None) };
+}
+
+#[must_use = "the facts return to the kind `ebs` once the guard drops"]
+#[cfg(test)]
+pub(crate) struct OfKind(std::marker::PhantomData<*const ()>);
+
+#[cfg(test)]
+impl OfKind {
+    pub(crate) fn hold(kind: fn(&mut AttachFacts)) -> Self {
+        assert!(KIND.get().is_none(), "the facts' kind is held once");
+        KIND.set(Some(kind));
+        Self(std::marker::PhantomData)
+    }
+}
+
+#[cfg(test)]
+impl Drop for OfKind {
+    fn drop(&mut self) {
+        KIND.set(None);
     }
 }
 
@@ -426,11 +516,18 @@ impl super::ServingClock for ServingTime {
 ///
 /// # Panics
 ///
-/// When the bootstrap refuses or stays unfinished after 64 rounds; the outcome is read once more after the last.
+/// `bootstrap` checks the outcome once more after the final round. It panics if the bootstrap refuses or remains unfinished after 64 rounds plus two rounds per metadata unit in the prefix.
 #[cfg(test)]
 pub(crate) fn bootstrap(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
     let mut out = Vec::with_capacity(16);
-    for round in 0..=ROUNDS {
+    let prefix = volume
+        .storage()
+        .pool()
+        .descriptor()
+        .geometry
+        .metadata_units();
+    let rounds = u64::from(ROUNDS) + 2 * prefix;
+    for round in 0..=rounds {
         match volume.metadata_outcome() {
             MetadataOutcome::Open => {
                 let feed = volume.storage().feed;
@@ -449,7 +546,7 @@ pub(crate) fn bootstrap(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
             MetadataOutcome::Bootstrapping => {}
             outcome => panic!("the bootstrap ended {outcome:?}\n{}", control.describe()),
         }
-        if round == ROUNDS {
+        if round == rounds {
             break;
         }
         // Outside the controller's rounds, so a test's generated schedule orders the same rounds with or without the bootstrap before them.
@@ -486,6 +583,30 @@ fn config(seed: u64, max_transfer: u32) -> SimConfig {
 #[cfg(test)]
 pub(crate) const MEDIA: u64 = 1 << 22;
 
+/// In the seeded warm fixture, both root slots begin with root magic, and every delta-region unit begins with record magic.
+#[cfg(test)]
+pub(crate) fn seeded_media(seed: u64) -> Media {
+    use super::recovery::unwritten_tests::{led_root, led_unit, seed as fill};
+    use super::warm_sim::{block_unit, prefix, region};
+    let store = media(MEDIA);
+    let mut words = super::seeded::SplitMix64::new(seed);
+    let roots = super::recovery::Layout {
+        unit: IO_UNIT as u32,
+        metadata_units: prefix(),
+    };
+    let mut bytes = store.borrow_mut();
+    fill(&mut words, &mut bytes[..]);
+    for slot in 0..2 {
+        bytes[slot * IO_UNIT..(slot + 1) * IO_UNIT].copy_from_slice(&led_root(&mut words, roots));
+    }
+    for lsn in 0..region() {
+        let at = block_unit(lsn) as usize * IO_UNIT;
+        bytes[at..at + IO_UNIT].copy_from_slice(&led_unit(&mut words)[..]);
+    }
+    drop(bytes);
+    store
+}
+
 /// Attaches `storage`'s volume over a fresh simulated disk.
 #[cfg(test)]
 pub(crate) fn attach<'s, 'a>(
@@ -502,7 +623,9 @@ pub(crate) fn attach_with<'s, 'a>(
     max_transfer: u32,
 ) -> (TestVolume<'s, 'a>, SimControl) {
     let (disk, control) = device_with(7, max_transfer);
-    (attach_disk(storage, arena, disk, &control), control)
+    let clocked = (ScriptedClock::trusted(), record_backed(storage));
+    let volume = attach_clocked(storage, arena, disk, &control, clocked, DEPTH);
+    (volume, control)
 }
 
 /// Attaches `storage`'s volume over a fresh simulated disk of queue depth `depth` and largest transfer `max_transfer`, with a command table of the same depth and tick bursts of that depth, and bootstraps it, or returns attach's refusal.
@@ -587,7 +710,22 @@ pub(crate) fn attach_under_clock<'s, 'a>(
     authority: crate::storage::ServingAuthority,
     clock: Box<dyn PhysicalClock>,
 ) -> Result<(TestVolume<'s, 'a>, SimControl), super::volume::AttachError> {
-    let (disk, control) = sim_attached(config_for(7), std::rc::Rc::clone(store), facts(BUFFER));
+    attach_granted(storage, arena, store, (authority, clock), BUFFER)
+}
+
+#[cfg(test)]
+pub(crate) fn attach_granted<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    store: &Media,
+    (authority, clock): (crate::storage::ServingAuthority, Box<dyn PhysicalClock>),
+    granted: u32,
+) -> Result<(TestVolume<'s, 'a>, SimControl), super::volume::AttachError> {
+    let config = config(7, granted);
+    let (disk, control) = sim_attached(config, std::rc::Rc::clone(store), facts(granted));
+    if LONG_WRITE.get() > 0 {
+        control.set_long_write(LONG_WRITE.get());
+    }
     let volume = Volume::attach(
         storage,
         arena,
@@ -830,6 +968,21 @@ pub(crate) fn root_formats(store: &Media, unit: u32) -> [Option<super::recovery:
         .map(|root| root.map(|(format, _)| format))
 }
 
+/// # Panics
+///
+/// Panics when either root of `store` does not decode or the two roots carry different format IDs.
+#[cfg(test)]
+pub(crate) fn committed_label(store: &Media) -> crate::failover::records::Label {
+    let [Some(id), Some(other)] = root_formats(store, IO_UNIT as u32) else {
+        panic!("the device holds two roots");
+    };
+    assert_eq!(id, other, "both roots carry one format ID");
+    crate::failover::records::Label {
+        state: crate::failover::records::LabelState::Committed,
+        id,
+    }
+}
+
 #[cfg(test)]
 pub(crate) use super::recovery::Undecodable as RootRefusal;
 
@@ -920,7 +1073,7 @@ pub(crate) fn probed_root(store: &Media, slot: super::recovery::Slot) -> RootPro
 }
 
 /// A tenure's fenced coverage holding version 0 of each key of `covered`.
-pub(crate) fn fenced(covered: &[[u8; 32]]) -> super::cache::coverage::Coverage {
+pub(crate) fn fenced(covered: &[[u8; 32]]) -> std::sync::Arc<super::cache::coverage::Coverage> {
     fenced_over(covered, (0, 0))
 }
 
@@ -928,7 +1081,7 @@ pub(crate) fn fenced(covered: &[[u8; 32]]) -> super::cache::coverage::Coverage {
 pub(crate) fn fenced_over(
     covered: &[[u8; 32]],
     (low, high): (u64, u64),
-) -> super::cache::coverage::Coverage {
+) -> std::sync::Arc<super::cache::coverage::Coverage> {
     use super::cache::coverage::{Coverage, Interval, Limits, merged};
     let limits = Limits {
         intervals: 4,
@@ -939,7 +1092,7 @@ pub(crate) fn fenced_over(
         crate::failover::records::CoveragePage::default(),
         |page, key| merged(&page, (*key, interval), limits).unwrap(),
     );
-    Coverage::of_pages(std::num::NonZeroU16::MIN, &[page])
+    std::sync::Arc::new(Coverage::of_pages(std::num::NonZeroU16::MIN, &[page]))
 }
 
 /// A layout over `storage`'s metadata units: three slots of two units, each holding one data unit's entries, the
@@ -963,25 +1116,7 @@ fn record_backed(storage: &Storage<TestPlatform>) -> crate::storage::ServingAuth
     crate::storage::ServingAuthority::fixture().laid_out(prefix_layout(storage))
 }
 
-/// `storage`'s volume over `disk`, bootstrapped under [`record_backed`]'s authority.
-#[cfg(test)]
-fn attach_disk<'s, 'a>(
-    storage: &'s Storage<TestPlatform>,
-    arena: &'a BufferArena<TestPlatform>,
-    disk: SimDisk,
-    control: &SimControl,
-) -> TestVolume<'s, 'a> {
-    let authority = record_backed(storage);
-    attach_clocked(
-        storage,
-        arena,
-        disk,
-        control,
-        (ScriptedClock::trusted(), authority),
-    )
-}
-
-/// `storage`'s volume over `disk` reading `clock`, bootstrapped.
+/// `storage`'s volume over `disk` under a command table of `depth` slots, reading `clock`, bootstrapped.
 #[cfg(test)]
 fn attach_clocked<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
@@ -989,6 +1124,7 @@ fn attach_clocked<'s, 'a>(
     disk: SimDisk,
     control: &SimControl,
     (clock, authority): (Box<dyn PhysicalClock>, crate::storage::ServingAuthority),
+    depth: u16,
 ) -> TestVolume<'s, 'a> {
     let mut budget = EngineBudget::new(1 << 25);
     let mut volume = Volume::attach(
@@ -997,7 +1133,7 @@ fn attach_clocked<'s, 'a>(
         disk,
         clock,
         authority,
-        DEPTH,
+        depth,
         TICK,
         &mut budget,
     )
@@ -1037,7 +1173,10 @@ pub(crate) fn settle<D: super::device::Disk>(
         out.clear();
         if control.outstanding() == 0 {
             step(volume, control, &mut out);
-            return;
+            out.clear();
+            if control.outstanding() == 0 {
+                return;
+            }
         }
     }
     panic!("the device kept a command\n{}", control.describe());
@@ -1334,8 +1473,70 @@ impl<'s, 'a> Device<'s, 'a> {
     ) -> Self {
         let (disk, control) = sim_attached(config(7, BUFFER), media, facts(BUFFER));
         let clock = ScriptedClock::trusted();
-        let volume = attach_clocked(storage, arena, disk, &control, (clock, authority));
+        let volume = attach_clocked(storage, arena, disk, &control, (clock, authority), DEPTH);
         Self { volume, control }
+    }
+
+    pub(crate) fn granting(
+        storage: &'s Storage<TestPlatform>,
+        arena: &'a BufferArena<TestPlatform>,
+        (granted, depth): (u32, u32),
+    ) -> Self {
+        let config = SimConfig {
+            queue_depth: depth,
+            ..config(7, granted)
+        };
+        let (disk, control) = sim_attached(config, media(MEDIA), facts(granted));
+        let (clock, authority) = (ScriptedClock::trusted(), record_backed(storage));
+        let volume = attach_clocked(storage, arena, disk, &control, (clock, authority), DEPTH);
+        Self { volume, control }
+    }
+
+    /// `storage`'s volume on `shape`, bootstrapped: over a fresh simulated disk whose queue holds the shape's table
+    /// depth and whose largest transfer is the shape's buffer, under a command table of that depth. The shape's
+    /// own admission of the storage, the arena, the disk and the depth, which a serving gate asks ahead of its
+    /// attach, is asked ahead of this one and required.
+    pub(crate) fn shaped(
+        storage: &'s Storage<TestPlatform>,
+        arena: &'a BufferArena<TestPlatform>,
+        shape: super::AttachShape,
+    ) -> Self {
+        Self::shaped_under(storage, arena, shape, record_backed(storage))
+    }
+
+    /// [`shaped`](Self::shaped) under `authority`.
+    fn shaped_under(
+        storage: &'s Storage<TestPlatform>,
+        arena: &'a BufferArena<TestPlatform>,
+        shape: super::AttachShape,
+        authority: crate::storage::ServingAuthority,
+    ) -> Self {
+        let config = SimConfig {
+            queue_depth: u32::from(shape.table_depth),
+            ..config(7, shape.buffer_bytes)
+        };
+        let (disk, control) = sim_attached(config, media(MEDIA), facts(shape.buffer_bytes));
+        let admitted = super::AttachShape::admit_granted(storage, arena, &disk, shape.table_depth);
+        assert_eq!(admitted, Ok(shape), "the shape admits the composition");
+        let clocked = (ScriptedClock::trusted(), authority);
+        let volume = attach_clocked(storage, arena, disk, &control, clocked, shape.table_depth);
+        Self { volume, control }
+    }
+
+    /// `storage`'s volume, bootstrapped, whose tenure is the thread's next fixture session of `shard`, so an owner over it announces that shard: on `shape` as [`shaped`](Self::shaped) stands it, and under `None` as [`new`](Self::new) does.
+    pub(crate) fn announcing(
+        storage: &'s Storage<TestPlatform>,
+        arena: &'a BufferArena<TestPlatform>,
+        shape: Option<super::AttachShape>,
+        shard: crate::net::ownership::Shard,
+    ) -> Self {
+        let session = super::recovery::next_session_on(shard);
+        let authority = crate::storage::ServingAuthority::fixture_under(session)
+            .laid_out(prefix_layout(storage));
+        match shape {
+            Some(shape) => Self::shaped_under(storage, arena, shape, authority),
+            None => Self::attached(storage, arena, media(MEDIA), authority),
+        }
     }
 
     pub(crate) fn pair(&self) -> (crate::net::ownership::Shard, u64) {
@@ -1364,7 +1565,7 @@ impl<'s, 'a> Device<'s, 'a> {
     ) -> Self {
         let (disk, control) = device_with(7, BUFFER);
         let authority = record_backed(storage);
-        let volume = attach_clocked(storage, arena, disk, &control, (clock, authority));
+        let volume = attach_clocked(storage, arena, disk, &control, (clock, authority), DEPTH);
         Self { volume, control }
     }
 
@@ -1402,6 +1603,46 @@ impl<'s, 'a> Device<'s, 'a> {
         assert_eq!(delivered.status, ReadStatus::Complete);
         delivered.bytes
     }
+}
+
+#[cfg(test)]
+pub(crate) fn matching(old: &[u8], at: usize) -> Vec<u8> {
+    let crc = Crc32c::detect();
+    let sum = |bytes: &[u8]| crc.checksum(bytes);
+    let mut new = old.to_vec();
+    new[at] ^= 0x5A;
+    let mut basis = [(0u32, 0u32); 32];
+    for bit in 0..32 {
+        let mut flipped = old.to_vec();
+        flipped[at + 1 + bit / 8] ^= 1 << (bit % 8);
+        let (mut effect, mut mask) = (sum(&flipped) ^ sum(old), 1u32 << bit);
+        for high in (0..32).rev() {
+            if effect >> high & 1 == 0 {
+                continue;
+            }
+            if basis[high].0 == 0 {
+                basis[high] = (effect, mask);
+                break;
+            }
+            effect ^= basis[high].0;
+            mask ^= basis[high].1;
+        }
+    }
+    let (mut owed, mut mask) = (sum(&new) ^ sum(old), 0u32);
+    for high in (0..32).rev() {
+        if owed >> high & 1 == 1 {
+            owed ^= basis[high].0;
+            mask ^= basis[high].1;
+        }
+    }
+    for bit in (0..32).filter(|bit| mask >> bit & 1 == 1) {
+        new[at + 1 + bit / 8] ^= 1 << (bit % 8);
+    }
+    assert!(
+        owed == 0 && sum(&new) == sum(old) && new != old,
+        "premise: other bytes with the old chunk's crc32c"
+    );
+    new
 }
 
 #[cfg(test)]

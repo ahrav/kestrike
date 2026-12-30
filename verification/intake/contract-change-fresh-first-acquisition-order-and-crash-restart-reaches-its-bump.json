@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fresh-first-acquisition-order-and-crash-restart-reaches-its-bump",
+  "kind": "contract-change",
+  "changed": "Two clauses of the invariant of fresh-first-acquisition-order-and-crash, on the start that follows a Confirm that ended in a refusal of the store or in a watermark its log failed to record. The record said that, while the shard record still names this host owner of the active volume at E = 1, the next start whose watermark log records takes the restart role, and that the restart activates under its own acknowledged bump at E = 2, at once or once the store accepts that bump. It now says that the start takes the restart role where its role read also finds that volume active under this shard, and that the restart activates at E = 2 where it reaches its bump and the store acknowledges that bump, at once or once the store accepts it. A restart that the store still refuses at its bump holds there, and a start whose role read names another volume or another shard is no restart of this attachment. No code changes with the words: the record states the two conditions that the restart sequence already held.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fresh-first-acquisition-order-and-crash",
+    "reason": "The record states the two conditions, its reference names the competing-owner rows as the cases build them (the competing host is named standby at E = 1 by the case's own write, with no designation of the reconciler's), and its controls gain host::first_end_tests::a_census_whose_capture_overflowed_in_one_round_is_refused_behind_later_whole_rounds. The cases that changed with the words stand in bind/refusal_marker_tests.rs, host/first_end_tests.rs and host/recover_tests.rs."
+  }
+}

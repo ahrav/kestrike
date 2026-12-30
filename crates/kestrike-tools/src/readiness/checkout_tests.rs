@@ -14,7 +14,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use super::{checkout_commit, listed, modified_files};
+use super::{Look, checkout_commit, stored_bytes};
 use crate::environ::{Environ, set};
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
@@ -90,6 +90,29 @@ fn tree(label: &str, names: &[&[u8]]) -> Scratch {
     scratch
 }
 
+#[test]
+fn a_copy_below_another_repository_has_no_commit_and_no_list_of_modified_files() {
+    let repository = Scratch::new("readiness-copy");
+    let copy = crate::kani::top::tests::copy_below_a_repository(&repository);
+    write(&copy, b"tracked", b"edited\n");
+    let opening = "the checkout's commit cannot be read: git rev-parse HEAD exited 128: ";
+    let (kind, sentence) = refused(checkout_commit(&copy, &environ()));
+    assert_eq!(kind, Kind::Refused);
+    assert!(sentence.starts_with(opening), "{sentence}");
+    let opening = "the checkout's state cannot be read: git status exited 128: ";
+    let (kind, sentence) = refused(read(&copy));
+    assert_eq!(kind, Kind::Refused);
+    assert!(sentence.starts_with(opening), "{sentence}");
+}
+
+fn modified_files(root: &Path, environ: &Environ) -> Result<Vec<Text>, Refusal> {
+    super::modified_files(root, environ).map(|modified| modified.names)
+}
+
+fn listed(root: &Path, environ: &Environ, look: Look<'_>) -> Result<Vec<Text>, Refusal> {
+    super::listed(root, environ, look).map(|modified| modified.names)
+}
+
 fn read(root: &Path) -> Result<Vec<Text>, Refusal> {
     modified_files(root, &environ())
 }
@@ -112,7 +135,7 @@ fn stand_in(scratch: &Scratch, status: &str, listing: &str) -> Environ {
     script(
         &directory.join("git"),
         &format!(
-            "#!/bin/sh\ncase \"$4\" in\nstatus) {status} ;;\nls-files) {listing} ;;\n*) exit 99 ;;\nesac\n"
+            "#!/bin/sh\n[ \"$4\" = -c ] && shift 2\ncase \"$4\" in\nstatus) {status} ;;\nls-files) {listing} ;;\n*) exit 99 ;;\nesac\n"
         ),
     );
     vec![(OsString::from("PATH"), directory.into_os_string())]
@@ -1250,11 +1273,38 @@ fn the_outputs_split_at_their_line_ends_and_entries() {
         ),
     ] {
         let scratch = Scratch::new("checkout-lines status ");
+        for present in [&b"skipped"[..], b"both"] {
+            write(&scratch.0, present, b"in the work tree\n");
+        }
         holds(
             name,
             modified_files(&scratch.0, &stand_in(&scratch, status, listing)),
         );
     }
+}
+
+#[test]
+fn a_sparse_clone_gives_the_count_of_the_files_it_leaves_out_and_names_a_present_one() {
+    let sparse = Scratch::new("checkout-sparse");
+    fs::create_dir(sparse.0.join("closed")).expect("the directory is made");
+    for name in ["kept.txt", "marked.txt", "closed/one.txt", "closed/two.txt"] {
+        write(&sparse.0, name.as_bytes(), b"committed\n");
+    }
+    tracked_tree(&sparse.0);
+    commit(&sparse.0, "the tree's one commit");
+    let rules = ["sparse-checkout", "set", "--no-cone", "/*", "!/closed/"];
+    git(&sparse.0, &rules);
+    assert!(!sparse.0.join("closed/one.txt").exists());
+    let modified = || super::modified_files(&sparse.0, &environ()).expect("the clone is read");
+    assert_eq!((modified().names, modified().left_out), (vec![], 2));
+    git(
+        &sparse.0,
+        &["update-index", "--skip-worktree", "marked.txt"],
+    );
+    write(&sparse.0, b"marked.txt", b"edited\n");
+    fs::remove_file(sparse.0.join("kept.txt")).expect("the file is removed");
+    let named = ["kept.txt", "marked.txt"].map(Text::from).to_vec();
+    assert_eq!((modified().names, modified().left_out), (named, 2));
 }
 
 fn scripts(root: &Path) {
@@ -1392,4 +1442,92 @@ fn a_commit_git_refuses_is_refused_and_one_it_cannot_give_is_a_fault() {
             "git rev-parse HEAD cannot start: No such file or directory (os error 2)".to_owned()
         )
     );
+}
+
+const OWN: &str = ": judge reads the revision's own bytes";
+
+fn answered(root: &Path, args: &[&str]) -> String {
+    let printed = String::from_utf8(git(root, args).stdout).expect("git answers in UTF-8");
+    printed.trim().to_owned()
+}
+
+fn seen(path: &str, blob: &str) -> Vec<(PathBuf, Option<String>)> {
+    vec![(PathBuf::from(path), Some(blob.to_owned()))]
+}
+
+#[test]
+fn a_read_passes_where_the_commit_stores_its_blob_or_git_tracks_no_entry_at_its_path() {
+    let scratch = tree("stored-bytes", &[b"a.txt", b"b.txt"]);
+    let root = &scratch.0;
+    let head = answered(root, &["rev-parse", "HEAD"]);
+    let stored = answered(root, &["rev-parse", "HEAD:a.txt"]);
+    write(root, b"other", b"other bytes\n");
+    let other = answered(root, &["hash-object", "--no-filters", "other"]);
+    let held = |reads: &[(PathBuf, Option<String>)]| stored_bytes(root, &environ(), &head, reads);
+    assert_eq!(held(&seen("a.txt", &stored)), Ok(()));
+    assert_eq!(held(&seen("other", &other)), Ok(()));
+    assert_eq!(held(&[]), Ok(()));
+    let differs = format!(
+        "judge read 'a.txt' as blob {other} and commit {head} stores blob {stored} at that path{OWN}"
+    );
+    let refusal = (Kind::Refused, differs);
+    assert_eq!(refused(held(&seen("a.txt", &other))), refusal);
+    let twice = [seen("a.txt", &stored), seen("a.txt", &other)].concat();
+    assert_eq!(refused(held(&twice)), refusal);
+    let reversed = [seen("a.txt", &other), seen("a.txt", &stored)].concat();
+    assert_eq!(refused(held(&reversed)), refusal);
+    let absent = |path: &str| vec![(PathBuf::from(path), None)];
+    assert_eq!(held(&absent("nowhere")), Ok(()));
+    let unfound = format!(
+        "judge found no file at 'a.txt' and commit {head} stores blob {stored} at that path{OWN}"
+    );
+    let once_absent = [seen("a.txt", &stored), absent("a.txt")].concat();
+    assert_eq!(
+        refused(held(&once_absent)),
+        (Kind::Refused, unfound.clone())
+    );
+    assert_eq!(refused(held(&absent("a.txt"))), (Kind::Refused, unfound));
+    git(root, &["add", "other"]);
+    assert_eq!(held(&absent("other")), Ok(()));
+    let unheld =
+        format!("judge read 'other', which the index tracks and commit {head} does not hold{OWN}");
+    assert_eq!(
+        refused(held(&seen("other", &other))),
+        (Kind::Refused, unheld)
+    );
+}
+
+#[test]
+fn a_read_at_a_path_the_commit_stores_as_a_link_is_refused_with_the_entry_s_mode() {
+    let scratch = tree("stored-link", &[b"a.txt"]);
+    let root = &scratch.0;
+    std::os::unix::fs::symlink("a.txt", root.join("link")).expect("the link is made");
+    let head = commit(root, "a link to the file");
+    let stored = answered(root, &["rev-parse", "HEAD:a.txt"]);
+    let sentence = format!(
+        "judge read 'link' as blob {stored} and commit {head} stores an entry of mode 120000 at that path{OWN}"
+    );
+    let outcome = stored_bytes(root, &environ(), &head, &seen("link", &stored));
+    assert_eq!(refused(outcome), (Kind::Refused, sentence));
+}
+
+#[test]
+fn the_stored_entries_are_the_commit_s_own_under_a_replace_ref() {
+    let scratch = tree("stored-replaced", &[b"a.txt"]);
+    let root = &scratch.0;
+    let head = answered(root, &["rev-parse", "HEAD"]);
+    let stored = answered(root, &["rev-parse", "HEAD:a.txt"]);
+    write(root, b"a.txt", b"replaced\n");
+    let other = commit(root, "the file with other bytes");
+    let replaced = answered(root, &["rev-parse", "HEAD:a.txt"]);
+    git(root, &["reset", "--quiet", "--hard", &head]);
+    git(root, &["replace", &head, &other]);
+    let named = format!("{head}:a.txt");
+    assert_eq!(answered(root, &["rev-parse", &named]), replaced);
+    let held = |blob: &str| stored_bytes(root, &environ(), &head, &seen("a.txt", blob));
+    assert_eq!(held(&stored), Ok(()));
+    let differs = format!(
+        "judge read 'a.txt' as blob {replaced} and commit {head} stores blob {stored} at that path{OWN}"
+    );
+    assert_eq!(refused(held(&replaced)), (Kind::Refused, differs));
 }

@@ -3,14 +3,16 @@
 mod cases {
     use std::fs::{self, File};
     use std::io::{self, Write};
+    use std::os::fd::{AsFd, AsRawFd};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::path::Path;
     use std::process::{Command, ExitStatus, Stdio};
     use std::time::{Duration, Instant};
 
-    use super::super::beside::{install_beside_with, stopped_at_its_open};
+    use super::super::beside::{STOPS_AT_ITS_OPEN, install_beside_with, stopped_at_its_open};
     use super::super::{Holder, Start, bounded, install_beside, started_again};
+    use crate::process_support::report;
     use crate::stand_in::{LIMIT, executable, install, install_with, waitable};
 
     /// The cases identify a run of the stand-in by its exit code 7.
@@ -156,6 +158,11 @@ mod cases {
             ended.to_string(),
             format!("the writer ended ahead of its stop: code {exited}, status 7")
         );
+        let (killed, signal) = (libc::CLD_KILLED, libc::SIGKILL);
+        assert_eq!(
+            refused("kill -KILL $$", LIMIT).to_string(),
+            format!("the writer ended ahead of its stop: code {killed}, status {signal}")
+        );
         let elsewhere = "the stopped writer's standard output is ";
         let rows = [
             ("kill -STOP $$", "/dev/null"),
@@ -177,9 +184,73 @@ mod cases {
         let limit = Duration::from_millis(300);
         let began = Instant::now();
         let late = refused("exec /bin/sleep 30", limit);
-        assert!(began.elapsed() >= limit);
+        let took = began.elapsed();
+        assert!(took >= limit && took < LIMIT, "{took:?}");
         assert_eq!(late.kind(), io::ErrorKind::TimedOut, "{late}");
         assert_eq!(late.to_string(), "the writer ran 300ms without its stop");
+        let first = Instant::now();
+        let readings = [Duration::ZERO, limit, limit + Duration::from_nanos(1)];
+        let mut read = 0;
+        let scripted = install_with(&file, b"", 0o755, "exec /bin/sleep 30", LIMIT, |child| {
+            stopped_at_its_open(child, limit, || {
+                let past = readings.get(read).copied();
+                read += 1;
+                first + past.unwrap_or(Duration::from_secs(3600))
+            })
+        })
+        .expect_err("a writer that runs on is refused on the scripted clock");
+        assert_eq!(
+            read, 3,
+            "a reading at the limit waits, and the first reading past the limit refuses"
+        );
+        assert_eq!(scripted.kind(), io::ErrorKind::TimedOut, "{scripted}");
+        assert_eq!(scripted.to_string(), late.to_string());
+        assert!(
+            childless(),
+            "the writer refused on the scripted clock is reaped"
+        );
+        assert!(absent(&file), "that writer published no file");
+        assert_eq!(fs::read_dir(place).unwrap().count(), 0);
+
+        // The writer waits at a FIFO behind its open of the staged file. The clock's second
+        // reading lets the writer go, waits for its stop, which `NOWAIT` leaves for the look,
+        // and passes the limit, so the look behind that reading finds the writer stopped.
+        let release = fifo(place);
+        let waits = format!(
+            "set -C; umask 077; exec > executable; : < {}; kill -STOP $$; exec /bin/cat",
+            super::super::shell_word(&release)
+        );
+        let mut read = 0;
+        install_with(&file, TEXT.as_bytes(), 0o755, &waits, LIMIT, |child| {
+            use rustix::process::{Signal, WaitId, WaitIdOptions, kill_process, waitid};
+            let writer = rustix::process::Pid::from_child(child);
+            stopped_at_its_open(child, limit, || {
+                read += 1;
+                if read < 2 {
+                    return first;
+                }
+                if read == 2 {
+                    let go = File::options().write(true).open(&release);
+                    drop(go.expect("the writer holds the FIFO's other end"));
+                    let asked =
+                        WaitIdOptions::STOPPED | WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+                    rustix::io::retry_on_intr(|| waitid(WaitId::Pid(writer), asked))
+                        .expect("the writer is waited for");
+                }
+                first + limit + Duration::from_nanos(1)
+            })?;
+            kill_process(writer, Signal::CONT).map_err(io::Error::from)
+        })
+        .expect("a writer that stops inside the reading past the limit is found stopped");
+        assert_eq!(
+            read, 2,
+            "the look behind the reading past the limit ends the wait"
+        );
+        written(&file);
+        fs::remove_file(&file).unwrap();
+        fs::remove_file(&release).unwrap();
+        assert!(childless());
+        assert_eq!(fs::read_dir(place).unwrap().count(), 0);
 
         let copies = "set -C; umask 077; exec /bin/cat > executable";
         let copied = format!("the writer ended ahead of its stop: code {exited}, status 0");
@@ -203,10 +274,11 @@ mod cases {
         let mut reaped = None;
         let lost = install_with(&file, b"", 0o755, "exit 0", LIMIT, |child| {
             let writer = rustix::process::Pid::from_child(child);
-            let waited =
-                rustix::process::waitpid(Some(writer), rustix::process::WaitOptions::empty());
+            let waited = rustix::io::retry_on_intr(|| {
+                rustix::process::waitpid(Some(writer), rustix::process::WaitOptions::empty())
+            });
             reaped = Some(waited.is_ok_and(|ended| ended.is_some()));
-            stopped_at_its_open(child, LIMIT)
+            stopped_at_its_open(child, LIMIT, Instant::now)
         })
         .expect_err("the look at a reaped writer fails");
         assert_eq!(
@@ -218,6 +290,79 @@ mod cases {
         assert!(childless());
         assert!(absent(&file), "a lost writer publishes no file");
         assert_eq!(fs::read_dir(place).unwrap().count(), 0);
+
+        let mut left = None;
+        let exits = install_with(&file, b"", 0o755, "exit 7", LIMIT, |child| {
+            let refused = stopped_at_its_open(child, LIMIT, Instant::now);
+            let look = report(child.id(), libc::WEXITED | libc::WNOWAIT);
+            left = Some(look.map_err(|error| error.raw_os_error()));
+            refused
+        })
+        .expect_err("a writer that exits is refused");
+        assert_eq!(
+            left,
+            Some(Ok(Some((exited, 7)))),
+            "the look keeps the exit waitable"
+        );
+        assert_eq!(exits.to_string(), ended.to_string());
+        assert!(childless());
+        assert!(absent(&file), "a writer that exits publishes no file");
+        assert_eq!(fs::read_dir(place).unwrap().count(), 0);
+
+        let mut kept = None;
+        install_with(
+            &file,
+            TEXT.as_bytes(),
+            0o755,
+            STOPS_AT_ITS_OPEN,
+            LIMIT,
+            |child| {
+                stopped_at_its_open(child, LIMIT, Instant::now)?;
+                let look = report(child.id(), libc::WSTOPPED | libc::WNOWAIT);
+                kept = Some(look.map_err(|error| error.raw_os_error()));
+                let writer = rustix::process::Pid::from_child(child);
+                rustix::process::kill_process(writer, rustix::process::Signal::CONT)
+                    .map_err(io::Error::from)
+            },
+        )
+        .expect("a writer stopped at its open installs the file");
+        assert_eq!(
+            kept,
+            Some(Ok(Some((libc::CLD_STOPPED, libc::SIGSTOP)))),
+            "the look keeps the stop waitable"
+        );
+        written(&file);
+        fs::remove_file(&file).unwrap();
+        assert!(childless());
+        assert_eq!(fs::read_dir(place).unwrap().count(), 0);
+
+        let mut other = Command::new("/bin/sh")
+            .args(["-c", "exit 3"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("another child starts");
+        let exit = libc::WEXITED | libc::WNOWAIT;
+        let began = Instant::now();
+        let mut look = report(other.id(), exit);
+        while matches!(look, Ok(None)) && began.elapsed() < LIMIT {
+            std::thread::sleep(Duration::from_millis(2));
+            look = report(other.id(), exit);
+        }
+        if !matches!(look, Ok(Some((libc::CLD_EXITED, 3)))) {
+            let killed = other.kill();
+            let reaped = shown(other.wait());
+            panic!("another child exits 3: {look:?}; kill {killed:?}, reap {reaped:?}");
+        }
+        let installed = install_beside(&file, TEXT.as_bytes(), 0o755, || {});
+        let ended = shown(other.wait());
+        installed.expect("the stop wait reads its own writer beside another child's exit");
+        assert_eq!(ended, Ok(Some(3)), "the other child's exit stays waitable");
+        written(&file);
+        fs::remove_file(&file).unwrap();
+        assert!(childless());
+        assert_eq!(fs::read_dir(place).unwrap().count(), 0);
     }
 
     const AWAY: &str = "restart::writer::cases::a_writer_that_ends_runs_on_or_stops_away_from_its_open_is_refused_with_no_step_beside_it";
@@ -227,6 +372,12 @@ mod cases {
     /// its standard output, open for writing. A writer that exits, one that stops on the null
     /// device, on another file or on the staged file open for reading, and one that runs past the
     /// limit each cause `install_beside_with` to return an error identifying the failed condition.
+    /// On a scripted clock, a reading at the limit keeps `stopped_at_its_open` waiting and the next
+    /// reading, one nanosecond past the limit, ends it with `TimedOut`.
+    /// A writer that stops inside the reading that passes the limit is found stopped by the look
+    /// behind that reading, and its file is installed.
+    /// A writer stopped at its open installs the file even when another child's exit is pending,
+    /// and that exit stays waitable.
     #[test]
     fn a_writer_that_ends_runs_on_or_stops_away_from_its_open_is_refused_with_no_step_beside_it() {
         match started_again(AWAY_AT) {
@@ -360,6 +511,10 @@ mod cases {
         // SAFETY: `mkfifo` reads the NUL-terminated path, which outlives the call.
         let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
         assert_eq!(made, 0, "{}", io::Error::last_os_error());
+        // The process's umask filters the mode `mkfifo` is given, so the owner's read and write
+        // bits are set on the entry itself.
+        fs::set_permissions(&fifo, fs::Permissions::from_mode(0o600))
+            .expect("the FIFO's mode is set");
         fifo
     }
 
@@ -524,5 +679,63 @@ mod cases {
             assert!(waited < Duration::from_secs(30), "the writer still runs");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    const CLOSED: &str =
+        "restart::writer::cases::a_process_with_two_standard_descriptors_closed_writes_a_stand_in";
+    const CLOSED_AT: &str = "KESTRIKE_TOOLS_WRITER_CLOSED";
+
+    /// An install holds in a process whose standard input and standard error are closed. The
+    /// staging directory's first descriptor is then 2, the number the writer's start gives to
+    /// the writer's standard error ahead of its change of directory. The case rejects a stage
+    /// that names its directory to the writer by such a number. The restarted process puts its
+    /// standard error back ahead of its assertions.
+    #[test]
+    fn a_process_with_two_standard_descriptors_closed_writes_a_stand_in() {
+        let Some(place) = started_again(CLOSED_AT) else {
+            return restarted(CLOSED, CLOSED_AT, "closed", &[]);
+        };
+        let file = place.join("stand-in");
+        let error = io::stderr().as_fd().try_clone_to_owned();
+        let error = error.expect("standard error is copied");
+        // SAFETY: the restarted process runs this one case, and no other thread of it opens a
+        // descriptor while 0 and 2 are closed.
+        unsafe {
+            libc::close(libc::STDIN_FILENO);
+            libc::close(libc::STDERR_FILENO);
+        }
+        let installed = install(&file, TEXT.as_bytes(), 0o755, |_| {});
+        // SAFETY: `error` is open, and 2 is this process's to give.
+        let restored = unsafe { libc::dup2(error.as_raw_fd(), libc::STDERR_FILENO) };
+        assert_eq!(restored, libc::STDERR_FILENO, "standard error is put back");
+        installed.expect("the writer installs the file");
+        written(&file);
+        assert_eq!(fs::read_dir(&place).unwrap().count(), 1);
+    }
+
+    /// An install adds to the executable's count of forks what a start with a working directory
+    /// and no hook adds, where a start behind an empty hook adds one.
+    #[cfg(target_env = "gnu")]
+    #[test]
+    fn an_install_forks_as_a_start_with_no_hook_does() {
+        const CASE: &str = "restart::writer::cases::an_install_forks_as_a_start_with_no_hook_does";
+        const AT: &str = "KESTRIKE_TOOLS_WRITER_UNFORKED";
+        let Some(place) = started_again(AT) else {
+            return restarted(CASE, AT, "unforked", &[]);
+        };
+        let forks = |start: &mut dyn FnMut()| {
+            let before = crate::FORKS.load(std::sync::atomic::Ordering::Relaxed);
+            start();
+            crate::FORKS.load(std::sync::atomic::Ordering::Relaxed) - before
+        };
+        let (mut plain, mut hooked) = (Command::new("/bin/true"), Command::new("/bin/true"));
+        plain.current_dir(&place);
+        // SAFETY: the hook runs nothing in the child.
+        unsafe { hooked.pre_exec(|| Ok(())) };
+        let unhooked = forks(&mut || assert!(plain.status().unwrap().success()));
+        let behind = forks(&mut || assert!(hooked.status().unwrap().success()));
+        let installed = forks(&mut || executable(&place.join("stand-in"), TEXT));
+        assert_eq!((behind, installed), (1, unhooked));
+        written(&place.join("stand-in"));
     }
 }

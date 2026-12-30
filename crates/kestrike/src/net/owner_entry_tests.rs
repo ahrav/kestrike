@@ -1,21 +1,25 @@
 //! The owner builds `VolumeEntry` from driver-supplied `Observed` fields and owner state.
 
-use super::observe_tests::flip;
+use super::coverage_room_tests::acknowledged;
+use super::frame::{Kind, Status, parse};
+use super::observe_tests::{bound_media, flip};
 use super::owner_tenure_tests::{observe, serve_at, shard_at, token, volume_record};
-use super::owner_tests::key;
-use super::put_tests::{Scene, fenced_coverage, scene, versions};
+use super::owner_tests::{OWNER, key, payload, wide_key};
+use super::put_tests::{Scene, fenced_coverage, scene, scene_over, versions};
 use crate::failover::attachments::Mismatch;
-use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord, VolumeState};
+use crate::failover::records::{CoveragePage, ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::report::tests::known;
 use crate::failover::report::{
     Backlog, Captures, Coverage, Enumeration, Gauge, Hold, Observed, Recovery, RecoveryKind,
     RecoveryStatus, StoreOutcomes, VolumeEntry, Watermark, Withdrawal,
 };
 use crate::failover::serving::{Cause, Event};
+use crate::sim::round::Actor;
+use crate::storage::page_coverage::{Cover, PageReply, PageRequest, Withdraw, page_of};
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{Alarm, Client, Key};
 use crate::storage::store_tests::{client, seeded};
-use crate::storage::{WorkBudget, store_tests};
+use crate::storage::{Crc32c, WorkBudget, store_tests};
 
 pub(super) fn viewed(scene: &mut Scene<'_, '_>, volume: VolumeRecord) -> u64 {
     viewed_at(scene, volume, 1)
@@ -89,11 +93,13 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
             captures: Captures {
                 refused: Some(2),
                 abandoned: Some(1),
+                side_list: false,
             },
             quarantine: Gauge::known(1, 3),
             publication_due: Some(true),
             roll_due: Some(true),
             roll_active: Some(false),
+            spent: true,
         };
         let full = entry(&scene, now, &observed);
         let parts = |entry: &VolumeEntry| {
@@ -107,6 +113,7 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
                 entry.publication_due,
                 entry.roll_due,
                 entry.roll_active,
+                entry.spent,
             )
         };
         assert_eq!(
@@ -126,12 +133,14 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
                 Some(true),
                 Some(true),
                 Some(false),
+                true,
             )
         );
         let empty = entry(&scene, now, &Observed::UNAVAILABLE);
         let unavailable = Captures {
             refused: None,
             abandoned: None,
+            side_list: false,
         };
         assert_eq!(
             parts(&empty),
@@ -145,10 +154,11 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
                 None,
                 None,
                 None,
+                false,
             )
         );
         // Each row removes one part and names the one field that then reads unavailable; the rest stay at `full`.
-        let rows: [(&str, Observed, VolumeEntry); 9] = [
+        let rows: [(&str, Observed, VolumeEntry); 10] = [
             (
                 "enumeration",
                 Observed {
@@ -251,6 +261,17 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
                     ..full
                 },
             ),
+            (
+                "spent",
+                Observed {
+                    spent: false,
+                    ..observed
+                },
+                VolumeEntry {
+                    spent: empty.spent,
+                    ..full
+                },
+            ),
         ];
         for (part, reduced, expected) in rows {
             assert_eq!(entry(&scene, now, &reduced), expected, "{part} missing");
@@ -308,6 +329,149 @@ fn the_client_alarm_reads_the_watermark_beside_the_machine_withdrawal() {
             (Watermark::Regression, Some(Withdrawal::Regression))
         );
     });
+}
+
+/// Re-reads the coverage page of `key(1)` in one page job, under a tenure whose one store client fenced every page and
+/// stored an acknowledged interval of that key. The store then holds the page as `planted` gives it, above the client's
+/// mark, so the job's write is refused and the page re-read. With `latched` the job holds the other page ahead of it,
+/// planted with that interval, which is not the page's own: the fencing latches that re-read as malformed, and the
+/// authority takes no cause from it. The reply of `key(1)`'s page is left for the caller, with the client.
+fn reread(
+    scene: &mut Scene<'_, '_>,
+    now: u64,
+    latched: bool,
+    planted: impl FnOnce(&CoveragePage) -> CoveragePage,
+) -> (Client<Shared, MemLog>, PageReply) {
+    let store = store_tests::seeded_under(scene.owner.tenure());
+    let (fencing, mut tenure) = fenced_coverage(&store, scene.owner.tenure());
+    let [page, other] = [1, 2].map(|n| page_of(&key(n), fencing.pages()));
+    scene.owner.install_coverage(fencing).unwrap();
+    acknowledged(scene, &mut tenure, key(1), versions(1, 1));
+    let stored = store_tests::page(&store, page);
+    assert_eq!(stored.fence, scene.owner.tenure().get(), "the own fence");
+    let mut pages = vec![(1, page, planted(&stored))];
+    if latched {
+        assert!(other < page, "a job holds its pages in page order");
+        pages.push((2, other, stored));
+    }
+    let mut budget = WorkBudget::new(1 << 12);
+    for (n, page, planted) in &pages {
+        store_tests::plant_page(&store, Key::Page(store_tests::shard(), *page), planted);
+        (scene.owner)
+            .invalidate_interval(&key(*n), versions(5, 9), 4, &mut budget)
+            .unwrap();
+    }
+    let mut writes = Vec::new();
+    while let Some(write) = scene.owner.cover_begin(None, now).unwrap() {
+        writes.push(write);
+    }
+    let rereads = (PageRequest::run_all(writes, &mut tenure).into_iter())
+        .map(
+            |refused| match scene.owner.cover_end(refused, &mut Vec::new(), now) {
+                Ok(Cover::Next(reread)) => reread,
+                ended => panic!("the refused write re-reads its page: {ended:?}"),
+            },
+        )
+        .collect();
+    let mut replies = PageRequest::run_all(rereads, &mut tenure).into_iter();
+    if latched {
+        let malformed = replies.next().unwrap();
+        let ended = scene.owner.cover_end(malformed, &mut Vec::new(), now);
+        assert_eq!(ended.unwrap_err(), Withdraw::Malformed { page: other });
+    }
+    assert_eq!(scene.owner.authority_report().withdrawal, None);
+    assert_eq!(replies.len(), 1, "the re-read of the planted page is left");
+    (tenure, replies.next().unwrap())
+}
+
+/// A page the tenure re-reads under its own fence lacks an interval that the tenure's acknowledged write stored. The
+/// tenure's one store client, which fenced every page, admits that page, since it stands above the client's mark, so
+/// the regression is the fencing's and the client's alarm stays clear. The owner withdraws the tenure for it through
+/// `cover_end`, and through `cover_evidence`, which the duties call for each reply left behind one that ended the page
+/// job. The entry then reads the withdrawal `regression` beside a `clear` watermark, which no row on the client's alarm
+/// reads, and one paging row fires for it.
+#[test]
+fn a_withdrawal_by_the_fencing_s_regression_is_paged() {
+    use crate::failover::report::alarm_tests::{catalog, report_rows_firing, row, severity};
+    for evidence in [false, true] {
+        scene(&[], |mut scene| {
+            let now = viewed(&mut scene, active());
+            let (tenure, reply) = reread(&mut scene, now, evidence, |stored| CoveragePage {
+                entries: Vec::new(),
+                ..*stored
+            });
+            if evidence {
+                scene.owner.cover_evidence(&reply, now);
+            } else {
+                let ended = scene.owner.cover_end(reply, &mut Vec::new(), now);
+                assert!(ended.is_err(), "{ended:?}");
+            }
+            let observed = Observed {
+                alarm: Some(tenure.alarm()),
+                ..Observed::UNAVAILABLE
+            };
+            let left = entry(&scene, now, &observed);
+            assert_eq!(
+                (left.withdrawal, left.watermark),
+                (Some(Withdrawal::Regression), Watermark::Clear),
+                "through cover_evidence: {evidence}"
+            );
+            let catalog = catalog();
+            let (firing, _) = report_rows_firing(left);
+            let fired: Vec<_> = (firing.iter())
+                .map(|(id, count)| (id.as_str(), severity(&row(&catalog, id)), *count))
+                .collect();
+            assert_eq!(
+                fired,
+                [("withdrawn-regression", "page", 1)],
+                "one paging row fires for the withdrawal, through cover_evidence: {evidence}"
+            );
+        });
+    }
+}
+
+/// Three re-reads that show no regression, each with the client's alarm clear. The page as the tenure stored it, left
+/// behind a malformed one, gives the authority no cause through `cover_evidence`. A page under a later activated fence
+/// withdraws the tenure through `cover_end` and, left behind a malformed one, through `cover_evidence`, and the entry
+/// reads `newer-fence` on both roads. `withdrawn-regression` fires on none of the three.
+#[test]
+fn a_re_read_that_shows_no_regression_leaves_the_regression_row_silent() {
+    use crate::failover::report::alarm_tests::report_rows_firing;
+    let newer = Some(Withdrawal::NewerFence);
+    for (withdrawal, latched) in [(None, true), (newer, false), (newer, true)] {
+        scene(&[], |mut scene| {
+            let now = viewed(&mut scene, active());
+            let later = if withdrawal.is_some() { 2 << 32 } else { 0 };
+            let (tenure, reply) = reread(&mut scene, now, latched, |stored| CoveragePage {
+                fence: stored.fence + later,
+                ..stored.clone()
+            });
+            if latched {
+                scene.owner.cover_evidence(&reply, now);
+            } else {
+                let ended = scene.owner.cover_end(reply, &mut Vec::new(), now);
+                assert!(
+                    matches!(ended, Err(Withdraw::NewerFence { .. })),
+                    "{ended:?}"
+                );
+            }
+            let observed = Observed {
+                alarm: Some(tenure.alarm()),
+                ..Observed::UNAVAILABLE
+            };
+            let left = entry(&scene, now, &observed);
+            assert_eq!(
+                (left.withdrawal, left.watermark),
+                (withdrawal, Watermark::Clear),
+                "through cover_evidence: {latched}"
+            );
+            let (firing, _) = report_rows_firing(left);
+            assert!(
+                firing.iter().all(|(id, _)| id != "withdrawn-regression"),
+                "{withdrawal:?}, through cover_evidence: {latched}: {firing:?}"
+            );
+        });
+    }
 }
 
 #[test]
@@ -389,7 +553,12 @@ fn an_over_limit_quarantine_gauge_reads_unavailable() {
 
 /// `served` counts the attach's complete reads and `read_defects` its reads that failed their identity or checksum
 /// check: a fresh attach reads zero of both, one complete read raises `served` by one and records the first-hit
-/// time, and a read of the record after one payload byte flipped raises `read_defects` by one.
+/// time, and a read of the record after one payload byte flipped raises `read_defects` by one. That defective read
+/// completes nothing, so the entries on its two sides read one served count, the `owner-stalled` row's control
+/// pair, and the entries on the two sides of the complete read its clean twin's. A header that fails its check
+/// at the first extent counts as well. A first extent's key mismatch, which the owner answers missing, counts
+/// among the failed reads, and a fingerprint's collision counts as one:
+/// `a_first_extent_key_mismatch_answers_missing_and_counts_one_read_defect` reads both.
 #[test]
 fn the_attach_reads_give_served_and_read_defects() {
     scene(&[], |mut scene| {
@@ -417,7 +586,7 @@ fn the_attach_reads_give_served_and_read_defects() {
             served.times.first_hit_us.is_some(),
             "the first complete read at Live records the first hit"
         );
-        flip(&scene, 300);
+        flip(scene.storage, &scene.control, 300);
         assert_ne!(
             scene.read(0, name, 0).0,
             Some(super::fetch::Outcome::Complete)
@@ -440,12 +609,21 @@ fn the_attach_reads_give_served_and_read_defects() {
             "read-defect"
         );
         assert_eq!(defects([&fresh, &served]), read_defect.clean, "read-defect");
+        let completed = |entries: [&VolumeEntry; 2]| entries.map(|entry| entry.served.unwrap());
+        let stalled = crate::failover::report::alarm_tests::controls::owner_stalled();
+        assert_eq!(
+            completed([&served, &defective]),
+            stalled.fault,
+            "owner-stalled"
+        );
+        assert_eq!(completed([&fresh, &served]), stalled.clean, "owner-stalled");
     });
-    // A flipped allocation byte of the record header fails the first extent's header check, which counts; a first
-    // extent's key mismatch, which the read answers `Missing`, would not.
+    // A flipped allocation byte of the record header fails the first extent's header check for a cause other than
+    // its key. It counts, as a first extent's key mismatch, which the read answers `Missing`, does, and a
+    // fingerprint's collision counts as one.
     scene(&[], |mut scene| {
         let now = viewed(&mut scene, active());
-        flip(&scene, 48);
+        flip(scene.storage, &scene.control, 48);
         assert_ne!(scene.read(0, 1, 0).0, Some(super::fetch::Outcome::Complete));
         let report = scene.owner.volume_report();
         let entry = entry(&scene, now, &Observed::UNAVAILABLE);
@@ -459,6 +637,245 @@ fn the_attach_reads_give_served_and_read_defects() {
             "a header failure other than the key counts"
         );
     });
+}
+
+/// How a GET reaches a first extent whose header names another key than the one it asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Foreign {
+    /// Another key's whole record stands at the resident object's first extent, as a write the device acknowledged
+    /// and did not keep leaves it. The GET asks for the resident key.
+    Record,
+    /// A collision of made keys: one hash pass gives the stranger key the resident key's word, so the stranger's
+    /// lookup reaches the resident object. The GET asks for the stranger key, under which nothing was published.
+    Collision,
+}
+
+/// The key of [`Foreign::Collision`]'s GET.
+const STRANGER: u8 = 2;
+
+/// A hash pass under which the stranger key takes the word of key 1, the scene's resident, and every other key a
+/// word of its own.
+fn one_word(name: &[u8; 32]) -> u64 {
+    super::missing_collision_tests::shared_word(name, key(STRANGER), key(1))
+}
+
+/// Publishes an object of `body` under key `name` through a local fill and returns its record's range on the
+/// device. Each turn offers the fill the bytes it has not taken, none once it took them all, so a segment
+/// whose submit was refused is offered again.
+fn publish_local(scene: &mut Scene<'_, '_>, name: u8, body: &[u8]) -> std::ops::Range<usize> {
+    let mut fill = crate::storage::owner_fixture::reserve(scene.storage, &key(name), 0, body.len())
+        .expect("a fill");
+    let mut taken = 0;
+    while !scene.owner.fill_progress(&fill).is_ready() {
+        let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+        taken += (scene.owner)
+            .receive_fill(&mut fill, &body[taken..], &mut budget)
+            .unwrap_or(0);
+        scene.turns(1);
+        assert!(scene.turn < 10_000, "the fill finished its writes");
+    }
+    let lease = (scene.owner)
+        .publish_fill(fill, u64::MAX, 2, &mut WorkBudget::new(1024))
+        .expect("the object publishes");
+    let mut facts = Vec::new();
+    scene.storage.slot_facts_into(&mut facts).unwrap();
+    facts[lease.id().slot_index()].media().unwrap()
+}
+
+/// Publishes a second object of the resident's length and writes its record over the resident's first extent on
+/// the device, so the index still names the resident and the extent holds the other key's whole record.
+fn overwrite_resident(scene: &mut Scene<'_, '_>) {
+    let resident = bound_media(scene.storage);
+    let other = publish_local(scene, 3, &payload(1000, 2));
+    assert_eq!(
+        other.len(),
+        resident.len(),
+        "premise: the two records fill one length of units"
+    );
+    let record = scene.control.device(other.start, other.len());
+    scene.control.write_device(resident.start, &record);
+}
+
+/// One GET of key `name` by client 0, driven to its outcome as [`Scene::read`] drives one: the outcome, the bytes
+/// handed out, and the status of each ERROR frame the owner sent toward the client on the way, as the wire
+/// carried it. The client ends `Missing` for the owner's `Missing` and for its `Expired` alike, so the wire's
+/// status tells an owner that answers the one from an owner that answers the other.
+fn read_seeing(
+    scene: &mut Scene<'_, '_>,
+    name: u8,
+) -> (Option<super::fetch::Outcome>, Vec<u8>, Vec<u16>) {
+    let crc = Crc32c::detect();
+    let id = scene.clients[0]
+        .get(key(name), 0, 1 << 20, scene.turn * 100, 30_000_000)
+        .unwrap();
+    let mut bytes = Vec::new();
+    // Each ERROR frame's sequence number and status. A frame stands on the link from the owner's poll until the
+    // client takes it, so its sequence number counts it once however many turns read it there.
+    let mut errors: Vec<(u64, u16)> = Vec::new();
+    for _ in 0..4_000 {
+        scene.turn_then(
+            &mut [(Actor::Client(0), &mut |clients, _, now| {
+                let _ = clients[0].poll(now);
+            })],
+            &mut |_, nets| {
+                nets[0].borrow_mut().retain(0, |frame| {
+                    if let Ok(frame) = parse(crc, frame, false) {
+                        let header = frame.header();
+                        let error = (header.sequence, header.status);
+                        if header.kind == Kind::Error && !errors.contains(&error) {
+                            errors.push(error);
+                        }
+                    }
+                    true
+                });
+            },
+        );
+        while let Some(fragment) = scene.clients[0].take(id) {
+            bytes.extend_from_slice(fragment.bytes());
+        }
+        if scene.clients[0].outcome(id).is_some() {
+            break;
+        }
+    }
+    let outcome = scene.clients[0].outcome(id);
+    if outcome.is_some() {
+        assert!(scene.clients[0].retire(id));
+    }
+    let statuses = errors.into_iter().map(|(_, status)| status).collect();
+    (outcome, bytes, statuses)
+}
+
+/// What one GET of [`a_first_extent_key_mismatch_answers_missing_and_counts_one_read_defect`] showed: the outcome,
+/// the status of each ERROR frame the owner sent toward the client on the way, the count of bytes handed out and
+/// the entry's `served` behind the GET, in that order.
+type Got = (Option<super::fetch::Outcome>, Vec<u16>, usize, Option<u64>);
+
+/// What one scene of [`a_first_extent_key_mismatch_answers_missing_and_counts_one_read_defect`] showed over three
+/// GETs behind a complete one: the plain GET, of a key that reaches no record, and the first and the second
+/// foreign GET, which reach the first extent that names another key; and over the refill behind them.
+#[derive(Debug, Clone, PartialEq)]
+struct Missed {
+    /// What each GET showed.
+    gets: [Got; 3],
+    /// `read_defects` of the fresh entry, which stands behind the complete GET, and of the entry behind each GET.
+    defects: [Option<u64>; 4],
+    /// Behind the second foreign GET: the volume's header, first-extent key and chunk mismatches.
+    mismatches: (u64, u64, u64),
+    /// Behind the second foreign GET: the owner's count of lookup false positives.
+    false_positives: u64,
+    /// Firings of the shipped `read-defect` row over sealed reports of the entries on the two sides of the plain
+    /// GET, and of those on the two sides of the first foreign GET.
+    fired: [usize; 2],
+    /// Behind a local refill of the foreign GETs' key: the outcome of a further GET of it, whether it handed out
+    /// the refill's bytes, and the entry's `served` and `read_defects` behind it.
+    refilled: (
+        Option<super::fetch::Outcome>,
+        bool,
+        Option<u64>,
+        Option<u64>,
+    ),
+}
+
+/// A GET whose lookup reaches a first extent that names another key answers `Missing` with no byte and counts one
+/// read defect, for another key's whole record at the resident's first extent and for a collision of made keys
+/// alike. For each such GET, as for the plain GET, the owner's one ERROR frame toward the client carries `Missing`
+/// on the wire, which the client's outcome alone does not show: the client ends `Missing` for the owner's
+/// `Expired` as well. A GET of the resident key completes first in each scene, so `served` stands at one: it
+/// stays there and `read_defects` rises by one for each such GET, by two for two, and the volume's and the owner's
+/// counts of lookup false positives rise with it. The entries on the two sides of the first foreign GET are the
+/// `read-defect` row's control pair, a rise from a known reading of one tenure, and the shipped row fires once
+/// over them as sealed reports. The entries on the two sides of the plain GET, of a key that reaches no record,
+/// which the client sees as the same miss, are the clean twin, and the row stays silent over them. Behind the
+/// two foreign GETs the caller's refill of their key publishes, and a further GET of it completes with the
+/// refill's bytes: `served` rises by one and `read_defects` stays at two, so a record refilled behind a miss
+/// counts no further read. Both scenes run before either is judged, so a failure shows both.
+#[test]
+fn a_first_extent_key_mismatch_answers_missing_and_counts_one_read_defect() {
+    use super::fetch::Outcome;
+    use crate::failover::report::alarm_tests::{controls, fired_on_entries};
+    let seen = [Foreign::Record, Foreign::Collision].map(|foreign| {
+        let mut storage = crate::storage::owner_fixture::storage(8);
+        if foreign == Foreign::Collision {
+            storage.install_hasher(crate::index::KeyHasher::with_seam(one_word));
+        }
+        let mut seen = None;
+        scene_over(storage, OWNER, &[], |mut scene| {
+            viewed(&mut scene, active());
+            assert_eq!(
+                scene.read(0, 1, 0).0,
+                Some(Outcome::Complete),
+                "premise: the resident reads whole"
+            );
+            let fresh = entry(&scene, scene.turn * 100, &Observed::UNAVAILABLE);
+            let get = |scene: &mut Scene<'_, '_>, name| {
+                let (outcome, bytes, statuses) = read_seeing(scene, name);
+                let behind = entry(scene, scene.turn * 100, &Observed::UNAVAILABLE);
+                ((outcome, statuses, bytes.len(), behind.served), behind)
+            };
+            let (plain, missed) = get(&mut scene, 9);
+            let asked = match foreign {
+                Foreign::Record => {
+                    overwrite_resident(&mut scene);
+                    1
+                }
+                Foreign::Collision => STRANGER,
+            };
+            let (first, one) = get(&mut scene, asked);
+            let (second, two) = get(&mut scene, asked);
+            let volume = scene.owner.volume_report();
+            let false_positives = scene.owner.report().false_positives;
+            let refill = payload(1000, 4);
+            publish_local(&mut scene, asked, &refill);
+            let (outcome, bytes) = scene.read(0, asked, 0);
+            let healed = entry(&scene, scene.turn * 100, &Observed::UNAVAILABLE);
+            seen = Some(Missed {
+                gets: [plain, first, second],
+                defects: [fresh, missed, one, two].map(|entry| entry.read_defects),
+                mismatches: (
+                    volume.header_mismatch,
+                    volume.lookup_false_positives,
+                    volume.chunk_mismatch,
+                ),
+                false_positives,
+                fired: [
+                    fired_on_entries("read-defect", &[fresh, missed]),
+                    fired_on_entries("read-defect", &[missed, one]),
+                ],
+                refilled: (outcome, bytes == refill, healed.served, healed.read_defects),
+            });
+        });
+        (foreign, seen.expect("the scene ran"))
+    });
+    let expected = Missed {
+        gets: std::array::from_fn(|_| {
+            (
+                Some(Outcome::Missing),
+                vec![Status::Missing as u16],
+                0,
+                Some(1),
+            )
+        }),
+        defects: [Some(0), Some(0), Some(1), Some(2)],
+        mismatches: (2, 2, 0),
+        false_positives: 2,
+        fired: [0, 1],
+        refilled: (Some(Outcome::Complete), true, Some(2), Some(2)),
+    };
+    let read_defect = controls::read_defect();
+    let sides = |get: usize| [expected.defects[get], expected.defects[get + 1]].map(Option::unwrap);
+    assert_eq!(
+        (sides(1), sides(0)),
+        (read_defect.fault, read_defect.clean),
+        "the counts on the two sides of the first foreign GET are the row's control pair, and those on the two \
+         sides of the plain GET its clean twin"
+    );
+    assert_eq!(
+        seen,
+        [
+            (Foreign::Record, expected.clone()),
+            (Foreign::Collision, expected)
+        ]
+    );
 }
 
 /// A volume record with `MAX_ATTACHED` live attaches reads a full attach gauge, and one with two live attaches reads
@@ -489,6 +906,7 @@ fn the_attach_gauge_reads_the_live_attaches_of_the_own_volume_record() {
 #[test]
 fn held_invalidations_and_saturated_pages_fill_their_gauges() {
     let bound = super::owner::INVALIDATIONS;
+    store_tests::PAGE_CAP.with(|cap| cap.set(409_600));
     for loaded in [true, false] {
         scene(&[], |mut scene| {
             let now = viewed(&mut scene, active());
@@ -514,10 +932,10 @@ fn held_invalidations_and_saturated_pages_fill_their_gauges() {
             scene.owner.install_coverage(fencing).unwrap();
             let mut held = 0;
             if loaded {
-                for name in 0..=u8::MAX {
+                for name in 0..=u16::MAX {
                     let mut budget = WorkBudget::new(1 << 12);
                     let removal = (scene.owner).invalidate_interval(
-                        &key(name),
+                        &wide_key(name),
                         versions(3, 5),
                         4,
                         &mut budget,
@@ -585,6 +1003,7 @@ fn an_open_suffix_log_gives_the_entry_its_backlog() {
             queue_blocks: 8,
             oldest_ns: 1 << 40,
             uncertified: 16,
+            rest_ns: 50_000_000,
         };
         let own = Suffix {
             session: 7,
@@ -674,7 +1093,7 @@ fn a_relaunched_tenure_starts_its_counts_at_zero() {
          }| {
             viewed_at(&mut scene, active(), 1);
             assert_eq!(scene.read(0, 1, 0).0, Some(super::fetch::Outcome::Complete));
-            flip(&scene, 300);
+            flip(scene.storage, &scene.control, 300);
             assert_ne!(scene.read(0, 1, 0).0, Some(super::fetch::Outcome::Complete));
             let first = entry(&scene, scene.turn * 100, &Observed::UNAVAILABLE);
             assert_eq!((first.served, first.read_defects), (Some(1), Some(1)));
@@ -692,4 +1111,91 @@ fn a_relaunched_tenure_starts_its_counts_at_zero() {
             assert_eq!((next.served, next.read_defects), (Some(0), Some(0)));
         },
     );
+}
+
+/// `checkpoint-stale`: the owner ages the checkpoint its shard record names from the tenure's first read of a
+/// record that names it, on its turn clock, and a later read that names the same checkpoint under another ancestry
+/// keeps that start. The entry it builds one microsecond past the row's number reads the age the row's control
+/// holds and fires the row once; the entry at the number reads the clean twin's age and fires nothing. A turn on
+/// which the capture duty found that checkpoint current restarts the age: the entry that fired behind the first
+/// read fires nothing, the entries one microsecond past the number and at it, counted from that turn, read the
+/// control's and the twin's ages, and a call that names another checkpoint moves no start. Behind a record that
+/// names no checkpoint the entry reads no age, however long the tenure has run, and the row stays silent: it reads
+/// a named checkpoint alone.
+#[test]
+fn a_checkpoint_named_past_the_rows_number_gives_the_checkpoint_stale_row_and_at_it_its_twin() {
+    use crate::failover::records::{Ancestry, NamedCheckpoint, Suffix};
+    use crate::failover::report::alarm_tests::{catalog, controls, fired_on_entries, row};
+    let row = row(&catalog(), "checkpoint-stale");
+    let number = row["condition"]["value"].as_u64().unwrap();
+    let held = |name: &str| {
+        let controls::Step::Report { entries, .. } = &controls::history(&row, name)[0] else {
+            panic!("a report row")
+        };
+        entries[0].checkpoint_age_us
+    };
+    scene(&[], |mut scene| {
+        serve_at(&mut scene, 3, 1);
+        let token = token(&scene);
+        let named = NamedCheckpoint {
+            slot: 1,
+            session: (3 << 32) | 2,
+            capture: 4,
+            units: 8,
+        };
+        let record = ShardRecord {
+            checkpoint: Some(named),
+            ..shard_at(token, 3, token.epoch.get() / 2)
+        };
+        // The record is first read three turns after the tenure serves. Two turns later the tenure reads the
+        // record a suffix step left: the same checkpoint under another ancestry. The age counts from the first read
+        // and from no other point.
+        scene.turn += 3;
+        observe(&mut scene, Some(record), Some(active()), token.exhid);
+        let read_at = scene.turn * 100;
+        let suffix = Suffix {
+            session: named.session,
+            start: 8,
+            certified: 9,
+            end: 16,
+        };
+        let stepped = ShardRecord {
+            ancestry: Ancestry::new(&[suffix]).unwrap(),
+            ..record
+        };
+        scene.turn += 2;
+        observe(&mut scene, Some(stepped), Some(active()), token.exhid);
+        let past = entry(&scene, read_at + number + 1, &Observed::UNAVAILABLE);
+        assert_eq!(past.checkpoint_age_us, held("checkpoint_stale"));
+        assert_eq!(fired_on_entries("checkpoint-stale", &[past]), 1);
+        let at = entry(&scene, read_at + number, &Observed::UNAVAILABLE);
+        assert_eq!(at.checkpoint_age_us, held("checkpoint_stale.clean"));
+        assert_eq!(fired_on_entries("checkpoint-stale", &[at]), 0);
+        // The capture duty finds the checkpoint current a third of the number behind the first read, and the age
+        // counts from that turn. A call that names the checkpoint's next capture finds no such checkpoint in the
+        // view and moves nothing.
+        let current_at = read_at + number / 3;
+        scene.owner.checkpoint_current(named, current_at);
+        let other = NamedCheckpoint {
+            capture: named.capture + 1,
+            ..named
+        };
+        scene
+            .owner
+            .checkpoint_current(other, current_at + number / 3);
+        let early = entry(&scene, read_at + number + 1, &Observed::UNAVAILABLE);
+        assert_eq!(early.checkpoint_age_us, Some(number + 1 - number / 3));
+        assert_eq!(fired_on_entries("checkpoint-stale", &[early]), 0);
+        let past = entry(&scene, current_at + number + 1, &Observed::UNAVAILABLE);
+        assert_eq!(past.checkpoint_age_us, held("checkpoint_stale"));
+        assert_eq!(fired_on_entries("checkpoint-stale", &[past]), 1);
+        let at = entry(&scene, current_at + number, &Observed::UNAVAILABLE);
+        assert_eq!(at.checkpoint_age_us, held("checkpoint_stale.clean"));
+        assert_eq!(fired_on_entries("checkpoint-stale", &[at]), 0);
+        let unnamed = shard_at(token, 3, token.epoch.get() / 2);
+        observe(&mut scene, Some(unnamed), Some(active()), token.exhid);
+        let bare = entry(&scene, read_at + 2 * number, &Observed::UNAVAILABLE);
+        assert_eq!((bare.checkpoint, bare.checkpoint_age_us), (None, None));
+        assert_eq!(fired_on_entries("checkpoint-stale", &[bare]), 0);
+    });
 }

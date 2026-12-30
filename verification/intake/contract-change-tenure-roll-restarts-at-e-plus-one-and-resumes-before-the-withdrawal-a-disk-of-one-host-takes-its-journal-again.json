@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-tenure-roll-restarts-at-e-plus-one-and-resumes-before-the-withdrawal-a-disk-of-one-host-takes-its-journal-again",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of tenure-roll-restarts-at-e-plus-one-and-resumes-before-the-withdrawal. It said that an owner on a disk of one host under a record of Instance reach does the same over six keys as the plan's owner over a Shared record that names no standby: its roll starts at the journal's end behind the least period. A tenure of Instance or Attached reach now writes a delta block again once a settled publication of its own lies above that block, so its journal's length no longer ends it. The clause reads that such an owner takes changes of six keys through more than two regions of its delta blocks, starts no roll through the least period and five seconds behind it, and that its next start answers each of the six keys with the bytes published last and publishes each key again. The clauses on the single-reach restart sequence and its rolls at the bound stay: their cases end the second use of the journal at the tenure's start, so those tenures reach their bound.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "tenure-roll-restarts-at-e-plus-one-and-resumes-before-the-withdrawal",
+    "reason": "The clause stands on host::plan::tests::roll::the_plan_s_owner_on_a_disk_of_one_host_goes_past_its_journals_end_with_no_roll_and_restarts_warm, which takes the place of the case of a roll at the journal's end. It asserts that the record's cut lies above twice the region's blocks, that no roll started through 55 seconds, that a restart over the turned journal reads the six keys complete at the version published last, and that a third tenure publishes six keys."
+  }
+}

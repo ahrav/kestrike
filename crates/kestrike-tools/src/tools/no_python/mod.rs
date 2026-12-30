@@ -1,8 +1,10 @@
 //! The tool `no-python` fails a tree that holds Python.
 //!
 //! [`judged`] is the one rule: it fails a tree for each tracked path whose name ends in one of
-//! [`ENDINGS`], for each regular file whose first line names a Python interpreter, and for each
-//! line that starts one in a file [`scanned`] takes, outside the rows of the port list the tree
+//! [`ENDINGS`], for each regular file whose first line names a Python interpreter, for each
+//! line of a Rust source that [`launches`] takes, and for each
+//! line that starts one in a file [`scanned`] takes or that [`invokes`] takes in a Rust source,
+//! outside the rows of the port list the tree
 //! holds at [`LEFT_PATH`], which [`LEFT`] is in the tree this crate was built from. Each entry
 //! calls it on its own tree: `--staged` on the index, which the pre-commit hook starts,
 //! `--pushed` on the tip of each ref line of standard input, which the pre-push hook starts,
@@ -26,24 +28,32 @@ use std::io::{self, Read};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Child, Stdio};
+use std::time::Duration;
 
 pub use left::LEFT;
-pub use range::{chain, gained, ranged};
-pub use rule::{ENDINGS, Finding, bounded, faults, findings, listed, scanned, starts};
-use tree::STALL;
-pub use tree::{
-    Entry, FOUND, Held, LEFT_PATH, SETS, STORED, Start, Tree, WHOLE, entered, is_object_id, judged,
-    output, output_of, output_within, read, read_within, rows, verdict,
+pub use range::{beyond, chain, gained, ranged};
+pub use rule::{
+    ENDINGS, Finding, Spent, bounded, faults, faults_within, findings, invokes, launches, listed,
+    matched, quoted, scanned, source, spread, starts, valued,
 };
+use rule::{LISTED, SCRATCH, taken};
+pub use tree::{
+    Entry, FOUND, Held, LEFT_PATH, LISTING, SETS, STORED, Start, Tree, WHOLE, entered, entered_of,
+    is_object_id, judged, output, output_of, output_within, read, read_within, rows, verdict,
+};
+pub use tree::{PARENT_LISTING, started_of};
+use tree::{STALL, full};
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
+use crate::environ::Environ;
 use crate::git::{caller_environ, git_spawned};
 use crate::hook::Failure;
 #[cfg(target_os = "linux")]
 use crate::process::refuse_ignored_sigchld;
 use crate::stream::{catch_file_size_signal, emit};
 use crate::text::{Text, escaped};
+use crate::tools::record_places::top::{LEVEL, Launch};
 
 const USAGE: &str = "usage: no-python [-h] (--staged | --pushed | --commit COMMIT [--since BASE])";
 
@@ -87,26 +97,82 @@ fn help() -> String {
          word and holds the letters python in any case, and for each line that starts a Python\n\
          interpreter in a file whose name ends in .sh, a file whose first line opens with #! and\n\
          a word, a .yml or .yaml file under .github/, a Makefile, and a file under scripts/ other\n\
-         than a .json or .jsonl file. Such a line is no comment line and holds python as a\n\
+         than a .json or .jsonl file, where the file's name does not end in .rs. A file whose\n\
+         name ends in .rs and whose first line is a shell's, as a shell file's below, is a\n\
+         shell text: it is read line by line as well, and as every file whose name ends in .rs\n\
+         is read, by the two paragraphs below, where a line counts once, as a line of the first\n\
+         of the two where that one takes it, and a comment line of the shell that holds a form\n\
+         of theirs is a line of theirs. A line that starts a Python interpreter in the\n\
+         reading by lines is no comment line and holds python as a\n\
          whole word, alone or followed by digits and dots, which one t may follow behind a\n\
          digit. The port list, the file\n\
          {LEFT_PATH} of the tree, holds the lines that\n\
          start a Python interpreter today: a tree passes with exactly the lines of its own\n\
          list, and fails for each other such line and for each line of the list it lacks. A\n\
          tree with no such file has no verdict.\n\n\
+         A tree fails as well for each line of a file whose name ends in .rs that names a Python\n\
+         interpreter as a program to start, whatever the port list holds: a Command::new whose\n\
+         one argument is a string literal that spells python, alone or with a version, by\n\
+         itself or as the last part of a path, or a constant or static of the file whose value\n\
+         is such a literal; a constant or static whose value is a literal that spells an\n\
+         absolute path to such a name; and a literal that spells a script's text, opening with\n\
+         #! and a word, in which the word behind an exec is such an absolute path. A comment\n\
+         passes, and so does a start the file spells in no such form.\n\n\
+         A line of a file whose name ends in .rs, outside the rule's own directories\n\
+         crates/kestrike-tools/src/tools/no_python/ and crates/kestrike-tools/tests/no_python/,\n\
+         starts a Python interpreter as well, and passes on a row of the port list as every\n\
+         starting line does, where it holds one of two forms in a string literal's text and\n\
+         names no interpreter as a program to start: the opening of a literal whose first line\n\
+         opens with #! and a word and holds the letters python in any case; or exec or env,\n\
+         spaces or tabs, and python, alone or with a version, as the executable's one shell\n\
+         word, by itself or as the last part of a path. The text is read one line at a time,\n\
+         with the escapes \\n, \\r, \\t, \\0, \\\\, \\' and \\\" as the bytes they spell, and the\n\
+         second form stands on the line of the file that holds it. A line of the text ends at\n\
+         the escape \\n as at a line feed: of \"#!/bin/sh\\n\\, exec python3 \\\"$@\\\"\\n\\ and\n\
+         echo done\\n\" on three lines of a file the second alone holds the form. A line of\n\
+         the text that a backslash at a line's end carries on is one line of the text, and\n\
+         its form stands on each line of the file that holds a byte of that line which the\n\
+         literal spells, so each such line needs its own row of the port list. The second\n\
+         form is read in the file's code as well, outside its comments: a word that ends in\n\
+         exec or env, spaces or tabs behind it, and the executable's word. A line that holds\n\
+         a quote mark followed by # can wait in no row of the port list, and its cure is its\n\
+         removal.\n\n\
          With --since, the tool reads the tree of each commit on COMMIT's first-parent chain\n\
-         that BASE does not reach, and COMMIT's own tree where BASE reaches it. Such a commit\n\
-         also fails for each row of its port list that the list of its first parent lacks,\n\
-         where that parent holds a list, and for each shell file it adds against its first\n\
-         parent: a path that ends in .sh, or a file whose first line opens with #! and a word\n\
-         and holds a piece that ends in sh, cut at white space, /, = and quote marks. A\n\
-         commit with no parent is read by its tree alone.\n\n\
-         Exit 0 with one line on standard output for each tree read. Exit 1 with one line on\n\
+         that BASE does not reach, and COMMIT's own tree alone, compared with no parent, where\n\
+         BASE reaches it. A commit of the range also fails for each row of its port list beyond\n\
+         those its first parent allows, where that parent holds a list: of one path and line the\n\
+         commit's list may hold as many rows as the parent's list holds, or as many as the\n\
+         parent's tree holds lines that start a Python interpreter where that is more, so a row\n\
+         enters only for a line the parent's tree already holds. To tell, the tool reads the\n\
+         parent's file at the path of each row that the parent's list lacks. Such a commit fails\n\
+         as well for each shell file it adds against its first parent: a path that ends in .sh,\n\
+         or a file whose first line opens with #! and a word and holds a piece that ends in sh,\n\
+         cut at white space, /, = and quote marks. A commit whose stored header names no parent\n\
+         is read by its tree alone. A range that a shallow history cuts has no verdict: where the\n\
+         repository leaves out a parent of a commit of the range, and where it cuts BASE's\n\
+         history at a commit from which the range's oldest commit does not descend. Fetch the\n\
+         history below the commit or below BASE and run again.\n\n\
+         The tool reads the repository Git finds from the working directory. From a working\n\
+         directory at or below the checkout's top, Git's search ends at that top, and the tool\n\
+         exits 2 where Git then finds no repository, as in a copy of the tree that holds no\n\
+         .git entry inside another checkout.\n\n\
+         Exit 0 with one line on standard output for each tree judged. Exit 1 with one line on\n\
          standard error for each fault. Exit 2 with one line on standard error where Git fails\n\
          or gives no sign for {} seconds, where a reply of Git has another form than the tool\n\
-         reads, where the rule would hold more than {WHOLE} bytes of one file, where COMMIT\n\
-         or BASE names no single commit, where a ref line has another form than Git writes and\n\
-         where the listing of a pushed id holds ids of another length.\n\n\
+         reads, where the rule would hold more than {WHOLE} bytes of one file, where the\n\
+         pieces of one Rust source and the lists read from them take more than {SCRATCH}\n\
+         bytes, where the findings of one tree take more than {FOUND} bytes, where the rows\n\
+         read from port lists for one tree and the lists made of them take more than\n\
+         {LISTED} bytes, where the fault lines of every tree the run reads take more than\n\
+         {FOUND} bytes together, which can end a range whose files, sources and trees each\n\
+         fit their own bound, where the repository's history is cut at a commit of the\n\
+         range, or on BASE's side where a commit of the range may stand below the cut,\n\
+         where the range's list of commits changed while the tool read it, where a commit that\n\
+         Git lists with no parent, in the range or at an end of BASE's history in a shallow\n\
+         repository, is stored with no whole header, where COMMIT or BASE names no single\n\
+         commit, where a ref line has another form than Git writes and where the listing of a\n\
+         pushed id holds ids of another length. Exit 120 where a write to standard output or\n\
+         standard error fails.\n\n\
          optional arguments:\n  \
          -h, --help       show this help message and exit\n  \
          --staged         read the index\n  \
@@ -116,6 +182,30 @@ fn help() -> String {
          --since BASE     with --commit, read each commit of its first-parent chain above BASE\n",
         STALL.as_secs()
     )
+}
+
+pub(crate) fn started(environ: &Environ, args: &[&str], piped: bool) -> io::Result<Child> {
+    git_spawned(environ, |git| {
+        let input = if piped { Stdio::piped() } else { Stdio::null() };
+        git.args(STORED)
+            .args(args)
+            .envs(SETS)
+            .stdin(input)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    })
+}
+
+pub(crate) fn unlaunched(launch: &Launch) -> Option<String> {
+    unlaunched_within(launch, STALL)
+}
+
+pub(crate) fn unlaunched_within(launch: &Launch, limit: Duration) -> Option<String> {
+    launch.refused(|given| {
+        let start = |args: &[&str], piped: bool| started(given, args, piped);
+        output_within(&start, &LEVEL, limit).ok()
+    })
 }
 
 /// `tips` returns the local object id of each ref line of `input`, the lines Git writes to a
@@ -185,14 +275,22 @@ fn commit(start: Start<'_>, option: &str, rev: &OsStr) -> Result<String, String>
 }
 
 /// `verdicts` judges each tree of `mode` and returns its label, `the index` or the commit's
-/// full object ID, alongside that tree's faults.
-fn verdicts(start: Start<'_>, mode: &Mode) -> Result<Vec<(String, Vec<String>)>, String> {
-    let tree = |id: String| -> Result<(String, Vec<String>), String> {
-        let faults = judged(start, Tree::Commit(&id))?;
+/// full object ID, alongside that tree's faults. The fault lines of every tree are charged to
+/// `room`.
+fn verdicts(
+    start: Start<'_>,
+    mode: &Mode,
+    room: &mut u64,
+) -> Result<Vec<(String, Vec<String>)>, String> {
+    let mut tree = |id: String| -> Result<(String, Vec<String>), String> {
+        let faults = judged(start, Tree::Commit(&id), room)?;
         Ok((id, faults))
     };
     match mode {
-        Mode::Staged => Ok(vec![("the index".to_owned(), judged(start, Tree::Staged)?)]),
+        Mode::Staged => {
+            let faults = judged(start, Tree::Staged, room)?;
+            Ok(vec![("the index".to_owned(), faults)])
+        }
         Mode::Pushed => {
             let mut input = Vec::new();
             io::stdin()
@@ -205,7 +303,7 @@ fn verdicts(start: Start<'_>, mode: &Mode) -> Result<Vec<(String, Vec<String>)>,
         Mode::Commit(rev, Some(base)) => {
             let head = commit(start, "--commit", rev)?;
             let base = commit(start, "--since", base)?;
-            ranged(start, &head, &base)
+            ranged(start, &head, &base, LISTED, room)
         }
     }
 }
@@ -217,7 +315,7 @@ fn verdicts(start: Start<'_>, mode: &Mode) -> Result<Vec<(String, Vec<String>)>,
 /// tree has no verdict, with one line on standard error, or the command line is refused, with
 /// the usage line and the refusal there. The help goes to standard output with exit 0. It
 /// returns 120 where a write to a stream fails.
-pub fn run(_top: &Path, args: &[OsString]) -> u8 {
+pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let fail = |text: &str, code: u8| emit(stderr.as_fd(), text).map_or(120, |()| code);
     if let Err(error) = catch_file_size_signal() {
@@ -263,29 +361,30 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     if let Err(sentence) = refuse_ignored_sigchld() {
         return refused(&sentence);
     }
-    let environ = caller_environ();
-    let start = |args: &[&str], piped: bool| {
-        git_spawned(&environ, |git| {
-            let input = if piped { Stdio::piped() } else { Stdio::null() };
-            git.args(STORED)
-                .args(args)
-                .envs(SETS)
-                .stdin(input)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            Ok(())
-        })
+    let launch = match Launch::new(top, caller_environ()) {
+        Ok(launch) => launch,
+        Err(sentence) => return refused(&sentence),
     };
-    let judged = match verdicts(&start, &mode) {
+    if let Some(sentence) = unlaunched(&launch) {
+        return refused(&sentence);
+    }
+    let start = |args: &[&str], piped: bool| started(launch.environ(), args, piped);
+    // One room holds the fault lines of every tree of the run, each with the words that name
+    // its tree in the text below.
+    let mut room = FOUND;
+    let judged = match verdicts(&start, &mode, &mut room) {
         Ok(judged) => judged,
         Err(sentence) => return refused(&sentence),
     };
     let (mut passed, mut failed) = (String::new(), String::new());
-    for (words, faults) in &judged {
+    for (words, faults) in judged {
         if faults.is_empty() {
             passed.push_str(&format!("{NAME}: {words}: the tree holds no Python\n"));
         }
         for fault in faults {
+            if let Err(spent) = taken(NAME.len() + words.len() + 5, &mut room) {
+                return refused(&full(spent));
+            }
             failed.push_str(&format!("{NAME}: {words}: {fault}\n"));
         }
     }

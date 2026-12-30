@@ -265,21 +265,83 @@ fn kill_names(cases: &[Case]) -> BTreeSet<String> {
         .collect()
 }
 
-/// The committed registry, cases and models meet the contract with a basis for each of the 62 kill
-/// cases, pinned or not, and the kill bases name the baselines and actions the models give them.
 #[test]
 fn the_committed_tree_meets_the_contract_with_a_basis_for_every_kill_case() {
     let found = Planted::default().run().expect("the committed tree passes");
     let kills = kill_names(&tla_check::cases());
-    assert_eq!(kills.len(), 62);
+    assert_eq!(kills.len(), 109);
     assert_eq!(found.keys().cloned().collect::<BTreeSet<_>>(), kills);
     for (name, expected) in [
         ("provider-statement-false", basis("device", &["OldServe"])),
         ("commit-after-one-root", basis("device", &["Commit"])),
+        (
+            "cold-reset-skips-failing-verification",
+            basis("cold-reset-verify-fault", &["CompleteClear"]),
+        ),
+        (
+            "cold-reset-skips-verification",
+            basis("cold-reset", &["CompleteClear"]),
+        ),
+        (
+            "cold-reset-overruns-clear",
+            basis("cold-reset", &["IssueClear"]),
+        ),
+        (
+            "cold-reset-opens-after-one-root",
+            basis("cold-reset", &["RootWritten"]),
+        ),
+        (
+            "reopen-drops-verifying-name",
+            basis("reopen-safety", &["Inspect"]),
+        ),
+        (
+            "reopen-names-under-hold",
+            basis("reopen-safety", &["AckWrite", "StaleWrite"]),
+        ),
+        (
+            "reopen-later-refusal-reads-moved",
+            basis("reopen-safety", &["StaleWrite"]),
+        ),
+        (
+            "reopen-later-ask-encoded-anew",
+            basis("reopen-safety", &["SilentWrite", "ThrottleWrite"]),
+        ),
         ("open-skips-label-compare", basis("device", &["Admit"])),
         ("attach-keeps-old-tenure", basis("device", &["Attach"])),
         ("exclude-keeps-binding", basis("recovery", &["Exclude"])),
         ("successor-keeps-label", basis("device", &["Succeed"])),
+        (
+            "loss-uses-earlier-park",
+            basis("device-loss-instance", &["ClaimOpened"]),
+        ),
+        (
+            "loss-takes-stopped-instance",
+            basis("device-loss-instance", &["ClaimInstance"]),
+        ),
+        (
+            "loss-ignores-receipt-mark",
+            basis("device-loss-instance", &["ReadSuccessor"]),
+        ),
+        (
+            "loss-successor-without-version",
+            basis("device-loss-instance", &["CommitSuccessor"]),
+        ),
+        (
+            "loss-names-old-after-commit",
+            basis("device-loss-instance", &["OldSend"]),
+        ),
+        (
+            "loss-crosses-without-wait",
+            basis("device-loss-instance", &["CrossNew"]),
+        ),
+        (
+            "loss-crosses-without-wait-dwelled",
+            basis("device-loss-dwelled", &["CrossNew"]),
+        ),
+        (
+            "loss-writes-pending-before-wait",
+            basis("device-loss-instance", &["WritePending"]),
+        ),
         (
             "admit-over-share",
             basis("identity-share-of-one", &["Admit", "Refuse"]),
@@ -544,8 +606,8 @@ fn the_models_lists_equal_each_models_safety_conjuncts() {
         (
             changed(|declared| inner(declared, "models").insert("LifecycleMC.tla", texts(&[]))),
             "the registry's models name ['Device.tla', 'Identity.tla', 'Lifecycle.tla', \
-             'LifecycleMC.tla', 'Recovery.tla'], the models that define Safety are ['Device.tla', \
-             'Identity.tla', 'Lifecycle.tla', 'Recovery.tla']",
+             'LifecycleMC.tla', 'LossFence.tla', 'Recovery.tla'], the models that define Safety are \
+             ['Device.tla', 'Identity.tla', 'Lifecycle.tla', 'LossFence.tla', 'Recovery.tla']",
         ),
     ] {
         assert_eq!(Planted::registry(declared).refused(), sentence);
@@ -791,13 +853,13 @@ fn the_uncontrolled_lists_hold_each_models_unkilled_conjuncts() {
     for (declared, sentence) in [
         (
             lifecycle(|items| without(items, "HeaderLast")),
-            "the registry's uncontrolled list for Lifecycle.tla is ['SupplyAfterReady']; no \
-             mutation case kills ['SupplyAfterReady', 'HeaderLast']",
+            "the registry's uncontrolled list for Lifecycle.tla is []; no mutation case kills \
+             ['HeaderLast']",
         ),
         (
-            lifecycle(|items| items.reverse()),
+            lifecycle(|items| items.push(text("SupplyWithinCount"))),
             "the registry's uncontrolled list for Lifecycle.tla is ['HeaderLast', \
-             'SupplyAfterReady']; no mutation case kills ['SupplyAfterReady', 'HeaderLast']",
+             'SupplyWithinCount']; no mutation case kills ['HeaderLast']",
         ),
         (
             changed(|declared| {
@@ -821,8 +883,8 @@ fn the_uncontrolled_lists_hold_each_models_unkilled_conjuncts() {
                 inner(declared, "uncontrolled").insert("LifecycleMC.tla", texts(&[]))
             }),
             "the registry's uncontrolled lists name ['Device.tla', 'Identity.tla', 'Lifecycle.tla', \
-             'LifecycleMC.tla', 'Recovery.tla'], the models that define Safety are ['Device.tla', \
-             'Identity.tla', 'Lifecycle.tla', 'Recovery.tla']",
+             'LifecycleMC.tla', 'LossFence.tla', 'Recovery.tla'], the models that define Safety are \
+             ['Device.tla', 'Identity.tla', 'Lifecycle.tla', 'LossFence.tla', 'Recovery.tla']",
         ),
         (
             changed(|declared| {
@@ -836,8 +898,8 @@ fn the_uncontrolled_lists_hold_each_models_unkilled_conjuncts() {
     let unkilled = replaced("receipt-as-publication", |case| case.mutation = None);
     assert_eq!(
         Planted::cases(unkilled).refused(),
-        "the registry's uncontrolled list for Lifecycle.tla is ['SupplyAfterReady', 'HeaderLast']; \
-         no mutation case kills ['PublishedNeedsResult', 'SupplyAfterReady', 'HeaderLast']"
+        "the registry's uncontrolled list for Lifecycle.tla is ['HeaderLast']; no mutation case \
+         kills ['PublishedNeedsResult', 'HeaderLast']"
     );
 }
 
@@ -911,7 +973,7 @@ fn profile_cases_selects_the_cases_of_the_tiers_each_profile_runs() {
         });
         let (selected, basis) = found.expect("the split profiles pass");
         assert_eq!(names(&selected), expected);
-        assert_eq!(basis.len(), 62);
+        assert_eq!(basis.len(), 109);
     }
     let unsplit = Planted::cases(moved).call(|registry, cases, models, source| {
         profile_cases(registry, "pr", cases, models, source)

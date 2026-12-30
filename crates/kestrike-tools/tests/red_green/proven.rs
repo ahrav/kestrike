@@ -252,8 +252,8 @@ fn a_checkout_hook_never_runs_in_a_leg_worktree() {
 /// A named head, package, integration target, release profile and build directory reach both legs: the
 /// default base is the merge base with `refs/remotes/origin/main`, a `--cargo` without a directory
 /// part runs from `PATH`, and the invoking checkout's index and working tree stay as they were. Each
-/// release leg builds at 16 codegen units, whatever count the invoking environment names, and the
-/// receipt holds the count the leg's own record names.
+/// release leg builds at 16 codegen units with link-time optimization off, whatever values the invoking
+/// environment names, and the receipt holds the values the leg's own record names.
 #[test]
 fn a_named_head_package_target_release_and_build_directory_reach_both_legs() {
     let mut fx = Fixture::new();
@@ -274,6 +274,7 @@ fn a_named_head_package_target_release_and_build_directory_reach_both_legs() {
     env.push(("CARGO_TARGET_DIR".into(), "../shared".into()));
     env.push(("CARGO_BUILD_BUILD_DIR".into(), elsewhere.into_os_string()));
     env.push(("CARGO_PROFILE_RELEASE_CODEGEN_UNITS".into(), "1".into()));
+    env.push(("CARGO_PROFILE_RELEASE_LTO".into(), "fat".into()));
     let done = fx.red_green(&Call {
         extra: vec!["--release".into()],
         package: "fixture-pkg".to_owned(),
@@ -326,22 +327,25 @@ fn a_named_head_package_target_release_and_build_directory_reach_both_legs() {
                 "table_it".to_owned()
             ]
         );
-        assert_eq!(
-            [
-                text(at(
-                    at(&record, "environment"),
-                    "CARGO_PROFILE_RELEASE_CODEGEN_UNITS"
-                )),
-                text(at(at(at(&receipt, "legs"), leg), "codegen_units")),
-            ],
-            ["16", "16"],
-            "{leg}"
-        );
+        for (variable, member, value) in [
+            ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "codegen_units", "16"),
+            ("CARGO_PROFILE_RELEASE_LTO", "lto", "false"),
+        ] {
+            assert_eq!(
+                [
+                    text(at(at(&record, "environment"), variable)),
+                    text(at(at(at(&receipt, "legs"), leg), member)),
+                ],
+                [value, value],
+                "{leg}"
+            );
+        }
     }
     assert_eq!(text(at(&fx.tree_of("base"), "table_tests.rs")), "#[test]\n");
     let builds = fx.builds();
     for build in &builds {
         assert_eq!(text(at(build, "units")), "16");
+        assert_eq!(text(at(build, "lto")), "false");
         let argv = texts(at(build, "argv"));
         assert_eq!(
             argv[..5],
@@ -495,8 +499,7 @@ fn a_fifo_at_the_tag_path_of_the_ref_s_id_leaves_the_merge_base_call_to_return()
 /// `show-ref --verify --hash` call for the remote-tracking ref, passes that ref's ID and the head's
 /// ID to `git merge-base` in that order and uses the returned ID directly. With `--base`, the run
 /// uses `rev-parse` on the named base as its sole base lookup and uses the resolved commit for the
-/// proof. Each half checks the full `rev-parse` sequence: the repository's discovery, the head's
-/// lookup, the named base's lookup in the second half, and two `rev-parse HEAD` probes in each run.
+/// proof.
 #[test]
 fn a_named_base_starts_no_read_of_the_remote_tracking_ref() {
     let fx = Fixture::new();
@@ -522,7 +525,7 @@ fn a_named_base_starts_no_read_of_the_remote_tracking_ref() {
     );
     assert_eq!(
         calls_of(&calls, "rev-parse"),
-        [top, head.as_str(), probe, probe],
+        [top, head.as_str(), top, probe, top, probe],
         "{calls}"
     );
     fs::remove_file(&record).expect("the record is cleared");
@@ -532,7 +535,7 @@ fn a_named_base_starts_no_read_of_the_remote_tracking_ref() {
     let calls = read(&record);
     assert_eq!(
         calls_of(&calls, "rev-parse"),
-        [top, head.as_str(), base.as_str(), probe, probe],
+        [top, head.as_str(), base.as_str(), top, probe, top, probe],
         "{calls}"
     );
     assert_eq!(

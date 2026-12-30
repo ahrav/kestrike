@@ -6,70 +6,130 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::{
-    Announce, Begun, Composition, Device, Ending, Fell, Held, Incarnated, OPEN, OpenLine, Opening,
-    Point, Serving, Stopped, UNANNOUNCED, UNVETTED, UNWINDOWED, begin, dutied, incarnate, settle,
-    written,
+    Announce, Begun, Composition, Device, Ending, Fell, Held, OPEN, OpenLine, Opening, PassShape,
+    Point, Retiring, Serving, Stopped, UNANNOUNCED, UNCOMPOSED, UNVETTED, UNWINDOWED, Unbegun,
+    Waiting, begin, dutied, incarnate, settle, unserved, written,
 };
+use crate::failover::admission::AdmissionError;
 use crate::failover::arbiter::Partition;
 use crate::failover::detect::tests::{bounds as watch_bounds, clock};
 use crate::failover::evidence::Pair;
 use crate::failover::fresh::tests::{self as fresh_tests, registrant};
 use crate::failover::fresh::{self, Refusals};
+use crate::failover::identity::Key as ReservationKey;
 use crate::failover::planned::{Deadline, RequestKey};
 use crate::failover::poll::Holder;
-use crate::failover::reconcile::StandbyGate;
+use crate::failover::reconcile::{Reconciler, StandbyGate};
+use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    EXECUTION, Execution, Host, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    ERA, EXECUTION, EventKind, Execution, Host, Namespace, Reach, ShardRecord, VolumeId,
+    VolumeRecord, VolumeState,
 };
-use crate::failover::report::{Ended as Label, Phase, Reader, RecoveryKind, RecoveryStatus};
+use crate::failover::report::{
+    Ended as Label, Metadata, Phase, Reader, Recovery as Part, RecoveryCheck, RecoveryKind,
+    RecoveryNext, RecoveryOutcome, RecoveryStatus, StoreClass, VolumeEntry,
+};
 use crate::failover::restart;
 use crate::failover::restart::tests::{own, shard_now};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause as Withdrawal, Event, State};
 use crate::failover::sim::host;
 use crate::failover::single_reach::{HoldRecords, HoldSource};
-use crate::failover::takeover::tests::{c_host, c_pair, rewrite};
+use crate::failover::takeover::tests::{
+    b_host, c_host, c_pair, instance_of, rewrite, rewrite_volume, stored_c, volume_now,
+};
 use crate::failover::withhold::Withhold;
-use crate::host::agent::tests::{boot_of, keys, reader_key, reporting};
+use crate::host::agent::tests::{boot_of, directory, keys, reader_key, reporting};
 use crate::host::agent::{Agent, Inputs as Turn, RESTART_GRACE_US, STALE_US, Synced};
 use crate::host::cause::Cause;
 use crate::host::duties::tests::periods;
 use crate::host::duties::{Open, Periods, Records, STATUS_US};
 use crate::host::fallback::Fallback;
-use crate::host::fencer_tests::{Driving, commands, shared_table};
+use crate::host::fencer_tests::{Driving, behind_the_look, commands, shared_table};
 use crate::host::inputs::Inputs;
 use crate::host::lane::{Job, Lane, Plane};
 use crate::host::link::tests::run;
 use crate::host::link::{Incarnation, Link, Run, Status};
 use crate::host::recover::{Recovery, Role, Sources, survey};
-use crate::host::recover_tests::{fresh_own, inputs, own_holds, recovered_on};
+use crate::host::recover_tests::{
+    BitterClock, CLOCK_THEN_CONNECTOR, SourClock, Watch, WatchedCapture, WatchedClock, fresh_own,
+    inputs, own_holds, recovered_on,
+};
 use crate::host::serve::clock_line_tests::Dropping;
 use crate::host::serve::tests::{
-    Wire, attachment, earlier_format, endpoint, host_over, inline, turns, warm_volume_with,
+    Wire, attachment, earlier_format, endpoint, endpoint_on, host_over, inline, turns,
+    warm_volume_with,
 };
 use crate::host::serve::{
-    Attachment, Handover, Rising, bring_up, ended_short, start_up, teardown, turn_up,
+    Attachment, Endpoint, Handover, Rising, bring_up, ended_short, start_up, teardown, turn_up,
 };
+use crate::host::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
 use crate::host::{Duties, Exit, HostGate, Refusal, Rerun};
-use crate::net::Owner;
-use crate::net::owner_tests::Mux;
+use crate::net::link::{Faults, network};
+use crate::net::owner_tests::{Mux, collect, keyed_client};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
+use crate::net::{KEY_LEN, Keys, Outcome as Fetched, Owner, Releases, SessionState};
+use crate::storage::checkpoint::Cut;
+use crate::storage::device::DeviceStatus;
 use crate::storage::device::connect::ConnectError;
-use crate::storage::device::sim::{Media, SimControl, Unwind};
+use crate::storage::device::sim::{Fault, Media, SimControl, Unwind};
 use crate::storage::gate_fixture::{
     Control, Reserving, Ticking, ZeroClock, arena_with, bounds_with, foreign, limits,
 };
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::portable::{self, Untrusted};
-use crate::storage::store::sim::{Arm, MemLog, Recorder, Request, Shared};
+use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Recorder, Request, Shared};
 use crate::storage::store::{Client, Item, Key, Outcome, Store, StoreError, Unavailable, Write};
 use crate::storage::store_tests::shard;
-use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::storage;
+use crate::storage::test_platform::{Fail, Op, TestPlatform};
+use crate::storage::warm_sim::{object_key, storage};
 use crate::storage::{
-    AttachError, CaptureConfig, EngineBudget, LoadCause, LoadRefusal, OpenReason, QuiesceProgress,
-    ServingClock, SpdkAttachError,
+    AttachError, BufferArena, CaptureConfig, EngineBudget, LoadCause, LoadRefusal, OpenReason,
+    OsCode, QuiesceProgress, ServingClock, SpdkAttachError, Storage, WarmSource,
 };
+
+#[path = "incarnation_program_lock_tests.rs"]
+mod program_lock;
+
+#[path = "incarnation_standby_tests.rs"]
+mod standby;
+
+#[path = "incarnation_envelope_tests.rs"]
+mod envelope;
+
+#[path = "incarnation_early_end_tests.rs"]
+pub(crate) mod early_end;
+
+#[path = "incarnation_uncompletable_tests.rs"]
+mod uncompletable;
+
+#[path = "incarnation_target_tests.rs"]
+mod target;
+#[path = "incarnation_unheld_park_tests.rs"]
+pub(crate) mod unheld_park;
+
+#[path = "incarnation_drop_record_tests.rs"]
+mod drop_record;
+
+#[path = "incarnation_single_reach_tests.rs"]
+pub(crate) mod single_reach;
+
+#[path = "incarnation_refused_connect_tests.rs"]
+mod refused_connect;
+
+#[path = "incarnation_held_sequence_tests.rs"]
+mod held_sequence;
+
+#[path = "incarnation_close_tests.rs"]
+mod close;
+#[path = "incarnation_refused_starts_tests.rs"]
+mod refused_starts;
+
+#[path = "incarnation_owners_tests.rs"]
+mod owners;
+
+#[path = "incarnation_owner_body_tests.rs"]
+mod owner_body;
 
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
@@ -77,6 +137,12 @@ struct World {
     store: Shared,
     registry: Control,
     media: Option<Media>,
+    /// The incarnation runs as C, the warm volume's named standby, in place of the volume's owner: it issues as
+    /// C's pair, reads C's local record, and its lookup resolves each host's instance, as a takeover's peers need.
+    standby: bool,
+    /// The incarnation runs as D in C's place, a standby attached with no enrolled pair: it issues as the pair of
+    /// D's local record and reads that record.
+    unenrolled: bool,
 }
 
 impl World {
@@ -87,7 +153,23 @@ impl World {
             store,
             registry: own_holds(),
             media: Some(media),
+            standby: false,
+            unenrolled: false,
         }
+    }
+
+    /// The warm volume, for an incarnation of C, its named standby.
+    fn standby() -> Self {
+        Self {
+            standby: true,
+            ..Self::warm(false)
+        }
+    }
+
+    fn fenced() -> Self {
+        let world = Self::standby();
+        crate::failover::takeover::tests::fence_owner(&world.store);
+        world
     }
 
     fn fresh() -> Self {
@@ -95,6 +177,8 @@ impl World {
             store: fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record()),
             registry: shared_table(Vec::new()),
             media: None,
+            standby: false,
+            unenrolled: false,
         }
     }
 
@@ -112,6 +196,8 @@ impl World {
 
     fn pair(&self) -> Pair {
         match self.media {
+            Some(_) if self.unenrolled => crate::host::standby_tests::d_record().pair(),
+            Some(_) if self.standby => c_pair(),
             Some(_) => own(),
             None => fresh_own(),
         }
@@ -119,7 +205,7 @@ impl World {
 
     fn driver(&self) -> (Reserving, SimControl) {
         match &self.media {
-            Some(media) => host_over(&self.registry, media, own()),
+            Some(media) => host_over(&self.registry, media, self.pair()),
             None => crate::host::fencer_tests::host(&self.registry, fresh_own(), 1),
         }
     }
@@ -127,6 +213,13 @@ impl World {
     fn local(&self) -> fresh_tests::Records {
         let log = fresh_tests::Log::default();
         match self.media {
+            Some(_) if self.unenrolled => {
+                fresh_tests::holding(&log, crate::host::standby_tests::d_record())
+            }
+            Some(_) if self.standby => {
+                let record = stored_c().0.expect("C's local record");
+                fresh_tests::holding(&log, record)
+            }
             Some(_) => fresh_tests::holding(&log, crate::failover::assignment_tests::record()),
             None => fresh_tests::records(&log),
         }
@@ -141,8 +234,10 @@ fn linked() -> Serving {
         periods: periods(),
         capture: None,
         roll: None,
+        spaced: false,
         requests: None,
         status_us: Some(STATUS_US),
+        next_start: None,
     }
 }
 
@@ -194,7 +289,7 @@ impl Drop for Bursting {
     }
 }
 
-type Reading = Box<dyn FnMut(u32, &SimControl, &AtomicBool)>;
+type Reading<'d> = Box<dyn FnMut(u32, &SimControl, &AtomicBool) + 'd>;
 
 /// A case's vetting step: what the caller's closure answers the records of the role read with.
 type Vet = Box<
@@ -216,6 +311,27 @@ fn admitted<S, L>(
     Ok(())
 }
 
+/// The signals of a standby's wait for a case whose role holds a sequence of its own: `begin` reads none of
+/// them for such a role, and each fails the case that calls it.
+fn unwaited() -> Waiting<
+    'static,
+    impl FnMut(u64) -> bool,
+    impl FnMut() -> u64,
+    impl FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>,
+> {
+    static UNSTOPPED: AtomicBool = AtomicBool::new(false);
+    Waiting {
+        stop: &UNSTOPPED,
+        period: |_| panic!("a role that holds a sequence waits out no view period"),
+        now: || panic!("a role that holds a sequence reads no witness clock"),
+        window_us: 0,
+        persist: |_| panic!("a role that holds a sequence persists no local record"),
+        attached: Box::leak(Box::new(|| {
+            panic!("a role that holds a sequence asks for no device")
+        })),
+    }
+}
+
 /// What a case's hook applies to the authority in a turn, from the state of the duties' open and the withhold's
 /// inputs as the turn's duties left them.
 type Applying = Box<dyn FnMut(Open, Withhold) -> Vec<Event>>;
@@ -232,7 +348,7 @@ struct Drive<'d> {
     halted: bool,
     /// What the caller's hook returns in each turn, from the state of the duties' open, in place of `exit`: it
     /// sets no stop, so the duties, the owner's state or this hook end the tenure.
-    hooked: Option<Box<dyn FnMut(Open) -> Option<Exit>>>,
+    hooked: Option<Box<dyn FnMut(Open) -> Option<Exit> + 'd>>,
     /// The hook of the first serving turn withdraws the authority for a recorded force detach, returns no exit
     /// and sets no stop: the state it leaves the owner in ends the tenure with a request to retire.
     detached: bool,
@@ -253,8 +369,16 @@ struct Drive<'d> {
     closing: Box<dyn FnMut()>,
     /// The attach error the connect returns in place of the driver.
     refused: Option<SpdkAttachError>,
+    /// `connect` advances the step clock by `connect_us` microseconds; a drive with a nonzero `connect_us`
+    /// starts that clock at [`STEPS_BASE_US`]. When `refused` is `None` and
+    /// `connect_us >= ADMIN_LIMIT_US`, `connect` returns its driver unready with
+    /// [`SpdkAttachError::HostIdUnconfirmed`].
+    connect_us: u64,
     /// Closes the storage ahead of the incarnation, so the volume's attach refuses.
     closed: bool,
+    /// Issues the storage's facade ahead of the incarnation, so a tenure's start-up is refused ahead of the
+    /// volume's attach, with the driver in its custody.
+    issued: bool,
     /// Fills the storage's reader registrations ahead of the incarnation, so the bring-up ends short behind its
     /// attach with the volume in custody.
     crowded: bool,
@@ -262,16 +386,19 @@ struct Drive<'d> {
     patience_us: u64,
     /// The window of the bounds the incarnation's inputs hold, in place of the fixtures' unbounded one.
     window: Option<u64>,
+    /// The request limit that the incarnation's store returns.
+    request_us: Option<u64>,
     /// Runs at each reading of the turn clock behind the point where the bring-up ended short, with the device's
     /// control and the reading's count from one. The first is the reading a volume's drain starts at.
     drain: Draining,
     /// `reading` runs before each turn-clock reading with the reading's count from one, the device's control and
     /// the stop flag.
-    reading: Reading,
+    reading: Reading<'d>,
     serving: Serving,
+    budget: usize,
     log: MemLog,
-    /// Makes the caller's stop refuse every custody it is handed, the driver and a transport alone among them,
-    /// as a stop that is not proven.
+    /// Makes the caller's stop refuse every custody it is handed, the driver, a transport alone and the custody
+    /// of a refused connect among them, as a stop that is not proven.
     unproven: bool,
     /// Runs where [`incarnate`] takes a bring-up that ended short of `Live`, ahead of its fallback.
     short: Box<dyn FnMut()>,
@@ -284,6 +411,8 @@ struct Drive<'d> {
     /// The calls of `park` one view period takes: each call but the last of a period returns that the period
     /// goes on.
     park_calls: u32,
+    /// The harness sets the stop flag when the park's view-period count equals `park_periods`.
+    park_periods: u32,
     /// How long the incarnation waits for the agent's take of its `Starting` status ([`Announce::taken_us`]).
     taken_us: u64,
     /// Makes the caller's lookup of a host's instance unwind.
@@ -293,6 +422,9 @@ struct Drive<'d> {
     /// Sets the stop flag inside this call of `park`, counted from one. A call that ends a view period stores
     /// the flag again behind it, as every such call does, so a case names a call inside a period.
     stops_in_park: Option<u32>,
+    /// Makes each call of `park` store the stop flag and answer at once that its period passed, as the park of
+    /// a caller that holds no process parked does, in place of the stop at the end of period `park_periods`.
+    halts_in_park: bool,
     /// Gives the attachment a physical clock whose one reading is untrusted, so the bring-up holds on a clock
     /// refusal.
     untrusted: bool,
@@ -304,6 +436,8 @@ struct Drive<'d> {
     opens_refuse: Option<Refusing>,
     /// The run the incarnation is announced with.
     run: Run,
+    /// The volume's recovery status that the caller hands the incarnation ([`Composition::recovery`]).
+    recovery: RecoveryStatus,
     /// The holder of the incarnation's inputs, whose volume the open line names.
     holder: Holder,
     /// Gives the open writer one whole line of another tag ahead of the incarnation, so the stream holds a
@@ -311,10 +445,43 @@ struct Drive<'d> {
     beside: bool,
     /// The caller's vetting step.
     vet: Vet,
+    /// The caller's intake of a restart's request to retire: what it answers a request it is handed. A plain
+    /// drive's refuses, as a caller with no supervisor behind it does.
+    intake: Box<dyn FnMut(Retiring) -> bool>,
     /// The tenure's serving clock.
     clock: Box<dyn ServingClock>,
     /// The exit label of the volume's last end that the run is started with ([`Announce::ended`]).
     ended: Option<Label>,
+    unsettled: bool,
+    /// The clock a standby role's wait reads its nominations against ([`Composition::witness_us`]).
+    witness_us: Box<dyn FnMut() -> u64>,
+    /// The detector window a standby role's wait is told ([`Composition::window_us`]): two status periods in a
+    /// plain drive, so the wait bounds each call of the park by one status period, as a park does. The harness
+    /// holds each call of the park to the bound this window gives, so a drive of a role that parks leaves it.
+    window_us: u64,
+    /// The step that persists the local record of a standby role's enrollment ([`Composition::persist`]).
+    persist: Box<dyn FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>>,
+    storage: fn() -> Storage<TestPlatform>,
+    keyed: Option<(Keys<'d>, [u8; KEY_LEN])>,
+    attached: Box<dyn FnMut() -> bool>,
+    /// The code with which the arena's platform refuses `lock_program`.
+    unlocked: Option<OsCode>,
+    /// The attach error of an install that refused on the attached driver: the connect hands the driver back
+    /// unready with it, in place of a connected pair.
+    unready: Option<SpdkAttachError>,
+    /// Makes the caller's stop prove the stop of a fencer's table that still owns a command, where it refuses
+    /// such a table otherwise.
+    stops_table: bool,
+    /// The host-local records the incarnation reads and writes, in the place of the world's own: a case of a
+    /// volume's next incarnation gives the record its first start persisted. `None` in a plain drive.
+    records: Option<fresh_tests::Records>,
+    /// The faults the device clock of a world with no medium of its own gives the commands it sees, in their
+    /// order. None in a plain drive.
+    faults: Vec<Option<Fault>>,
+    /// When `word` is `Some`, the harness uses it as the incarnation's stop word.
+    word: Option<&'d AtomicBool>,
+    /// When `arena` is `Some`, the incarnation's device and table take their buffers from it.
+    arena: Option<&'d BufferArena<TestPlatform>>,
 }
 
 /// A whole line of another tag than the open line's, as another writer of the same stream gives beside an open.
@@ -356,13 +523,17 @@ impl Drive<'_> {
             stopping: Box::new(|| {}),
             closing: Box::new(|| {}),
             refused: None,
+            connect_us: 0,
             closed: false,
+            issued: false,
             crowded: false,
             patience_us: u64::MAX,
             window: None,
+            request_us: Some(1),
             drain: Box::new(|_, _| {}),
             reading: Box::new(|_, _, _| {}),
             serving: linked(),
+            budget: 1 << 26,
             log: MemLog::default(),
             unproven: false,
             short: Box::new(|| {}),
@@ -370,24 +541,42 @@ impl Drive<'_> {
             stop_at_connect: false,
             park: Box::leak(Box::new(|| {})),
             park_calls: 1,
+            park_periods: 2,
             taken_us: 0,
             lookup_unwinds: false,
             tries: 1,
             stops_in_park: None,
+            halts_in_park: false,
             untrusted: false,
             twice: false,
             opens_refuse: None,
             run: run(2),
+            recovery: RecoveryStatus::NO_ATTEMPT,
             holder: *inputs().holder(),
             beside: false,
             vet: Box::new(admitted),
+            intake: Box::new(|_| false),
             clock: Box::new(ZeroClock),
             ended: None,
+            unsettled: false,
+            witness_us: Box::new(|| 0),
+            window_us: 2 * STATUS_US,
+            persist: Box::new(|_| panic!("an enrolled standby persists no local record")),
+            storage: || storage(1),
+            keyed: None,
+            attached: Box::new(|| true),
+            unlocked: None,
+            unready: None,
+            stops_table: false,
+            records: None,
+            faults: Vec::new(),
+            word: None,
+            arena: None,
         }
     }
 }
 
-/// What one incarnation left: its end, `None` for a role that waits, with `()` for a transport that came back; the
+/// What one incarnation left: its end, with `()` for a transport that came back; the
 /// open its caller was told of; the calls of its caller's closures and the points it passed, in order (`told` for
 /// the open's outcome, `turn` for a serving turn, `stop` for the caller's stop, `lane` for the lane's end, `park`
 /// for a park period, `short` and `handed` for a bring-up that ended short and a final status handed over); what
@@ -404,11 +593,13 @@ struct Ran {
     order: Vec<&'static str>,
     status: RecoveryStatus,
     recorder: Recorder,
+    /// The store requests the incarnation issued ahead of the caller's stop, in order; `recorder` holds the
+    /// requests behind it. Empty where no stop ran.
+    before_stop: Vec<Request>,
     /// What the caller's stop was handed, `None` where no stop ran.
     custody: Option<Handed>,
     /// `readings` counts calls to the turn clock `now`.
     readings: u32,
-    waits: Option<Role>,
     /// What the tenure's record writer and the bring-up's sink took.
     lines: (Vec<u8>, Vec<u8>),
     /// The bytes the incarnation's open writer took.
@@ -425,6 +616,24 @@ struct Ran {
     soured: usize,
     /// For each serving turn whose duties returned an exit, the events that stood at the point of that exit.
     duty_ends: Vec<usize>,
+    charged: usize,
+    client: Option<(SessionState, Option<Fetched>)>,
+    /// The first two fields count `lock_program` calls on the arena's platform as of the first turn-clock
+    /// reading and the incarnation's end, respectively. The third is true where the first such call follows
+    /// the arena's last map or populate call.
+    locks: (usize, usize, bool),
+}
+
+const ADMIN_LIMIT_US: u64 = 30_000_000;
+/// Where the step clock of a drive with a `connect_us` starts, so a wait differs from a reading.
+const STEPS_BASE_US: u64 = 1 << 40;
+
+struct StepsAhead<'c>(&'c dyn ServingClock, &'c Cell<u64>);
+
+impl ServingClock for StepsAhead<'_> {
+    fn now_us(&self) -> Option<u64> {
+        Some(self.0.now_us()? + self.1.get())
+    }
 }
 
 /// The custody a caller's stop was handed.
@@ -436,6 +645,8 @@ enum Handed {
     Volume(Option<QuiesceProgress>, usize),
     Owner,
     Transport,
+    /// The transport alone, in the custody that says the connect ran and returned an attach error.
+    Refused,
     /// What a release that unwound left: whether the transport came with it, and the driver calls the device had
     /// counted at the stop.
     Unwound(bool, usize),
@@ -588,13 +799,34 @@ where
 }
 
 /// One incarnation over `world` that publishes to `link`, through [`incarnate`], with the recovery helpers and
-/// the store lane inline. The caller's stop takes a driver, or a transport alone, as stopped and refuses every
-/// other custody; where the case sets `unproven` it refuses every custody. Every incarnation that ended is
-/// held to [`paired`]; a role that waits has no end and is not. Every run, a role that waits among them, is
+/// the store lane inline. The caller's stop takes a driver, a transport alone or the custody of a refused connect
+/// as stopped and refuses every
+/// other custody but a fencer's table where the case sets `stops_table`, which it stops itself; where the case
+/// sets `unproven` it refuses every custody but that table. Every incarnation that ended is
+/// held to [`paired`]. Every run is
 /// held to [`one_line`] unless its case planted a second write of the open's line. The rule reads what the
 /// driver offered, so it holds a run over a writer that refuses as well; what such a writer took is its case's
 /// to hold.
+fn built_then_locked(arena: &BufferArena<TestPlatform>) -> bool {
+    let calls = arena.platform().log().all();
+    let built = calls
+        .iter()
+        .rposition(|call| matches!(call.op, Op::Map | Op::MapHuge(_) | Op::Populate));
+    let locked = calls.iter().position(|call| call.op == Op::LockProgram);
+    built.is_some() && locked > built
+}
+
 fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
+    let volume = (drive.storage)();
+    incarnation_over(world, link, drive, &volume)
+}
+
+fn incarnation_over(
+    world: &World,
+    link: &Link,
+    drive: Drive<'_>,
+    volume: &Storage<TestPlatform>,
+) -> Ran {
     let Drive {
         exit,
         halted,
@@ -608,13 +840,17 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         mut stopping,
         mut closing,
         refused,
+        connect_us,
         closed,
+        issued,
         crowded,
         patience_us,
         window,
+        request_us,
         mut drain,
         mut reading,
         serving,
+        budget,
         log,
         unproven,
         mut short,
@@ -622,43 +858,116 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         stop_at_connect,
         park,
         park_calls,
+        park_periods,
         taken_us,
         lookup_unwinds,
         tries,
         stops_in_park,
+        halts_in_park,
         untrusted,
         twice,
         opens_refuse,
         run: announced,
+        recovery,
         holder,
         beside,
         vet,
+        intake,
         clock,
         ended,
+        unsettled,
+        mut witness_us,
+        window_us,
+        mut persist,
+        storage: _,
+        keyed,
+        mut attached,
+        unlocked,
+        unready,
+        stops_table,
+        records,
+        faults,
+        word,
+        arena: lent,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
-    let arena = arena_with(16, 9);
+    let own;
+    let arena = match lent {
+        Some(lent) => lent,
+        None => {
+            own = arena_with(16, 9);
+            &own
+        }
+    };
+    if let Some(code) = unlocked {
+        arena.platform().fail_at(Fail {
+            op: Op::LockProgram,
+            ordinal: 1,
+            code,
+            region: None,
+        });
+    }
+    let locks = || arena.platform().log().calls(Op::LockProgram).len();
+    let locked_early = Cell::new(0);
     let steps: Box<dyn ServingClock> = match world.media {
         Some(_) => Box::new(Ticking::default()),
-        None => Box::new(Driving::new(&control, [])),
+        None => Box::new(Driving::new(&control, faults)),
     };
-    let recorder = Recorder::new(&world.store);
+    let ahead = Cell::new(if connect_us == 0 { 0 } else { STEPS_BASE_US });
+    let steps = StepsAhead(&*steps, &ahead);
+    let mut recorder = Recorder::new(&world.store);
+    recorder.request_us = request_us;
     let client = Client::open(recorder.clone(), log).unwrap();
-    let (mut local, mut plane) = (world.local(), fresh_tests::plane());
-    let (mut refusals, mut status) = (Refusals::default(), RecoveryStatus::NO_ATTEMPT);
-    let volume = storage(1);
+    let local = records.unwrap_or_else(|| world.local());
+    let (mut local, mut plane) = (local, fresh_tests::plane_of(&holder));
+    let (mut refusals, mut status) = (Refusals::default(), recovery);
+    let recorded = (world.store.0.borrow())
+        .current(&Key::Volume(holder.volume))
+        .cloned();
+    let recorded = recorded.and_then(|item| {
+        <VolumeRecord as crate::failover::records::Record>::decode(&item.value)
+            .ok()?
+            .enrolled(holder.host)
+    });
+    let owned = (world.store.0.borrow())
+        .current(&Key::Shard(shard()))
+        .and_then(|item| {
+            <ShardRecord as crate::failover::records::Record>::decode(&item.value).ok()
+        })
+        .is_some_and(|record| record.owner == holder.host);
+    if let Some(pair) = recorded.filter(|_| !owned) {
+        status.settle(pair, crate::failover::report::Barrier::Settled);
+    }
     if closed {
         volume.close();
     }
+    let _facade = issued.then(|| volume.issue_cache());
     let _readers: Vec<_> = match crowded {
         true => std::iter::from_fn(|| volume.register().ok()).collect(),
         false => Vec::new(),
     };
     let wire = Wire::new();
     let receive = wire.pool();
-    let mut budget = EngineBudget::new(1 << 26);
-    let stop = AtomicBool::new(false);
+    let client_wire = Wire::new();
+    let client_pool = client_wire.pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).expect("the release board");
+    let (endpoint, outside) = match keyed {
+        None => (endpoint(&wire, &receive), None),
+        Some((keys, held)) => {
+            let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
+            let client = keyed_client(0, &held, &client_pool, &releases, client_end);
+            let endpoint = Endpoint {
+                keys,
+                ..endpoint_on(&wire, &receive, owner_end)
+            };
+            (endpoint, Some((RefCell::new(client), net)))
+        }
+    };
+    let (asked, fetched, client_end) = (Cell::new(None), RefCell::new(Vec::new()), Cell::new(None));
+    let mut budget = EngineBudget::new(budget);
+    let own = AtomicBool::new(false);
+    let stop = word.unwrap_or(&own);
     let events = Rc::new(RefCell::new(Vec::new()));
     let order = Rc::new(RefCell::new(Vec::new()));
     let (mut record, mut sink) = (Traced::new("record", &order), Traced::new("sink", &order));
@@ -680,19 +989,29 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let fixed = inputs();
     let bounds = window.map_or(fixed.bounds(), |window| bounds_with(limits(), window, 0));
     let inputs = Inputs::new(fixed.shard(), holder, bounds, limits(), 4).expect("the inputs");
-    let unbound = move |_| {
+    let resolves = world.standby;
+    let unbound = move |host| {
         if lookup_unwinds {
             std::panic::resume_unwind(Box::new("the lookup unwound"));
         }
-        None
+        resolves.then(|| instance_of(host))
     };
-    let halting = &stop;
+    let halting = stop;
+    let waited = &ahead;
     let connect = move || {
         connecting();
         halting.store(stop_at_connect, Ordering::Release);
-        match refused {
-            Some(error) => Err(ConnectError::Attach(error)),
-            None => Ok((disk, pair)),
+        waited.set(waited.get() + connect_us);
+        let late = (connect_us >= ADMIN_LIMIT_US).then_some(SpdkAttachError::HostIdUnconfirmed(
+            crate::storage::HostIdFailure::Timeout,
+        ));
+        match (refused, unready.or(late)) {
+            (Some(error), _) => Err(ConnectError::Attach(error)),
+            (None, Some(error)) => {
+                let install = crate::storage::device::connect::Unready::Install(error);
+                Err(ConnectError::Unready(Box::new(disk), install))
+            }
+            (None, None) => Ok((disk, pair)),
         }
     };
     let incarnation = Composition {
@@ -700,6 +1019,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             link,
             run: announced,
             ended,
+            unsettled,
             tries: NonZeroU32::new(tries).expect("a try"),
             taken_us,
         },
@@ -708,27 +1028,34 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         execution: Execution::new([0; EXECUTION]),
         client,
         local: &mut local,
+        state: std::path::Path::new("/srv/state"),
         plane: &mut plane,
         refusals: &mut refusals,
         device: Device {
             connect,
-            arena: &arena,
-            clock: &*steps,
+            arena,
+            clock: &steps,
+            single: None,
         },
         clock,
         recovery: &mut status,
         attachment: Attachment {
             clock: physical,
-            ..attachment(&volume)
+            ..attachment(volume)
         },
-        endpoint: endpoint(&wire, &receive),
+        endpoint,
         budget: &mut budget,
         serving,
-        stop: &stop,
+        stop,
+        witness_us: &mut *witness_us,
+        window_us,
+        persist: &mut *persist,
+        attached: &mut *attached,
         record: &mut record,
         sink: &mut sink,
         opens: &mut opens,
         patience_us,
+        time: &Source::INITIAL,
     };
     let opened = RefCell::new(None);
     let opening = RefCell::new(Vec::new());
@@ -756,21 +1083,29 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     super::AT.with(|at| *at.borrow_mut() = Some(Box::new(planted)));
     super::TWICE.set(twice);
     let _planted = Planted;
-    // A park that outlasts its second period ends at the stop. The driver bounds each call by a status period.
+    // The driver limits each `park` call to one status period.
+    // A standby's wait bounds each call of its view period by half the window the drive tells it
+    // and by one microsecond at the least, which is a status period under a plain drive's window.
+    let bound = STATUS_US.min(window_us / 2).max(1);
     let (periods, calls) = (Cell::new(0), Cell::new(0_u32));
     let parking = |bound_us: u64| {
-        assert_eq!(bound_us, STATUS_US);
+        assert_eq!(bound_us, bound);
         note("park");
         park();
         calls.set(calls.get() + 1);
+        assert!(calls.get() < 1_000, "the park or the wait never ended");
         if stops_in_park == Some(calls.get()) {
             stop.store(true, Ordering::Release);
+        }
+        if halts_in_park {
+            stop.store(true, Ordering::Release);
+            return true;
         }
         if calls.get() % park_calls != 0 {
             return false;
         }
         periods.set(periods.get() + 1);
-        stop.store(periods.get() == 2, Ordering::Release);
+        stop.store(periods.get() == park_periods, Ordering::Release);
         true
     };
     let sours = Arc::clone(&soured);
@@ -778,7 +1113,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         opening.borrow_mut().push("start");
         order.borrow_mut().push("start");
         started();
-        let mut inline = || Lane::inline(client.take().expect("the client"), &volume);
+        let mut inline = || Lane::inline(client.take().expect("the client"), volume);
         match start {
             Start::Starts => Ok(inline()),
             Start::Fails => Err(std::io::Error::from(std::io::ErrorKind::WouldBlock)),
@@ -806,6 +1141,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
                     volume,
                     shard,
                     sent_at,
+                    paired: false,
                 };
                 assert!(lane.submit(view).is_ok(), "the lane takes one view");
                 Ok(lane)
@@ -824,27 +1160,34 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     };
     let behind = recorder.clone();
     let custody = Cell::new(None);
+    let before_stop = RefCell::new(Vec::new());
     let device = control.clone();
     let stopped = |held| {
         note("stop");
         stopping();
         // The recorder then holds the requests issued behind the stop alone.
-        drop(behind.take());
+        *before_stop.borrow_mut() = behind.take();
         custody.set(Some(match &held {
             Held::Driver { .. } => Handed::Driver,
             Held::Table { .. } => Handed::Table,
             Held::Volume { kept, .. } => Handed::Volume(kept.1, device.driver_calls()),
             Held::Owner(_) => Handed::Owner,
             Held::Transport(_) => Handed::Transport,
+            Held::Refused(_) => Handed::Refused,
             Held::Unwound(transport) => Handed::Unwound(transport.is_some(), device.driver_calls()),
         }));
         match held {
-            Held::Driver { .. } | Held::Transport(_) if !unproven => Ok(()),
+            Held::Table { table, .. } if stops_table => {
+                drop(crate::host::fencer_tests::stop(table, &device));
+                Ok(())
+            }
+            Held::Driver { .. } | Held::Transport(_) | Held::Refused(_) if !unproven => Ok(()),
             Held::Driver { .. }
             | Held::Table { .. }
             | Held::Volume { .. }
             | Held::Owner(_)
             | Held::Transport(_)
+            | Held::Refused(_)
             | Held::Unwound(_) => Err(()),
         }
     };
@@ -859,6 +1202,30 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             turned.set(turned.get() + 1);
             let ran_on = turned.get() == 100_000;
             let never = ran_on.then(|| Exit::Fault("the tenure never ended".to_owned()));
+            if let Some((client, _)) = &outside {
+                let mut client = client.borrow_mut();
+                let get = match (client.state(), asked.get()) {
+                    (SessionState::Idle, _) => {
+                        client.session(now);
+                        return never;
+                    }
+                    (SessionState::Opening, _) => return never,
+                    (SessionState::Active, None) => {
+                        let get = client.get(object_key(1), 1 << 16, 1 << 20, now, 30_000_000);
+                        asked.set(Some(get.expect("an admitted GET")));
+                        return never;
+                    }
+                    (SessionState::Active | SessionState::Failed, get) => get,
+                };
+                if let Some(get) = get {
+                    collect(&mut client, get, &mut fetched.borrow_mut());
+                }
+                let outcome = get.map(|get| client.outcome(get));
+                if outcome == Some(None) {
+                    return never;
+                }
+                client_end.set(Some((client.state(), outcome.flatten())));
+            }
             if entered && owner.report_entry(now, &duties.observed()).is_none() {
                 return never;
             }
@@ -889,8 +1256,11 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         let (short, drained) = (Rc::clone(&events), Cell::new(0_u32));
         let now = || {
             readings += 1;
+            if readings == 1 {
+                locked_early.set(locks());
+            }
             order.borrow_mut().push("clock");
-            reading(readings, &control, &stop);
+            reading(readings, &control, stop);
             if over.take() {
                 closing();
             }
@@ -903,38 +1273,39 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
                 drained.set(drained.get() + 1);
                 drain(&control, drained.get());
             }
-            ticks()
+            let at = ticks();
+            if let Some((client, net)) = &outside {
+                net.borrow_mut().advance(at / 100);
+                client.borrow_mut().poll(at);
+            }
+            at
         };
         incarnate(
             gates,
             incarnation,
             now,
-            (vet, lane, told),
+            (vet, lane, told, intake),
             hook,
             stopped,
             parking,
         )
     });
-    let mut waits = None;
-    let ending = match incarnated {
-        Incarnated::Ended(ending) => Some(Ending {
-            exit: ending.exit,
-            left: ending.left,
-            open: ending.open,
-            refusal: ending.refusal,
-            fallback: ending.fallback,
-            unpublished: ending.unpublished,
-            stopped: match ending.stopped {
-                Stopped::Custody(stopped) => Stopped::Custody(stopped),
-                Stopped::Nothing(_) => Stopped::Nothing(()),
-            },
-            client: ending.client,
-        }),
-        Incarnated::Waits { role, .. } => {
-            waits = Some(role);
-            None
-        }
-    };
+    let ending = Some(Ending {
+        exit: incarnated.exit,
+        role: incarnated.role,
+        left: incarnated.left,
+        open: incarnated.open,
+        refusal: incarnated.refusal,
+        fallback: incarnated.fallback,
+        unpublished: incarnated.unpublished,
+        stopped: match incarnated.stopped {
+            Stopped::Custody(stopped) => Stopped::Custody(stopped),
+            Stopped::Nothing(_) => Stopped::Nothing(()),
+        },
+        client: incarnated.client,
+        unreceived: incarnated.unreceived,
+        counted: incarnated.counted,
+    });
     let events = events.take();
     if let Some(ending) = &ending {
         let short = events.contains(&"short");
@@ -952,9 +1323,9 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         order: order.take(),
         status,
         recorder,
+        before_stop: before_stop.into_inner(),
         custody: custody.get(),
         readings,
-        waits,
         lines: (record.bytes, sink.bytes),
         opens: opens.bytes,
         offered: opens.offered,
@@ -963,6 +1334,9 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         volume: inputs.holder().volume,
         soured: soured.load(Ordering::SeqCst),
         duty_ends: duty_ends.take(),
+        charged: budget.used(),
+        client: client_end.take(),
+        locks: (locked_early.get(), locks(), built_then_locked(arena)),
     };
     if !twice {
         assert_eq!(one_line(&ran), Ok(()), "{:?}", ran.order);
@@ -998,7 +1372,12 @@ fn serving_periods_that_pass_the_window_of_the_inputs_bounds_start_no_incarnatio
         volume: VolumeId::new("vol-0c").expect("a volume"),
         ..fixture
     };
-    for (window, holder) in [(Some(sum), other), (None, fixture)] {
+    let [(_, (short, _), _), ..] = refused_serving();
+    for (window, holder, bounds) in [
+        (Some(sum), other, linked().bounds),
+        (Some(sum), other, short.bounds),
+        (None, fixture, linked().bounds),
+    ] {
         let (world, link) = (World::warm(false), Link::default());
         let connected = Rc::new(Cell::new(false));
         let connecting = Rc::clone(&connected);
@@ -1007,6 +1386,7 @@ fn serving_periods_that_pass_the_window_of_the_inputs_bounds_start_no_incarnatio
             holder,
             serving: Serving {
                 periods,
+                bounds,
                 ..linked()
             },
             connecting: Box::new(move || connecting.set(true)),
@@ -1042,6 +1422,350 @@ fn serving_periods_that_pass_the_window_of_the_inputs_bounds_start_no_incarnatio
         assert!(!connected.get(), "no connect");
         assert!(ending.client.is_some(), "the client returns");
         assert_eq!(ran.status, RecoveryStatus::NO_ATTEMPT);
+    }
+}
+
+#[test]
+fn a_store_whose_request_can_outlast_the_periods_store_deadline_starts_no_incarnation() {
+    let stated = linked().periods.store_deadline_us();
+    let told = |ran: &Ran| {
+        let lines = std::str::from_utf8(&ran.opens)
+            .expect("the lines are text")
+            .lines();
+        lines.map(str::to_owned).collect::<Vec<_>>()
+    };
+    for (request_us, serves) in [
+        (Some(stated), true),
+        (Some(stated + 1), false),
+        (None, true),
+    ] {
+        let (world, link) = (World::warm(false), Link::default());
+        let connected = Rc::new(Cell::new(false));
+        let connecting = Rc::clone(&connected);
+        let ran = incarnation(
+            &world,
+            &link,
+            Drive {
+                request_us,
+                connecting: Box::new(move || connecting.set(true)),
+                ..Drive::plain()
+            },
+        );
+        let lines = told(&ran);
+        let unstated = format!(
+            "store states no longest request, so its store_deadline_us rests on the deployment's word: \
+             volume={} incarnation=3 store_deadline_us={stated}",
+            inputs().holder().volume.as_str()
+        );
+        assert_eq!(
+            lines.iter().filter(|line| **line == unstated).count(),
+            usize::from(request_us.is_none()),
+            "{request_us:?}: {lines:?}"
+        );
+        let ending = ran.ending.expect("an owner role ends its incarnation");
+        assert_eq!(connected.get(), serves, "{request_us:?}");
+        if serves {
+            assert_eq!(ending.exit, Exit::Stopped, "{request_us:?}");
+            continue;
+        }
+        let fault = Exit::Fault(format!(
+            "incarnation: a store request can outlast the periods' store deadline: request_us={} \
+             store_deadline_us={stated}",
+            stated + 1
+        ));
+        assert_eq!(ending.open, Opening::Refused(Cause::Exit(fault.clone())));
+        assert_eq!((ending.exit, ending.left), (fault, None));
+        let requests = ran.recorder.take();
+        assert!(requests.is_empty(), "no store request: {requests:?}");
+        assert_eq!(link.status.take(), None, "no Starting status");
+        assert!(ending.client.is_some(), "the client returns");
+    }
+}
+
+fn named(record: &ShardRecord) -> (Host, Option<Host>, ShardGeneration, u32) {
+    let ShardRecord {
+        owner,
+        standby,
+        generation,
+        attempts,
+        ..
+    } = *record;
+    (owner, standby, generation, attempts)
+}
+
+type Stored = fn() -> Storage<TestPlatform>;
+
+fn under(change: fn(&mut crate::storage::checkpoint::SuffixBounds)) -> Serving {
+    let mut bounds = crate::host::lane::tests::bounds();
+    change(&mut bounds);
+    Serving { bounds, ..linked() }
+}
+
+fn role_worlds() -> [(&'static str, World); 3] {
+    let unnamed = World::warm(false);
+    rewrite(&unnamed.store, |record| ShardRecord {
+        owner: c_host(),
+        standby: None,
+        ..record
+    });
+    [
+        ("fresh", World::fresh()),
+        ("retired", World::retired()),
+        ("unnamed", unnamed),
+    ]
+}
+
+fn shard_of(world: &World) -> ShardRecord {
+    match world.media {
+        Some(_) => shard_now(&world.store),
+        None => fresh_tests::shard_now(&world.store),
+    }
+}
+
+#[test]
+fn suffix_bounds_refused_from_the_inputs_alone_start_no_incarnation_of_a_fresh_a_retired_or_an_unnamed_role()
+ {
+    type Row = (
+        &'static str,
+        fn(&mut crate::storage::checkpoint::SuffixBounds),
+    );
+    let rows: [Row; 3] = [
+        ("suffix Margin { margin: 4, span: 5 }", |bounds| {
+            bounds.margin = 4
+        }),
+        ("suffix Step { step: 5, span: 5 }", |bounds| bounds.step = 5),
+        ("suffix Limits", |bounds| bounds.limits.uncertified = 0),
+    ];
+    for (text, change) in rows {
+        for (role, world) in role_worlds() {
+            let case = format!("{role}: {text}");
+            let link = Link::default();
+            let before = shard_of(&world);
+            let connected = Rc::new(Cell::new(false));
+            let connecting = Rc::clone(&connected);
+            let drive = Drive {
+                serving: under(change),
+                connecting: Box::new(move || connecting.set(true)),
+                ..Drive::plain()
+            };
+            let ran = incarnation(&world, &link, drive);
+            let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
+            let ending = ran.ending.expect("refused bounds end the incarnation");
+            let fault = Exit::Fault(text.to_owned());
+            let line = format!(
+                "open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Fault {text}"
+            );
+            assert_eq!(lines, [line], "{case}");
+            assert_eq!(
+                (ending.exit, ending.role, ending.stopped, ending.left),
+                (fault, None, Stopped::Nothing(()), None),
+                "{case}"
+            );
+            assert_eq!(ran.events, ["told"], "{case}: no stop, no lane, no turn");
+            assert_eq!(link.status.take(), None, "{case}: no Starting status");
+            let requests = ran.recorder.take();
+            assert!(requests.is_empty(), "{case}: store requests {requests:?}");
+            assert!(!connected.get(), "{case}: no connect");
+            let issued = commands(&world.registry);
+            assert!(issued.is_empty(), "{case}: reservation commands {issued:?}");
+            assert_eq!(shard_of(&world), before, "{case}: the shard record");
+        }
+    }
+    for (role, world) in role_worlds() {
+        let link = Link::default();
+        let ran = incarnation(&world, &link, Drive::plain());
+        let ended = ran.ending.map(|ending| ending.exit);
+        let (exit, events): (Exit, &[&str]) = match role {
+            "fresh" => (Exit::Stopped, &["told", "turn", "stop", "lane"]),
+            "retired" => (Exit::Retired, &["told", "stop", "park", "park"]),
+            _ => (Exit::Stopped, &["park", "park", "told"]),
+        };
+        assert_eq!(
+            (ended, &ran.events[..]),
+            (Some(exit), events),
+            "{role}: the control"
+        );
+    }
+}
+
+#[test]
+fn suffix_bounds_that_the_volume_s_delta_region_refuses_leave_a_restart_role_to_its_sequence_and_its_serving()
+ {
+    type Change = fn(&mut crate::storage::checkpoint::SuffixBounds, u64);
+    let rows: [(&str, Change); 2] = [
+        ("a step past the region", |bounds, region| {
+            bounds.step = region + 1
+        }),
+        ("a margin at the region", |bounds, region| {
+            bounds.margin = region
+        }),
+    ];
+    let region = 22;
+    assert_eq!(crate::storage::warm_sim::region(), region);
+    for (case, change) in rows {
+        let (world, link) = (World::warm(false), Link::default());
+        let mut bounds = crate::host::lane::tests::bounds();
+        change(&mut bounds, region);
+        assert_eq!(bounds.admitted(), Ok(()), "{case}");
+        assert!(bounds.admitted_over(region).is_err(), "{case}");
+        let before = shard_now(&world.store);
+        let drive = Drive {
+            serving: Serving { bounds, ..linked() },
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        assert!(
+            matches!(ending.open, Opening::Warm(..)),
+            "{case}: {:?}",
+            ending.open
+        );
+        assert_eq!(ending.exit, Exit::Stopped, "{case}");
+        assert_eq!(ran.events, ["told", "turn", "stop", "lane"], "{case}");
+        let after = shard_now(&world.store);
+        assert_eq!(after.attempts, before.attempts + 1, "{case}");
+        assert_eq!(
+            after.ancestry, before.ancestry,
+            "{case}: a suffix of the tenure is recorded"
+        );
+    }
+}
+
+fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 11] {
+    let plain: Stored = || storage(1);
+    let captured = |change: fn(&mut CaptureConfig, &mut EngineBudget)| {
+        let mut serving = capturing();
+        let (config, headroom, _) = serving
+            .capture
+            .as_mut()
+            .expect("the capture builder's inputs");
+        change(config, headroom);
+        serving
+    };
+    [
+        (
+            "suffix Margin { margin: 4, span: 5 }",
+            (under(|bounds| bounds.margin = 4), plain),
+            under(|bounds| bounds.margin = 5),
+        ),
+        (
+            "suffix Step { step: 5, span: 5 }",
+            (under(|bounds| bounds.step = 5), plain),
+            under(|bounds| bounds.step = 6),
+        ),
+        (
+            "suffix Step { step: 0, span: 5 }",
+            (under(|bounds| bounds.step = 0), plain),
+            under(|bounds| bounds.step = 6),
+        ),
+        (
+            "suffix Limits",
+            (under(|bounds| bounds.limits.queue_blocks = 0), plain),
+            under(|bounds| bounds.limits.queue_blocks = 1),
+        ),
+        (
+            "capture InvalidConfig",
+            (captured(|config, _| config.fast_unit_ns = 0), plain),
+            capturing(),
+        ),
+        (
+            "capture Memory(EngineBudgetExceeded { limit: 67108864, used: 0, requested: 69731568 })",
+            (captured(|config, _| config.extent_words = 1 << 24), plain),
+            capturing(),
+        ),
+        (
+            "capture SequenceArena",
+            (capturing(), crate::storage::warm_sim::sequence_storage),
+            capturing(),
+        ),
+        (
+            "capture SequenceArena",
+            (linked(), crate::storage::warm_sim::sequence_storage),
+            linked(),
+        ),
+        (
+            "capture SideList",
+            (captured(|config, _| config.q_cap = 4095), plain),
+            capturing(),
+        ),
+        (
+            "capture Budget",
+            (
+                captured(|_, headroom| *headroom = EngineBudget::new(0)),
+                plain,
+            ),
+            capturing(),
+        ),
+        (
+            "next start: a request intake with no composition",
+            (
+                Serving {
+                    next_start: None,
+                    ..builder([false, false, true, true])
+                },
+                plain,
+            ),
+            builder([false, false, true, true]),
+        ),
+    ]
+}
+
+#[test]
+fn serving_inputs_refused_from_the_inputs_alone_start_no_incarnation_of_a_restart_role() {
+    use crate::failover::restart::tests::writes;
+    for (text, refused, served) in refused_serving() {
+        let plain = Drive::plain().storage;
+        for ((serving, storage), refuses) in [(refused, true), ((served, plain), false)] {
+            let (world, link) = (World::warm(false), Link::default());
+            let (before, written) = (shard_now(&world.store), writes(&world.store));
+            let connected = Rc::new(Cell::new(false));
+            let connecting = Rc::clone(&connected);
+            let drive = Drive {
+                serving,
+                storage,
+                connecting: Box::new(move || connecting.set(true)),
+                ..Drive::plain()
+            };
+            let ran = incarnation(&world, &link, drive);
+            let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
+            let ending = ran.ending.expect("an owner role ends its incarnation");
+            let (after, issued) = (shard_now(&world.store), commands(&world.registry));
+            if !refuses {
+                assert_eq!(ending.exit, Exit::Stopped, "{text}: the control serves");
+                assert_eq!(ran.events, ["told", "turn", "stop", "lane"], "{text}");
+                assert!(connected.get() && !issued.is_empty(), "{text}: {issued:?}");
+                let bumped = ShardRecord {
+                    attempts: before.attempts + 1,
+                    ..before
+                };
+                assert_eq!(named(&after), named(&bumped), "{text}: the control bumps");
+                continue;
+            }
+            assert_eq!(named(&after), named(&before), "{text}: the shard record");
+            assert_eq!(after, before, "{text}: the shard record");
+            assert_eq!(writes(&world.store), written, "{text}: no store write");
+            assert!(issued.is_empty(), "{text}: reservation commands {issued:?}");
+            let fault = Exit::Fault(text.to_owned());
+            let line = format!(
+                "open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Fault {text}"
+            );
+            assert_eq!(lines, [line]);
+            assert_eq!(ending.open, Opening::Refused(Cause::Exit(fault.clone())));
+            assert_eq!(ran.opened, Some(ending.open));
+            assert_eq!(
+                (ending.exit, ending.stopped, ending.left),
+                (fault, Stopped::Nothing(()), None),
+                "{text}"
+            );
+            assert_eq!(ran.events, ["told"], "{text}: no stop, no lane, no turn");
+            assert!(ran.opening.is_empty(), "{text}: the lane did not start");
+            assert_eq!(link.status.take(), None, "{text}: no Starting status");
+            let requests = ran.recorder.take();
+            assert!(requests.is_empty(), "{text}: store requests {requests:?}");
+            assert!(!connected.get(), "{text}: no connect");
+            assert!(ending.client.is_some(), "{text}: the client returns");
+            assert_eq!(ran.status, RecoveryStatus::NO_ATTEMPT, "{text}");
+        }
     }
 }
 
@@ -1088,6 +1812,60 @@ fn a_restart_role_runs_to_a_stopped_exit_through_a_warm_open() {
     assert!(ending.unpublished.is_none() && ending.client.is_some());
     let recovery = ran.status.recovery(0);
     assert_eq!(recovery.attempts, Some(1), "{recovery:?}");
+}
+
+#[test]
+fn an_end_of_another_host_s_attach_refuses_the_owner_s_bump_and_the_next_run_opens_warm() {
+    let world = World::warm(false);
+    rewrite_volume(&world.store, |held| {
+        held.push(EventKind::Attach, b_host(), ERA).unwrap();
+        held.events.last_mut().unwrap().instance = Some(instance_of(b_host()));
+    });
+    let read = shard_now(&world.store);
+    let store = world.store.clone();
+    let ending_b = move || {
+        let client = Client::open(AsReconciler(store.clone()), MemLog::default()).unwrap();
+        let (seq, _) = volume_now(&store).latest(b_host()).unwrap();
+        let gate = StandbyGate::qualified();
+        let ended = Reconciler::new(client).end_attach(&gate, shard(), read.active, b_host(), seq);
+        assert_eq!(ended.map(|ended| ended.named()), Ok(false));
+    };
+    let link = Link::default();
+    let drive = Drive {
+        connecting: Box::new(ending_b),
+        ..Drive::plain()
+    };
+    let ending = (incarnation(&world, &link, drive).ending).expect("a restart role");
+    let refused = StoreError::Refused(crate::storage::store::Refusal::Condition);
+    assert_eq!(
+        ending.exit,
+        Exit::Held {
+            recovery: Target::of(&read)
+        }
+    );
+    assert_eq!(
+        ending.open,
+        Opening::Refused(Cause::Restart(restart::Check::Bump(refused)))
+    );
+    assert_eq!(
+        (ending.stopped, ending.left),
+        (Stopped::Custody(Ok(())), None),
+        "no park"
+    );
+    assert_eq!(shard_now(&world.store), read);
+
+    let link = Link::default();
+    let ending = (incarnation(&world, &link, Drive::plain()).ending).expect("a restart role");
+    let Opening::Warm(generation, epoch) = ending.open else {
+        panic!("the next run's open ended {:?}", ending.open);
+    };
+    assert_eq!((generation, epoch.get()), (read.generation, 10));
+    assert_eq!(ending.exit, Exit::Stopped);
+    let expected = ShardRecord {
+        attempts: read.attempts + 1,
+        ..read
+    };
+    assert_eq!(shard_now(&world.store), expected);
 }
 
 /// The fresh arm: an incarnation over a record at `E = 0` runs the fresh first acquisition, formats, and tells
@@ -1168,9 +1946,24 @@ fn a_restart_role_over_a_record_that_names_no_checkpoint_runs_through_a_cold_ope
 type Seen = Rc<RefCell<Vec<(&'static str, Option<Phase>)>>>;
 
 /// `Watched` invokes `first` once, before forwarding the first read of any key to its [`Shared`] store.
-struct Watched {
-    inner: Shared,
-    first: Option<Box<dyn FnOnce()>>,
+pub(crate) struct Watched {
+    pub(crate) inner: Shared,
+    pub(crate) first: Option<Box<dyn FnOnce()>>,
+    pub(crate) slow: Option<Slow>,
+}
+
+pub(crate) struct Slow {
+    pub(crate) now_us: u64,
+    pub(crate) call_us: u64,
+    pub(crate) throttles: u32,
+}
+
+impl Watched {
+    fn called(&mut self) {
+        if let Some(slow) = &mut self.slow {
+            slow.now_us += slow.call_us;
+        }
+    }
 }
 
 impl Store for Watched {
@@ -1178,15 +1971,33 @@ impl Store for Watched {
         if let Some(first) = self.first.take() {
             first();
         }
+        self.called();
         self.inner.read(key)
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.called();
+        if let (Some(slow), Key::Page(_, 1)) = (&mut self.slow, key)
+            && slow.throttles > 0
+        {
+            slow.throttles -= 1;
+            return Outcome::Throttled;
+        }
         self.inner.write(key, write)
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        let slow = self.slow.as_mut()?;
+        slow.now_us += us;
+        Some(slow.now_us)
     }
 
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -1204,6 +2015,8 @@ fn locked(link: &'static Link) -> impl Fn() -> Option<Phase> + Clone {
     move || link.status.hold().map(|status| status.phase)
 }
 
+type Noted = Vec<(&'static str, Option<Phase>)>;
+
 /// `begun` runs [`begin`] for a restart on a warm volume and calls `phase` at the first store read and at connect.
 /// `drive` runs caller code on the incarnation's client before [`begin`].
 fn begun(
@@ -1211,7 +2024,29 @@ fn begun(
     tries: u32,
     phase: impl Fn() -> Option<Phase> + Clone + 'static,
     drive: impl FnOnce(&mut Client<Watched, MemLog>),
-) -> (Vec<(&'static str, Option<Phase>)>, Option<Exit>) {
+) -> (Noted, Option<Exit>) {
+    let (seen, ended, _) = begun_under(&Source::INITIAL, link, tries, phase, drive);
+    (seen, ended.map(|(exit, _)| exit))
+}
+
+fn begun_under(
+    time: &Source<'_>,
+    link: &'static Link,
+    tries: u32,
+    phase: impl Fn() -> Option<Phase> + Clone + 'static,
+    drive: impl FnOnce(&mut Client<Watched, MemLog>),
+) -> (Noted, Option<(Exit, Cause)>, u32) {
+    begun_over(time, link, tries, phase, None, drive)
+}
+
+fn begun_over(
+    time: &Source<'_>,
+    link: &'static Link,
+    tries: u32,
+    phase: impl Fn() -> Option<Phase> + Clone + 'static,
+    slow: Option<Slow>,
+    drive: impl FnOnce(&mut Client<Watched, MemLog>),
+) -> (Noted, Option<(Exit, Cause)>, u32) {
     let world = World::warm(false);
     let seen = Seen::default();
     let (read, at_read) = (Rc::clone(&seen), phase.clone());
@@ -1219,6 +2054,7 @@ fn begun(
     let store = Watched {
         inner: world.store.clone(),
         first: Some(Box::new(noted)),
+        slow,
     };
     let mut client = Client::open(store, MemLog::default()).unwrap();
     drive(&mut client);
@@ -1235,13 +2071,14 @@ fn begun(
         link,
         run: run(2),
         ended: None,
+        unsettled: false,
         tries: NonZeroU32::new(tries).expect("a try"),
         taken_us: 0,
     };
     let unbound = |_| None;
     let reads = Cell::new(0_u32);
     let begun = begin(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &StandbyGate::qualified(), time),
         &announce,
         (
             &inputs(),
@@ -1259,12 +2096,14 @@ fn begun(
             connect,
             arena: &arena,
             clock: &steps,
+            single: None,
         },
         Box::new(ZeroClock),
         (&mut status, || {
             reads.set(reads.get() + 1);
             0
         }),
+        unwaited(),
     );
     let exit = match begun {
         Begun::Tenure { role, .. } => {
@@ -1272,10 +2111,12 @@ fn begun(
             assert_eq!(reads.get(), 1, "a wait of zero reads the turn clock once");
             None
         }
-        Begun::Ended(ended) => Some(ended.exit),
-        Begun::Waits(role) => panic!("the {role:?} role waits"),
+        Begun::Ended(ended) => {
+            let Unbegun { exit, cause, .. } = *ended;
+            Some((exit, cause))
+        }
     };
-    (seen.take(), exit)
+    (seen.take(), exit, reads.get())
 }
 
 /// STARTING-ORDER: the incarnation's `Starting` status, with its run, stands in the cell at its first store read
@@ -1317,6 +2158,25 @@ fn control_a_shard_read_ahead_of_the_starting_status_fails_the_starting_order() 
         Err("Starting precedes recovery"),
         "{seen:?}"
     );
+}
+
+#[test]
+fn a_restart_whose_fence_fenced_a_page_a_status_period_behind_its_begin_publishes_a_recovering_status_and_a_quicker_one_none()
+ {
+    for (call_us, phase) in [(STATUS_US, Phase::Recovering), (1, Phase::Starting)] {
+        let link: &'static Link = Box::leak(Box::default());
+        let slow = Slow {
+            now_us: 0,
+            call_us,
+            throttles: 1,
+        };
+        let (_, ended, _) = begun_over(&Source::INITIAL, link, 1, || None, Some(slow), |_| {});
+        assert_eq!(ended.map(|(exit, _)| exit), None, "calls of {call_us} us");
+        let last = link.status.take().expect("a status");
+        let read = (last.phase, last.run(), last.ended, last.entry);
+        assert_eq!(read, (phase, run(2), None, None), "calls of {call_us} us");
+        assert_eq!(link.status.take(), None, "calls of {call_us} us");
+    }
 }
 
 /// A cell that refuses the `Starting` status on every try ends the incarnation before any store read or connect.
@@ -1399,6 +2259,7 @@ fn the_wait_for_the_agent_s_take_ends_at_the_take_or_after_one_status_period() {
             link: &link,
             run: run(2),
             ended: None,
+            unsettled: false,
             tries: NonZeroU32::MIN,
             taken_us: u64::MAX,
         };
@@ -1418,7 +2279,11 @@ fn the_wait_for_the_agent_s_take_ends_at_the_take_or_after_one_status_period() {
         };
         let unbound = |_| None;
         let begun = begin(
-            &HostGate::qualified(),
+            (
+                &HostGate::qualified(),
+                &StandbyGate::qualified(),
+                &Source::INITIAL,
+            ),
             &announce,
             (
                 &inputs(),
@@ -1436,9 +2301,11 @@ fn the_wait_for_the_agent_s_take_ends_at_the_take_or_after_one_status_period() {
                 connect: move || Ok((disk, own())),
                 arena: &arena,
                 clock: &steps,
+                single: None,
             },
             Box::new(ZeroClock),
             (&mut status, now),
+            unwaited(),
         );
         assert!(matches!(begun, Begun::Tenure { .. }), "{taken_at:?}");
         assert_eq!(
@@ -1793,9 +2660,9 @@ fn a_fencer_that_keeps_a_command_hands_its_table_to_the_caller_s_stop() {
         open_lines(&ran),
         [
             "open volume=vol-0123456789abcdef0 incarnation=3 refused restart::Check::FirstReport \
-          failed=Failed(None)"
+          failed=Failed(None) deadline=passed"
         ],
-        "the open line keeps the check's field behind its code"
+        "the open line keeps the check's field behind its code, and the passed deadline behind both"
     );
     let ending = ran.ending.expect("a restart role runs its sequence");
     assert!(
@@ -1804,7 +2671,8 @@ fn a_fencer_that_keeps_a_command_hands_its_table_to_the_caller_s_stop() {
         ending.exit
     );
     let check = restart::Check::FirstReport(restart::Failed(None));
-    assert_eq!(ending.open, Opening::Refused(Cause::Restart(check)));
+    let late = Cause::Late(Box::new(Cause::Restart(check)));
+    assert_eq!(ending.open, Opening::Refused(late));
     assert_eq!(commands(&world.registry), ["report"]);
     assert_eq!(shard_now(&world.store).attempts, 4, "no bump");
     assert_eq!(ran.custody, Some(Handed::Table));
@@ -1989,6 +2857,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
         link: &link,
         run: run(2),
         ended: None,
+        unsettled: false,
         tries: NonZeroU32::MIN,
         taken_us: 0,
     };
@@ -1999,7 +2868,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
     let mut ticks = turns(&control);
     let (settled, turned) = inline(|| {
         let begun = begin(
-            &gate,
+            (&gate, &StandbyGate::qualified(), &Source::INITIAL),
             &announce,
             (&inputs, &unbound, Execution::new([0; EXECUTION]), admitted),
             Sources {
@@ -2012,14 +2881,17 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
                 connect: move || Ok((disk, own())),
                 arena: &arena,
                 clock: &steps,
+                single: None,
             },
             Box::new(ZeroClock),
             (&mut status, &mut ticks),
+            unwaited(),
         );
         let Begun::Tenure { tenure, .. } = begun else {
             panic!("the restart acquired no tenure");
         };
         let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
+        let given = tenure.warm().map(WarmSource::named);
         let started = start_up(&gate, *tenure, attached, ended, &mut budget, None);
         let Ok(mut owner) = started else {
             panic!("the bring-up's setup refused");
@@ -2042,6 +2914,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
             holder: *inputs.holder(),
             shard: inputs.shard(),
             run: run(2),
+            ended: None,
             status: &link.status,
             recovery: status,
             tries: 1,
@@ -2050,7 +2923,15 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
         let unbrought = ended_short(owner, exit, handover, at);
         let handing = (&link.status, NonZeroU32::MIN);
         let bounded = (&mut ticks, u64::MAX);
-        let settled = settle(&gate, unbrought, &mut client, &mut status, handing, bounded);
+        let settled = settle(
+            &gate,
+            unbrought,
+            &mut client,
+            given,
+            &mut status,
+            handing,
+            bounded,
+        );
         (settled, turned)
     });
     assert!(turned > 1, "the rise took {turned} turns, one a call");
@@ -2143,7 +3024,8 @@ fn a_bring_up_held_on_a_clock_refusal_writes_its_line_to_the_sink_and_nothing_to
             &ending.open,
             Opening::Refused(Cause::Open(OpenReason::Clocked(
                 LoadRefusal::Unrestorable,
-                _
+                _,
+                None
             )))
         ),
         "the load refused on the clock: {:?}",
@@ -2153,11 +3035,13 @@ fn a_bring_up_held_on_a_clock_refusal_writes_its_line_to_the_sink_and_nothing_to
     let calls = ran.order.iter().filter(|entry| traced.contains(entry));
     assert_eq!(
         calls.collect::<Vec<_>>(),
-        [&"sink", &"told"],
-        "the trace holds the sink's one call ahead of the report, and no call of the record writer"
+        [&"sink", &"sink", &"told"],
+        "the trace holds the sink's two calls ahead of the report, and no call of the record writer"
     );
     let (record, sink) = ran.lines;
-    let line = String::from_utf8(sink).expect("the line is text");
+    let lines = String::from_utf8(sink).expect("the lines are text");
+    let (wait, line) = lines.split_once('\n').expect("two lines");
+    assert!(wait.starts_with("line=connect-wait "), "{wait}");
     assert!(
         line.ends_with(" cause=Clock reason=MissingInput sub_reason=Missing\n"),
         "{line}"
@@ -2265,7 +3149,7 @@ fn control_a_held_bring_up_with_no_fall_back_fails_the_pairing_rule() {
     let brought = inline(|| {
         let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
         bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             *tenure,
             attached,
             ended,
@@ -2300,10 +3184,64 @@ fn control_a_held_bring_up_with_no_fall_back_fails_the_pairing_rule() {
 /// of a release that unwound is the phase's own to report. A bring-up held on a refused warm load is settled
 /// here with the pick of its teardown's last shutdown unwinding: the settled bring-up ends [`Rerun::Unwound`]
 /// with what the unwind left and no transport, and keeps the load's refusal as its cause and the outcome of its
-/// one fallback.
+/// one fallback. A bring-up over a root another build formatted ends with a request to retire and the parked
+/// status of that request; settled under the same unwind it ends [`Rerun::Unwound`] too, which does not park,
+/// and hands back no parked status.
 #[test]
 fn settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds() {
-    let (world, link, gate) = (World::warm(true), Link::default(), HostGate::qualified());
+    let foreign = World::warm(false);
+    earlier_format(foreign.media.as_ref().expect("the warm volume's media"));
+    settled_unwound(World::warm(true), false);
+    settled_unwound(foreign, true);
+}
+
+/// What a settlement of a short bring-up left, for a case to read behind the bring-up's frame.
+struct Left {
+    /// The parked status the bring-up built for its request to retire, as [`settle`] received it.
+    built: Option<Status>,
+    exit: Exit,
+    cause: Cause,
+    fallback: Fell,
+    requested: Option<Status>,
+    /// Whether the custody ended [`Held::Unwound`] with no transport.
+    dropped: bool,
+}
+
+/// A restart's bring-up over `world` that ends short, settled with the pick of its teardown's last shutdown
+/// unwinding. `requests` is whether the bring-up ended with the parked status of a request to retire; a
+/// bring-up that did not is one held on a refused warm load.
+fn settled_unwound(world: World, requests: bool) {
+    let left = settled_short(&world, true, |_| ());
+    assert_eq!(
+        left.built.is_some(),
+        requests,
+        "premise: the bring-up's request"
+    );
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Unwound));
+    assert_eq!(left.requested, None, "an exit that does not park");
+    assert!(
+        left.dropped,
+        "the owner held the transport, and the unwind dropped it"
+    );
+    if requests {
+        return;
+    }
+    assert!(
+        matches!(left.fallback, Fell::Back(Fallback::Dropped(_))),
+        "{:?}",
+        left.fallback
+    );
+    let cause = Cause::Open(OpenReason::Caused(
+        LoadRefusal::StaleWrite,
+        LoadCause::Saved,
+    ));
+    assert_eq!(left.cause, cause);
+}
+
+/// A restart's bring-up over `world` that ends short, settled behind `change`, an edit of its public exit. With
+/// `unwinds`, the pick of the teardown's last shutdown unwinds.
+fn settled_short(world: &World, unwinds: bool, change: impl FnOnce(&mut Exit)) -> Left {
+    let (link, gate) = (Link::default(), HostGate::qualified());
     let (disk, control) = world.driver();
     let (arena, steps) = (arena_with(16, 9), Ticking::default());
     let mut status = RecoveryStatus::NO_ATTEMPT;
@@ -2320,10 +3258,11 @@ fn settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds() {
     let mut ticks = turns(&control);
     let handover = crate::host::serve::tests::unread(&link);
     let mut client = Client::open(world.store.clone(), MemLog::default()).unwrap();
-    let settled = inline(|| {
+    inline(|| {
         let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
+        let given = tenure.warm().map(WarmSource::named);
         let brought = bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             *tenure,
             attached,
             ended,
@@ -2332,12 +3271,14 @@ fn settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds() {
             &mut ticks,
             handover,
         );
-        let Err(unbrought) = brought else {
-            panic!("the damaged suffix loaded");
+        let Err(mut unbrought) = brought else {
+            panic!("the bring-up reached Live");
         };
+        let built = unbrought.requested;
+        change(&mut unbrought.exit);
         // The release's first reading is the teardown's first: its close quiesces with one pick, and the pick
         // of the last shutdown's release unwinds.
-        let mut armed = false;
+        let mut armed = !unwinds;
         let now = || {
             if !std::mem::replace(&mut armed, true) {
                 control.unwind_after(1, Some(Unwind::Pick));
@@ -2345,30 +3286,162 @@ fn settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds() {
             ticks()
         };
         let handing = (&link.status, NonZeroU32::MIN);
-        settle(
+        let settled = settle(
             &gate,
             unbrought,
             &mut client,
+            given,
             &mut status,
             handing,
             (now, u64::MAX),
-        )
-    });
-    assert_eq!(settled.exit, Exit::Rerun(Rerun::Unwound));
-    assert!(
-        matches!(settled.held, Held::Unwound(None)),
-        "the owner held the transport, and the unwind dropped it"
-    );
-    assert!(
-        matches!(settled.fallback, Fell::Back(Fallback::Dropped(_))),
-        "{:?}",
-        settled.fallback
-    );
-    let cause = Cause::Open(OpenReason::Caused(
-        LoadRefusal::StaleWrite,
-        LoadCause::Saved,
-    ));
-    assert_eq!(settled.cause, cause);
+        );
+        Left {
+            built,
+            exit: settled.exit,
+            cause: settled.cause,
+            fallback: settled.fallback,
+            requested: settled.requested,
+            dropped: matches!(settled.held, Held::Unwound(None)),
+        }
+    })
+}
+
+/// [`settle`] hands back the parked status of a bring-up's request to retire only for the exit that status
+/// names. A bring-up over a root another build formatted ends with a request to retire at its tenure's
+/// `(g, owner, E)`, the record's behind the restart's bump, and with the parked status of that request. Settled
+/// as it ended, the control, it keeps that status. Settled behind a change of the attempt count of its public
+/// exit alone, it ends with the request at the other `(g, owner, E)` and hands back no parked status: the status
+/// carries the target its own process observed, and a settlement gives it no other.
+#[test]
+fn settle_hands_back_a_request_s_parked_status_only_for_the_exit_that_status_names() {
+    for moved in [false, true] {
+        let foreign = World::warm(false);
+        earlier_format(foreign.media.as_ref().expect("the warm volume's media"));
+        let left = settled_short(&foreign, false, |exit| {
+            let Exit::Retire(target) = exit else {
+                panic!("premise: the bring-up ended {exit:?}");
+            };
+            target.attempts += u32::from(moved);
+        });
+        let target = Target::of(&shard_now(&foreign.store));
+        let built = left.built.expect("premise: the bring-up's request");
+        assert_eq!(
+            (built.phase, built.target),
+            (Phase::Parked, Some(target)),
+            "premise: the parked status names the tenure's target"
+        );
+        let named = Target {
+            attempts: target.attempts + u32::from(moved),
+            ..target
+        };
+        assert_eq!(left.exit, Exit::Retire(named), "moved: {moved}");
+        assert_eq!(left.requested, (!moved).then_some(built), "moved: {moved}");
+    }
+}
+
+/// [`settle`] hands the fallback the checkpoint its caller gave it and none of its own. A stepped caller reads the
+/// checkpoint its tenure's warm source names ahead of the bring-up, as [`incarnate`] does. Behind a bring-up held
+/// on a refused warm load, the settlement that is handed that checkpoint commits its one clear and hands no
+/// status over; the settlement that is handed another checkpoint, and the one that is handed none, is refused
+/// before any store request, the record keeps its checkpoint, the recovery status records no cold fallback, and
+/// the held final status, which the bring-up retained under its verdict of drop, reaches the cell.
+#[test]
+fn settle_hands_the_fallback_the_checkpoint_its_caller_gave_it() {
+    use crate::failover::records::NamedCheckpoint;
+    use crate::failover::retire::Stale;
+    // What the caller hands `settle`, as an edit of the checkpoint its tenure's warm source named.
+    type Handed = fn(NamedCheckpoint) -> Option<NamedCheckpoint>;
+    let rows: [(&str, Handed); 3] = [
+        ("the warm source's checkpoint", Some),
+        ("another slot", |named| {
+            let slot = named.slot + 1;
+            Some(NamedCheckpoint { slot, ..named })
+        }),
+        ("no value", |_| None),
+    ];
+    for (row, handed) in rows {
+        let (world, link, gate) = (World::warm(true), Link::default(), HostGate::qualified());
+        let (disk, control) = world.driver();
+        let (arena, steps) = (arena_with(16, 9), Ticking::default());
+        let mut status = RecoveryStatus::NO_ATTEMPT;
+        let marks = (&mut status, 0);
+        let recovered = (Role::Restart, &world.store, disk, &arena, &steps);
+        let (role, store, disk, arena, steps) = recovered;
+        let recovery = recovered_on(role, store, disk, arena, steps, Box::new(ZeroClock), marks);
+        let Recovery::Tenure(tenure) = recovery else {
+            panic!("the restart acquired no tenure");
+        };
+        let given = tenure.warm().map(WarmSource::named);
+        let named = given.expect("the restart's record names a checkpoint");
+        let handed = handed(named);
+        let (volume, wire) = (storage(1), Wire::new());
+        let receive = wire.pool();
+        let mut budget = EngineBudget::new(1 << 26);
+        let mut ticks = turns(&control);
+        let handover = crate::host::serve::tests::unread(&link);
+        let mut client = Client::open(world.store.clone(), MemLog::default()).unwrap();
+        let asked = || world.store.0.borrow().asked();
+        let (settled, record, at) = inline(|| {
+            let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
+            let brought = bring_up(
+                (&gate, &Source::INITIAL),
+                *tenure,
+                attached,
+                ended,
+                &mut budget,
+                None,
+                &mut ticks,
+                handover,
+            );
+            let Err(unbrought) = brought else {
+                panic!("the damaged suffix loaded");
+            };
+            let record = shard_now(&world.store);
+            let at = asked();
+            let handing = (&link.status, NonZeroU32::MIN);
+            let bounded = (&mut ticks, u64::MAX);
+            let settled = settle(
+                &gate,
+                unbrought,
+                &mut client,
+                handed,
+                &mut status,
+                handing,
+                bounded,
+            );
+            (settled, record, at)
+        });
+        assert!(
+            matches!(settled.exit, Exit::Held { .. }),
+            "{:?}",
+            settled.exit
+        );
+        assert!(settled.unpublished.is_none(), "{row}");
+        let (asked, after) = (asked(), shard_now(&world.store));
+        let handed_over = link.status.take().is_some();
+        // The refusal and the cause of the load over the damaged suffix block, which a committed clear records.
+        let damaged = crate::failover::report::FellBack {
+            refusal: LoadRefusal::StaleWrite,
+            cause: LoadCause::Saved,
+        };
+        if handed == given {
+            assert!(
+                matches!(settled.fallback, Fell::Back(Fallback::Dropped(_))),
+                "settle falls back ahead of the teardown that closes the owner, and a fallback behind that close holds: {:?}",
+                settled.fallback
+            );
+            assert_eq!((asked, after.checkpoint), (at + 1, None), "one clear");
+            assert_eq!(status.fallen_back(), Some(damaged), "the clear's record");
+            assert!(!handed_over, "a committed clear hands no status over");
+        } else {
+            let refused = Fallback::Refused(StoreError::Stale(Stale::Target));
+            assert_eq!(settled.fallback, Fell::Back(refused), "{row}");
+            assert_eq!(asked, at, "{row}: the store received no request");
+            assert_eq!(after, record, "{row}: the record as it stood");
+            assert_eq!(status.fallen_back(), None, "{row}: no cold fallback");
+            assert!(handed_over, "{row}: the held final status reaches the cell");
+        }
+    }
 }
 
 /// The inputs of the builders `mask` names, in the order capture policy, roll cap, request intake and status
@@ -2387,16 +3460,29 @@ fn builder(mask: [bool; 4]) -> Serving {
         extent_words: 1 << 12,
     };
     let cap = Deadline::new(1 << 50).unwrap();
+    let composed = (mask[1] || mask[2]).then(|| {
+        let composition = crate::storage::next_start_fixture::Composition::fixture((4, 9), 1 << 25);
+        Box::new(Fixed(composition)) as Box<dyn crate::host::duties::Composes>
+    });
     Serving {
-        capture: mask[0].then(|| (capture, EngineBudget::unlimited())),
-        roll: mask[1].then_some(cap),
+        capture: mask[0].then(|| (capture, EngineBudget::unlimited(), ONE_UNIT)),
+        roll: mask[1].then_some((cap, 0)),
         requests: mask[2].then(|| (RequestKey::derive(&[0x42; 32]), cap)),
         status_us: mask[3].then_some(STATUS_US),
+        next_start: composed,
         ..linked()
     }
 }
 
 /// The inputs of the capture builder alone.
+/// A pass of one unit a command and one unit's entries a walk turn.
+const ONE_UNIT: PassShape = PassShape {
+    run_units: 1,
+    walk_slots: crate::failover::records::UNIT_ENTRIES as u32,
+    defer_blocks: 0,
+    spread_unit_ns: 0,
+};
+
 fn capturing() -> Serving {
     builder([true, false, false, false])
 }
@@ -2433,17 +3519,37 @@ fn build_at<R>(
     now_us: u64,
     read: impl FnOnce(&Duties<'_, Shared, MemLog, TestPlatform>) -> R,
 ) -> Result<R, Exit> {
-    let (store, link, volume) = (Shared::new(), Link::default(), storage(1));
+    build_on(storage(1), serving, (budget, now_us), read)
+}
+
+fn build_on<R>(
+    volume: crate::storage::Storage<TestPlatform>,
+    serving: Serving,
+    budgeted: (&mut EngineBudget, u64),
+    read: impl FnOnce(&Duties<'_, Shared, MemLog, TestPlatform>) -> R,
+) -> Result<R, Exit> {
+    build_under(&HostGate::qualified(), volume, serving, budgeted, read)
+}
+
+fn build_under<R>(
+    gate: &HostGate,
+    volume: crate::storage::Storage<TestPlatform>,
+    serving: Serving,
+    (budget, now_us): (&mut EngineBudget, u64),
+    read: impl FnOnce(&Duties<'_, Shared, MemLog, TestPlatform>) -> R,
+) -> Result<R, Exit> {
+    let (store, link) = (Shared::new(), Link::default());
     let client = Client::open(store, MemLog::default()).unwrap();
     let records = Records {
         holder: *inputs().holder(),
         instance: &|_| None,
     };
-    let gates = (&HostGate::qualified(), StandbyGate::qualified());
+    let gates = (gate, StandbyGate::qualified());
     let linking = (&link, run(2), RecoveryStatus::NO_ATTEMPT, None);
     let (mut started, mut built) = (Some(Lane::inline(client, &volume)), None);
     let building = (&mut started, &mut built);
-    dutied(gates, building, records, serving, linking, (budget, now_us))?;
+    let charged = (budget, Cut::new(), now_us);
+    dutied(gates, building, records, serving, linking, charged)?;
     Ok(read(built.as_ref().expect("the build left its duties")))
 }
 
@@ -2473,18 +3579,64 @@ fn the_capture_policy_s_side_list_is_charged_to_the_engine_budget() {
     );
 }
 
+#[test]
+fn a_refused_capture_policy_leaves_the_engine_budget_at_its_old_figure() {
+    use crate::storage::warm_sim::sequence_storage;
+    const HELD: usize = 4096;
+    let (config, headroom, _) = capturing().capture.expect("the capture builder's inputs");
+    let under_floor = CaptureConfig {
+        q_cap: config.q_cap - 1,
+        ..config
+    };
+    let cases = [
+        ("SideList", storage(1), (under_floor, headroom)),
+        ("SequenceArena", sequence_storage(), (config, headroom)),
+        ("Budget", storage(1), (config, EngineBudget::new(0))),
+    ];
+    for (cause, volume, (config, headroom)) in cases {
+        let mut engine = EngineBudget::new(1 << 26);
+        engine.charge(HELD).expect("the budget holds the charge");
+        let serving = Serving {
+            capture: Some((config, headroom, ONE_UNIT)),
+            ..linked()
+        };
+        let refused = build_on(volume, serving, (&mut engine, 0), |_| ());
+        assert_eq!(refused, Err(Exit::Fault(format!("capture {cause}"))));
+        assert_eq!(engine.used(), HELD, "{cause}");
+    }
+    let mut alone = EngineBudget::unlimited();
+    crate::storage::CapturePolicy::new(config, 0, &mut alone).expect("the policy's charge");
+    let charge = alone.used();
+    assert!(charge > 0, "the policy charges its side list");
+    let mut engine = EngineBudget::new(HELD + charge);
+    engine.charge(HELD).expect("the budget holds the charge");
+    assert!(build(capturing(), &mut engine).is_ok());
+    assert_eq!(
+        (engine.used(), engine.limit()),
+        (HELD + charge, HELD + charge)
+    );
+    let mut short = EngineBudget::new(HELD + charge - 1);
+    short.charge(HELD).expect("the budget holds the charge");
+    let refused = build(capturing(), &mut short);
+    assert!(
+        matches!(&refused, Err(Exit::Fault(text)) if text.starts_with("capture Memory(")),
+        "{refused:?}"
+    );
+    assert_eq!((short.used(), short.limit()), (HELD, HELD + charge - 1));
+}
+
 /// The capture policy's time ceiling starts at the turn-clock reading the duties were built at, converted from
 /// the clock's microseconds to the policy's nanoseconds.
 #[test]
 fn the_capture_policy_s_time_ceiling_starts_at_the_reading_the_duties_were_built_at() {
     let (built_us, ceiling_us) = (5_000_u64, 3_000_u64);
-    let (config, headroom) = capturing().capture.expect("the capture builder's inputs");
+    let (config, headroom, _) = capturing().capture.expect("the capture builder's inputs");
     let config = CaptureConfig {
         time_ceiling_ns: ceiling_us * 1_000,
         ..config
     };
     let serving = Serving {
-        capture: Some((config, headroom)),
+        capture: Some((config, headroom, ONE_UNIT)),
         ..linked()
     };
     let due = build_at(
@@ -2503,6 +3655,112 @@ fn the_capture_policy_s_time_ceiling_starts_at_the_reading_the_duties_were_built
 fn the_duties_hold_each_of_the_four_builders_whose_inputs_the_caller_gave() {
     assert_eq!(four_builders(built), Ok(()));
     assert_eq!(built(linked()), [false, false, false, true]);
+}
+
+struct Fixed(crate::storage::next_start_fixture::Composition);
+
+impl crate::host::duties::Composes for Fixed {
+    fn next_start(&mut self) -> crate::storage::NextStart<'_> {
+        self.0.start()
+    }
+}
+
+#[test]
+fn the_duties_take_the_next_start_s_composition_only_where_the_caller_gave_one() {
+    let composes = |serving: Serving| {
+        build_at(serving, &mut EngineBudget::unlimited(), 0, |duties| {
+            duties.composes()
+        })
+    };
+    let composition = crate::storage::next_start_fixture::Composition::fixture((4, 9), 1 << 25);
+    let given = Serving {
+        next_start: Some(Box::new(Fixed(composition))),
+        ..linked()
+    };
+    assert_eq!(composes(given), Ok(true));
+    assert_eq!(composes(linked()), Ok(false));
+    assert_eq!(composes(builder([true; 4])), Ok(true));
+}
+
+#[test]
+fn the_duties_take_the_roll_cap_s_least_period_as_the_caller_gave_it() {
+    let least = |serving: Serving| {
+        build_at(serving, &mut EngineBudget::unlimited(), 0, |duties| {
+            duties.roll_least_us()
+        })
+    };
+    let cap = crate::failover::planned::Deadline::new(1 << 40).expect("a roll cap above zero");
+    for least_us in [0, 50_000_000, u64::MAX] {
+        let given = Serving {
+            roll: Some((cap, least_us)),
+            ..linked()
+        };
+        assert_eq!(least(given), Ok(Some(least_us)));
+    }
+    assert_eq!(least(linked()), Ok(None));
+    let spaced = |serving: Serving| {
+        build_at(serving, &mut EngineBudget::unlimited(), 0, |duties| {
+            duties.roll_spaced()
+        })
+    };
+    for bit in [false, true] {
+        let given = Serving {
+            roll: Some((cap, 50_000_000)),
+            spaced: bit,
+            ..linked()
+        };
+        assert_eq!(spaced(given), Ok(bit));
+    }
+    let uncapped = Serving {
+        spaced: true,
+        ..linked()
+    };
+    assert_eq!(spaced(uncapped), Ok(false));
+}
+
+#[test]
+fn the_duties_keep_whether_their_host_gate_requires_the_granted_shape() {
+    let shaped = |gate: &HostGate| {
+        let budget = &mut EngineBudget::unlimited();
+        build_under(gate, storage(1), linked(), (budget, 0), |duties| {
+            duties.shaped()
+        })
+    };
+    assert_eq!(shaped(&HostGate::serving()), Ok(true));
+    assert_eq!(shaped(&HostGate::qualified()), Ok(false));
+}
+
+#[test]
+fn a_request_intake_with_no_composition_of_the_next_start_is_refused_from_the_serving_inputs() {
+    let judged = |serving: &Serving| {
+        let unlimited = EngineBudget::unlimited();
+        unserved(
+            serving,
+            (&inputs().bounds(), None),
+            unlimited,
+            (false, true),
+        )
+    };
+    for mask in [[false, false, true, false], [true; 4]] {
+        let uncomposed = Serving {
+            next_start: None,
+            ..builder(mask)
+        };
+        let fault = Exit::Fault(UNCOMPOSED.to_owned());
+        assert_eq!(judged(&uncomposed), Err(fault), "{mask:?}");
+        assert!(judged(&builder(mask)).is_ok(), "{mask:?}");
+    }
+    for mask in [[true, false, false, true], [true, true, false, true]] {
+        let unplanned = Serving {
+            next_start: None,
+            ..builder(mask)
+        };
+        assert!(judged(&unplanned).is_ok(), "{mask:?}");
+        let composes = build_at(unplanned, &mut EngineBudget::unlimited(), 0, |duties| {
+            (duties.builders()[1], duties.composes())
+        });
+        assert_eq!(composes, Ok((mask[1], false)), "{mask:?}");
+    }
 }
 
 /// Control of [`four_builders`]: duties built with the roll cap dropped fail the rule on the roll cap's row.
@@ -2554,9 +3812,11 @@ fn a_refused_restart_is_a_refused_open_whose_first_word_is_the_restart_s_check()
         (&["told", "stop", "park", "park"][..], Some(Exit::Stopped)),
         "the stop takes the fencer's driver ahead of the park, which ends at the stop flag"
     );
-    // No tenure was served, so the park published nothing: the cell still holds the `Starting` status.
-    let last = link.status.take().expect("the Starting status");
-    assert_eq!((last.phase, last.ended), (Phase::Starting, None));
+    let last = link.status.take().expect("the parked status");
+    assert_eq!(
+        (last.phase, last.ended),
+        (Phase::Parked, Some(Label::Refused))
+    );
 }
 
 /// A restart that ends with a request to retire ahead of its tenure served no tenure, and its park publishes
@@ -2594,7 +3854,8 @@ fn a_restart_s_request_to_retire_ahead_of_its_tenure_publishes_nothing_behind_st
 
 /// An attach error that names no driver condition reaches the result as the refused open's cause with its exact
 /// text, where the restart's own check names only the ready step that failed behind it. The restart holds before
-/// its bump, and the connect left nothing to stop.
+/// its bump, through an exit that does not park, and the caller's stop runs once with the custody that says the
+/// connect ran and refused: the connect may have kept a controller, which the stop alone can settle or prove.
 #[test]
 fn a_refused_driver_attach_is_a_refused_open_whose_first_word_is_the_attach_error() {
     let (world, link) = (World::warm(false), Link::default());
@@ -2615,9 +3876,10 @@ fn a_refused_driver_attach_is_a_refused_open_whose_first_word_is_the_attach_erro
     assert_eq!(shard_now(&world.store).attempts, 4, "no bump");
     assert_eq!(
         (&ran.events[..], ending.stopped, ending.left),
-        (&["told"][..], Stopped::Nothing(()), None),
-        "a connect that attached nothing leaves nothing to stop"
+        (&["told", "stop"][..], Stopped::Custody(Ok(())), None),
+        "one stop behind the refused connect, and no park"
     );
+    assert_eq!(ran.custody, Some(Handed::Refused));
 }
 
 /// A refused volume attach reaches the result as the refused open's cause with its exact text, beside the fault
@@ -2643,6 +3905,64 @@ fn a_refused_volume_attach_is_a_refused_open_that_keeps_the_attach_error() {
     );
 }
 
+/// A refused volume attach leaves the tenure's unused authority with the start-up, which drops it inside an
+/// unwind boundary behind the refusal. The storage is closed, so the attach refuses `Closed` ahead of its claim.
+/// Under a serving clock that drops in quiet and under one whose drop unwinds, no unwind leaves `incarnate`, the
+/// clock drops once while its thread is not panicking, the attach's typed error is the cause the refused open
+/// holds, and the caller's stop runs once with the driver. The drop that unwinds is the exit, `Rerun(Unwound)`,
+/// where the quiet drop leaves the attach's fault. Where the attach drops the authority in its own frame, the
+/// unwind of that drop leaves through `incarnate`; where the start-up writes its fault over the cause, the
+/// refused open loses the typed error.
+#[test]
+fn a_refused_volume_attach_keeps_its_typed_cause_and_its_stop_where_the_unused_authority_s_drop_unwinds()
+ {
+    for unwinds in [false, true] {
+        let (world, link) = (World::warm(false), Link::default());
+        let watch = Watch::default();
+        let clock = Box::new(WatchedClock {
+            watch: Rc::clone(&watch),
+            unwinds,
+        });
+        let drive = Drive {
+            closed: true,
+            clock,
+            ..Drive::plain()
+        };
+        let run = std::panic::AssertUnwindSafe(|| incarnation(&world, &link, drive));
+        let ran = std::panic::catch_unwind(run).unwrap_or_else(|payload| {
+            panic!(
+                "{unwinds}: an unwind left `incarnate` with {:?} behind the drops {:?}",
+                payload.downcast_ref::<&str>(),
+                watch.borrow()
+            )
+        });
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        let exit = match unwinds {
+            true => Exit::Rerun(Rerun::Unwound),
+            false => Exit::Fault("volume attach: Closed".to_owned()),
+        };
+        assert_eq!(ending.exit, exit, "{unwinds}");
+        let cause = Cause::Open(OpenReason::Attach(AttachError::Closed));
+        assert_eq!(
+            ending.open,
+            Opening::Refused(cause),
+            "{unwinds}: the refused open holds the typed cause"
+        );
+        assert_eq!(
+            *watch.borrow(),
+            [("clock", false)],
+            "{unwinds}: the authority dropped once, outside an unwind"
+        );
+        assert_eq!(
+            (ending.stopped, ran.custody),
+            (Stopped::Custody(Ok(())), Some(Handed::Driver)),
+            "{unwinds}: the stop ran with the driver"
+        );
+        let stops = ran.events.iter().filter(|event| **event == "stop").count();
+        assert_eq!(stops, 1, "{unwinds}: {:?}", ran.events);
+    }
+}
+
 /// The whole lines of the open line's tag among the bytes an incarnation's open writer took, without their
 /// line feeds. A line of another tag on the same writer is no open line, whatever bytes it holds, and neither
 /// is a part that stands without its line feed: neither fails the read. A whole line of the tag is text, as
@@ -2658,9 +3978,8 @@ fn open_lines(ran: &Ran) -> Vec<&str> {
 /// The rule of ONE-LINE over what an incarnation offered its open writer, whatever the writer took. Each
 /// `write` call carries one whole line: text, then its one line feed, so a call whose bytes are no text fails
 /// as a call with no line feed does. The calls of the open line's tag are one for an incarnation that ended,
-/// whose open was accepted or refused, and none for a run that returned that its role waits; a line of another
-/// tag is no open. The caller's reports are as many as those calls, so a run that waits and told its caller of
-/// an open fails with no line offered. The driver calls no flush. The open's offer stands directly ahead of
+/// whose open was accepted or refused; a line of another
+/// tag is no open. The caller's reports are as many as those calls. The driver calls no flush. The open's offer stands directly ahead of
 /// the caller's report in the incarnation's trace, which holds the lane's start, each reading of the turn
 /// clock and each call of the record writer and of the sink beside the calls of the caller's closures, so a
 /// call of either writer between the offer and the report fails as a second call of the open writer there
@@ -2742,6 +4061,19 @@ fn unheld() -> World {
     let mut world = World::warm(false);
     let registrants = vec![registrant(own(), 1, false), registrant(c_pair(), 2, false)];
     world.registry = shared_table(registrants);
+    world
+}
+
+fn ended_attach() -> World {
+    let world = World::warm(false);
+    let holder = *inputs().holder();
+    let key = Key::Volume(holder.volume);
+    crate::host::duties::tests::rewrite::<VolumeRecord>(&world.store, key, |mut held| {
+        let seq = held.live(holder.host).expect("the owner's live attach");
+        let entry = held.events.iter_mut().find(|event| event.seq == seq);
+        entry.expect("the live attach's entry").kind = crate::failover::records::EventKind::Ended;
+        held
+    });
     world
 }
 
@@ -2860,12 +4192,44 @@ fn the_open_line_prints_the_incarnation_the_generation_and_the_epoch_each_in_its
     let line = OpenLine {
         volume: inputs().holder().volume,
         incarnation: crate::host::link::tests::incarnation(6),
+        state: std::path::Path::new("/srv/state"),
         open: &open,
     };
     assert_eq!(
         line.to_string(),
         "open volume=vol-0123456789abcdef0 incarnation=7 opened warm tenure=5.4"
     );
+}
+
+#[test]
+fn a_first_start_kept_from_its_local_record_prints_the_file_s_path_the_failed_step_and_the_cause() {
+    use crate::failover::admission::{AdmissionError, IoCause, LocalEntry, LocalStep, Unwritten};
+    use crate::failover::fresh::Check;
+    let unwritten =
+        |entry, step, cause| AdmissionError::DurableWrite(Unwritten { entry, step, cause });
+    let full = IoCause::Os(libc::ENOSPC);
+    let taken = IoCause::Kind(std::io::ErrorKind::AlreadyExists);
+    let head =
+        "open volume=vol-0123456789abcdef0 incarnation=3 refused fresh::Check::Persist error=";
+    for (error, tail) in [
+        (
+            unwritten(LocalEntry::Authority, LocalStep::Sync, full),
+            "DurableWrite(authority: sync: No space left on device (os error 28)) file=/srv/state/authority",
+        ),
+        (
+            unwritten(LocalEntry::Staged, LocalStep::Write, taken),
+            "DurableWrite(another entry at authority.tmp: write: entity already exists) file=/srv/state/authority.tmp",
+        ),
+        (AdmissionError::Retained, "Retained"),
+    ] {
+        let line = OpenLine {
+            volume: inputs().holder().volume,
+            incarnation: run(2).1,
+            state: std::path::Path::new("/srv/state"),
+            open: &Opening::Refused(Cause::Fresh(Check::Persist(error))),
+        };
+        assert_eq!(line.to_string(), format!("{head}{tail}"));
+    }
 }
 
 /// The driver prints the incarnation of the run it was announced with, at its full width. This run's
@@ -3152,6 +4516,7 @@ fn a_line_feed_inside_a_fault_s_text_is_written_as_a_space() {
     let line = OpenLine {
         volume: inputs().holder().volume,
         incarnation: run(2).1,
+        state: std::path::Path::new("/srv/state"),
         open: &open,
     };
     let text =
@@ -3169,8 +4534,7 @@ fn a_line_feed_inside_a_fault_s_text_is_written_as_a_space() {
 }
 
 /// Control of [`one_line`], a clause at a time. A planted second write of the open's line fails the count, for
-/// an accepted open and for a refused one; so does an ended incarnation with no line and a waiting role with
-/// one. A second report of an ended incarnation, and a report of a run that waits and offered no line, fail
+/// an accepted open and for a refused one; so does an ended incarnation with no line. A second report of an ended incarnation fails
 /// the count of reports. A line and its line feed in two calls, a line without its line feed, a call whose
 /// bytes are no text and a flush each fail their clause. An offer behind the report, one ahead of the lane's
 /// start and one ahead of the teardown that stands between a failed start and the report fail the clause on
@@ -3258,7 +4622,7 @@ fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
     let ahead = "a line offered ahead of the teardown, with the report behind it";
     assert_eq!(one_line(&early), point, "{ahead}");
     let unbuilt = Drive {
-        serving: uncaptured(),
+        serving: whole_engine(),
         ..Drive::plain()
     };
     let mut other = incarnation(&World::warm(false), &Link::default(), unbuilt);
@@ -3341,26 +4705,35 @@ fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
         ..record
     });
     let mut waits = incarnation(&world, &Link::default(), Drive::plain());
+    let stopped = "open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Stopped";
     assert_eq!(
-        (waits.waits, one_line(&waits)),
-        (Some(Role::Unnamed), Ok(()))
+        (open_lines(&waits), one_line(&waits)),
+        (vec![stopped], Ok(())),
+        "an unnamed role's wait ends as one refused open"
     );
     waits.offered.push(offer);
-    assert_eq!(one_line(&waits), count, "a role that waits with a line");
+    assert_eq!(one_line(&waits), count, "a wait's end with a second line");
     waits.offered.pop();
-    waits.order.push("told");
-    waits.opened = Some(Opening::Refused(Cause::Exit(Exit::Stopped)));
-    let unoffered = "a run that waits and told its caller of an open, with no line offered";
-    assert_eq!(one_line(&waits), reports, "{unoffered}");
+    let line = waits.offered.iter().position(Offer::opens);
+    waits
+        .offered
+        .remove(line.expect("the refused open's offer"));
+    let unoffered = "a wait's end that told its caller of an open, with no line offered";
+    assert_eq!(one_line(&waits), count, "{unoffered}");
     waits.opens = vec![b'o', b'p', b'e', b'n', b' ', 0xC3];
     assert!(open_lines(&waits).is_empty(), "a torn tail alone");
 }
 
-/// The serving inputs of a tenure whose capture holds no headroom for a pass, so the duties refuse its policy.
-fn uncaptured() -> Serving {
+fn whole_engine() -> Serving {
     let capture = capturing().capture;
     Serving {
-        capture: capture.map(|(config, _)| (config, EngineBudget::new(0))),
+        capture: capture.map(|(config, headroom, run_units)| {
+            let config = CaptureConfig {
+                extent_words: 8_335_202,
+                ..config
+            };
+            (config, headroom, run_units)
+        }),
         ..linked()
     }
 }
@@ -3385,6 +4758,12 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
     let started: &[&str] = &["told", "stop", "lane"];
     let unwound = Exit::Rerun(Rerun::Unwound);
     let (failed, rerun) = ("Exit::Fault lane WouldBlock", "Exit::Rerun rerun=Unwound");
+    assert!(served.charged > 0, "the bring-up charges the engine budget");
+    let memory = format!(
+        "capture Memory(EngineBudgetExceeded {{ limit: 67108864, used: {}, requested: 67108864 }})",
+        served.charged
+    );
+    let over = format!("Exit::Fault {memory}");
     for (start, serving, exit, events, cause) in [
         (
             Start::Fails,
@@ -3409,10 +4788,10 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
         ),
         (
             Start::Starts,
-            uncaptured(),
-            fault("capture Budget"),
+            whole_engine(),
+            fault(&memory),
             started,
-            "Exit::Fault capture Budget",
+            &over,
         ),
         (Start::Unwinds, linked(), unwound.clone(), unstarted, rerun),
         (Start::Loses, linked(), unwound.clone(), unstarted, rerun),
@@ -3636,10 +5015,11 @@ fn a_retired_role_hands_its_transport_to_the_stop_ahead_of_its_park() {
 }
 
 /// A fresh acquisition that ends with a request to retire served no tenure and still publishes: its park
-/// publishes a parked status with the exit's label and no entry. The connect refuses here, so the acquisition
-/// retires behind its bump with no disk in custody, and its transport goes alone to the caller's stop.
+/// publishes a parked status with the exit's label and the entry of its request. The connect refuses here, so
+/// the acquisition retires behind its bump with no disk in custody, and its transport goes to the caller's stop
+/// in the custody that says the connect ran and refused.
 #[test]
-fn a_fresh_acquisition_s_request_to_retire_parks_on_a_parked_status_with_its_label_and_no_entry() {
+fn a_fresh_acquisition_s_request_to_retire_parks_on_a_parked_status_with_its_label_and_its_entry() {
     let (world, link) = (World::fresh(), Link::default());
     let drive = Drive {
         refused: Some(SpdkAttachError::Connect),
@@ -3648,14 +5028,10 @@ fn a_fresh_acquisition_s_request_to_retire_parks_on_a_parked_status_with_its_lab
     let ran = incarnation(&world, &link, drive);
     let ending = ran.ending.expect("a fresh role runs its sequence");
     assert!(matches!(ending.exit, Exit::Retire(_)), "{:?}", ending.exit);
-    assert_eq!(ran.custody, Some(Handed::Transport));
+    assert_eq!(ran.custody, Some(Handed::Refused));
     assert_eq!(ending.left, Some(Exit::Stopped));
     let parked = link.status.take().expect("the parked status");
-    assert_eq!(
-        (parked.phase, parked.ended),
-        (Phase::Parked, Some(Label::from(&ending.exit)))
-    );
-    assert!(parked.entry.is_none());
+    assert_eq!(parked, refused_connect_request(&world.store));
     assert!(ending.unpublished.is_none());
 }
 
@@ -3663,14 +5039,15 @@ fn a_fresh_acquisition_s_request_to_retire_parks_on_a_parked_status_with_its_lab
 /// park waits in the restart role, since its tenure was acquired and the record names the host owner behind
 /// the bump. The warm volume holds an earlier build's format here, so the attach refuses it and the bring-up
 /// ends with the request: the fallback and the caller's stop follow, the park publishes a parked status with
-/// the exit's label and no entry, and its role reads, which name the host for a restart, keep it until the
-/// stop request.
+/// the exit's label and the entry of the bring-up's tenure, and its role reads, which name the host for a
+/// restart, keep it until the stop request.
 #[test]
-fn a_bring_up_short_of_live_that_asks_to_retire_parks_in_the_restart_role_on_a_status_with_no_entry()
- {
+fn a_bring_up_short_of_live_that_asks_to_retire_parks_in_the_restart_role_on_its_tenure_s_entry() {
     let (world, link) = (World::warm(false), Link::default());
     earlier_format(world.media.as_ref().expect("the warm volume's media"));
     let ran = incarnation(&world, &link, Drive::plain());
+    let record = shard_now(&world.store);
+    let entry = foreign_format_entry(&ran, &record);
     let ending = ran.ending.expect("a restart role runs its sequence");
     assert!(matches!(ending.exit, Exit::Retire(_)), "{:?}", ending.exit);
     assert!(
@@ -3688,11 +5065,925 @@ fn a_bring_up_short_of_live_that_asks_to_retire_parks_in_the_restart_role_on_a_s
         "the park's role reads name the host for a restart and keep it to its stop request"
     );
     let parked = link.status.take().expect("the parked status");
-    assert_eq!(
-        (parked.phase, parked.ended),
-        (Phase::Parked, Some(Label::from(&ending.exit)))
+    assert_eq!(parked, requested(Target::of(&record), entry));
+    assert!(ending.unpublished.is_none());
+}
+
+/// The parked status of a request to retire of run 2, for the volume of the incarnation's inputs: the phase
+/// `Parked`, the label `retire`, no tenure, `target` and `entry`.
+fn requested(target: Target, entry: VolumeEntry) -> Status {
+    let fixed = inputs();
+    Status {
+        target: Some(target),
+        entry: Some(entry),
+        ended: Some(Label::Retire),
+        ..Status::idle(fixed.shard(), entry.volume, run(2), Phase::Parked)
+    }
+}
+
+/// The entry of a fresh acquisition's request to retire, written out on the report cases' own fixture: the role
+/// `owner`, the phase `parked`, the label `retire` and the recovery part of the refusal, kind `fresh`, outcome
+/// `refused`, `check`, the next step `flip`, `store`, one attempt, and the 100 microseconds from the turn clock's
+/// first reading, which dates the start, to its second, which dates the status. It names no tenure and no
+/// serving state and holds no flip flag.
+fn fresh_request_entry(check: RecoveryCheck, store: Option<StoreClass>) -> VolumeEntry {
+    let refused = Part {
+        kind: Some(RecoveryKind::Fresh),
+        outcome: Some(RecoveryOutcome::Refused),
+        check: Some(check),
+        next: Some(RecoveryNext::Flip),
+        store,
+        attempts: Some(1),
+        age_us: Some(100),
+    };
+    let entry = VolumeEntry {
+        recovery: refused,
+        ..early_end::early(Phase::Parked, Label::Retire)
+    };
+    assert!(
+        entry.tenure.is_none() && entry.serving.is_none() && !entry.flip,
+        "premise: the entry written out names no tenure, no serving state and no flip"
     );
-    assert!(parked.entry.is_none());
+    entry
+}
+
+/// The parked status of a fresh acquisition whose connect refused, over `store` behind that incarnation: the
+/// request names the `(g, owner, E)` the record holds behind the acquisition's bump, and its entry reads the
+/// check `host-id`, which carries no store class.
+fn refused_connect_request(store: &Shared) -> Status {
+    let target = Target::of(&shard_now(store));
+    requested(target, fresh_request_entry(RecoveryCheck::HostId, None))
+}
+
+/// The entry of the request of a bring-up over the warm volume of an earlier format, behind the incarnation
+/// `ran` under `record`, written out on the report cases' own fixture: the role `owner`, the tenure's `(g, 2E)`,
+/// the serving state `recovering` of the authority that stood at the refusal, no flip flag and no withdrawal,
+/// metadata `foreign-format`, the phase `parked`, the label `retire`, and the recovery part of the restart that
+/// acquired the tenure, dated from the turn clock's first reading to the rise's last one at 100 microseconds a
+/// reading.
+fn foreign_format_entry(ran: &Ran, record: &ShardRecord) -> VolumeEntry {
+    // The count of the turn clock's readings up to the point where the driver took the short bring-up.
+    let rise = ran.order.iter().take_while(|&&point| point != "short");
+    let rose = rise.filter(|&&point| point == "clock").count() as u64;
+    assert!(rose > 1, "premise: the rise read the turn clock");
+    let epoch = ActivatedEpoch::new(2 * record.attempts).expect("the tenure's epoch");
+    let completed = Part {
+        kind: Some(RecoveryKind::Restart),
+        outcome: Some(RecoveryOutcome::Completed),
+        attempts: Some(1),
+        age_us: Some((rose - 1) * 100),
+        ..Part::UNAVAILABLE
+    };
+    let entry = VolumeEntry {
+        tenure: Some((record.generation, epoch)),
+        serving: Some(State::Recovering),
+        metadata: Some(Metadata::ForeignFormat),
+        recovery: completed,
+        ..early_end::early(Phase::Parked, Label::Retire)
+    };
+    assert!(
+        !entry.flip && entry.withdrawal.is_none(),
+        "premise: the entry written out holds no flip flag and no withdrawal"
+    );
+    entry
+}
+
+/// A caller's intake of a restart's request to retire, as [`Drive::intake`] takes it.
+type Intake = Box<dyn FnMut(Retiring) -> bool>;
+
+/// An intake that counts its calls and refuses each request it is handed, with the count for the case to read.
+/// A request the park publishes is handed to no intake, so the count stays at zero where the park takes it.
+fn counting_intake() -> (Intake, Rc<Cell<u32>>) {
+    let calls = Rc::new(Cell::new(0_u32));
+    let called = Rc::clone(&calls);
+    let intake = move |_: Retiring| {
+        called.set(called.get() + 1);
+        false
+    };
+    (Box::new(intake), calls)
+}
+
+/// A fresh acquisition that ends with a request to retire parks on a status that carries the request's entry, and
+/// its park offers that status as it begins and ahead of each of its waits. In this case the host's agent holds
+/// the one volume and turns once in each call of `park`, a status period apart, over the status the link's cell
+/// holds, for eight periods, which pass its staleness bound: each turn takes the parked status, whose target is
+/// the exit's, its report has room, and so each report seals the one
+/// entry of the volume, written out here on the report cases' own fixture. The entry reads the role `owner`, the
+/// phase `parked`, the label `retire` and the recovery part of the refusal, kind `fresh`, outcome `refused`, the
+/// check, the next step `flip`, the store class of a check that has one, one attempt, and the 100 microseconds
+/// from the turn clock's first reading, which dates the start, to its second, which dates the status. It names
+/// no tenure and no serving state and holds no flip flag, at a record the bump moved to `E = 1` and at one it left
+/// at `E = 0`. Behind a refused connect, whose check carries no store class, `retirement-parked-fresh` fires once
+/// and no other row fires. A bump whose reply is unknown refuses with the store class `unknown` only where the
+/// acquisition's settlement of that reply ends unknown. In each row of a bump here every read of the settlement
+/// gives no record, so its rounds run out with no second bump sent. Behind such a bump the entry's store class
+/// reads `unknown`, and
+/// `unknown-recovery-write` fires beside it. The request is the park's to publish and no intake's to take: the
+/// caller's intake, which counts its calls and refuses, is never called, and the end holds no unreceived request.
+///
+/// Behind a bump of unknown reply that committed, the record stands at `E = 1` while the request names the
+/// `(g, owner, E)` the acquisition read at `E = 0`: the settlement sends no bump over a record at `E = 1`. The
+/// park's first role read returns the restart role and ends
+/// the park ahead of its first period: the park offered its status once, as it began, the agent turned in no
+/// call of `park`, no report sealed the entry and no row fired.
+///
+/// The last row repeats that committed bump with the link side holding the cell from the caller's stop on, so
+/// the cell refuses the park's one offer. The park ends at the same read, and the request's status is not lost
+/// with it: the incarnation hands it back unpublished, with the target the acquisition read at `E = 0` and the
+/// entry of the refused bump, for the supervisor's hand-over. The cell still holds the run's `Starting` status,
+/// no call of `park` ran and the intake is never called. A park that dropped the status it kept at every end on
+/// a changed role, as the park of a repaired record clears its own, would pass the row above and fail this one.
+#[test]
+fn a_fresh_request_parks_on_an_entry_a_report_seals() {
+    let parked_row = ("retirement-parked-fresh".to_owned(), "ticket", 1);
+    let unknown_row = ("unknown-recovery-write".to_owned(), "page", 1);
+    let unknown = (RecoveryCheck::Bump, Some(StoreClass::Unknown));
+    // Each row: the arm the acquisition's bump meets where its reply is unknown, the entry's check and store
+    // class, the record's `E` behind the incarnation beside the `E` the request names, the rows that fire,
+    // the park's end beside the agent's turns inside the park, and whether the link side holds the cell from
+    // the caller's stop on.
+    let rows = [
+        (
+            "a refused connect",
+            None,
+            (RecoveryCheck::HostId, None),
+            (1, 1),
+            vec![parked_row.clone()],
+            (Exit::Stopped, 8),
+            false,
+        ),
+        (
+            "a bump of unknown reply",
+            Some(Arm::Unavailable),
+            unknown,
+            (0, 0),
+            vec![unknown_row, parked_row],
+            (Exit::Stopped, 8),
+            false,
+        ),
+        (
+            "a bump of unknown reply that committed",
+            Some(Arm::Timeout { commit: true }),
+            unknown,
+            (1, 0),
+            Vec::new(),
+            (Exit::Rerun(Rerun::RoleChanged), 0),
+            false,
+        ),
+        (
+            "a bump of unknown reply that committed, under a cell held from the stop on",
+            Some(Arm::Timeout { commit: true }),
+            unknown,
+            (1, 0),
+            Vec::new(),
+            (Exit::Rerun(Rerun::RoleChanged), 0),
+            true,
+        ),
+    ];
+    for (name, bump, (check, store), (attempts, named), fires, (left, took), held) in rows {
+        let world = World::fresh();
+        if let Some(bump) = bump {
+            // The role read takes two store requests, the sequence's step 1 two more and its enrollment one:
+            // the sixth is the bump. The acquisition settles a lost reply of that bump by itself, and each read
+            // of its settlement gives no record here (`lose_first_bump`), so the reply stays unknown.
+            for _ in 1..6 {
+                world.store.schedule(Arm::Pass);
+            }
+            fresh_tests::lose_first_bump(&world.store, bump);
+        }
+        let link: &'static Link = Box::leak(Box::default());
+        let holder = *inputs().holder();
+        let (mut turn, turns) = unheld_park::watched(holder.host, &world.store, link);
+        let (intake, calls) = counting_intake();
+        // The link side's hold of the cell, which the held row takes in the caller's stop and keeps.
+        let guard = Rc::new(RefCell::new(None));
+        let taken = Rc::clone(&guard);
+        let drive = Drive {
+            refused: bump.is_none().then_some(SpdkAttachError::Connect),
+            stopping: Box::new(move || {
+                if held {
+                    *taken.borrow_mut() = Some(link.status.hold());
+                }
+            }),
+            intake,
+            park: &mut turn,
+            park_calls: 4,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, link, drive);
+        let ending = ran.ending.expect("a fresh role runs its sequence");
+        let record = shard_now(&world.store);
+        assert_eq!(record.attempts, attempts, "{name}: premise: the bump");
+        // The request names the `(g, owner, E)` the acquisition knows of: the record's behind a bump it was told
+        // committed, and the one it read behind a bump of unknown reply, whether or not that bump committed.
+        let target = Target {
+            attempts: named,
+            ..Target::of(&record)
+        };
+        assert_eq!(ending.exit, Exit::Retire(target), "{name}");
+        assert_eq!(ending.left, Some(left), "{name}");
+        let entry = fresh_request_entry(check, store);
+        let parked = requested(target, entry);
+        assert_eq!(
+            ending.unpublished.as_deref(),
+            held.then_some(&parked),
+            "{name}: a free cell took the status, and a held one leaves it to come back unpublished"
+        );
+        assert_eq!(
+            (calls.get(), ending.unreceived.as_deref()),
+            (0, None),
+            "{name}: a fresh request is handed to no intake"
+        );
+        let turns_read = turns.borrow();
+        assert_eq!(turns_read.len(), took, "{name}");
+        const { assert!(8 * STATUS_US > STALE_US + STATUS_US) };
+        for (at, turn) in turns_read.iter().enumerate() {
+            assert_eq!(turn.took, [parked], "{name}: turn {at}");
+        }
+        drop(turns_read);
+        for (at, entries) in unheld_park::sealed(&turns).iter().enumerate() {
+            assert_eq!(entries, &[entry], "{name}: report {at}");
+        }
+        assert_eq!(unheld_park::firings(&turns), fires, "{name}");
+        // A park that passed no period offered its status once, as it began. A free cell still holds it; a
+        // cell the link side held took no offer and still holds the run's `Starting` status.
+        if took == 0 {
+            let starting = Status::idle(inputs().shard(), holder.volume, run(2), Phase::Starting);
+            let stands = match guard.take() {
+                Some(kept) => *kept,
+                None => link.status.take(),
+            };
+            let expected = if held { starting } else { parked };
+            assert_eq!(stands, Some(expected), "{name}: what the cell holds");
+        }
+    }
+}
+
+/// A bring-up that ends short of `Live` with a request to retire parks on a status that carries the entry of its
+/// own tenure, and its park offers that status as it begins and ahead of each of its waits. The warm volume holds
+/// an earlier build's format here, so the attach refuses it under an authority that stands. At the caller's stop
+/// the cell still holds the `Starting` status: ahead of this fixture's stop no status of the start's progress was
+/// published and no reader took the cell. In another run the last publication ahead of the stop can be a
+/// `Recovering` status. The request's status is the park's to publish. In
+/// this case the host's agent holds
+/// the one volume and turns once in each call of `park`: each of eight
+/// turns, a status period apart, takes the parked status, whose target is the exit's, the
+/// tenure's `(g, owner, E)`, its report has room, and so each report seals the one entry of the volume: the role
+/// `owner`, the tenure's
+/// `(g, 2E)`, the serving state `recovering` of the authority that stood at the refusal, no flip flag and no
+/// withdrawal, metadata `foreign-format`, the phase `parked`, the label `retire`, and the recovery part of the
+/// restart that acquired the tenure, dated from the turn clock's first reading to the rise's last one at 100
+/// microseconds a reading. No alarm row reads that entry: the zone loop reads the request from its serving state
+/// and its metadata. The request is the park's to publish and no intake's to take: the caller's intake, which
+/// counts its calls and refuses, is never called, and the end holds no unreceived request.
+#[test]
+fn a_bring_up_s_request_parks_on_its_own_tenure_s_entry() {
+    let world = World::warm(false);
+    earlier_format(world.media.as_ref().expect("the warm volume's media"));
+    let link: &'static Link = Box::leak(Box::default());
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let (mut turn, turns) = unheld_park::watched(holder.host, &world.store, link);
+    let at_stop = Rc::new(Cell::new(None));
+    let stopped = Rc::clone(&at_stop);
+    let (intake, calls) = counting_intake();
+    let drive = Drive {
+        stopping: Box::new(move || stopped.set(*link.status.hold())),
+        intake,
+        park: &mut turn,
+        park_calls: 4,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, link, drive);
+    let record = shard_now(&world.store);
+    let entry = foreign_format_entry(&ran, &record);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    let target = Target::of(&record);
+    assert_eq!(ending.exit, Exit::Retire(target));
+    assert_eq!(
+        first_word(&ending.open),
+        "MetadataOutcome::ForeignFormat",
+        "premise: the root's outcome"
+    );
+    assert_eq!(ending.left, Some(Exit::Stopped));
+    assert!(ending.unpublished.is_none(), "the cell took the status");
+    assert_eq!(
+        (calls.get(), ending.unreceived.as_deref()),
+        (0, None),
+        "a bring-up's request is handed to no intake"
+    );
+    let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
+    assert_eq!(at_stop.get(), Some(starting), "ahead of the park");
+    let parked = requested(target, entry);
+    let turns_read = turns.borrow();
+    assert_eq!(turns_read.len(), 8);
+    for (at, turn) in turns_read.iter().enumerate() {
+        assert_eq!(turn.took, [parked], "turn {at}");
+    }
+    drop(turns_read);
+    for (at, entries) in unheld_park::sealed(&turns).iter().enumerate() {
+        assert_eq!(entries, &[entry], "report {at}");
+    }
+    assert_eq!(unheld_park::firings(&turns), []);
+}
+
+/// A standby's takeover whose bring-up ends short of `Live` with a request to retire parks on the request's
+/// status, as a restart's bring-up does, and hands nothing to the intake. C, the named standby of the warm
+/// volume, accepts a nomination in its wait's first view period. The wait's vetting step passes twice, ahead of
+/// the takeover and inside it, each time for the standby role over the record the takeover then replaces; the
+/// takeover commits, and the record names C owner one attempt on. The volume holds an earlier build's format,
+/// so the bring-up of the successor's tenure ends with the request at that tenure's `(g, owner, E)`. The
+/// intake, which counts its calls and refuses, is never called, and the caller's stop runs once. The park
+/// waits two periods to its stop request: its role reads name C for a restart, the role a park behind a bring-up
+/// waits in, where a park in the standby's role would end at its first read.
+/// Its status names the successor's tenure and that tenure's target: the phase `parked`, the label `retire`,
+/// the tenure's `(g, 2E)`, the serving state `recovering`, metadata `foreign-format`, no flip flag, and the
+/// recovery part of the takeover that acquired the tenure.
+#[test]
+fn a_standby_s_takeover_whose_bring_up_asks_to_retire_parks_on_the_successor_s_request() {
+    let world = World::fenced();
+    earlier_format(world.media.as_ref().expect("the warm volume's media"));
+    let link: &'static Link = Box::leak(Box::default());
+    let witness = standby::witness_of(&world.store);
+    let before = shard_now(&world.store);
+    let mut deliver = || {
+        let _ = link.inbox.deliver(crate::host::Inbound::Nominate(witness));
+    };
+    let vetted = Rc::new(RefCell::new(Vec::new()));
+    let vets = Rc::clone(&vetted);
+    let (intake, calls) = counting_intake();
+    let vet: Vet = Box::new(move |_, role, _, record| {
+        let waits = matches!(role, Role::Standby { .. });
+        vets.borrow_mut().push((waits, Target::of(record)));
+        Ok(())
+    });
+    let drive = Drive {
+        vet,
+        intake,
+        park_periods: 3,
+        ..standby::nominated(&mut deliver)
+    };
+    let ran = incarnation(&world, link, drive);
+    let ending = ran
+        .ending
+        .expect("the takeover's bring-up ends the incarnation");
+    let record = shard_now(&world.store);
+    assert_eq!(
+        (record.owner, record.attempts),
+        (c_host(), before.attempts + 1),
+        "premise: the takeover committed"
+    );
+    let target = Target::of(&record);
+    assert_eq!(ending.exit, Exit::Retire(target));
+    let replaced = (true, Target::of(&before));
+    assert_eq!(*vetted.borrow(), [replaced, replaced], "both vets");
+    assert_eq!(
+        (calls.get(), ending.unreceived.as_deref()),
+        (0, None),
+        "a takeover's bring-up hands its request to no intake"
+    );
+    assert_eq!(
+        (&ran.events[..], ending.left),
+        (
+            &["park", "short", "told", "stop", "park", "park"][..],
+            Some(Exit::Stopped)
+        ),
+        "one view period of the wait, the short bring-up, one stop, and a park that its role reads keep"
+    );
+    let parked = link.status.take().expect("the parked status");
+    assert_eq!(
+        (parked.phase, parked.ended, parked.target),
+        (Phase::Parked, Some(Label::Retire), Some(target))
+    );
+    let entry = parked.entry.expect("the request's entry");
+    let epoch = ActivatedEpoch::new(2 * record.attempts).expect("the successor's epoch");
+    assert_eq!(
+        (entry.tenure, entry.serving, entry.metadata, entry.flip),
+        (
+            Some((record.generation, epoch)),
+            Some(State::Recovering),
+            Some(Metadata::ForeignFormat),
+            false
+        )
+    );
+    assert_eq!(
+        (entry.recovery.kind, entry.recovery.outcome),
+        (
+            Some(RecoveryKind::Takeover),
+            Some(RecoveryOutcome::Completed)
+        )
+    );
+    assert!(ending.unpublished.is_none());
+}
+
+/// What a case's intake answers a restart's request to retire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Takes,
+    Refuses,
+    Unwinds,
+}
+
+/// The warm volume whose own pair holds at the first Report and whose reservation the self preempt leaves under
+/// type 1, so the restart refuses its second Report, behind its bump, on a reservation that is no type-2 one.
+fn another_type_at_the_second_report() -> World {
+    let world = World::warm(false);
+    world.registry.borrow_mut().preempted_rtype = 1;
+    world
+}
+
+/// A restart that ends with a request to retire ahead of its tenure hands its caller the request and publishes
+/// nothing behind its `Starting` status. A registrant no record names stands in the reservation in the first
+/// three rows, so the restart refuses behind its first report, with the request and no bump. The case notes what
+/// the cell holds and how many requests the intake holds at the caller's stop, at the intake's call and in each
+/// call of `park`: the intake is called once, behind the stop and ahead of the park's first period, with the
+/// cell holding the `Starting` status; the first period finds the request in the intake and takes that status
+/// from the cell, and the second finds the cell empty. The request names the host, the volume and the shard, the
+/// run, the exit's target, the `(g, owner, E)` of the record the role read returned, the refusal's check with no
+/// store class, the next step `flip` and the label `retire`. An intake that takes it leaves nothing in the
+/// incarnation's end; one that refuses it, and one that unwinds, leave the park and the cell as they are and the
+/// request in the end.
+///
+/// In the fourth row the restart passes its first report, commits its bump and refuses at its second report, behind
+/// its self preempt, on a reservation of another type. The request's target is then the record's
+/// `(g, owner, E)` behind the bump, and what the role read returned is the record's ahead of it: the two differ
+/// in `E`, so the row tells the one field from the other.
+///
+/// The row behind it runs the same refusal over a record that moved between the two reads of the restart. The
+/// vetting step, which stands behind the role read and ahead of the sequence, writes the record one attempt on
+/// under the same owner, so the sequence's own read returns `E = 5`, its bump commits `E = 6`, and the second
+/// report refuses as before. The request's target is the record's `(g, owner, E)` behind that bump, and what it
+/// observed is still what the role read returned, at `E = 4`: the two differ by two, so a value rebuilt from
+/// the target and the restart's own bump is told from the role read's.
+///
+/// In the row behind it the caller's stop fails, as a stop that is not proven, and the intake refuses. The
+/// handover does not wait on the stop's answer: the intake is still called once behind the stop. No park follows
+/// the stop's error, so the incarnation leaves no park's end, the request comes back in the end and the cell
+/// still holds the `Starting` status.
+///
+/// In the last two rows the named standby takes the record over behind the stop, one attempt on, so the park's
+/// first role read no longer names this host for a restart and the park ends ahead of its first period. The
+/// intake was handed the request once behind the stop, the exit still names the record the restart read, and
+/// the cell holds the `Starting` status alone: no status of the request exists. The park's end reads
+/// `RoleUnsettled` in a run announced unsettled and `RoleChanged`, the control, in one announced settled.
+#[test]
+fn a_restart_s_request_is_handed_over_and_publishes_nothing() {
+    // Each row's world, its intake's answer, the refusal's check, the bumps the restart commits, whether the
+    // caller's stop fails, where the standby takes the record over behind the stop, whether the run was
+    // announced unsettled, and whether the vetting step moves the record one attempt on ahead of the sequence.
+    type Row = (
+        fn() -> World,
+        Answer,
+        RecoveryCheck,
+        u32,
+        bool,
+        Option<bool>,
+        bool,
+    );
+    let ahead = unheld_park::unrecorded_registrant;
+    let not_holding = RecoveryCheck::NotHolding;
+    let rows: [Row; 8] = [
+        (ahead, Answer::Takes, not_holding, 0, false, None, false),
+        (ahead, Answer::Refuses, not_holding, 0, false, None, false),
+        (ahead, Answer::Unwinds, not_holding, 0, false, None, false),
+        (
+            another_type_at_the_second_report,
+            Answer::Takes,
+            RecoveryCheck::NotSole,
+            1,
+            false,
+            None,
+            false,
+        ),
+        (
+            another_type_at_the_second_report,
+            Answer::Takes,
+            RecoveryCheck::NotSole,
+            1,
+            false,
+            None,
+            true,
+        ),
+        (ahead, Answer::Refuses, not_holding, 0, true, None, false),
+        (
+            ahead,
+            Answer::Takes,
+            not_holding,
+            0,
+            false,
+            Some(true),
+            false,
+        ),
+        (
+            ahead,
+            Answer::Takes,
+            not_holding,
+            0,
+            false,
+            Some(false),
+            false,
+        ),
+    ];
+    for (at, (world, answer, check, bumps, unproven, moved, advanced)) in
+        rows.into_iter().enumerate()
+    {
+        let world = world();
+        let link: &'static Link = Box::leak(Box::default());
+        let (shard, holder) = (inputs().shard(), *inputs().holder());
+        let read = Target::of(&shard_now(&world.store));
+        let trace = Rc::new(RefCell::new(Vec::new()));
+        let held = Rc::new(RefCell::new(Vec::new()));
+        let (at_stop, stopped) = (Rc::clone(&trace), Rc::clone(&held));
+        let (at_intake, taking) = (Rc::clone(&trace), Rc::clone(&held));
+        let cell = move || link.status.hold().map(|status| status.phase);
+        let mut park = || {
+            let found = link.status.take().map(|status| status.phase);
+            trace
+                .borrow_mut()
+                .push(("park", found, held.borrow().len()));
+        };
+        let records = world.store.clone();
+        let advancing = world.store.clone();
+        let vet: Vet = match advanced {
+            true => Box::new(move |_, _, _, _| {
+                rewrite(&advancing, |record| ShardRecord {
+                    attempts: record.attempts + 1,
+                    ..record
+                });
+                Ok(())
+            }),
+            false => Box::new(admitted),
+        };
+        let drive = Drive {
+            vet,
+            stopping: Box::new(move || {
+                let seen = ("stop", cell(), stopped.borrow().len());
+                at_stop.borrow_mut().push(seen);
+                if moved.is_some() {
+                    rewrite(&records, |record| ShardRecord {
+                        owner: c_host(),
+                        attempts: record.attempts + 1,
+                        standby: None,
+                        ..record
+                    });
+                }
+            }),
+            intake: Box::new(move |retiring| {
+                let seen = ("intake", cell(), taking.borrow().len());
+                at_intake.borrow_mut().push(seen);
+                taking.borrow_mut().push(retiring);
+                match answer {
+                    Answer::Takes => true,
+                    Answer::Refuses => false,
+                    Answer::Unwinds => std::panic::resume_unwind(Box::new("the intake unwound")),
+                }
+            }),
+            park: &mut park,
+            unproven,
+            unsettled: moved == Some(true),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        // The record behind the incarnation: the step-1 read's `(g, owner, E)` where the restart refused ahead
+        // of its bump, and one attempt on where its bump committed. Where the standby took the record over
+        // behind the stop, the request names the record the restart read, which no bump of its own moved.
+        let after = shard_now(&world.store);
+        let target = match moved {
+            None => Target::of(&after),
+            Some(_) => {
+                let taken = (after.owner, after.attempts);
+                assert_eq!(taken, (c_host(), 5), "row {at}: premise: the takeover");
+                read
+            }
+        };
+        assert_eq!(
+            (target.attempts, read.attempts),
+            (4 + bumps + u32::from(advanced), 4),
+            "row {at}: premise: the bump, behind the vetting step's write where it made one"
+        );
+        assert_eq!(ending.exit, Exit::Retire(target), "row {at}");
+        let retiring = Retiring {
+            host: holder.host,
+            volume: holder.volume,
+            shard,
+            run: run(2),
+            target,
+            observed: read,
+            check: Some(check),
+            store: None,
+            next: Some(RecoveryNext::Flip),
+            ended: Label::Retire,
+        };
+        assert_eq!(*held.borrow(), [retiring], "row {at}: the one request");
+        let stopped = match &ending.stopped {
+            Stopped::Custody(stopped) => Some(*stopped),
+            Stopped::Nothing(_) => None,
+        };
+        let proven = if unproven { Err(()) } else { Ok(()) };
+        assert_eq!(stopped, Some(proven), "row {at}: the caller's stop");
+        let starting = Some(Phase::Starting);
+        // A stop that failed is followed by no park, and a park whose first role read finds the role changed
+        // passes no period, so each of those traces ends at the intake's call.
+        let calls = [
+            ("stop", starting, 0),
+            ("intake", starting, 0),
+            ("park", starting, 1),
+            ("park", None, 1),
+        ];
+        let waits = !unproven && moved.is_none();
+        let (calls, events) = match waits {
+            true => (&calls[..], &["told", "stop", "park", "park"][..]),
+            false => (&calls[..2], &["told", "stop"][..]),
+        };
+        assert_eq!(
+            *trace.borrow(),
+            calls,
+            "row {at}: what the cell and the intake held at each call"
+        );
+        let kept = (answer != Answer::Takes).then_some(retiring);
+        assert_eq!(ending.unreceived.as_deref(), kept.as_ref(), "row {at}");
+        let left = match (unproven, moved) {
+            (true, _) => None,
+            (false, None) => Some(Exit::Stopped),
+            (false, Some(true)) => Some(Exit::Rerun(Rerun::RoleUnsettled)),
+            (false, Some(false)) => Some(Exit::Rerun(Rerun::RoleChanged)),
+        };
+        assert_eq!(
+            (&ran.events[..], ending.left),
+            (events, left),
+            "row {at}: the park runs to its stop request or to a changed role, and no park follows a stop that \
+             failed"
+        );
+        assert_eq!(
+            cell(),
+            (!waits).then_some(Phase::Starting),
+            "row {at}: the status no period of a park took still stands in the cell"
+        );
+        assert!(ending.unpublished.is_none(), "row {at}");
+    }
+}
+
+/// A request to retire reaches its reader by one road, also where a restart role ends on an attempt of kind
+/// `fresh`. A restart that refuses `Unheld` over a volume
+/// whose first start ended behind its bump goes on as that start's fresh acquisition; here the resumed attempt's
+/// activation write fails behind its own bump, so the sequence ends with a request to retire whose recovery part
+/// reads kind `fresh`. The role read is the restart's and the acquisition is a fresh one, so the request parks as a
+/// first acquisition's does: on the parked status of the request, which each call of the park finds in the cell.
+/// The status is written out here by hand: the phase `parked`, the label `retire`, the target at `E = 2`, the
+/// `E` of the resume's own bump, and an entry of the role `owner` with no tenure, no serving state and no flip
+/// flag, whose recovery part reads kind `fresh`, outcome `refused`, the check `write`, the next step `flip`, no
+/// store class, attempt 2, the restart's refusal being the first, and the 100 microseconds from the turn clock's
+/// first reading, which dates the start, to its second, which dates the status. The request goes to no intake as
+/// well: the caller's intake, which counts its calls and refuses, is never called, and the end holds no unreceived
+/// request. The first start is run here as a fresh role whose connect refuses behind its bump, which leaves the
+/// record at `E = 1` with nobody registered. The case fails on a driver that hands this request to the intake,
+/// where the calls of the park find the `Starting` status and then nothing, and on one that parks it on a status
+/// with no entry.
+#[test]
+fn a_restart_whose_resumed_fresh_attempt_asks_to_retire_parks_on_the_status_of_its_request_and_hands_nothing_over()
+ {
+    let world = World::fresh();
+    let first = Drive {
+        refused: Some(SpdkAttachError::Connect),
+        ..Drive::plain()
+    };
+    let began = incarnation(&world, &Link::default(), first);
+    let began = began.ending.expect("a fresh role runs its sequence");
+    assert!(matches!(began.exit, Exit::Retire(_)), "{:?}", began.exit);
+    let read = shard_now(&world.store);
+    assert_eq!(
+        (read.attempts, commands(&world.registry).len()),
+        (1, 0),
+        "premise: the first start ended behind its bump with no reservation command issued"
+    );
+    let link: &'static Link = Box::leak(Box::default());
+    let found = RefCell::new(Vec::new());
+    let mut park = || found.borrow_mut().push(link.status.take());
+    let (intake, calls) = counting_intake();
+    let log = fresh_tests::Log::default();
+    let drive = Drive {
+        records: Some(fresh_tests::holding(&log, fresh_tests::local_record())),
+        faults: behind_the_look([Some(Fault::Status(DeviceStatus::Nvme(0x02 << 1)))]),
+        intake,
+        park: &mut park,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    let target = Target {
+        attempts: 2,
+        ..Target::of(&read)
+    };
+    assert_eq!(ending.exit, Exit::Retire(target));
+    assert_eq!(ending.role, Some(Role::Restart), "premise: the role read");
+    assert_eq!(
+        Target::of(&shard_now(&world.store)),
+        target,
+        "the resume's own bump"
+    );
+    let refused = Part {
+        kind: Some(RecoveryKind::Fresh),
+        outcome: Some(RecoveryOutcome::Refused),
+        check: Some(RecoveryCheck::Write),
+        next: Some(RecoveryNext::Flip),
+        store: None,
+        attempts: Some(2),
+        age_us: Some(100),
+    };
+    let entry = VolumeEntry {
+        recovery: refused,
+        ..early_end::early(Phase::Parked, Label::Retire)
+    };
+    assert!(
+        entry.tenure.is_none() && entry.serving.is_none() && !entry.flip,
+        "premise: the entry written out names no tenure, no serving state and no flip"
+    );
+    let parked = requested(target, entry);
+    assert_eq!(
+        *found.borrow(),
+        [Some(parked), Some(parked)],
+        "what each call of the park found in the cell"
+    );
+    assert_eq!(
+        (calls.get(), ending.unreceived.as_deref()),
+        (0, None),
+        "a resumed fresh attempt's request is handed to no intake"
+    );
+    assert_eq!(
+        (&ran.events[..], ending.left),
+        (&["told", "stop", "park", "park"][..], Some(Exit::Stopped)),
+        "the park runs to its stop request"
+    );
+    assert!(ending.unpublished.is_none());
+}
+
+/// A request to retire whose status its park would offer reaches nobody where the caller's stop fails. The
+/// history is the one of the case above, with a stop that is not proven behind each of its two starts: the fresh
+/// role whose connect refuses behind its bump, and the restart role's resumed first acquisition, whose
+/// activation write fails behind its own bump. Each start ends on a request to retire for which [`begin`] built a
+/// parked status, and the exit names the request's target, written out here at `E = 1` and at `E = 2`. No park
+/// follows a stop that failed, so nothing offers that status: the caller's park is never called, the cell still
+/// holds the run's `Starting` status, and the end hands no status back unpublished. A request with a status of its
+/// own goes to no intake either, whatever the stop answered: the caller's intake, which counts its calls and
+/// refuses, is never called, and the end holds no unreceived request. The case fails on a driver that parks
+/// behind a stop that failed, where the cell holds the request's parked status, and on one that hands such a
+/// request to the intake.
+#[test]
+fn a_request_that_is_its_park_s_reaches_nobody_behind_a_stop_that_is_not_proven() {
+    let world = World::fresh();
+    let read = Target::of(&shard_now(&world.store));
+    assert_eq!(
+        read.attempts, 0,
+        "premise: no bump ahead of the first start"
+    );
+    let holder = *inputs().holder();
+    let starting = Status::idle(inputs().shard(), holder.volume, run(2), Phase::Starting);
+    let log = fresh_tests::Log::default();
+    let first = Drive {
+        refused: Some(SpdkAttachError::Connect),
+        ..Drive::plain()
+    };
+    let resumed = Drive {
+        records: Some(fresh_tests::holding(&log, fresh_tests::local_record())),
+        faults: behind_the_look([Some(Fault::Status(DeviceStatus::Nvme(0x02 << 1)))]),
+        ..Drive::plain()
+    };
+    // Each start: the role its records name, its drive, and the `E` its own bump leaves, which its request names.
+    for (role, drive, attempts) in [(Role::Fresh, first, 1), (Role::Restart, resumed, 2)] {
+        let link = Link::default();
+        let (intake, calls) = counting_intake();
+        let drive = Drive {
+            intake,
+            unproven: true,
+            ..drive
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("the role runs its sequence");
+        let target = Target { attempts, ..read };
+        assert_eq!(
+            (ending.role, ending.exit),
+            (Some(role), Exit::Retire(target)),
+            "{role:?}: the exit names the request's target"
+        );
+        assert_eq!(
+            (&ran.events[..], ending.stopped, ending.left),
+            (&["told", "stop"][..], Stopped::Custody(Err(())), None),
+            "{role:?}: the stop runs once and fails, and no call of the park follows it"
+        );
+        assert_eq!(
+            (link.status.take(), ending.unpublished),
+            (Some(starting), None),
+            "{role:?}: no status of the request is offered to the cell or handed back"
+        );
+        assert_eq!(
+            (calls.get(), ending.unreceived),
+            (0, None),
+            "{role:?}: a request with a status of its own is handed to no intake"
+        );
+    }
+}
+
+/// A restart role's resumed first acquisition whose Acquire passes its deadline asks to retire at the tenure of
+/// the resume's own bump, and the request is the park's and no intake's, as every request of a fresh acquisition
+/// is. The history is the one of the cases above: a fresh role whose connect refuses behind its bump leaves the
+/// record at `E = 1` with nobody registered. The registry then answers three commands of the restart's start,
+/// its Report, the resume's Report and its Register, and no fourth, so the resume's Acquire ends at its step's
+/// deadline: the open's cause reads the fresh check `acquire` under `Cause::Late`, and the fencer keeps its table,
+/// which the caller's stop refuses. No park follows a stop that is not proven, and the request goes to no intake:
+/// the caller's intake, which counts its calls and refuses, is never called, and the end holds no unreceived
+/// request. The case fails on a driver that knows a resumed acquisition by an unwrapped fresh cause alone, which
+/// takes this request for a restart's own and hands it to the intake.
+#[test]
+fn a_resumed_attempt_whose_acquire_passes_its_deadline_asks_to_retire_and_reaches_no_intake() {
+    let world = World::fresh();
+    let first = Drive {
+        refused: Some(SpdkAttachError::Connect),
+        ..Drive::plain()
+    };
+    let began = incarnation(&world, &Link::default(), first);
+    let began = began.ending.expect("a fresh role runs its sequence");
+    assert!(matches!(began.exit, Exit::Retire(_)), "{:?}", began.exit);
+    let read = shard_now(&world.store);
+    assert_eq!(
+        (read.attempts, commands(&world.registry).len()),
+        (1, 0),
+        "premise: the first start ended behind its bump with no reservation command issued"
+    );
+    world.registry.borrow_mut().budget = Some(3);
+    let link = Link::default();
+    let (intake, calls) = counting_intake();
+    let log = fresh_tests::Log::default();
+    let drive = Drive {
+        records: Some(fresh_tests::holding(&log, fresh_tests::local_record())),
+        intake,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    let target = Target {
+        attempts: 2,
+        ..Target::of(&read)
+    };
+    assert_eq!(
+        (ending.role, &ending.exit),
+        (Some(Role::Restart), &Exit::Retire(target)),
+        "the request names the tenure of the resume's own bump"
+    );
+    let acquire = fresh::Check::Acquire(crate::failover::restart::Failed(None));
+    assert_eq!(
+        ending.open,
+        Opening::Refused(Cause::Late(Box::new(Cause::Fresh(acquire)))),
+        "premise: the Acquire passed its deadline"
+    );
+    assert_eq!(
+        commands(&world.registry),
+        ["report", "report", "register", "acquire"]
+    );
+    assert_eq!(
+        (ending.stopped, ending.left),
+        (Stopped::Custody(Err(())), None),
+        "the stop refuses the fencer's table, and no park follows it"
+    );
+    assert_eq!(
+        (calls.get(), ending.unreceived.as_deref()),
+        (0, None),
+        "a resumed fresh attempt's request is handed to no intake"
+    );
+}
+
+/// The control of the restart's handover: a restart refused with no request to retire hands its caller nothing.
+/// The owner's attach has ended here, as a handoff's target finds it whose attach ended inside the transfer, so
+/// the restart refuses at its record reads and parks. The intake is never called and the end holds no request;
+/// the park's first period takes the `Starting` status from the cell and its second finds the cell empty.
+#[test]
+fn an_ended_handoff_target_that_refuses_its_restart_publishes_nothing_and_hands_over_no_diagnostic()
+{
+    let (world, link) = (ended_attach(), Link::default());
+    let calls = Rc::new(Cell::new(0_u32));
+    let called = Rc::clone(&calls);
+    let found = RefCell::new(Vec::new());
+    let mut park = || {
+        let phase = link.status.take().map(|status| status.phase);
+        found.borrow_mut().push(phase);
+    };
+    let drive = Drive {
+        intake: Box::new(move |_| {
+            called.set(called.get() + 1);
+            true
+        }),
+        park: &mut park,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    let check = restart::Check::Local(restart::Local::Ended);
+    assert_eq!(ending.exit, Exit::Refused(Refusal::Restart(check)));
+    assert_eq!((calls.get(), ending.unreceived), (0, None));
+    assert_eq!(*found.borrow(), [Some(Phase::Starting), None]);
+    assert_eq!(
+        (&ran.events[..], ending.left),
+        (&["told", "stop", "park", "park"][..], Some(Exit::Stopped))
+    );
     assert!(ending.unpublished.is_none());
 }
 
@@ -3881,9 +6172,7 @@ fn a_release_whose_last_driver_call_unwinds_ends_unwound_through_the_stop() {
 }
 
 /// A park waits in the role its incarnation's outcome implies, and judges its first role read by that role as
-/// it judges every later one. A fresh acquisition whose bump the store answered with a timeout waits as a fresh
-/// role: where the bump committed, the record names the host for a restart at the park's first read, and the
-/// park leaves with no period passed; where it did not commit, the park stays until its stop. A fresh acquisition
+/// it judges every later one. A fresh acquisition
 /// whose bump was acknowledged waits as a restart role, which is the role its first read names, and stays. Behind
 /// a served tenure the park waits as a restart role: a first read that names the host standby or in no role
 /// leaves with no period passed.
@@ -3894,7 +6183,7 @@ fn a_park_waits_in_the_role_its_outcome_implies_and_judges_its_first_read_by_it(
         for _ in 0..5 {
             world.store.schedule(Arm::Pass);
         }
-        world.store.schedule(Arm::Timeout { commit });
+        fresh_tests::lose_first_bump(&world.store, Arm::Timeout { commit });
         let ran = incarnation(&world, &link, Drive::plain());
         let ending = ran.ending.expect("a fresh role runs its sequence");
         let unknown = Cause::Fresh(fresh::Check::Bump(StoreError::Unknown));
@@ -3923,7 +6212,7 @@ fn a_park_waits_in_the_role_its_outcome_implies_and_judges_its_first_read_by_it(
     for _ in 0..5 {
         world.store.schedule(Arm::Pass);
     }
-    world.store.schedule(Arm::Timeout { commit: false });
+    fresh_tests::lose_first_bump(&world.store, Arm::Timeout { commit: false });
     let late = world.store.clone();
     let mut lands = move || {
         rewrite(&late, |record| ShardRecord {
@@ -4622,18 +6911,100 @@ fn a_parked_status_the_cell_takes_leaves_no_final_status_unpublished() {
     }
 }
 
+/// Lands another shard's name on the record of `volume`, by a raw write, as a writer outside this host makes it.
+fn name_lands(store: &Shared, volume: VolumeId, another: crate::net::ownership::Shard) {
+    let key = Key::Volume(volume);
+    crate::host::duties::tests::rewrite::<VolumeRecord>(store, key, |held| VolumeRecord {
+        shard: Some(another),
+        ..held
+    });
+}
+
+/// The park of one row of the case of a park's first role read that ends it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    /// Behind a retired role over a retired volume: the park has no parked status.
+    Retired,
+    /// Behind a retired role whose role read returned another shard's name on the volume this host still owns
+    /// as active: the park publishes its parked status from its start.
+    Foreign,
+    /// Behind a restart that met the name at step 1: the park takes its parked status at the one role read it
+    /// judges, its first.
+    Named,
+    Reach,
+}
+
 /// A park whose first role read ends it passes no period. The caller's stop moves the shard record, so the
 /// park's first read raises the watermark: with a log whose write unwinds the park ends [`Rerun::Unwound`], and
 /// with a log whose write fails the client is withdrawn and the park ends [`Rerun::Records`]. Neither issues a
-/// store request behind that read.
+/// store request behind that read. The caller's stop takes the `Starting` status, so the cell is empty as the
+/// park begins and holds behind the park what the park published alone. A retired role's park over a retired
+/// volume has no parked status and publishes nothing. A retired role's park behind a role read of another
+/// shard's name publishes its parked status as it begins, ahead of the read that ends it. The park of a restart
+/// that met the name at step 1 takes its status at its first role read, and this
+/// read returned it nothing: it publishes nothing. No status comes back unpublished in any row.
 #[test]
 fn a_park_whose_first_role_read_unwinds_or_fails_on_a_withdrawn_client_passes_no_period() {
-    for unwinds in [true, false] {
-        let (world, link, log) = (World::retired(), Link::default(), MemLog::default());
-        let (armed, store) = (log.clone(), world.store.clone());
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::failover::single_reach::tests::single;
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
+    let parked = Status {
+        ended: Some(Label::Retired),
+        ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
+    };
+    let of_reach = unheld_park::reach_parked(&holder, run(2), RecoveryKind::Fresh);
+    let reach = Refusal::SingleReach(SingleReachCheck::Reach(Reach::Attached));
+    // Whether the log's write unwinds, where it otherwise fails; the park; and what the cell holds behind it.
+    let rows = [
+        (true, Ends::Retired, None),
+        (false, Ends::Retired, None),
+        (true, Ends::Foreign, Some(parked)),
+        (false, Ends::Foreign, Some(parked)),
+        (true, Ends::Named, None),
+        (false, Ends::Named, None),
+        (true, Ends::Reach, Some(of_reach)),
+        (false, Ends::Reach, Some(of_reach)),
+    ];
+    for (unwinds, park, published) in rows {
+        let world = match park {
+            Ends::Retired => World::retired(),
+            Ends::Foreign => {
+                let owned = ShardRecord {
+                    standby: Some(c_host()),
+                    ..fresh_tests::shard_record(0)
+                };
+                let stamped = VolumeRecord {
+                    shard: Some(another),
+                    ..fresh_tests::volume_record()
+                };
+                World {
+                    store: fresh_tests::store(owned, stamped),
+                    ..World::fresh()
+                }
+            }
+            Ends::Named => World::warm(false),
+            Ends::Reach => {
+                let world = World::fresh();
+                rewrite(&world.store, |record| single(record, Reach::Attached));
+                world
+            }
+        };
+        let (link, log) = (Rc::new(Link::default()), MemLog::default());
+        let (armed, store, lands) = (log.clone(), world.store.clone(), world.store.clone());
+        // A restart's vetting step lands the name ahead of step 1; a retired role calls no vetting step.
+        let vet: Vet = Box::new(move |_, _, _, _| {
+            name_lands(&lands, holder.volume, another);
+            Ok(())
+        });
+        let (at_stop, stood) = (Rc::clone(&link), Rc::new(Cell::new(None)));
+        let found = Rc::clone(&stood);
         let drive = Drive {
             log,
+            vet,
             stopping: Box::new(move || {
+                found.set(at_stop.status.take());
                 rewrite(&store, |record| record);
                 armed.unwind.set(unwinds);
                 armed.fail.set(!unwinds);
@@ -4641,24 +7012,49 @@ fn a_park_whose_first_role_read_unwinds_or_fails_on_a_withdrawn_client_passes_no
             ..Drive::plain()
         };
         let ran = incarnation(&world, &link, drive);
-        let ending = ran.ending.expect("a retired role ends its incarnation");
+        let ending = ran
+            .ending
+            .expect("a retired role ends its incarnation, and a restart its sequence");
         let left = match unwinds {
             true => Rerun::Unwound,
             false => Rerun::Records,
         };
-        assert_eq!(
-            (ending.exit, ending.left),
-            (Exit::Retired, Some(Exit::Rerun(left))),
-            "{unwinds}"
-        );
-        assert_eq!(ran.events, ["told", "stop"], "{unwinds}: no period passed");
+        let row = (unwinds, park);
+        match park {
+            Ends::Named => {
+                assert!(
+                    matches!(ending.exit, Exit::Retire(target) if target.attempts == 4),
+                    "{row:?}: {:?}",
+                    ending.exit
+                );
+                assert_eq!(
+                    first_word(&ending.open),
+                    "restart::Check::Volume",
+                    "{row:?}: step 1 refuses the volume under the name"
+                );
+            }
+            Ends::Retired | Ends::Foreign => assert_eq!(ending.exit, Exit::Retired, "{row:?}"),
+            Ends::Reach => assert_eq!(ending.exit, Exit::Refused(reach.clone()), "{row:?}"),
+        }
+        assert_eq!(ending.left, Some(Exit::Rerun(left)), "{row:?}");
+        assert_eq!(ran.events, ["told", "stop"], "{row:?}: no period passed");
         let requests = ran.recorder.take();
         assert!(
             matches!(
                 requests[..],
                 [Request::Read(Key::Volume(_)), Request::Read(Key::Shard(_))]
             ),
-            "{unwinds}: the one role read behind the stop: {requests:?}"
+            "{row:?}: the one role read behind the stop: {requests:?}"
+        );
+        assert_eq!(
+            stood.get(),
+            Some(starting),
+            "{row:?}: the stop took the Starting status"
+        );
+        assert_eq!(
+            (link.status.take(), ending.unpublished),
+            (published, None),
+            "{row:?}: what the park published, and nothing unpublished"
         );
     }
 }
@@ -4684,36 +7080,71 @@ fn a_failed_role_read_ends_the_incarnation_with_a_rerun_and_no_device_command() 
     );
 }
 
-/// A record that names another host owner and no standby leaves this host unnamed: the incarnation publishes
-/// `Starting`, reads its role, runs no sequence and returns that the role waits, with its store client.
 #[test]
-fn an_unnamed_role_publishes_starting_reads_its_role_and_returns_that_it_waits() {
+fn an_unnamed_role_publishes_starting_reads_its_role_and_waits_in_the_caller_s_park_to_its_stop() {
     let (world, link) = (World::warm(false), Link::default());
     rewrite(&world.store, |record| ShardRecord {
         owner: c_host(),
         standby: None,
         ..record
     });
-    let ran = incarnation(&world, &link, Drive::plain());
-    assert!(ran.ending.is_none() && ran.opened.is_none());
-    assert_eq!(ran.waits, Some(Role::Unnamed));
-    assert!(
-        open_lines(&ran).is_empty() && !ran.offered.iter().any(Offer::opens),
-        "a role that waits opens nothing and is offered no call of the open line's tag"
+    let phases = RefCell::new(Vec::new());
+    let mut held = || {
+        let status = *link.status.hold();
+        phases
+            .borrow_mut()
+            .push(status.map(|status| (status.phase, status.run())));
+    };
+    let drive = Drive {
+        park: &mut held,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
+    let ending = ran.ending.expect("an unnamed role's wait ends");
+    assert_eq!(
+        (ending.exit.clone(), ending.role, ending.left),
+        (Exit::Stopped, Some(Role::Unnamed), None)
+    );
+    assert_eq!(ending.open, Opening::Refused(Cause::Exit(Exit::Stopped)));
+    assert_eq!(ran.opened, Some(ending.open));
+    assert_eq!(
+        lines,
+        ["open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Stopped"]
+    );
+    assert_eq!(
+        ran.events,
+        ["park", "park", "told"],
+        "two view periods, then the refused open's report, and no stop"
+    );
+    assert_eq!((ending.stopped, ran.custody), (Stopped::Nothing(()), None));
+    assert!(ending.client.is_some() && ending.unpublished.is_none());
+    let numbered = Drive::plain().run;
+    assert_eq!(
+        phases.take(),
+        [
+            Some((Phase::Starting, numbered)),
+            Some((Phase::Standby, numbered))
+        ],
+        "one Starting status, then the wait's status under the same run"
     );
     let requests = ran.recorder.take();
     assert!(
         matches!(
             requests[..],
-            [Request::Read(Key::Volume(_)), Request::Read(Key::Shard(_))]
+            [
+                Request::Read(Key::Volume(_)),
+                Request::Read(Key::Shard(_)),
+                Request::Read(Key::Volume(_)),
+                Request::Read(Key::Shard(_))
+            ]
         ),
-        "{requests:?}"
+        "begin's role read and the first view period's: {requests:?}"
     );
     assert!(commands(&world.registry).is_empty());
-    let starting = link.status.take().map(|status| status.phase);
-    assert_eq!(starting, Some(Phase::Starting));
-    assert!(ran.events.is_empty(), "{:?}", ran.events);
-    assert_eq!(ran.status, RecoveryStatus::NO_ATTEMPT);
+    let mut confirmed = RecoveryStatus::NO_ATTEMPT;
+    confirmed.settle(world.pair(), crate::failover::report::Barrier::Settled);
+    assert_eq!(ran.status, confirmed);
 }
 
 /// What [`begin`] left of an incarnation that ended ahead of a tenure.
@@ -4753,6 +7184,7 @@ fn started_under<R: HoldSource + HoldRecords>(
         link: &link,
         run: run(2),
         ended: None,
+        unsettled: false,
         tries: NonZeroU32::MIN,
         taken_us: 0,
     };
@@ -4769,7 +7201,11 @@ fn started_under<R: HoldSource + HoldRecords>(
     };
     let mut client = Client::open(store, MemLog::default()).unwrap();
     let begun = begin(
-        &HostGate::qualified(),
+        (
+            &HostGate::qualified(),
+            &StandbyGate::qualified(),
+            &Source::INITIAL,
+        ),
         &announce,
         (
             &inputs(),
@@ -4787,15 +7223,17 @@ fn started_under<R: HoldSource + HoldRecords>(
             connect,
             arena: &arena,
             clock: &steps,
+            single: None,
         },
         Box::new(ZeroClock),
         (&mut status, || {
             reads.set(reads.get() + 1);
             0
         }),
+        unwaited(),
     );
     let Begun::Ended(ended) = begun else {
-        panic!("the incarnation acquired a tenure or waits");
+        panic!("the incarnation acquired a tenure");
     };
     Unstarted {
         exit: ended.exit.clone(),
@@ -4806,13 +7244,28 @@ fn started_under<R: HoldSource + HoldRecords>(
     }
 }
 
-/// An end that carries no held status reads the turn clock at its start alone: the reading that dates a held
-/// status is taken for an end that hands one over, and for no other. A fresh acquisition whose connect refuses
-/// ends with a request to retire and one reading. A restart whose connect refuses ends held ahead of its bump,
-/// with no status to hand over, and takes one reading too: a clock that fails at a second one has nothing to
-/// date there.
+/// An end that builds no status takes no reading of the turn clock to date one: the reading that dates a status
+/// is taken for an end that builds one, and for no other. A retired role ends ahead of its sequence with no
+/// status of its own to date: with no wait for the initial take, as in this fixture, it takes one reading, the
+/// start's, and calls no connect. The two other rows are controls,
+/// each of an end that builds a status and takes a second reading to date it. A fresh acquisition whose connect
+/// refuses ends with a request to retire, whose parked status the second reading dates. A restart whose connect
+/// refuses ends held ahead of its bump, and the second reading dates the held status it hands over.
 #[test]
-fn an_end_with_no_held_status_reads_the_turn_clock_at_its_start_alone() {
+fn an_end_that_builds_no_status_reads_the_turn_clock_at_its_start_alone() {
+    let world = World::retired();
+    let retired = started(
+        world.store.clone(),
+        &mut world.local(),
+        SpdkAttachError::Connect,
+    );
+    assert_eq!(retired.exit, Exit::Retired);
+    assert_eq!(
+        (retired.reads, retired.connects),
+        (1, 0),
+        "a retired role builds no status: it reads the clock at its start alone, and connects nothing"
+    );
+
     let world = World::fresh();
     let fresh = started(
         world.store.clone(),
@@ -4820,7 +7273,7 @@ fn an_end_with_no_held_status_reads_the_turn_clock_at_its_start_alone() {
         SpdkAttachError::Connect,
     );
     assert!(matches!(fresh.exit, Exit::Retire(_)), "{:?}", fresh.exit);
-    assert_eq!((fresh.reads, fresh.connects), (1, 1));
+    assert_eq!((fresh.reads, fresh.connects), (2, 1));
 
     let world = World::warm(false);
     let held = started(
@@ -4829,7 +7282,11 @@ fn an_end_with_no_held_status_reads_the_turn_clock_at_its_start_alone() {
         SpdkAttachError::Connect,
     );
     assert!(matches!(held.exit, Exit::Held { .. }), "{:?}", held.exit);
-    assert_eq!((held.reads, held.connects), (1, 1));
+    assert_eq!(
+        (held.reads, held.connects),
+        (2, 1),
+        "a held restart reads the clock once more, for the status it hands over"
+    );
 }
 
 /// A role read that unwinds, in the store or in its watermark log, ends the incarnation through its one exit,
@@ -4903,6 +7360,7 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
             link: &link,
             run: run(2),
             ended: None,
+            unsettled: false,
             tries: NonZeroU32::MIN,
             taken_us: match ahead {
                 Ahead::Wait => STATUS_US,
@@ -4923,7 +7381,11 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
         };
         let mut client = Client::open(store, MemLog::default()).unwrap();
         let begun = begin(
-            &HostGate::qualified(),
+            (
+                &HostGate::qualified(),
+                &StandbyGate::qualified(),
+                &Source::INITIAL,
+            ),
             &announce,
             (
                 &inputs(),
@@ -4941,6 +7403,7 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
                 connect,
                 arena: &arena,
                 clock: &steps,
+                single: None,
             },
             Box::new(ZeroClock),
             (&mut status, || {
@@ -4955,9 +7418,10 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
                 }
                 0
             }),
+            unwaited(),
         );
         let Begun::Ended(ended) = begun else {
-            panic!("{ahead:?}: the incarnation acquired a tenure or waits");
+            panic!("{ahead:?}: the incarnation acquired a tenure");
         };
         let unwound = Exit::Rerun(Rerun::Unwound);
         assert_eq!(ended.cause, Cause::Exit(unwound.clone()), "{ahead:?}");
@@ -4985,9 +7449,8 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
     }
 }
 
-/// The peers are the restart sequence's, so no other role asks the caller's lookup. Over a volume record that
-/// holds another host's attach, which a lookup would be asked for, a fresh role, a retired one, a standby and
-/// an unnamed one each end with a lookup that unwinds as they end with one that answers.
+/// When the volume record names another host's attachment, fresh, retired, and unnamed roles skip the instance
+/// lookup. A standby with an empty inbox also skips the lookup.
 #[test]
 fn a_role_whose_recovery_reads_no_peers_asks_no_lookup_of_an_instance() {
     let world = |role: &str| {
@@ -5023,19 +7486,19 @@ fn a_role_whose_recovery_reads_no_peers_asks_no_lookup_of_an_instance() {
             };
             let ran = incarnation(&world, &link, drive);
             let ending = ran.ending.map(|ending| (ending.exit, ending.left));
-            (ending, ran.waits, ran.opened, ran.events)
+            (ending, ran.opened, ran.events)
         });
         match role {
-            "fresh" => assert!(answers.0.is_some() && answers.2.is_some(), "{answers:?}"),
+            "fresh" => assert!(answers.0.is_some() && answers.1.is_some(), "{answers:?}"),
             "retired" => assert_eq!(
                 answers.0.as_ref().map(|ending| &ending.0),
                 Some(&Exit::Retired)
             ),
-            "standby" => assert!(
-                matches!(answers.1, Some(Role::Standby { .. })),
-                "{answers:?}"
+            _ => assert_eq!(
+                (answers.0.as_ref(), &answers.2[..]),
+                (Some(&(Exit::Stopped, None)), &["park", "park", "told"][..]),
+                "{role}: the wait ends on the stop of its second view period"
             ),
-            _ => assert_eq!(answers.1, Some(Role::Unnamed)),
         }
         if unwinds != answers {
             differing.push((role, unwinds, answers));
@@ -5123,6 +7586,7 @@ fn a_vetting_step_that_refuses_or_unwinds_ends_the_incarnation_ahead_of_every_wr
             link: &link,
             run: run(2),
             ended: None,
+            unsettled: false,
             tries: NonZeroU32::MIN,
             taken_us: 0,
         };
@@ -5151,7 +7615,11 @@ fn a_vetting_step_that_refuses_or_unwinds_ends_the_incarnation_ahead_of_every_wr
         };
         let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
         let begun = begin(
-            &HostGate::qualified(),
+            (
+                &HostGate::qualified(),
+                &StandbyGate::qualified(),
+                &Source::INITIAL,
+            ),
             &announce,
             (&fixed, &unbound, Execution::new([0; EXECUTION]), vet),
             Sources {
@@ -5164,12 +7632,14 @@ fn a_vetting_step_that_refuses_or_unwinds_ends_the_incarnation_ahead_of_every_wr
                 connect,
                 arena: &arena,
                 clock: &steps,
+                single: None,
             },
             Box::new(ZeroClock),
             (&mut status, || 0),
+            unwaited(),
         );
         let Begun::Ended(ended) = begun else {
-            panic!("fresh {fresh}, unwinds {unwinds}: the incarnation acquired a tenure or waits");
+            panic!("fresh {fresh}, unwinds {unwinds}: the incarnation acquired a tenure");
         };
         let row = format!("fresh {fresh}, unwinds {unwinds}");
         let role = match fresh {
@@ -5291,28 +7761,57 @@ fn capturing_step(calls: &Rc<Cell<u32>>, drops: &Rc<Cell<u32>>, bursts: bool) ->
 enum Uncalled {
     /// A retired role, whose end parks.
     Retired,
-    /// An unnamed role, which waits.
+    /// The incarnation waits with `Role::Unnamed`.
     Waits,
+    Alone,
     /// A restart role over a record of another reach, whose refusal parks.
     Reach,
     /// Serving periods that pass the window of the inputs' bounds, refused ahead of [`begin`].
     Periods,
+    /// A retired role behind another shard's name on the record of the volume that a restart-shaped shard
+    /// record still names this host owner of, as its active one. Its end parks, on a parked status.
+    NamedRestart,
+    /// The same name under a fresh-shaped shard record.
+    NamedFresh,
 }
 
 impl Uncalled {
-    const ALL: [Self; 4] = [Self::Retired, Self::Waits, Self::Reach, Self::Periods];
+    const ALL: [Self; 7] = [
+        Self::Retired,
+        Self::Waits,
+        Self::Alone,
+        Self::Reach,
+        Self::Periods,
+        Self::NamedRestart,
+        Self::NamedFresh,
+    ];
 
-    /// The refused open's cause on this path, `None` for the role that waits, which refuses no open.
-    fn cause(self) -> Option<Cause> {
+    fn cause(self) -> Cause {
         use crate::failover::single_reach::SingleReachCheck;
         match self {
-            Self::Retired => Some(Cause::Exit(Exit::Retired)),
-            Self::Waits => None,
+            Self::Retired | Self::NamedRestart | Self::NamedFresh => Cause::Exit(Exit::Retired),
+            Self::Waits => Cause::Exit(Exit::Stopped),
+            Self::Alone => {
+                let check = SingleReachCheck::Reach(Reach::Attached);
+                Cause::Exit(Exit::Fault(format!("{}: {check:?}", super::UNSERVED)))
+            }
             Self::Reach => {
                 let check = SingleReachCheck::Reach(Reach::Attached);
-                Some(Cause::Open(OpenReason::SingleReach(check)))
+                Cause::Open(OpenReason::SingleReach(check))
             }
-            Self::Periods => Some(Cause::Exit(Exit::Fault(UNWINDOWED.to_owned()))),
+            Self::Periods => Cause::Exit(Exit::Fault(UNWINDOWED.to_owned())),
+        }
+    }
+
+    fn unparked(self) -> &'static [&'static str] {
+        match self {
+            Self::Waits => &["park", "park", "told"],
+            Self::Retired
+            | Self::Alone
+            | Self::Reach
+            | Self::Periods
+            | Self::NamedRestart
+            | Self::NamedFresh => &["told"],
         }
     }
 }
@@ -5326,20 +7825,43 @@ struct Dropped {
     commands: usize,
 }
 
-/// One incarnation on `path`, with a vetting step whose capture's drop unwinds where `bursts`.
+/// One incarnation on `path`, with a vetting step whose capture's drop unwinds where `bursts`. On the two
+/// paths behind another shard's name, the shard record names this host owner of the holder's volume as its
+/// active one, past `E = 0` over the warm volume and at `E = 0` over the fresh one, and the volume's record
+/// names another shard.
 fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
     use crate::failover::single_reach::tests::single;
     let world = match path {
         Uncalled::Retired => World::retired(),
-        Uncalled::Waits | Uncalled::Reach | Uncalled::Periods => World::warm(false),
+        Uncalled::NamedFresh => World::fresh(),
+        Uncalled::Waits
+        | Uncalled::Alone
+        | Uncalled::Reach
+        | Uncalled::Periods
+        | Uncalled::NamedRestart => World::warm(false),
+    };
+    let unnamed = |record| ShardRecord {
+        owner: c_host(),
+        standby: None,
+        ..record
     };
     match path {
-        Uncalled::Waits => rewrite(&world.store, |record| ShardRecord {
-            owner: c_host(),
-            standby: None,
-            ..record
+        Uncalled::Waits => rewrite(&world.store, unnamed),
+        Uncalled::Alone => rewrite(&world.store, |record| {
+            single(unnamed(record), Reach::Attached)
         }),
         Uncalled::Reach => rewrite(&world.store, |record| single(record, Reach::Attached)),
+        Uncalled::NamedRestart | Uncalled::NamedFresh => {
+            let (shard, holder) = (inputs().shard(), *inputs().holder());
+            let owned = shard_now(&world.store);
+            assert_eq!(
+                (owned.owner, owned.active, owned.attempts > 0),
+                (holder.host, holder.volume, path == Uncalled::NamedRestart),
+                "{path:?}: premise"
+            );
+            let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+            name_lands(&world.store, holder.volume, another);
+        }
         Uncalled::Retired | Uncalled::Periods => {}
     }
     let (calls, drops) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
@@ -5357,7 +7879,12 @@ fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
             },
             ..drive
         },
-        Uncalled::Retired | Uncalled::Waits | Uncalled::Reach => drive,
+        Uncalled::Retired
+        | Uncalled::Waits
+        | Uncalled::Alone
+        | Uncalled::Reach
+        | Uncalled::NamedRestart
+        | Uncalled::NamedFresh => drive,
     };
     let ran = incarnation(&world, &Link::default(), drive);
     Dropped {
@@ -5369,9 +7896,9 @@ fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
 
 /// A vetting step that [`begin`] does not call is dropped inside an unwind boundary of the driver, and a drop
 /// that unwinds ends the incarnation [`Rerun::Unwound`] as a refused open, on each path that leaves the step
-/// uncalled: a retired role, a role that waits, a restart role the reach check refuses, and serving periods
+/// uncalled: a retired role, an unnamed role, a restart role the reach check refuses, and serving periods
 /// refused ahead of [`begin`]. No unwind leaves through [`incarnate`]; the caller is told of the refused open
-/// once, which keeps the cause of its refusal and reads the exit for the role that waits; the exit does not park
+/// once, which keeps the cause of its refusal; the exit does not park
 /// and no path took a custody, so no stop, no park and no lane's end run and the transport returns; the store
 /// client returns; the step was not called to dispose of it and its capture dropped once; and no device command
 /// was issued.
@@ -5390,17 +7917,19 @@ fn a_vetting_step_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_
             step,
             commands,
         } = dropped;
-        assert_eq!(ran.waits, None, "{path:?}: the incarnation ended");
         let ending = ran.ending.expect("an incarnation that ended");
         assert_eq!(ending.exit, unwound, "{path:?}");
-        let cause = path.cause().unwrap_or(Cause::Exit(unwound.clone()));
-        assert_eq!(ending.open, Opening::Refused(cause), "{path:?}");
+        assert_eq!(ending.open, Opening::Refused(path.cause()), "{path:?}");
         assert_eq!(ran.opened, Some(ending.open), "{path:?}");
-        assert_eq!(ran.events, ["told"], "{path:?}: one report alone");
+        assert_eq!(
+            ran.events,
+            path.unparked(),
+            "{path:?}: the view periods of a wait and one report"
+        );
         assert_eq!(
             (ending.stopped, ending.left, ran.custody),
             (Stopped::Nothing(()), None, None),
-            "{path:?}: no stop and no park, and the transport returns"
+            "{path:?}: no stop and no park behind the end, and the transport returns"
         );
         assert!(ending.client.is_some(), "{path:?}: the client returns");
         assert!(ending.unpublished.is_none(), "{path:?}");
@@ -5414,8 +7943,8 @@ fn a_vetting_step_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_
 }
 
 /// The controls of the case above. A vetting step whose capture drops in quiet leaves each path that does not
-/// call it as a step that admits leaves it: a retired role and a refused reach park behind the stop of their
-/// transport, a role that waits returns that it waits and is told of no open, and the refused periods end on
+/// call it as a step that admits leaves it: a retired role, behind another shard's name too, and a refused
+/// reach park behind the stop of their transport, an unnamed role ends its wait at its stop request, and the refused periods end on
 /// their fault with no stop; the step is not called and its capture drops once. A restart role and a fresh role
 /// call the step once, and its capture drops once, with that call.
 #[test]
@@ -5428,17 +7957,12 @@ fn a_vetting_step_that_drops_in_quiet_leaves_each_path_as_it_was_and_a_sequence_
         } = uncalled(path, false);
         assert_eq!(step, (0, 1), "{path:?}: no call, and one drop");
         assert_eq!(commands, 0, "{path:?}: no device command");
-        let Some(cause) = path.cause() else {
-            assert!(ran.ending.is_none() && ran.opened.is_none(), "{path:?}");
-            assert_eq!(ran.waits, Some(Role::Unnamed), "{path:?}");
-            assert!(ran.events.is_empty(), "{path:?}: {:?}", ran.events);
-            continue;
-        };
+        let cause = path.cause();
         let ending = ran.ending.expect("an incarnation that ended");
         assert_eq!(ending.open, Opening::Refused(cause.clone()), "{path:?}");
         assert_eq!(ran.opened, Some(ending.open), "{path:?}");
         assert!(ending.client.is_some(), "{path:?}: the client returns");
-        let parks = path != Uncalled::Periods;
+        let parks = !matches!(path, Uncalled::Waits | Uncalled::Alone | Uncalled::Periods);
         let exit = match cause {
             Cause::Exit(exit) => exit,
             _ => Exit::Refused(Refusal::SingleReach(
@@ -5454,7 +7978,7 @@ fn a_vetting_step_that_drops_in_quiet_leaves_each_path_as_it_was_and_a_sequence_
                 Some(Exit::Stopped),
                 Some(Handed::Transport),
             ),
-            false => (&["told"][..], Stopped::Nothing(()), None, None),
+            false => (path.unparked(), Stopped::Nothing(()), None, None),
         };
         assert_eq!(ran.events, events, "{path:?}");
         assert_eq!(
@@ -5551,6 +8075,7 @@ fn the_statuses_of_a_run_carry_the_exit_label_its_starter_gave_it() {
 /// connect. The refusal stands ahead of the lookup of the peers, which a refused role does not ask: under a
 /// lookup that unwinds, over volume records that hold another host's attach to ask it about, each record ends
 /// in the same refusal.
+/// `started_under` hands `single: None` and a bare closure, so `begin` refuses each single-reach record.
 #[test]
 fn a_record_of_another_reach_is_refused_ahead_of_its_sequence_with_no_write_and_no_connect() {
     use crate::failover::single_reach::SingleReachCheck;
@@ -5750,17 +8275,26 @@ fn a_stop_request_set_inside_the_bring_up_s_last_reading_ends_it_short_of_live()
 /// The agent of the host that owns `world`'s volume, sealing a report a status period at most, with the
 /// placement its turns sync over.
 fn agent_of(world: &World) -> (Agent, [(Host, Partition); 4]) {
-    let own = shard_now(&world.store).owner;
-    let peers = [c_host(), host(21), host(22)];
+    agent_at(shard_now(&world.store).owner)
+}
+
+/// The agent of host `own`, as [`agent_of`] builds it for the host that a world's shard record names owner.
+fn agent_at(own: Host) -> (Agent, [(Host, Partition); 4]) {
+    agent_on(own, c_host())
+}
+
+/// The agent of `own` beside `peer` and two more hosts, sealing a report a status period at most, with the
+/// placement its turns sync over.
+pub(crate) fn agent_on(own: Host, peer: Host) -> (Agent, [(Host, Partition); 4]) {
     let agent = Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (own, boot_of(own), 1_000),
         watch_bounds(),
-        keys(own, &peers),
+        keys(own),
         reporting(own, STATUS_US),
     )
     .unwrap();
-    let placement = [own, c_host(), host(21), host(22)].map(|host| (host, Partition(1)));
+    let placement = [own, peer, host(21), host(22)].map(|host| (host, Partition(1)));
     (agent, placement)
 }
 
@@ -5772,7 +8306,7 @@ fn agent_of(world: &World) -> (Agent, [(Host, Partition); 4]) {
 /// as the park lasts.
 #[test]
 fn a_park_with_no_served_tenure_reads_silent_to_the_agent_past_the_restart_grace() {
-    let world = unheld();
+    let world = ended_attach();
     let link: &'static Link = Box::leak(Box::default());
     rewrite(&world.store, |record| ShardRecord {
         standby: Some(c_host()),
@@ -5787,7 +8321,7 @@ fn a_park_with_no_served_tenure_reads_silent_to_the_agent_past_the_restart_grace
         let statuses: Vec<Status> = link.status.take().into_iter().collect();
         let synced = Synced {
             records: &[shard_now(&store)],
-            placement: &placement,
+            directory: &directory(1, &placement),
         };
         let inputs = Turn {
             statuses: &statuses,
@@ -5806,7 +8340,7 @@ fn a_park_with_no_served_tenure_reads_silent_to_the_agent_past_the_restart_grace
     };
     let ran = incarnation(&world, link, drive);
     let ending = ran.ending.expect("a restart role runs its sequence");
-    let check = restart::Check::Unheld;
+    let check = restart::Check::Local(restart::Local::Ended);
     assert_eq!(ending.exit, Exit::Refused(Refusal::Restart(check)));
     assert_eq!(ending.left, Some(Exit::Stopped));
     let read = read.take();
@@ -5818,6 +8352,1627 @@ fn a_park_with_no_served_tenure_reads_silent_to_the_agent_past_the_restart_grace
         (healthy.first(), healthy.last()),
         (Some(&true), Some(&false)),
         "healthy inside the grace, unhealthy past it: {healthy:?}"
+    );
+}
+
+/// What the host's agent took of the link's cell in each call of a case's `park`, and the host's health bit behind
+/// that turn.
+type ParkTurns = Rc<RefCell<Vec<(Vec<Status>, bool)>>>;
+
+/// The `park` of a case that watches a park through this host's agent, with what its turns read. Each call is one
+/// turn of the agent of `own`, half a restart grace behind the last, over the status the link's cell holds and the
+/// status that the process of `second` sends in that turn, `sends` in order and none behind its last. The agent
+/// syncs `record` and a record of `second` that names `own` owner with a standby on another host, and each turn
+/// holds that the agent refused nothing of it: a sync the agent refuses, as one that names a host outside its
+/// placement, leaves it watching no role, and the health bit behind it says nothing.
+fn watching(
+    link: &Link,
+    own: Host,
+    record: ShardRecord,
+    second: crate::net::ownership::Shard,
+    sends: [Option<Phase>; 4],
+) -> (impl FnMut(), ParkTurns) {
+    use crate::host::agent::tests::{record as record_of, status as status_of};
+    let (mut agent, placement) = agent_at(own);
+    let named = record_of(second.get(), own.get(), Some(c_host().get()));
+    let read = ParkTurns::default();
+    let (reading, mut now, mut sends) = (Rc::clone(&read), 0, sends.into_iter());
+    let turn = move || {
+        now += RESTART_GRACE_US / 2;
+        let took: Vec<Status> = link.status.take().into_iter().collect();
+        let sent = (sends.next().flatten()).map(|phase| status_of(second.get(), phase));
+        let statuses: Vec<Status> = took.iter().copied().chain(sent).collect();
+        let synced = Synced {
+            records: &[record, named],
+            directory: &directory(1, &placement),
+        };
+        let inputs = Turn {
+            statuses: &statuses,
+            sync: Some(synced),
+            clock: clock(now),
+            ..Turn::NONE
+        };
+        let taken = agent.turn(now, inputs);
+        assert!(
+            taken.refused.is_empty(),
+            "the agent refused {:?} of its turn",
+            taken.refused
+        );
+        reading.borrow_mut().push((took, agent.healthy(now)));
+    };
+    (turn, read)
+}
+
+/// A known local refusal is no silence on the host's detector. A retired role read behind a volume record that
+/// names another shard, while the shard record still names this host owner and that volume active, parks on a
+/// parked status with the label `retired` and no tenure, target or entry, so the agent reads the process neither
+/// silent nor held, seals no entry of it and reads no flip request. The agent syncs two records here, the
+/// offending shard's and a second shard's that names this host owner with a standby on another host, and turns in
+/// each call of `park`, half a restart grace apart, over the status the link's cell holds and the status the
+/// second shard's process sends in that turn. While the second process serves, the host reads healthy past the
+/// grace, under a shard record at `E = 0` and under one past it, where a standby can stand designated. The park
+/// hides no silence and no hold of that process: the host reads unhealthy once its last status
+/// is older than the grace, and in the turn it reports `Held`. Every other retired role still publishes nothing
+/// behind its `Starting` status. A retired volume that the shard record names active, and another shard's name
+/// on a volume the shard record does not name active, read silent past the grace. Under a shard record that names
+/// another owner the park publishes nothing either, and this host reads healthy: the agent is this host's in
+/// every row, and the process of a shard whose record names another host owner is no owner's process here
+/// (HOST-HEALTH), so its silence is none of this host's.
+#[test]
+fn a_park_behind_another_shard_s_name_on_the_owned_active_volume_keeps_the_host_healthy_while_holds_and_silence_count()
+ {
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    let owned = ShardRecord {
+        standby: Some(c_host()),
+        ..fresh_tests::shard_record(0)
+    };
+    assert_eq!((owned.owner, owned.active), (holder.host, holder.volume));
+    let stamped = VolumeRecord {
+        shard: Some(another),
+        ..fresh_tests::volume_record()
+    };
+    let retired = VolumeRecord {
+        state: VolumeState::Retired,
+        ..fresh_tests::volume_record()
+    };
+    // A peer of the agent's placement, so the agent takes the sync of the row that names another owner.
+    let elsewhere = ShardRecord {
+        owner: host(21),
+        ..owned
+    };
+    let unnamed = ShardRecord {
+        active: VolumeId::new("vol-0c").unwrap(),
+        ..owned
+    };
+    // The same owner past `E = 0`, where a standby can stand designated.
+    let later = ShardRecord {
+        attempts: 4,
+        ..owned
+    };
+    let (serves, holds) = (Some(Phase::Serving), Some(Phase::Held));
+    // What the second process sends in each of the four turns, and the health bit behind each turn. The first
+    // status of a process reaches the agent in the first turn, and the fourth turn is the first whose time is
+    // more than a grace past it.
+    let (serving, falls_silent) = ([serves; 4], [serves, None, None, None]);
+    let then_holds = [serves, serves, holds, None];
+    let (healthy, silent_at_last) = ([true; 4], [true, true, true, false]);
+    let held_at_third = [true, true, false, false];
+    // The shard record, the volume record, the second process, whether the park publishes, and the bit.
+    let rows = [
+        (owned, &stamped, serving, true, healthy),
+        (later, &stamped, serving, true, healthy),
+        (owned, &stamped, falls_silent, true, silent_at_last),
+        (owned, &stamped, then_holds, true, held_at_third),
+        (owned, &retired, serving, false, silent_at_last),
+        (elsewhere, &stamped, serving, false, healthy),
+        (unnamed, &stamped, serving, false, silent_at_last),
+    ];
+    for (at, (record, volume, sends, publishes, healthy)) in rows.into_iter().enumerate() {
+        let world = World {
+            store: fresh_tests::store(record, volume.clone()),
+            ..World::fresh()
+        };
+        let link = Link::default();
+        // The agent is this host's, which runs the incarnation, whatever owner the row's record names, and the
+        // second shard's record names this host owner, so the bit read is this host's.
+        let (mut turn, read) = watching(&link, holder.host, record, another, sends);
+        let drive = Drive {
+            park: &mut turn,
+            park_calls: 2,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a retired role ends its incarnation");
+        assert_eq!(
+            (&ending.exit, ending.left),
+            (&Exit::Retired, Some(Exit::Stopped)),
+            "row {at}"
+        );
+        let read = read.take();
+        let took: Vec<_> = read.iter().map(|(took, _)| took.clone()).collect();
+        let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
+        let parked = Status {
+            ended: Some(Label::Retired),
+            ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
+        };
+        let expected = match publishes {
+            true => vec![vec![parked]; 4],
+            false => vec![vec![starting], vec![], vec![], vec![]],
+        };
+        assert_eq!(took, expected, "row {at}: what the agent took of the park");
+        let bits: Vec<_> = read.iter().map(|(_, healthy)| *healthy).collect();
+        assert_eq!(bits, healthy, "row {at}: the health bit behind each turn");
+    }
+}
+
+/// What lands on the records behind the role read in one row of the restart's case, and where it lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lands {
+    /// Another shard's name on the volume's record, in the vetting step.
+    Name,
+    /// A retired state on the volume's record, in the vetting step.
+    Retired,
+    /// A retired state under this shard's own name on the volume's record, in the vetting step.
+    OwnRetired,
+    /// Another shard's name on the volume's record in the vetting step, and then another active volume on the
+    /// shard's record in the caller's stop, between the refusal and the park's first role read.
+    NameThenMoved,
+    /// Another shard's name on the volume's record in the vetting step, and then another owner on the shard's
+    /// record in the caller's stop, between the refusal and the park's first role read.
+    NameThenOwned,
+    /// Another shard's name on the volume's record in the caller's stop, behind a refusal of the reach check,
+    /// which stands ahead of the vetting step and of the sequence: the row's shard record is one of single reach.
+    NameBehindReach,
+}
+
+/// A restart that meets another shard's name behind its role read parks on a parked status, which its park takes
+/// at the first of its own role reads behind the caller's stop. The name lands in the caller's vetting step,
+/// which stands behind the role read and ahead of the sequence: the role read returns the restart role over the
+/// warm volume's record, and the restart's step 1 refuses the volume at its own read of the record, with a
+/// request to retire, no device command and no connect, so it took no custody of a disk and the stop is handed
+/// the transport alone.
+/// The shard record still names this host owner and the volume active, so the park's first role read returns the
+/// name, and the park publishes a parked status with the label `retire` and no tenure, target or entry in each
+/// turn. The host's agent, synced on two shards this host owns, reads the host healthy past the restart grace
+/// while the second one's process serves, and the park hides no silence and no hold of that process.
+///
+/// What the park's read returns decides, and not the refusal. The control lands a retired state the same way: the
+/// restart refuses with the same check, the park's reads return no name, and it publishes nothing behind its
+/// `Starting` status, so the host reads unhealthy past the grace. A retired state under this shard's own name is
+/// no name of another shard, and parks as the control does. And where the shard record names another active
+/// volume by the park's first read, written in the caller's stop behind a refusal that met the name, the park
+/// reads no volume this host still owns as active under that name, and publishes nothing either. Nor does it
+/// where the shard record names another host owner by that read, written the same way: the name stands on a
+/// volume this host no longer owns, and the process of a shard another host owns is none whose silence the
+/// host's agent counts, so the host reads healthy.
+/// `NameBehindReach` expects `reach_parked` with `RecoveryKind::Restart` in all four turns.
+#[test]
+fn a_restart_that_meets_another_shard_s_name_behind_its_role_read_parks_on_a_parked_status() {
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::failover::single_reach::tests::{instance, single};
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    let (serves, holds) = (Some(Phase::Serving), Some(Phase::Held));
+    let (serving, falls_silent) = ([serves; 4], [serves, None, None, None]);
+    let then_holds = [serves, serves, holds, None];
+    let (healthy, silent_at_last) = ([true; 4], [true, true, true, false]);
+    let held_at_third = [true, true, false, false];
+    let (retire, refused) = (Some(Label::Retire), Some(Label::Refused));
+    // What lands and where; the second process; the label of the parked status the park publishes, and `None`
+    // where it publishes nothing; and the bit. In the last three rows the record the agent syncs decides the bit
+    // whatever the park publishes (another active volume, another owner, a record with no standby), so what the
+    // agent took holds the park's publication there, and the bit holds the agent's reading of that record.
+    let rows = [
+        (Lands::Name, serving, retire, healthy),
+        (Lands::Name, falls_silent, retire, silent_at_last),
+        (Lands::Name, then_holds, retire, held_at_third),
+        (Lands::Retired, serving, None, silent_at_last),
+        (Lands::OwnRetired, serving, None, silent_at_last),
+        (Lands::NameThenMoved, serving, None, silent_at_last),
+        (Lands::NameThenOwned, serving, None, healthy),
+        (Lands::NameBehindReach, serving, refused, healthy),
+    ];
+    for (at, (lands, sends, publishes, healthy)) in rows.into_iter().enumerate() {
+        let world = World::warm(false);
+        if lands == Lands::NameBehindReach {
+            rewrite(&world.store, |record| single(record, instance()));
+        }
+        let record = shard_now(&world.store);
+        assert_eq!(
+            (record.owner, record.active, record.attempts),
+            (holder.host, holder.volume, 4),
+            "row {at}: the record names this host owner of the volume past `E = 0`"
+        );
+        // The shard record as the caller's stop leaves it, which the agent syncs: its turns run in the park.
+        let moved = ShardRecord {
+            active: VolumeId::new("vol-0c").unwrap(),
+            ..record
+        };
+        // A peer of the agent's placement as the owner, so the agent takes the sync of the record that names it.
+        let owned = ShardRecord {
+            owner: host(21),
+            ..record
+        };
+        let synced = match lands {
+            Lands::NameThenMoved => moved,
+            Lands::NameThenOwned => owned,
+            _ => record,
+        };
+        let link = Link::default();
+        let (mut turn, read) = watching(&link, holder.host, synced, another, sends);
+        let key = Key::Volume(holder.volume);
+        let named = move |store: &Shared| name_lands(store, holder.volume, another);
+        let retired = move |store: &Shared, names: Option<crate::net::ownership::Shard>| {
+            crate::host::duties::tests::rewrite::<VolumeRecord>(store, key, |held| VolumeRecord {
+                state: VolumeState::Retired,
+                shard: names.or(held.shard),
+                ..held
+            });
+        };
+        // What the role read returned, as the vetting step was given it, and the landing behind it.
+        let surveyed = Rc::new(RefCell::new(Vec::new()));
+        let (seen, store) = (Rc::clone(&surveyed), world.store.clone());
+        let vet: Vet = Box::new(move |_, role, volume, _| {
+            seen.borrow_mut()
+                .push((role, volume.state, volume.shard == Some(another)));
+            match lands {
+                Lands::Name | Lands::NameThenMoved | Lands::NameThenOwned => named(&store),
+                Lands::Retired => retired(&store, None),
+                Lands::OwnRetired => retired(&store, Some(shard)),
+                Lands::NameBehindReach => {}
+            }
+            Ok(())
+        });
+        let behind = world.store.clone();
+        let stopping: Box<dyn FnMut()> = Box::new(move || match lands {
+            Lands::NameThenMoved => rewrite(&behind, |_| moved),
+            Lands::NameThenOwned => rewrite(&behind, |_| owned),
+            Lands::NameBehindReach => named(&behind),
+            Lands::Name | Lands::Retired | Lands::OwnRetired => {}
+        });
+        let connects = Rc::new(Cell::new(0_u32));
+        let connected = Rc::clone(&connects);
+        let drive = Drive {
+            park: &mut turn,
+            park_calls: 2,
+            vet,
+            stopping,
+            connecting: Box::new(move || connected.set(connected.get() + 1)),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        if lands == Lands::NameBehindReach {
+            assert_eq!(
+                surveyed.take(),
+                [],
+                "row {at}: the reach check refuses ahead of the vetting step"
+            );
+            let check = SingleReachCheck::Reach(instance());
+            assert_eq!(
+                ending.exit,
+                Exit::Refused(Refusal::SingleReach(check)),
+                "row {at}"
+            );
+        } else {
+            assert_eq!(
+                surveyed.take(),
+                [(Role::Restart, VolumeState::Active, false)],
+                "row {at}: the role read saw an active volume with no name of another shard"
+            );
+            assert!(
+                matches!(ending.exit, Exit::Retire(target) if target.attempts == 4),
+                "row {at}: {:?}",
+                ending.exit
+            );
+            assert_eq!(
+                first_word(&ending.open),
+                "restart::Check::Volume",
+                "row {at}: step 1 refuses the volume at its own read of the record"
+            );
+        }
+        assert_eq!(
+            ending.left,
+            Some(Exit::Stopped),
+            "row {at}: the park ends on its stop"
+        );
+        assert_eq!(shard_now(&world.store).attempts, 4, "row {at}: no bump");
+        assert_eq!(
+            shard_now(&world.store),
+            synced,
+            "row {at}: the agent synced the shard record the store holds behind the stop"
+        );
+        assert!(commands(&world.registry).is_empty(), "row {at}");
+        assert_eq!(
+            (connects.get(), ran.custody),
+            (0, Some(Handed::Transport)),
+            "row {at}: the connect never ran, and the stop was handed the transport alone"
+        );
+        // Ahead of the stop stand the role read and, where the sequence ran, step 1: a read of each record each,
+        // and no read behind the refusal.
+        let pair = [Request::Read(key), Request::Read(Key::Shard(shard))];
+        let ahead = match lands {
+            Lands::NameBehindReach => pair.to_vec(),
+            _ => [&pair[..], &pair[..]].concat(),
+        };
+        assert_eq!(
+            ran.before_stop, ahead,
+            "row {at}: the store requests ahead of the stop"
+        );
+        let read = read.take();
+        let took: Vec<_> = read.iter().map(|(took, _)| took.clone()).collect();
+        let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
+        let expected = match publishes {
+            Some(Label::Refused) => {
+                let restart = RecoveryKind::Restart;
+                vec![vec![unheld_park::reach_parked(&holder, run(2), restart)]; 4]
+            }
+            Some(label) => {
+                let parked = Status {
+                    ended: Some(label),
+                    ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
+                };
+                vec![vec![parked]; 4]
+            }
+            None => vec![vec![starting], vec![], vec![], vec![]],
+        };
+        assert_eq!(took, expected, "row {at}: what the agent took of the park");
+        let bits: Vec<_> = read.iter().map(|(_, healthy)| *healthy).collect();
+        assert_eq!(bits, healthy, "row {at}: the health bit behind each turn");
+    }
+}
+
+/// STOP-BEFORE-WAIT: a restart that refuses with its driver connected reads no record between its refusal and the
+/// caller's stop, and the park behind that stop reads another shard's name for itself. The name lands in the
+/// connect, behind step 1 and ahead of Report #1, so the reread of the volume's record behind that Report refuses
+/// the volume with a request to retire while the fencer holds the driver, which goes to the stop. The case takes
+/// the store double's requests on the volume's record and on the shard's, and the reservation commands the device
+/// double logged, at the connect, in the caller's stop and in each call of `park`, and states each by hand: the
+/// stop stands behind the sequence's own requests and commands alone, and each role read of the park behind the
+/// stop. The store requests the incarnation issued ahead of the stop are the role read, step 1 and that reread,
+/// on any key. The caller's stop takes the `Starting` status, so the cell is empty as the park begins. The park's
+/// first read returns the name, and the park publishes a parked status with the label `retire` ahead of each call
+/// of `park`.
+///
+/// In the second row the connect sets the stop request, so the park begins with it set: it reads no role, issues
+/// no store request behind the stop and publishes nothing, and no status comes back unpublished.
+#[test]
+fn a_refused_restart_reaches_its_stop_ahead_of_every_record_read_behind_its_recovery() {
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    let (volume, record) = (Key::Volume(holder.volume), Key::Shard(shard));
+    let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
+    let parked = Status {
+        ended: Some(Label::Retire),
+        ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
+    };
+    // Each point of a run with the store's requests on the volume's record and on the shard's, counted from the
+    // incarnation's start, and the device's reservation commands. The connect stands behind the role read and
+    // step 1, a read of each record each, and ahead of every command. The stop stands behind the landing's write
+    // of the volume's record, Report #1 and the reread of the volume's record that refuses: no request and no
+    // command stands between that refusal and the stop.
+    let refusal = [
+        ("connect", (2, 2), vec![]),
+        ("stop", (4, 2), vec!["report"]),
+    ];
+    // Each call of `park` stands behind one more role read of the park, a read of each record.
+    let parks = [
+        ("park", (5, 3), vec!["report"]),
+        ("park", (6, 4), vec!["report"]),
+    ];
+    let read = [Request::Read(volume), Request::Read(record)];
+    // The incarnation's own requests ahead of the stop: the role read, step 1, and the reread behind Report #1.
+    let ahead = [&read[..], &read[..], &read[..1]].concat();
+    for halts in [false, true] {
+        let (world, link) = (World::warm(false), Rc::new(Link::default()));
+        let trace = Rc::new(RefCell::new(Vec::new()));
+        let counted = {
+            let store = world.store.clone();
+            move || {
+                let store = store.0.borrow();
+                (store.requests(&volume), store.requests(&record))
+            }
+        };
+        let from = counted();
+        let point = |name: &'static str| {
+            let (counted, registry) = (counted.clone(), world.registry.clone());
+            let trace = Rc::clone(&trace);
+            move || {
+                let (volume, record) = counted();
+                let requests = (volume - from.0, record - from.1);
+                trace
+                    .borrow_mut()
+                    .push((name, requests, commands(&registry)));
+            }
+        };
+        let (connected, lands) = (point("connect"), world.store.clone());
+        let connecting = Box::new(move || {
+            connected();
+            name_lands(&lands, holder.volume, another);
+        });
+        let (stopped, at_stop, stood) = (point("stop"), Rc::clone(&link), Rc::new(Cell::new(None)));
+        let found = Rc::clone(&stood);
+        let stopping = Box::new(move || {
+            stopped();
+            found.set(at_stop.status.take());
+        });
+        let (called, took) = (point("park"), RefCell::new(Vec::new()));
+        let mut turn = || {
+            called();
+            took.borrow_mut().push(link.status.take());
+        };
+        let drive = Drive {
+            connecting,
+            stopping,
+            stop_at_connect: halts,
+            park: &mut turn,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        assert!(
+            matches!(ending.exit, Exit::Retire(target) if target.attempts == 4),
+            "stop set {halts}: {:?}",
+            ending.exit
+        );
+        assert_eq!(
+            first_word(&ending.open),
+            "restart::Check::Volume",
+            "stop set {halts}: the reread behind Report #1 refuses the volume"
+        );
+        assert_eq!(shard_now(&world.store).attempts, 4, "stop set {halts}");
+        assert_eq!(
+            (ran.custody, ending.stopped, ending.left),
+            (
+                Some(Handed::Driver),
+                Stopped::Custody(Ok(())),
+                Some(Exit::Stopped)
+            ),
+            "stop set {halts}: the stop is handed the fencer's driver and proven, and the park ends on its stop"
+        );
+        assert_eq!(
+            ran.before_stop, ahead,
+            "stop set {halts}: the store requests ahead of the stop"
+        );
+        assert_eq!(
+            stood.get(),
+            Some(starting),
+            "stop set {halts}: the stop took the Starting status"
+        );
+        let (points, reads, statuses) = match halts {
+            false => (
+                [&refusal[..], &parks[..]].concat(),
+                [&read[..], &read[..]].concat(),
+                vec![Some(parked); 2],
+            ),
+            true => (refusal.to_vec(), Vec::new(), Vec::new()),
+        };
+        assert_eq!(trace.take(), points, "stop set {halts}");
+        assert_eq!(
+            ran.recorder.take(),
+            reads,
+            "stop set {halts}: the store requests behind the stop are the park's role reads"
+        );
+        assert_eq!(
+            took.take(),
+            statuses,
+            "stop set {halts}: what each call of `park` found in the cell"
+        );
+        assert_eq!(
+            (link.status.take(), ending.unpublished),
+            (None, None),
+            "stop set {halts}: the cell holds nothing behind the park, and nothing comes back unpublished"
+        );
+    }
+}
+
+/// A park's first role read closes its one judgment where it fails on a usable client too: the park stands, reads
+/// its role again a period later, and takes no parked status there, whatever that read returns. The name lands in
+/// the vetting step and step 1 refuses the volume, as in the restart's case, under a shard record that names a
+/// standby on another host. The caller's stop takes the `Starting` status, so the cell is empty as the park
+/// begins, and arms the store's next request to fail: the park's first read of the volume's record. The client
+/// stays usable, so the park reads its role again a period later, and that read returns the name. A view period
+/// takes two calls of `park`, and the host's agent turns in each, half a restart grace apart, over the `Starting`
+/// status the stop took and what the call found in the cell. Each call finds nothing, no status comes back
+/// unpublished, and the host reads healthy inside the grace and unhealthy in the turn past it, so its standby can
+/// be declared. A park that judged the first of its role reads that returned the two records would publish a
+/// parked status from the second period on, which the agent exempts from its silence rule: the host would read
+/// healthy for the park's life.
+#[test]
+fn a_park_whose_first_role_read_fails_takes_no_parked_status_at_a_later_read_of_another_shard_s_name()
+ {
+    use crate::failover::records::Record;
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    let (volume, record) = (Key::Volume(holder.volume), Key::Shard(shard));
+    let (world, link) = (World::warm(false), Rc::new(Link::default()));
+    rewrite(&world.store, |record| ShardRecord {
+        standby: Some(c_host()),
+        ..record
+    });
+    let lands = world.store.clone();
+    let vet: Vet = Box::new(move |_, _, _, _| {
+        name_lands(&lands, holder.volume, another);
+        Ok(())
+    });
+    let (failing, at_stop, stood) = (
+        world.store.clone(),
+        Rc::clone(&link),
+        Rc::new(Cell::new(None)),
+    );
+    let stopped = Rc::clone(&stood);
+    let (mut agent, placement) = agent_of(&world);
+    let (behind, read) = (world.store.clone(), RefCell::new(Vec::new()));
+    let mut now = 0;
+    let mut turn = || {
+        now += RESTART_GRACE_US / 2;
+        let (found, call) = (link.status.take(), read.borrow().len());
+        // The agent takes the `Starting` status the stop took in its first turn, and what the cell held.
+        let first = stood.get().filter(|_| call == 0);
+        let statuses: Vec<Status> = first.into_iter().chain(found).collect();
+        let synced = Synced {
+            records: &[shard_now(&behind)],
+            directory: &directory(1, &placement),
+        };
+        let inputs = Turn {
+            statuses: &statuses,
+            sync: Some(synced),
+            clock: clock(now),
+            ..Turn::NONE
+        };
+        drop(agent.turn(now, inputs));
+        read.borrow_mut().push((found, agent.healthy(now)));
+    };
+    let drive = Drive {
+        vet,
+        stopping: Box::new(move || {
+            stopped.set(at_stop.status.take());
+            failing.schedule(Arm::Unavailable);
+        }),
+        park: &mut turn,
+        park_calls: 2,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    assert!(
+        matches!(ending.exit, Exit::Retire(target) if target.attempts == 4),
+        "{:?}",
+        ending.exit
+    );
+    assert_eq!(first_word(&ending.open), "restart::Check::Volume");
+    assert_eq!(
+        ending.left,
+        Some(Exit::Stopped),
+        "the park stands behind its failed read and ends on its stop"
+    );
+    assert_eq!(
+        ran.recorder.take(),
+        [
+            Request::Read(volume),
+            Request::Read(volume),
+            Request::Read(record)
+        ],
+        "behind the stop, the park's failed read of the volume's record and its second role read"
+    );
+    let item = world.store.0.borrow().current(&volume).cloned().unwrap();
+    let after = VolumeRecord::decode(&item.value).unwrap();
+    assert_eq!(
+        after.shard,
+        Some(another),
+        "the volume's record names the other shard at the park's second role read and behind the park"
+    );
+    let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
+    assert_eq!(
+        stood.get(),
+        Some(starting),
+        "the stop took the Starting status"
+    );
+    let read = read.take();
+    let found: Vec<_> = read.iter().map(|(found, _)| *found).collect();
+    let healthy: Vec<_> = read.iter().map(|(_, healthy)| *healthy).collect();
+    assert_eq!(
+        (&found[..], &healthy[..]),
+        (&[None; 4][..], &[true, true, true, false][..]),
+        "what each call of `park` found in the cell, and the health bit behind each turn"
+    );
+    assert!(
+        ending.unpublished.is_none(),
+        "no status comes back unpublished"
+    );
+}
+
+/// What the first call of `park` does in one row of the case of a park's one judgment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum First {
+    /// Lands another shard's name on the volume's record, behind a first role read that returned none.
+    Lands,
+    /// Nothing, behind a first role read that returned the name: the caller's stop holds the link's cell as the
+    /// link side does, from then on.
+    Held,
+    /// `First::Stays` keeps the other shard's name on the volume's record after the first role read returns it.
+    Stays,
+    /// Writes another active volume into the shard record, behind a first role read that returned the name.
+    Moves,
+    /// Takes the name off the volume's record again, behind a first role read that returned the name.
+    Leaves,
+    /// `First::Fails` restores the original shard on the volume's record and schedules the next store request
+    /// to fail, after the first role read returns the other shard's name.
+    Fails,
+    /// `First::Retires` retires the volume on its original shard after the first role read returns the other
+    /// shard's name.
+    Retires,
+    /// `First::HeldLeaves` holds the cell like `First::Held` and sets `VolumeRecord::shard` to `None`.
+    HeldLeaves,
+    Owned,
+    Unnamed,
+    Renamed,
+}
+
+/// A park behind a restart's end judges one of its role reads for another shard's name, its first,
+/// and keeps a status it took there for its life. The caller's stop takes the `Starting` status,
+/// so the cell is empty as the park begins, and a view period takes two calls of `park`.
+///
+/// After the park takes the status, its first successful read satisfying
+/// `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)` triggers `Rerun::RoleChanged`.
+#[test]
+fn a_park_judges_one_role_read_for_another_shard_s_name_and_keeps_the_status_it_took() {
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
+    let retire = Status {
+        ended: Some(Label::Retire),
+        ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
+    };
+    let no_holder = unheld_park::unheld_parked(&holder, run(2));
+    let (stops, changed) = (Exit::Stopped, Exit::Rerun(Rerun::RoleChanged));
+    let rows = [
+        (First::Lands, &stops, &[Some(no_holder); 4][..], None),
+        (First::Held, &stops, &[None; 4][..], Some(retire)),
+        (First::Stays, &stops, &[Some(retire); 4][..], None),
+        (First::Moves, &stops, &[Some(retire); 4][..], None),
+        (First::Leaves, &changed, &[Some(retire); 2][..], None),
+        (First::Fails, &changed, &[Some(retire); 4][..], None),
+        (First::Retires, &changed, &[Some(retire); 2][..], None),
+        (First::HeldLeaves, &changed, &[None; 2][..], None),
+        (First::Owned, &changed, &[Some(retire); 2][..], None),
+        (First::Unnamed, &changed, &[Some(retire); 2][..], None),
+        (First::Renamed, &stops, &[Some(retire); 4][..], None),
+    ];
+    for (first, left, found, unpublished) in rows {
+        let late = first == First::Lands;
+        let world = match late {
+            true => unheld(),
+            false => World::warm(false),
+        };
+        let link = Rc::new(Link::default());
+        let original = Rc::new(Cell::new(None));
+        let (lands, carried) = (world.store.clone(), Rc::clone(&original));
+        let vet: Vet = Box::new(move |_, _, volume, _| {
+            carried.set(volume.shard);
+            if !late {
+                name_lands(&lands, holder.volume, another);
+            }
+            Ok(())
+        });
+        let (at_stop, stood) = (Rc::clone(&link), Rc::new(Cell::new(None)));
+        let stopped = Rc::clone(&stood);
+        let (behind, took) = (world.store.clone(), RefCell::new(Vec::new()));
+        let mut turn = || {
+            took.borrow_mut().push(link.status.take());
+            if took.borrow().len() > 1 {
+                return;
+            }
+            match first {
+                First::Lands => name_lands(&behind, holder.volume, another),
+                First::Held | First::Stays => {}
+                First::Moves => rewrite(&behind, |record| ShardRecord {
+                    active: VolumeId::new("vol-0c").unwrap(),
+                    ..record
+                }),
+                First::Leaves
+                | First::Fails
+                | First::Retires
+                | First::HeldLeaves
+                | First::Owned
+                | First::Unnamed
+                | First::Renamed => {
+                    let key = Key::Volume(holder.volume);
+                    let third = crate::net::ownership::Shard::new(shard.get() + 2).unwrap();
+                    crate::host::duties::tests::rewrite::<VolumeRecord>(&behind, key, |named| {
+                        VolumeRecord {
+                            shard: match first {
+                                First::Owned => Some(shard),
+                                First::Unnamed => None,
+                                First::Renamed => Some(third),
+                                _ => original.get(),
+                            },
+                            state: match first {
+                                First::Retires => VolumeState::Retired,
+                                _ => named.state,
+                            },
+                            ..named
+                        }
+                    });
+                    if first == First::Fails {
+                        behind.schedule(Arm::Unavailable);
+                    }
+                }
+            }
+        };
+        let drive = Drive {
+            vet,
+            stopping: Box::new(move || {
+                stopped.set(at_stop.status.take());
+                if matches!(first, First::Held | First::HeldLeaves) {
+                    std::mem::forget(at_stop.status.hold());
+                }
+            }),
+            park: &mut turn,
+            park_calls: 2,
+            park_periods: if first == First::Fails { 3 } else { 2 },
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        match late {
+            true => {
+                let check = restart::Check::Unheld;
+                assert_eq!(
+                    ending.exit,
+                    Exit::Refused(Refusal::Restart(check)),
+                    "{first:?}"
+                );
+            }
+            false => assert!(
+                matches!(ending.exit, Exit::Retire(target) if target.attempts == 4),
+                "{first:?}: {:?}",
+                ending.exit
+            ),
+        }
+        assert_eq!(
+            stood.get(),
+            Some(starting),
+            "{first:?}: the stop took the Starting status"
+        );
+        assert_eq!(
+            ending.left.as_ref(),
+            Some(left),
+            "{first:?}: how the park ends"
+        );
+        assert_eq!(
+            took.take(),
+            found,
+            "{first:?}: what each call of `park` found in the cell"
+        );
+        assert_eq!(
+            ending.unpublished.map(|status| *status),
+            unpublished,
+            "{first:?}: the status that comes back unpublished"
+        );
+    }
+}
+
+/// What the restart refuses with, and what becomes of the name, in one row of the case of a name that lands
+/// behind a park's judged role read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Late {
+    /// An ended target: the vetting step ends this host's own entry on the volume's record, as the reconciler's
+    /// end write does, so step 1 refuses `Local(Ended)`. The name lands in the first call of `park` and leaves
+    /// the record again in the third.
+    EndedThenCorrected,
+    EndedAndStays,
+}
+
+/// A name that lands behind the role read a park judged publishes nothing, so the host reads silent to its agent
+/// past the restart grace and its standby can be declared. Each row is a restart that is refused with no flip and
+/// no hold, under a shard record that names a standby on another host, and parks. The caller's stop takes the
+/// `Starting` status, and the park's first role read returns the two records with no name of another shard:
+/// that read is the park's one judgment. The name lands in the first call of `park`, so the park's second role
+/// read returns it, and the park takes no status. A view period takes two calls of `park`, and the host's agent
+/// turns in each, half a restart grace apart, over the `Starting` status the stop took and what the call found in
+/// the cell. Each call finds nothing, no status comes back unpublished, and the host reads healthy inside the
+/// grace and unhealthy in the turn past it.
+///
+/// The first row is the ended target of a handoff, whose refusal stays silent so that its designated standby
+/// takes over; the name is corrected in the third call of `park`. In the second the name stays. A park that
+/// judged each read until one returned the name would publish a parked status from the second period on in
+/// both, which the agent exempts from its silence rule: the host would read healthy for the park's life.
+#[test]
+fn a_name_that_lands_behind_a_park_s_judged_role_read_publishes_nothing_and_the_host_reads_silent_past_the_restart_grace()
+ {
+    use crate::failover::records::{EventKind, Record};
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    let (volume, record) = (Key::Volume(holder.volume), Key::Shard(shard));
+    let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
+    let ended = restart::Check::Local(restart::Local::Ended);
+    // The restart's refusal, and whether the volume's record names the other shard behind the park: it does not
+    // where the name was corrected, and does where it stayed.
+    let rows = [
+        (
+            Late::EndedThenCorrected,
+            ended.clone(),
+            false,
+            3,
+            &[true, true, true, false, false, false][..],
+        ),
+        (
+            Late::EndedAndStays,
+            ended,
+            true,
+            2,
+            &[true, true, true, false][..],
+        ),
+    ];
+    for (late, check, named, periods, healthy) in rows {
+        let world = World::warm(false);
+        rewrite(&world.store, |record| ShardRecord {
+            standby: Some(c_host()),
+            ..record
+        });
+        let link = Rc::new(Link::default());
+        // What the volume's record named at the role read, which the row of the corrected name writes back.
+        let original = Rc::new(Cell::new(None));
+        let (ends, carried) = (world.store.clone(), Rc::clone(&original));
+        let vet: Vet = Box::new(move |_, _, read, _| {
+            carried.set(read.shard);
+            crate::host::duties::tests::rewrite::<VolumeRecord>(&ends, volume, |mut held| {
+                let seq = held.live(holder.host).expect("this host's live attach");
+                let entry = held.events.iter_mut().find(|event| event.seq == seq);
+                entry.expect("the live entry").kind = EventKind::Ended;
+                held
+            });
+            Ok(())
+        });
+        let (at_stop, stood) = (Rc::clone(&link), Rc::new(Cell::new(None)));
+        let stopped = Rc::clone(&stood);
+        let (mut agent, placement) = agent_of(&world);
+        let (behind, read) = (world.store.clone(), RefCell::new(Vec::new()));
+        let mut now = 0;
+        let mut turn = || {
+            now += RESTART_GRACE_US / 2;
+            let (found, call) = (link.status.take(), read.borrow().len());
+            // The agent takes the `Starting` status the stop took in its first turn, and what the cell held.
+            let first = stood.get().filter(|_| call == 0);
+            let statuses: Vec<Status> = first.into_iter().chain(found).collect();
+            let synced = Synced {
+                records: &[shard_now(&behind)],
+                directory: &directory(1, &placement),
+            };
+            let inputs = Turn {
+                statuses: &statuses,
+                sync: Some(synced),
+                clock: clock(now),
+                ..Turn::NONE
+            };
+            drop(agent.turn(now, inputs));
+            read.borrow_mut().push((found, agent.healthy(now)));
+            match (late, call) {
+                (_, 0) => name_lands(&behind, holder.volume, another),
+                (Late::EndedThenCorrected, 2) => {
+                    crate::host::duties::tests::rewrite::<VolumeRecord>(&behind, volume, |held| {
+                        VolumeRecord {
+                            shard: original.get(),
+                            ..held
+                        }
+                    });
+                }
+                _ => {}
+            }
+        };
+        let drive = Drive {
+            vet,
+            stopping: Box::new(move || stopped.set(at_stop.status.take())),
+            park: &mut turn,
+            park_calls: 2,
+            park_periods: periods,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        assert_eq!(
+            (&ending.exit, ending.left),
+            (&Exit::Refused(Refusal::Restart(check)), Some(Exit::Stopped)),
+            "{late:?}: the restart is refused with no flip and no hold, and its park stays to its stop"
+        );
+        assert_eq!(
+            stood.get(),
+            Some(starting),
+            "{late:?}: the stop took the Starting status"
+        );
+        let pair = [Request::Read(volume), Request::Read(record)];
+        assert_eq!(
+            ran.recorder.take(),
+            [&pair[..]].repeat(periods as usize).concat(),
+            "{late:?}: behind the stop, one role read of the park a view period, the second behind the name's landing"
+        );
+        let item = world.store.0.borrow().current(&volume).cloned().unwrap();
+        let after = VolumeRecord::decode(&item.value).unwrap();
+        assert_eq!(
+            after.shard == Some(another),
+            named,
+            "{late:?}: whether the volume's record names the other shard behind the park"
+        );
+        let read = read.take();
+        let found: Vec<_> = read.iter().map(|(found, _)| *found).collect();
+        let bits: Vec<_> = read.iter().map(|(_, healthy)| *healthy).collect();
+        assert_eq!(
+            (&found[..], &bits[..]),
+            (&vec![None; healthy.len()][..], healthy),
+            "{late:?}: what each call of `park` found in the cell, and the health bit behind each turn"
+        );
+        assert!(
+            ending.unpublished.is_none(),
+            "{late:?}: no status comes back unpublished"
+        );
+    }
+}
+
+/// `Again` selects the `VolumeRecord::shard` value that the second incarnation's stop leaves in the store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Again {
+    /// The volume's record retains its restored `shard` value through the second incarnation's stop.
+    Gone,
+    /// The second incarnation's stop sets `VolumeRecord::shard` to `Some(another)`.
+    Lands,
+}
+
+/// The park publishes a parked status when `VolumeRecord::shard` is `Some(another)` at its first role read.
+/// The park returns `Rerun::RoleChanged` on its first later successful role read for which
+/// `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)`.
+#[test]
+fn a_park_that_took_its_status_for_another_shard_s_name_ends_once_the_name_is_gone_and_the_next_park_judges_afresh()
+ {
+    use crate::failover::records::{EventKind, Record};
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    let (volume, record) = (Key::Volume(holder.volume), Key::Shard(shard));
+    let refused = Exit::Refused(Refusal::Restart(restart::Check::Local(
+        restart::Local::Ended,
+    )));
+    let starting = |pid| Status::idle(shard, holder.volume, run(pid), Phase::Starting);
+    let parked = |pid| Status {
+        ended: Some(Label::Refused),
+        ..Status::idle(shard, holder.volume, run(pid), Phase::Parked)
+    };
+    let pair = [Request::Read(volume), Request::Read(record)];
+    let reads = [&pair[..], &pair[..]].concat();
+    let rows = [
+        (Again::Gone, [None; 4], [true, true, true, false]),
+        (Again::Lands, [Some(parked(3)); 4], [true; 4]),
+    ];
+    for (again, found, healthy) in rows {
+        let world = World::warm(false);
+        rewrite(&world.store, |record| ShardRecord {
+            standby: Some(c_host()),
+            ..record
+        });
+        crate::host::duties::tests::rewrite::<VolumeRecord>(&world.store, volume, |mut held| {
+            let seq = held.live(holder.host).expect("this host's live attach");
+            let entry = held.events.iter_mut().find(|event| event.seq == seq);
+            entry.expect("the live entry").kind = EventKind::Ended;
+            held
+        });
+        let named = |store: &Shared| {
+            let item = store.0.borrow().current(&volume).cloned().unwrap();
+            VolumeRecord::decode(&item.value).unwrap().shard
+        };
+        let original = named(&world.store);
+        assert_ne!(original, Some(another), "{again:?}: premise");
+        let link = Rc::new(Link::default());
+        let (mut agent, placement) = agent_of(&world);
+        let (stood, handed) = (Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(None)));
+        let (behind, read, taken) = (
+            world.store.clone(),
+            RefCell::new(Vec::new()),
+            handed.clone(),
+        );
+        let mut now = 0;
+        let mut turn = || {
+            now += RESTART_GRACE_US / 2;
+            let found = link.status.take();
+            let statuses: Vec<Status> = taken.take().into_iter().chain(found).collect();
+            let synced = Synced {
+                records: &[shard_now(&behind)],
+                directory: &directory(1, &placement),
+            };
+            let inputs = Turn {
+                statuses: &statuses,
+                sync: Some(synced),
+                clock: clock(now),
+                ..Turn::NONE
+            };
+            drop(agent.turn(now, inputs));
+            read.borrow_mut().push((found, agent.healthy(now)));
+            if read.borrow().len() == 1 {
+                crate::host::duties::tests::rewrite::<VolumeRecord>(&behind, volume, |held| {
+                    VolumeRecord {
+                        shard: original,
+                        ..held
+                    }
+                });
+            }
+        };
+        let mut ends = Vec::new();
+        for (pid, lands) in [(2, true), (3, again == Again::Lands)] {
+            let (at_stop, store) = (Rc::clone(&link), world.store.clone());
+            let (stood, handed) = (Rc::clone(&stood), Rc::clone(&handed));
+            let drive = Drive {
+                run: run(pid),
+                stopping: Box::new(move || {
+                    let took = at_stop.status.take();
+                    stood.borrow_mut().push(took);
+                    handed.set(took);
+                    if lands {
+                        name_lands(&store, holder.volume, another);
+                    }
+                }),
+                park: &mut turn,
+                park_calls: 2,
+                ..Drive::plain()
+            };
+            let ran = incarnation(&world, &link, drive);
+            let ending = ran.ending.expect("a restart role runs its sequence");
+            assert_eq!(ending.exit, refused, "{again:?}, run {pid}");
+            assert_eq!(
+                (&ran.before_stop, ran.recorder.take()),
+                (&reads, reads.clone()),
+                "{again:?}, run {pid}: the role read and step 1 ahead of the stop, and two role reads behind it"
+            );
+            assert!(
+                ending.unpublished.is_none(),
+                "{again:?}, run {pid}: no status comes back unpublished"
+            );
+            ends.push(ending.left);
+        }
+        assert_eq!(
+            ends,
+            [Some(Exit::Rerun(Rerun::RoleChanged)), Some(Exit::Stopped)],
+            "{again:?}: the first park ends at the read that shows the name gone, the second on its stop"
+        );
+        assert_eq!(
+            stood.take(),
+            [Some(starting(2)), Some(starting(3))],
+            "{again:?}: each stop took its incarnation's Starting status"
+        );
+        assert_eq!(
+            (
+                shard_now(&world.store).attempts,
+                named(&world.store) == Some(another)
+            ),
+            (4, again == Again::Lands),
+            "{again:?}: no bump, and whether the volume's record names the other shard behind the second park"
+        );
+        let read = read.take();
+        let cells: Vec<_> = read.iter().map(|(found, _)| *found).collect();
+        let bits: Vec<_> = read.iter().map(|(_, healthy)| *healthy).collect();
+        assert_eq!(
+            (&cells[..2], &bits[..2]),
+            (&[Some(parked(2)); 2][..], &[true; 2][..]),
+            "{again:?}: what each call of the first park found in the cell, and the health bit behind each turn"
+        );
+        assert_eq!(
+            (&cells[2..], &bits[2..]),
+            (&found[..], &healthy[..]),
+            "{again:?}: what each call of the second park found in the cell, and the health bit behind each turn"
+        );
+    }
+}
+
+/// `Unserved` selects whether the case starts with a fresh or retired role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unserved {
+    Reach,
+    PageCap,
+    Retired,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stamp {
+    Stays,
+    Leaves,
+    Alone,
+}
+
+/// A park that starts with an empty status takes its parked status when its first role read finds another
+/// shard's name on the volume.
+/// The park returns `Rerun::RoleChanged` on its first later successful read satisfying
+/// `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)`, including when the role is `Role::Retired`.
+///
+/// For `Unserved::Reach`, all four turns observe the parked refusal entry and the park ends with `Exit::Stopped`.
+#[test]
+fn a_park_of_a_fresh_or_a_retired_role_takes_its_status_at_its_first_read_of_another_shard_s_name_and_ends_once_the_name_is_gone()
+ {
+    use crate::failover::records::Record;
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::failover::single_reach::tests::single;
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    let volume = Key::Volume(holder.volume);
+    let elsewhere = VolumeId::new("vol-0c").unwrap();
+    let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
+    let parked = |label| Status {
+        ended: Some(label),
+        ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
+    };
+    let (refused, retired) = (parked(Label::Refused), parked(Label::Retired));
+    let of_reach = |pid| unheld_park::reach_parked(&holder, run(pid), RecoveryKind::Fresh);
+    let (stops, changed) = (Exit::Stopped, Exit::Rerun(Rerun::RoleChanged));
+    let rows = [
+        (
+            Unserved::Reach,
+            Stamp::Stays,
+            &stops,
+            &[Some(of_reach(2)); 4][..],
+        ),
+        (
+            Unserved::Reach,
+            Stamp::Leaves,
+            &stops,
+            &[Some(of_reach(2)); 4][..],
+        ),
+        (
+            Unserved::PageCap,
+            Stamp::Stays,
+            &stops,
+            &[Some(refused); 4][..],
+        ),
+        (
+            Unserved::PageCap,
+            Stamp::Leaves,
+            &changed,
+            &[Some(refused); 2][..],
+        ),
+        (
+            Unserved::Retired,
+            Stamp::Stays,
+            &stops,
+            &[Some(retired); 4][..],
+        ),
+        (
+            Unserved::Retired,
+            Stamp::Leaves,
+            &changed,
+            &[Some(retired); 2][..],
+        ),
+        (Unserved::Retired, Stamp::Alone, &stops, &[None; 4][..]),
+    ];
+    let pair = [Request::Read(volume), Request::Read(Key::Shard(shard))];
+    for (end, stamp, left, found) in rows {
+        let row = (end, stamp);
+        let world = World::fresh();
+        rewrite(&world.store, |record| match end {
+            Unserved::Reach => single(record, Reach::Attached),
+            Unserved::PageCap => ShardRecord {
+                page_cap: restart::tests::below_the_empty_page(),
+                ..record
+            },
+            Unserved::Retired => ShardRecord {
+                active: elsewhere,
+                ..record
+            },
+        });
+        let item = world.store.0.borrow().current(&volume).cloned().unwrap();
+        let original = VolumeRecord::decode(&item.value).unwrap().shard;
+        assert_ne!(original, Some(another), "{row:?}: premise");
+        let link = Rc::new(Link::default());
+        let (at_stop, stood) = (Rc::clone(&link), Rc::new(Cell::new(None)));
+        let (stopped, lands) = (Rc::clone(&stood), world.store.clone());
+        let stopping = Box::new(move || {
+            stopped.set(at_stop.status.take());
+            if stamp != Stamp::Alone {
+                rewrite(&lands, |record| ShardRecord {
+                    active: holder.volume,
+                    ..record
+                });
+            }
+            name_lands(&lands, holder.volume, another);
+        });
+        let (behind, took) = (world.store.clone(), RefCell::new(Vec::new()));
+        let mut turn = || {
+            took.borrow_mut().push(link.status.take());
+            if took.borrow().len() > 1 || stamp != Stamp::Leaves {
+                return;
+            }
+            crate::host::duties::tests::rewrite::<VolumeRecord>(&behind, volume, |named| {
+                VolumeRecord {
+                    shard: original,
+                    state: match end {
+                        Unserved::Reach | Unserved::PageCap => named.state,
+                        Unserved::Retired => VolumeState::Retired,
+                    },
+                    ..named
+                }
+            });
+        };
+        let drive = Drive {
+            stopping,
+            park: &mut turn,
+            park_calls: 2,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran
+            .ending
+            .expect("a fresh role and a retired role end their incarnation");
+        let exit = match end {
+            Unserved::Reach => Exit::Refused(Refusal::SingleReach(SingleReachCheck::Reach(
+                Reach::Attached,
+            ))),
+            Unserved::PageCap => Exit::Refused(Refusal::Fresh(fresh::Check::PageCap)),
+            Unserved::Retired => Exit::Retired,
+        };
+        assert_eq!(ending.exit, exit, "{row:?}");
+        assert_eq!(
+            (ran.recorder.take(), shard_now(&world.store).attempts),
+            ([&pair[..], &pair[..]].concat(), 0),
+            "{row:?}: behind the stop the park issues its two role reads, and the shard record holds no bump"
+        );
+        assert_eq!(
+            (ran.custody, stood.get()),
+            (Some(Handed::Transport), Some(starting)),
+            "{row:?}: the stop is handed the transport alone and took the Starting status"
+        );
+        assert_eq!(
+            ending.left.as_ref(),
+            Some(left),
+            "{row:?}: how the park ends"
+        );
+        assert_eq!(
+            took.take(),
+            found,
+            "{row:?}: what each call of `park` found in the cell"
+        );
+        assert!(
+            ending.unpublished.is_none(),
+            "{row:?}: no status comes back unpublished"
+        );
+        if stamp != Stamp::Leaves {
+            continue;
+        }
+        let (at_stop, again) = (Rc::clone(&link), RefCell::new(Vec::new()));
+        let mut silent = || again.borrow_mut().push(link.status.take());
+        let drive = Drive {
+            run: run(3),
+            stopping: Box::new(move || {
+                let _ = at_stop.status.take();
+            }),
+            park: &mut silent,
+            park_calls: 2,
+            ..Drive::plain()
+        };
+        let next = incarnation(&world, &link, drive);
+        let ending = next
+            .ending
+            .expect("a fresh role and a retired role end their incarnation");
+        let republished = (end == Unserved::Reach).then(|| of_reach(3));
+        assert_eq!(
+            (ending.exit, ending.left, again.take()),
+            (exit, Some(Exit::Stopped), vec![republished; 4]),
+            "{row:?}: the next incarnation ends as the first did, and its park publishes a refusal of single \
+             reach alone to its stop"
+        );
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Began {
+    Stays,
+    LeavesInPark,
+    LeavesInStop,
+    HeldLeavesInStop,
+    FailsInPark,
+    HeldOwnedInStop,
+}
+
+#[test]
+fn a_park_that_began_with_its_status_for_another_shard_s_name_ends_once_the_name_is_gone() {
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    let volume = Key::Volume(holder.volume);
+    let owned = fresh_tests::shard_record(0);
+    assert_eq!((owned.owner, owned.active), (holder.host, holder.volume));
+    let stamped = VolumeRecord {
+        shard: Some(another),
+        ..fresh_tests::volume_record()
+    };
+    let starting = |pid| Status::idle(shard, holder.volume, run(pid), Phase::Starting);
+    let retired = Status {
+        ended: Some(Label::Retired),
+        ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
+    };
+    let (stops, changed) = (Exit::Stopped, Exit::Rerun(Rerun::RoleChanged));
+    let rows = [
+        (Began::Stays, &stops, &[Some(retired); 4][..]),
+        (Began::LeavesInPark, &changed, &[Some(retired); 2][..]),
+        (Began::LeavesInStop, &changed, &[][..]),
+        (Began::HeldLeavesInStop, &changed, &[][..]),
+        (Began::FailsInPark, &changed, &[Some(retired); 4][..]),
+        (Began::HeldOwnedInStop, &changed, &[][..]),
+    ];
+    for (began, left, found) in rows {
+        let world = World {
+            store: fresh_tests::store(owned, stamped.clone()),
+            ..World::fresh()
+        };
+        let leaves = move |store: &Shared| {
+            crate::host::duties::tests::rewrite::<VolumeRecord>(store, volume, |named| {
+                VolumeRecord {
+                    shard: Some(shard),
+                    state: match began {
+                        Began::HeldOwnedInStop => named.state,
+                        _ => VolumeState::Retired,
+                    },
+                    ..named
+                }
+            });
+        };
+        let link = Rc::new(Link::default());
+        let (at_stop, stood) = (Rc::clone(&link), Rc::new(Cell::new(None)));
+        let (stopped, corrected) = (Rc::clone(&stood), world.store.clone());
+        let held = matches!(began, Began::HeldLeavesInStop | Began::HeldOwnedInStop);
+        let stopping = Box::new(move || {
+            stopped.set(at_stop.status.take());
+            if held || began == Began::LeavesInStop {
+                leaves(&corrected);
+            }
+            if held {
+                std::mem::forget(at_stop.status.hold());
+            }
+        });
+        let (behind, took) = (world.store.clone(), RefCell::new(Vec::new()));
+        let mut turn = || {
+            took.borrow_mut().push(link.status.take());
+            match (began, took.borrow().len()) {
+                (Began::LeavesInPark, 1) | (Began::FailsInPark, 3) => leaves(&behind),
+                (Began::FailsInPark, 1) => behind.schedule(Arm::Unavailable),
+                _ => {}
+            }
+        };
+        let drive = Drive {
+            stopping,
+            park: &mut turn,
+            park_calls: 2,
+            park_periods: if began == Began::FailsInPark { 3 } else { 2 },
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a retired role ends its incarnation");
+        assert_eq!(
+            (&ending.exit, stood.get()),
+            (&Exit::Retired, Some(starting(2))),
+            "{began:?}: a retired role whose stop took the Starting status"
+        );
+        assert_eq!(
+            ending.left.as_ref(),
+            Some(left),
+            "{began:?}: how the park ends"
+        );
+        assert_eq!(
+            took.take(),
+            found,
+            "{began:?}: what each call of `park` found in the cell"
+        );
+        assert_eq!(
+            (link.status.take(), ending.unpublished.map(|status| *status)),
+            (None, None),
+            "{began:?}: the cell behind the park, and the status that comes back unpublished"
+        );
+        assert_eq!(
+            shard_now(&world.store),
+            owned,
+            "{began:?}: the shard record names this host owner of the volume throughout"
+        );
+        if matches!(began, Began::Stays) || held {
+            continue;
+        }
+        let (at_stop, again) = (Rc::clone(&link), RefCell::new(Vec::new()));
+        let mut silent = || again.borrow_mut().push(link.status.take());
+        let drive = Drive {
+            run: run(3),
+            stopping: Box::new(move || {
+                let _ = at_stop.status.take();
+            }),
+            park: &mut silent,
+            park_calls: 2,
+            ..Drive::plain()
+        };
+        let next = incarnation(&world, &link, drive);
+        let ending = next.ending.expect("a retired role ends its incarnation");
+        assert_eq!(
+            (ending.exit, ending.left, again.take()),
+            (Exit::Retired, Some(Exit::Stopped), vec![None; 4]),
+            "{began:?}: the next incarnation reads the retired role, and its park publishes nothing to its stop"
+        );
+    }
+}
+
+#[test]
+fn a_park_over_a_name_whose_shard_record_moved_to_another_owner_gives_the_agent_no_word_on_that_shard()
+ {
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    let world = World::warm(false);
+    rewrite(&world.store, |record| ShardRecord {
+        standby: Some(c_host()),
+        ..record
+    });
+    let retire = Status {
+        ended: Some(Label::Retire),
+        ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
+    };
+    let link = Rc::new(Link::default());
+    let lands = world.store.clone();
+    let vet: Vet = Box::new(move |_, _, _, _| {
+        name_lands(&lands, holder.volume, another);
+        Ok(())
+    });
+    let (at_stop, stood) = (Rc::clone(&link), Rc::new(Cell::new(None)));
+    let stopped = Rc::clone(&stood);
+    let (mut agent, placement) = agent_of(&world);
+    let (behind, read) = (world.store.clone(), RefCell::new(Vec::new()));
+    let mut now = 0;
+    let mut turn = || {
+        now += RESTART_GRACE_US / 2;
+        let (found, call) = (link.status.take(), read.borrow().len());
+        let first = stood.get().filter(|_| call == 0);
+        let statuses: Vec<Status> = first.into_iter().chain(found).collect();
+        let synced = Synced {
+            records: &[shard_now(&behind)],
+            directory: &directory(1, &placement),
+        };
+        let inputs = Turn {
+            statuses: &statuses,
+            sync: Some(synced),
+            clock: clock(now),
+            ..Turn::NONE
+        };
+        let out = agent.turn(now, inputs);
+        assert!(
+            out.refused.is_empty(),
+            "the agent refused {:?} of its turn",
+            out.refused
+        );
+        let entry = out.report.as_ref().map(|report| {
+            let report = Reader::default().accept(report, reader_key).unwrap();
+            report.entries.iter().any(|entry| entry.shard == shard)
+        });
+        read.borrow_mut().push((found, agent.healthy(now), entry));
+        if call == 0 {
+            rewrite(&behind, |record| ShardRecord {
+                owner: host(21),
+                ..record
+            });
+        }
+    };
+    let drive = Drive {
+        vet,
+        stopping: Box::new(move || stopped.set(at_stop.status.take())),
+        park: &mut turn,
+        park_calls: 2,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    assert_eq!(
+        (ending.left, shard_now(&world.store).owner),
+        (Some(Exit::Stopped), host(21)),
+        "the park stays while the name stands, under a shard record that names the other owner"
+    );
+    let read = read.take();
+    let found: Vec<_> = read.iter().map(|(found, ..)| *found).collect();
+    let bits: Vec<_> = read.iter().map(|(_, healthy, _)| *healthy).collect();
+    let entries: Vec<_> = read.iter().map(|(.., entry)| *entry).collect();
+    assert_eq!(
+        (found, bits, entries),
+        (vec![Some(retire); 4], vec![true; 4], vec![Some(false); 4]),
+        "what each call of `park` found in the cell, the health bit, and whether the sealed report holds an entry of the shard"
+    );
+}
+
+#[test]
+fn a_park_on_a_request_to_retire_stays_through_another_shard_s_name_and_its_leaving() {
+    use crate::failover::records::Record;
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    let volume = Key::Volume(holder.volume);
+    let world = World::fresh();
+    let named = |store: &Shared| {
+        let item = store.0.borrow().current(&volume).cloned().unwrap();
+        VolumeRecord::decode(&item.value).unwrap().shard
+    };
+    let original = named(&world.store);
+    let link = Rc::new(Link::default());
+    let (at_stop, lands) = (Rc::clone(&link), world.store.clone());
+    let stopping = Box::new(move || {
+        let _ = at_stop.status.take();
+        name_lands(&lands, holder.volume, another);
+    });
+    let (behind, took) = (world.store.clone(), RefCell::new(Vec::new()));
+    let mut turn = || {
+        took.borrow_mut().push((link.status.take(), named(&behind)));
+        if took.borrow().len() == 1 {
+            crate::host::duties::tests::rewrite::<VolumeRecord>(&behind, volume, |named| {
+                VolumeRecord {
+                    shard: original,
+                    ..named
+                }
+            });
+        }
+    };
+    let drive = Drive {
+        refused: Some(SpdkAttachError::Connect),
+        stopping,
+        park: &mut turn,
+        park_calls: 2,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a fresh role runs its sequence");
+    assert!(matches!(ending.exit, Exit::Retire(_)), "{:?}", ending.exit);
+    let retire = refused_connect_request(&world.store);
+    let named_in = |call: usize| if call == 0 { Some(another) } else { original };
+    let expected: Vec<_> = (0..4).map(|call| (Some(retire), named_in(call))).collect();
+    assert_eq!(
+        (ending.left, took.take()),
+        (Some(Exit::Stopped), expected),
+        "the park stays to its stop: what each call of `park` found in the cell, and the name on the volume's record"
+    );
+}
+
+#[test]
+fn a_park_on_a_request_to_retire_that_a_name_caused_stays_once_the_name_is_gone() {
+    use crate::failover::records::Record;
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    let volume = Key::Volume(holder.volume);
+    let world = World::fresh();
+    let named = |store: &Shared| {
+        let item = store.0.borrow().current(&volume).cloned().unwrap();
+        VolumeRecord::decode(&item.value).unwrap().shard
+    };
+    let original = named(&world.store);
+    let link = Rc::new(Link::default());
+    let lands = world.store.clone();
+    let vet: Vet = Box::new(move |_, _, _, _| {
+        name_lands(&lands, holder.volume, another);
+        Ok(())
+    });
+    let at_stop = Rc::clone(&link);
+    let (behind, took) = (world.store.clone(), RefCell::new(Vec::new()));
+    let mut turn = || {
+        took.borrow_mut().push((link.status.take(), named(&behind)));
+        if took.borrow().len() == 1 {
+            crate::host::duties::tests::rewrite::<VolumeRecord>(&behind, volume, |named| {
+                VolumeRecord {
+                    shard: original,
+                    ..named
+                }
+            });
+        }
+    };
+    let drive = Drive {
+        vet,
+        stopping: Box::new(move || {
+            let _ = at_stop.status.take();
+        }),
+        park: &mut turn,
+        park_calls: 2,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a fresh role runs its sequence");
+    assert!(matches!(ending.exit, Exit::Retire(_)), "{:?}", ending.exit);
+    let target = Target::of(&shard_now(&world.store));
+    let retire = requested(target, fresh_request_entry(RecoveryCheck::Volume, None));
+    let named_in = |call: usize| if call == 0 { Some(another) } else { original };
+    let expected: Vec<_> = (0..4).map(|call| (Some(retire), named_in(call))).collect();
+    assert_eq!(
+        (ending.left, took.take()),
+        (Some(Exit::Stopped), expected),
+        "the park stays to its stop: what each call of `park` found in the cell, and the name on the volume's record"
     );
 }
 
@@ -5841,7 +9996,7 @@ fn a_park_keeps_its_parked_status_in_the_agent_s_reports_across_the_staleness_bo
         let statuses: Vec<Status> = link.status.take().into_iter().collect();
         let synced = Synced {
             records: &[shard_now(&store)],
-            placement: &placement,
+            directory: &directory(1, &placement),
         };
         let inputs = Turn {
             statuses: &statuses,
@@ -5905,6 +10060,90 @@ fn a_park_publishes_its_parked_status_again_before_each_period() {
     assert_eq!((periods, taken.get()), (2, 2), "{:?}", ran.events);
 }
 
+/// The simulated clock treats each `park` call as one status period.
+#[test]
+fn a_living_park_publishes_through_store_outages_of_90_s_and_120_s_with_no_gap_past_2_7_s() {
+    const DEADLINE_US: u64 = 833_333;
+    const S: u64 = 1_000_000;
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    for outage_s in [90, 120] {
+        let world = World::warm(false);
+        rewrite(&world.store, |record| ShardRecord {
+            standby: Some(c_host()),
+            ..record
+        });
+        let owned = Link::default();
+        let link = &owned;
+        let (mut agent, placement) = agent_of(&world);
+        let (store, record) = (world.store.clone(), shard_now(&world.store));
+        let issued = move |store: &Shared| {
+            let sim = store.0.borrow();
+            sim.requests(&Key::Volume(holder.volume)) + sim.requests(&Key::Shard(shard))
+        };
+        let gaps = Rc::new(RefCell::new(Vec::new()));
+        let (found, mut calls, mut base, mut last) = (Rc::clone(&gaps), 0, None, None);
+        let mut turn = move || {
+            calls += 1;
+            let requests = issued(&store);
+            let now = calls * S + (requests - *base.get_or_insert(requests)) * DEADLINE_US;
+            let out = (10 * S..(10 + outage_s) * S).contains(&now);
+            let parked = link
+                .status
+                .take()
+                .expect("a park publishes ahead of each call");
+            assert_eq!(parked.phase, Phase::Parked, "at {now} us");
+            let synced = Synced {
+                records: &[record],
+                directory: &directory(1, &placement),
+            };
+            let inputs = Turn {
+                statuses: &[parked],
+                sync: Some(synced),
+                clock: clock(now),
+                ..Turn::NONE
+            };
+            assert!(agent.turn(now, inputs).refused.is_empty());
+            let gap = last.replace(now).map(|last| now - last);
+            let healthy = agent.healthy(now) && agent.healthy(now + 2_666_666);
+            found.borrow_mut().push((gap, healthy));
+            if out && calls % 2 == 0 {
+                store.schedule(Arm::Unavailable);
+            }
+        };
+        let drive = Drive {
+            exit: Some(Exit::Retired),
+            park: &mut turn,
+            park_calls: 2,
+            park_periods: (outage_s as u32 + 30) / 2,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        assert_eq!(
+            ending.left,
+            Some(Exit::Stopped),
+            "{outage_s} s: the park stays to its stop"
+        );
+        let gaps = gaps.take();
+        assert!(gaps.iter().all(|&(_, healthy)| healthy), "{outage_s} s");
+        let kinds: std::collections::BTreeSet<u64> =
+            gaps.iter().filter_map(|&(gap, _)| gap).collect();
+        assert_eq!(
+            kinds.into_iter().collect::<Vec<_>>(),
+            [S, S + DEADLINE_US, S + 2 * DEADLINE_US],
+            "{outage_s} s: the gaps between two publications: inside a view period, across a role read that \
+             failed at its first request, and across one that returned"
+        );
+        let failed = gaps
+            .iter()
+            .filter(|&&(gap, _)| gap == Some(S + DEADLINE_US));
+        assert!(
+            failed.count() as u64 >= outage_s / 3,
+            "{outage_s} s: the role reads failed for the length of the outage"
+        );
+    }
+}
+
 /// A stop request set between two calls of `park` inside one view period ends the park there. The caller's
 /// view period takes five calls here and the request is set inside the second: the park ends behind that call,
 /// with no third call, and reads no role behind its first read.
@@ -5959,4 +10198,636 @@ fn a_park_whose_later_role_read_unwinds_ends_unwound() {
     assert_eq!(ending.left, Some(Exit::Rerun(Rerun::Unwound)));
     let periods = ran.events.iter().filter(|event| **event == "park").count();
     assert_eq!(periods, 1, "{:?}", ran.events);
+}
+
+/// A path of an incarnation that hands the caller's serving clock to no authority, ahead of a tenure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unclocked {
+    /// A retired role, whose end parks: `recover` holds the clock.
+    Retired,
+    /// The incarnation waits with `Role::Unnamed`.
+    Waits,
+    /// A restart role over a record of another reach, whose refusal parks: `begin` holds the clock.
+    Reach,
+    /// Serving periods that pass the window of the inputs' bounds: the driver holds the clock.
+    Periods,
+    /// A role read that fails: `begin` holds the clock.
+    RoleRead,
+    /// Records the caller's vetting step refuses: `begin` holds the clock.
+    Vetted,
+    /// A restart role whose lookup of a peer's instance unwinds: `begin` holds the clock.
+    Lookup,
+    /// The reading of the turn clock that dates the start unwinds: `begin` holds the clock.
+    Start,
+    /// A reading of the wait for the agent's take unwinds: `begin` holds the clock.
+    Take,
+    /// The caller's vetting step unwinds: `begin` holds the clock.
+    Unvetted,
+}
+
+impl Unclocked {
+    const ALL: [Self; 10] = [
+        Self::Retired,
+        Self::Waits,
+        Self::Reach,
+        Self::Periods,
+        Self::RoleRead,
+        Self::Vetted,
+        Self::Lookup,
+        Self::Start,
+        Self::Take,
+        Self::Unvetted,
+    ];
+
+    fn unparked(self) -> &'static [&'static str] {
+        match self {
+            Self::Waits => &["park", "park", "told"],
+            _ => &["told"],
+        }
+    }
+}
+
+/// One incarnation on `path`, under a serving clock whose drop unwinds where `sours`, and the device commands
+/// its registry took.
+fn unclocked(path: Unclocked, sours: bool) -> (Ran, usize) {
+    let clock: Box<dyn ServingClock> = match sours {
+        true => Box::new(SourClock),
+        false => Box::new(ZeroClock),
+    };
+    unused(path, clock, Box::new(|| {}))
+}
+
+/// One incarnation on `path` under `clock`, with `connecting` held by its connect, which no path of
+/// [`Unclocked`] calls, and the device commands its registry took.
+fn unused(
+    path: Unclocked,
+    clock: Box<dyn ServingClock>,
+    connecting: Box<dyn FnMut()>,
+) -> (Ran, usize) {
+    use crate::failover::single_reach::tests::single;
+    let world = match path {
+        Unclocked::Retired => World::retired(),
+        _ => World::warm(false),
+    };
+    match path {
+        Unclocked::Waits => rewrite(&world.store, |record| ShardRecord {
+            owner: c_host(),
+            standby: None,
+            ..record
+        }),
+        Unclocked::Reach => rewrite(&world.store, |record| single(record, Reach::Attached)),
+        Unclocked::RoleRead => world.store.schedule(Arm::Unavailable),
+        Unclocked::Lookup => another_host_attaches(&world),
+        _ => {}
+    }
+    let (sum, periods) = periods_past_their_sum();
+    let drive = Drive {
+        clock,
+        connecting,
+        ..Drive::plain()
+    };
+    let drive = match path {
+        Unclocked::Periods => Drive {
+            window: Some(sum),
+            serving: Serving {
+                periods,
+                ..linked()
+            },
+            ..drive
+        },
+        Unclocked::Vetted => Drive {
+            vet: Box::new(|_, _, _, _| Err("the records read otherwise".to_owned())),
+            ..drive
+        },
+        Unclocked::Lookup => Drive {
+            lookup_unwinds: true,
+            ..drive
+        },
+        Unclocked::Start | Unclocked::Take => {
+            let unwinds = 1 + u32::from(path == Unclocked::Take);
+            Drive {
+                taken_us: u64::from(unwinds - 1) * STATUS_US,
+                reading: Box::new(move |reading, _, _| {
+                    if reading == unwinds {
+                        std::panic::resume_unwind(Box::new("the turn clock unwound"));
+                    }
+                }),
+                ..drive
+            }
+        }
+        Unclocked::Unvetted => Drive {
+            vet: Box::new(|_, _, _, _| {
+                std::panic::resume_unwind(Box::new("the vetting step unwound"))
+            }),
+            ..drive
+        },
+        _ => drive,
+    };
+    let ran = incarnation(&world, &Link::default(), drive);
+    let commands = commands(&world.registry).len();
+    (ran, commands)
+}
+
+/// An end of an incarnation that handed the caller's serving clock to no authority drops that clock inside an
+/// unwind boundary, in the phase that holds it: `recover` for a retired role, `stand_by` for an unnamed role, `begin` for
+/// a refused reach, a failed role read, records its vetting step refuses, a lookup that unwinds, a reading of
+/// the turn clock that unwinds at the start or in the wait for the take and a vetting step that unwinds, and
+/// the driver for serving periods refused ahead of `begin`. Where the clock's drop unwinds, no unwind leaves through
+/// `incarnate` and the incarnation ends `Rerun(Unwound)` as a refused open that keeps the cause the same path
+/// ends with under a clock that drops in quiet; the exit does not
+/// park and no path took a custody, so no stop and no park run, the transport and the store client return, and
+/// no device command was issued.
+#[test]
+fn a_serving_clock_whose_drop_unwinds_unused_ends_the_incarnation_unwound_as_a_refused_open() {
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    let mut left = Vec::new();
+    for path in Unclocked::ALL {
+        let (quiet, _) = unclocked(path, false);
+        let quiet = quiet.ending.expect("an incarnation that ended").open;
+        let run = std::panic::AssertUnwindSafe(|| unclocked(path, true));
+        let Ok((ran, commands)) = std::panic::catch_unwind(run) else {
+            left.push(path);
+            continue;
+        };
+        let ending = ran.ending.expect("an incarnation that ended");
+        assert_eq!(ending.exit, unwound, "{path:?}");
+        assert_eq!(ending.open, quiet, "{path:?}: the quiet end's cause");
+        assert_eq!(ran.opened, Some(ending.open), "{path:?}");
+        assert_eq!(
+            ran.events,
+            path.unparked(),
+            "{path:?}: the view periods of a wait and one report"
+        );
+        assert_eq!(
+            (ending.stopped, ending.left, ran.custody),
+            (Stopped::Nothing(()), None, None),
+            "{path:?}: no stop and no park behind the end, and the transport returns"
+        );
+        assert!(ending.client.is_some(), "{path:?}: the client returns");
+        assert!(ending.unpublished.is_none(), "{path:?}");
+        assert_eq!(commands, 0, "{path:?}: no device command");
+    }
+    assert!(
+        left.is_empty(),
+        "an unwind left through incarnate on {left:?}"
+    );
+}
+
+#[test]
+fn an_unnamed_role_whose_unused_clock_s_drop_unwinds_ends_unwound_and_keeps_the_cause_of_its_stopped_wait()
+ {
+    let stopped = Opening::Refused(Cause::Exit(Exit::Stopped));
+    let (quiet, _) = unclocked(Unclocked::Waits, false);
+    let ending = quiet.ending.expect("the wait's end");
+    assert_eq!((ending.exit, ending.open), (Exit::Stopped, stopped.clone()));
+    assert_eq!(quiet.events, ["park", "park", "told"]);
+
+    let run = std::panic::AssertUnwindSafe(|| unclocked(Unclocked::Waits, true));
+    let (sour, commands) =
+        std::panic::catch_unwind(run).expect("no unwind leaves through incarnate");
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    let ending = sour.ending.expect("the role's end");
+    assert_eq!(ending.open, stopped, "the wait's end keeps its cause");
+    assert_eq!((ending.exit, ending.left), (unwound, None));
+    assert_eq!(sour.opened, Some(ending.open));
+    assert_eq!(sour.events, ["park", "park", "told"]);
+    assert_eq!((ending.stopped, sour.custody), (Stopped::Nothing(()), None));
+    assert!(ending.client.is_some() && commands == 0);
+}
+
+/// No path of [`Unclocked`] calls its connect: `recover` holds the fencer of a retired role and `stand_by` that of an unnamed role, which
+/// waits, and every other path ends ahead of a fencer, in `begin` or, for refused periods, in the driver. Each
+/// drops the unused serving clock and then the connect, never called, inside an unwind boundary of its own.
+/// So beside a connect whose capture unwinds as it drops, under a clock that drops in quiet and under one whose
+/// drop unwinds, no unwind leaves through `incarnate`: the clock drops first and neither drops while its thread
+/// is panicking, the connect is not called, the incarnation ends `Rerun(Unwound)` as a refused open that keeps
+/// the cause the same path ends with where both drop in quiet, told once, no stop and no park run, the
+/// transport and the store client return, and no device command was issued. A connect left to the implicit
+/// drop of the frame that holds it unwinds through `incarnate` in the place of that end.
+#[test]
+fn a_connect_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_refused_open() {
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    let mut left = Vec::new();
+    let paths = Unclocked::ALL.into_iter();
+    for (path, clock_unwinds) in paths.flat_map(|path| [(path, false), (path, true)]) {
+        let (quiet, _) = unclocked(path, false);
+        let quiet = quiet.ending.expect("an incarnation that ended").open;
+        let watch = Watch::default();
+        let clock = Box::new(WatchedClock {
+            watch: Rc::clone(&watch),
+            unwinds: clock_unwinds,
+        });
+        let held = WatchedCapture {
+            watch: Rc::clone(&watch),
+            unwinds: true,
+        };
+        let connected = Rc::new(Cell::new(false));
+        let connects = Rc::clone(&connected);
+        let connecting = Box::new(move || {
+            let _held = &held;
+            connects.set(true);
+        });
+        let run = std::panic::AssertUnwindSafe(|| unused(path, clock, connecting));
+        let ran = std::panic::catch_unwind(run);
+        let drops = watch.borrow().clone();
+        let Ok((ran, commands)) = ran else {
+            left.push((path, clock_unwinds, drops));
+            continue;
+        };
+        assert_eq!(drops, CLOCK_THEN_CONNECTOR, "{path:?} {clock_unwinds}");
+        assert!(!connected.get(), "{path:?}: the connect was not called");
+        let ending = ran.ending.expect("an incarnation that ended");
+        assert_eq!(ending.exit, unwound, "{path:?} {clock_unwinds}");
+        let cause = quiet;
+        // The two ends the driver and `begin` reach first, by their own values: the periods' fault and the
+        // failed role read's rerun.
+        let named = match path {
+            Unclocked::Periods => Some(Exit::Fault(UNWINDOWED.to_owned())),
+            Unclocked::RoleRead => Some(Exit::Rerun(Rerun::Records)),
+            _ => None,
+        };
+        if let Some(named) = named {
+            assert_eq!(cause, Opening::Refused(Cause::Exit(named)), "{path:?}");
+        }
+        assert_eq!(ending.open, cause, "{path:?}: the quiet end's cause");
+        assert_eq!(ran.opened, Some(ending.open), "{path:?}");
+        assert_eq!(
+            ran.events,
+            path.unparked(),
+            "{path:?}: the view periods of a wait and one report"
+        );
+        assert_eq!(
+            (ending.stopped, ending.left, ran.custody),
+            (Stopped::Nothing(()), None, None),
+            "{path:?}: no stop and no park behind the end, and the transport returns"
+        );
+        assert!(ending.client.is_some(), "{path:?}: the client returns");
+        assert_eq!(commands, 0, "{path:?}: no device command");
+    }
+    assert!(
+        left.is_empty(),
+        "an unwind left through incarnate on {left:?}"
+    );
+}
+
+/// What an incarnation that ended unwound with no custody leaves: `Rerun(Unwound)` as a refused open whose
+/// cause is that exit, with no stop and no park, the transport and the store client returned, no status
+/// unpublished and no device command issued.
+fn ended_unwound(ran: &Ran, commands: usize) -> Result<(), &'static str> {
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    let Some(ending) = &ran.ending else {
+        return Err("the incarnation returned no end");
+    };
+    if ending.exit != unwound || ending.open != Opening::Refused(Cause::Exit(unwound)) {
+        return Err("the end is another than a refused open of the unwind's exit");
+    }
+    if (ending.stopped, &ending.left, ran.custody) != (Stopped::Nothing(()), &None, None) {
+        return Err("a stop or a park ran, or the transport did not return");
+    }
+    if ending.client.is_none() || ending.unpublished.is_some() {
+        return Err("the store client did not return, or a status came back unpublished");
+    }
+    match commands {
+        0 => Ok(()),
+        _ => Err("a device command was issued"),
+    }
+}
+
+/// Where a called vetting step unwinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unwinds {
+    /// In its body.
+    Body,
+    /// In the drop of its capture, behind a body that admitted the records.
+    Capture,
+}
+
+/// Through the driver, a vetting step that a restart role or a fresh role calls and that unwinds, in its body
+/// or in the drop of its capture as the call consumes it, ends the incarnation `Rerun(Unwound)` inside the
+/// boundary of that call: no unwind leaves through `incarnate`. The step was called once, with the role of the
+/// role read, and its capture dropped once. The caller is told of the refused open once, with the exit as its
+/// cause; no custody was taken and the exit does not park, so no stop runs and the transport returns; the store
+/// client returns; the store took reads alone, so the sequence wrote nothing; and no device command was issued.
+#[test]
+fn a_called_vetting_step_that_unwinds_ends_the_incarnation_unwound_with_no_write_and_no_device_command()
+ {
+    let mut left = Vec::new();
+    for row in [
+        (Role::Restart, Unwinds::Body),
+        (Role::Restart, Unwinds::Capture),
+        (Role::Fresh, Unwinds::Body),
+        (Role::Fresh, Unwinds::Capture),
+    ] {
+        let (role, unwinds) = row;
+        let world = match role {
+            Role::Restart => World::warm(false),
+            _ => World::fresh(),
+        };
+        let (calls, drops) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let (called, roles) = (Rc::clone(&calls), Rc::new(RefCell::new(Vec::new())));
+        let captured = Captured {
+            drops: Rc::clone(&drops),
+            bursts: unwinds == Unwinds::Capture,
+        };
+        let seen = Rc::clone(&roles);
+        let vet: Vet = Box::new(move |_, read, _, _| {
+            let _held = &captured;
+            called.set(called.get() + 1);
+            seen.borrow_mut().push(read);
+            if unwinds == Unwinds::Body {
+                std::panic::resume_unwind(Box::new("the vetting step unwound"));
+            }
+            Ok(())
+        });
+        let drive = Drive {
+            vet,
+            ..Drive::plain()
+        };
+        let run = std::panic::AssertUnwindSafe(|| incarnation(&world, &Link::default(), drive));
+        let Ok(ran) = std::panic::catch_unwind(run) else {
+            left.push(row);
+            continue;
+        };
+        let commands = commands(&world.registry).len();
+        assert_eq!(ended_unwound(&ran, commands), Ok(()), "{row:?}");
+        assert_eq!(ran.events, ["told"], "{row:?}: one report alone");
+        assert_eq!(
+            (calls.get(), drops.get(), roles.take()),
+            (1, 1, vec![role]),
+            "{row:?}: one call, with the role of the role read, and one drop"
+        );
+        let requests = ran.recorder.take();
+        let reads = requests
+            .iter()
+            .all(|request| matches!(request, Request::Read(_)));
+        assert!(reads && !requests.is_empty(), "{row:?}: {requests:?}");
+    }
+    assert!(
+        left.is_empty(),
+        "an unwind left through incarnate on {left:?}"
+    );
+}
+
+/// The deploy gate reads no handled exit from the entry that a tenure reports under a transfer request it held
+/// pending when a no-holder hold withdrew it. The entry is the product's: the serving loop and the duties publish
+/// its status on the transfer harness's stage, the host's agent seals that status into a report, and the report
+/// reader decodes it under the owner's key alone. The control reads the entry: it holds the exit `waiting` under
+/// the operation the stage sealed its request with, beside the withdrawal `unheld`. A gate rebuilt with the one
+/// transfer of the shard under that operation, admitted on the target's report of that time, reads its first tick
+/// on the owner's report, over the record the request was sealed for. The owner then reports the shard no more,
+/// and a second tick past the window reads the record that a completed transfer leaves: the target at the count
+/// of its own bump, served behind a completed lineage recovery with a standby enrolled again. The gate keeps the
+/// action unreleased and halts nothing. Over the same report with the planned cause in the hold's place the
+/// second tick releases the action, so the entry's cause is the one reading that keeps the slot.
+#[test]
+fn a_gate_reads_no_handled_exit_from_a_tenure_withdrawn_to_a_no_holder_hold_under_a_pending_transfer()
+ {
+    use crate::failover::report::{ExitStatus, Withdrawal as Reported};
+    use crate::failover::rollout::tests as fixture;
+    use crate::failover::rollout::{Action, ActionKind, Gate, Reason, State as Gated};
+    let (record, status) = crate::host::duties::transfer_tests::pending_at_a_no_holder_hold();
+    let (own, third) = (record.owner, host(21));
+    let target = record
+        .standby
+        .expect("the request's record names its standby");
+    // The operation the stage seals its one request under (`transfer_request`).
+    let sent = fixture::operation(1);
+    let (mut agent, placement) = agent_at(own);
+    let synced = Synced {
+        records: &[record],
+        directory: &directory(1, &placement),
+    };
+    let inputs = Turn {
+        statuses: &[status],
+        sync: Some(synced),
+        clock: clock(STATUS_US),
+        ..Turn::NONE
+    };
+    let sealed = agent.turn(STATUS_US, inputs).report;
+    let sealed = sealed.expect("the agent seals a report on its first turn");
+    let owner_key = |writer| reader_key(writer).filter(|_| writer == own);
+    let sealed = Reader::default().accept(&sealed, owner_key).unwrap();
+    let held = (sealed.entries.iter()).find(|entry| entry.shard == record.shard);
+    let held = held.expect("the report holds the shard's entry");
+    assert_eq!(
+        (held.exit, held.withdrawal),
+        (
+            fixture::exit(sent, ExitStatus::Waiting),
+            Some(Reported::Unheld)
+        ),
+        "the request's exit and the cause of the hold's entry"
+    );
+    let mut planned = sealed.clone();
+    for entry in &mut planned.entries {
+        entry.withdrawal = entry.withdrawal.map(|_| Reported::Planned);
+    }
+    let read = [&sealed, &planned].map(|report| {
+        let mut zone = fixture::World::new();
+        let hosted = zone.hosts[&host(1)].clone();
+        zone.hosts = [own, target, third]
+            .map(|host| (host, hosted.clone()))
+            .into();
+        zone.records.clear();
+        zone.states.clear();
+        zone.entries.clear();
+        zone.put(record);
+        let admission = zone.report(target);
+        let action = Action {
+            id: sent,
+            host: own,
+            shard: (record.shard, record.generation, record.attempts),
+            volume: record.active,
+            kind: ActionKind::Transfer { target },
+            seen: Some((admission.writer.boot, admission.sequence)),
+            admitted_us: zone.now_us,
+            retry: 0,
+            saved: record.checkpoint.is_some(),
+        };
+        let mut gate = Gate::new(fixture::bounds());
+        gate.rebuild([action], [], None, zone.now_us).unwrap();
+        zone.later(1);
+        let mut view = zone.observation();
+        let owner = view.hosts.iter_mut().find(|fact| fact.host == own);
+        owner.expect("the view lists the owner's host").report = Some(report);
+        let first = gate.tick(&view, Vec::new());
+        assert_eq!(
+            (first.state, first.reason, gate.unreleased().count()),
+            (Gated::Verifying, None, 1),
+            "the tick that reads the owner's report"
+        );
+        zone.later(20);
+        zone.complete(&action);
+        zone.departed.clear();
+        zone.records.get_mut(&record.shard).unwrap().standby = Some(third);
+        let second = fixture::tick(&mut gate, &mut zone, Vec::new());
+        let unreleased = gate.unreleased().count();
+        (second.state, second.reason, unreleased, gate.halt())
+    });
+    let kept = (Gated::Verifying, None, 1, None);
+    let released = (Gated::Idle, Some(Reason::NoWave), 0, None);
+    assert_eq!(
+        read,
+        [kept, released],
+        "the report as sealed, then with the planned cause"
+    );
+}
+
+#[test]
+fn an_incarnation_in_the_initial_time_namespace_publishes_starting_and_runs_its_sequence() {
+    for time in [Source::INITIAL, Source::SINGLE] {
+        let link: &'static Link = Box::leak(Box::default());
+        let (seen, ended, reads) = begun_under(&time, link, 1, locked(link), |_| {});
+        assert_eq!((starting_precedes(&seen), ended), (Ok(()), None));
+        assert_eq!(reads, 1);
+        let starting = link.status.take().expect("the Starting status");
+        assert_eq!(starting.phase, Phase::Starting);
+    }
+}
+
+#[test]
+fn an_incarnation_in_another_time_namespace_ends_ahead_of_its_starting_status() {
+    let other = PROC_TIME_INIT_INO + 1;
+    let link: &'static Link = Box::leak(Box::default());
+    let (seen, ended, reads) = begun_under(&Source::reading(other), link, 1, locked(link), |_| {});
+    let cause = Cause::TimeNamespace(Refused::Other { inode: other });
+    assert_eq!(ended, Some((Exit::Rerun(Rerun::TimeNamespace), cause)));
+    assert_eq!((seen, reads), (Vec::new(), 0));
+    assert_eq!(link.status.take(), None);
+}
+
+#[test]
+fn an_incarnation_whose_time_namespace_is_unread_ends_the_same_way() {
+    let kind = std::io::ErrorKind::NotFound;
+    let link: &'static Link = Box::leak(Box::default());
+    let (seen, ended, reads) =
+        begun_under(&Source::unreadable(kind), link, 1, locked(link), |_| {});
+    let cause = Cause::TimeNamespace(Refused::Unverified { kind });
+    assert_eq!(ended, Some((Exit::Rerun(Rerun::TimeNamespace), cause)));
+    assert_eq!((seen, reads), (Vec::new(), 0));
+    assert_eq!(link.status.take(), None);
+}
+
+#[test]
+fn a_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_every_write_and_of_the_connect()
+ {
+    use crate::bind::DeviceKind;
+    use crate::host::plan::Plan;
+    use crate::host::plan::tests::{configured, cpus, shared_by};
+    use crate::host::ranges::one_layout;
+    use crate::host::recover_reach_tests::mapped;
+    use crate::storage::device::connect::Connected;
+    const DRIVE: &str = "vol-0123456789abcd";
+    const LAST: &str = "vol-0123456789abcd21";
+    let entry = |name: &str| crate::bind::NvmeBinding {
+        volume: name.to_owned(),
+        capacity: 5_625_000_000_000,
+        ..mapped(DeviceKind::Nvme)
+    };
+    let whole = Plan::of(&configured(), cpus(), Some(&entry(DRIVE))).unwrap();
+    let ranged = Plan::of_range(&shared_by(2), cpus(), &entry(LAST)).unwrap();
+    for (plan, own, other, epoch, role) in [
+        (&whole, DRIVE, LAST, 0, Role::Fresh),
+        (&ranged, LAST, DRIVE, 0, Role::Fresh),
+        (&whole, DRIVE, LAST, 2, Role::Restart),
+        (&ranged, LAST, DRIVE, 2, Role::Restart),
+    ] {
+        let named = |name: &str| VolumeRecord {
+            volume: VolumeId::new(name).unwrap(),
+            ..fresh_tests::volume_record()
+        };
+        let shard = ShardRecord {
+            active: VolumeId::new(own).unwrap(),
+            ..fresh_tests::shard_record(epoch)
+        };
+        let store = fresh_tests::store(shard, named(own));
+        let live = VolumeRecord {
+            shard: None,
+            ..named(other)
+        };
+        let mut seed = Client::open(store.clone(), MemLog::default()).unwrap();
+        seed.create(Key::Volume(live.volume), live).unwrap();
+        let recorder = Recorder::new(&store);
+        let log = fresh_tests::Log::default();
+        let mut local = fresh_tests::records(&log);
+        let (arena, steps) = (arena_with(16, 9), Ticking::default());
+        let mut plane = fresh_tests::plane();
+        let (mut refusals, mut status) = (Refusals::default(), RecoveryStatus::NO_ATTEMPT);
+        let link = Link::default();
+        let announce = Announce {
+            link: &link,
+            run: run(2),
+            ended: None,
+            unsettled: false,
+            tries: NonZeroU32::MIN,
+            taken_us: 0,
+        };
+        let fixed = inputs();
+        let holder = Holder {
+            volume: VolumeId::new(own).unwrap(),
+            ..*fixed.holder()
+        };
+        let given = Inputs::new(fixed.shard(), holder, fixed.bounds(), fixed.limits(), 4).unwrap();
+        let unbound = |_| None;
+        let connects = Cell::new(0_u32);
+        let connect = || -> Connected<Reserving> {
+            connects.set(connects.get() + 1);
+            Err(ConnectError::Attach(SpdkAttachError::Connect))
+        };
+        let shown = [("", Some(DRIVE)), ("owner.1", Some(LAST))];
+        let root = crate::host::ranges::tests::drive_root(&format!("vetted-{own}-{epoch}"), &shown);
+        let state = if own == DRIVE {
+            root.clone()
+        } else {
+            root.join("owner.1")
+        };
+        let vet =
+            |client: &mut Client<Recorder, MemLog>,
+             role: Role,
+             volume: &VolumeRecord,
+             _: &ShardRecord| one_layout(plan, client, (role, &state), volume);
+        let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
+        let begun = begin(
+            (
+                &HostGate::qualified(),
+                &StandbyGate::qualified(),
+                &Source::INITIAL,
+            ),
+            &announce,
+            (&given, &unbound, Execution::new([0; EXECUTION]), vet),
+            Sources {
+                client: &mut client,
+                local: &mut local,
+                plane: &mut plane,
+                refusals: &mut refusals,
+            },
+            Device {
+                connect,
+                arena: &arena,
+                clock: &steps,
+                single: None,
+            },
+            Box::new(ZeroClock),
+            (&mut status, || 0),
+            unwaited(),
+        );
+        let Begun::Ended(ended) = begun else {
+            panic!("{own}: the incarnation acquired a tenure");
+        };
+        let fault = format!(
+            "{UNVETTED}: the drive is live under another layout: the volume record of {other} is Active"
+        );
+        assert_eq!(ended.exit, Exit::Fault(fault), "{own}");
+        assert_eq!(ended.role, Some(role), "{own}");
+        assert!(
+            matches!(ended.device, crate::host::fencer::Release::Unconnected),
+            "{own}"
+        );
+        assert_eq!(connects.get(), 0, "{own}");
+        let requests = recorder.take();
+        let reads = requests
+            .iter()
+            .all(|request| matches!(request, Request::Read(_)));
+        assert!(reads && !requests.is_empty(), "{own}: {requests:?}");
+        assert!(log.borrow().is_empty(), "{own}: {:?}", log.borrow());
+    }
 }

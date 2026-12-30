@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use super::envelope::{
     Calls, console_gaps, console_gaps_with, evidence_text, lineage_gaps, lineage_gaps_with,
-    namespace_ids, qualification_gaps, required_controls,
+    namespace_ids, qualification_gaps, required_controls, unprotected,
 };
 use super::fault::Fault;
 use crate::guest_binder::{CONSOLE_BYTES, console_lines};
@@ -17,6 +17,7 @@ use crate::json::{self, Object, Text, Value};
 use crate::paths::tests::{Scratch, in_directory};
 use crate::python;
 use crate::qualified_envelope::Domain;
+use crate::verify_receipts::starts::REJUDGE;
 
 const INSTALLS: &str = "crates/spdk-sys/src/generated/installs";
 
@@ -26,7 +27,7 @@ const INVENTORY: &str = r#"{
              "namespace_cases": [{"id": "ns::one", "deadline_seconds": 30}]}
 }"#;
 
-const ASAN: &str = r#"{
+pub(super) const ASAN: &str = r#"{
     "ci": {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "7"},
     "executed": ["shim_tests::control"],
     "bounds": {"targets": {"spdk_sys": {"witnesses": {"executed_modules": {"shim_tests": 1}}}}},
@@ -45,7 +46,7 @@ const ASAN: &str = r#"{
     }
 }"#;
 
-const QEMU: &str = r#"{
+pub(super) const QEMU: &str = r#"{
     "ci": {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "7"},
     "executed": ["bind::guest"],
     "qualified": {
@@ -127,7 +128,7 @@ fn planted(honest: &str, edits: &[(&str, &str)]) -> Value {
 
 /// `top` creates a checkout root whose `native` install record gives it the lineage identity
 /// `unrecorded`.
-fn top(name: &str) -> Scratch {
+pub(super) fn top(name: &str) -> Scratch {
     let scratch = Scratch::new(name);
     let installs = scratch.0.join(INSTALLS);
     fs::create_dir_all(&installs).unwrap();
@@ -239,6 +240,283 @@ fn an_asan_envelope_off_its_rules_leaves_the_receipt_unqualified() {
         gaps.expect("the receipt is read").len()
     };
     assert_eq!((counted("[7.0]"), counted("[8]")), (0, 1));
+}
+
+/// An envelope's `native.archives_sha256` equals the SHA-256 the receipt binds for
+/// `native-archive-rows.txt`, or the receipt is unqualified.
+#[test]
+fn an_envelope_s_archives_sha256_is_held_to_the_archive_rows_the_receipt_binds() {
+    let top = top("envelope-rows");
+    let rows = "c29ef44cad096418b69678c7cf30e18e97d03939e56c7bcf22a35c02271349f1";
+    let rebuilt = "8c87ed3101484b76bbf52a0f5843a4721a86349ae15b9f8cd5a1cab85e48e2ff";
+    let member = "qualified.native.archives_sha256";
+    let quoted = |digest: &str| format!("\"{digest}\"");
+    let bound = |digest: &str| format!(r#"{{"native-archive-rows.txt": {digest}}}"#);
+    let tool = pinned(rows);
+    for (domain, honest) in [(Domain::Asan, ASAN), (Domain::Qemu, QEMU)] {
+        let gaps = |edits: Edits<'_>| {
+            let mut receipt = planted(honest, edits);
+            if domain == Domain::Qemu {
+                put(&mut receipt, "tool", &tool);
+            }
+            refusals(domain, &receipt, &top.0)
+        };
+        let named = quoted(rows);
+        assert_eq!(
+            gaps(&[(member, &named), ("inputs", &bound(&named))]),
+            [],
+            "{domain:?}"
+        );
+        assert_eq!(
+            gaps(&[(member, &named), ("inputs", &bound(&quoted(rebuilt)))]),
+            unqualified(&format!(
+                "the envelope's archives_sha256 {rows} is not {rebuilt}, the SHA-256 of the \
+                 native-archive-rows.txt the receipt binds"
+            )),
+            "{domain:?}"
+        );
+        assert_eq!(
+            gaps(&[(member, &named), ("inputs", &bound("null"))]),
+            unqualified(&format!(
+                "the envelope's archives_sha256 {rows} is not None, the SHA-256 of the \
+                 native-archive-rows.txt the receipt binds"
+            )),
+            "{domain:?}"
+        );
+        let unbound = format!(
+            "the envelope names archives_sha256 {rows}, and the receipt binds no digest of \
+             native-archive-rows.txt"
+        );
+        assert_eq!(gaps(&[(member, &named)]), unqualified(&unbound));
+        assert_eq!(
+            gaps(&[(member, &named), ("inputs", "7")]),
+            unqualified(&unbound)
+        );
+        let upper = rows.to_uppercase();
+        for (value, shown) in [
+            ("null".to_owned(), "None".to_owned()),
+            ("7".to_owned(), "7".to_owned()),
+            (quoted(""), "''".to_owned()),
+            (quoted(&rows[1..]), format!("'{}'", &rows[1..])),
+            (quoted(&upper), format!("'{upper}'")),
+        ] {
+            assert_eq!(
+                gaps(&[(member, &value), ("inputs", &bound(&value))]),
+                unqualified(&format!(
+                    "the envelope's archives_sha256 {shown} is no SHA-256 digest"
+                )),
+                "{domain:?}"
+            );
+        }
+    }
+}
+
+fn pinned(digest: &str) -> String {
+    format!(
+        r#"{{"provenance": ["- rustc", "- artifact reference archives_sha256 {digest}: the SHA-256 of its install's archive rows"]}}"#
+    )
+}
+
+/// Qualifying a QEMU receipt whose envelope names `native.archives_sha256` requires a
+/// `tool.provenance` array that holds the artifact-reference line for that digest.
+#[test]
+fn a_qemu_envelope_s_archives_sha256_is_held_to_the_lane_s_line_in_the_provenance() {
+    let top = top("envelope-pinned");
+    let rows = "c29ef44cad096418b69678c7cf30e18e97d03939e56c7bcf22a35c02271349f1";
+    let rebuilt = "8c87ed3101484b76bbf52a0f5843a4721a86349ae15b9f8cd5a1cab85e48e2ff";
+    let named = format!("\"{rows}\"");
+    let inputs = format!(r#"{{"native-archive-rows.txt": {named}}}"#);
+    let qemu = |tool: &str| {
+        let edits = [
+            ("qualified.native.archives_sha256", named.as_str()),
+            ("inputs", inputs.as_str()),
+            ("tool", tool),
+        ];
+        refusals(Domain::Qemu, &planted(QEMU, &edits), &top.0)
+    };
+    assert_eq!(qemu(&pinned(rows)), []);
+    let unpinned = unqualified(&format!(
+        "the envelope names archives_sha256 {rows}, and no line of the receipt's \
+         tool.provenance states it as the artifact reference's"
+    ));
+    let line = format!(
+        "- artifact reference archives_sha256 {rows}: the SHA-256 of its install's archive rows"
+    );
+    let unprotected = "- artifact reference holds no archives_sha256: unprotected, an archive of \
+                       its install outside native-archives.txt can change under it";
+    for tool in [
+        String::new(),
+        "7".to_owned(),
+        r#"{"provenance": ["- rustc"]}"#.to_owned(),
+        format!(r#"{{"provenance": "{line}"}}"#),
+        format!(r#"{{"provenance": ["{line} "]}}"#),
+        format!(r#"{{"provenance": ["{unprotected}"]}}"#),
+        pinned(rebuilt),
+    ] {
+        assert_eq!(qemu(&tool), unpinned, "{tool}");
+    }
+    for repeated in [&line, unprotected] {
+        let tool = format!(r#"{{"provenance": ["{line}", "{repeated}"]}}"#);
+        assert_eq!(
+            qemu(&tool),
+            unqualified(
+                "the receipt's tool.provenance holds 2 lines for the artifact reference's \
+                 archives_sha256"
+            ),
+            "{tool}"
+        );
+    }
+    let asan = planted(
+        ASAN,
+        &[
+            ("qualified.native.archives_sha256", named.as_str()),
+            ("inputs", inputs.as_str()),
+        ],
+    );
+    assert_eq!(refusals(Domain::Asan, &asan, &top.0), []);
+}
+
+/// An ASan receipt's `tool.provenance` can hold one `- measured archives_sha256` line. The
+/// verifier requires the envelope's `native.archives_sha256` to match the archive-rows digest
+/// recorded in that line.
+#[test]
+fn an_asan_envelope_s_archives_sha256_is_held_to_the_lane_s_measured_line_where_one_stands() {
+    let top = top("envelope-measured");
+    let rows = "c29ef44cad096418b69678c7cf30e18e97d03939e56c7bcf22a35c02271349f1";
+    let rebuilt = "8c87ed3101484b76bbf52a0f5843a4721a86349ae15b9f8cd5a1cab85e48e2ff";
+    let line = |digest: &str| {
+        format!("- measured archives_sha256 {digest}: the SHA-256 of the install's archive rows")
+    };
+    let provenance = |lines: &[String]| {
+        let quoted: Vec<String> = lines.iter().map(|line| format!("\"{line}\"")).collect();
+        format!(r#"{{"provenance": ["- rustc", {}]}}"#, quoted.join(", "))
+    };
+    let asan = |digest: Option<&str>, bound: Option<&str>, tool: &str| {
+        let named = digest.map(|digest| format!("\"{digest}\""));
+        let inputs = bound.map(|bound| format!(r#"{{"native-archive-rows.txt": "{bound}"}}"#));
+        let mut edits = vec![("tool", tool)];
+        if let Some(named) = &named {
+            edits.push(("qualified.native.archives_sha256", named.as_str()));
+        }
+        if let Some(inputs) = &inputs {
+            edits.push(("inputs", inputs.as_str()));
+        }
+        refusals(Domain::Asan, &planted(ASAN, &edits), &top.0)
+    };
+    let stated = provenance(&[line(rows)]);
+    assert_eq!(asan(Some(rows), Some(rows), &stated), []);
+    assert_eq!(
+        asan(Some(rows), Some(rows), r#"{"provenance": ["- rustc"]}"#),
+        []
+    );
+    let other = unqualified(&format!(
+        "the envelope names archives_sha256 {rebuilt}, and the receipt's tool.provenance states \
+         another line for the lane's measured archives_sha256"
+    ));
+    assert_eq!(asan(Some(rebuilt), Some(rebuilt), &stated), other);
+    let spaced = provenance(&[format!("{} ", line(rebuilt))]);
+    assert_eq!(asan(Some(rebuilt), Some(rebuilt), &spaced), other);
+    for second in [rows, rebuilt] {
+        let twice = provenance(&[line(rows), line(second)]);
+        assert_eq!(
+            asan(Some(rows), Some(rows), &twice),
+            unqualified(
+                "the receipt's tool.provenance holds 2 lines for the lane's measured \
+                 archives_sha256"
+            ),
+            "{second}"
+        );
+    }
+    assert_eq!(
+        asan(None, None, &stated),
+        unqualified(
+            "the receipt's tool.provenance holds a line for the lane's measured \
+             archives_sha256, and the receipt binds no digest of native-archive-rows.txt"
+        )
+    );
+    assert_eq!(
+        asan(None, Some(rows), &stated),
+        unqualified(
+            "the receipt binds native-archive-rows.txt and the envelope holds no \
+             native.archives_sha256"
+        )
+    );
+    let named = format!("\"{rows}\"");
+    let inputs = format!(r#"{{"native-archive-rows.txt": {named}}}"#);
+    let both = provenance(&[
+        line(rebuilt),
+        format!(
+            "- artifact reference archives_sha256 {rows}: the SHA-256 of its install's archive rows"
+        ),
+    ]);
+    let qemu = planted(
+        QEMU,
+        &[
+            ("qualified.native.archives_sha256", named.as_str()),
+            ("inputs", inputs.as_str()),
+            ("tool", both.as_str()),
+        ],
+    );
+    assert_eq!(refusals(Domain::Qemu, &qemu, &top.0), []);
+}
+
+/// The verifier accepts an envelope whose `native` record omits `archives_sha256` and marks the
+/// envelope unprotected.
+#[test]
+fn an_envelope_that_omits_archives_sha256_is_read_and_named_unprotected() {
+    let top = top("envelope-unprotected");
+    let sentence = "the envelope holds no native.archives_sha256: unprotected, an archive of its \
+                    install outside native-archives.txt can change under it";
+    let digest = r#""c29ef44cad096418b69678c7cf30e18e97d03939e56c7bcf22a35c02271349f1""#;
+    for (domain, honest) in [(Domain::Asan, ASAN), (Domain::Qemu, QEMU)] {
+        let older = planted(honest, &[]);
+        assert_eq!(refusals(domain, &older, &top.0), [], "{domain:?}");
+        assert_eq!(unprotected(&older), Some(sentence), "{domain:?}");
+        let bound = planted(honest, &[("qualified.native.archives_sha256", digest)]);
+        assert_eq!(unprotected(&bound), None, "{domain:?}");
+        for edit in ["", "[]", "null"] {
+            let bare = planted(honest, &[("qualified", edit)]);
+            assert_eq!(unprotected(&bare), None, "{domain:?}: {edit:?}");
+        }
+        let rows = ("inputs", r#"{"native-archive-rows.txt": "0"}"#);
+        let measured = planted(honest, &[rows]);
+        assert_eq!(
+            refusals(domain, &measured, &top.0),
+            unqualified(
+                "the receipt binds native-archive-rows.txt and the envelope holds no \
+                 native.archives_sha256"
+            ),
+            "{domain:?}"
+        );
+        let pin = "- artifact reference holds no archives_sha256: unprotected, an archive of its \
+                   install outside native-archives.txt can change under it";
+        let tool = format!(r#"{{"provenance": ["- rustc", "{pin}"]}}"#);
+        let named = planted(honest, &[rows, ("tool", &tool)]);
+        let expected = match domain {
+            Domain::Qemu => Vec::new(),
+            Domain::Asan => unqualified(
+                "the receipt binds native-archive-rows.txt and the envelope holds no \
+                 native.archives_sha256",
+            ),
+        };
+        assert_eq!(refusals(domain, &named, &top.0), expected, "{domain:?}");
+        let unbound = match domain {
+            Domain::Qemu => unqualified(
+                "the receipt's tool.provenance holds a line for the artifact reference's \
+                 archives_sha256, and the receipt binds no digest of native-archive-rows.txt",
+            ),
+            Domain::Asan => Vec::new(),
+        };
+        for tool in [tool.as_str(), &pinned(&digest[1..65])] {
+            let stated = planted(honest, &[("tool", tool)]);
+            assert_eq!(
+                refusals(domain, &stated, &top.0),
+                unbound,
+                "{domain:?}: {tool}"
+            );
+        }
+    }
+    assert_eq!(unprotected(&parsed("[]")), None);
 }
 
 #[test]
@@ -1031,12 +1309,12 @@ fn a_guest_record_off_its_rules_leaves_the_qemu_receipt_unqualified() {
 const HEADER: &str = "     Running unittests src/lib.rs (guest/kestrike-0123456789abcdef)\n";
 const PASSED: &str = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; \
                       finished in 0.10s\n";
-const READY: &str = "kernel=6.12.0 modules=vfio-pci,nvme iommu=intel";
+pub(super) const READY: &str = "kernel=6.12.0 modules=vfio-pci,nvme iommu=intel";
 
 /// `console` is a guest run's log: the Cargo header line, the handshake of `ready`, the case's
 /// line followed by `reports` in order, `ok`, `summary`, and one `guest-binder: exit` line per
 /// entry in `exits`.
-fn console(ready: &str, reports: &[String], summary: &str, exits: &[&str]) -> String {
+pub(super) fn console(ready: &str, reports: &[String], summary: &str, exits: &[&str]) -> String {
     let mut log = format!("{HEADER}[    0.000000] Linux version 6.12.0\n");
     log.push_str(&format!(
         "guest-binder: ready {ready}\nrunning 1 test\ntest bind::guest ... "
@@ -1051,7 +1329,7 @@ fn console(ready: &str, reports: &[String], summary: &str, exits: &[&str]) -> St
     log
 }
 
-fn recorded_reports() -> Vec<String> {
+pub(super) fn recorded_reports() -> Vec<String> {
     let mut receipt = parsed(QEMU);
     let guest = object(&mut receipt)
         .get_mut("guest")
@@ -1194,6 +1472,112 @@ fn a_console_at_its_bound_is_refused_with_no_line_table_built() {
     let honest = console(READY, &recorded_reports(), PASSED, &["0"]);
     assert_eq!(gaps(&honest), [""; 0]);
     assert_eq!(built.get(), 1);
+}
+
+/// A log of line feeds one character short of its character bound holds 67,108,863 lines. The
+/// line bound refuses it with no line table built. An honest log padded to 1,048,576 lines is
+/// judged from one table, and one line more is refused by the bound.
+#[test]
+fn a_console_past_its_line_bound_is_refused_with_no_line_table_built() {
+    const LINES: usize = 1_048_576;
+    let receipt = planted(QEMU, &[]);
+    let ids = namespace_ids(&parsed(INVENTORY)).expect("the inventory names its members");
+    let built = Cell::new(0_usize);
+    let gaps = |console: &str| -> Vec<String> {
+        let table = |log| {
+            built.set(built.get() + 1);
+            console_lines(log)
+        };
+        let gaps = console_gaps_with(&receipt, console, &ids, table);
+        let gaps = gaps.expect("the console is judged");
+        gaps.iter().map(ToString::to_string).collect()
+    };
+    let over = ["the log holds more than 1048576 lines"];
+    let flooded = format!("{HEADER}{}", "\n".repeat(CONSOLE_BYTES - 1));
+    assert_eq!(gaps(&flooded), over);
+    assert_eq!(built.get(), 0);
+
+    let honest = console(READY, &recorded_reports(), PASSED, &["0"]);
+    let held = console_lines(&honest[HEADER.len()..]).len();
+    let padded = |lines: usize| format!("{honest}{}", "\n".repeat(lines - held));
+    assert_eq!(console_lines(&padded(LINES)[HEADER.len()..]).len(), LINES);
+    assert_eq!(gaps(&padded(LINES)), [""; 0]);
+    assert_eq!(built.get(), 1);
+    assert_eq!(gaps(&padded(LINES + 1)), over);
+    assert_eq!(built.get(), 1);
+}
+
+/// The mismatch gap lists 32 of a console's namespace reports and counts the rest. A console of
+/// 100 reports near the line's length, each character one that the reason's JSON text writes in
+/// twelve bytes, gives a reason inside the 64 MiB a judging child may reply.
+#[test]
+fn a_console_of_namespace_reports_gives_a_mismatch_gap_inside_the_child_s_reply() {
+    let long = "\u{1f600}".repeat(65_000);
+    let longest: Vec<String> = (0..100)
+        .map(|at| format!("namespace {at} {long}"))
+        .collect();
+    let gaps = console_of(Some(&console(READY, &longest, PASSED, &["0"])), &[]);
+    let mismatch = gaps.first().expect("the console leaves a gap");
+    let reply = json::line(&Value::String(Text::from(mismatch.as_str()))).len();
+    assert!(
+        u32::try_from(reply).is_ok_and(|reply| reply < REJUDGE.bytes()),
+        "a reason of {reply} bytes"
+    );
+    assert!(reply > 32 * 65_000 * 12, "a reason of {reply} bytes");
+    let listed = "namespace witnesses differ: expected ['namespace tools ready', \
+                  'namespace ns::one passed'], got ['namespace 0 ";
+    let shown: String = mismatch.chars().take(160).collect();
+    assert!(mismatch.starts_with(listed), "{shown}");
+    assert!(mismatch.ends_with("'] and 68 more"));
+}
+
+/// The guest reports alone push their refusal's row over `REJUDGE.bytes()`, and so do the
+/// expected witnesses.
+#[test]
+fn a_guest_record_of_long_reports_and_witnesses_is_unqualified_inside_the_child_s_reply() {
+    use super::credit::Refused;
+    use super::test_support::{listed_bytes, replied};
+    let bound = usize::try_from(REJUDGE.bytes()).expect("the bound is a length");
+    let long = "\u{1f600}".repeat(65_000);
+    let reports: Vec<String> = (0..100)
+        .map(|at| format!(r#""report {at} {long}""#))
+        .collect();
+    let cases: Vec<String> = (0..100)
+        .map(|at| format!(r#"{{"id": "ns::{at}::{long}", "deadline_seconds": 30}}"#))
+        .collect();
+    let listed = |items: &[String]| format!("[{}]", items.join(", "));
+    let receipt = planted(QEMU, &[("guest.reports", &listed(&reports))]);
+    let inventory = planted(INVENTORY, &[("qemu.namespace_cases", &listed(&cases))]);
+    let top = top("envelope-reply");
+    let gaps = qualification_gaps(Domain::Qemu, &receipt, &inventory, &top.0)
+        .expect("the receipt is judged");
+    for opening in [
+        "the guest reports ['report 0 ",
+        "namespace witnesses differ: expected ['namespace tools ready', 'namespace ns::0::",
+    ] {
+        let sentence = gaps
+            .iter()
+            .find(|(_, gap)| gap.to_string().starts_with(opening))
+            .unwrap_or_else(|| panic!("no gap opens with {opening}"));
+        let refused = Refused {
+            code: sentence.0,
+            record: Value::Null,
+            reason: Value::String(sentence.1.clone()),
+        };
+        let listed = listed_bytes(&[refused]);
+        assert!(listed > bound, "{opening}: a row of {listed} bytes");
+    }
+    let refusals: Vec<Refused> = gaps
+        .into_iter()
+        .map(|(code, reason)| Refused {
+            code,
+            record: Value::Null,
+            reason: Value::String(reason),
+        })
+        .collect();
+    let (reply, codes) = replied(&refusals);
+    assert!(reply < 1 << 17, "a reply of {reply} bytes");
+    assert_eq!(codes, Some(vec!["unqualified".to_owned()]));
 }
 
 #[test]

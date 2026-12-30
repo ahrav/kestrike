@@ -2,7 +2,9 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 
-use super::{LIBRARY_TEST_UNITS, Reproduction, Request, Run, UNITS, release_units};
+use super::{
+    LIBRARY_TEST_LTO, LIBRARY_TEST_UNITS, LTO, Reproduction, Request, Run, UNITS, release_settings,
+};
 use crate::environ::Environ;
 use crate::heap::limited;
 use crate::json::{self, Value};
@@ -199,40 +201,50 @@ fn a_reproducing_run_records_its_four_values_as_given() {
 }
 
 #[test]
-fn release_units_names_the_count_once_over_any_value_it_finds() {
+fn release_settings_names_each_value_once_over_any_it_finds() {
     let pair = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
-    let ambient: Environ = vec![pair(UNITS, "1"), pair("A", "x"), pair(UNITS, "2")];
-    let given = release_units(&ambient);
-    assert_eq!(given, [pair("A", "x"), pair(UNITS, LIBRARY_TEST_UNITS)]);
-    assert_eq!(ambient.len(), 3, "the caller's environment stays");
-    assert_eq!(
-        release_units(&vec![pair("A", "x")]),
-        [pair("A", "x"), pair(UNITS, "16")]
-    );
+    let ambient: Environ = vec![
+        pair(UNITS, "1"),
+        pair(LTO, "fat"),
+        pair("A", "x"),
+        pair(UNITS, "2"),
+        pair(LTO, "thin"),
+    ];
+    let wanted = [pair("A", "x"), pair(UNITS, "16"), pair(LTO, "false")];
+    assert_eq!(release_settings(&ambient), wanted);
+    assert_eq!(ambient.len(), 5, "the caller's environment stays");
+    assert_eq!(release_settings(&vec![pair("A", "x")]), wanted);
 }
 
 #[test]
-fn the_release_count_is_the_lane_scripts_count() {
+fn the_release_values_are_the_lane_scripts_values() {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/rust-lane.sh");
     let text = fs::read_to_string(&script).expect("the lane script reads");
-    let counts: Vec<&str> = text
-        .lines()
-        .filter_map(|line| line.strip_prefix("LIBRARY_TEST_UNITS="))
-        .collect();
-    assert_eq!(counts, [LIBRARY_TEST_UNITS]);
+    for (name, value) in [
+        ("LIBRARY_TEST_UNITS=", LIBRARY_TEST_UNITS),
+        ("LIBRARY_TEST_LTO=", LIBRARY_TEST_LTO),
+    ] {
+        let values: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix(name))
+            .collect();
+        assert_eq!(values, [value], "{name}");
+    }
 }
 
 /// Each release run uses a distinct artifact path so a successful `open` cannot mask directory creation
 /// by a refused run.
 #[test]
-fn a_release_run_opens_only_over_the_lanes_unit_count() {
+fn a_release_run_opens_only_over_the_lanes_unit_count_and_lto_setting() {
     let scratch = Scratch::new("test-run-release-units");
     let empty = scratch.0.join("empty");
     fs::create_dir(&empty).expect("the directory is made");
     let path = (OsString::from("PATH"), empty.into_os_string());
     let interrupt = Interrupt::new();
     let host = || super::Host {
-        uname: Text::from("uname"),
+        kernel: Text::from("kernel"),
+        architecture: Text::from("architecture"),
+        processors: Some(2),
         cpu: Text::from("cpu"),
     };
     let opened = |environ: &Environ, name: &str| {
@@ -254,7 +266,14 @@ fn a_release_run_opens_only_over_the_lanes_unit_count() {
         Err(Stop::Fault(text!(
             "open: a release run's environment names CARGO_PROFILE_RELEASE_CODEGEN_UNITS as ",
             shown,
-            ", where release_units names 16"
+            ", where release_settings names 16"
+        )))
+    };
+    let linked = |shown: &str| {
+        Err(Stop::Fault(text!(
+            "open: a release run's environment names CARGO_PROFILE_RELEASE_LTO as ",
+            shown,
+            ", where release_settings names false"
         )))
     };
     let plain: Environ = vec![path.clone()];
@@ -264,5 +283,16 @@ fn a_release_run_opens_only_over_the_lanes_unit_count() {
     assert_eq!(opened(&plain, "plain"), (refused("no value"), false));
     assert_eq!(opened(&ambient, "ambient"), (refused("'1'"), false));
     assert_eq!(opened(&repeated, "repeated"), (refused("'1'"), false));
-    assert_eq!(opened(&release_units(&ambient), "given"), (Ok(()), true));
+    let counted: Environ = vec![
+        plain[0].clone(),
+        (OsString::from(UNITS), OsString::from("16")),
+    ];
+    let mut optimized = counted.clone();
+    optimized.push((OsString::from(LTO), OsString::from("fat")));
+    assert_eq!(opened(&counted, "counted"), (linked("no value"), false));
+    assert_eq!(opened(&optimized, "optimized"), (linked("'fat'"), false));
+    assert_eq!(
+        opened(&release_settings(&optimized), "given"),
+        (Ok(()), true)
+    );
 }

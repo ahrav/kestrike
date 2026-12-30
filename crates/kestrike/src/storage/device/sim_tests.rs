@@ -11,9 +11,9 @@ use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{BUFFER, Unit, device_with};
 use super::loss_pairing;
 use super::sim::{
-    Captured, Effect, Event, Fault, Injection, Mode, Origin, QuiesceMode, SCRIPT, ScriptCapacity,
-    ScriptKind, ScriptReason, ScriptRefusal, SimConfig, SimControl, SimDisk, Stage, StatusForm,
-    sim,
+    Captured, Effect, Event, Fault, Injection, Mode, Origin, QuiesceMode, Run, SCRIPT,
+    ScriptCapacity, ScriptKind, ScriptReason, ScriptRefusal, SimConfig, SimControl, SimDisk, Stage,
+    StatusForm, sim,
 };
 use super::{
     Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink,
@@ -985,6 +985,74 @@ fn a_loss_latched_at_an_accepted_submit_reads_lost_and_keeps_the_command() {
     );
     assert!(disk.lost(), "the latch stands behind the pick");
     drop((a, b));
+    assert!(arena.release().is_ok());
+}
+
+/// `sampled_now` resets the shared `unwind_skips` counter to zero when it applies `AtSample::UnwindLossQuery`.
+#[test]
+fn a_sampled_loss_query_unwind_takes_the_next_query_behind_a_left_over_skip_count() {
+    use super::sim::{AtSample, Unwind};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let arena = arena();
+    let (mut disk, control) = modeled(8);
+    let a = arena.acquire(PoolKind::ReadResponse).unwrap();
+    control.unwind_after(3, Some(Unwind::Pick));
+    control.at_sample(AtSample::UnwindLossQuery);
+    submit(&mut disk, Operation::Read, 1, block(0), &a).unwrap();
+    control.tick(1);
+    let (picked, _) = pick(&mut disk, 2);
+    assert_eq!(
+        picked.len(),
+        1,
+        "premise: the pick passes behind its skip count"
+    );
+    control.sampled_now();
+    let unwound = catch_unwind(AssertUnwindSafe(|| disk.lost())).is_err();
+    assert!(unwound, "the first loss query behind the sample unwinds");
+    let later = catch_unwind(AssertUnwindSafe(|| disk.lost()));
+    assert_eq!(later.ok(), Some(false), "the unwind is spent at its query");
+    drop(a);
+    assert!(arena.release().is_ok());
+}
+
+#[test]
+fn a_latched_loss_reads_its_captured_count_and_reads_none_behind_a_cleared_capture_and_a_rebase() {
+    let arena = arena();
+    for rebased in [false, true] {
+        let (mut disk, control) = modeled(8);
+        let a = arena.acquire(PoolKind::ReadResponse).unwrap();
+        submit(&mut disk, Operation::Read, 1, block(0), &a).unwrap();
+        control.tick(1);
+        assert_eq!(
+            pick(&mut disk, 2).0.len(),
+            1,
+            "premise: the command completes"
+        );
+        let held = control.capture().events.len();
+        assert!(held > 0, "premise: the capture holds the command's events");
+        assert_eq!(
+            control.lost_at(),
+            None,
+            "rebased {rebased}: no loss latched"
+        );
+        control.set_gone();
+        assert_eq!(
+            control.lost_at(),
+            Some(held),
+            "rebased {rebased}: the latch reads the captured count"
+        );
+        if rebased {
+            control.rebase();
+        } else {
+            control.clear_capture();
+        }
+        assert_eq!(
+            (control.lost_at(), control.gone()),
+            (None, true),
+            "rebased {rebased}: the emptied capture holds no latch, and the device stays gone"
+        );
+        drop(a);
+    }
     assert!(arena.release().is_ok());
 }
 
@@ -2050,6 +2118,10 @@ unsafe impl Disk for LateStore {
     fn loss_word(&self) -> Option<super::LossWord> {
         self.disk.loss_word()
     }
+
+    fn ring(&mut self) -> u32 {
+        Disk::ring(&mut self.disk)
+    }
 }
 
 fn late_store(
@@ -2463,6 +2535,13 @@ fn a_write_held_when_the_next_attach_starts_never_lands_on_the_media_it_reads() 
             stopped,
             "reset {reset}: the earlier device reports a stop only behind the reattach that dropped its queue"
         );
+        if !reset {
+            assert_eq!(
+                tokens(&pick(&mut disk, 1).0),
+                [1],
+                "control: the earlier device returns its write before the buffer is released"
+            );
+        }
         stop(&mut next, &next_control);
         drop(buffer);
         drop((disk, control, next, next_control));
@@ -2710,7 +2789,7 @@ fn a_substitute_withdraws_each_named_device_s_admission_of_the_medium() {
 }
 
 #[test]
-#[should_panic(expected = "every device over the substituted medium is named")]
+#[should_panic(expected = "one strong reference for the caller and one for each named device")]
 fn a_substitute_refuses_a_medium_with_a_device_it_does_not_name() {
     use super::sim::{media, sim_over, substitute};
     let config = config(1, Mode::Direct);
@@ -2862,7 +2941,186 @@ fn drained_reads_true_only_after_a_pick_that_took_every_open_posted_completion()
         disk.drained(),
         "behind a pick that read false, a pick that took the admitted completion reads true"
     );
+    submit(&mut disk, Operation::Read, 5, block(5), &held[0]).unwrap();
+    control.tick(1);
+    control.unwind_next(Some(super::sim::Unwind::Pushed));
+    let mut out = Vec::with_capacity(2);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        disk.pick_completions(&mut CompletionSink::new(&mut out, 2));
+    }));
+    assert_eq!(
+        (unwound.is_err(), out.len(), out[0].token),
+        (true, 1, token(5)),
+        "premise: the pick took the one open completion and then unwound"
+    );
+    assert!(
+        !disk.drained(),
+        "behind a pick that read true, a pick that unwound behind its pushes reads false"
+    );
     assert_eq!(control.outstanding(), 0);
     drop((buffers, held));
     assert!(arena.release().is_ok());
+}
+
+#[test]
+fn a_disable_over_more_pending_writes_than_the_rule_s_count_doubles_the_host_id_wait() {
+    use super::sim::AttachRule;
+    #[derive(Debug, Clone, Copy)]
+    enum End {
+        Disable,
+        Kill,
+        Attach,
+    }
+    const FIRST_US: u64 = 50_000;
+    const LASTS_US: u64 = 288_000_000;
+    const MINUTE_US: u64 = 62_000_000;
+    let arena = arena();
+    let buffers: Vec<_> = [PoolKind::ReceiveWrite, PoolKind::ReadResponse]
+        .into_iter()
+        .flat_map(|kind| (0..8).map(move |_| kind))
+        .map(|kind| arena.acquire(kind).unwrap())
+        .collect();
+    let next = || SimConfig {
+        queue_depth: 16,
+        ..config(
+            31,
+            Mode::Modeled {
+                backing_len: TWO_MIB,
+            },
+        )
+    };
+    let (mut disk, mut control) = sim(next());
+    assert_eq!(control.host_id_wait_us(), None, "a device with no rule");
+    control.set_attach_rule(AttachRule {
+        first_us: FIRST_US,
+        open_max: 8,
+        lasts_us: LASTS_US,
+    });
+    assert_eq!(control.host_id_wait_us(), Some(FIRST_US));
+    let steps = [
+        (16, End::Disable, 0, 100_000, "sixteen open at the disable"),
+        (
+            9,
+            End::Disable,
+            MINUTE_US,
+            200_000,
+            "nine open, read a minute behind the disable",
+        ),
+        (8, End::Disable, 0, 200_000, "eight open at the disable"),
+        (0, End::Disable, 0, 200_000, "none open at the disable"),
+        (16, End::Kill, 0, 200_000, "sixteen open and no disable"),
+        (
+            16,
+            End::Disable,
+            LASTS_US - 1,
+            400_000,
+            "sixteen open, read short of the span",
+        ),
+        (
+            0,
+            End::Kill,
+            1,
+            FIRST_US,
+            "the span behind the last counted disable has passed",
+        ),
+        (
+            16,
+            End::Disable,
+            0,
+            800_000,
+            "sixteen open at the first disable behind the span",
+        ),
+        (0, End::Attach, 0, FIRST_US, "a new attach of the volume"),
+        (16, End::Disable, 0, 100_000, "sixteen open at the disable"),
+    ];
+    for (open, end, later_us, wait_us, step) in steps {
+        for (at, buffer) in buffers.iter().take(open).enumerate() {
+            submit(
+                &mut disk,
+                Operation::Write,
+                at as u64,
+                block(at as u64),
+                buffer,
+            )
+            .unwrap();
+        }
+        if matches!(end, End::Disable | End::Attach) {
+            control.set_quiesce(QuiesceMode::Reset);
+            assert_eq!(disk.quiesce(), QuiesceStatus::Stopped, "{step}");
+        }
+        if matches!(end, End::Attach) {
+            control.attach_anew();
+        }
+        (disk, control) = control.reattach(next());
+        control.advance_to(control.now() + later_us);
+        assert_eq!(control.host_id_wait_us(), Some(wait_us), "{step}");
+    }
+    control.set_attach_rule(AttachRule {
+        first_us: 1 << 63,
+        open_max: 0,
+        lasts_us: u64::MAX,
+    });
+    submit(&mut disk, Operation::Write, 0, block(0), &buffers[0]).unwrap();
+    control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    assert_eq!(
+        control.host_id_wait_us(),
+        Some(u64::MAX),
+        "a doubling past u64"
+    );
+    drop(buffers);
+    assert!(arena.release().is_ok());
+}
+
+#[test]
+fn a_write_list_lands_the_bytes_its_pieces_hold_when_the_command_executes() {
+    let arena = arena();
+    let (mut disk, control) = sim(config(1, Mode::Direct));
+    let mut buffers = [0x11, 0x22].map(|fill| {
+        let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        buffer.bytes_mut().fill(fill);
+        buffer
+    });
+    let pieces = [0, 1].map(|at| buffers[at].range(LEN).unwrap());
+    let device = DeviceRange::new(0, 2 * LEN).unwrap();
+    unsafe { disk.submit_write_list(token(1), device, &pieces) }.unwrap();
+    buffers[1].bytes_mut()[5] = 0x33;
+    control.execute_tick(1);
+    buffers[1].bytes_mut()[6] = 0x44;
+    control.tick(1);
+    assert_eq!(pick(&mut disk, 4).0.len(), 1, "{}", control.describe());
+    let mut landed = [[0x11; LEN as usize], [0x22; LEN as usize]].concat();
+    landed[LEN as usize + 5] = 0x33;
+    assert!(control.device(0, 2 * LEN as usize) == landed);
+    drop(buffers);
+    assert!(arena.release().is_ok());
+}
+
+#[test]
+fn a_run_s_seed_reorders_the_completions_of_each_device_built_under_it_and_the_guard_s_drop_restores_the_run_it_replaced()
+ {
+    let under = |run: u64, seed: u64| {
+        let _run = Run::hold(run);
+        posted_order(seed).0
+    };
+    let outside = posted_order(7).0;
+    let orders: Vec<_> = (0..8).map(|run| under(run, 7)).collect();
+    for (run, order) in orders.iter().enumerate() {
+        assert_eq!(under(run as u64, 7), *order, "run {run} replays");
+    }
+    assert!(orders.iter().any(|order| *order != orders[0]), "{orders:?}");
+    assert!(orders.iter().any(|order| *order != outside), "{orders:?}");
+    let seeds: Vec<_> = (1..=8).map(|seed| under(0, seed)).collect();
+    assert!(seeds.iter().any(|order| *order != seeds[0]), "{seeds:?}");
+    let differs = (orders.iter().position(|order| *order != orders[0])).unwrap() as u64;
+    {
+        let _outer = Run::hold(0);
+        drop(Run::hold(differs));
+        assert_eq!(
+            posted_order(7).0,
+            orders[0],
+            "an inner guard's drop restores the outer run"
+        );
+    }
+    assert_eq!(posted_order(7).0, outside, "behind the guard's drop");
 }

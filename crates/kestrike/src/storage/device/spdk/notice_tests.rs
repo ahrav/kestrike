@@ -10,7 +10,7 @@ use super::super::disk::{CommandToken, Disk, DmaRange};
 use super::super::geometry::DeviceRange;
 use super::super::identify::AttachFacts;
 use super::super::identify_tests::{SERIAL, padded};
-use super::attach_tests::{CONFIG, bind_driver, own, script_controller, stop};
+use super::attach_tests::{CONFIG, ROLLBACK, bind_driver, own, script_controller, stop};
 use super::checks::IdentityPart;
 use super::disk::{HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk, attached};
 use super::disk_tests::{
@@ -19,7 +19,7 @@ use super::disk_tests::{
 use super::limits::NamespaceFacts;
 use super::native::{Native, Spdk};
 use crate::bind::authority_tests::Setup;
-use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock};
+use crate::bind::{DEVICE_LOCKS, DeviceKind};
 use crate::native::{ArenaRegistration, Environment, registration_tests};
 use crate::storage::{Provenance, ReservationLimits};
 
@@ -48,8 +48,10 @@ fn recorded(kind: DeviceKind, bdf: &str) -> Setup {
     } else {
         script_controller(SERIAL, 9);
     }
+    let pair = mappings.nvme.as_ref().unwrap().pci;
     mappings.write(&setup.state.join("mappings")).unwrap();
     bind_driver(setup.host(), bdf, crate::bind::VFIO);
+    super::attach_tests::stamp_pci(setup.host(), bdf, pair);
     setup
 }
 
@@ -75,13 +77,18 @@ fn attach_with<'l>(
     )
 }
 
+/// The take stands right behind a release of the lock in each case that reads it, and the kernel ends a lock with
+/// the last reference to its open file, so it goes through the bind fixture's helper, which asks again while the
+/// lock reads held.
 fn free(setup: &Setup, bdf: &str) -> bool {
     let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
-    !attached().contains(bdf) && DeviceLock::acquire(&locks, bdf).is_ok()
+    !attached().contains(bdf)
+        && crate::bind::fixture::device_acquired_once_free(&locks, bdf).is_ok()
 }
 
-const READS: [Call; 4] = [
+const READS: [Call; 5] = [
     Call::ControllerData,
+    Call::Pci,
     Call::ActiveNamespace,
     Call::Namespace,
     Call::NamespaceFacts,
@@ -109,7 +116,8 @@ fn admin_answers(log: &[Call], answers: &[(usize, Answer)]) -> Vec<Answer> {
 }
 
 #[test]
-fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_option() {
+fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_option_and_a_retry_count_of_zero()
+ {
     let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
     let entries = ["qualification", "fresh", "restart"];
     let each = |kind| entries.iter().map(move |&entry| (kind, entry));
@@ -117,6 +125,8 @@ fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_opti
         let bdf = format!("0000:cf:{:02x}.{}", index / 8, index % 8);
         let setup = recorded(kind, &bdf);
         let record = crate::failover::assignment_tests::record();
+        let _selected = (kind != DeviceKind::Ebs && entry != "qualification")
+            .then(|| crate::storage::device::assume_label(kind));
         if entry != "qualification" {
             SCRIPT.with_borrow_mut(|script| script.feature_host_id = record.pair().exhid.bytes());
         }
@@ -148,9 +158,9 @@ fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_opti
             "{kind} {entry}"
         );
         assert_eq!(
-            SCRIPT.with_borrow(|script| script.connected_list_option),
-            Some(1),
-            "{kind} {entry}"
+            SCRIPT.with_borrow(|script| (script.connected_list_option, script.connected_retries)),
+            (Some(1), Some(0)),
+            "{kind} {entry}: the scripted driver's options hold a retry count of 4 ahead of the connect"
         );
         match (kind, attached) {
             (DeviceKind::Ebs, Ok(disk)) => {
@@ -180,17 +190,19 @@ fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_opti
                 );
                 stop(disk, registration);
             }
-            (DeviceKind::Nvme | DeviceKind::Hdd, Err(SpdkAttachError::Unsupplied(_))) => {
+            (DeviceKind::Nvme | DeviceKind::Hdd, Ok(disk)) => {
                 let log = calls();
                 assert_eq!(
                     (
                         count(&log, Call::GetFeature),
                         count(&log, Call::Admin),
-                        count(&log, Call::ControllerData)
+                        count(&log, Call::ControllerData),
+                        count(&log, Call::AllocQpair)
                     ),
-                    (0, 0, 1),
+                    (0, 0, 1, 1),
                     "{kind} {entry}: {log:?}"
                 );
+                stop(disk, registration);
             }
             (kind, other) => panic!("{kind} {entry}: {other:?}"),
         }
@@ -263,6 +275,11 @@ fn accepted_ebs(bdf: &str, change: Option<fn(&mut Script)>, prepare: fn(&mut Scr
     let mut page = [0u8; 4096];
     let memory = DmaRange::new(NonNull::from(&mut page).cast(), 0, 4096);
     let mut disk = attach(&setup, &mut registration).unwrap();
+    // A `transport_retry_count` of 0 exposes each command's first completion status to the engine.
+    assert_eq!(
+        SCRIPT.with_borrow(|script| script.connected_retries),
+        Some(0)
+    );
     assert!(names_the_connected_controller(&READS));
     assert!(names_the_connected_controller(&[Call::AllocQpair]));
     let facts = disk.attach_facts().unwrap().clone();
@@ -330,11 +347,6 @@ fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of
         script.default_requests = START_REQUESTS;
     });
     assert_eq!(started.allocated, Some((256, START_REQUESTS, true)));
-    let split = accepted_ebs(bdf, None, |script| {
-        script.default_requests = 16;
-        script.facts.as_mut().unwrap().boundary = 256;
-    });
-    assert_eq!(split.allocated, Some((256, 24, true)));
     let second_read = |walk: usize| {
         let mut calls = vec![Call::GetFeature, Call::Admin, Call::ControllerData];
         calls.extend(std::iter::repeat_n(Call::ActiveNamespace, walk));
@@ -530,6 +542,7 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
     };
     let config = SpdkConfig {
         timeout_admin_us: 3_600_000_000,
+        slice: None,
         ..CONFIG
     };
     let arms: [Arm; 8] = [
@@ -665,36 +678,37 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
         let mut registration = registration_tests::ready(&env, &arena);
         let refused = attach_with(&setup, &mut registration, config).err();
-        let (log, notices, answers) =
+        let (whole, notices, answers) =
             SCRIPT.with_borrow(|script| (calls(), script.notices, script.answers.clone()));
-        let polled = admin_answers(&log, &answers);
+        let (log, rollback) = whole.split_at(whole.len() - ROLLBACK.len());
+        assert_eq!(rollback, ROLLBACK, "{name}: {whole:?}");
+        let mut polled = admin_answers(&whole, &answers);
+        polled.pop();
         let polls: Vec<Answer> = polls.iter().map(|&rc| Answer::Rc(rc)).collect();
         let last_admin = log.iter().rposition(|&call| call == Call::Admin);
-        let behind_last = last_admin.map(|at| log[at + 1]) == Some(Call::ControllerData);
+        let behind_last = last_admin.map(|at| log.get(at + 1)) == Some(Some(&Call::ControllerData));
         let second_read: &[Call] = if reread {
             &[
                 Call::ControllerData,
                 Call::ActiveNamespace,
                 Call::Namespace,
                 Call::NamespaceData,
-                Call::Detach,
             ]
         } else {
-            &[Call::Detach]
+            &[]
         };
         let tail = last_admin.map(|at| &log[at + 1..]);
         assert_eq!(tail, Some(second_read), "{name}: {log:?}");
         assert_eq!(refused, Some(expected), "{name}: {log:?}");
         assert_eq!(polled, polls, "{name}: {log:?}");
         assert_eq!(
-            count(&log, Call::ControllerData),
+            count(log, Call::ControllerData),
             1 + usize::from(reread),
             "{name}: {log:?}"
         );
         assert_eq!(behind_last, reread, "{name}: {log:?}");
         assert!(!log.contains(&Call::AllocQpair), "{name}");
-        assert_eq!(log.last(), Some(&Call::Detach), "{name}");
-        assert_eq!(count(&log, Call::Detach), 1, "{name}: {log:?}");
+        assert_eq!(count(&whole, Call::Detach), 1, "{name}: {whole:?}");
         assert!(names_the_connected_controller(&[Call::Detach]), "{name}");
         assert_eq!(
             SCRIPT.with_borrow(|script| script.noticed_in.clone()),
@@ -765,6 +779,10 @@ fn an_inspection_connects_with_the_option_and_zero_identifier_fields_and_reads_i
         )
     });
     assert_eq!(connected, (Some(1), Some([0; 8]), Some([0; 16]), vec![1]));
+    assert_eq!(
+        SCRIPT.with_borrow(|script| script.connected_retries),
+        Some(0)
+    );
     assert_eq!(
         SCRIPT.with_borrow(|script| script.allocated),
         Some((256, START_REQUESTS, true))

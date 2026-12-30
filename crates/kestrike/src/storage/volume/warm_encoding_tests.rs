@@ -3,7 +3,7 @@
 
 use crate::failover::records::ShardRecord;
 use crate::failover::takeover::tests::{
-    Card, a_holds_c_registered, c_host, c_pair, stored_c, takeover_of,
+    Card, a_holds_c_registered, c_host, c_pair, fence_owner, stored_c, takeover_of,
 };
 use crate::storage::device::sim::{Captured, Fault, SimControl};
 use crate::storage::device::{BlockWrite, DeviceStatus, Operation};
@@ -229,6 +229,7 @@ fn recovered_by(case: Case) -> Seen {
     };
     let _facts = (case.reader == BlockWrite::Sealed).then(|| OneBlock::hold(case.reader));
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    fence_owner(&records);
     let taken = takeover_of(&records, c_host())
         .run(&mut client(&records), &stored_c(), &mut card)
         .expect("the takeover");
@@ -395,7 +396,7 @@ fn root_reads_behind_a_refusal(area: BlockWrite) -> Vec<(u64, u32)> {
     let cold = [&pair[..], &CANDIDATES[..]].concat();
     let starts = match area {
         BlockWrite::Atomic => pair.to_vec(),
-        BlockWrite::Sealed => [&pair[..], &cold[..], &pair[..1]].concat(),
+        BlockWrite::Sealed => [&pair[..], &cold[..], &CANDIDATES[..], &pair[..1]].concat(),
     };
     (starts.into_iter())
         .map(|start| (start, IO_UNIT as u32))
@@ -647,14 +648,14 @@ fn a_sealed_warm_load_stores_the_cold_root_answer_over_every_read_of_the_cold_bo
     assert_eq!(
         seen.root_reads,
         root_reads_behind_a_refusal(BlockWrite::Sealed),
-        "the gate's two root reads, then the cold decision's five and the confirming read behind the refusal"
+        "the gate's two root reads, then the cold decision's five, a second read of each candidate and the confirming read behind the refusal"
     );
-    let loaded = seen.root_order.len() - 8;
+    let loaded = seen.root_order.len() - 11;
     assert!(loaded > 0, "premise: the load reads its units: {seen:?}");
-    let order = [vec![true; 2], vec![false; loaded], vec![true; 6]].concat();
+    let order = [vec![true; 2], vec![false; loaded], vec![true; 9]].concat();
     assert_eq!(
         seen.root_order, order,
-        "two root reads before the load's reads and six behind them"
+        "two root reads before the load's reads and nine behind them"
     );
     assert_eq!(
         (seen.cold_root, seen.forced_cold),

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-refused-warm-load-reopens-cold-a-later-unit-0-decides-ahead-of-the-journal",
+  "kind": "contract-change",
+  "changed": "One clause is new at the end of the invariant of the record refused-warm-load-reopens-cold, ahead of the clause on the reach its cases run on, with one test name; no other clause changes. The clause: a later unit 0 decides ahead of the journal: beside a suffix whose damage alone gives the cause Saved, and so the drop, over a slot of this build's versions, the refusal keeps the cause Later, and the refused restart leaves the volume's bytes and the named checkpoint as they stood.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "refused-warm-load-reopens-cold",
+    "reason": "A journal record of a later kind is damage to a build that does not read it, and that damage alone drops the checkpoint. A writer that publishes a checkpoint of a later form ahead of such a record keeps the volume's saved objects under an earlier build, and that holds only while the later unit 0 decides first."
+  }
+}

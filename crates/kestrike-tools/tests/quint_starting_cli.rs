@@ -14,12 +14,13 @@ use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 
 use crate::quint_check::{Outcome, ended, scratch, start, tool, tree};
+use crate::quint_endbind_cli::listed_as_registered;
 use crate::quint_family_cli::member;
 use crate::restart::{bounded, executable};
 
 /// The Quint stand-in that ends each command at once with an empty log, after it writes its arguments to
 /// `argv` beside itself, each followed by a NUL byte.
-const SILENT: &str = "#!/bin/sh\n[ \"$1\" != --version ] || exec echo 0.33.0\nprintf '%s\\0' \"$@\" > \"${0%/*}/argv\"\nexit 0\n";
+pub(super) const SILENT: &str = "#!/bin/sh\n[ \"$1\" != --version ] || exec echo 0.33.0\nprintf '%s\\0' \"$@\" > \"${0%/*}/argv\"\nexit 0\n";
 /// The Quint stand-in whose every command fails.
 const FAILS: &str = "#!/bin/sh\n[ \"$1\" != --version ] || exec echo 0.33.0\nexit 1\n";
 /// The Git stand-in that answers the two reads of the tool's heading, the head's revision and the changed
@@ -29,7 +30,7 @@ const GIT: &str =
 
 /// What one run of `case` over the stand-in `quint` left, and the arguments the stand-in's last command
 /// took, if it wrote them, each as [`stated`] gives it.
-fn run(quint: &str, case: &str) -> (Outcome, Option<Vec<String>>) {
+pub(super) fn run(quint: &str, case: &str) -> (Outcome, Option<Vec<String>>) {
     let dir = scratch(quint);
     executable(&dir.0.join("bin/git"), GIT);
     let mut command = tool(&tree());
@@ -69,12 +70,16 @@ fn stated(word: &str, place: &str) -> String {
 /// directory, `invariant`, and `step`, which is `--step recipe` for a case with a recipe and empty for any
 /// other.
 fn verify(case: &str, invariant: &str, step: &[&str]) -> Vec<String> {
+    verify_in("startingCase", case, invariant, step)
+}
+
+pub(super) fn verify_in(main: &str, case: &str, invariant: &str, step: &[&str]) -> Vec<String> {
     let config = format!("{{dir}}/out/{case}/tlc.json");
     let words = [
         "verify",
         "case.qnt",
         "--main",
-        "startingCase",
+        main,
         "--server-endpoint",
         "127.0.0.1:{port}",
         "--backend",
@@ -89,7 +94,7 @@ fn verify(case: &str, invariant: &str, step: &[&str]) -> Vec<String> {
 }
 
 /// The step of a case that follows a recipe.
-const RECIPE: [&str; 2] = ["--step", "recipe"];
+pub(super) const RECIPE: [&str; 2] = ["--step", "recipe"];
 
 fn model() -> String {
     fs::read_to_string(tree().join("quint/starting.qnt")).expect("the model reads")
@@ -343,7 +348,7 @@ const CASES: [(&str, &str); 34] = [
     ),
 ];
 
-fn listing(operands: &[&str]) -> (Option<i32>, String, String) {
+pub(super) fn listing(operands: &[&str]) -> (Option<i32>, String, String) {
     let mut command = tool(&tree());
     command.arg("cases").args(operands).stdin(Stdio::null());
     let ended = bounded(command, Duration::from_secs(300));
@@ -351,13 +356,17 @@ fn listing(operands: &[&str]) -> (Option<i32>, String, String) {
     (ended.status.code(), text(ended.stdout), text(ended.stderr))
 }
 
-fn declared(case: &Object) -> String {
+pub(super) fn declared(case: &Object) -> String {
     let word = |key: &str| match member(case, key) {
         Value::String(text) => text.to_string(),
         other => panic!("{key} is a text: {other:?}"),
     };
     if word("command") == "tlc" {
-        format!("{} {}", word("expected"), word("invariant"))
+        let property = match member(case, "invariant") {
+            Value::Null => "temporal",
+            _ => "invariant",
+        };
+        format!("{} {}", word("expected"), word(property))
     } else {
         word("expected")
     }
@@ -366,90 +375,11 @@ fn declared(case: &Object) -> String {
 /// The built tool lists the 34 cases of [`CASES`] in order, each with its outcome, and the registry pins
 /// that outcome. The registry's `starting-` names match the names in [`CASES`]. The registry pins state
 /// counts for the four passing model checks. In the full listing, the family and the `starting-` prefix
-/// select the same 34 cases.
+/// select the same 34 cases, which stand as one block behind the `overlap` family and ahead of
+/// `siblings-typecheck`.
 #[test]
 fn the_tool_lists_each_case_of_the_family_with_the_outcome_its_design_and_the_registry_give() {
-    let pairs: Vec<&str> = (CASES.iter())
-        .flat_map(|(name, _)| ["--case", *name])
-        .collect();
-    let (code, out, err) = listing(&pairs);
-    assert_eq!((code, err.as_str()), (Some(0), ""));
-    let Ok(Value::Array(listed)) = json::parse_unique(&out) else {
-        panic!("the listing is an array");
-    };
-    let registry = fs::read_to_string(tree().join("verification/quint/expected.json"))
-        .expect("the registry reads");
-    let Ok(Value::Object(registry)) = json::parse_unique(&registry) else {
-        panic!("the registry is an object");
-    };
-    let Value::Object(pins) = member(&registry, "cases") else {
-        panic!("the registry holds its cases");
-    };
-    assert_eq!(listed.len(), CASES.len());
-    for (case, (name, outcome)) in listed.iter().zip(CASES) {
-        let Value::Object(case) = case else {
-            panic!("a listed case is an object");
-        };
-        assert_eq!(json::text(member(case, "name")), format!("\"{name}\""));
-        assert_eq!(
-            json::text(member(case, "family")),
-            r#""starting""#,
-            "{name}"
-        );
-        assert_eq!(declared(case), outcome, "{name}");
-        let Value::Object(pin) = member(pins, name) else {
-            panic!("the registry pins {name}");
-        };
-        let pinned = format!("\"{outcome}\"");
-        assert_eq!(json::text(member(pin, "outcome")), pinned, "{name}");
-        let counted = outcome.starts_with("ok ");
-        assert_eq!(pin.get("distinct").is_some(), counted, "{name}");
-        assert_eq!(pin.len(), 1 + usize::from(counted), "{name}");
-    }
-    let prefixed = |name: &&str| name.starts_with("starting-");
-    let named: Vec<&str> = CASES.iter().map(|(name, _)| *name).collect();
-    let pinned: Vec<&str> = pins.iter().filter_map(|(name, _)| name.to_str()).collect();
-    let mut sorted = named.clone();
-    sorted.sort_unstable();
-    assert_eq!(
-        pinned.into_iter().filter(prefixed).collect::<Vec<_>>(),
-        sorted
-    );
-    let Value::Array(tests) = member(&registry, "tests") else {
-        panic!("the registry holds its tests");
-    };
-    let tests = tests.iter().filter_map(|name| match name {
-        Value::String(name) => name.to_str(),
-        _ => None,
-    });
-    assert_eq!(tests.filter(prefixed).collect::<Vec<_>>(), named);
-
-    let (code, out, err) = listing(&["--fields"]);
-    assert_eq!((code, err.as_str()), (Some(0), ""));
-    let Ok(Value::Array(fields)) = json::parse_unique(&out) else {
-        panic!("the fields are an array");
-    };
-    let own: Vec<String> = (fields.iter())
-        .filter_map(|case| match case {
-            Value::Object(case) => Some(case),
-            _ => None,
-        })
-        .filter(|case| {
-            let name = json::text(member(case, "name"));
-            let family = json::text(member(case, "family"));
-            name.starts_with("\"starting-") || family == r#""starting""#
-        })
-        .map(|case| json::text(member(case, "name")))
-        .collect();
-    let quoted: Vec<String> = named.iter().map(|name| format!("\"{name}\"")).collect();
-    assert_eq!(own, quoted);
-
-    let (code, out, err) = listing(&["--case", "starting-typecheck", "--case", "starting-absent"]);
-    assert_eq!((code, out.as_str()), (Some(2), ""));
-    assert_eq!(
-        err,
-        "quint-check: error: unknown cases: ['starting-absent']\n"
-    );
+    listed_as_registered("starting", &CASES, "overlap-", Some("siblings-typecheck"));
 }
 
 /// What the family declares for each directed run and each mutant, stated here apart from the family's

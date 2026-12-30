@@ -1,13 +1,21 @@
 //! Family lookup follows name order. Case generation follows module order and trusts the caller's source directory.
+//! A reservation that is refused leaves a note on its thread through [`no_room`]: the buffer of a
+//! read of a model's text through [`read_opened`] or [`read_sized`], the buffer of a read of a
+//! replay's model or trace through the trace binder's reader, the JSON parse of a replay's trace
+//! (`check` of `traces.rs`), and the standbys reducer's line table and blanked copy of a model's
+//! text. The listing takes the note through [`unreserved`].
 
+use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
 use super::case::property_repr;
-use super::traces::{LIMIT, Traces, verify_fixtures};
-use super::{Case, Command, Refusal, Settings, forms};
+use super::traces::{LIMIT, Traces, unaltered, verify_fixtures};
+use super::{Case, Command, Refusal, Settings, forms, suffix};
+use crate::json::{Object, Value};
 use crate::text::newlines;
 
 #[cfg(test)]
@@ -49,6 +57,7 @@ pub(super) const ORDER: &[&[&str]] = &[
     &["allowance"],
     &["report"],
     &["creation"],
+    &["endbind"],
     &["standbys"],
     &["parked"],
     &["register"],
@@ -60,6 +69,13 @@ pub(super) const ORDER: &[&[&str]] = &[
     &["binder"],
     &["overlap"],
     &["starting"],
+    &["siblings"],
+    &["reopen"],
+    &["payload"],
+    &["rewrite"],
+    &["tail"],
+    &["displaced"],
+    &["shell"],
 ];
 
 pub(super) fn family_names() -> impl Iterator<Item = &'static str> {
@@ -115,6 +131,8 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("creation", &super::creation::FAMILY),
     ("custody", &super::custody::FAMILY),
     ("detect", &super::detect_route::FAMILY),
+    ("displaced", &super::displaced::FAMILY),
+    ("endbind", &super::endbind::FAMILY),
     ("episode", &super::episode::FAMILY),
     ("escrow", &super::escrow::FAMILY),
     ("extent", &super::extent::FAMILY),
@@ -131,6 +149,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("mint", &super::mint::FAMILY),
     ("overlap", &super::overlap::FAMILY),
     ("parked", &super::parked::FAMILY),
+    ("payload", &super::payload::FAMILY),
     ("pool", &super::pool::FAMILY),
     ("prefix", &super::prefix::FAMILY),
     ("preserve", &super::preserve::FAMILY),
@@ -138,14 +157,19 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("read", &super::read::READ),
     ("reclaim", &super::reclaim::FAMILY),
     ("register", &super::register::FAMILY),
+    ("reopen", &super::overlap::REOPEN),
     ("report", &super::report::FAMILY),
+    ("rewrite", &super::rewrite::FAMILY),
     ("route", &super::detect_route::FAMILY),
     ("saturation", &super::saturation::FAMILY),
     ("session", &super::session::FAMILY),
     ("settle", &super::settle::FAMILY),
+    ("shell", &super::shell::FAMILY),
+    ("siblings", &super::siblings::FAMILY),
     ("standbys", &super::standbys::FAMILY),
     ("starting", &super::starting::FAMILY),
-    ("suffix", &super::suffix::SUFFIX),
+    ("suffix", &suffix::SUFFIX),
+    ("tail", &super::tail::FAMILY),
     ("tenure", &super::tenure::FAMILY),
     ("visit", &super::visit::FAMILY),
     ("watchdog", &super::watchdog::FAMILY),
@@ -222,11 +246,42 @@ impl Dispatch {
         Ok(Settings::overlaid(constants, &case.fields().settings))
     }
 
+    /// The member of a case's result and of its receipt that states what the case ran under, with its name:
+    /// `constants`, the case's [`Dispatch::stated_constants`]. The suffix replay reports each trace's bounds in
+    /// `trace_bounds`. The fixture declaration supplies those bounds.
+    ///
+    /// # Errors
+    ///
+    /// `stated` propagates refusals from [`Dispatch::constants`], [`Dispatch::replay_traces`] and
+    /// [`Dispatch::replay_steps`].
+    pub fn stated(&self, case: &Case) -> Result<(&'static str, Object), Refusal> {
+        if case.fields().family == suffix::FAMILY
+            && let (Some(declared), Some(driven)) =
+                (self.replay_traces(case)?, self.replay_steps(case)?)
+        {
+            return Ok(("trace_bounds", suffix::trace_bounds(&declared, &driven)));
+        }
+        Ok(("constants", self.stated_constants(case)?))
+    }
+
+    /// The case's [`Dispatch::constants`] as the object its result and its receipt state: each setting's value as a
+    /// text under the setting's name.
+    ///
+    /// # Errors
+    ///
+    /// `stated_constants` propagates refusals from [`Dispatch::constants`].
+    pub fn stated_constants(&self, case: &Case) -> Result<Object, Refusal> {
+        let mut constants = Object::new();
+        for (name, value) in self.constants(case)?.entries() {
+            constants.insert(name.as_str(), Value::String(value.as_str().into()));
+        }
+        Ok(constants)
+    }
+
     /// Unknown settings take precedence over inapplicable settings, then trace binding, then file reads.
     /// When `replay_traces` returns `Ok(Some(declared))`, `inputs` verifies `declared.directory()`, joined
-    /// to the parent of `source` or to `source` where it has no parent, against the models under `source`
-    /// before the family reads its input texts.
-    /// A replay named [`DETECT_WITNESS_REPLAY`] requires committed traces in every family.
+    /// to the lexical parent of `source` and normalized by `paths::pure_bytes`, against the models under
+    /// `source`, before the family reads its input texts.
     pub fn inputs(&self, case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
         let family = self.family_checks(case)?;
         let f = case.fields();
@@ -253,9 +308,9 @@ impl Dispatch {
             return Err(Refusal(format!("{}: a {kind} applies no settings", f.name)));
         }
         if let Some(declared) = self.replay_traces(case)? {
-            let top = source.parent().unwrap_or(source);
+            let top = OsString::from_vec(crate::paths::parent_os(source.as_os_str().as_bytes()));
             verify_fixtures(
-                &top.join(declared.directory()),
+                &super::forms::pure_joined(Path::new(&top), declared.directory()),
                 source,
                 declared.key(),
                 declared.traces(),
@@ -266,6 +321,13 @@ impl Dispatch {
 
     /// Pass the normalized witness text used for generation. TLC step and recipe checks compare
     /// only the argument following the first `--step`.
+    ///
+    /// # Errors
+    ///
+    /// `command` propagates the refusals of `family_checks` and of the family's `argv`, and refuses a `tlc` argv that
+    /// drops the case's step or recipe. `command` refuses a replay that binds committed traces when the replay carries
+    /// a setting, a mutation, a recipe or extra text, declares a violation, a depth or a lasso, or names an invariant,
+    /// a temporal property or a step.
     pub fn command(
         &self,
         case: &Case,
@@ -274,8 +336,38 @@ impl Dispatch {
         port: Option<u16>,
         model: Option<&str>,
     ) -> Result<Vec<OsString>, Refusal> {
-        let argv = (self.family_checks(case)?.argv)(case, quint, directory, port, model)?;
+        let family = self.family_checks(case)?;
+        if case.fields().command == Command::Replay
+            && matches!(self.binding(family, case), Traces::Bound(_))
+        {
+            unaltered(case)?;
+        }
+        let argv = (family.argv)(case, quint, directory, port, model)?;
         checked_argv(case, argv)
+    }
+
+    /// A replay's command depends on its case alone, so `replay_test` passes empty tool arguments.
+    /// `replay_test` returns the refusal of [`Self::command`] for a replay whose command is refused.
+    pub(super) fn replay_test(&self, case: &Case) -> Result<Option<String>, Refusal> {
+        self.operand(case, Command::Replay, "--exact")
+    }
+
+    pub(super) fn main_module(&self, case: &Case) -> Option<String> {
+        self.operand(case, Command::Tlc, "--main").ok()?
+    }
+
+    fn operand(
+        &self,
+        case: &Case,
+        command: Command,
+        option: &str,
+    ) -> Result<Option<String>, Refusal> {
+        if case.fields().command != command {
+            return Ok(None);
+        }
+        let argv = self.command(case, OsStr::new(""), Path::new(""), None, None)?;
+        let named = argv.iter().position(|argument| argument == option);
+        Ok(named.and_then(|named| argv.get(named + 1)?.to_str().map(str::to_owned)))
     }
 
     /// Lists the named family's cases from its own module using caller-supplied normalized text,
@@ -341,7 +433,7 @@ impl Dispatch {
         loop {
             for &at in &round {
                 let Some(model) = witness(at) else { continue };
-                let path = source.join(model.file);
+                let path = super::forms::pure_joined(source, model.file);
                 let failed = |e| Refusal(format!("{}: {e}", path.display()));
                 texts[at] = Some(read_model_closing(&path, &mut close).map_err(failed)?);
             }
@@ -472,6 +564,34 @@ pub(super) fn read_sized(
     read_between(file, size, size, close)
 }
 
+thread_local! {
+    /// Whether a reservation on this thread was refused since the note was last taken.
+    /// [`no_room`] sets the note on the calling thread: for [`read_between`], which reads a
+    /// model's text for [`read_opened`] and [`read_sized`], for the reader of a replay's
+    /// fixtures in `traces.rs`, which reads a replay's models and traces into a buffer of its
+    /// own, for the JSON parse of a trace in `check` of `traces.rs`, and for the standbys
+    /// reducer's line table and blanked copy of a model's text.
+    /// Each of the two readers leaves the note only where it returns that refused
+    /// reservation, behind a close that succeeded. The listing takes it through
+    /// [`unreserved`] where it starts to gather its cases and where it turns a [`Refusal`]
+    /// into its own error, so the note is read on the thread that made the read, inside the
+    /// same listing. The kind does not travel in the `Refusal`: that is one sentence, which
+    /// each family's own reader words from the read's error.
+    static UNRESERVED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `unreserved` takes the thread's note: whether a reservation on this thread was refused
+/// since the last call. The call clears the note.
+#[cfg(target_os = "linux")]
+pub(super) fn unreserved() -> bool {
+    UNRESERVED.replace(false)
+}
+
+/// `no_room` records a failed reservation on the calling thread until [`unreserved`] clears the flag.
+pub(in crate::quint_check) fn no_room() {
+    UNRESERVED.set(true);
+}
+
 fn read_between(
     mut file: File,
     least: u64,
@@ -480,6 +600,7 @@ fn read_between(
 ) -> io::Result<String> {
     let mut bytes = Vec::new();
     let mut chunk = [0; 1 << 16];
+    let mut lacked = false;
     let past = |held: usize, n: usize| {
         let read = held
             .checked_add(n)
@@ -497,13 +618,19 @@ fn read_between(
                 let grown = "the file holds more bytes than its bound";
                 break Err(io::Error::new(io::ErrorKind::FileTooLarge, grown));
             }
-            Ok(n) if bytes.try_reserve(n).is_err() => break Err(io::ErrorKind::OutOfMemory.into()),
+            Ok(n) if bytes.try_reserve(n).is_err() => {
+                lacked = true;
+                break Err(io::ErrorKind::OutOfMemory.into());
+            }
             Ok(n) => bytes.extend_from_slice(&chunk[..n]),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => break Err(e),
         }
     };
     close(file)?;
+    if lacked {
+        no_room();
+    }
     read?;
     let undecodable = |_| {
         io::Error::new(

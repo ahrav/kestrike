@@ -30,7 +30,8 @@ pub fn git_revision(top: &Path, environ: &Environ) -> Result<Option<String>, Ref
         OsStr::new("HEAD^{commit}"),
     ];
     crate::process::refuse_ignored_sigchld().map_err(Refusal::new)?;
-    let out = git::output(environ, &args).map_err(|e| Refusal::new(e.to_string()))?;
+    let environ = crate::kani::top::bounded(top, environ).map_err(Refusal::new)?;
+    let out = git::output(&environ, &args).map_err(|e| Refusal::new(e.to_string()))?;
     let stdout =
         std::str::from_utf8(&out.stdout).map_err(|e| Refusal::new(format!("git stdout: {e}")))?;
     std::str::from_utf8(&out.stderr).map_err(|e| Refusal::new(format!("git stderr: {e}")))?;

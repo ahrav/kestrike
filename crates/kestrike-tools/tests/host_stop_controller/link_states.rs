@@ -19,7 +19,7 @@ use super::restoring::{digest, dumps};
 use super::sealing::{indented_one, judged, marks_in, parse, window_end};
 use super::steps::{Step, late, links};
 use super::stop_run::names;
-use super::{COPY, Case, guardrails, listing, set, tail, text_of};
+use super::{COPY, Case, guardrails, listing, restore_line, set, tail, text_of};
 use crate::host_stop_support::{START, TARGET, value};
 
 const EIO: &str = "Input/output error";
@@ -271,7 +271,8 @@ fn a_restoration_whose_link_returns_an_error_is_written_unwritten_or_may_stand()
     assert_eq!((exit, err.as_str(), stands), (0, "", true), "{out}");
     assert!(
         out.ends_with(&format!(
-            "host-stop-controller: {TARGET} runs again with both status checks ok\n"
+            "host-stop-controller: {TARGET} runs again with both status checks ok; a new run \
+             takes a new export of the snapshot, cut after this start\n"
         )),
         "{out}"
     );
@@ -333,6 +334,8 @@ fn an_abort_mark_whose_link_returns_an_error_counts_only_where_the_look_finds_it
         "host-stop-controller: abort.json is unwritten: OSError: [Errno 5] Input/output error\n"
     );
     assert_eq!(names(&case), ["roles", "stop"]);
+    let plain = format!("{}\n", restore_line(true, false));
+    assert!(case.stdout().ends_with(&plain), "{}", case.stdout());
 
     for made in [true, false] {
         let mut case = aborting("abort-may-stand");
@@ -359,6 +362,7 @@ fn an_abort_mark_whose_link_returns_an_error_counts_only_where_the_look_finds_it
             stdout.contains("host-stop-controller: aborted on guardrail ("),
             "made {made}: {stdout}"
         );
+        assert!(stdout.ends_with(&plain), "made {made}: {stdout}");
     }
 }
 
@@ -432,12 +436,14 @@ fn a_run_whose_roles_mark_may_stand_is_refused_and_sends_no_stop() {
             " may stand, since its removal failed or is unsynced (Directory not empty): remove it \
              before another run"
         } else {
-            " is removed; nothing written"
+            " is removed"
         };
+        let spent = super::spent_clause(&case);
         assert_eq!(
             case.stderr(),
             format!(
-                "host-stop-controller: refused: Unwritten: {} before roles.json stood; {}{ending}\n",
+                "host-stop-controller: refused: Unwritten: {} before roles.json stood; \
+                 {}{ending}{spent}\n",
                 may_stand(&injection.join("roles.json"), EIO, DENIED),
                 injection.display()
             ),

@@ -48,6 +48,8 @@ const DIRECTORY_EDIT: &[&str] = &[
     "the operator hold with [RB-zone-hold]",
 ];
 const EC2_READ: &[&str] = &["aws ec2 ", "{ec2_read_profile}"];
+const DECODER: &str = "The decoder `kestrike-record`";
+const DECODER_READ: &[&str] = &["kestrike-record", "(README.md#reading-a-store-record)"];
 const GUIDE_READS: Reads = &[
     (
         "{store_read_role}",
@@ -59,6 +61,7 @@ const GUIDE_READS: Reads = &[
     ("{report_viewer}", &[REPORT_READ]),
     ("{state_dir}", &[STATUS_READ]),
     ("{ec2_read_role}", &[EC2_READ]),
+    (DECODER, &[DECODER_READ]),
 ];
 const STEP_READS: Reads = &[
     ("{ec2_read_role}", &[EC2_READ]),
@@ -76,6 +79,7 @@ const STEP_READS: Reads = &[
     ("{state_dir}", &[STATUS_READ]),
     ("{origin_rate_source}", &[&["{origin_rate_source}"]]),
     ("{report_viewer}", &[REPORT_READ]),
+    (DECODER, &[DECODER_READ]),
 ];
 /// [`step_reads_undeclared`] removes this sentence before it looks for a read of the status.
 pub(crate) const NO_STATUS_READ: &str = "The shard rows of `status.json` are no such list";
@@ -91,6 +95,9 @@ const PROFILES: &[(&str, &str)] = &[
     ("ec2", "--profile {ec2_read_profile}"),
     ("dynamodb", "--profile {store_read_profile}"),
 ];
+/// After a line containing `ASSIGNED`, DynamoDB commands in the same fenced block may use `BY_NAME`.
+const ASSIGNED: &str = "profile='{store_read_profile}'";
+const BY_NAME: &str = "--profile \"$profile\"";
 
 /// `short_spans` writes each code span of `text` as one backtick, its content stripped of white
 /// space at both ends with each inner backtick written as `'`, and one backtick.
@@ -470,6 +477,11 @@ fn starts_command(text: &str, at: usize) -> bool {
 /// `aws` command. It collects the words behind `aws` and the spaces or tabs that follow it, up to the
 /// next command start (`starts_command`), line feed, backtick or the end of the text.
 pub(crate) fn commands(text: &str) -> Vec<Vec<String>> {
+    let (_, found) = located(text);
+    found.into_iter().map(|(_, words)| words).collect()
+}
+
+fn located(text: &str) -> (String, Vec<(usize, Vec<String>)>) {
     let text = text.replace("\\\n", "");
     let (mut found, mut at) = (Vec::new(), 0);
     while let Some(next) = text[at..].chars().next() {
@@ -485,35 +497,56 @@ pub(crate) fn commands(text: &str) -> Vec<Vec<String>> {
             }
             end += next.len_utf8();
         }
-        found.push(words(&text[start..end]).map(str::to_owned).collect());
+        found.push((at, words(&text[start..end]).map(str::to_owned).collect()));
         at = end;
     }
-    found
+    (text, found)
+}
+
+fn assigned_ahead(text: &str, at: usize) -> bool {
+    let ahead = &text[..at];
+    let whole = ahead.rfind('\n').map_or("", |end| &ahead[..end]);
+    let mut assigned = None;
+    for line in whole.lines() {
+        if line.trim_start_matches([' ', '\t']).starts_with("```") {
+            assigned = match assigned {
+                None => Some(false),
+                Some(_) => None,
+            };
+        } else if let Some(seen) = assigned.as_mut() {
+            *seen |= line.contains(ASSIGNED);
+        }
+    }
+    assigned == Some(true)
 }
 
 /// Whether `words` open with a service of `PROFILES`, a subcommand of lowercase letters, digits and
 /// hyphens that starts with a letter, and the two words of that service's profile.
-fn opens_with_its_profile(words: &[String]) -> bool {
+fn opens_with_its_profile(words: &[String], named: bool) -> bool {
     let word = |at: usize| words.get(at).map_or("", String::as_str);
+    let passes = |profile: &str| {
+        words
+            .iter()
+            .skip(2)
+            .take(2)
+            .map(String::as_str)
+            .eq(text::words(profile))
+    };
     PROFILES.iter().any(|&(service, profile)| {
         service == word(0)
             && CALL.is_match(word(1))
-            && words
-                .iter()
-                .skip(2)
-                .take(2)
-                .map(String::as_str)
-                .eq(text::words(profile))
+            && (passes(profile) || (named && service == "dynamodb" && passes(BY_NAME)))
     })
 }
 
 /// `unprofiled` returns, as `aws` and its words joined by blanks, each command of `commands` that
 /// opens with another form than `opens_with_its_profile` accepts.
 pub(crate) fn unprofiled(text: &str) -> Vec<String> {
-    commands(text)
+    let (text, found) = located(text);
+    found
         .into_iter()
-        .filter(|words| !opens_with_its_profile(words))
-        .map(|words| {
+        .filter(|(at, words)| !opens_with_its_profile(words, assigned_ahead(&text, *at)))
+        .map(|(_, words)| {
             ["aws".to_owned()]
                 .into_iter()
                 .chain(words)

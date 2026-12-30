@@ -77,6 +77,7 @@ labels! {
     /// Why the block open rejects a root block.
     UNDECODABLE: Undecodable {
         Invalid => "root-invalid",
+        Blank => "root-invalid",
         Unsupported { .. } => "root-unsupported",
         Foreign { .. } => "root-foreign",
         ForeignLayout => "root-format",
@@ -121,6 +122,7 @@ labels! {
     ACTIVATION_FAULT: activation::Fault {
         Damaged(_) => OUTSIDE,
         Foreign(_) => "activation-foreign",
+        Held(_) => OUTSIDE,
     }
 }
 
@@ -163,6 +165,7 @@ labels! {
         Chunk => "block-chunk",
         Content => "block-content",
         Unread => "block-unread",
+        Closed => "suffix-closed",
     }
 }
 
@@ -455,7 +458,11 @@ fn slot_of_a_foreign_session(reader: fn(u64) -> u64) -> Observed {
         let mut fed = Fed::read_by(units.len(), reader);
         fed.land(unit as usize, &units[unit as usize][..]);
         let (damage, _) = damaged(fed.finish());
-        assert_eq!(damage.first, UnitDamage::Header { unit, mismatch });
+        assert_eq!(
+            damage.first,
+            UnitDamage::Header { unit, mismatch },
+            "unit {unit} of session {SESSION:#x} decoded alone by a reader of session {reader:#x}"
+        );
         let unfed: Vec<u32> = all.iter().copied().filter(|&at| at != unit).collect();
         assert_eq!((damage.failed, damage.unread), (vec![unit], unfed));
     }
@@ -705,7 +712,7 @@ const CASES: &[Case] = &[
         header: None,
         name: "unit 0 payload byte 20",
         action: Action::Refuse,
-        run: || unit_0_counts(16, &[4, 0, 0, 0, 0, 0, 0, 0], &[4, 0, 0, 0, 1, 0, 0, 0]),
+        run: || unit_0_counts(16, &[4, 0, 0, 0, 0, 0, 0, 0], &[4, 0, 0, 0, 3, 0, 0, 0]),
     },
     Case {
         row: "unit-0-counts",
@@ -721,6 +728,15 @@ const CASES: &[Case] = &[
 #[test]
 fn every_matrix_case_ends_in_its_declared_refusal_and_action() {
     let rows = rows(TABLE).expect("the table parses");
+    let earlier = CASES.iter().map(|case| case.name);
+    assert_eq!(
+        (earlier.filter(|name| name.ends_with("under another generation"))).collect::<Vec<_>>(),
+        [
+            "slot under another generation",
+            "block under another generation"
+        ],
+        "the cases of state that an earlier generation wrote"
+    );
     for case in CASES {
         eprintln!("case: {}", case.name);
         let observed = (case.run)();
@@ -866,6 +882,10 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("checkpoint_tests.rs"),
     ),
     (
+        "recovery::compact_unit_tests",
+        include_str!("compact_unit_tests.rs"),
+    ),
+    (
         "recovery::corruption_tests",
         include_str!("corruption_tests.rs"),
     ),
@@ -879,6 +899,10 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("load_guard_tests.rs"),
     ),
     ("recovery::root_tests", include_str!("root_tests.rs")),
+    (
+        "recovery::slot_counts_tests",
+        include_str!("slot_counts_tests.rs"),
+    ),
     (
         "recovery::stored_generation_tests",
         include_str!("stored_generation_tests.rs"),
@@ -903,6 +927,10 @@ const SOURCES: &[(&str, &str)] = &[
     (
         "volume::warm::read_tests",
         include_str!("../volume/warm_read_tests.rs"),
+    ),
+    (
+        "volume::warm::read_tests::lost_unit_tests",
+        include_str!("../volume/warm_lost_unit_tests.rs"),
     ),
     (
         "volume::warm::tests",

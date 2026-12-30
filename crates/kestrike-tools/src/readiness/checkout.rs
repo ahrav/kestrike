@@ -1,9 +1,10 @@
-//! `git::drained` reads both output streams of each `git` child of [`modified_files`] until the child
-//! exits.
+//! `git::drained` reads both output streams of each `git` child of [`modified_files`] and of
+//! [`stored_bytes`] until the child exits.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write;
+use std::fs;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::ExitStatusExt;
@@ -13,9 +14,10 @@ use std::process::{Child, ExitStatus, Stdio};
 use crate::environ::{self, Environ};
 use crate::git::{self, drained};
 use crate::hardware_host::{RevisionError, git_revision};
-use crate::hit_gate::Refusal;
+use crate::hit_gate::{Refusal, Seen};
 use crate::paths::pure_bytes;
 use crate::python;
+use crate::red_green::tree::{EXECUTABLE, FILE, named_entries};
 use crate::text::{Text, strip_str, text};
 
 /// The look [`drained`] calls for a child's status while none is known.
@@ -44,18 +46,19 @@ pub fn checkout_commit(top: &Path, environ: &Environ) -> Result<String, Refusal>
     })
 }
 
-/// `modified_files` returns the names from two `git` commands at `root`: each line of
-/// `git status --porcelain --untracked-files=no` after its first three bytes, and each entry of
-/// `git ls-files -v -z` after its first two bytes whose tag differs from `H`, which covers entries
-/// marked assume-unchanged or skip-worktree. [`Text::from_os`] decodes each name as UTF-8, with each
-/// byte outside a well-formed sequence as its escape surrogate, and the list holds each name once, in
-/// [`Text`]'s order.
-///
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Modified {
+    pub names: Vec<Text>,
+    pub left_out: usize,
+}
+
 /// [`git::spawned`] starts each child as `git --no-optional-locks -C <root> <args>`, with `root` spelled as
 /// [`checkout_commit`] spells `top`, the variables of `environ`, the caller's standard input and working
 /// directory, and a pipe for each output; the second starts once the first exits 0. A `GIT_DIR` in
 /// `environ` selects the repository and its index, and a `GIT_WORK_TREE` selects the working tree `git`
-/// compares with that index. Each child can run indefinitely,
+/// compares with that index. The status child also runs with `-c core.fsmonitor=false` and
+/// `GIT_NO_REPLACE_OBJECTS=1`, which turn off the clone's file monitor and its replace refs for
+/// that comparison. Each child can run indefinitely,
 /// and `modified_files` holds every byte of each child's standard output and standard error in
 /// memory.
 ///
@@ -76,37 +79,140 @@ pub fn checkout_commit(top: &Path, environ: &Environ) -> Result<String, Refusal>
 /// signal ` and the signal's number, and another status that is neither an exit nor a signal's end
 /// the fault `invalid wait status: ` and the raw status, each returned once `git::drained` has killed
 /// and reaped the child.
-pub fn modified_files(root: &Path, environ: &Environ) -> Result<Vec<Text>, Refusal> {
+pub fn modified_files(root: &Path, environ: &Environ) -> Result<Modified, Refusal> {
     listed(root, environ, &mut Child::try_wait)
 }
 
 /// `listed` is [`modified_files`] with `look` as the look [`drained`] calls for each child.
-fn listed(root: &Path, environ: &Environ, look: Look<'_>) -> Result<Vec<Text>, Refusal> {
+fn listed(root: &Path, environ: &Environ, look: Look<'_>) -> Result<Modified, Refusal> {
     environ::check(environ).map_err(|error| Refusal::fault(text!(error.to_string())))?;
     let root = pure(root);
     let mut names = BTreeSet::new();
     {
+        let mut apart = environ.clone();
+        environ::set(&mut apart, "GIT_NO_REPLACE_OBJECTS", "1".into());
         let changed = printed(
             &root,
-            environ,
+            &apart,
             look,
+            &["-c", "core.fsmonitor=false"],
             &["status", "--porcelain", "--untracked-files=no"],
         )?;
         for line in lines(&changed) {
             names.insert(named(line.get(3..).unwrap_or_default()));
         }
     }
-    let entries = printed(&root, environ, look, &["ls-files", "-v", "-z"])?;
+    let entries = printed(&root, environ, look, &[], &["ls-files", "-v", "-z"])?;
+    let mut left_out = 0;
     for entry in entries.split(|&byte| byte == 0) {
-        if entry.first().is_some_and(|&tag| tag != b'H') {
-            names.insert(named(entry.get(2..).unwrap_or_default()));
+        let name = entry.get(2..).unwrap_or_default();
+        match entry.first() {
+            None | Some(b'H') => {}
+            Some(b'S' | b's') if absent(&root.join(OsStr::from_bytes(name))) => left_out += 1,
+            Some(_) => {
+                names.insert(named(name));
+            }
         }
     }
-    Ok(names.into_iter().collect())
+    Ok(Modified {
+        names: names.into_iter().collect(),
+        left_out,
+    })
+}
+
+fn absent(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
 }
 
 fn named(bytes: &[u8]) -> Text {
     Text::from_os(OsStr::from_bytes(bytes))
+}
+
+/// `stored_bytes` checks the blob IDs in `reads` against the entries at the corresponding paths
+/// in `revision`. It lists the commit's tree with `git ls-tree -r -z --full-tree <revision>`
+/// under `GIT_NO_REPLACE_OBJECTS=1`, which gives the commit's own entries under a replace ref. A
+/// path the tree lacks passes where `git ls-files -z` lists no index entry for it or each read
+/// of it found no file.
+/// `stored_bytes` returns `Ok(())` before starting Git when `reads` is empty.
+///
+/// # Errors
+///
+/// `stored_bytes` reports the first failing path in [`Text`] order and appends `: judge reads the
+/// revision's own bytes` to the refusal.
+pub fn stored_bytes(
+    root: &Path,
+    environ: &Environ,
+    revision: &str,
+    reads: &[Seen],
+) -> Result<(), Refusal> {
+    const OWN: &str = ": judge reads the revision's own bytes";
+    let mut read: BTreeMap<Text, BTreeSet<Option<&str>>> = BTreeMap::new();
+    for (path, blob) in reads {
+        let path = Text::from_os(path.as_os_str());
+        read.entry(path).or_default().insert(blob.as_deref());
+    }
+    if read.is_empty() {
+        return Ok(());
+    }
+    environ::check(environ).map_err(|error| Refusal::fault(text!(error.to_string())))?;
+    let root = pure(root);
+    let mut apart = environ.clone();
+    environ::set(&mut apart, "GIT_NO_REPLACE_OBJECTS", "1".into());
+    let look: Look<'_> = &mut Child::try_wait;
+    let tree = ["ls-tree", "-r", "-z", "--full-tree", revision];
+    let listed = printed(&root, &apart, look, &[], &tree)?;
+    let stored = named_entries(&listed).map_err(|record| {
+        Refusal::fault(text!(
+            "git ls-tree printed a record of another form: ",
+            escaped(&record.0)
+        ))
+    })?;
+    let mut tracked: Option<BTreeSet<Text>> = None;
+    for (path, blobs) in &read {
+        let Some(entry) = stored.get(path) else {
+            if blobs.iter().all(Option::is_none) {
+                continue;
+            }
+            if tracked.is_none() {
+                let names = printed(&root, environ, look, &[], &["ls-files", "-z"])?;
+                tracked = Some(names.split(|&byte| byte == 0).map(named).collect());
+            }
+            if tracked.as_ref().is_some_and(|names| names.contains(path)) {
+                return Err(Refusal::refused(text!(
+                    "judge read ",
+                    path.repr(),
+                    ", which the index tracks and commit ",
+                    revision,
+                    " does not hold",
+                    OWN
+                )));
+            }
+            continue;
+        };
+        let regular = entry.mode == FILE || entry.mode == EXECUTABLE;
+        let differs = |blob: &&Option<&str>| !regular || blob.is_none_or(|blob| entry.id != blob);
+        let Some(blob) = blobs.iter().find(differs) else {
+            continue;
+        };
+        let found = match blob {
+            Some(blob) => text!("judge read ", path.repr(), " as blob ", *blob),
+            None => text!("judge found no file at ", path.repr()),
+        };
+        let held = match regular {
+            true => text!("blob ", entry.id),
+            false => text!("an entry of mode ", entry.mode),
+        };
+        return Err(Refusal::refused(text!(
+            found,
+            " and commit ",
+            revision,
+            " stores ",
+            held,
+            " at that path",
+            OWN
+        )));
+    }
+    Ok(())
 }
 
 fn pure(path: &Path) -> PathBuf {
@@ -137,14 +243,18 @@ fn printed(
     root: &Path,
     environ: &Environ,
     look: Look<'_>,
+    settings: &[&str],
     args: &[&str],
 ) -> Result<Vec<u8>, Refusal> {
     let unreadable =
         |reason: Text| Refusal::refused(text!("the checkout's state cannot be read: ", reason));
-    let spawned = git::spawned(environ, "git", |git| {
+    let environ =
+        crate::kani::top::bounded(root, environ).map_err(|reason| unreadable(text!(reason)))?;
+    let spawned = git::spawned(&environ, "git", |git| {
         git.arg("--no-optional-locks")
             .arg("-C")
             .arg(root)
+            .args(settings)
             .args(args)
             .stdin(Stdio::inherit())
             .stdout(Stdio::piped())

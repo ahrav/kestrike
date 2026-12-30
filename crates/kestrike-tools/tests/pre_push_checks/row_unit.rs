@@ -1,17 +1,21 @@
+use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use super::chaos_checks::{GAMEDAY_RUN, HOST_STOP_CASES, HOST_STOP_RUN};
 use super::push::{
-    Fixture, LIMIT, ROW_LOCK, Tool, alive, directory, finished, group_ended, process_id, signal,
-    waited,
+    Fixture, LIMIT, ROW_LOCK, Tool, alive, directory, filled, finished, group_ended, masked,
+    process_id, signal, waited,
 };
 use super::row_place::{INPUT, entries, own, real, row};
+use crate::restart::{executable, shell_token, shell_word, started_by_shell};
 
 const WAITING: &str = "waiting for the lock";
 
@@ -61,11 +65,21 @@ fn start(fx: &Fixture, top: &Path, input: &str) -> (Tool, Errors) {
 }
 
 fn start_in(fx: &Fixture, repository: &Path, top: &Path, input: &str) -> (Tool, Errors) {
+    started(fx, repository, top, input, Stdio::null())
+}
+
+fn started(
+    fx: &Fixture,
+    repository: &Path,
+    top: &Path,
+    input: &str,
+    output: impl Into<Stdio>,
+) -> (Tool, Errors) {
     let mut command = fx.tool_at(top);
     command.current_dir(repository);
     let mut child = command
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(output)
         .stderr(Stdio::piped())
         .spawn()
         .expect("the tool starts");
@@ -635,6 +649,121 @@ fn a_signal_while_the_row_s_cargo_runs_ends_its_group_and_unlocks() {
 }
 
 #[test]
+fn a_signal_while_the_row_s_cargo_runs_leaves_the_row_s_output_on_standard_output() {
+    let mut fx = Fixture::new();
+    fx.set("STUB_HOLD", "1");
+    let (held, _) = row(&fx);
+    let printed = "running 1 test\ntest host_stop::held has been running for over 60 seconds\n";
+    let head = fx.commit(&[("row-output", printed)]);
+    let tool = fx.start(&Fixture::input(&[(&head, &held)]));
+    let leader = process_id(&fx.logged(".leader"));
+    signal(tool.id(), libc::SIGTERM);
+    let run = finished(tool);
+    assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
+    assert_eq!(run.stdout, printed, "{}", run.stderr);
+    assert!(!masked(&run.stderr).contains(": N s\n"), "{}", run.stderr);
+    assert!(group_ended(leader), "the row's cargo ends");
+    assert!(!run.stderr.contains("failed:"), "{}", run.stderr);
+    assert_eq!(fx.ran(), [HOST_STOP_RUN]);
+    assert_eq!(fx.worktrees(), 1);
+    assert_eq!(entries(&own(&fx)), Vec::<String>::new());
+}
+
+#[test]
+fn a_row_s_bytes_outside_utf_8_stand_on_standard_output_while_its_cargo_runs() {
+    let mut fx = Fixture::new();
+    fx.set("STUB_HOLD", "1");
+    fx.set("STUB_CARGO", "101");
+    let (held, _) = row(&fx);
+    let printed = b"running 1 test\ntest host_stop::held\xff ... FAILED\n";
+    fs::write(fx.repo.join("row-output"), printed).expect("the row's output is written");
+    fx.git(&["add", "--", "row-output"]);
+    fx.git(&["commit", "-q", "-m", "change"]);
+    let head = fx.git(&["rev-parse", "HEAD"]);
+    let (mut reader, writer) = std::io::pipe().expect("the pipe is made");
+    let input = Fixture::input(&[(&head, &held)]);
+    let (tool, errors) = started(&fx, &fx.repo, &fx.top, &input, writer);
+    let leader = process_id(&fx.logged(".leader"));
+    let mut shown = vec![0; printed.len()];
+    reader
+        .read_exact(&mut shown)
+        .expect("the row's output reaches standard output");
+    let held_on = running(leader);
+    fs::write(fx.logged(".hold"), "").expect("the stand-in cargo is released");
+    let run = finished(tool);
+    let mut rest = Vec::new();
+    reader.read_to_end(&mut rest).expect("standard output ends");
+    assert_eq!(shown, printed);
+    assert!(held_on, "the row's cargo runs while its output stands");
+    assert_eq!(rest, b"");
+    let printed = errors.whole();
+    assert_eq!(run.code, Some(1), "{printed}");
+    let failed = format!(
+        "pre-push: failed: {HOST_STOP_RUN}: selected by {INPUT}; its output is no libtest report: "
+    );
+    assert!(printed.contains(&failed), "{printed}");
+    assert_eq!(fx.ran(), [HOST_STOP_RUN]);
+    assert_eq!(fx.worktrees(), 1);
+    assert_eq!(entries(&own(&fx)), Vec::<String>::new());
+}
+
+/// The full pipe blocks the tool from forwarding the row's output, so the tool waits with the row's
+/// `cargo` ended and unreaped while a member of that `cargo`'s group runs on. A SIGTERM in that wait
+/// ends the push with 143, sends the member the group's SIGKILL and frees the lock.
+#[test]
+fn a_signal_while_the_row_s_output_waits_for_standard_output_ends_its_group_and_unlocks() {
+    let mut fx = Fixture::new();
+    fx.set("STUB_LEAVE", "orphan");
+    let (held, _) = row(&fx);
+    let head = fx.commit(&[("row-output", "running 0 tests\n")]);
+    let (reader, writer) = std::io::pipe().expect("the pipe is made");
+    let filler = File::options()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(format!("/proc/self/fd/{}", writer.as_raw_fd()))
+        .expect("the pipe's writing end opens again");
+    let filled = filled(&filler);
+    drop(filler);
+    let input = Fixture::input(&[(&head, &held)]);
+    let (tool, errors) = started(&fx, &fx.repo, &fx.top, &input, writer);
+    let member = process_id(&fx.logged(".left"));
+    let leader = process_id(&fx.logged(".leaders"));
+    let ended = waited(|| alive(leader) && !running(leader));
+    // SAFETY: `getpgid` takes one integer and touches no memory of the caller.
+    let inside = unsafe { libc::getpgid(member) };
+    signal(tool.id(), libc::SIGTERM);
+    let run = finished(tool);
+    let unreaped = alive(member) && !running(member);
+    let probe = opened(&fx);
+    let free = locked(&probe);
+    drop(released(probe));
+    fs::write(fx.logged(".release"), "").expect("a member that still runs is released");
+    let status = reaped(member);
+    drop(reader);
+    assert!(filled > 0, "the case fills the pipe");
+    assert!(ended, "the row's cargo ends while its output waits");
+    assert_eq!(inside, leader, "the member stands in the row's group");
+    assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", errors.text());
+    assert!(
+        status.is_some_and(
+            |status| libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL
+        ),
+        "a member of the row's group is killed with the group behind the cargo's own end: {status:?}"
+    );
+    assert!(
+        unreaped,
+        "the killed member waits for its reap when the tool has exited"
+    );
+    assert!(free, "the lock is free behind the tool's exit");
+    let printed = errors.whole();
+    assert!(!printed.contains("may still run"), "{printed}");
+    assert!(!printed.contains("failed:"), "{printed}");
+    assert_eq!(fx.ran(), [HOST_STOP_RUN]);
+    assert_eq!(fx.worktrees(), 1);
+    assert_eq!(entries(&own(&fx)), Vec::<String>::new());
+}
+
+#[test]
 fn a_killed_push_leaves_the_lock_held_until_its_cargo_ends_and_a_second_push_waits_for_it() {
     let mut fx = Fixture::new();
     let (held, head) = row(&fx);
@@ -966,18 +1095,7 @@ fn the_tool_closes_the_lock_s_descriptor_ahead_of_the_notice() {
     drop(early);
     let id = libc::pid_t::try_from(tool.id()).expect("a process id fits pid_t");
     let held_open = holds(id);
-    let mut filled = 0;
-    for size in [4096, 1] {
-        let chunk = vec![0u8; size];
-        loop {
-            match (&filler).write(&chunk) {
-                Ok(count) => filled += count,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) => panic!("the pipe is filled: {error}"),
-            }
-        }
-    }
+    let filled = filled(&filler);
     drop(filler);
     // SAFETY: `getpgid` takes one integer and touches no memory of the caller.
     let group = unsafe { libc::getpgid(ended) };
@@ -1031,7 +1149,14 @@ fn the_tool_closes_the_lock_s_descriptor_ahead_of_the_notice() {
         "the tool still runs while its standard error takes no write"
     );
     assert_eq!(run.code, Some(0), "{printed}");
-    assert_eq!(printed, notice(&fx, &head, group));
+    assert_eq!(
+        masked(&printed),
+        format!(
+            "pre-push: {}: {HOST_STOP_RUN}: N s\n{}",
+            &head[..12],
+            notice(&fx, &head, group)
+        )
+    );
     assert!(reaped(ended).is_some(), "the ended process is reaped");
 }
 
@@ -1106,18 +1231,7 @@ fn cleanup_line_waits(refused: bool) {
     drop(early);
     let id = libc::pid_t::try_from(tool.id()).expect("a process id fits pid_t");
     let held_open = holds(id);
-    let mut filled = 0;
-    for size in [4096, 1] {
-        let chunk = vec![0u8; size];
-        loop {
-            match (&filler).write(&chunk) {
-                Ok(count) => filled += count,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) => panic!("the pipe is filled: {error}"),
-            }
-        }
-    }
+    let filled = filled(&filler);
     drop(filler);
     let probe = opened(&fx);
     let held_through_removal = !locked(&probe);
@@ -1184,20 +1298,79 @@ fn cleanup_line_waits(refused: bool) {
     );
 }
 
-fn python() -> Result<PathBuf, String> {
-    let path = std::env::var_os("PATH").ok_or("PATH is not set")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join("python3"))
-        .find(|candidate| {
-            std::process::Command::new(candidate)
-                .args(["-c", "import ctypes; ctypes.CDLL(None).pthread_exit"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
-        })
-        .ok_or_else(|| "no python3 on PATH loads ctypes and finds pthread_exit".to_owned())
+/// The variable that names the directory of the thread role's start. The row's stub starts the program
+/// `role` in that directory, the role claims the token the program left there, and the role's standard
+/// error is the file `errors` there.
+const THREAD: &str = "STUB_THREAD";
+
+/// `thread_role` writes the program `role` into the new directory `thread` of the fixture, names the
+/// directory in [`THREAD`] and returns the file that takes the role's standard error. The program is a
+/// POSIX `sh` text that leaves its token and becomes this test executable, started again for the case
+/// `case`.
+fn thread_role(fx: &mut Fixture, case: &str) -> PathBuf {
+    let starts = fx.temp.join("thread");
+    directory(&starts, 0o700);
+    let exe = std::env::current_exe().expect("the test executable is known");
+    executable(
+        &starts.join("role"),
+        &format!(
+            "#!/bin/sh\n{}exec {} --exact {case} --nocapture --test-threads 1 2> \"${{{THREAD}}}/errors\"\n",
+            shell_token(THREAD),
+            shell_word(&exe)
+        ),
+    );
+    let errors = starts.join("errors");
+    fx.set(THREAD, starts);
+    errors
+}
+
+/// `first_thread_ended` is the role of the thread case. The harness runs a case on a thread of its own
+/// while the process's first thread waits for it, so the role spawns no thread. It ends the first thread
+/// alone, by a signal sent to that thread whose handler makes the `exit` system call, and `/proc` then
+/// gives the process the state of a zombie with two threads. The first thread takes the signal only
+/// where the run started with SIGUSR1 unblocked; a blocked signal stays pending, and the case then reads
+/// a first thread that still runs. The role's thread waits until `STUB_LOG.release` stands or 60 seconds
+/// pass and ends the process. The signal can meet the first thread while it holds a lock of the process,
+/// so behind the signal the role makes system calls alone: it takes no lock, allocates nothing and runs
+/// no exit handler.
+fn first_thread_ended() -> ! {
+    extern "C" fn exit_thread(_: libc::c_int) {
+        // SAFETY: the `exit` system call takes one integer, ends the calling thread alone and is
+        // async-signal-safe.
+        unsafe { libc::syscall(libc::SYS_exit, 0) };
+    }
+    let mut release = std::env::var_os("STUB_LOG").expect("the stub names its log");
+    release.push(".release");
+    let release = CString::new(release.into_vec()).expect("the log's path holds no NUL");
+    // SAFETY: `getpid` and `gettid` take no argument and cannot fail.
+    let (process, thread) = unsafe { (libc::getpid(), libc::gettid()) };
+    assert_ne!(
+        process, thread,
+        "the harness runs the role beside the process's first thread"
+    );
+    // SAFETY: `action` is a zeroed `sigaction` with its handler and an empty mask set, and it outlives
+    // the call; the handler makes one system call; `tgkill` takes three integers.
+    let sent = unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = exit_thread as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut()) == 0
+            && libc::syscall(libc::SYS_tgkill, process, process, libc::SIGUSR1) == 0
+    };
+    assert!(
+        sent,
+        "the first thread takes the signal: {}",
+        std::io::Error::last_os_error()
+    );
+    for _ in 0..6000 {
+        // SAFETY: `access` reads the NUL-terminated `release`, which outlives the call.
+        if unsafe { libc::access(release.as_ptr(), libc::F_OK) } == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // SAFETY: `_exit` takes one integer and ends the process without a return.
+    unsafe { libc::_exit(0) }
 }
 
 fn threads(pid: libc::pid_t) -> Option<(char, u32)> {
@@ -1210,16 +1383,20 @@ fn threads(pid: libc::pid_t) -> Option<(char, u32)> {
 
 #[test]
 fn a_process_whose_first_thread_has_ended_keeps_the_lock_until_its_last_thread_ends() {
+    if started_by_shell(THREAD).is_some() {
+        first_thread_ended();
+    }
     let mut fx = Fixture::new();
     let (held, head) = row(&fx);
     let input = Fixture::input(&[(&head, &held)]);
-    match python() {
-        Ok(python) => fx.set("STUB_PYTHON", python),
-        Err(reason) => {
-            eprintln!("skipped: {reason}");
-            return;
-        }
-    }
+    let role_errors = thread_role(
+        &mut fx,
+        &crate::case_id(
+            module_path!(),
+            "a_process_whose_first_thread_has_ended_keeps_the_lock_until_its_last_thread_ends",
+        ),
+    );
+    let role_said = || fs::read_to_string(&role_errors).unwrap_or_default();
     fx.set("STUB_LEAVE", "thread");
     let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
@@ -1234,7 +1411,8 @@ fn a_process_whose_first_thread_has_ended_keeps_the_lock_until_its_last_thread_e
     }
     assert!(
         !taken,
-        "the lock stays held while a thread of the row's group runs: {state:?}"
+        "the lock stays held while a thread of the row's group runs: {state:?}: {}",
+        role_said()
     );
     fx.unset("STUB_LEAVE");
     let (second, errors) = start(&fx, &fx.top, &input);
@@ -1247,7 +1425,8 @@ fn a_process_whose_first_thread_has_ended_keeps_the_lock_until_its_last_thread_e
     assert_eq!(
         state,
         Some(('Z', 2)),
-        "python3 ends its first thread while a second runs"
+        "the role ends its first thread while a second runs: {}",
+        role_said()
     );
     assert_eq!(held_on, Some(('Z', 2)), "the second thread still runs");
     assert!(
@@ -1309,6 +1488,11 @@ fn a_lock_name_that_holds_a_link_or_a_directory_fails_the_row_before_cargo_start
                 "pre-push: failed: {HOST_STOP_RUN}: the lock {} {state}\n",
                 path.display()
             )),
+            "{state}: {}",
+            run.stderr
+        );
+        assert!(
+            !masked(&run.stderr).contains(": N s\n"),
             "{state}: {}",
             run.stderr
         );

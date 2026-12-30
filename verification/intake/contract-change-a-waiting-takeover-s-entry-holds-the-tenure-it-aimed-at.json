@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-waiting-takeover-s-entry-holds-the-tenure-it-aimed-at",
+  "kind": "contract-change",
+  "changed": "The invariants of two obligation records state the entry of a waiting standby whose last recovery attempt is a takeover. waiting-standby-publishes-its-status-and-report-entry: host::recover::standing gives that entry the attempt's recovery part and, as its tenure, the held_tenure of the (g, owner, E) the takeover aimed at; the status itself still holds no tenure, and an entry behind no takeover attempt holds neither. The agent seals a Standby status's entry where the entry holds no tenure or is a waiting takeover's (VolumeEntry::waiting_takeover), and leaves out an entry that holds a tenure beside another attempt. host-report-authenticated-bounded-and-authority-free: its clause on a Standby status's entry states the same seal condition. The earlier words had every waiting entry without a tenure and the agent seal none that holds one. Every other clause of both records is as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "waiting-standby-publishes-its-status-and-report-entry",
+    "reason": "The invariant of waiting-standby-publishes-its-status-and-report-entry states the change in the clause on the entry's tenure and recovery part and in the agent's seal condition. host::standby_tests::a_waiting_standby_publishes_its_refused_takeover_attempt_at_its_next_role_read reads the published entry at the takeover's own target, not at the record's. host::agent::tests::a_waiting_takeovers_entry_is_sealed_at_its_target_and_a_tenure_with_no_takeover_is_left_out seals the entry through the agent with its tenure and recovery kind, no heartbeat entry and no owned role credited, and finds the entry of a restart attempt at the same tenure left out."
+  }
+}

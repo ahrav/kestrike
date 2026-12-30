@@ -9,13 +9,16 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
 use super::contract::{
-    Change, UNCOMPARED, base_contract, contract_command, contract_judgment, names_record,
+    Change, Compared, UNCOMPARED, base_contract, contract_judgment, names_record,
 };
-use super::register::Files;
+use super::fault::Fault;
+use super::register::{Files, register_rows};
 use super::report::Refusal;
 use super::shared::READ_LIMIT;
+use super::test_support::{BUFFER_NO_ROOM, ROOM, no_room, padded, wide};
 use crate::environ::{Environ, get, set};
 use crate::fixtures::tests::script;
+use crate::heap::{limited, refusals};
 use crate::json::{self, Object, Text, Value};
 use crate::measurement_frame::test_support::shell_word;
 use crate::measurement_frame::tracked_tree::{commit, environ, git, repository, starts};
@@ -23,6 +26,8 @@ use crate::paths::tests::Scratch;
 
 const CATALOG: &str = "verification/obligations.json";
 const INVENTORY: &str = "scripts/test-inventory.json";
+const REPORT: &str = "crates/kestrike/src/failover/report/contract.json";
+const STATUS: &str = "crates/kestrike/src/failover/report/status_contract.json";
 
 fn object(text: &str) -> Object {
     match json::parse(text).unwrap_or_else(|error| panic!("{text}: {error}")) {
@@ -51,6 +56,17 @@ fn files(rows: &[(&str, &str)]) -> Files {
     rows.iter()
         .map(|(name, row)| (Text::from(*name), object(row)))
         .collect()
+}
+
+fn contract_command(
+    top: &Path,
+    catalog: &Value,
+    base: Option<&OsStr>,
+    environ: &Environ,
+    fuzz: &[Text],
+) -> Result<Compared, Fault> {
+    let (rows, _) = register_rows(&top.join("verification/intake"), &mut |_, _| {})?;
+    super::contract::contract_command(top, catalog, base, environ, fuzz, &rows)
 }
 
 fn records(refusals: &[Refusal]) -> Vec<String> {
@@ -114,11 +130,25 @@ pub(super) fn blob_id(top: &Path, commit: &str, name: &str) -> String {
 #[test]
 fn a_row_names_a_record_by_its_reference_or_its_whole_id() {
     let names = |row: &str| names_record(&object(row), &"cold-read".into());
-    assert!(names(r#"{"property_action": {"reference": "cold-read"}}"#));
+    let referred = |changed: &str| {
+        names(&format!(
+            r#"{{"changed": {changed}, "property_action": {{"reference": "cold-read"}}}}"#
+        ))
+    };
+    assert!(referred(r#""a clause is added""#));
+    assert!(!names(r#"{"property_action": {"reference": "cold-read"}}"#));
+    for changed in ["\"\"", "\" \\t\"", r#"["cold-read"]"#, "null", "7"] {
+        assert!(
+            !referred(changed),
+            "a reference beside the changed member {changed} names no record"
+        );
+    }
     assert!(!names(
-        r#"{"property_action": {"reference": "cold-read-twice"}}"#
+        r#"{"changed": "reworded", "property_action": {"reference": "cold-read-twice"}}"#
     ));
-    assert!(!names(r#"{"property_action": "cold-read"}"#));
+    assert!(!names(
+        r#"{"changed": "reworded", "property_action": "cold-read"}"#
+    ));
     assert!(!names(r#"{"changed": ["cold-read"]}"#));
     for changed in [
         "cold-read",
@@ -155,6 +185,7 @@ fn each_changed_record_needs_a_row_that_names_it() {
         ("same", "one"),
         ("named", "NEW"),
         ("unnamed", "NEW"),
+        ("unstated", "NEW"),
         ("fresh", "new"),
     ]))
     .unwrap();
@@ -162,6 +193,7 @@ fn each_changed_record_needs_a_row_that_names_it() {
         ("same", Value::String("one".into())),
         ("named", Value::String("old".into())),
         ("unnamed", Value::String("old".into())),
+        ("unstated", Value::String("old".into())),
     ]
     .into_iter()
     .map(|(id, invariant)| (Text::from(id), invariant))
@@ -170,7 +202,15 @@ fn each_changed_record_needs_a_row_that_names_it() {
         ("zeta", r#"{"kind": "contract-change", "changed": "named"}"#),
         (
             "alpha",
-            r#"{"kind": "contract-change", "property_action": {"reference": "named"}}"#,
+            r#"{"kind": "contract-change", "changed": "a clause is added", "property_action": {"reference": "named"}}"#,
+        ),
+        (
+            "bare",
+            r#"{"kind": "contract-change", "property_action": {"reference": "unstated"}}"#,
+        ),
+        (
+            "blank",
+            r#"{"kind": "contract-change", "changed": " ", "property_action": {"reference": "unstated"}}"#,
         ),
         (
             "held",
@@ -186,9 +226,14 @@ fn each_changed_record_needs_a_row_that_names_it() {
     };
     assert_eq!(
         changes,
-        [change("named", &["alpha", "zeta"]), change("unnamed", &[])]
+        [
+            change("named", &["alpha", "zeta"]),
+            change("unnamed", &[]),
+            change("unstated", &[])
+        ],
+        "a row that states nothing in changed is credited to no record, its reference included"
     );
-    assert_eq!(records(&refusals), [r#""unnamed""#]);
+    assert_eq!(records(&refusals), [r#""unnamed""#, r#""unstated""#]);
     assert_eq!(
         refusals[0].reason.to_string(),
         "the invariant of unnamed differs from the base's, and no contract-change row that the base lacks names the record: add one under verification/intake/ whose property_action holds the record's id as its reference or whose changed text holds it"
@@ -305,6 +350,95 @@ fn no_base_compares_nothing_and_says_so() {
         r#"{"contract_base": null, "contract_changes": null}"#
     );
     assert_eq!(compared.notice, Some(UNCOMPARED));
+}
+
+#[test]
+fn the_comparison_credits_the_rows_it_is_given_and_reads_no_register_file() {
+    let first = catalog(&[("moved", "two")]);
+    let scratch = repository("contract-one-read", &[(CATALOG, first.as_bytes())]);
+    let top = &scratch.0;
+    commit(top, "base");
+    git(top, &["branch", "--quiet", "side"]);
+    let now = catalog(&[("moved", "TWO")]);
+    let named = r#"{"id": "named", "kind": "contract-change", "changed": "moved"}"#;
+    write(top, CATALOG, &now);
+    write(top, "verification/intake/named.json", named);
+    commit(top, "head");
+    let head = json::parse(&now).unwrap();
+    let compare = |rows: &Files| {
+        let base = Some(OsStr::new("side"));
+        let compared =
+            super::contract::contract_command(top, &head, base, &environ(), &[], rows).unwrap();
+        (
+            records(&compared.refusals),
+            json::line(compared.extra.get("contract_changes").unwrap()),
+        )
+    };
+    assert_eq!(
+        compare(&files(&[])),
+        (
+            vec![r#""moved""#.to_owned()],
+            r#"[{"record": "moved", "rows": []}]"#.to_owned()
+        ),
+        "a comparison handed no row credits none, though the register's directory holds one that names the record"
+    );
+    assert_eq!(
+        compare(&files(&[("given", named)])),
+        (
+            Vec::new(),
+            r#"[{"record": "moved", "rows": ["given"]}]"#.to_owned()
+        ),
+        "a comparison credits the row it is handed, under the name it is handed"
+    );
+    fs::remove_dir_all(top.join("verification/intake")).unwrap();
+    assert_eq!(
+        compare(&files(&[("given", named)])).0,
+        Vec::<String>::new(),
+        "a comparison handed its rows reads no register directory"
+    );
+}
+
+/// Changes to labels or wire rows in `REPORT` or `STATUS` require `schema > base.schema`.
+#[test]
+fn a_label_or_a_wire_row_that_differs_from_the_base_s_takes_a_higher_schema() {
+    let first = r#"{"schema": 12, "labels": {"reason": ["busy"]}, "label_first_code": {"reason": 0}, "wire": {"order": "a sentence", "part": [["zone", 2]]}}"#;
+    let label = first.replace(r#""busy""#, r#""busy", "owner-ended""#);
+    let added = r#"+labels.reason[1] "owner-ended""#;
+    let shifted = "-label_first_code.reason[0] 0 +label_first_code.reason[0] 1";
+    let narrowed = r#"-wire.part[0] ["zone", 2]"#;
+    let records = catalog(&[]);
+    for name in [REPORT, STATUS] {
+        let scratch = repository("contract-schema", &[(CATALOG, records.as_bytes())]);
+        commit(&scratch.0, "no contract");
+        let refused = |text: &str| {
+            write(&scratch.0, name, text);
+            let (head, base) = (json::parse(&records).unwrap(), Some(OsStr::new("HEAD")));
+            let compared = contract_command(&scratch.0, &head, base, &environ(), &[]).unwrap();
+            let [refusal] = &compared.refusals[..] else {
+                return "passes".to_owned();
+            };
+            refusal.reason.to_string()
+        };
+        assert_eq!(refused(first), "passes", "{name}: the base lacks it");
+        commit(&scratch.0, "the contract");
+        for (text, schema, rows) in [
+            (label.clone(), 12, added),
+            (label.replace("12", "11"), 11, added),
+            (first.replace(": 0", ": 1"), 12, shifted),
+            (first.replace(r#"["zone", 2]"#, ""), 12, narrowed),
+        ] {
+            let reason = format!(
+                "states schema {schema}, no number above the base's 12, and differs in {rows}"
+            );
+            assert_eq!(refused(&text), format!("{name} {reason}"));
+        }
+        for text in [
+            label.replace("12", "13"),
+            first.replace("a sentence", "another"),
+        ] {
+            assert_eq!(refused(&text), "passes", "{text}");
+        }
+    }
 }
 
 #[test]
@@ -687,6 +821,23 @@ fn the_base_is_read_from_the_checkout_s_own_repository() {
     }
 }
 
+/// The base is read from no repository above the checkout where the directory above the
+/// checkout holds a colon, which the variable that ends Git's search cannot state. A checkout
+/// there with no repository of its own, inside a repository that holds a commit, ends the read
+/// with the crash that names the directory. A read that left the search open there would
+/// resolve the base in the enclosing repository and return its contract.
+#[test]
+fn the_base_is_read_from_no_repository_above_a_checkout_below_a_directory_with_a_colon() {
+    let scratch = Scratch::new("contract-colon");
+    let above = scratch.0.join("a:b");
+    let top = above.join("checkout");
+    write(&top, CATALOG, &catalog(&[("a", "one")]));
+    git(&above, &["init", "--quiet"]);
+    commit(&above, "the enclosing repository's commit");
+    let read = crash(base_contract(&top, OsStr::new("HEAD"), &environ()));
+    assert!(read.contains("holds a colon"), "{read}");
+}
+
 /// The base is read by its stored objects, whatever the caller's replacement references say: a
 /// `refs/replace` entry of the caller's repository stands in for no commit of the base. The
 /// base's catalog and register are read as the repository stores them, and the history that
@@ -933,7 +1084,7 @@ fn a_base_file_listed_past_the_read_limit_is_refused_ahead_of_its_read() {
         let mut expected = vec![
             format!("rev-parse --verify --quiet --end-of-options {base}^{{commit}}"),
             format!("merge-base {base} HEAD"),
-            format!("ls-tree -z -l --full-tree {base} -- {CATALOG} {INVENTORY}"),
+            format!("ls-tree -z -l --full-tree {base} -- {CATALOG} {INVENTORY} {REPORT} {STATUS}"),
             format!("ls-tree -z --full-tree --name-only {base} -- verification/intake/"),
         ];
         for name in names {
@@ -1065,4 +1216,96 @@ fn a_failed_read_of_the_base_s_inventory_is_a_crash_where_an_absent_inventory_re
     );
     assert!(starts(&log).contains(&format!("cat-file blob {inventory}")));
     assert_eq!(read(&absent, &failing).unwrap().invariants.len(), 1);
+}
+
+/// A valid catalog of the base whose parse finds no room is a crash that names the file, the
+/// base's commit and the reservation: under the thread's limit the reader is refused the one
+/// reservation of the catalog's wide array, and with the limit lifted the same base is read.
+/// The control is a base catalog that is no JSON ahead of its wide array, which is the crash
+/// of its own fault under the limit, on no refused request, and without it. The base's crash
+/// names the file, the commit and the parser's reservation, so that part rejects a split form
+/// that words a refused reservation as a file that is no document, or that leaves the
+/// reservation out of its sentence. The command passes
+/// the register's fault on as well: a valid row of the working tree whose parse finds no room
+/// ends the comparison as the crash of that entry, where the command's sink drops a refusal,
+/// and with the limit lifted the same tree is compared and refused for nothing.
+#[test]
+fn a_base_catalog_or_a_register_row_whose_parse_finds_no_room_is_a_crash_of_the_command() {
+    let widened = |first: &str| {
+        format!(
+            r#"{{"records": [{}], "samples": {}}}"#,
+            record("kept", "one"),
+            wide(first, "0")
+        )
+    };
+    let scratch = repository("contract-no-room", &[(CATALOG, widened("0").as_bytes())]);
+    let top = &scratch.0;
+    let held = commit(top, "held");
+    write(top, CATALOG, &widened("NaN"));
+    let no_json = commit(top, "no json");
+    let read = |base: &str| {
+        let base = base_contract(top, OsStr::new(base), &environ());
+        base.map(|base| base.invariants.len())
+            .map_err(|fault| fault.to_string())
+    };
+    let fault = format!(
+        "Crash: unreadable {CATALOG} at {held}: {}",
+        no_room(&widened("0"))
+    );
+    assert_eq!(refusals(|| limited(ROOM, || read(&held))), (Err(fault), 1));
+    assert_eq!(read(&held), Ok(1));
+    let blamed = Err(format!(
+        "Crash: unreadable {CATALOG} at {no_json}: holds NaN, which is no JSON value"
+    ));
+    let under = refusals(|| limited(ROOM, || read(&no_json)));
+    assert_eq!(under, (blamed.clone(), 0));
+    assert_eq!(read(&no_json), blamed);
+
+    let narrow = catalog(&[("kept", "one")]);
+    write(top, CATALOG, &narrow);
+    let base = commit(top, "narrow");
+    let row = format!(
+        r#"{{"id": "wide", "kind": "contract-change", "changed": "kept", "samples": {}}}"#,
+        wide("0", "0")
+    );
+    write(top, "verification/intake/wide.json", &row);
+    let head = json::parse(&narrow).unwrap();
+    let compare = || {
+        let compared = contract_command(top, &head, Some(OsStr::new(&base)), &environ(), &[]);
+        compared
+            .map(|compared| compared.refusals.len())
+            .map_err(|fault| fault.to_string())
+    };
+    let fault = format!(
+        "Crash: unreadable register entry wide.json: {}",
+        no_room(&row)
+    );
+    assert_eq!(refusals(|| limited(ROOM, compare)), (Err(fault), 1));
+    assert_eq!(compare(), Ok(0));
+}
+
+/// The comparison passes on the fault of a register row that the read buffer finds no room
+/// for, also where no invariant changed, so that no row is asked for: the row is valid and
+/// stands padded to twice the thread's limit, and the buffer is refused the one reservation
+/// past that limit. The command's sink drops a refusal, so a scan that words the refused
+/// reservation as the row's own fault ends this comparison with no refusal and no fault. With
+/// the limit lifted the same tree is compared and refused for nothing.
+#[test]
+fn a_register_row_the_read_buffer_finds_no_room_for_is_a_crash_where_no_invariant_changed() {
+    let narrow = catalog(&[("kept", "one")]);
+    let scratch = repository("contract-buffer-no-room", &[(CATALOG, narrow.as_bytes())]);
+    let top = &scratch.0;
+    let base = commit(top, "narrow");
+    let row = padded(r#"{"id": "wide", "kind": "contract-change", "changed": "kept"}"#);
+    write(top, "verification/intake/wide.json", &row);
+    let head = json::parse(&narrow).unwrap();
+    let compare = || {
+        let compared = contract_command(top, &head, Some(OsStr::new(&base)), &environ(), &[]);
+        compared
+            .map(|compared| compared.refusals.len())
+            .map_err(|fault| fault.to_string())
+    };
+    let fault = format!("Crash: unreadable register entry wide.json: {BUFFER_NO_ROOM}");
+    assert_eq!(refusals(|| limited(ROOM, compare)), (Err(fault), 1));
+    assert_eq!(compare(), Ok(0));
 }

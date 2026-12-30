@@ -20,6 +20,10 @@ nor add a warning to it. Each `--carry` path names a regular
 file from the repository root that the head holds; together they are the test
 files laid over the base.
 
+The command reads the repository Git finds from the invoking directory. From an
+invoking directory at or below the checkout's top, the top of the checkout
+whose launcher started the command, Git's search ends at that top.
+
 The command creates a detached worktree of the base under the resolved path of
 the temporary directory, `TMPDIR` when it is set and not empty and `/tmp`
 otherwise, and overlays the carried paths with
@@ -82,15 +86,15 @@ Framing covers the lines libtest and the panic hook print around a failure,
 the test ID's own lines and should_panic's echo of its expected text among
 them. A line that opens with `test ID ... ` or `test ID - should panic ... `
 is framing where nothing follows the opening or where libtest's record of the
-outcome does: `ok`, `FAILED`, `FAILED (time limit exceeded)`, `ignored`,
-`ignored, REASON` or `bench: SAMPLES`, each with or without the time
-` <SECONDS>` of `--report-time`. It is framing too where the text behind the
+outcome does: `ok`, `FAILED` or `FAILED (time limit exceeded)`, each with or
+without the time ` <SECONDS>` of `--report-time`, or `ignored`,
+`ignored, REASON` or `bench: SAMPLES`. It is framing too where the text behind the
 opening is itself a framing line or is `stack backtrace:` whole, and a header
 behind the opening opens its block. Any other text behind the opening stays
 searchable, as a test that runs uncaptured on one test thread prints its
 first line there, and the opening bounds a match. Where that text ends in
-`ok`, `FAILED`, `FAILED (time limit exceeded)` or a benchmark's samples, with
-or without the time, the ending is left out of the search: libtest appends
+`ok`, `FAILED` or `FAILED (time limit exceeded)`, with or without the time,
+or in a benchmark's samples, the ending is left out of the search: libtest appends
 its outcome to a print that ends in no line break, and the two read alike.
 The ending is left out behind the opening alone: an outcome that libtest
 appends to a later line of such a print stays searchable with that line.
@@ -156,12 +160,13 @@ tool's executable under `tool`, or null where `/proc/self/exe` cannot be read,
 each leg's `artifact.json` path and the SHA-256 of it and of each attempt
 output file taken after the leg ends, the leg's exit, verdict and wall time on
 the monotonic clock, read at the first pause of at most 20 ms that finds the
-runner exited and both its streams ended, the codegen-unit count the leg's
-`artifact.json` records for its build (`codegen_units`: 16 for a `--release`
-leg, which the runner builds at the loom lane's count, and null for a leg
-whose environment named none), the base streams that held the text, the result, and the
-command that repeats the run from the repository root with both revisions as
-full commit IDs. The base verdict reads the same attempt bytes that the
+runner exited and both its streams ended, the codegen-unit count and the LTO
+setting as the texts that the leg's `artifact.json` records for its build
+(`codegen_units` and `lto`: `"16"` and `"false"` for a `--release` leg, which
+the runner builds at the loom lane's values; each of the two is null by itself
+where that file holds no readable text for it), the base streams that held the
+text, the result, and the command that repeats the run from the repository
+root with both revisions as full commit IDs. The base verdict reads the same attempt bytes that the
 receipt hashes. A refused run writes its receipt with the legs that ran; the
 head leg runs only on a red base. The stderr line `receipt: PATH` names the
 file. The run directory and the file are created exclusively, so an existing
@@ -199,7 +204,11 @@ group or all users can write, where such an entry could appear while the legs
 run; a start with SIGCHLD ignored, under which no child's exit can be read; a
 build directory, or an ancestor of it, that such a user owns or that its group
 or all users can write, where the files the legs build and run could be
-replaced; an invoking directory outside a Git checkout; an unknown revision; a
+replaced; an invoking directory outside a Git checkout; an invoking directory
+at or below the checkout's top where no directory from it up to that top
+holds a `.git` entry and a repository stands above that top, as in a copy of
+the tree inside another checkout, or where Git prints a top level outside that top; an
+unknown revision; a
 head or a named base for which Git prints anything but one full lowercase
 object ID and one line feed, the base's of the head's length, as Git does for
 a negated revision `^REV`;

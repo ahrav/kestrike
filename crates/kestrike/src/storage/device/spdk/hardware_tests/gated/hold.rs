@@ -14,6 +14,7 @@
 //!   caller's that starts in the root area has its line appended ahead of it, and a
 //!   write the inner driver refused has one behind the refusal. The read at a hold is the wrapper's own and
 //!   has no line: the hold's line, or the line of the arming's end, states what came of it.
+//!   An unwind that leaves the read outstanding latches the record before either line.
 //! - LATCH: Behind a line that could not be appended and synced, the wrapper refuses every later submit ahead of
 //!   the inner driver, hands on no write's completion and answers the loss query as lost, so the cache sees no
 //!   write taken and no write completed that the record lacks. The latch is no part of the inner driver's loss
@@ -34,11 +35,13 @@
 //!   reading replays it. The record's writer is the cycle's first tenure, and the cell's tenure records are
 //!   the evidence of which tenure that is: a command begins the record only where no earlier start of the
 //!   run and cycle entered a tenure ([`preceded`]). The cell's owner writes its other records of a start, the
-//!   open, ready, took and end records, only behind that start's tenure record, so one of them that stands
-//!   with no tenure record is of a tenure whose record is gone, and counts as an entered tenure too
-//!   ([`ran`]). With no record behind an earlier entered tenure, that
-//!   tenure's record is lost or was never begun, and the two are not told apart: the command is refused, and
-//!   no reading replays a record whose writer stands behind an earlier entered tenure.
+//!   open, ready, took and end records, an armed gated owner's endings record, its recording disk's four, a
+//!   gated owner's instant, loaded, successor, returned, gated and status records and the fixture owner's hold record
+//!   ([`OWNED`]), only behind that start's tenure record, so one of them that stands with no tenure record is
+//!   of a tenure whose record is gone, and counts as an entered tenure too ([`ran`]). With no record behind an
+//!   earlier entered tenure, that tenure's record is lost or was never begun, and the two are not told apart:
+//!   the command is refused, and no reading replays a record whose writer stands behind an earlier entered
+//!   tenure.
 //! - ONE-HOLD: An armed record ([`Writes::arm`]) holds the first write of its tenure that the record's
 //!   instant names ([`Hold::takes`]), and no other. With that write in hand the wrapper reads the write's
 //!   range through the inner driver into the write's own buffer, so the bytes the range held are known and
@@ -48,20 +51,45 @@
 //!   the range is still with a driver the arming ends ahead of the read, since that write may land behind
 //!   it, and while a landed write's completion is outstanding a later write over its range is refused as
 //!   behind a full queue, ahead of the driver and of any line, so the two images the trip record states
-//!   are the range's content ahead of the held write and that write's own bytes.
-//! - TRIP-BEHIND-HOLD: Once the hold stands the wrapper appends the hold's line, replaces `cell-trip` in one
-//!   synced act ([`Trip`]) and calls the hold's park, in that order. The record is latched from the hold's
+//!   are the range's content ahead of the held write and that write's own bytes. For a landed hold the
+//!   trip record states as well, from that same read at the hold, the digest of each shorter length of
+//!   each piece of the range, at every multiple of a sector below the piece's length
+//!   ([`Trip::prefixes`]): a completed write shorter than the held piece is so held to what the range
+//!   held at the hold, at its own length.
+//! - TRIP-BEHIND-HOLD: Once the hold stands the wrapper appends the hold's line, publishes `cell-trip`
+//!   as a record whose publish is confirmed, and calls the hold's park, in that order. The publish makes
+//!   the entry `cell-trip-pending` durable, its file and its directory's entry, replaces `cell-trip` in
+//!   one synced act ([`Trip`]), and takes the mark away once that act returned: the trip record is
+//!   renamed into place only behind the durable mark, and where the mark is not proven durable no trip
+//!   record is installed. A trip record is taken as a hold's only beside no mark ([`Trip::confirmed`]):
+//!   the start, the owner's admission, the reading and the check refuse one beside the mark, beside
+//!   the mark that a removal moved aside and can still return, or beside a
+//!   mark's name that does not read. No step promotes a trip record that a failed publish left, and the
+//!   wrapper removes no mark but its own. The record is latched from the hold's
 //!   line on: no later command reaches the inner driver and no write's completion is handed on, also behind a
 //!   park that returns, as a case's does. A trip record whose publish fails has no park behind it, and the
 //!   wrapper cuts the entry at its name to no byte and removes the name ([`unpublished`]). Where the removal
 //!   does not return, the entry is not proven gone, and where the cut failed as well the whole record may
-//!   stand at its name, where the next start would take it as the cycle's hold: the command says that
+//!   stand at its name, beside the mark, as it does where the owner ends between the rename and the
+//!   publish's return: the command says, past a deferral of its lines, that
 //!   `cell-trip` must be removed ahead of the next start ([`STRANDED`]), and its tenure ends as a failure by
 //!   the record's latch. A read at the hold that the driver refuses or fails, an earlier
-//!   write over the held range that a driver still holds, a held write the
-//!   driver refuses, a completion that states no whole transfer, a stop of the driver ahead of that completion
-//!   and a later submit under the held write's token, which only a submit that unwound leaves free, end the
+//!   write over the held range that a driver still holds,
+//!   a driver lost by the completion of that read or of the held write, a held write the
+//!   driver refuses, a completion that states no whole transfer and a stop of the driver ahead of that
+//!   completion end the
 //!   arming behind a line of the record, with no trip record: the tenure runs on as one that holds nothing.
+//!   A later submit under the held write's token, which only a submit that unwound leaves free, ends the
+//!   arming behind its line as well, and then latches the record.
+//!   A command submitted under the token of a write whose `passed` entry still stands latches the record
+//!   ([`HoldAt::reused`]): that entry is of a write whose submit unwound, which the driver may hold (I10)
+//!   and whose line the record keeps with no terminal, so a replay still admits that write's bytes at its
+//!   pieces. The wrapper refuses the command ahead of the device, and the tenure ends as a failure by the
+//!   record's latch. A write whose submit unwound and whose token is not submitted again keeps its
+//!   entry: where the driver took it and later gives its completion, the wrapper states that completion
+//!   and hands it on, and the write's line has its terminal; a submit under the token behind that is
+//!   an ordinary one. The completion of the hold's own landed write is the exception: it is withheld
+//!   there, as at any landing, and the hold stands.
 //!   A write's submit that unwinds in the driver ahead of the hold's write voids the arming: the driver may
 //!   hold that write, the hold's count of the writes ahead of its own cannot place it, and the write the
 //!   hold would take then passes on behind the arming's line.
@@ -77,24 +105,30 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 
 use super::super::cell::cap::Capped;
-use super::super::cell::commands::told;
-use super::super::cell::exercise::{entered, ordinals, record_name};
+use super::super::cell::commands::{LIFECYCLE, told};
+use super::super::cell::exercise::{
+    OWNED, OWNER_LOCK, SCAN_ENTRIES, budgeted, entered, ordinals, record_name,
+};
 use super::super::cell::inputs::Base;
 use super::super::cell::ledger;
 use super::super::cell::owner::{CellRig, Refused};
 use super::super::cell::rules::Composition;
+use super::super::cell::said;
 use super::super::cell::state;
-use super::super::cell::tools::sha256_of;
+use super::super::cell::tools::{hex, sha256_of};
 use super::super::cell::units::digest_formed;
 use super::instant::Instant;
-use super::owner::{Gated, Inside, Tenured};
+use super::owner::{Admitting, Attacher, Gated, Inside, Restarting, Stored, Tenured};
 use super::reading::{Attached, Owed};
-use crate::bind::FreshRecords;
+use crate::bind::{DeviceKind, FreshRecords};
 use crate::failover::evidence::Pair;
 use crate::failover::records::{
     ACTIVATION_UNIT, FIRST_SLOT_UNIT, Layout, MAX_ROOT_UNIT, ROOT_UNITS,
 };
+use crate::net::ownership::Shard;
 use crate::storage::device::{BlockWrite, ReadShare};
+use crate::storage::record::{Crc32c, HeaderMismatch, framing};
+use crate::storage::recovery::delta::{self, Block, BlockHole, Cause, Record};
 use crate::storage::{
     AttachFacts, AttachedIdentity, Boundary, Classification, CommandToken, Completion,
     CompletionSink, DeviceGeometry, DeviceRange, DeviceStatus, Disk, DmaRange, Fenced, IO_UNIT,
@@ -229,17 +263,13 @@ impl Header {
     }
 }
 
-/// `preceded` is the lowest start below `ordinal` that entered a tenure of `base`'s run and cycle, by the
-/// cell's owner records in `dir` ([`ran`]), or `None` where no start below it did. The cell's owner
-/// publishes its tenure record ahead of its first device step, so a start that left none of an owner's
-/// records passed no write to the device, and the lowest start that left one is the cycle's first tenure.
-/// The records are the cell's own: this reads them and writes no entry of its own.
+/// `tenures` lists, from the lowest, the starts below `ordinal` whose owner entered a tenure, by the names of the
+/// cell's owner records in `dir`: the tenure record and those of [`OWNED`].
 ///
 /// # Errors
 ///
-/// The reason, where the directory's owner records do not list, and as [`ran`] for a start below
-/// `ordinal`: such an entry states a tenure this cycle cannot place.
-pub(crate) fn preceded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<u64>, String> {
+/// The reason, where the directory's owner records do not list.
+pub(super) fn tenures(dir: &Path, ordinal: u64) -> Result<Vec<u64>, String> {
     let mut below = Vec::new();
     for kind in ["tenure"].into_iter().chain(OWNED) {
         let listed = ordinals(dir, kind);
@@ -248,23 +278,60 @@ pub(crate) fn preceded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<u
     }
     below.sort_unstable();
     below.dedup();
-    for start in below {
-        if ran(dir, start, base)? {
-            return Ok(Some(start));
+    Ok(below)
+}
+
+/// `preceded` is the lowest start below `ordinal` that entered a tenure of `base`'s run and cycle, by the
+/// cell's owner records in `dir` ([`tenures`]), or `None` where no start below it did. The cell's owner
+/// publishes its tenure record ahead of its first device step, so a start that left none of an owner's
+/// records passed no write to the device, and the lowest start that left one is the cycle's first tenure.
+/// The records are the cell's own: this reads them and writes no entry of its own.
+///
+/// # Errors
+///
+/// The reason, as [`tenures`] and [`lowest`].
+pub(crate) fn preceded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<u64>, String> {
+    lowest(dir, base, &tenures(dir, ordinal)?)
+}
+
+/// `lowest` is the first of the starts `listed`, which [`tenures`] named. The listing saw a record that only an
+/// entered owner writes, so the start counts, also where that entry has left its name since.
+///
+/// # Errors
+///
+/// The reason, where the tenure record of that start does not read or is not the run's and cycle's: such an entry
+/// states a tenure this cycle cannot place.
+pub(super) fn lowest(dir: &Path, base: &Base, listed: &[u64]) -> Result<Option<u64>, String> {
+    let Some(&first) = listed.first() else {
+        return Ok(None);
+    };
+    entered(dir, first, base)?;
+    Ok(Some(first))
+}
+
+/// `left` is the name of the first record of [`OWNED`] at which an entry stands in `dir` for the start
+/// `ordinal`, or `None` where none stands. It looks each name up and opens no entry, so an entry of any
+/// type counts, whatever it holds.
+///
+/// # Errors
+///
+/// The reason, where the lookup of one of the names fails for another cause than that no entry stands.
+pub(crate) fn left(dir: &Path, ordinal: u64) -> Result<Option<String>, String> {
+    for kind in OWNED {
+        let name = record_name(kind, ordinal);
+        match std::fs::symlink_metadata(dir.join(&name)) {
+            Ok(_) => return Ok(Some(name)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{name}: {:?}", error.kind())),
         }
     }
     Ok(None)
 }
 
-/// The kinds of the records that the cell's owner of a start writes behind that start's tenure record, and
-/// that no other command of the cell writes: the open record, accepted or refused; the ready record, behind
-/// an accepted open; the took record, once the owner holds the device; and the end record, behind the
-/// tenure's return.
-const OWNED: [&str; 4] = ["open", "ready", "took", "end"];
-
 /// `ran` is whether an owner of the start `ordinal` entered a tenure of `base`'s run and cycle, by the
 /// cell's records in `dir`: the start's tenure record stands, or, with no tenure record, an entry stands at
-/// the name of one of the records that only an owner that entered its tenure writes ([`OWNED`]). The cell's
+/// the name of one of the records of [`OWNED`], which only an owner that entered its tenure writes: a gated
+/// owner, the record of its last status among its own, or, for the hold record, the fixture owner. The cell's
 /// owner publishes its tenure record first, under the owner lock, and each of those records behind it, so
 /// such an entry with no tenure record is what stands of a tenure whose own record is gone: the device may
 /// hold that tenure's writes as it may behind a tenure record. An entry of any kind at such a name counts,
@@ -272,21 +339,9 @@ const OWNED: [&str; 4] = ["open", "ready", "took", "end"];
 ///
 /// # Errors
 ///
-/// The reason, where the tenure record does not read or is not the run's and cycle's, and where the lookup
-/// of one of the other names fails for another cause than that no entry stands.
+/// The reason, where the tenure record does not read or is not the run's and cycle's, and as [`left`].
 pub(crate) fn ran(dir: &Path, ordinal: u64, base: &Base) -> Result<bool, String> {
-    if entered(dir, ordinal, base)? {
-        return Ok(true);
-    }
-    for kind in OWNED {
-        let name = record_name(kind, ordinal);
-        match std::fs::symlink_metadata(dir.join(&name)) {
-            Ok(_) => return Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("{name}: {:?}", error.kind())),
-        }
-    }
-    Ok(false)
+    Ok(entered(dir, ordinal, base)? || left(dir, ordinal)?.is_some())
 }
 
 /// `standing` returns the header of the writes record in `dir`, or `None` where no entry stands at its name. It
@@ -306,6 +361,18 @@ pub(crate) fn standing(dir: &Path) -> Result<Option<Header>, String> {
     Header::of(&bytes)
         .map(Some)
         .ok_or_else(|| format!("{WRITES} opens with no header of the record"))
+}
+
+pub(crate) fn pointing(dir: &Path) -> Result<Option<bool>, String> {
+    let read = state::read_bounded(dir, WRITES, HEADER_LIMIT - 1)
+        .map_err(|error| format!("{WRITES} does not read: {:?}", error.kind()))?;
+    let second = read.as_deref().and_then(|bytes| {
+        let mut lines = bytes.split_inclusive(|byte| *byte == b'\n').skip(1);
+        lines.next()?.strip_suffix(b"\n")
+    });
+    let armed = second.and_then(|line| serde_json::from_slice::<Value>(line).ok());
+    let armed = armed.as_ref().and_then(super::reading::armed_by);
+    Ok(armed.map(|(_, _, behind)| behind))
 }
 
 /// `created_by` holds the writes record that stands in `dir` to the start `writer`: its header states that
@@ -333,6 +400,7 @@ pub(crate) enum Armed {
     /// No writes record stands: the tenure of this start is the cycle's first under the instant, and records,
     /// where the command's admission finds no earlier start that entered a tenure ([`preceded`]).
     First(Instant),
+    Pointed(Instant),
     /// The cycle's writes record stands, written by the start of this ordinal: a later tenure of the cycle,
     /// which runs unrecorded.
     Later(Instant, u64),
@@ -342,7 +410,9 @@ impl Armed {
     pub(crate) fn instant(self) -> Option<Instant> {
         match self {
             Self::Nothing => None,
-            Self::First(instant) | Self::Later(instant, _) => Some(instant),
+            Self::First(instant) | Self::Pointed(instant) | Self::Later(instant, _) => {
+                Some(instant)
+            }
         }
     }
 }
@@ -355,7 +425,8 @@ impl Armed {
 /// # Errors
 ///
 /// The reason, as [`standing`] and for a record of another run or cycle or of another instant than `named`;
-/// as [`Trip::standing`], for a trip record that stands beside no writes record, and for one of another
+/// as [`Trip::standing`], a trip record beside the mark of a pending publish among it, for a trip record
+/// that stands beside no writes record, and for one of another
 /// tenure than the writes record's header states, by its run, cycle, start, start record and instant.
 pub(crate) fn armed(
     named: Option<Instant>,
@@ -404,6 +475,16 @@ struct Filed {
     len: u64,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// `SYNCING` is a case's hook at the syncs of a writes record's file. Where a case planted it on this
+    /// thread, it runs ahead of the `sync_data` of [`Filed::sync`], which [`Writes::begin`] reaches for the
+    /// header's line feed and [`Writes::line`] behind each line it appends to a record that `begin` created.
+    /// The header's own `sync_all` and the directory's sync do not pass it. The planted closure must not
+    /// itself reach [`Filed::sync`]: the hook is borrowed while it runs.
+    pub(crate) static SYNCING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+}
+
 impl Journal for Filed {
     /// An append first holds the record's name to this file, alone and at the length its appends left, so a
     /// record that was moved, unlinked, linked again or resized since its last line takes no further line. The
@@ -422,6 +503,12 @@ impl Journal for Filed {
     }
 
     fn sync(&mut self) -> io::Result<()> {
+        #[cfg(test)]
+        SYNCING.with(|planted| {
+            if let Some(stall) = planted.borrow_mut().as_mut() {
+                stall();
+            }
+        });
         self.file.sync_data()
     }
 }
@@ -442,12 +529,14 @@ pub(crate) struct Writes {
     of: Option<(PathBuf, Header)>,
     /// The hold the record arms, until its arming ends or its hold stands.
     hold: Option<Box<Hold>>,
-    /// Whether a hold stands: the trip record was replaced. It is set ahead of the park's call.
+    /// Whether a hold stands: the trip record's publish returned and the mark of that publish came
+    /// away. It is set ahead of the park's call.
     parked: bool,
     /// The writes a driver of the tenure was handed whose end no wrapper has seen, by number, start and
     /// length: a write leaves the list at its refusal, once its completion is handed on, at a proven stop
     /// of its driver and where its token is submitted again.
     flying: Vec<(u64, u64, u32)>,
+    pointed: bool,
 }
 
 /// Whether two device ranges, each a start and a length in bytes, share a byte.
@@ -511,7 +600,12 @@ impl Writes {
             hold: None,
             parked: false,
             flying: Vec::new(),
+            pointed: false,
         }
+    }
+
+    pub(crate) fn pointed(&mut self) {
+        self.pointed = true;
     }
 
     /// `arm` arms the hold of the record's instant for the tenure, whose regions `layout` states, and
@@ -539,15 +633,43 @@ impl Writes {
             first_root: None,
             filled: None,
             landing: None,
+            behind: self.pointed.then(Behind::default),
             turn: Box::new(std::hint::spin_loop),
             park,
         }));
         self.hold.as_deref_mut()
     }
 
-    /// Whether a hold of the record stands: its trip record was replaced, which a park that returns shows.
+    /// Whether a hold of the record stands: its trip record's publish returned and the mark of that
+    /// publish came away, which a park that returns shows.
     pub(crate) fn parked(&self) -> bool {
         self.parked
+    }
+
+    /// `regioned` appends and syncs the line that states the regions the record's hold was armed by:
+    /// the hold's instant, the first byte of the delta region and the first byte of the payload, as
+    /// [`regions`] gave them for the layout of the arming ([`Writes::arm`]). The command that armed the
+    /// hold calls it once, behind the arming and ahead of the tenure's first driver, so the line is the
+    /// record's first behind its header and stands ahead of the first attach's line. A replay holds the
+    /// hold to the write its state names by these two bytes ([`refuted`]), and takes no record of a hold
+    /// that lacks the line: the record states the regions itself, bound to its tenure by its header,
+    /// and no reader sizes them again from its own words. It returns whether the line is on stable
+    /// storage. A line that does not sync latches the record, as any line does, so no write of the
+    /// tenure passes on behind an arming the record does not state; a record that arms no hold states
+    /// nothing and returns `false`.
+    pub(crate) fn regioned(&mut self) -> bool {
+        let Some(hold) = self.hold.as_deref() else {
+            return false;
+        };
+        let mut armed = json!({
+            "instant": hold.of.instant.name(),
+            "delta": hold.delta,
+            "payload": hold.payload,
+        });
+        if hold.behind.is_some() {
+            armed["behind"] = PUBLICATION.into();
+        }
+        self.line(&json!({ "armed": armed }))
     }
 
     /// `laid` holds the hold's regions to `layout`, the layout of the volume record that the tenure's
@@ -617,6 +739,7 @@ fn status(status: DeviceStatus) -> Value {
     match status {
         DeviceStatus::Nvme(raw) => json!({ "nvme": raw }),
         DeviceStatus::Kernel(result) => json!({ "kernel": result }),
+        DeviceStatus::Unsent => json!({ "unsent": true }),
     }
 }
 
@@ -632,9 +755,18 @@ const RANGE_HELD: SubmitRefusal = SubmitRefusal {
     code: None,
 };
 
+const UNLISTED: SubmitRefusal = SubmitRefusal {
+    reason: RefusalReason::Unsupported,
+    code: None,
+};
+
 /// Why an arming is void behind a write's submit that unwound in the driver, as the arming's `unheld`
 /// line states it.
 const UNWOUND: &str = "the submit of an earlier write unwound, and the driver may hold that write";
+
+/// If the driver loses its device while the read at the hold is outstanding, the owner reports `LOST` and the
+/// held write's submit unwinds with `LOST` as the payload.
+const LOST: &str = "the driver lost its device with the read at the hold outstanding";
 
 /// One write the wrapper passed on whose completion it has not handed to its caller.
 #[derive(Debug, Clone, Copy)]
@@ -655,7 +787,18 @@ struct Probe {
 /// The name of the trip record in the state directory.
 pub(crate) const TRIP: &str = "cell-trip";
 /// The form of the trip record.
-const TRIP_FORM: u64 = 1;
+const TRIP_FORM: u64 = 2;
+/// Device commands address whole sectors ([`DeviceRange::new`]).
+pub(crate) const SHORTEST_PIECE: usize = crate::storage::SECTOR;
+
+/// For a landed hold, `sha256` covers the first `len` bytes read at the hold from the piece that begins
+/// `offset` bytes into the held range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Prefix {
+    pub(crate) offset: u64,
+    pub(crate) len: u32,
+    pub(crate) sha256: String,
+}
 
 /// The trip record: the one line that states a hold that stands. It names the tenure as the header of that
 /// tenure's writes record does, so a reader holds the two records to each other by their members.
@@ -671,13 +814,79 @@ pub(crate) struct Trip {
     /// driver gave them, and one for each piece of the write's own bytes.
     pub(crate) old: Vec<String>,
     pub(crate) new: Vec<String>,
+    /// For a landed hold, `prefixes` stores a digest for each shorter prefix of each piece read at the
+    /// hold. For a kept hold, `prefixes` stays empty because the medium retains the range's contents.
+    pub(crate) prefixes: Vec<Prefix>,
+    pub(crate) removed: Vec<Removed>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Removed {
+    pub(crate) key: String,
+    pub(crate) version: u64,
+}
+
+fn removes(instant: Instant) -> bool {
+    matches!(
+        instant,
+        Instant::InvalidationWrite | Instant::InvalidationLanded
+    )
+}
+
+fn removals(unit: &[u8]) -> Vec<Removed> {
+    let Some((key, session, ..)) = framing(unit) else {
+        return Vec::new();
+    };
+    let named = u32::from_be_bytes([key[8], key[9], key[10], key[11]]);
+    let Some(shard) = Shard::new(named) else {
+        return Vec::new();
+    };
+    let write = match key {
+        key if key == delta::key(shard) => BlockWrite::Atomic,
+        key if key == delta::sectored_key(shard) => BlockWrite::Sealed,
+        _ => return Vec::new(),
+    };
+    let crc = Crc32c::detect();
+    let block = |lsn| Block {
+        shard,
+        session,
+        lsn,
+    };
+    let (mut first, mut again) = (unit.to_vec(), unit.to_vec());
+    let parts = match delta::open(crc, write, block(0), session, &mut first, Vec::new()) {
+        Ok(parts) => parts,
+        Err(BlockHole::Header(HeaderMismatch::Allocation { found, .. })) => {
+            let Ok(parts) = delta::open(crc, write, block(found), session, &mut again, Vec::new())
+            else {
+                return Vec::new();
+            };
+            parts
+        }
+        Err(_) => return Vec::new(),
+    };
+    let removed = |(head, body): &delta::Part<'_>| match Record::decode(head.kind, body)? {
+        Record::Remove {
+            identity,
+            cause: Cause::Invalidate,
+        } => Some(Removed {
+            key: hex(&identity.key),
+            version: identity.version,
+        }),
+        _ => None,
+    };
+    parts.iter().filter_map(removed).collect()
 }
 
 impl Trip {
     pub(crate) fn line(&self) -> String {
         let (authority, coverage) = Composition::Cache { named: None }.words();
         let of = &self.of;
-        let value = json!({
+        let prefix = |prefix: &Prefix| {
+            let (offset, len) = (prefix.offset, prefix.len);
+            json!({ "offset": offset, "len": len, "sha256": prefix.sha256 })
+        };
+        let prefixes: Vec<Value> = self.prefixes.iter().map(prefix).collect();
+        let mut value = json!({
             "record": TRIP,
             "form": TRIP_FORM,
             "run": of.run,
@@ -692,8 +901,36 @@ impl Trip {
             "len": self.len,
             "old": self.old,
             "new": self.new,
+            "prefixes": prefixes,
         });
+        if removes(of.instant) {
+            let removed =
+                |removed: &Removed| json!({ "key": removed.key, "version": removed.version });
+            value["removed"] = self.removed.iter().map(removed).collect();
+        }
         format!("{value}\n")
+    }
+
+    /// Each `(offset, len)` identifies a piece prefix recorded for a landed hold of `held` bytes. Each
+    /// piece contributes one prefix for each positive multiple of [`SHORTEST_PIECE`] strictly below its
+    /// length. `places` orders prefixes by increasing `offset`, then by increasing `len`.
+    fn places(held: usize) -> impl Iterator<Item = (usize, usize)> {
+        (0..held).step_by(PIECE).flat_map(move |offset| {
+            let piece = (held - offset).min(PIECE);
+            let shorter = (SHORTEST_PIECE..piece).step_by(SHORTEST_PIECE);
+            shorter.map(move |len| (offset, len))
+        })
+    }
+
+    /// `bytes` must contain the held range as read at the hold. `prefixes` returns one [`Prefix`] for each
+    /// place of [`Trip::places`], in that order.
+    pub(crate) fn prefixes(bytes: &[u8]) -> Vec<Prefix> {
+        let digest = |(offset, len): (usize, usize)| Prefix {
+            offset: offset as u64,
+            len: len as u32,
+            sha256: sha256_of(&bytes[offset..offset + len]),
+        };
+        Self::places(bytes.len()).map(digest).collect()
     }
 
     /// `parse` reads a trip record's line, with its line feed: `None` for a line that is not, byte for byte,
@@ -702,6 +939,9 @@ impl Trip {
     /// sector, a length of no byte, an end past the last byte a start can state), a range that is not
     /// the shape of its state's write ([`shaped`]), lists that are not one digest for each piece of the
     /// range, and a `kept` that is not its instant's.
+    /// A landed hold's `prefixes` must match [`Trip::places`] for the range's length, entry for entry,
+    /// each with a formed digest. A kept hold requires an empty `prefixes` list. The line's `form` must
+    /// match the value emitted by [`Trip::line`] because `parse` requires a byte-for-byte round trip.
     pub(crate) fn parse(line: &str) -> Option<Self> {
         let value: Value = serde_json::from_str(line.strip_suffix('\n')?).ok()?;
         let digests = |member: &Value| -> Option<Vec<String>> {
@@ -709,21 +949,55 @@ impl Trip {
             let text = |digest: &Value| Some(digest.as_str().filter(formed)?.to_owned());
             member.as_array()?.iter().map(text).collect()
         };
+        let prefix = |entry: &Value| -> Option<Prefix> {
+            let entry = entry.as_object().filter(|entry| entry.len() == 3)?;
+            let sha256 = entry.get("sha256")?.as_str()?;
+            Some(Prefix {
+                offset: entry.get("offset")?.as_u64()?,
+                len: u32::try_from(entry.get("len")?.as_u64()?).ok()?,
+                sha256: digest_formed(sha256).then(|| sha256.to_owned())?,
+            })
+        };
+        let prefixes = value["prefixes"].as_array()?.iter().map(prefix);
+        let removed = |entry: &Value| -> Option<Removed> {
+            let entry = entry.as_object().filter(|entry| entry.len() == 2)?;
+            let key = entry.get("key")?.as_str()?;
+            Some(Removed {
+                key: digest_formed(key).then(|| key.to_owned())?,
+                version: entry.get("version")?.as_u64()?,
+            })
+        };
+        let of = Header::stated(&value)?;
+        let removed = match removes(of.instant) {
+            true => {
+                (value["removed"].as_array()?.iter().map(removed)).collect::<Option<Vec<_>>>()?
+            }
+            false => Vec::new(),
+        };
         let trip = Self {
-            of: Header::stated(&value)?,
+            of,
             kept: value["kept"].as_bool()?,
             start: value["start"].as_u64()?,
             len: u32::try_from(value["len"].as_u64()?).ok()?,
             old: digests(&value["old"])?,
             new: digests(&value["new"])?,
+            prefixes: prefixes.collect::<Option<_>>()?,
+            removed,
         };
         let pieces = (trip.len as usize).div_ceil(PIECE);
         let whole = trip.len > 0 && (trip.old.len(), trip.new.len()) == (pieces, pieces);
+        let whole = whole && trip.removed.is_empty() != removes(trip.of.instant);
         // The range is one a device command names, of the shape of the state's write.
         let ranged = DeviceRange::new(trip.start, trip.len).is_ok();
         let whole = whole && ranged && shaped(trip.of.instant, (trip.start, trip.len));
         // Whether a write is kept is its instant's: a record that states the other is none of the wrapper's.
         let whole = whole && trip.kept == trip.of.instant.keeps();
+        // The wrapper records the prefixes of a landed hold's whole range, in the order of
+        // `Trip::places`, and records an empty `prefixes` list for a kept hold.
+        let due = Self::places(if trip.kept { 0 } else { trip.len as usize });
+        let due = due.map(|(offset, len)| (offset as u64, len as u32));
+        let stated = (trip.prefixes.iter()).map(|prefix| (prefix.offset, prefix.len));
+        let whole = whole && stated.eq(due);
         (whole && trip.line() == line).then_some(trip)
     }
 
@@ -755,14 +1029,303 @@ impl Trip {
         found?.map(stated).transpose()
     }
 
-    /// `standing` is the trip record of `dir`, or `None` where no entry stands at its name.
+    /// `standing` is the trip record of `dir` as a reader takes it, or `None` where no entry stands at
+    /// its name: the record one look at its name gives ([`Trip::found`]), held to the mark of a pending
+    /// publish ([`Trip::confirmed`]).
     ///
     /// # Errors
     ///
-    /// The reason, for an entry that does not read and for one that is no trip record's line.
+    /// The reason, for an entry that does not read, for one that is no trip record's line, and for a
+    /// trip record whose publish is not confirmed.
     pub(crate) fn standing(dir: &Path) -> Result<Option<Self>, String> {
-        Self::stated(Self::found(dir))
+        Self::confirmed(dir, Self::found(dir))
     }
+
+    /// `confirmed` is the trip record that `found`, one look at the record's name in `dir`, gave
+    /// ([`Trip::stated`]), taken only as a record whose publish is confirmed: no entry stands at the
+    /// name of the pending mark ([`PENDING`]), and none is that mark moved aside. The wrapper makes
+    /// the mark durable ahead of the trip
+    /// record's rename and takes it away only behind a publish that returned, so a trip record beside
+    /// it is one whose publish failed, was cut by the owner's end, or is still under way: it is no
+    /// proof of a hold that stands, and the start, the owner's admission, the reading and the check
+    /// each refuse it here. The mark is looked for behind the look that gave `found`: a trip record
+    /// that stood at that look, beside no mark now, is one whose publish returned in between. An owner
+    /// that ends inside the mark's removal, behind the unlink of the mark, leaves
+    /// such a record with no call of the park behind it; the device stands as the hold left it.
+    ///
+    /// The record is taken where three looks agree, in this order: no entry stands at the mark's
+    /// name; no entry of `dir` is the mark moved aside ([`moved_aside`]); and again no entry stands
+    /// at the mark's name. The cell's removal of the mark renames it aside ahead of its comparison,
+    /// and returns an entry to the mark's name where that comparison fails, so the mark's name is
+    /// empty from that rename until the entry is unlinked aside or returned. A reader that saw the
+    /// name empty and no entry aside looked behind the unlink, where nothing can be returned, or
+    /// behind the return, where the name holds an entry again and the third look refuses. So no
+    /// reader takes a trip record while a removal of its mark can still return the mark, and an
+    /// owner that sees an entry at the mark's name behind a removal that failed withdraws a record
+    /// that no reader took ([`unmarked`]).
+    /// A mark left aside, by an owner that ended inside its removal or by a removal whose unlink
+    /// failed, holds the record out of every reader until that entry is taken away.
+    ///
+    /// # Errors
+    ///
+    /// The reason, as [`Trip::stated`], and for a trip record beside an entry at the mark's name,
+    /// beside the mark moved aside, beside a name or a directory that does not read, or in a
+    /// directory of more entries than the cell's scans admit ([`moved_aside`]): a publish
+    /// that is not shown as confirmed is taken as pending.
+    pub(crate) fn confirmed(
+        dir: &Path,
+        found: Result<Option<(String, Option<Self>)>, String>,
+    ) -> Result<Option<Self>, String> {
+        let Some(trip) = Self::stated(found)? else {
+            return Ok(None);
+        };
+        let unmarked = || match pending(dir) {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(format!(
+                "{TRIP} stands beside {PENDING}: its publish is not confirmed, and it is no record \
+                 of a hold that stands"
+            )),
+            Err(why) => Err(format!(
+                "{TRIP} stands and the name of {PENDING} does not read ({why}): its publish is not \
+                 shown as confirmed"
+            )),
+        };
+        unmarked()?;
+        match moved_aside(dir) {
+            Ok(None) => {}
+            Ok(Some(entry)) => {
+                return Err(format!(
+                    "{TRIP} stands beside {entry}, the entry of {PENDING} that a removal moved \
+                     aside and can still return: its publish is not confirmed, and it is no \
+                     record of a hold that stands"
+                ));
+            }
+            Err(why) => {
+                return Err(format!(
+                    "{TRIP} stands and the state directory does not list whole ({why}), so no \
+                     entry of {PENDING} moved aside is ruled out: its publish is not shown as \
+                     confirmed"
+                ));
+            }
+        }
+        unmarked()?;
+        Ok(Some(trip))
+    }
+}
+
+/// The name of the entry that marks a trip record's publish as pending in the state directory. It
+/// stands from ahead of the trip record's rename until the publish has returned, and behind a publish
+/// that failed or that the owner's end cut: a trip record beside it is none a reader takes
+/// ([`Trip::confirmed`]). A wipe removes it with every entry of the directory.
+pub(crate) const PENDING: &str = "cell-trip-pending";
+
+/// The end of the name that the cell's removal gives the mark while it holds it aside,
+/// `cell-trip-pending.<pid>.aside`, behind the mark's name, a point and the removing process's id. The
+/// cell names no such entry for its callers, so the end is stated here, and a case holds it to the
+/// name the removal makes.
+const ASIDE: &str = ".aside";
+
+/// `moved_aside` is the name of an entry of `dir` that is the pending mark moved aside by a removal
+/// of any process ([`ASIDE`]), or `None` where a whole listing of `dir` holds none. The whole name of
+/// the mark is matched ahead of the point, so the trip record's own entry moved aside is none.
+///
+/// The listing is counted as the cell counts a scan of the state directory: the directory's two lock
+/// files are left out, and the walk ends with the quota's error at the first counted entry past
+/// [`SCAN_ENTRIES`] ([`budgeted`]). So the look reads no more of a directory than a scan of the cell
+/// does. The cell's own filter of the lock files is private to its file, and no file of the cell
+/// changes here, so the filter is restated from the two names the cell gives.
+///
+/// # Errors
+///
+/// The kind of the error, where the directory does not list, an entry does not read, or the
+/// directory holds more counted entries than the cell's scans admit (`QuotaExceeded`). A listing that
+/// was cut is none that shows no mark.
+fn moved_aside(dir: &Path) -> Result<Option<String>, String> {
+    let kind = |error: io::Error| format!("{:?}", error.kind());
+    let locks = [LIFECYCLE, OWNER_LOCK];
+    let counted = std::fs::read_dir(dir).map_err(kind)?.filter(|entry| {
+        let lock = |entry: &std::fs::DirEntry| locks.iter().any(|lock| entry.file_name() == *lock);
+        !entry.as_ref().is_ok_and(lock)
+    });
+    for entry in budgeted(counted, SCAN_ENTRIES) {
+        let name = entry.map_err(kind)?.file_name();
+        let pid = name.to_str().and_then(|name| {
+            let behind = name.strip_prefix(PENDING)?.strip_prefix('.')?;
+            behind.strip_suffix(ASIDE)
+        });
+        if pid.is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit())) {
+            return Ok(name.to_str().map(str::to_owned));
+        }
+    }
+    Ok(None)
+}
+
+/// `pending` is whether an entry stands at the name of the pending mark in `dir`, of any kind and
+/// whatever its bytes: the wrapper's own mark, and any other entry there, which no reader can tell from
+/// one.
+///
+/// # Errors
+///
+/// The kind of the error, where the look at the name fails for another cause than that no entry stands.
+pub(crate) fn pending(dir: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(dir.join(PENDING)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("{:?}", error.kind())),
+    }
+}
+
+/// `marked` makes the mark of a pending publish durable in `dir` for the trip record of the tenure
+/// `of`, the file and the directory's entry, and returns whether it stands there as this process's own.
+/// The entry states the tenure as the trip record does, and is installed only where no entry stands at
+/// its name: an entry another writer left there stays as it stands, and the trip record is then not
+/// published. Where the install does not return, the mark may stand or not, and the trip record is not
+/// published either: the caller renames a trip record into place only behind a mark that is proven
+/// durable.
+fn marked(dir: &Path, of: &Header) -> bool {
+    let value = json!({
+        "record": PENDING,
+        "run": of.run,
+        "cycle": of.cycle,
+        "ordinal": of.ordinal,
+        "started": of.started,
+        "instant": of.instant.name(),
+    });
+    match state::lodged_held(dir, PENDING, format!("{value}\n").as_bytes()) {
+        Ok(true) => true,
+        Ok(false) => {
+            told(format_args!(
+                "{TRIP} is not published: an entry stands at the name of {PENDING}, which marks a \
+                 publish as pending, and stays; the owner does not park"
+            ));
+            false
+        }
+        Err(state::Unlodged { error, .. }) => {
+            told(format_args!(
+                "{TRIP} is not published: {PENDING}, which marks its publish as pending, is not \
+                 proven durable: {:?}; the owner does not park",
+                error.kind()
+            ));
+            false
+        }
+    }
+}
+
+/// `unmarked` takes the mark of a pending publish away from `dir`, behind a publish of the trip record
+/// that returned, and returns whether the owner parks behind that record. It removes the entry only
+/// where it is the file [`marked`] installed in this process. Behind a removal that returned, by the
+/// directory's sync, the owner parks.
+///
+/// Behind a removal that did not return it looks at the mark's name, the first fact a reader takes a
+/// trip record by ([`Trip::confirmed`]): the cell's removal moves the entry from its name ahead of the
+/// steps that can fail. Where an entry stands there, the owner does not park: the entry holds the
+/// record out of every reader, and the caller withdraws the record ([`withdrawn`]). No reader took the
+/// record while that removal held the mark aside, ahead of the entry's return to the name: a reader
+/// refuses a trip record beside the mark moved aside. Where no entry is seen there,
+/// or the look fails, a reader may take the record, so the owner parks behind it: a record that a
+/// reader takes has a park behind it, and an owner that does not park leaves an entry at the mark's
+/// name. Where the removal's unlink left the mark aside, the owner has parked and a reader refuses the
+/// record until that entry is taken away.
+/// A removal that the directory's sync did not confirm may be undone by a power loss: the trip record
+/// then stands beside its mark again, and every reader refuses it.
+/// Either way the owner says at once, past a deferral of its lines, which of the two it found: where it
+/// parks, here; where it does not, behind the withdrawal ([`withdrawn`]).
+fn unmarked(dir: &Path) -> bool {
+    let Err(error) = state::remove_own(dir, PENDING) else {
+        return true;
+    };
+    let kind = error.kind();
+    match pending(dir) {
+        Ok(true) => {
+            told(format_args!(
+                "{PENDING} did not come away behind the publish of {TRIP}: {kind:?}; an entry stands \
+                 at the mark's name, so the owner does not park"
+            ));
+            false
+        }
+        seen => {
+            said::written(&format_args!(
+                "cell: {TRIP} is published and the removal of {PENDING} did not return: {kind:?}; \
+                 no entry is seen at the mark's name ({seen:?}), so a reader may take the trip \
+                 record and the owner parks behind it"
+            ));
+            true
+        }
+    }
+}
+
+/// `published` is the file that a publish of the trip record just installed at the record's name in
+/// `dir`, held open from behind the publish's return: the withdrawal of that record acts on this file
+/// alone ([`withdrawn`]). It opens the entry through its name, creating nothing, following no link and
+/// waiting on no pipe.
+///
+/// # Errors
+///
+/// The open's error. An entry that took the name between the publish's return and this open is held
+/// in the published file's place.
+fn published(dir: &Path) -> io::Result<File> {
+    let entry = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir.join(TRIP))?;
+    Ok(entry)
+}
+
+/// `withdrawn` takes the trip record that this hold published out of `dir`, where it can, behind a
+/// publish that returned and a mark whose removal did not return and that still stands at its name
+/// ([`unmarked`]), and then says at once, past a deferral of the owner's lines, what each step gave and
+/// that both entries must be removed ahead of the next start. The owner does not park there, and the
+/// entry at the mark's name holds the record out of every reader whatever these steps give
+/// ([`Trip::confirmed`]). The steps run ahead of the line, so an owner whose error stream is not
+/// drained has withdrawn before it waits on that stream.
+///
+/// It acts on `published` alone, the file its publish installed ([`published`]). It cuts that file to
+/// no byte only while the record's name still holds it, at one link, and removes the name only where
+/// it still holds that file, by the cell's removal of a held file. An entry of another writer at the
+/// record's name stays as it is, and the line says so. A file that was cut and not removed is no trip
+/// record. Both steps are best effort: where neither took effect, the whole record stands beside the
+/// entry at the mark's name, as it may behind a publish that failed.
+fn withdrawn(dir: &Path, published: &io::Result<File>) {
+    let name = dir.join(TRIP);
+    let gave = match published {
+        Err(error) => format!(
+            "the file its publish installed did not open ({:?}), and the entry at the record's name \
+             stays as it is",
+            error.kind()
+        ),
+        Ok(file) => {
+            // Whether the record's name still holds the published file, at one link.
+            let own = match state::installed(&name, file) {
+                Ok(()) => file.metadata().map(|held| held.nlink() == 1),
+                Err(error) if state::replaced(&error) => Ok(false),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(error),
+            };
+            let cut = own.and_then(|own| match own {
+                true => file
+                    .set_len(0)
+                    .and_then(|()| file.sync_all())
+                    .map(|()| true),
+                false => Ok(false),
+            });
+            let removed = state::unlinked(dir, TRIP, file);
+            let other = removed.as_ref().is_err_and(state::replaced);
+            let (cut, removed) = (cut.map_err(|e| e.kind()), removed.map_err(|e| e.kind()));
+            let stays = match other {
+                true => "; the entry at the record's name is another writer's and stays as it is",
+                false => "",
+            };
+            format!(
+                "the cut of the file its publish installed gave {cut:?} and the removal of its \
+                 name {removed:?}{stays}"
+            )
+        }
+    };
+    said::written(&format_args!(
+        "cell: {TRIP} is published and an entry stands at the name of {PENDING} behind a removal \
+         that did not return; the owner does not park and withdraws the trip record: {gave}. \
+         Remove {TRIP} and {PENDING} from the state directory ahead of the next start"
+    ));
 }
 
 /// `unpublished` leaves no trip record behind a publish of one that failed with `error`, where it can,
@@ -778,14 +1341,15 @@ impl Trip {
 /// foreign entry at the staging name or another file behind the rename, that entry stays as it stands.
 ///
 /// A reader that looks between the rename and this removal sees the record: its name alone is no proof
-/// of a synced publish.
+/// of a synced publish, and the mark of the pending publish beside it says so ([`PENDING`]).
 ///
 /// Both steps are best effort, and the answer `false` covers what they can leave. An entry that was cut
 /// and not removed is no trip record. An entry that is not this publish's stays as it stands. Where the
 /// cut and the removal both failed, the whole record this publish wrote may stand at its name, beside
-/// the synced hold's line and with no park behind it, and the next start of the cycle would take it as
-/// the tenure's hold. The caller says for each of them that `cell-trip` must be removed ahead of the next
-/// start ([`STRANDED`]); the state directory holds no entry that says so to a start with no operator.
+/// the synced hold's line and with no park behind it. The mark of the pending publish stands beside
+/// each of them, which the caller takes away only behind a publish that returned, so no start, reading
+/// or check takes such a record as the tenure's hold ([`Trip::confirmed`]). The caller says as well,
+/// for each of them, that `cell-trip` must be removed ahead of the next start ([`STRANDED`]).
 pub(crate) fn unpublished(dir: &Path, error: &io::Error) -> bool {
     let kind = error.kind();
     let foreign = state::replaced(error) || state::foreign_staging(error);
@@ -806,11 +1370,13 @@ pub(crate) fn unpublished(dir: &Path, error: &io::Error) -> bool {
 }
 
 /// What the command says behind a failed publish of a trip record whose entry is not proven gone
-/// ([`unpublished`]), by the record's name.
+/// ([`unpublished`]), by the record's name. The mark of the pending publish stands beside such an
+/// entry, and no reader takes a trip record beside it ([`Trip::confirmed`]).
 pub(crate) const STRANDED: &str = "an entry stands or may stand at the name of cell-trip with no park \
-                                   behind it, and a whole trip record there would be taken as this \
-                                   cycle's hold: remove cell-trip from the state directory ahead of the \
-                                   next start";
+                                   behind it, beside cell-trip-pending, which marks its publish as not \
+                                   confirmed, so the next start, the reading and the check refuse a \
+                                   trip record there: remove cell-trip from the state directory ahead \
+                                   of the next start";
 
 /// `cut` empties the entry at `name` in `dir` to no byte, in place, and syncs it: it opens the entry
 /// through its name, creating nothing and following no link, looks at what it opened, cuts the file to
@@ -864,13 +1430,14 @@ pub(crate) struct Hold {
     /// hold a write the hold's count lacks ([`UNWOUND`]). The write the hold would take passes on behind
     /// an `unheld` line that states the reason.
     void: Option<&'static str>,
-    /// The start of the first write of a root slot's shape that a driver of the tenure took, and the
+    /// The start and length of the first root-slot-shaped write a driver of the tenure took, and the
     /// start of the last payload write one took.
-    first_root: Option<u64>,
+    first_root: Option<(u64, u32)>,
     filled: Option<u64>,
     /// The landed write a driver passed on, by that driver's attach and the write's token, with the trip
     /// record its withheld completion leaves.
     landing: Option<(u64, CommandToken, Trip)>,
+    behind: Option<Behind>,
     /// Runs between two looks for the completion of the read at the hold, with that read outstanding. The
     /// record is latched while it runs: it calls into no driver of the tenure, which would read the
     /// latch as the record's loss.
@@ -895,43 +1462,101 @@ fn shaped(instant: Instant, (start, len): (u64, u32)) -> bool {
         Instant::RootSlotWrite | Instant::RootSlotLanded => {
             len <= MAX_ROOT_UNIT && (start == 0 || start == len)
         }
-        Instant::SuffixWrite | Instant::SuffixLanded => filled && len == unit,
+        Instant::SuffixWrite
+        | Instant::SuffixLanded
+        | Instant::InvalidationWrite
+        | Instant::InvalidationLanded => filled && len == unit,
         Instant::SegmentWrite
         | Instant::SegmentLanded
         | Instant::HeaderWrite
-        | Instant::HeaderLanded => filled,
+        | Instant::HeaderLanded
+        | Instant::CheckpointWrite
+        | Instant::CheckpointLanded => filled,
+    }
+}
+
+/// Whether the write of `range`, its start and its length, lies where the state `instant` names its
+/// write under the regions `delta` and `payload`, the first byte of the delta region and the first
+/// byte of the payload: the part of [`Hold::takes`] that the regions decide, whatever writes stand
+/// ahead. A segment's and a header's write is a payload write, and a suffix block lies inside the
+/// delta region. The activation record's write and a root slot's are told by their shape alone
+/// ([`shaped`]), which no region bounds. A hold takes no write that lies elsewhere, so a record that
+/// states the hold of one is no history of a hold ([`refuted`]).
+pub(crate) fn placed(instant: Instant, (delta, payload): (u64, u64), range: (u64, u32)) -> bool {
+    let (start, end) = (range.0, range.0.saturating_add(u64::from(range.1)));
+    match instant {
+        Instant::ActivationWrite | Instant::RootSlotWrite | Instant::RootSlotLanded => true,
+        Instant::SegmentWrite
+        | Instant::SegmentLanded
+        | Instant::HeaderWrite
+        | Instant::HeaderLanded => start >= payload,
+        Instant::SuffixWrite
+        | Instant::SuffixLanded
+        | Instant::InvalidationWrite
+        | Instant::InvalidationLanded => start >= delta && end <= payload,
+        Instant::CheckpointWrite | Instant::CheckpointLanded => end <= delta,
     }
 }
 
 impl Hold {
+    fn replaying(of: &Header, (delta, payload): (u64, u64), behind: Option<Behind>) -> Self {
+        Self {
+            dir: PathBuf::new(),
+            of: of.clone(),
+            delta,
+            payload,
+            void: None,
+            first_root: None,
+            filled: None,
+            landing: None,
+            behind,
+            turn: Box::new(|| {}),
+            park: Box::new(|| {}),
+        }
+    }
+
     /// `takes` is whether the write of `range`, its start and its length, the tenure's next, is the one
     /// the hold's instant names, by the writes a driver took ahead of it ([`Hold::passed`]) and the shape
     /// of the state's write ([`shaped`]). The activation record is the
     /// write at its unit. `root-slot-write` takes the first write of a root slot's shape. `root-slot-landed`
     /// takes the first write of that shape that starts elsewhere than the first one a driver took,
+    /// and that matches the first root write's width,
     /// which is the other slot's: a first slot's write that the cache submits again at its start, behind
     /// a refusal or a failed completion, is not the second slot's. The segment's take the tenure's first
     /// payload write, which is a later segment of a fill's record, since a fill submits its first buffer
     /// last. The header's take the first payload write that starts below the payload write before it. The
     /// suffix's take the first write of one unit inside the delta region behind a payload write.
+    /// A point's hold ([`Behind`]) requires `Behind::published` to be nonzero before it can take a write.
     fn takes(&self, range: (u64, u32)) -> bool {
         if self.landing.is_some() {
             // A landed write is passed on and the hold waits for its completion: no later write is held.
             return false;
         }
+        if (self.behind.as_ref()).is_some_and(|behind| behind.published == 0) {
+            return false;
+        }
         let (start, end) = (range.0, range.0 + u64::from(range.1));
         let payload = start >= self.payload;
         let (first, filled) = (self.first_root, self.filled);
+        let behind = self.behind.as_ref();
         let named = match self.of.instant {
             Instant::ActivationWrite => true,
             Instant::RootSlotWrite => first.is_none(),
-            Instant::RootSlotLanded => first.is_some_and(|first| first != start),
+            Instant::RootSlotLanded => {
+                first.is_some_and(|(at, width)| at != start && width == range.1)
+            }
             Instant::SegmentWrite | Instant::SegmentLanded => payload && filled.is_none(),
             Instant::HeaderWrite | Instant::HeaderLanded => {
                 payload && filled.is_some_and(|last| start < last)
             }
             Instant::SuffixWrite | Instant::SuffixLanded => {
                 filled.is_some() && start >= self.delta && end <= self.payload
+            }
+            Instant::CheckpointWrite | Instant::CheckpointLanded => {
+                end <= self.delta && behind.is_some_and(|behind| behind.captured)
+            }
+            Instant::InvalidationWrite | Instant::InvalidationLanded => {
+                start >= self.delta && end <= self.payload
             }
         };
         named && shaped(self.of.instant, range)
@@ -945,15 +1570,156 @@ impl Hold {
     /// ([`shaped`]), the shape [`Hold::takes`] holds a root state's write to: a write of another shape
     /// that starts in the root area, one that crosses the area's end among them, is no slot's write,
     /// and leaves the first slot's still to come.
-    fn passed(&mut self, range: (u64, u32)) {
+    /// [`Hold::takes`] tells the other slot's write by the first slot's recorded start and length.
+    fn passed(&mut self, number: u64, range: (u64, u32)) {
         let start = range.0;
         if shaped(Instant::RootSlotWrite, range) {
-            self.first_root.get_or_insert(start);
+            self.first_root.get_or_insert(range);
         }
         if start >= self.payload {
             self.filled = Some(start);
         }
+        let block = shaped(Instant::SuffixWrite, range)
+            && placed(Instant::SuffixWrite, (self.delta, self.payload), range);
+        let end = start.saturating_add(u64::from(range.1));
+        let delta = start < self.payload && end > self.delta;
+        if let Some(behind) = self.behind.as_mut() {
+            behind.fed |= start >= self.payload;
+            if block && behind.fed {
+                behind.blocks.push(number);
+            }
+            behind.fed &= !delta;
+        }
     }
+
+    fn landed(&mut self, number: u64, range: (u64, u32), whole: bool) {
+        let regions = (self.delta, self.payload);
+        let Some(behind) = self.behind.as_mut() else {
+            return;
+        };
+        let slot = Instant::CheckpointWrite;
+        behind.slotted |= whole && shaped(slot, range) && placed(slot, regions, range);
+        let Some(at) = behind.blocks.iter().position(|block| *block == number) else {
+            return;
+        };
+        behind.blocks.swap_remove(at);
+        if !whole {
+            return;
+        }
+        behind.published += 1;
+        if behind.published == 1 {
+            behind.captured = behind.slotted;
+            (self.first_root, self.filled) = (None, None);
+        }
+    }
+}
+
+pub(crate) const PUBLICATION: &str = "publication";
+
+#[derive(Debug, Default)]
+struct Behind {
+    /// A payload write sets `fed`; the next write that shares a byte with the delta region clears `fed`.
+    fed: bool,
+    /// `landed` matches the `number` that `passed` stored in `blocks`.
+    blocks: Vec<u64>,
+    published: u64,
+    slotted: bool,
+    captured: bool,
+}
+
+/// `refuted` is whether the regions and the writes stated ahead of a hold's write prove that the hold
+/// of the tenure `of`, armed by the regions `delta` and `payload` that the record states
+/// ([`Writes::regioned`]), did not take the write of `held`, its start and its length, as the first its
+/// state names. `ahead` holds,
+/// in the record's order, which is the order of the submits, the range of each write stated ahead of
+/// the held one with a completion's line. Only such a write is one a driver took for sure: a refused
+/// write reached no device and counts for nothing ([`Hold::passed`]), and a write's line alone does not
+/// show that a driver took it.
+///
+/// The rule is the wrapper's own. A hold armed by the record's regions is given each of those writes in
+/// its order, as the wrapper's hold is given each write a driver took: where it would have taken one
+/// ([`Hold::takes`]), that write was the one the state names, or the state's first was ahead of it,
+/// and the hold of a later write is refuted; the write then counts as the wrapper counts it
+/// ([`Hold::passed`]). So an activation record's write and a first root slot's are the first of their
+/// shape; a segment's is the tenure's first payload write; a header's is the first payload write that
+/// starts below the payload write before it; and a suffix block's is the first write of one unit in
+/// the delta region behind a payload write. A write's line with no terminal counts for nothing here,
+/// so the writes given are a part, in their order, of the writes a driver took, and each of those
+/// rules, which a write ahead of the held one in that part meets, was met by it among them all.
+///
+/// The held write is itself held to the regions first: a write that lies elsewhere than its state names
+/// its write under them ([`placed`]) is none a hold armed by those regions takes, whatever stands
+/// ahead of it, and its hold is refuted. What the writes ahead must have been for the held write to be
+/// the state's, a payload write ahead of a suffix block or of a header, is not asked of them: a write
+/// a driver took may stand in the record with no terminal.
+///
+/// The other root slot's write is the one rule that names its write by the first write a driver took
+/// of a root slot's shape, which a line with no terminal may state. It is held by what the completed
+/// writes alone show: the root slots' writes of the held write's width ahead of it all start where the
+/// first of them did, and elsewhere than the held write. One of them at the held start, or two of them
+/// at two starts, refute the hold, and a root slot's write of another width is none the state names.
+pub(crate) fn refuted(
+    of: &Header,
+    (delta, payload): (u64, u64),
+    ahead: &[(u64, u32)],
+    held: (u64, u32),
+) -> bool {
+    let instant = of.instant;
+    if !placed(instant, (delta, payload), held) {
+        return true;
+    }
+    if instant == Instant::RootSlotLanded {
+        let slots = (ahead.iter()).filter(|range| shaped(instant, **range) && range.1 == held.1);
+        let mut starts = slots.map(|(start, _)| *start);
+        let first = starts.next();
+        return first.is_some_and(|first| first == held.0 || starts.any(|start| start != first));
+    }
+    let mut hold = Hold::replaying(of, (delta, payload), None);
+    ahead.iter().enumerate().any(|(number, range)| {
+        let named = hold.takes(*range);
+        hold.passed(number as u64, *range);
+        named
+    })
+}
+
+/// A write that a driver accepted.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Taken {
+    pub(crate) range: (u64, u32),
+    pub(crate) number: usize,
+    /// `done` counts `write` lines and `completed` lines, respectively, before this write's `completed`
+    /// line. `None` means the write has no `completed` line.
+    pub(crate) done: Option<(usize, usize)>,
+    pub(crate) whole: bool,
+}
+
+pub(crate) fn publications(
+    of: &Header,
+    regions: (u64, u64),
+    taken: &[Taken],
+    (held, bound): ((u64, u32), usize),
+) -> Option<u64> {
+    let mut hold = Hold::replaying(of, regions, Some(Behind::default()));
+    let mut events = Vec::with_capacity(taken.len().saturating_mul(2));
+    for write in taken.iter().filter(|write| write.number < bound) {
+        events.push(((write.number, true, 0), write));
+        if let Some((place, order)) = write.done.filter(|(place, _)| *place <= bound) {
+            events.push(((place, false, order), write));
+        }
+    }
+    events.sort_by_key(|(at, _)| *at);
+    for ((_, submitted, _), write) in events {
+        let number = write.number as u64;
+        if !submitted {
+            hold.landed(number, write.range, write.whole);
+        } else if hold.takes(write.range) && !removes(of.instant) {
+            return None;
+        } else {
+            hold.passed(number, write.range);
+        }
+    }
+    let published = hold.behind.as_ref().map_or(0, |behind| behind.published);
+    hold.takes(held).then_some(published)
 }
 
 /// The wrapper of one driver. Drivers of one tenure share the tenure's record, which numbers their writes in one
@@ -1011,12 +1777,6 @@ const BLOCK_WRITES: [(&str, BlockWrite); 2] = [
 /// The `read_share` encoder and parser share these record spellings.
 const READ_SHARES: [(&str, ReadShare); 2] = [("lent", ReadShare::Lent), ("kept", ReadShare::Kept)];
 
-/// `evidence` states `facts` whole, as a driver states them at its attach: the identity the attach verified
-/// (the serial, the namespace, the sector's bytes and the capacity in bytes), the namespace the Identify data
-/// describe with both structures in lowercase hexadecimal, the three transfer limits, the block-write
-/// rule and the read share. Readers can recompute the profile with [`PersistenceProfile::derive`] from the
-/// recorded identity, Identify data, three transfer limits and block-write rule. The line is about 16,700
-/// bytes, below [`LINE_LIMIT`].
 pub(crate) fn evidence(facts: &AttachFacts) -> Value {
     let hex = |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
     let (identity, raw) = (&facts.identity, facts.identify.raw());
@@ -1042,14 +1802,13 @@ pub(crate) fn evidence(facts: &AttachFacts) -> Value {
         "command": transfer.command,
         "block_write": rule,
         "read_share": share,
+        "kind": facts.kind.name(),
     })
 }
 
-/// `attested` is the attach facts that `stated` holds in the form [`evidence`] writes: `None` for a value of
-/// another form, a member more or fewer, a number past its field, a structure that is not whole or not in
-/// lowercase hexadecimal, and an unknown block-write rule or read share. It builds the facts through the cache's own
-/// constructors, [`IdentifyRaw::from_record`] and [`IdentifySnapshot::new`], so the decoding of the
-/// structures is the one a driver's attach gives.
+/// `attested` requires the value forms that [`evidence`] writes, over its 13 members or over the 12 without `kind`.
+/// `attested` uses [`IdentifyRaw::from_record`] and [`IdentifySnapshot::new`] to decode Identify data the same way
+/// the driver does at attach.
 pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
     let stated = stated.as_object()?;
     let whole = |name: &str| stated.get(name)?.as_u64();
@@ -1079,6 +1838,10 @@ pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
     let (_, block_write) = BLOCK_WRITES.iter().find(|(name, _)| *name == rule)?;
     let share = stated.get("read_share")?.as_str()?;
     let (_, read_share) = READ_SHARES.iter().find(|(name, _)| *name == share)?;
+    let (kind, members) = match stated.get("kind") {
+        Some(kind) => (DeviceKind::parse(kind.as_str()?)?, 13),
+        None => (DeviceKind::Ebs, 12),
+    };
     let facts = AttachFacts {
         identity: AttachedIdentity {
             serial: stated.get("serial")?.as_str()?.to_owned(),
@@ -1087,16 +1850,13 @@ pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
             capacity: whole("capacity")?,
         },
         identify: IdentifySnapshot::new(IdentifyRaw::from_record(record)?, transfer),
+        kind,
         block_write: *block_write,
         read_share: *read_share,
     };
-    (stated.len() == 12).then_some(facts)
+    (stated.len() == members).then_some(facts)
 }
 
-/// The line a wrapper states behind its driver's attach, the attach numbered `number` of the record: the
-/// facts the driver stated at the attach, whole ([`evidence`]), or null where the driver states none, and the
-/// [`summary`] of the persistence profile the cache derives from them, null where the driver states no facts
-/// or its facts support no profile.
 pub(crate) fn attached(number: u64, facts: Option<&AttachFacts>) -> Value {
     let profile = facts.and_then(|facts| PersistenceProfile::derive(facts).ok());
     json!({
@@ -1169,6 +1929,27 @@ impl<D: Disk> HoldAt<D> {
         // writer and of a live reference for this call, and the slice ends before the inner driver receives the
         // range.
         let bytes = unsafe { std::slice::from_raw_parts(memory.addr().as_ptr(), len) };
+        self.lined(device, bytes)
+    }
+
+    /// # Safety
+    ///
+    /// The caller holds `submit_write_list`'s preconditions for `pieces`: each piece's bytes are mapped and no
+    /// path writes them during the call.
+    unsafe fn stated_list(&mut self, device: DeviceRange, pieces: &[DmaRange]) -> Option<u64> {
+        let mut bytes = Vec::with_capacity(device.byte_len() as usize);
+        for piece in pieces {
+            let len = piece.byte_len() as usize;
+            // SAFETY: The caller keeps the piece's `len` bytes mapped, initialized and free of a writer for this
+            // call, and the slice ends with this copy.
+            bytes.extend_from_slice(unsafe {
+                std::slice::from_raw_parts(piece.addr().as_ptr(), len)
+            });
+        }
+        self.lined(device, &bytes)
+    }
+
+    fn lined(&mut self, device: DeviceRange, bytes: &[u8]) -> Option<u64> {
         let digests: Vec<String> = bytes.chunks(PIECE).map(sha256_of).collect();
         // Whether the write carries the profile's claim of one unit that lands whole or not at all.
         let qualified = (self.profile.as_ref()).is_some_and(|profile| profile.qualifies(device));
@@ -1192,7 +1973,9 @@ impl<D: Disk> HoldAt<D> {
     }
 
     /// `forget` drops each write the wrapper passed on that `gone` names: a write that is no longer with
-    /// the driver, by its refusal, its handed completion, a proven stop or its token's reuse. Such a write
+    /// the driver, by its refusal, its handed completion or a proven stop, and a write whose token is
+    /// submitted again, which the driver may still hold: the record is latched there and passes no
+    /// later command on. Such a write
     /// leaves the tenure's list of the writes a driver may still hold.
     fn forget(&mut self, gone: impl Fn(&Passed) -> bool) {
         let mut writes = self.writes.borrow_mut();
@@ -1213,11 +1996,13 @@ impl<D: Disk> HoldAt<D> {
     /// The arming ends behind its `unheld` line, and the write passes on, where the tenure's layout is
     /// not the one the hold was armed by, where the submit of an earlier write unwound in the driver,
     /// where an earlier write over the range is still with a driver,
+    /// where the read's completion finds the driver lost,
     /// where the driver refuses the read or the device fails it, and where the trip record's line would
     /// pass the bytes its readers take. The
     /// record is latched while the read is outstanding: a pick that unwinds there leaves a record that
     /// passes no later command on, with no line of a hold, and the read's token with the wrapper, which
     /// takes that read's completion as its own at a later pick ([`HoldAt::handed`]).
+    /// If a look finds the driver lost before the read completes, the wait unwinds with [`LOST`].
     ///
     /// # Safety
     ///
@@ -1243,6 +2028,21 @@ impl<D: Disk> HoldAt<D> {
             return false;
         };
         let range = (device.start(), device.byte_len());
+        let removed = match removes(hold.of.instant) {
+            true => {
+                let len = memory.byte_len() as usize;
+                // SAFETY: As in `stated`: the range is the prefix of one mapped arena buffer, whose bytes are
+                // initialized, and the caller keeps them free of a writer and of a live reference for this call. The
+                // slice ends with this arm, before the inner driver receives the range.
+                let block = unsafe { std::slice::from_raw_parts(memory.addr().as_ptr(), len) };
+                removals(block)
+            }
+            false => Vec::new(),
+        };
+        if removes(hold.of.instant) && removed.is_empty() {
+            self.writes.borrow_mut().hold = Some(hold);
+            return false;
+        }
         if let Some(why) = hold.void {
             // The regions are not the tenure's: the write may be none the instant names.
             self.unheld(hold.of.instant, range, why);
@@ -1269,16 +2069,17 @@ impl<D: Disk> HoldAt<D> {
             memory,
             saved,
         });
+        let kept = hold.of.instant.keeps();
         // SAFETY: The caller's preconditions for `token`, `device` and `memory` are those of the read.
-        let stood = unsafe { self.stood(token, device, memory, &*hold.turn) };
+        let stood = unsafe { self.stood(token, device, memory, kept, &*hold.turn) };
         self.writes.borrow_mut().latched = false;
         // SAFETY: The read above has ended, by its refusal or its picked completion, so no driver holds
         // the buffer, whose bytes are mapped and the caller's alone for this call. The write's bytes
         // stand in its buffer again whatever the read left there.
         unsafe { self.restored() };
         let instant = hold.of.instant;
-        let old = match stood {
-            Ok(old) => old,
+        let (old, prefixes) = match stood {
+            Ok(read) => read,
             Err(why) => {
                 self.unheld(instant, (device.start(), device.byte_len()), &why);
                 return false;
@@ -1291,6 +2092,8 @@ impl<D: Disk> HoldAt<D> {
             len: device.byte_len(),
             old,
             new,
+            prefixes,
+            removed,
         };
         // The trip record's readers take a record's text of the state directory, and no line of the
         // tenure's records passes the record's own bound: a hold whose trip record no reader could read
@@ -1333,12 +2136,16 @@ impl<D: Disk> HoldAt<D> {
     /// for each piece of them. It returns once the driver refused the read or its completion is picked, so no
     /// command of the hold is outstanding behind it; `turn` runs between two looks for that completion. A
     /// completion of another command that a look picks is queued for the caller's next pick, in its order.
-    /// It waits on the driver alone and under no bound: a read whose completion never comes keeps the
-    /// owner inside this call, with no line of a hold, until the cell ends the owner's unit.
+    /// If a look finds the driver lost before the read completes, `stood` unwinds with [`LOST`], and the read
+    /// stays outstanding until a later pick takes its completion or the driver's stop is proven.
+    ///
+    /// With `kept` unset the hold is a landed one, and `stood` also returns [`Trip::prefixes`] of the
+    /// bytes read. `stood` derives both lists from the buffer before `held` restores the write's bytes.
     ///
     /// # Errors
     ///
     /// The reason, for a read the driver refuses and for one whose completion states no whole transfer.
+    /// If the read's completion finds the driver lost, the reason says so.
     ///
     /// # Safety
     ///
@@ -1348,8 +2155,9 @@ impl<D: Disk> HoldAt<D> {
         token: CommandToken,
         device: DeviceRange,
         memory: DmaRange,
+        kept: bool,
         turn: &dyn Fn(),
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<(Vec<String>, Vec<Prefix>), String> {
         // SAFETY: The caller holds the inner driver's `submit_read` preconditions for `token`, `device` and
         // `memory`, and the buffer stays the caller's, unreferenced, until the loop below has picked the
         // read's completion.
@@ -1363,30 +2171,53 @@ impl<D: Disk> HoldAt<D> {
             match self.fresh.pop() {
                 Some(read) if read.token == token => break read.status,
                 Some(other) => self.picked.push_back(other),
+                None if self.disk.lost() => {
+                    told(format_args!("{WRITES}: {LOST}; the record stays latched"));
+                    std::panic::resume_unwind(Box::new(LOST));
+                }
                 None => turn(),
             }
         };
         if status.classify(device.byte_len()) != Classification::Success {
             return Err(format!("the device failed the read: {status:?}"));
         }
+        if self.disk.lost() {
+            return Err("the driver lost its device by the read's completion".to_owned());
+        }
         // SAFETY: The read's completion is picked, so the driver no longer holds the buffer, whose mapped
         // and initialized bytes are the caller's alone for this call. The slice ends with this function.
         let bytes = unsafe {
             std::slice::from_raw_parts(memory.addr().as_ptr(), memory.byte_len() as usize)
         };
-        Ok(bytes.chunks(PIECE).map(sha256_of).collect())
+        let prefixes = if kept {
+            Vec::new()
+        } else {
+            Trip::prefixes(bytes)
+        };
+        Ok((bytes.chunks(PIECE).map(sha256_of).collect(), prefixes))
     }
 
     /// `tripped` makes the hold of `trip` stand: it appends the hold's line, with the status of a landed
-    /// write's withheld completion, latches the record, replaces the trip record in one synced act, the
-    /// cell's publish, and calls the park. The record is latched from the hold's line on, so no later
+    /// write's withheld completion, latches the record, publishes the trip record as one whose publish
+    /// is confirmed, and calls the park. The publish is three steps in their order: the mark of a
+    /// pending publish is made durable ([`marked`]), the trip record is replaced in one synced act, the
+    /// cell's publish, and the mark is taken away behind that publish's return ([`unmarked`]). A trip
+    /// record is renamed into place only behind a durable mark, and a reader takes one only beside no
+    /// mark ([`Trip::confirmed`]), so a record that a failed publish left, or one that stands where the
+    /// owner ended between the rename and the publish's return, is taken by no start, reading or check.
+    /// Where the mark's removal does not return, the owner parks exactly where no entry is seen at the
+    /// mark's name, since a reader may then take the record; where an entry stands there, the trip record
+    /// is withdrawn ([`withdrawn`]) and the owner does not park ([`unmarked`]).
+    /// The record is latched from the hold's line on, so no later
     /// command reaches the inner driver and no write's completion is handed on, whatever the trip record's
     /// publish gives and also behind a park that returns. A trip record that does not publish leaves a
     /// latched record and no park: the tenure ends as one whose record lacks a line. The cell's publish
     /// renames ahead of its directory sync, so behind a failure the trip record may stand at its name,
     /// whole, with no park behind it: the wrapper then leaves none where it can ([`unpublished`]), and
     /// where the entry is not proven gone it says that the record must be removed ahead of the next
-    /// start ([`STRANDED`]).
+    /// start ([`STRANDED`]). It says so at once, past a deferral of the owner's lines: the cell's owner
+    /// queues its lines until its tenure returns, and an owner that is ended inside its tenure prints no
+    /// queued line.
     fn tripped(&mut self, trip: &Trip, withheld: Option<DeviceStatus>, mut hold: Box<Hold>) {
         let line = json!({ "held": {
             "instant": trip.of.instant.name(),
@@ -1401,10 +2232,19 @@ impl<D: Disk> HoldAt<D> {
                 return;
             }
             writes.latched = true;
+            if !marked(&hold.dir, &trip.of) {
+                return;
+            }
             if let Err(error) = state::publish(&hold.dir, TRIP, trip.line().as_bytes()) {
                 if !unpublished(&hold.dir, &error) {
-                    told(format_args!("{TRIP} did not publish: {STRANDED}"));
+                    said::written(&format_args!("cell: {TRIP} did not publish: {STRANDED}"));
                 }
+                return;
+            }
+            // The withdrawal of this record acts on the file this publish installed, and on no other.
+            let installed = published(&hold.dir);
+            if !unmarked(&hold.dir) {
+                withdrawn(&hold.dir, &installed);
                 return;
             }
             writes.parked = true;
@@ -1471,13 +2311,18 @@ impl<D: Disk> HoldAt<D> {
                 continue;
             }
             if let Some((trip, hold)) = self.landing(Some(completion.token)) {
-                if completion.status.classify(trip.len) == Classification::Success {
-                    return self.tripped(&trip, Some(completion.status), hold);
-                }
-                let why = format!(
-                    "the held write's completion states no whole transfer: {:?}",
-                    completion.status
-                );
+                let why = match completion.status.classify(trip.len) {
+                    Classification::Success if !self.disk.lost() => {
+                        return self.tripped(&trip, Some(completion.status), hold);
+                    }
+                    Classification::Success => {
+                        "the driver lost its device by the held write's completion".to_owned()
+                    }
+                    _ => format!(
+                        "the held write's completion states no whole transfer: {:?}",
+                        completion.status
+                    ),
+                };
                 self.unheld(trip.of.instant, (trip.start, trip.len), &why);
             }
             let entry = (self.passed.iter()).find(|passed| passed.token == completion.token);
@@ -1503,21 +2348,99 @@ impl<D: Disk> HoldAt<D> {
             debug_assert!(pushed.is_ok(), "a sink with room refused a completion");
             self.picked.remove(at);
             if let Some(handed) = entry {
+                let whole = completion.status.classify(handed.len) == Classification::Success;
+                self.landed(handed.number, whole);
                 self.forget(|passed| passed.number == handed.number);
             }
         }
     }
 
-    /// `reused` forgets the write an earlier submit passed on under `token`. A caller submits a token only while
-    /// no command holds it, so such an entry is one a submit that unwound ahead of the device left, and a
-    /// completion under the token states the command submitted now. A landed write the hold waits on under
-    /// the token is such a one too: its arming ends.
+    fn landed(&mut self, number: u64, whole: bool) {
+        let mut writes = self.writes.borrow_mut();
+        let flying = (writes.flying.iter()).find(|(flying, ..)| *flying == number);
+        let range = flying.map(|&(_, start, len)| (start, len));
+        if let (Some(range), Some(hold)) = (range, writes.hold.as_mut()) {
+            hold.landed(number, range, whole);
+        }
+    }
+
+    /// `reused` latches the record where a write that an earlier submit passed on under `token` still
+    /// has its `passed` entry, and then forgets that write. A completed write's entry left when its
+    /// completion was handed on, and a refused write's at its refusal, so an entry that stands at the
+    /// token's next submit is of a write whose submit unwound: its line
+    /// stays in the record with no terminal, where a replay admits its bytes beside what a completed
+    /// write left at the same piece. A tenure that goes on behind it could so pass a check over a device
+    /// that lost that completed write, so the record latches (LATCH): the command submitted now is
+    /// refused ahead of the device, and the tenure ends as a failure. A landed write the hold waits on
+    /// under the token is such a write too: its arming ends first, behind its `unheld` line, which the
+    /// latch would keep from the record. A token submitted again behind a handed completion or a refusal
+    /// finds no entry and latches nothing.
+    ///
+    /// The guard holds no more than that. It forgets the unwound write's entry, so where a driver took
+    /// that write ahead of the unwind (I10) and gives its completion behind the reuse, the wrapper finds
+    /// no entry that names the completion as a write's, and states no line of it. The guard's case
+    /// unwinds the submit ahead of the driver's acceptance, where no such completion comes.
     fn reused(&mut self, token: CommandToken) {
-        self.forget(|passed| passed.token == token);
         self.ended(
             Some(token),
             "the held write's submit unwound, and its token is submitted again",
         );
+        if self.passed.iter().any(|passed| passed.token == token) {
+            let mut writes = self.writes.borrow_mut();
+            if !writes.latched {
+                told(format_args!(
+                    "{WRITES}: a token is submitted again over a write whose submit unwound; the record \
+                     latches"
+                ));
+                writes.latched = true;
+            }
+        }
+        self.forget(|passed| passed.token == token);
+    }
+
+    fn passed_on(
+        &mut self,
+        (token, device, number): (CommandToken, DeviceRange, u64),
+        inner: impl FnOnce(&mut D) -> Result<(), SubmitRefusal>,
+    ) -> Result<(), SubmitRefusal> {
+        // Recording the write before `inner` lets `passed` identify a later completion if submission unwinds.
+        let len = device.byte_len();
+        self.passed.push(Passed { token, number, len });
+        let disk = &mut self.disk;
+        let inner = std::panic::AssertUnwindSafe(|| inner(disk));
+        let submitted = match std::panic::catch_unwind(inner) {
+            Ok(submitted) => submitted,
+            Err(unwound) => {
+                // When submission unwinds, the driver may already have accepted the write (I10). An arming that
+                // has yet to land a write keeps its existing void reason or takes `UNWOUND`. The caller receives
+                // the original unwind, and `passed` retains the write's entry.
+                let mut writes = self.writes.borrow_mut();
+                let armed = writes.hold.as_mut().filter(|hold| hold.landing.is_none());
+                if let Some(hold) = armed {
+                    hold.void.get_or_insert(UNWOUND);
+                }
+                drop(writes);
+                std::panic::resume_unwind(unwound);
+            }
+        };
+        match submitted {
+            // An accepted write counts among the writes ahead of an armed hold.
+            Ok(()) => {
+                if let Some(hold) = self.writes.borrow_mut().hold.as_mut() {
+                    hold.passed(number, (device.start(), device.byte_len()));
+                }
+            }
+            Err(refusal) => {
+                self.forget(|passed| passed.number == number);
+                // The caller receives the driver's refusal even if `line` fails.
+                let line = json!({ "refused": number, "reason": format!("{:?}", refusal.reason) });
+                let _ = self.writes.borrow_mut().line(&line);
+                // A refused landed write has no completion, so its arming ends.
+                let why = format!("the driver refused the held write: {:?}", refusal.reason);
+                self.ended(Some(token), &why);
+            }
+        }
+        submitted
     }
 }
 
@@ -1529,7 +2452,8 @@ impl<D: Disk> HoldAt<D> {
 // the sink's room and keeps each completion the inner driver pushed, what an unwound pick or an unwound line left
 // included, until the sink has taken it or a stop is proven (I5); a submit that unwinds leaves its `passed` entry,
 // so its completion is still stated before it is handed on (I10), and a later submit under the same token drops
-// the entry, so a completion is stated under the write its token holds. Behind a latch it never reports a
+// the entry and latches the record, so that submit is refused ahead of the inner driver (I1) and no command goes
+// out under a token that a write whose submit unwound may hold. Behind a latch it never reports a
 // write's completion, which leaves I2's one completion unreported until a proven stop: a completion that is not
 // picked leaves its buffer with the caller and frees none. The wrapper then reports the device lost and refuses
 // every submit, so its caller admits no further command and keeps each unreported one until a proven stop.
@@ -1554,6 +2478,10 @@ impl<D: Disk> HoldAt<D> {
 unsafe impl<D: Disk> Disk for HoldAt<D> {
     fn geometry(&self) -> DeviceGeometry {
         self.disk.geometry()
+    }
+
+    fn long_write(&self) -> u32 {
+        self.disk.long_write()
     }
 
     unsafe fn submit_read(
@@ -1606,47 +2534,40 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
         let Some(number) = (unsafe { self.stated(device, memory) }) else {
             return Err(LATCHED);
         };
-        // The write counts as passed on before the inner call, so a submit that unwinds leaves its completion's
-        // line owed.
-        let len = device.byte_len();
-        self.passed.push(Passed { token, number, len });
-        let disk = &mut self.disk;
         // SAFETY: The caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
-        let inner = || unsafe { disk.submit_write(token, device, memory) };
-        let submitted = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(inner)) {
-            Ok(submitted) => submitted,
-            Err(unwound) => {
-                // The driver may hold a write whose submit unwound (I10), and the wrapper cannot tell:
-                // the write may count among the writes ahead of the hold's or not, so the hold can no
-                // longer name its write by them. An arming that has taken no write is void; the unwind
-                // is the caller's, unchanged, and the write's entry stays for its completion's line.
-                let mut writes = self.writes.borrow_mut();
-                let armed = writes.hold.as_mut().filter(|hold| hold.landing.is_none());
-                if let Some(hold) = armed {
-                    hold.void.get_or_insert(UNWOUND);
-                }
-                drop(writes);
-                std::panic::resume_unwind(unwound);
-            }
+        let inner = |disk: &mut D| unsafe { disk.submit_write(token, device, memory) };
+        self.passed_on((token, device, number), inner)
+    }
+
+    unsafe fn submit_write_list(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        pieces: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        self.reused(token);
+        let range = (device.start(), device.byte_len());
+        let (owned, taken) = {
+            let writes = self.writes.borrow();
+            let hold = writes.hold.as_ref().filter(|_| !writes.latched);
+            (
+                hold.is_some() && writes.owns(range),
+                hold.is_some_and(|hold| hold.takes(range)),
+            )
         };
-        match submitted {
-            // The driver took the write: it counts among the writes ahead of a hold that is still armed.
-            Ok(()) => {
-                if let Some(hold) = self.writes.borrow_mut().hold.as_mut() {
-                    hold.passed((device.start(), device.byte_len()));
-                }
-            }
-            Err(refusal) => {
-                self.forget(|passed| passed.number == number);
-                // The device's refusal passes on unchanged whether or not its line synced.
-                let line = json!({ "refused": number, "reason": format!("{:?}", refusal.reason) });
-                let _ = self.writes.borrow_mut().line(&line);
-                // A landed write the driver refused has no completion to withhold: the arming ends.
-                let why = format!("the driver refused the held write: {:?}", refusal.reason);
-                self.ended(Some(token), &why);
-            }
+        if owned {
+            return Err(RANGE_HELD);
         }
-        submitted
+        if taken {
+            return Err(UNLISTED);
+        }
+        // SAFETY: The caller holds `submit_write_list`'s preconditions for `pieces` through this call.
+        let Some(number) = (unsafe { self.stated_list(device, pieces) }) else {
+            return Err(LATCHED);
+        };
+        // SAFETY: The caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.
+        let inner = |disk: &mut D| unsafe { disk.submit_write_list(token, device, pieces) };
+        self.passed_on((token, device, number), inner)
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
@@ -1728,6 +2649,10 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
         self.disk.service();
     }
 
+    fn ring(&mut self) -> u32 {
+        self.disk.ring()
+    }
+
     fn lost(&self) -> bool {
         self.disk.lost() || self.writes.borrow().latched()
     }
@@ -1740,6 +2665,10 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
+    }
+
+    fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        self.disk.write_lane(lane);
     }
 }
 
@@ -1758,8 +2687,10 @@ impl<W> Recording<W> {
         }
     }
 
-    /// Whether the tenure's record latched with no hold standing: it then lacks a line of something the
-    /// tenure did. A record latched behind a hold's line whose trip record stands lacks none.
+    /// Whether the tenure's record latched with no hold standing. It then lacks a line of something the
+    /// tenure did, or its hold's trip record did not publish, or that record was withdrawn behind a
+    /// mark that did not come away, or a token was submitted again over a write whose submit unwound.
+    /// A record latched behind the line of a hold that stands lacks none.
     pub(crate) fn latched(&self) -> bool {
         let writes = self.writes.borrow();
         writes.latched() && !writes.parked()
@@ -1771,7 +2702,7 @@ impl<W> Recording<W> {
     }
 }
 
-fn recapped<D: Disk>(disk: D, bytes: u64) -> Capped<D> {
+pub(super) fn recapped<D: Disk>(disk: D, bytes: u64) -> Capped<D> {
     Capped::new(disk, bytes).unwrap_or_else(|_| panic!("the cap of a capped disk"))
 }
 
@@ -1788,6 +2719,26 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Recording<W> {
 
     fn gated(&mut self, rig: &mut R) -> Result<R::Disk, Refused> {
         self.inner.gated(rig)
+    }
+
+    fn fresh(
+        &mut self,
+        rig: &mut R,
+        local: &FreshRecords<'_>,
+        admitted: Admitting,
+        storage: &Stored,
+    ) -> Result<(R::Disk, Attacher), Refused> {
+        self.inner.fresh(rig, local, admitted, storage)
+    }
+
+    fn restart(
+        &mut self,
+        rig: &mut R,
+        local: &FreshRecords<'_>,
+        held: Restarting<'_>,
+        storage: &Stored,
+    ) -> Result<(R::Disk, Attacher), Refused> {
+        self.inner.restart(rig, local, held, storage)
     }
 
     fn binds(&self, rig: &R, local: &FreshRecords<'_>) -> Result<(), String> {
@@ -1811,6 +2762,14 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Recording<W> {
         let bytes = disk.geometry().capacity;
         let inner = recapped(disk.into_inner().into_inner(), bytes);
         self.inner.unwrap(inner)
+    }
+
+    fn single<'s>(
+        &self,
+        rig: &R,
+        local: &FreshRecords<'s>,
+    ) -> Result<Option<crate::host::incarnation::Single<'s>>, String> {
+        self.inner.single(rig, local)
     }
 
     /// `laid` holds the record's hold to the layout the tenure runs over ([`Writes::laid`]).

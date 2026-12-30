@@ -16,7 +16,7 @@ use crate::red_green::runner::leg_directory;
 use crate::text::{Text, newlines, text};
 
 /// The names of the variables `open` records beside each `KESTRIKE_` variable.
-const ENVIRONMENT: [&str; 21] = [
+const ENVIRONMENT: [&str; 22] = [
     "RUSTFLAGS",
     "CARGO_ENCODED_RUSTFLAGS",
     "RUST_BACKTRACE",
@@ -27,6 +27,7 @@ const ENVIRONMENT: [&str; 21] = [
     "CARGO_PROFILE_DEV_DEBUG",
     "SPDK_PKG_CONFIG_PATH",
     "CARGO_PROFILE_RELEASE_CODEGEN_UNITS",
+    "CARGO_PROFILE_RELEASE_LTO",
     "RUSTC",
     "RUSTC_WRAPPER",
     "RUSTC_WORKSPACE_WRAPPER",
@@ -44,18 +45,29 @@ const ISOLATION: &str =
     "one test by exact ID in one executable, attempts run serially in fresh processes";
 
 /// Release runs use the codegen-unit count that `LIBRARY_TEST_UNITS` in `scripts/rust-lane.sh` gives
-/// the loom lane's release build of the library test target. [`release_units`] sets
+/// the loom lane's release build of the library test target. [`release_settings`] sets
 /// `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` to this value, and [`Run::open`] checks a release run's
 /// first value of that variable against it.
 pub const LIBRARY_TEST_UNITS: &str = "16";
 
-const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS";
+/// Release runs use the LTO setting that `LIBRARY_TEST_LTO` in `scripts/rust-lane.sh` gives the same
+/// build, set and checked as [`LIBRARY_TEST_UNITS`] is, under `CARGO_PROFILE_RELEASE_LTO`.
+pub const LIBRARY_TEST_LTO: &str = "false";
 
-/// `release_units` returns a copy of `environ` that names `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` once,
-/// as [`LIBRARY_TEST_UNITS`]. Release runs use that copy.
-pub fn release_units(environ: &Environ) -> Environ {
+const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS";
+const LTO: &str = "CARGO_PROFILE_RELEASE_LTO";
+
+/// The variables of a release run's build, each with the value the loom lane gives it.
+const RELEASE: [(&str, &str); 2] = [(UNITS, LIBRARY_TEST_UNITS), (LTO, LIBRARY_TEST_LTO)];
+
+/// `release_settings` returns a copy of `environ` that names `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` once,
+/// as [`LIBRARY_TEST_UNITS`], and `CARGO_PROFILE_RELEASE_LTO` once, as [`LIBRARY_TEST_LTO`]. Release runs
+/// use that copy.
+pub fn release_settings(environ: &Environ) -> Environ {
     let mut given = environ.clone();
-    environ::set(&mut given, UNITS, OsString::from(LIBRARY_TEST_UNITS));
+    for (name, value) in RELEASE {
+        environ::set(&mut given, name, OsString::from(value));
+    }
     given
 }
 
@@ -74,7 +86,9 @@ pub struct Request {
 
 #[derive(Clone, Debug)]
 pub struct Host {
-    pub uname: Text,
+    pub kernel: Text,
+    pub architecture: Text,
+    pub processors: Option<usize>,
     pub cpu: Text,
 }
 
@@ -102,6 +116,9 @@ pub struct Run<'a> {
     package_id: Option<Text>,
     locked: bool,
     workspace: bool,
+    binary: bool,
+    top: Option<Text>,
+    executable: Option<Text>,
 }
 
 impl<'a> Run<'a> {
@@ -114,10 +131,9 @@ impl<'a> Run<'a> {
         Self::recording(request, target, attempts, None, false, interrupt, environ)
     }
 
-    /// `reproducing` records the four values of `reproduction` as given. A release
-    /// run's `environ`
-    /// must supply [`LIBRARY_TEST_UNITS`] as the first value of `CARGO_PROFILE_RELEASE_CODEGEN_UNITS`;
-    /// [`Run::open`] checks that value.
+    /// `reproducing` records the four values of `reproduction` as given. A release run's `environ` must
+    /// supply [`LIBRARY_TEST_UNITS`] as the first value of `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` and
+    /// [`LIBRARY_TEST_LTO`] as the first value of `CARGO_PROFILE_RELEASE_LTO`; [`Run::open`] checks both.
     pub fn reproducing(
         request: Request,
         reproduction: Reproduction,
@@ -171,6 +187,9 @@ impl<'a> Run<'a> {
             package_id: None,
             locked: false,
             workspace: false,
+            binary: false,
+            top: None,
+            executable: None,
         }
     }
 
@@ -200,6 +219,49 @@ impl<'a> Run<'a> {
 
     pub(super) fn is_workspace(&self) -> bool {
         self.workspace
+    }
+
+    #[must_use]
+    pub fn binary(mut self) -> Self {
+        self.binary = true;
+        self
+    }
+
+    pub(super) fn is_binary(&self) -> bool {
+        self.binary
+    }
+
+    /// The record spells an absolute path below the working directory that [`Run::open`] read by
+    /// its relative path, the directory itself as `.`, and any other absolute path by its last
+    /// name. A relative path stands as given.
+    pub(super) fn public(&self, path: &Text) -> Text {
+        let slash = Text::from("/");
+        if !path.starts_with(&slash) {
+            return path.clone();
+        }
+        if let Some(top) = &self.top {
+            if path == top {
+                return Text::from(".");
+            }
+            let mut lead = top.clone();
+            if !lead.ends_with(&slash) {
+                lead.push_str("/");
+            }
+            if path.starts_with(&lead) {
+                let mut below = Text::new();
+                below.push_range(path, lead.as_bytes().len()..path.as_bytes().len());
+                return below;
+            }
+        }
+        path.rpartition(b'/').1
+    }
+
+    pub(crate) fn executable(&self) -> Option<&Text> {
+        self.executable.as_ref()
+    }
+
+    pub(super) fn set_executable(&mut self, spelled: Text) {
+        self.executable = Some(spelled);
     }
 
     /// `package_id` is Cargo's identifier of the run's package as [`Run::resolve`] read it from
@@ -260,23 +322,26 @@ impl<'a> Run<'a> {
     /// # Errors
     ///
     /// A release run whose environment names `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` first as another value
-    /// than [`LIBRARY_TEST_UNITS`], or not at all, is a fault before the directory is made. A directory
+    /// than [`LIBRARY_TEST_UNITS`] or `CARGO_PROFILE_RELEASE_LTO` first as another value than
+    /// [`LIBRARY_TEST_LTO`], or names either not at all, is a fault before the directory is made. A directory
     /// that cannot be made is a fault, and so is a failed read of a probe's files or a failed
     /// save. A probe's refusal leaves the record as it was when `open` began.
     pub fn open(&mut self, fallback: &Text, host: Host) -> Result<(), Stop> {
-        let units = environ::get(self.environ, UNITS).map(OsString::as_os_str);
-        if self.release && units != Some(OsStr::new(LIBRARY_TEST_UNITS)) {
-            return Err(Stop::Fault(text!(
-                "open: a release run's environment names ",
-                UNITS,
-                " as ",
-                units.map_or_else(
-                    || "no value".to_owned(),
-                    |units| Text::from_os(units).repr()
-                ),
-                ", where release_units names ",
-                LIBRARY_TEST_UNITS
-            )));
+        for (name, value) in RELEASE {
+            let named = environ::get(self.environ, name).map(OsString::as_os_str);
+            if self.release && named != Some(OsStr::new(value)) {
+                return Err(Stop::Fault(text!(
+                    "open: a release run's environment names ",
+                    name,
+                    " as ",
+                    named.map_or_else(
+                        || "no value".to_owned(),
+                        |named| Text::from_os(named).repr()
+                    ),
+                    ", where release_settings names ",
+                    value
+                )));
+            }
         }
         let run_id = [self.request.run_id.clone(), self.variable("GITHUB_RUN_ID")]
             .into_iter()
@@ -288,6 +353,9 @@ impl<'a> Run<'a> {
             .unwrap_or_else(|| Text::from("1"));
         let name = leg_directory(&run_id, &attempt, &self.request.lane);
         self.dir = Some(made(&self.request.artifacts, &name)?);
+        self.top = std::env::current_dir()
+            .ok()
+            .map(|here| Text::from_os(here.as_os_str()));
         let status = probe(
             self,
             "git-status",
@@ -334,7 +402,10 @@ impl<'a> Run<'a> {
             recorded.insert(Text::from_os(&name), Value::String(Text::from_os(&value)));
         }
         let mut facts = Object::new();
-        facts.insert("uname", Value::String(host.uname));
+        facts.insert("kernel", Value::String(host.kernel));
+        facts.insert("architecture", Value::String(host.architecture));
+        let processors = host.processors.map(Integer::from);
+        facts.insert("processors", processors.map_or(Value::Null, Value::Integer));
         facts.insert("cpu", Value::String(host.cpu));
         for (key, value) in [
             ("run_id", Value::String(run_id)),
@@ -421,7 +492,8 @@ impl<'a> Run<'a> {
             "dependencies",
             Value::Array(dependencies.into_iter().map(Value::String).collect()),
         );
-        self.record.insert("package_root", Value::String(root));
+        let recorded = self.public(&root);
+        self.record.insert("package_root", Value::String(recorded));
         self.save()
     }
 

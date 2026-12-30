@@ -14,14 +14,25 @@ pub(super) const LAYOUT: &str = "every 32-byte cell of a 4096-byte block, little
                                  write's sequence number (8), which counts from zero in each trial, the block's \
                                  number (8), the trial (4), the form (1; 0 other-keys, 1 restart), the bytes \
                                  'kfp'; the nonce, the trial and the sequence number together name one write";
+/// The bytes of a stamped block in words, as the header of a record of the own key's form states them: the
+/// words of [`LAYOUT`] with that form's value beside the two it names. A record of another form states
+/// [`LAYOUT`] as it stands.
+pub(super) const OWN_KEY_LAYOUT: &str = "every 32-byte cell of a 4096-byte block, little-endian: the nonce (8 bytes), \
+                                         the write's sequence number (8), which counts from zero in each trial, \
+                                         the block's number (8), the trial (4), the form (1; 0 other-keys, 1 \
+                                         restart, 2 own-key), the bytes 'kfp'; the nonce, the trial and the \
+                                         sequence number together name one write";
 
-/// The two forms of the case, each run and recorded apart.
+/// The forms of the case, each run and recorded apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Form {
     /// A holder's writes in flight on one host at the fence of the issuer's key on the other.
     OtherKeys,
     /// An earlier incarnation's writes outstanding at a controller disable, then its successor's self preempt.
     Restart,
+    /// One incarnation's writes in flight at its own Preempt-and-Abort of its own key, sent over the attach that
+    /// carries them with no controller disable ahead.
+    OwnKey,
 }
 
 impl Form {
@@ -30,6 +41,7 @@ impl Form {
         match self {
             Self::OtherKeys => "other-keys",
             Self::Restart => "restart",
+            Self::OwnKey => "own-key",
         }
     }
 }
@@ -90,6 +102,7 @@ impl Stamp {
         let form = match cell[28] {
             0 => Form::OtherKeys,
             1 => Form::Restart,
+            2 => Form::OwnKey,
             _ => return None,
         };
         (cell[29..] == MARK).then(|| Self {

@@ -128,8 +128,8 @@ fn a_fragment_delivered_after_an_idle_poll_is_staged_by_the_next_poll() {
     assert!(first_taken, "premise: the core takes the first chunk");
     assert_eq!(
         kinds(&first_poll),
-        [(Kind::Start, 0), (Kind::Data, 0)],
-        "premise: the first poll stages START and fragment 0"
+        [(Kind::Data, 0)],
+        "premise: the first poll stages fragment 0"
     );
     assert!(
         idle_poll.is_empty(),
@@ -169,11 +169,11 @@ fn fragments_delivered_before_the_first_poll_are_staged_by_it() {
     assert!(taken, "premise: the core takes both chunks");
     assert_eq!(
         kinds(&first_poll),
-        [(Kind::Start, 0), (Kind::Data, 0), (Kind::Data, 1)],
-        "one poll stages START and both delivered fragments"
+        [(Kind::Data, 0), (Kind::Data, 1)],
+        "one poll stages both delivered fragments"
     );
     assert_eq!(
-        [&first_poll[1].2[..], &first_poll[2].2[..]].concat(),
+        [&first_poll[0].2[..], &first_poll[1].2[..]].concat(),
         data[..2 * FRAGMENT],
         "the staged DATA carries the delivered bytes in order"
     );

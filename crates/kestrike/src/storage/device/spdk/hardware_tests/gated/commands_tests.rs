@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::ffi::OsStr;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,7 +11,7 @@ use super::super::cell::commands::{Put, put};
 use super::super::cell::exercise::{Scene, fill, judged_under};
 use super::super::cell::ledger::{Book, Header, Ledger};
 use super::super::cell::measure::{Stopped, clock_us};
-use super::super::cell::ops::{Op, Request};
+use super::super::cell::ops::{Op, Outcome, Request};
 use super::super::cell::owner::Opened;
 use super::super::cell::pattern::{Act, Fate, Pattern as Acts};
 use super::super::cell::rules::{
@@ -20,7 +21,9 @@ use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::ops::{Link, PLANT, Plant};
 use super::owner::{BOUNDS, Inside, SERVICING, Tenured};
-use super::owner_tests::{Doubled, Run, SEED, rig, shape, tenured_by};
+use super::owner_tests::{
+    Doubled, Paced, PacedTicks, Run, SEED, WATCHDOG, rig, shape, shard_record, tenured_by, widened,
+};
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{SimControl, Stage};
@@ -57,6 +60,18 @@ pub(super) type Clocked = Remote<fn() -> Option<u64>>;
 
 pub(super) fn remote(dir: &std::path::Path) -> Result<Clocked, String> {
     let clock = clock_us as fn() -> Option<u64>;
+    Remote::adopt(dir, (RUN, CYCLE), largest(), (clock, SPAN))
+}
+
+/// The fixture requests an unbounded wait. The owner caps each PUT's wait at `max_wait_us`, which the host plan sets
+/// to 30 s.
+pub(super) const UNBOUNDED_US: u64 = u64::MAX;
+
+pub(super) fn awaiting<'e>(
+    dir: &std::path::Path,
+    ended: &'e AtomicBool,
+) -> Result<Remote<impl FnMut() -> Option<u64> + use<'e>>, String> {
+    let clock = move || (!ended.load(Ordering::Acquire)).then_some(0);
     Remote::adopt(dir, (RUN, CYCLE), largest(), (clock, SPAN))
 }
 
@@ -158,7 +173,9 @@ pub(super) fn unhooked() {
 /// The device units of the delta region that the sizing gives `acts`: the journal's blocks.
 pub(super) fn delta_region(acts: &Acts) -> std::ops::Range<u64> {
     let pattern = super::commands::counted(acts);
-    let layout = sizing::sized(&shape(), pattern, &BOUNDS).unwrap().layout;
+    let layout = sizing::sized(&widened(&shape()), pattern, &BOUNDS)
+        .unwrap()
+        .layout;
     let delta = 9 + u64::from(layout.slots) * u64::from(layout.slot_units);
     delta..layout.units
 }
@@ -197,15 +214,20 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
     let (removing, second) = (asked(&acts, invalidated[first]), asked(&acts, *next));
     let last = asked(&acts, acts.steps().last().unwrap());
     let stop = Arc::new(AtomicBool::new(false));
-    let (raised, removals, killing) = (
+    let acked = Rc::new(Cell::new(false));
+    let (raised, removals, killing, filling) = (
         Arc::clone(&stop),
         Rc::clone(&held.removals),
         Rc::clone(&held.killed),
+        Rc::clone(&acked),
     );
     let link: Link = Box::new(move |(request, ended), _| {
         let Some(request) = request else {
             return;
         };
+        if request.op == Op::Fill && ended == Some(Outcome::Acked) {
+            filling.set(true);
+        }
         if request == removing {
             removals.set(true);
         }
@@ -220,15 +242,28 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
     PLANT.with(|planted| {
         *planted.borrow_mut() = Plant {
             link: Some(link),
+            wait_us: Some(UNBOUNDED_US),
             ..Plant::default()
         }
     });
     super::super::cell::commands::taken(&setup.state, 1, FIRST_BOOT, true).unwrap();
     let dir = setup.state.clone();
+    let ended = AtomicBool::new(false);
+    let (turns, named) = (PacedTicks::default(), Cell::new(false));
+    let intake = || {
+        if acked.get() && !named.get() {
+            let checkpoint = shard_record(setup).checkpoint;
+            named.set(checkpoint.is_some_and(|checkpoint| checkpoint.units > 1));
+            if !named.get() && turns.spent() >= SPAN {
+                stop.store(true, Ordering::Release);
+            }
+        }
+        named.get() || !acked.get()
+    };
     let (tenured, filled) = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
             let _stop = Raised(&stop);
-            let mut remote = remote(&dir)?;
+            let mut remote = awaiting(&dir, &ended)?;
             let session = opening(&dir, 1).session.ok_or("no session")?;
             fill(&mut remote, &dir, (&header(), session), &acts)
         });
@@ -237,15 +272,30 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
             stop: Some(&stop),
             stops_at_open: false,
             patience_us: 200_000,
+            serving_clock: &Paced::open,
+            ticks_ns: &|| turns.read(),
+            intake: &intake,
             ..Run::of(1)
         };
-        let tenured = tenured_by(rig, doubled, setup, run);
+        let tenured = {
+            let _ended = Raised(&ended);
+            tenured_by(rig, doubled, setup, run)
+        };
         (tenured, client.join().unwrap())
     });
     unhooked();
     crate::storage::page_coverage::SHRINKS.with(|plant| plant.set(false));
-    assert!(held.killed.get(), "the kill's request reached the owner");
-    let shard = super::owner_tests::shard_record(setup);
+    assert!(
+        named.get() || !acked.get(),
+        "behind an acknowledged fill the shard record named no checkpoint of two units within {SPAN:?} of the \
+         tenure's turns: {tenured:?}"
+    );
+    assert!(
+        held.killed.get(),
+        "the kill's request did not reach the owner in flight: the tenure ended {tenured:?} and the client's \
+         fill {filled:?}"
+    );
+    let shard = shard_record(setup);
     let (mut client, _) = crate::soak::gated_client(&setup.lock).unwrap();
     let key = crate::storage::store::Key::Page(shard.shard, 0);
     let page = client
@@ -302,7 +352,7 @@ pub(super) fn judge_refused(dir: &std::path::Path, open: &Opening, event: (Event
     judge_behind(dir, None, open, (false, event))
 }
 
-fn judge_behind(
+pub(super) fn judge_behind(
     dir: &std::path::Path,
     call: Option<&mut dyn Call>,
     open: &Opening,
@@ -332,7 +382,8 @@ fn judge_behind(
         peer: None,
         start_us: None,
     };
-    judged_under(&scene, (ledger, &mut book), call, &mut clock_us, arm)
+    judged_under(&scene, None, (ledger, &mut book), call, &mut clock_us, arm)
+        .map(|(result, missed, _)| (result, missed))
 }
 
 pub(super) fn ledger(dir: &std::path::Path) -> Ledger {
@@ -1033,8 +1084,63 @@ fn the_gated_tenure_withdraws_the_ready_writer_between_the_serving_loop_s_return
         body.find(text).unwrap()
     };
     let withdrawn = at("readying.withdraw();");
-    assert!(at("super::hold::tenured(") < withdrawn, "{body}");
+    assert!(at("takeover::tenured(") < withdrawn, "{body}");
+    // A start that was given a timeout runs its tenure ahead of the withdrawal as well, through the helper that
+    // builds the late adapter ahead of its own calls of `hold::tenured`.
+    assert!(
+        at("= under_timeout(&mut rig, direct, timeout, arming, gated);") < withdrawn,
+        "{body}"
+    );
+    assert!(
+        at("= under_timeout(&mut rig, direct, timeout, arming, gated);")
+            < at("let stop_requested = requested.load(Ordering::Acquire);"),
+        "{body}"
+    );
+    let helper = &source[source.find("\nfn under_timeout(").unwrap()..];
+    let helper = &helper[..helper.find("\n}\n").unwrap()];
+    let built = helper.find("late_completion::Start::over(direct, timeout.micros())");
+    assert!(
+        built.is_some() && built < helper.find("hold::tenured("),
+        "{helper}"
+    );
+    assert_eq!(helper.matches("hold::tenured(rig, ").count(), 2, "{helper}");
     assert!(withdrawn < at("hand.until("), "{body}");
+}
+
+/// A tenure under a timeout builds its adapter over the device rig's own and asks its road for none. So a
+/// timeout stands on the owner's road alone: on the returned owner's road, whose adapter stands over the device
+/// rig's, it is refused in one sentence that names the timeout's variable and the road, and a start with no
+/// timeout passes on both roads.
+#[test]
+fn a_timeout_is_refused_on_a_road_whose_adapter_is_not_the_device_rig_s_own() {
+    use super::commands::{Owned, timed_on};
+    use super::late_completion::{Counts, TIMEOUT, Timeout};
+    use super::returned::{At, Probe, Return};
+    let returned = Return::new(
+        (RUN.to_owned(), CYCLE, 1),
+        Probe {
+            byte: 0,
+            peer: None,
+            patience_us: 0,
+            clock: Rc::new(At::default),
+        },
+    );
+    let owned = Owned::default();
+    let timeouts = [
+        Timeout::Plain(200_000),
+        Timeout::Counted(Rc::new(Counts::against(200_000))),
+    ];
+    for timeout in &timeouts {
+        assert_eq!(timed_on(&owned, Some(timeout)), Ok(()));
+        let why = timed_on(&returned, Some(timeout)).expect_err("the returned owner's road");
+        assert!(
+            why.starts_with(&format!("{TIMEOUT}: ")) && why.contains("::returned::Return"),
+            "{why}"
+        );
+        assert_eq!(why.lines().count(), 1, "{why}");
+    }
+    assert_eq!(timed_on(&owned, None), Ok(()));
+    assert_eq!(timed_on(&returned, None), Ok(()));
 }
 
 #[test]
@@ -1069,7 +1175,7 @@ fn the_arm_word_event_or_unset_keeps_the_event_s_rule_control_keeps_the_event_an
     for word in ["", "Control", "events", "none"] {
         assert_eq!(
             read(Some(word)),
-            Err("KESTRIKE_CELL_ARM".to_owned()),
+            Err(format!("KESTRIKE_CELL_ARM: {word}: event or control")),
             "{word:?}"
         );
     }
@@ -1504,34 +1610,119 @@ fn holding(
 
 #[test]
 fn a_held_ready_writer_does_not_hold_the_owners_failed_end_record() {
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "a_held_ready_writer_does_not_hold_the_owners_failed_end_record",
+    );
+    crate::exact_child::run(case, Duration::from_secs(120), || {
+        let dir = unlocked();
+        let base = based(&dir);
+        let digest = "ab".repeat(32);
+        let pending = super::super::cell::units::pending_ready_record(&base, 2, &digest);
+        let (publish, entered, release) = holding(pending);
+        let stop = Arc::new(AtomicBool::new(false));
+        let held = std::fs::File::open(&dir);
+        let writer = super::commands::Readying::start(held, (&base, 2, &digest), publish, stop);
+        let entered = entered.recv_timeout(Duration::from_secs(10));
+        writer.withdraw();
+        let (observed, kept, left) = ended_beside(writer, &base, release);
+        entered.expect("the premise: the writer enters its publication");
+        let (reported, exit, status) = observed.expect("the owner's end record");
+        assert!(
+            reported.is_err(),
+            "the held writer has no answer: {reported:?}"
+        );
+        assert_eq!((exit, status), (1, Ok(Some(1))));
+        assert_eq!(
+            (kept, left),
+            (1, 0),
+            "the list holds the running writer, and the released writer ends and is joined"
+        );
+    });
+}
+
+type Sampled = Result<Vec<String>, Vec<String>>;
+
+type OwnersEnd = (Sampled, i32, Result<Option<i64>, String>);
+
+fn ended_beside<R>(
+    writer: super::commands::Readying,
+    base: &super::super::cell::inputs::Base,
+    release: R,
+) -> (Option<OwnersEnd>, usize, usize) {
     use super::super::cell::commands::end_published;
     use super::super::cell::exercise::{Ended, end_status};
-    let dir = unlocked();
-    let base = based(&dir);
-    let digest = "ab".repeat(32);
-    let pending = super::super::cell::units::pending_ready_record(&base, 2, &digest);
-    let (publish, entered, release) = holding(pending);
-    let stop = Arc::new(AtomicBool::new(false));
-    let writer = super::commands::Readying::start(
-        std::fs::File::open(&dir),
-        (&base, 2, &digest),
-        publish,
-        Arc::clone(&stop),
-    );
-    entered.recv_timeout(Duration::from_secs(10)).unwrap();
-    writer.withdraw();
+    use super::commands::WRITERS;
+    let owned = base.clone();
     let (sent, result) = std::sync::mpsc::channel();
     let owner = std::thread::spawn(move || {
         let reported = writer.reported();
-        assert!(reported.is_err(), "the ready writer is held");
-        let exit = end_published(&base, 2, Ended::Failed);
-        let status = end_status(&base.state, 2, &base);
-        sent.send((exit, status)).unwrap();
+        let exit = end_published(&owned, 2, Ended::Failed);
+        let status = end_status(&owned.state, 2, &owned);
+        let _ = sent.send((reported, exit, status));
     });
-    let observed = result.recv_timeout(Duration::from_secs(10));
+    let observed = result.recv_timeout(Duration::from_secs(10)).ok();
+    let kept = WRITERS.unfinished();
     drop(release);
-    owner.join().unwrap();
-    assert_eq!(observed.unwrap(), (1, Ok(Some(1))));
+    let joined = owner.join();
+    let begun = std::time::Instant::now();
+    while WRITERS.unfinished() != 0 && begun.elapsed() < SPAN {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let left = WRITERS.unfinished();
+    WRITERS.join_finished(kept_threads::forget_payload);
+    joined.expect("the owner's thread");
+    (observed, kept, left)
+}
+
+struct Latch(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+
+impl Drop for Latch {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+        let _ = self.1.recv_timeout(Duration::from_secs(60));
+    }
+}
+
+#[test]
+fn an_answered_ready_writer_in_teardown_does_not_hold_the_owners_end_record() {
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "an_answered_ready_writer_in_teardown_does_not_hold_the_owners_end_record",
+    );
+    crate::exact_child::run(case, Duration::from_secs(120), || {
+        let dir = unlocked();
+        let base = based(&dir);
+        let digest = "ab".repeat(32);
+        let (dropping, dropped) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let latch = Latch(dropping, released);
+        let publish = Box::new(
+            move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+                let _ = &latch;
+                put(dir, name, bytes, form)
+            },
+        );
+        let stop = Arc::new(AtomicBool::new(false));
+        let held = std::fs::File::open(&dir);
+        let writer = super::commands::Readying::start(held, (&base, 2, &digest), publish, stop);
+        let dropped = dropped.recv_timeout(Duration::from_secs(10));
+        let confirmed = writer.confirmed();
+        let (observed, kept, left) = ended_beside(writer, &base, release);
+        dropped.expect("the premise: the writer drops its publisher");
+        assert!(
+            confirmed,
+            "the premise: the writer answered ahead of its teardown"
+        );
+        let (reported, exit, status) = observed.expect("the owner's end record");
+        assert_eq!(reported, Ok(Vec::new()), "the sampled answer");
+        assert_eq!((exit, status), (1, Ok(Some(1))));
+        assert_eq!(
+            (kept, left),
+            (1, 0),
+            "the list holds the writer in teardown, and the released writer ends and is joined"
+        );
+    });
 }
 
 #[test]
@@ -1564,14 +1755,214 @@ fn finished_returns_once_the_writer_s_thread_has_ended() {
     );
 }
 
-fn unlocked() -> std::path::PathBuf {
-    use std::os::unix::fs::MetadataExt;
-    let owner = std::fs::metadata("/proc/self").unwrap().uid();
-    let states = std::env::var_os("HOME")
-        .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
-        .join(".tmp/kestrike-gated-commands-tests");
-    crate::bind::prepare_state_dir(&states, owner).unwrap();
-    crate::scratch::own_dir(&states, "ready", 0o700)
+struct Unlocked(std::path::PathBuf);
+
+fn unlocked() -> Unlocked {
+    let dir = Unlocked(crate::scratch::own_dir(&custody::states(), "ready", 0o700));
+    crate::exact_child::report(&format!("ready {}", dir.display()));
+    dir
+}
+
+impl std::ops::Deref for Unlocked {
+    type Target = std::path::Path;
+
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for Unlocked {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for Unlocked {
+    fn drop(&mut self) {
+        let begun = std::time::Instant::now();
+        let left = loop {
+            match std::fs::remove_dir_all(&self.0) {
+                Ok(()) => break None,
+                Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => break None,
+                Err(kept) if begun.elapsed() >= SPAN => break Some(kept),
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        assert!(
+            left.is_none() || std::thread::panicking(),
+            "{} stays: {left:?}",
+            self.0.display()
+        );
+    }
+}
+
+fn made_by(lines: &[String], prefix: &str) -> std::path::PathBuf {
+    let told = format!("{prefix} {}/{prefix}-", custody::states().display());
+    let mut made = (lines.iter()).filter_map(|line| Some(&line[line.find(&told)?..]));
+    let (Some(made), None) = (made.next(), made.next()) else {
+        panic!("premise: the child names the one directory it made: {lines:?}");
+    };
+    made[prefix.len() + 1..].into()
+}
+
+#[test]
+fn an_unlocked_directory_is_gone_behind_the_held_writer_s_case_and_behind_a_case_that_unwinds() {
+    use crate::exact_child::{ExactChild, Outcome};
+    const HELD: &str = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "a_held_ready_writer_does_not_hold_the_owners_failed_end_record",
+    );
+    let child = ExactChild::spawn(HELD, &[]).unwrap();
+    let outcome = child.finish(std::time::Instant::now() + 2 * WATCHDOG);
+    let Outcome::Completed { reports } = &outcome else {
+        panic!("{outcome:?}");
+    };
+    let made = made_by(reports, "ready");
+    let stands = made.try_exists().map_err(|failed| failed.kind());
+    assert_eq!(
+        stands,
+        Ok(false),
+        "the case removes its directory: {made:?}"
+    );
+
+    let made = RefCell::new(std::path::PathBuf::new());
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let dir = unlocked();
+        std::fs::write(dir.join("cell-end.2"), "").unwrap();
+        *made.borrow_mut() = dir.to_path_buf();
+        std::panic::resume_unwind(Box::new(()));
+    }));
+    let made = made.into_inner();
+    let stands = made.try_exists().map_err(|failed| failed.kind());
+    assert!(unwound.is_err() && made.is_absolute(), "{made:?}");
+    assert_eq!(stands, Ok(false), "{made:?}");
+}
+
+#[test]
+fn finished_forgets_the_payload_of_a_writer_that_panics_behind_its_answer() {
+    struct Bomb;
+    impl Drop for Bomb {
+        fn drop(&mut self) {
+            panic!("the payload's destructor ran on the joining thread");
+        }
+    }
+    struct Thrower;
+    impl Drop for Thrower {
+        fn drop(&mut self) {
+            std::panic::resume_unwind(Box::new(Bomb));
+        }
+    }
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    let digest = "ab".repeat(32);
+    let thrower = Thrower;
+    let publish = Box::new(
+        move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            let _ = &thrower;
+            put(dir, name, bytes, form)
+        },
+    );
+    let held = std::fs::File::open(&setup.state);
+    let stop = Arc::new(AtomicBool::new(false));
+    let started = super::commands::Readying::start(held, (&base, 2, &digest), publish, stop);
+    let note = "the ready record's writer panicked behind its answer".to_owned();
+    assert_eq!(started.finished(), Ok(vec![note]));
+}
+
+/// A gated start requires `<state>/owner.sock` to fit within the 107-byte Unix socket pathname limit. The longest
+/// home directory that keeps a cycle's socket path within the limit yields the state directory. A home one byte
+/// longer yields an error that reports the home, the socket path length, the 107-byte limit, and the maximum
+/// home length in bytes.
+#[test]
+fn a_home_that_puts_a_cycle_s_socket_past_its_address_gives_these_cases_a_refusal_that_names_the_bound()
+ {
+    use std::os::unix::net::SocketAddr;
+    use std::path::{Path, PathBuf};
+    let home = |bytes: usize| PathBuf::from(format!("/{}", "h".repeat(bytes - 1)));
+    let socket = |states: &Path| {
+        let root = crate::scratch::named("cycle", std::process::id(), u64::MAX);
+        states.join(root).join("state/owner.sock")
+    };
+    let length = |path: &Path| path.as_os_str().len();
+    let below = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
+    let own = custody::states_below(&below).map(|states| length(&socket(&states)));
+    let made = custody::Cycle::new();
+    assert_eq!(
+        own,
+        Ok(length(&made.state.join("owner.sock"))),
+        "premise: the length this case reads is the length of a cycle's socket path"
+    );
+    let tail = length(&socket(&custody::states_below(Path::new("/")).unwrap()));
+    let longest = custody::ADDRESS_BYTES - tail;
+    let fitting = custody::states_below(&home(longest)).unwrap();
+    assert!(fitting.starts_with(home(longest)), "{fitting:?}");
+    let at_bound = socket(&fitting);
+    assert_eq!(length(&at_bound), custody::ADDRESS_BYTES);
+    assert!(SocketAddr::from_pathname(&at_bound).is_ok());
+    let long = home(longest + 1);
+    let refused = custody::states_below(&long).unwrap_err();
+    let words = format!(
+        "the home directory {} gives the gated cases no state directory: a cycle's socket path below it takes \
+         108 bytes, and a Unix socket address holds 107 at most; run the cases under a home directory of \
+         {longest} bytes or fewer",
+        long.display()
+    );
+    assert_eq!(refused, words);
+    let far = custody::states_below(&home(longest + 11)).unwrap_err();
+    let named = far.contains(" takes 118 bytes, ")
+        && far.ends_with(&format!(" of {longest} bytes or fewer"));
+    assert!(named, "{far}");
+}
+
+/// A relative home directory yields the relative-path error for a short path and for one longer than the
+/// socket limit. The empty path is relative.
+#[test]
+fn a_relative_home_gives_these_cases_a_refusal_of_its_own_ahead_of_the_length_check() {
+    use std::path::Path;
+    let words = |home: &str| {
+        format!(
+            "the home directory {home:?} gives the gated cases no state directory: its path is relative, and a \
+             gated start takes its state directory as an absolute path; run the cases under an absolute home \
+             directory"
+        )
+    };
+    let long = "h".repeat(2 * custody::ADDRESS_BYTES);
+    for home in ["h", "", ".", "home/user", long.as_str()] {
+        let refused = custody::states_below(Path::new(home)).unwrap_err();
+        assert_eq!(refused, words(home));
+    }
+    let fitting = custody::states_below(Path::new("/h"));
+    assert!(
+        fitting.is_ok(),
+        "premise: the absolute home of the same length fits: {fitting:?}"
+    );
+}
+
+/// An absolute home directory that is not valid UTF-8 yields the UTF-8 error for a short path and for one
+/// longer than the socket limit. A relative home that is not valid UTF-8 yields the relative-path error.
+#[test]
+fn a_home_outside_utf_8_gives_these_cases_a_refusal_of_its_own_ahead_of_the_length_check() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+    let short = Path::new(OsStr::from_bytes(b"/h\xff"));
+    let refused = custody::states_below(short).unwrap_err();
+    let words = "the home directory \"/h\\xFF\" gives the gated cases no state directory: its path is not valid \
+                 UTF-8, and the cases pass a gated start its state directory as text; run the cases under a home \
+                 directory whose path is valid UTF-8";
+    assert_eq!(refused, words);
+    let mut bytes = vec![b'/'];
+    bytes.extend([b'h'; 2 * custody::ADDRESS_BYTES]);
+    bytes.push(0xff);
+    let long = custody::states_below(Path::new(OsStr::from_bytes(&bytes))).unwrap_err();
+    assert!(long.contains(": its path is not valid UTF-8, "), "{long}");
+    let relative = custody::states_below(Path::new(OsStr::from_bytes(b"h\xff"))).unwrap_err();
+    assert!(relative.contains(": its path is relative, "), "{relative}");
+    let fitting = custody::states_below(Path::new("/h\u{ff}"));
+    assert!(
+        fitting.is_ok(),
+        "premise: a home of UTF-8 text beside it fits: {fitting:?}"
+    );
 }
 
 #[test]
@@ -1822,6 +2213,7 @@ pub(super) mod custody {
     use super::super::super::cell::binding::{
         Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound, admitted_volume,
     };
+    use super::super::super::cell::channel::SOCKET;
     use super::super::super::cell::commands::Owner;
     use super::super::super::cell::exercise::{record_name, start_record};
     use super::super::super::cell::inputs::{Launch, Reader};
@@ -1833,15 +2225,12 @@ pub(super) mod custody {
 
     pub(in super::super) type Log = std::rc::Rc<RefCell<Vec<(String, bool, bool)>>>;
 
-    /// `Watched::admitted` returns the callback's `Err` as its refusal and calls `admitted_volume` only on `Ok(())`.
-    pub(super) type Admitting = Box<dyn Fn() -> Result<(), Refused>>;
-
     pub(in super::super) const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
 
     pub(super) struct Watched {
         pub(super) binder: Binder,
         pub(super) log: Log,
-        pub(super) admitting: Admitting,
+        pub(super) admitting: Box<dyn Fn() -> Result<(), Refused>>,
     }
 
     impl Watched {
@@ -1960,12 +2349,58 @@ pub(super) mod custody {
         pub(in super::super) vars: HashMap<String, String>,
     }
 
-    /// The state directory holds each `Cycle`'s root.
+    /// The maximum length in bytes of a Unix socket pathname: `sun_path` holds 108 bytes, the last a NUL.
+    pub(super) const ADDRESS_BYTES: usize = 107;
+
+    /// `states_below` returns the directory below `home` that holds each `Cycle`'s root.
+    ///
+    /// # Errors
+    ///
+    /// `states_below` names `home` in the error if `home` is relative, or if `home` is absolute but is not valid
+    /// UTF-8. For any other `home`, when `<root>/state/owner.sock` exceeds [`ADDRESS_BYTES`] for the longest
+    /// `Cycle` root name, the error reports `home`, the socket path length, the 107-byte limit, and the maximum
+    /// `home` length in bytes.
+    pub(super) fn states_below(home: &Path) -> Result<PathBuf, String> {
+        if !home.is_absolute() {
+            return Err(format!(
+                "the home directory {home:?} gives the gated cases no state directory: its path is relative, and \
+                 a gated start takes its state directory as an absolute path; run the cases under an absolute \
+                 home directory"
+            ));
+        }
+        if home.to_str().is_none() {
+            return Err(format!(
+                "the home directory {home:?} gives the gated cases no state directory: its path is not valid \
+                 UTF-8, and the cases pass a gated start its state directory as text; run the cases under a \
+                 home directory whose path is valid UTF-8"
+            ));
+        }
+        let states = home.join(".tmp/kestrike-gated-commands-tests");
+        let root = crate::scratch::named("cycle", std::process::id(), u64::MAX);
+        let socket = states.join(root).join("state").join(SOCKET);
+        if std::os::unix::net::SocketAddr::from_pathname(&socket).is_ok() {
+            return Ok(states);
+        }
+        let taken = socket.as_os_str().len();
+        let longest = (home.as_os_str().len().saturating_add(ADDRESS_BYTES)).saturating_sub(taken);
+        Err(format!(
+            "the home directory {} gives the gated cases no state directory: a cycle's socket path below it \
+             takes {taken} bytes, and a Unix socket address holds {ADDRESS_BYTES} at most; run the cases under a \
+             home directory of {longest} bytes or fewer",
+            home.display()
+        ))
+    }
+
+    /// `states` returns the state directory that holds each `Cycle`'s root and creates it when missing.
+    ///
+    /// # Panics
+    ///
+    /// If [`states_below`] rejects the process's home directory, `states` panics with that error before
+    /// creating any directory.
     pub(super) fn states() -> PathBuf {
         let owner = std::fs::metadata("/proc/self").unwrap().uid();
-        let states = std::env::var_os("HOME")
-            .map_or_else(std::env::temp_dir, PathBuf::from)
-            .join(".tmp/kestrike-gated-commands-tests");
+        let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
+        let states = states_below(&home).unwrap_or_else(|refusal| panic!("{refusal}"));
         crate::bind::prepare_state_dir(&states, owner).unwrap();
         states
     }
@@ -2011,6 +2446,10 @@ pub(super) mod custody {
                 (
                     "WORKLOAD_SHA256",
                     super::super::super::cell::tools::sha256_of(WORKLOAD),
+                ),
+                (
+                    "IMAGE_SHA256",
+                    super::super::super::cell::tools::built().unwrap(),
                 ),
             ];
             let mut vars: HashMap<String, String> = (given.into_iter())
@@ -2088,6 +2527,7 @@ pub(super) mod custody {
             Records {
                 host,
                 metadata: &crate::bind::authority_tests::Placement,
+                successor: None,
             }
         }
     }
@@ -2098,11 +2538,72 @@ pub(super) mod custody {
         }
     }
 
+    /// [`refuse_hugepages`] uses `REFUSED_MAP` to mark an injected mapping failure in the owner's reason code.
+    /// `EDOM` distinguishes the injected failure from native Linux `mmap` errors.
+    const REFUSED_MAP: libc::c_int = libc::EDOM;
+
+    /// `refuse_hugepages` makes an owner's arena fail independently of the host's free hugepages. Its seccomp filter
+    /// fails each `MAP_HUGETLB` call to `mmap` with [`REFUSED_MAP`] and admits every other call. Call it in a
+    /// one-case child: the filter lasts for the calling thread's life and binds the threads it starts.
+    ///
+    /// # Panics
+    ///
+    /// `refuse_hugepages` panics outside a one-case child ([`crate::exact_child::child_only`]), before it sets a
+    /// filter. It panics if [`crate::seccomp::install`] does, or if a 2 MiB hugepage map under the filter
+    /// succeeds or returns an error code other than [`REFUSED_MAP`].
+    pub(in super::super) fn refuse_hugepages() {
+        use crate::storage::{HugepageSize, LinuxPlatform, OsCode, Platform};
+        crate::exact_child::child_only();
+        let statement = |code: u32, (jt, jf): (u8, u8), k: u32| libc::sock_filter {
+            code: u16::try_from(code).unwrap(),
+            jt,
+            jf,
+            k,
+        };
+        // `mmap` takes its flags as the fourth argument. A BPF load reads 32 bits, and the flags fill the low half.
+        let low = if cfg!(target_endian = "big") { 4 } else { 0 };
+        let flags = std::mem::offset_of!(libc::seccomp_data, args) + 3 * size_of::<u64>() + low;
+        let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
+        let jump = libc::BPF_JMP | libc::BPF_K;
+        let map = u32::try_from(libc::SYS_mmap).unwrap();
+        let hugepages = u32::try_from(libc::MAP_HUGETLB).unwrap();
+        let refused = crate::bind::tool_tests::errno_action(REFUSED_MAP);
+        let filter = [
+            statement(load, (0, 0), 0),
+            statement(jump | libc::BPF_JEQ, (0, 3), map),
+            statement(load, (0, 0), u32::try_from(flags).unwrap()),
+            statement(jump | libc::BPF_JSET, (0, 1), hugepages),
+            statement(libc::BPF_RET, (0, 0), refused),
+            statement(libc::BPF_RET, (0, 0), libc::SECCOMP_RET_ALLOW),
+        ];
+        crate::seccomp::install(&filter, 0);
+        let page = HugepageSize::TwoMiB;
+        assert_eq!(
+            LinuxPlatform.map_hugepages(page.bytes(), page),
+            Err(OsCode(REFUSED_MAP)),
+            "premise: the filter answers a hugepage map"
+        );
+    }
+
+    /// `refused_at_the_arena` returns the reason code an owner records under [`refuse_hugepages`].
+    pub(in super::super) fn refused_at_the_arena() -> String {
+        use crate::storage::{ArenaFailure, InitError, InitPhase, OsCode, Region};
+        let failure = ArenaFailure {
+            error: InitError::Os {
+                phase: InitPhase::Map,
+                region: Region::Buffers,
+                code: OsCode(REFUSED_MAP),
+            },
+            retained: None,
+        };
+        format!("arena arena: {failure:?}")
+    }
+
     pub(super) fn ended(state: &Path, ordinal: u64) -> Option<String> {
         state::read(state, &record_name("end", ordinal)).unwrap()
     }
 
-    pub(super) fn opened(state: &Path, ordinal: u64) -> serde_json::Value {
+    pub(in super::super) fn opened(state: &Path, ordinal: u64) -> serde_json::Value {
         let text = state::read(state, &record_name("open", ordinal))
             .unwrap()
             .unwrap();
@@ -2122,6 +2623,7 @@ fn the_gated_tenure_parts_with_the_device_ahead_of_its_wait_for_the_ready_writer
     let waited = at("Readying::reported");
     assert!(at("hand.until(") < waited, "{body}");
     assert!(at("hand.parted(") < waited, "{body}");
+    assert_eq!(body.matches("join(").count(), 0, "{body}");
 }
 
 /// The gated command hands its owner the exercise's own seed and key count. The owner's start record states
@@ -2146,6 +2648,7 @@ fn the_gated_owner_s_stop_finishes_an_idle_rig_s_pair_behind_a_proven_stop_and_k
     let stop = concat!(
         "    let idle = rig.idle();\n",
         "    drop(rig);\n",
+        "    drop(unwound);\n",
         "    drop(guard);\n",
         "    let stopped = tenure_stopped_by(idle, &tenured.stopped, (env, arena), |(env, arena)| {\n",
         "        finish(env, arena)\n",
@@ -2192,6 +2695,8 @@ fn every_stop_row_of_the_gated_owner() {
             crate::native::Environment::detached(),
             shape().arena(platform),
         );
+        let ranges = log.live();
+        assert!(ranges > 0, "the arena's mappings");
         let mut finished = 0;
         let found = tenure_stopped_by(idle, &ended, pair, |(env, arena)| {
             finished += 1;
@@ -2201,11 +2706,14 @@ fn every_stop_row_of_the_gated_owner() {
             finish.clone()
         });
         assert_eq!((found, finished), (stopped, finishes), "{row}");
-        let mapped = log.calls(Unmap).is_empty();
+        let kept = match finishes {
+            0 => ranges,
+            _ => 0,
+        };
         assert_eq!(
-            mapped,
-            finishes == 0,
-            "the pair's arena stays mapped, {row}"
+            (log.live(), log.calls(Unmap).is_empty()),
+            (kept, finishes == 0),
+            "(the arena's ranges still mapped, no unmap call), {row}"
         );
     }
 }
@@ -2282,6 +2790,7 @@ fn the_owner_command_hands_its_tenure_the_stream_its_unit_names() {
         "storage::device::spdk::hardware_tests::gated::commands_tests::the_owner_command_hands_its_tenure_the_stream_its_unit_names",
         std::time::Duration::from_secs(120),
         || {
+            custody::refuse_hugepages();
             let mut cycle = custody::Cycle::new();
             let caller = (super::super::cell::commands::own_euid(), (0, &host));
             cycle.started(1);
@@ -2297,17 +2806,32 @@ fn the_owner_command_hands_its_tenure_the_stream_its_unit_names() {
             cycle.vars.extend([
                 named("INSTANT", "streaming"),
                 named("STREAM_ROUNDS", "1000"),
+                named("STREAM_PACE_MS", "3"),
             ]);
             assert_eq!(
                 ran(&cycle),
                 (2, 0),
                 "the sizing refuses the unit's stream ahead of the first custody step"
             );
+            let unarmed = super::instants::Armed::read(&cycle.state, &cycle.base(), 1);
+            assert_eq!(unarmed.map(|armed| armed.is_none()), Ok(true));
             cycle.vars.extend([named("STREAM_ROUNDS", "2")]);
-            let (exit, steps) = ran(&cycle);
-            assert!(
-                exit != 2 && steps > 0,
-                "a stream that the sizing carries reaches the custody steps: exit {exit}, {steps} steps"
+            assert_eq!(
+                ran(&cycle),
+                (1, 3),
+                "a stream that the sizing carries reaches the custody steps"
+            );
+            assert_eq!(
+                custody::opened(&cycle.state, 1)["reason_code"],
+                custody::refused_at_the_arena(),
+                "the tenure ends at the arena the case refuses"
+            );
+            let armed = super::instants::Armed::read(&cycle.state, &cycle.base(), 1).unwrap();
+            let armed = armed.expect("the owner's armed record");
+            assert_eq!(
+                (armed.instant, armed.rounds, armed.pace_ms),
+                (super::instants::Instant::Streaming, Some(2), Some(3)),
+                "the owner records the stream its unit names"
             );
         },
     );
@@ -2347,6 +2871,7 @@ fn the_owner_command_lodges_its_armed_record_ahead_of_its_tenure_and_ends_where_
                 &*binder,
                 (&records, &crash),
                 super::hold::Armed::Nothing,
+                super::clock::Provider::Scripted,
             );
             assert_eq!(
                 (served, log.borrow().len()),
@@ -2367,6 +2892,7 @@ fn the_owner_command_lodges_its_armed_record_ahead_of_its_tenure_and_ends_where_
 }
 
 fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Host) {
+    custody::refuse_hugepages();
     let mut cycle = custody::Cycle::new();
     let caller = (super::super::cell::commands::own_euid(), (0, host));
     let logs = [custody::Log::default(), custody::Log::default()];
@@ -2408,10 +2934,10 @@ fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Hos
         first["reason_code"], second["reason_code"],
         "{first} {second}"
     );
-    let code = first["reason_code"].as_str().unwrap();
-    assert!(
-        code.starts_with("arena "),
-        "both refuse at the arena: {code}"
+    assert_eq!(
+        first["reason_code"],
+        custody::refused_at_the_arena(),
+        "both refuse at the arena, by the case's own refusal of its hugepages"
     );
     for ordinal in [1, 2] {
         let end = custody::ended(&cycle.state, ordinal).expect("an end record");
@@ -2426,7 +2952,47 @@ fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Hos
         !cycle.state.join("cell-unstopped").exists(),
         "no custody mark stands"
     );
+    // The owner refuses a timeout below the floor, one above the ceiling, text that is no whole number and
+    // `late` with no timeout ahead of every custody step. The same start with a timeout at the floor reaches
+    // them, so each refusal is the timeout's.
     cycle.started(3);
+    let (instant, timeout) = ("KESTRIKE_CELL_INSTANT", super::late_completion::TIMEOUT);
+    for given in [
+        &[(timeout, "199999")][..],
+        &[(timeout, "30000001")],
+        &[(timeout, "soon")],
+        &[(instant, "late")],
+    ] {
+        let named = |(name, value): &(&str, &str)| ((*name).to_owned(), (*value).to_owned());
+        cycle.vars.extend(given.iter().map(named));
+        let log = custody::Log::default();
+        let records = cycle.records(&cycle.host.0);
+        let refused =
+            super::commands::owner_under(&cycle.var(), caller, &cycle.kind(&log), &records);
+        assert_eq!(
+            (refused, log.borrow().len()),
+            (2, 0),
+            "{given:?}: refused ahead of every custody step"
+        );
+        for (name, _) in given {
+            cycle.vars.remove(*name);
+        }
+    }
+    cycle.vars.insert(timeout.to_owned(), "200000".to_owned());
+    let timed_log = custody::Log::default();
+    let records = cycle.records(&cycle.host.0);
+    let timed =
+        super::commands::owner_under(&cycle.var(), caller, &cycle.kind(&timed_log), &records);
+    let reached: Vec<String> = (timed_log.borrow().iter())
+        .map(|(step, _, _)| step.clone())
+        .collect();
+    assert_eq!(
+        (timed, reached),
+        (1, steps.iter().map(|step| (*step).to_owned()).collect()),
+        "with a timeout at the floor the owner reaches its custody steps"
+    );
+    cycle.vars.remove(timeout);
+    cycle.started(4);
     let keys = super::super::cell::inputs::Reader::name("KEYS");
     cycle.vars.remove(&keys);
     let unsized_log = custody::Log::default();
@@ -2439,7 +3005,7 @@ fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Hos
         "the sizing refuses the default key count ahead of every custody step: {:?}",
         unsized_log.borrow()
     );
-    unclaimed(&cycle.state, 3, "behind the sizing's refusal");
+    unclaimed(&cycle.state, 4, "behind the sizing's refusal");
     cycle.vars.insert(keys, "8".to_owned());
     for (name, value) in [
         ("EVENT", "successor"),
@@ -2459,7 +3025,7 @@ fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Hos
         "the gated owner refuses a successor's exercise ahead of every custody step: {:?}",
         successor_log.borrow()
     );
-    unclaimed(&cycle.state, 3, "behind the successor's refusal");
+    unclaimed(&cycle.state, 4, "behind the successor's refusal");
 }
 
 fn unclaimed(state: &std::path::Path, ordinal: u64, row: &str) {
@@ -2559,7 +3125,9 @@ struct HeldServing {
     released: bool,
 }
 
-type Served = std::thread::JoinHandle<(String, custody::Cycle)>;
+type Served<T> = std::thread::JoinHandle<(String, T)>;
+
+type Captured<T> = Result<(HeldServing, Vec<u8>, T), (Cut, Served<T>)>;
 
 const HELD_PARSES: usize = 120;
 
@@ -2570,7 +3138,7 @@ const CAPTURED: usize = 1 << 20;
 /// `Cut` is the reason `read_serving` returns a serving thread unjoined.
 #[derive(Debug)]
 enum Cut {
-    /// `read_serving` observes `owner` unfinished, then measures elapsed time at or above `limit`.
+    /// `read_serving` reads elapsed time at or above `limit`, then observes `owner` unfinished.
     Limit,
     /// Appending the bytes returned by `packet` would grow the capture past `CAPTURED` bytes.
     Bytes,
@@ -2578,17 +3146,26 @@ enum Cut {
     Stream(std::io::Error),
 }
 
-fn read_serving(
-    owner: Served,
+fn read_serving<T>(
+    owner: Served<T>,
     reader: &std::fs::File,
     reached: impl Fn() -> bool,
-    (stall, limit): (Duration, Duration),
-) -> Result<(HeldServing, Vec<u8>, custody::Cycle), (Cut, Served)> {
+    limit: Duration,
+) -> Captured<T> {
+    read_serving_by(owner, || packet(reader), reached, limit)
+}
+
+fn read_serving_by<T>(
+    owner: Served<T>,
+    mut take: impl FnMut() -> std::io::Result<Option<Vec<u8>>>,
+    reached: impl Fn() -> bool,
+    limit: Duration,
+) -> Captured<T> {
     use std::time::Instant;
 
     use crate::net::serving::Serving;
     let began = Instant::now();
-    while !reached() && began.elapsed() < stall {
+    while !reached() && began.elapsed() < WATCHDOG {
         std::thread::sleep(Duration::from_millis(5));
     }
     let quiet = reached();
@@ -2596,7 +3173,7 @@ fn read_serving(
     let began = Instant::now();
     loop {
         let finished = owner.is_finished();
-        let taken = match packet(reader) {
+        let taken = match take() {
             Ok(taken) => taken,
             Err(failed) => return Err((Cut::Stream(failed), owner)),
         };
@@ -2614,11 +3191,13 @@ fn read_serving(
         if finished && drained {
             break;
         }
-        if !finished && began.elapsed() >= limit {
+        // At the limit, the second `is_finished()` check lets the loop keep reading if `owner` finished
+        // during `take`.
+        if began.elapsed() >= limit && !owner.is_finished() {
             return Err((Cut::Limit, owner));
         }
     }
-    let (exit, cycle) = match owner.join() {
+    let (exit, kept) = match owner.join() {
         Ok(joined) => joined,
         Err(panic) => std::panic::resume_unwind(panic),
     };
@@ -2628,7 +3207,40 @@ fn read_serving(
         exit,
         released: Serving::try_installed().is_ok(),
     };
-    Ok((held, text, cycle))
+    Ok((held, text, kept))
+}
+
+fn told_by(panic: &(dyn std::any::Any + Send)) -> &str {
+    let text = panic.downcast_ref::<String>().map(String::as_str);
+    let text = text.or_else(|| panic.downcast_ref::<&str>().copied());
+    text.unwrap_or("a payload of no text")
+}
+
+/// `HeldEnd` is the result of `exercise::ending` for start 1: the status and the clean-stop claim, `None`
+/// when no entry stands, or the error of a failed read or parse.
+type HeldEnd = Result<Option<(i64, bool)>, String>;
+
+fn held_end(state: &std::path::Path, base: &super::super::cell::inputs::Base) -> HeldEnd {
+    super::super::cell::exercise::ending(state, 1, base)
+}
+
+#[test]
+fn the_held_owner_s_end_is_an_error_where_the_record_does_not_read_and_none_where_it_is_absent() {
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    assert_eq!(held_end(&setup.state, &base), Ok(None), "no entry stands");
+    let name = super::super::cell::exercise::record_name("end", 1);
+    let entry = setup.state.join(name);
+    std::fs::write(&entry, [0xff]).unwrap();
+    let unread = held_end(&setup.state, &base);
+    assert!(unread.is_err(), "bytes that are no text: {unread:?}");
+    std::fs::remove_file(&entry).unwrap();
+    std::fs::create_dir(&entry).unwrap();
+    let unread = held_end(&setup.state, &base);
+    assert!(
+        unread.is_err(),
+        "a directory at the record's name: {unread:?}"
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -2636,43 +3248,59 @@ struct Row {
     unwinds: bool,
     limit: Duration,
     lingers: Duration,
+    panics: bool,
 }
 
 impl Row {
     fn prompt(unwinds: bool) -> Self {
         Self {
             unwinds,
-            limit: Duration::from_secs(60),
+            limit: WATCHDOG,
             lingers: Duration::ZERO,
+            panics: false,
         }
     }
 }
 
-fn held_owner(row: Row) -> (HeldServing, String, Option<String>) {
+struct HeldRow {
+    held: HeldServing,
+    text: String,
+    end: HeldEnd,
+    watch_at_admission: Option<u64>,
+    watch_behind: Option<u64>,
+}
+
+fn held_owner(row: Row) -> HeldRow {
     use std::os::fd::AsFd;
 
-    use super::super::cell::binding::Binder;
-    use super::super::cell::exercise::{Exercise, record_name};
+    use super::super::cell::binding::{Binder, OwnerLock};
+    use super::super::cell::exercise::Exercise;
     use super::super::cell::owner::Refused;
-    const STALL: Duration = Duration::from_secs(20);
+    use super::instants::watched;
     let Row {
         unwinds,
         limit,
         lingers,
+        panics,
     } = row;
     let mut cycle = custody::Cycle::new();
     cycle.started(1);
     let root = cycle.root.clone();
+    crate::exact_child::report(&format!("cycle {}", root.display()));
     let exercise = Exercise::read(&cycle.var()).unwrap();
     let (_, shape) = exercise.shaped(custody::WORKLOAD, None).unwrap();
     let serial = crate::bind::mappings_tests::sample(None).nvme.unwrap();
     let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
     let state = cycle.state.clone();
-    let ended = move || state::read(&state, &record_name("end", 1)).ok().flatten();
+    let base = exercise.base.clone();
+    let ended = || held_end(&state, &base);
     let logged = Arc::new(AtomicBool::new(false));
     let admitted = Arc::clone(&logged);
     let owner = move || {
+        let standing = Rc::new(Cell::new(None));
+        let seen = Rc::clone(&standing);
         let admitting = move || {
+            seen.set(watched());
             let mut id = spdk_sys::spdk_nvme_transport_id::default();
             let text = c"traddr".as_ptr();
             // SAFETY: `id` is a writable transport ID, and the text is NUL-terminated and outlives the call.
@@ -2693,39 +3321,67 @@ fn held_owner(row: Row) -> (HeldServing, String, Option<String>) {
         let given = (1, (serial.serial.as_str(), digest.as_str()), &shape);
         let crash = super::instants::Given::default();
         let armed = super::hold::Armed::Nothing;
-        let served =
-            || super::commands::served(&exercise, given, &binder, (&records, &crash), armed);
+        let served = || {
+            super::commands::served(
+                &exercise,
+                given,
+                &binder,
+                (&records, &crash),
+                armed,
+                super::clock::Provider::Scripted,
+            )
+        };
         let exit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(served));
-        let exit = exit.map_or_else(|_| "unwound".to_owned(), |exit| exit.to_string());
+        let unwound =
+            |panic: Box<dyn std::any::Any + Send>| format!("unwound: {}", told_by(&*panic));
+        let exit = exit.map_or_else(unwound, |exit| exit.to_string());
         std::thread::sleep(lingers);
-        (exit, cycle)
+        assert!(!panics, "the row's thread panics behind its serving");
+        (exit, (cycle, standing.get(), watched()))
     };
     let [reader, writer] = one_write_pipe();
     let hook = std::panic::take_hook();
     // The hook suppresses the row's panic report during stderr capture.
     std::panic::set_hook(Box::new(|_| {}));
     let seen = crate::exact_child::on_standard_error(writer.as_fd(), || {
-        let reached = || logged.load(Ordering::Acquire) && (unwinds || ended().is_some());
-        read_serving(std::thread::spawn(owner), &reader, reached, (STALL, limit))
+        let over = || match unwinds {
+            true => OwnerLock::acquire(&state).is_ok(),
+            false => !matches!(ended(), Ok(None)),
+        };
+        let reached = || logged.load(Ordering::Acquire) && over();
+        let served = std::thread::spawn(owner);
+        read_serving(served, &reader, reached, limit)
     });
     std::panic::set_hook(hook);
-    let read = seen.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-    let (held, text, cycle) = read.unwrap_or_else(|(cut, owner)| {
-        std::mem::forget(owner);
-        let why = match cut {
-            Cut::Limit => "stayed unfinished at the reader's limit".to_owned(),
-            Cut::Bytes => format!("wrote past the {CAPTURED} bytes the reader captures"),
-            Cut::Stream(failed) => format!("left a stream the reader failed on: {failed}"),
-        };
-        let left = match std::fs::remove_dir_all(&root) {
-            Ok(()) => String::new(),
-            Err(failed) => format!(", and its cycle {} stays: {failed}", root.display()),
-        };
-        panic!("the serving with unwinds = {unwinds} {why}{left}")
+    let read = seen.unwrap_or_else(|panic| {
+        panic!(
+            "the serving thread or its reader panicked: {}",
+            told_by(&*panic)
+        )
     });
+    let (held, text, (cycle, watch_at_admission, watch_behind)) =
+        read.unwrap_or_else(|(cut, owner)| {
+            std::mem::forget(owner);
+            let why = match cut {
+                Cut::Limit => "stayed unfinished at the reader's limit".to_owned(),
+                Cut::Bytes => format!("wrote past the {CAPTURED} bytes the reader captures"),
+                Cut::Stream(failed) => format!("left a stream the reader failed on: {failed}"),
+            };
+            let left = match std::fs::remove_dir_all(&root) {
+                Ok(()) => String::new(),
+                Err(failed) => format!(", and its cycle {} stays: {failed}", root.display()),
+            };
+            panic!("the serving with unwinds = {unwinds} {why}{left}")
+        });
     let end = ended();
     drop(cycle);
-    (held, String::from_utf8(text).unwrap(), end)
+    HeldRow {
+        held,
+        text: String::from_utf8(text).unwrap(),
+        end,
+        watch_at_admission,
+        watch_behind,
+    }
 }
 
 /// The gated owner's banner waits in the queue until the tenure ends, and the lines logged under the hold follow the queue's lines.
@@ -2736,7 +3392,7 @@ fn the_gated_owner_queues_its_banner_and_drains_its_held_lines_under_the_sigterm
         "storage::device::spdk::hardware_tests::gated::commands_tests::",
         "the_gated_owner_queues_its_banner_and_drains_its_held_lines_under_the_sigterm_guard",
     );
-    crate::exact_child::run(case, Duration::from_secs(180), || {
+    crate::exact_child::run(case, 5 * WATCHDOG, || {
         let [refused, unwound] = [false, true].map(|unwinds| held_owner(Row::prompt(unwinds)));
         let whole = |exit: &str| HeldServing {
             quiet: true,
@@ -2745,23 +3401,27 @@ fn the_gated_owner_queues_its_banner_and_drains_its_held_lines_under_the_sigterm
             released: true,
         };
         assert_eq!(
-            [&refused.0, &unwound.0],
-            [&whole("1"), &whole("unwound")],
+            [&refused.held, &unwound.held],
+            [&whole("1"), &whole("unwound: the row's tenure unwinds")],
             "the refused tenure, then the unwound one"
         );
-        let end = refused.2.as_deref().unwrap_or_default();
-        assert!(
-            end.contains("\"status\":1"),
-            "the refused tenure's end: {end}"
+        assert_eq!(
+            [&refused.end, &unwound.end],
+            [&Ok(Some((1, false))), &Ok(None)],
+            "the refused tenure's failed end, and none of the unwound one"
         );
-        assert_eq!(unwound.2, None, "the unwound tenure publishes no end");
+        assert_eq!(
+            [&refused, &unwound].map(|row| (row.watch_at_admission, row.watch_behind)),
+            [(Some(1), None); 2],
+            "the start's watch stands at the admission and is gone behind the serving"
+        );
         let banner = "\0owner serving until 18446744073709551615.999999999s or SIGTERM\n";
         let release = "cell: the watched binder answers its release with no node to read\n";
         let parse = [
             ":parse_next_key: *ERROR*: Key without ':' or '=' separator\n",
             ":spdk_nvme_transport_id_parse: *ERROR*: Failed to parse transport ID\n",
         ];
-        for ((_, text, _), told) in [(&refused, release), (&unwound, "")] {
+        for (HeldRow { text, .. }, told) in [(&refused, release), (&unwound, "")] {
             let queued = format!("{banner}{told}");
             let held = text.strip_prefix(&*queued);
             let held = held.unwrap_or_else(|| panic!("the queue's lines lead: {text:?}"));
@@ -2784,25 +3444,87 @@ fn the_gated_owner_queues_its_banner_and_drains_its_held_lines_under_the_sigterm
 }
 
 #[test]
-fn the_stream_s_reader_returns_a_serving_thread_that_is_live_at_its_limit() {
-    let (release, held) = std::sync::mpsc::channel::<()>();
-    let cycle = custody::Cycle::new();
-    let owner = std::thread::spawn(move || {
-        let _ = held.recv_timeout(Duration::from_secs(60));
-        ("released".to_owned(), cycle)
-    });
+fn the_stream_s_reader_returns_the_serving_thread_it_was_given_live_at_its_limit() {
+    use std::time::Instant;
+    let limit = Duration::from_millis(50);
     let [reader, _writer] = one_write_pipe();
-    let limits = (Duration::ZERO, Duration::from_millis(50));
-    let Err((cut, owner)) = read_serving(owner, &reader, || true, limits) else {
-        panic!("the reader joined a serving thread that was live at its limit");
-    };
-    assert!(!owner.is_finished(), "the returned thread is live");
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let owner = std::thread::spawn(move || {
+        let _ = held.recv();
+        ("released".to_owned(), ())
+    });
+    let spawned = owner.thread().id();
+    let (done, read) = std::sync::mpsc::channel();
+    let reading = std::thread::spawn(move || {
+        let began = Instant::now();
+        let read = read_serving(owner, &reader, || true, limit);
+        let _ = done.send((read.err(), began.elapsed()));
+    });
+    let read = read.recv_timeout(SPAN);
+    let live = (read.as_ref())
+        .is_ok_and(|(cut, _)| (cut.as_ref()).is_some_and(|(_, owner)| !owner.is_finished()));
     drop(release);
-    let (exit, _cycle) = owner.join().unwrap();
-    assert_eq!(exit, "released");
-    assert!(
-        matches!(cut, Cut::Limit),
-        "the limit ends the read: {cut:?}"
+    reading.join().unwrap();
+    let (cut, took) = read.expect("the reader returns ahead of its worker's release");
+    let (cut, owner) = cut.expect("the reader joins no thread that is live at its limit");
+    assert!(matches!(cut, Cut::Limit) && live, "{cut:?} live {live}");
+    assert_eq!(
+        owner.thread().id(),
+        spawned,
+        "the thread the reader was given"
+    );
+    assert!(took >= limit, "the reader reads to its limit: {took:?}");
+    assert_eq!(owner.join().unwrap(), ("released".to_owned(), ()));
+}
+
+/// The worker stores its result before thread-local teardown drops `Ended`. The first poll waits for the drop
+/// signal, and the limit of zero has passed when that poll returns.
+#[test]
+fn the_stream_s_reader_joins_a_serving_thread_that_ends_inside_the_poll_that_passes_its_limit() {
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "the_stream_s_reader_joins_a_serving_thread_that_ends_inside_the_poll_that_passes_its_limit",
+    );
+    crate::exact_child::run(case, Duration::from_secs(180), joined_inside_the_poll);
+}
+
+fn joined_inside_the_poll() {
+    use std::sync::mpsc::{Sender, channel};
+    struct Ended(Sender<()>);
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+    thread_local! {
+        static ENDED: RefCell<Option<Ended>> = const { RefCell::new(None) };
+    }
+    const HELD: Duration = Duration::from_secs(60);
+    let (release, held) = channel::<()>();
+    let (end, ended) = channel::<()>();
+    let owner = std::thread::spawn(move || {
+        ENDED.set(Some(Ended(end)));
+        let _ = held.recv_timeout(HELD);
+        ("ended".to_owned(), ())
+    });
+    let polls = Cell::new(0);
+    let take = || {
+        polls.set(polls.get() + 1);
+        if polls.get() == 1 {
+            release.send(()).unwrap();
+            ended.recv_timeout(HELD).unwrap();
+        }
+        Ok(None)
+    };
+    let read = read_serving_by(owner, take, || true, Duration::ZERO);
+    let (held, text, ()) = read.unwrap_or_else(|(cut, owner)| {
+        let joined = owner.join();
+        panic!("the reader cut a thread that ended inside its poll: {cut:?}, {joined:?}")
+    });
+    assert_eq!(
+        (held.exit.as_str(), text.len(), polls.get()),
+        ("ended", 0, 2),
+        "the reader drains once more behind the thread's end and joins it"
     );
 }
 
@@ -2830,14 +3552,13 @@ fn cut_serving(serves: Serves, limit: Duration) -> (Cut, usize) {
     let (release, held) = std::sync::mpsc::channel::<()>();
     let wrote = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&wrote);
-    let cycle = custody::Cycle::new();
     let owner = std::thread::spawn(move || {
         let part = match serves {
             Serves::Writes(bytes) => vec![b'w'; bytes],
             Serves::Closes => Vec::new(),
         };
         let stream = (serves != Serves::Closes).then_some(writer);
-        for _ in 0..WRITES {
+        while counted.load(Ordering::Acquire) < WRITES {
             let Some(mut stream) = stream.as_ref() else {
                 break;
             };
@@ -2849,15 +3570,15 @@ fn cut_serving(serves: Serves, limit: Duration) -> (Cut, usize) {
             }
         }
         let _ = held.recv_timeout(Duration::from_secs(60));
-        ("released".to_owned(), cycle)
+        ("released".to_owned(), ())
     });
     let reached = || serves == Serves::Closes || wrote.load(Ordering::Acquire) > 0;
-    let read = read_serving(owner, &reader, reached, (Duration::from_secs(20), limit));
+    let read = read_serving(owner, &reader, reached, limit);
     let Err((cut, owner)) = read else {
         panic!("the reader joined a serving thread that had not ended");
     };
     drop(release);
-    let (exit, _cycle) = owner.join().unwrap();
+    let (exit, ()) = owner.join().unwrap();
     assert_eq!(exit, "released");
     (cut, wrote.load(Ordering::Acquire))
 }
@@ -2899,15 +3620,15 @@ fn a_row_whose_serving_is_live_at_the_reader_s_limit_fails_there_and_starts_no_l
             unwinds: false,
             limit: Duration::from_millis(250),
             lingers: Duration::from_secs(60),
+            panics: false,
         };
         for (row, served) in [lingering, Row::prompt(true)].into_iter().enumerate() {
             report(&format!("row {row} starts"));
-            held_owner(served);
+            let _ended = held_owner(served);
         }
         return;
     }
     let child = ExactChild::spawn(ID, &[]).unwrap_or_else(|error| panic!("spawn {ID}: {error}"));
-    let pid = child.id();
     let outcome = child.finish(Instant::now() + Duration::from_secs(120));
     let Outcome::Failed { stdout, stderr, .. } = &outcome else {
         panic!("the child fails at its first row: {outcome:?}");
@@ -2921,16 +3642,318 @@ fn a_row_whose_serving_is_live_at_the_reader_s_limit_fails_there_and_starts_no_l
         started(0) && !started(1) && stderr.iter().any(|line| line.contains(stayed)),
         "the first row fails at the reader's limit and no second row starts: {outcome:?}"
     );
-    let named = crate::scratch::named("cycle", pid, 0);
-    let (made, _) = named.rsplit_once('-').unwrap();
-    let made = format!("{made}-");
-    let entries = std::fs::read_dir(custody::states()).unwrap();
-    let names = entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned());
-    let left: Vec<String> = names.filter(|name| name.starts_with(&made)).collect();
-    assert!(
-        left.is_empty(),
-        "the failed row removes its cycle: {left:?}"
+    let made = made_by(stdout, "cycle");
+    let stands = made.try_exists().map_err(|failed| failed.kind());
+    assert_eq!(
+        stands,
+        Ok(false),
+        "the failed row removes its cycle: {made:?}"
     );
+}
+
+#[test]
+fn a_row_whose_serving_thread_panics_fails_with_that_panic_s_text_on_its_error_stream() {
+    use crate::exact_child::{ExactChild, Outcome, is_child};
+    const ID: &str = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "a_row_whose_serving_thread_panics_fails_with_that_panic_s_text_on_its_error_stream",
+    );
+    if is_child(ID) {
+        held_owner(Row {
+            panics: true,
+            ..Row::prompt(false)
+        });
+        return;
+    }
+    let child = ExactChild::spawn(ID, &[]).unwrap_or_else(|error| panic!("spawn {ID}: {error}"));
+    let outcome = child.finish(std::time::Instant::now() + 3 * WATCHDOG);
+    let text = "panicked: the row's thread panics behind its serving";
+    assert!(
+        matches!(&outcome, Outcome::Failed { stderr, .. } if stderr.iter().any(|line| line.ends_with(text))),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn the_gated_tenure_s_guarded_span_holds_a_nested_queue_that_drops_ahead_of_its_abort_guard() {
+    let source = include_str!("commands.rs");
+    let (_, tenure) = source.split_once("\nfn tenure(").unwrap();
+    let (tenure, _) = tenure.split_once("\n}\n").unwrap();
+    let begun = "\n    let guard = AbortOnUnwind;\n    let unwound = Deferred::begin();\n";
+    let ended = "\n    drop(rig);\n    drop(unwound);\n    drop(guard);\n";
+    let serving = "takeover::tenured(&mut rig, direct, arming, gated, taking);\n";
+    let places = [begun, serving, ended].map(|span| {
+        assert_eq!(tenure.matches(span).count(), 1, "{span}");
+        tenure.find(span)
+    });
+    assert!(places.is_sorted(), "{places:?}");
+    for name in ["AbortOnUnwind", "Deferred::"] {
+        assert_eq!(tenure.matches(name).count(), 1, "{name}");
+    }
+}
+
+struct Shown(Result<Vec<super::super::cell::units::Live>, String>);
+
+thread_local! {
+    /// [`Shown::active`] runs this on its calling thread. A wipe reads its units under its lifecycle hold and its
+    /// owner lock, so the call stands inside both.
+    static UNDER_THE_HOLDS: Cell<Option<Box<dyn FnMut()>>> = const { Cell::new(None) };
+}
+
+impl super::super::cell::units::Units for Shown {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<super::super::cell::units::Live>, String> {
+        if let Some(mut under) = UNDER_THE_HOLDS.take() {
+            under();
+            UNDER_THE_HOLDS.set(Some(under));
+        }
+        self.0.clone()
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<super::super::cell::units::Stopped, String> {
+        panic!("a wipe stops no unit: {unit}")
+    }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_mark_of_this_boot()
+{
+    use super::super::cell::binding::OwnerLock;
+    use super::super::cell::commands::{BUSY, LIFECYCLE, lifecycle};
+    use super::super::cell::exercise::OWNER_LOCK;
+    use super::super::cell::measure::UNSTOPPED;
+    use super::super::cell::units::{Live, unit_name};
+    use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};
+    use super::commands::{unused, wiped};
+    let _live = crate::bind::fixture::Live::enter();
+    let cycle = custody::Cycle::new();
+    let (base, dir) = (cycle.base(), cycle.state.as_path());
+    let mappings = std::fs::read(dir.join("mappings")).unwrap();
+    std::fs::remove_file(dir.join("mappings")).unwrap();
+    std::fs::write(dir.join("authority"), b"the local record").unwrap();
+    std::fs::write(dir.join("cell-writes"), b"a writes record").unwrap();
+    std::fs::create_dir(dir.join("soak-store")).unwrap();
+    std::fs::write(dir.join("soak-store/watermark"), b"7").unwrap();
+    let outside = cycle.root.join("workload.json");
+    std::os::unix::fs::symlink(&outside, dir.join("linked")).unwrap();
+    drop(lifecycle(dir).unwrap());
+    drop(OwnerLock::acquire(dir).unwrap());
+    let held = std::fs::File::open(dir).unwrap();
+    let listing = || {
+        let mut entries: Vec<(String, Option<Vec<u8>>)> = (std::fs::read_dir(dir).unwrap())
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let bytes = (entry.file_type().unwrap().is_file())
+                    .then(|| std::fs::read(entry.path()).unwrap());
+                (entry.file_name().to_string_lossy().into_owned(), bytes)
+            })
+            .collect();
+        entries.sort();
+        entries
+    };
+    let idle = || Shown(Ok(Vec::new()));
+    let boot = Some(FIRST_BOOT);
+    let refused = |units: &mut Shown, boot: Option<&str>| {
+        let before = listing();
+        let why = unused(&held, &base, units, boot).err();
+        let mut out = Vec::new();
+        assert_eq!(wiped(&held, &base, units, boot, &mut out), 1, "{why:?}");
+        assert!(out.is_empty(), "{why:?}: no line");
+        assert_eq!(listing(), before, "{why:?}: every entry left");
+        why.expect("a reason")
+    };
+
+    let owner = acquired_once_free(dir).unwrap();
+    let why = refused(&mut idle(), boot);
+    assert!(why.starts_with("the owner lock: WouldBlock: "), "{why}");
+    drop(owner);
+
+    let unit = unit_name(&base, 1);
+    let live = Live {
+        unit: unit.clone(),
+        state: Some("active".to_owned()),
+        named: true,
+    };
+    let why = refused(&mut Shown(Ok(vec![live])), boot);
+    assert_eq!(
+        why,
+        format!("the unit {unit} in state active is still active")
+    );
+    let why = refused(&mut Shown(Err("systemctl answered 1".to_owned())), boot);
+    let unread = format!(
+        "the units of {}-{}- are unread: systemctl answered 1",
+        base.run, base.cycle
+    );
+    assert_eq!(why, unread);
+
+    let start = lifecycle_once_free(dir).unwrap();
+    let why = refused(&mut idle(), boot);
+    assert_eq!(why, format!("the lifecycle lock is held: {BUSY}"));
+    drop(start);
+
+    std::fs::write(dir.join("mappings"), &mappings).unwrap();
+    let why = refused(&mut idle(), boot);
+    assert!(why.starts_with("a mappings record stands, "), "{why}");
+    std::fs::remove_file(dir.join("mappings")).unwrap();
+
+    std::fs::write(dir.join(UNSTOPPED), FIRST_BOOT).unwrap();
+    let why = refused(&mut idle(), boot);
+    assert!(why.starts_with("a custody mark stands: "), "{why}");
+    let why = refused(&mut idle(), None);
+    assert_eq!(why, "the host's boot id is unreadable");
+
+    std::fs::write(dir.join(UNSTOPPED), SECOND_BOOT).unwrap();
+    let before = listing().len();
+    let mut out = Vec::new();
+    assert_eq!(wiped(&held, &base, &mut idle(), boot, &mut out), 0);
+    let names: Vec<String> = listing().into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, [OWNER_LOCK, LIFECYCLE]);
+    let line = format!(
+        "\nWIPED {{\"kept\":[\"{LIFECYCLE}\",\"{OWNER_LOCK}\",\"cell-node.lock\"],\"removed\":{}}}\n",
+        before - 2
+    );
+    assert_eq!(String::from_utf8(out).unwrap(), line);
+    assert!(outside.is_file(), "a link's target stays");
+    drop(lifecycle_once_free(dir).unwrap());
+    drop(acquired_once_free(dir).unwrap());
+}
+
+#[test]
+fn a_released_lifecycle_lock_that_a_copy_of_its_descriptor_keeps_for_300_ms_reads_held_once_and_free_asked_again()
+ {
+    use super::super::cell::commands::lifecycle;
+    use super::super::io2::tenure_tests::lifecycle_once_free;
+    let cycle = custody::Cycle::new();
+    let dir = cycle.state.as_path();
+    let held = lifecycle(dir).unwrap();
+    let copy = held.try_clone().unwrap();
+    drop(held);
+    let plain = lifecycle(dir).map(drop).map_err(|error| error.kind());
+    assert_eq!(
+        plain,
+        Err(std::io::ErrorKind::WouldBlock),
+        "the copy of the released lock's descriptor keeps the lock"
+    );
+    let keeper = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(copy);
+    });
+    let asked = lifecycle_once_free(dir)
+        .map(drop)
+        .map_err(|error| error.kind());
+    keeper.join().unwrap();
+    assert_eq!(asked, Ok(()), "asked again until the copy is closed");
+}
+
+/// For pipe input, `noted` returns `Err(UnexpectedEof)` when the pipe is empty and all writers have closed.
+fn noted(notes: &mut impl std::io::Read) -> Result<char, std::io::ErrorKind> {
+    let mut note = [0];
+    notes.read_exact(&mut note).map_err(|error| error.kind())?;
+    Ok(char::from(note[0]))
+}
+
+/// The wipe case runs with a hook under the holds of its last wipe, the last of the `READS` reads of its units.
+/// The hook starts a thread that waits for the quiet guard and then spawns a child, which stops at a `pre_exec`
+/// hook, after its fork and before its `execve`. The pipe carries `w` each time the thread's wait finds a
+/// membership live and `c` from the child at its hook, and the hook returns with the first of the two. A child
+/// cloned under the wipe's holds keeps the state directory's locked description until it executes, so the wipe
+/// case's next take of the lifecycle lock reads `WouldBlock` and the case fails at that take. A spawn that waits
+/// for the wipe case's membership clones its child behind the case's last hold, and the case passes.
+#[test]
+fn a_child_spawned_beside_the_wipe_case_s_last_wipe_is_cloned_behind_the_case() {
+    const READS: usize = 11;
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "a_child_spawned_beside_the_wipe_case_s_last_wipe_is_cloned_behind_the_case",
+    );
+    crate::exact_child::run(case, Duration::from_secs(120), || {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        let (notes, note) = std::io::pipe().unwrap();
+        let (gate, mut go) = std::io::pipe().unwrap();
+        let (note_fd, gate_fd, go_fd) = (note.as_raw_fd(), gate.as_raw_fd(), go.as_raw_fd());
+        let mut command = std::process::Command::new("true");
+        // SAFETY: the hook runs in the forked child ahead of its `execve`. `close`, `write` and `read` are
+        // async-signal-safe. The hook writes from the static byte string `b"c"` and reads into a stack buffer,
+        // on descriptors the child inherited; its error carries a raw number and allocates nothing. The
+        // spawning thread holds `note` and `gate` open until `Command::spawn` returns, and this case keeps `go`
+        // open until it has read the child's `c` note or unwinds, so each number names an open pipe end at the
+        // fork. The hook closes its copy of the gate's write end first, so its read ends when this case drops
+        // `go` with the gate unwritten.
+        unsafe {
+            command.pre_exec(move || {
+                let mut byte = [0_u8];
+                let let_go = libc::close(go_fd) == 0
+                    && libc::write(note_fd, b"c".as_ptr().cast(), 1) == 1
+                    && libc::read(gate_fd, byte.as_mut_ptr().cast(), 1) == 1;
+                if let_go {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::from_raw_os_error(libc::ECANCELED))
+                }
+            });
+        }
+        let (reads, seen) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(None)));
+        let (read, told) = (Rc::clone(&reads), Rc::clone(&seen));
+        let mut start = Some((notes, note, gate, command));
+        UNDER_THE_HOLDS.set(Some(Box::new(move || {
+            read.set(read.get() + 1);
+            let Some((mut notes, note, gate, mut command)) = start.take_if(|_| read.get() == READS)
+            else {
+                return;
+            };
+            let spawner = std::thread::spawn(move || {
+                let expired = AtomicBool::new(false);
+                let wait = Duration::from_secs(60);
+                let quiet = crate::bind::fixture::quiet_noting(wait, &expired, || {
+                    (&note).write_all(b"w").unwrap();
+                });
+                let child = command.spawn();
+                drop((quiet, note, gate));
+                child
+            });
+            told.set(Some((noted(&mut notes), notes, spawner)));
+        })));
+        a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_mark_of_this_boot();
+        drop(UNDER_THE_HOLDS.take());
+        let Some((under_the_holds, mut notes, spawner)) = seen.take() else {
+            panic!(
+                "premise: the wipe case reads its units {READS} times, the last under its wipe: {} reads",
+                reads.get()
+            );
+        };
+        let mut last = under_the_holds;
+        while last == Ok('w') {
+            last = noted(&mut notes);
+        }
+        let let_go = go.write_all(b"g").map_err(|error| error.kind());
+        drop(go);
+        let exited = match spawner.join() {
+            Ok(spawned) => spawned
+                .and_then(|mut child| child.wait())
+                .map_err(|error| error.to_string()),
+            Err(_) => Err("the spawning thread panicked".to_owned()),
+        };
+        assert_eq!(
+            reads.get(),
+            READS,
+            "premise: the hook ran under the wipe case's last read of its units"
+        );
+        assert!(
+            exited.as_ref().is_ok_and(|status| status.success()),
+            "the spawn's child runs `true` once let go: {exited:?}, behind notes that end in {last:?} and a gate \
+             write of {let_go:?}"
+        );
+        assert_eq!(
+            under_the_holds,
+            Ok('w'),
+            "the spawn waits for the wipe case to end, where `c` is a child cloned under the holds of its wipe"
+        );
+    });
 }
 
 pub(super) struct Lingering {
@@ -3168,6 +4191,294 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
     }
 }
 
+#[test]
+fn each_gated_start_reads_its_common_variables_and_its_takeover_s_words_once_on_every_host() {
+    use super::super::cell::binding::Manifest;
+    use super::super::cell::commands::{Var, own_euid, unit_env};
+    use super::super::cell::exercise::Exercise;
+    use std::collections::HashMap;
+    type Start = fn(Var<'_>) -> i32;
+    let mut cycle = custody::Cycle::new();
+    cycle.manifested();
+    let exercise = Exercise::read(&cycle.var()).unwrap();
+    let held = std::fs::File::open(&cycle.state).unwrap();
+    let manifest = Manifest::read(&exercise.base.wc_manifest, own_euid()).unwrap();
+    let binder = super::super::cell::binding::Binder::new(cycle.host.clone(), cycle.state.clone());
+    let owner = super::commands::Cased(binder, super::instants::Given::default());
+    let named = |short: &str| format!("KESTRIKE_CELL_{short}");
+    let (event, successor) = (named("EVENT"), named(super::returned::SUCCESSOR));
+    let takeover = super::successor_tests::STATED.map(|(short, _)| named(short));
+    let words = super::successor_tests::STATED.map(|(short, word)| (named(short), word.to_owned()));
+    cycle.vars.extend(words);
+    cycle.vars.extend([
+        (event.clone(), "no such event".to_owned()),
+        (named(super::returned::AT), "1073741824".to_owned()),
+        (successor.clone(), "/absent/record".to_owned()),
+    ]);
+    let given = cycle.var();
+    let set = unit_env(&|_| Some("set".into()), 1, "digest");
+    let common: Vec<String> = (set.into_iter())
+        .filter(|(_, value)| value == "set")
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(common.len(), 10, "premise: {common:?}");
+    let asked = RefCell::new(HashMap::<String, u32>::new());
+    let changing = |name: &str| -> Option<std::ffi::OsString> {
+        let mut asked = asked.borrow_mut();
+        let count = asked.entry(name.to_owned()).or_default();
+        *count += 1;
+        match *count > 1 && common.iter().chain(&takeover).any(|held| held == name) {
+            true => Some("a later reading".into()),
+            false => given(name),
+        }
+    };
+    let counts = |row: &str, takes: bool, last: Option<&String>| {
+        let counted = asked.take();
+        let of = |names: &[String]| -> Vec<_> {
+            names
+                .iter()
+                .map(|name| counted.get(name).copied())
+                .collect()
+        };
+        assert_eq!(of(&common), [Some(1); 10], "{row}: {counted:?}");
+        assert_eq!(of(&takeover), [takes.then_some(1); 5], "{row}: {counted:?}");
+        let ended = last.is_none_or(|last| counted.contains_key(last));
+        assert!(ended, "{row} ended ahead of {last:?}: {counted:?}");
+    };
+    let exit = super::commands::hosted_over(
+        &changing,
+        |var, _, launch| {
+            assert_eq!(unit_env(var, 1, "digest"), unit_env(&given, 1, "digest"));
+            launch(&exercise, &held, &manifest, &mut (), &owner, "digest")
+        },
+        &|var, _, _, _, (), _, _| {
+            assert_eq!(unit_env(var, 1, "digest"), unit_env(&given, 1, "digest"));
+            7
+        },
+    );
+    assert_eq!(exit, 7, "the launch ran");
+    counts("the launch", false, None);
+    let crashed: Start =
+        |var| super::commands::start_with(var, &|_, _, _, _| unreachable!("no owner is made"));
+    let starts: [(&str, Start, bool, &String); 4] = [
+        ("the gated start", crashed, false, &event),
+        (
+            "the returned owner's start",
+            super::returned::start_command,
+            false,
+            &successor,
+        ),
+        (
+            "the successor's start",
+            super::successor::start_command,
+            true,
+            &event,
+        ),
+        (
+            "the successor's restart",
+            super::successor::restart_command,
+            false,
+            &event,
+        ),
+    ];
+    let instant = named("INSTANT");
+    let unnamed = |name: &str| {
+        let read = changing(name);
+        match name == instant {
+            true => Some("no such instant".into()),
+            false => read,
+        }
+    };
+    for (row, start, takes, last) in starts {
+        assert_eq!(start(&unnamed), 2, "{row}: the instant's word is refused");
+        counts(row, takes, Some(&instant));
+        assert_eq!(start(&changing), 2, "{row}: its last word is refused");
+        counts(row, takes, Some(last));
+    }
+    let unactivated = |name: &str| match name {
+        "KESTRIKE_CELL_FORMER_SESSION" => Some("2".into()),
+        "KESTRIKE_CELL_INSTANT" => panic!("the start went on behind a session it refuses"),
+        _ => given(name),
+    };
+    assert_eq!(super::successor::start_command(&unactivated), 2);
+}
+
+/// The changing reader returns a different value on a second lookup, so a reread at launch exposes a mismatch.
+#[test]
+fn an_admitted_network_disk_start_and_both_successor_starts_launch_on_the_one_reading_they_admitted()
+ {
+    use super::super::cell::commands::{Owner, own_euid, unit_env};
+    use std::collections::HashMap;
+    let forward = "        start_over(var, takes, caller, units, launch)\n";
+    let successor = include_str!("successor.rs");
+    assert_eq!(successor.matches(forward).count(), 1, "{forward}");
+    let host = super::super::cell::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: an admitted start needs the host's PID namespace");
+        return;
+    }
+    let mut cycle = custody::Cycle::new();
+    cycle.manifested();
+    let takeover = super::successor_tests::STATED
+        .map(|(short, value)| (format!("KESTRIKE_CELL_{short}"), value.to_owned()));
+    cycle.vars.extend(takeover.clone());
+    let given = cycle.var();
+    let common: Vec<(String, String)> = (unit_env(&given, 1, "digest").into_iter())
+        .filter(|(name, value)| given(name).is_some_and(|word| word == value.as_str()))
+        .collect();
+    assert_eq!(common.len(), 10, "premise: {common:?}");
+    let asked = RefCell::new(HashMap::<String, u32>::new());
+    let counted = |name: &str| common.iter().chain(&takeover).any(|(held, _)| held == name);
+    let changing = |name: &str| -> Option<std::ffi::OsString> {
+        if !counted(name) {
+            return given(name);
+        }
+        let mut asked = asked.borrow_mut();
+        let count = asked.entry(name.to_owned()).or_default();
+        *count += 1;
+        match *count {
+            1 => given(name),
+            _ => Some("a later reading".into()),
+        }
+    };
+    type Handed = (
+        Vec<(String, String)>,
+        Vec<(String, String)>,
+        &'static str,
+        Vec<String>,
+    );
+    let handed = RefCell::new(Vec::<Handed>::new());
+    let recording: super::commands::Launched<'_, Lingering> =
+        &|var, _, owner, (_, _, digest), _, _, _| {
+            let unit: Vec<_> = unit_env(var, 1, digest);
+            let unit = unit.into_iter().filter(|(name, _)| counted(name)).collect();
+            let own = (owner.passed(), owner.case(), owner.read_names());
+            handed.borrow_mut().push((unit, own.0, own.1, own.2));
+            7
+        };
+    let caller = (own_euid(), (0, &host));
+    let units = |_: &super::super::cell::inputs::Base| Lingering {
+        ran: Vec::new(),
+        stopped: Vec::new(),
+        unit: String::new(),
+    };
+    let started = |succeeds: Option<bool>| {
+        super::commands::hosted_over(
+            &changing,
+            |var, _, launch| match succeeds {
+                None => super::commands::start_under(var, caller, units, launch),
+                Some(takes) => super::successor::start_over(var, takes, caller, units, launch),
+            },
+            recording,
+        )
+    };
+    let rows = [
+        ("the network-disk start", None, super::commands::OWNER_CASE),
+        (
+            "the successor's start",
+            Some(true),
+            super::successor::OWNER_CASE,
+        ),
+        (
+            "the successor's restart",
+            Some(false),
+            super::successor::RESTART_CASE,
+        ),
+    ];
+    for (row, succeeds, runs) in rows {
+        assert_eq!(started(succeeds), 7, "{row}: the start reached its launch");
+        let [(unit, kind, case, read)] = handed.take().try_into().expect("one launch");
+        assert_eq!(unit, common, "{row}: the unit's ten common values");
+        assert_eq!(case, runs, "{row}: the owner's case that the unit runs");
+        let listed = takeover.each_ref().map(|(name, _)| read.contains(name));
+        assert_eq!(listed, [succeeds.is_some(); 5], "{row}: {read:?}");
+        let words: Vec<_> = (kind.into_iter())
+            .filter(|(name, _)| counted(name))
+            .collect();
+        let lookups = asked.take();
+        let once = |held: &[(String, String)]| held.iter().all(|(name, _)| lookups[name] == 1);
+        assert!(once(&common), "{row}: {lookups:?}");
+        match succeeds == Some(true) {
+            true => {
+                assert_eq!(words, takeover, "{row}: the takeover's five words");
+                assert!(once(&takeover), "{row}: {lookups:?}");
+            }
+            false => {
+                assert_eq!(words, [], "{row}: no takeover word is handed on");
+                assert_eq!(lookups.len(), 10, "{row}: {lookups:?}");
+            }
+        }
+    }
+}
+
+/// A gated start refuses, ahead of its launch, a workload whose PUT width the tenure's arena cannot hold. The
+/// tenure places the arena of the serial exercise shape at every width: 2 read operations at a read-ahead of 0
+/// give `max(2 * 1, 4) + 4 = 8` read-response buffers and twice that, 16, receive-write buffers, and a width
+/// needs its fill records and one. So a width of 15 starts on 16 of 16, 16 is the least width refused, at 17,
+/// and 32 needs 33. A preflight that sizes the storage and reads no pool plan launches at 16 and at 32. The
+/// owner's command runs the same preflight with its CPU pair, and refuses the same widths with the same line.
+/// At 15, the greatest width that passes, the preflight hands on the file's width beside the pattern counted
+/// from the shaped acts, where a handoff of the exercise shape's concurrency would hand on 1. The refusal's text
+/// and the handoff are read on every host; the start's exit and its launches are read in the host's PID
+/// namespace, which a start needs.
+#[test]
+fn a_gated_start_exits_2_ahead_of_its_launch_where_the_tenure_s_arena_cannot_hold_the_workload_s_put_width()
+ {
+    let host = super::super::cell::binding::Host::system();
+    let hosted = host.in_initial_pid_namespace().ok() == Some(true);
+    let cycle = custody::Cycle::new();
+    if hosted {
+        cycle.manifested();
+    }
+    let stated = String::from_utf8(custody::WORKLOAD.to_vec()).unwrap();
+    let crash = super::instants::Given::default();
+    let set = crate::storage::CpuSet::from_cpus(&[3, 7, 11]).unwrap();
+    let pair = super::super::cell::owner::cpus_of(Ok(set), Ok(7)).unwrap();
+    for (width, needed) in [(15, None), (16, Some(17)), (32, Some(33))] {
+        let wide = stated.replace("\"concurrency\": 2,", &format!("\"concurrency\": {width},"));
+        assert_ne!(wide, stated, "the fixture states a concurrency of 2");
+        std::fs::write(cycle.root.join("workload.json"), &wide).unwrap();
+        let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
+        let digest = super::super::cell::tools::sha256_of(wide.as_bytes());
+        let refused = needed.map(|needed: u32| {
+            format!(
+                "KESTRIKE_CELL_WORKLOAD: a PUT width of {width} (rates.concurrency): the arena's 16 \
+                 receive-write buffers fall below the {needed} the storage's fills need; this command \
+                 launches nothing and binds no device"
+            )
+        });
+        assert_eq!(
+            super::commands::ahead_of_launch(&exercise, &digest, &crash).err(),
+            refused,
+            "a width of {width}: the refusal the start prints ahead of its launch"
+        );
+        assert_eq!(
+            super::commands::carried(&exercise, &digest, &crash, Some(pair)).err(),
+            refused,
+            "a width of {width}: the owner's form of the preflight, with its CPU pair"
+        );
+        if needed.is_none() {
+            let (acts, _) = exercise.shaped(wide.as_bytes(), None).unwrap();
+            assert_eq!(
+                super::commands::carried(&exercise, &digest, &crash, None),
+                Ok((super::commands::counted(&acts), width)),
+                "a width of {width}: the preflight hands on the file's width beside the counted pattern"
+            );
+        }
+        if hosted {
+            let exit = if needed.is_some() { 2 } else { 7 };
+            assert_eq!(
+                gated_started(&cycle, &host),
+                (exit, 1, u32::from(exit == 7)),
+                "a width of {width}: the start's exit, its units and its launches"
+            );
+        }
+    }
+    if !hosted {
+        eprintln!("skipped: the start's rows need the host's PID namespace");
+    }
+}
+
 /// The gated owner's sizing check and storage build use the supplied CPU pair. In the `UNPAIRED` control, the fixture calls `sched_getaffinity`, which triggers `SIGSYS`.
 #[test]
 fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
@@ -3204,10 +4515,16 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
         let planned = std::thread::spawn(move || {
             crate::seccomp::install(&filter, 0);
             let crash = super::instants::Given::default();
-            let pattern = super::commands::carried(&exercise, &digest, &crash, cpus).unwrap();
+            let (pattern, width) =
+                super::commands::carried(&exercise, &digest, &crash, cpus).unwrap();
             let (_, shape) = exercise.shaped(&workload, cpus).unwrap();
-            let layout = sizing::sized(&shape, pattern, &BOUNDS).unwrap().layout;
-            let built = sizing::storage(&shape, pattern, &layout);
+            let wide = sizing::Wide {
+                shape: &shape,
+                width,
+                cut: None,
+            };
+            let layout = sizing::sized(&wide, pattern, &BOUNDS).unwrap().layout;
+            let built = sizing::storage(&wide, pattern, &layout);
             (shape.cpus, built.map(|storage| storage.recovery.cpus))
         });
         let planned = planned.join().unwrap();
@@ -3217,7 +4534,10 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
     assert_eq!(super::super::cell::tools::children_awaited(), Ok(()));
     let ended = |env: &[(&str, &str)]| {
         let root = custody::root();
-        let env = [&[(HELD, root.to_str().unwrap())], env].concat();
+        let env: Vec<_> = [(HELD, root.as_os_str())]
+            .into_iter()
+            .chain(env.iter().map(|&(key, value)| (key, OsStr::new(value))))
+            .collect();
         let started = crate::exact_child::ExactChild::spawn(CASE, &env);
         let started = started.map_err(|error| format!("the child's start: {error}"));
         let limit = Duration::from_secs(60);
@@ -3249,6 +4569,353 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
     );
     let served = "let pattern = match carried(exercise, loaded.1, crash, shape.cpus) {";
     assert_eq!(include_str!("commands.rs").matches(served).count(), 1);
+}
+
+/// A workload file whose `rates.concurrency` reads 32 ends at the command's preflight: [`super::commands::carried`]
+/// refuses the width on the pool plan of the exercise shape, which stays serial. The tenure's own check stays
+/// behind the preflight. Handed a width of 32 directly, a tenure over the arena the command places for that
+/// shape, 8 response buffers and 16 receive-write buffers, is refused `bounds` with both figures, the 16 buffers
+/// below the 33 that 32 fill records and one need; over an arena of 33 receive-write buffers the endpoint's PUT
+/// cap is 32 beside the 2 slots a read backs, and a tenure opens fresh. At 15, the greatest width the preflight
+/// passes, a tenure over the placed arena opens fresh on 16 of 16, and over a placed arena that has retired one
+/// receive-write buffer it is refused `bounds` at 15 against 16: the tenure's check reads the buffers the arena
+/// can still hand out, where the preflight reads its plan.
+#[test]
+fn a_workload_at_a_concurrency_of_thirty_two_ends_at_the_preflight_and_a_tenure_handed_that_width_is_refused_bounds()
+ {
+    use crate::storage::PoolKind;
+    let cycle = custody::Cycle::new();
+    let stated = String::from_utf8(custody::WORKLOAD.to_vec()).unwrap();
+    let wide = stated.replace("\"concurrency\": 2,", "\"concurrency\": 32,");
+    assert_ne!(wide, stated, "the fixture states a concurrency of 2");
+    std::fs::write(cycle.root.join("workload.json"), &wide).unwrap();
+    let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
+    let digest = super::super::cell::tools::sha256_of(wide.as_bytes());
+    let crash = super::instants::Given::default();
+    let refused = super::commands::carried(&exercise, &digest, &crash, None).unwrap_err();
+    assert!(
+        refused.contains("the arena's 16 receive-write buffers fall below the 33"),
+        "{refused}"
+    );
+    let (acts, shape) = exercise.shaped(wide.as_bytes(), None).unwrap();
+    let (pattern, width) = (super::commands::counted(&acts), 32);
+    assert_eq!(shape.concurrency, 1, "the exercise shape stays serial");
+    let tenured_over = |arena: &crate::storage::BufferArena<TestPlatform>, width: u32| {
+        let setup = owner_setup();
+        let mut rig = Sim::shaped(arena, &shape);
+        let run = Run {
+            shape: shape.clone(),
+            width: Some(width),
+            pattern,
+            keys: exercise.keys,
+            ..Run::of(1)
+        };
+        tenured_by(&mut rig, &mut Doubled::new(), &setup, run)
+    };
+    let placed = shape.arena(TestPlatform::heap(4096));
+    let pools = placed.config();
+    assert_eq!(
+        (
+            pools.pool(PoolKind::ReadResponse).count,
+            pools.pool(PoolKind::ReceiveWrite).count
+        ),
+        (8, 16),
+        "the arena the command places for the serial shape"
+    );
+    let tenured = tenured_over(&placed, width);
+    assert_eq!(
+        (
+            tenured.open,
+            tenured.code.as_str(),
+            tenured.reason.as_deref()
+        ),
+        (
+            Opened::Refused,
+            "bounds",
+            Some("the arena's 16 receive-write buffers fall below the 33 the storage's fills need")
+        ),
+        "{tenured:?}"
+    );
+    let tenured = tenured_over(&placed, 15);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.ended),
+        (Opened::Cold, "opened fresh", &None),
+        "15 fill records and one on the placed arena's 16 buffers: {tenured:?}"
+    );
+    let worn = shape.arena(TestPlatform::heap(4096));
+    for index in 0..16 {
+        (worn.pools()).set_incarnation(PoolKind::ReceiveWrite, index, u64::MAX);
+    }
+    drop(worn.acquire(PoolKind::ReceiveWrite).unwrap());
+    for index in 0..16 {
+        (worn.pools()).set_incarnation(PoolKind::ReceiveWrite, index, 1);
+    }
+    let pool = worn.report(PoolKind::ReceiveWrite);
+    assert_eq!(
+        (pool.retired, pool.free),
+        (1, 15),
+        "premise: a buffer dropped at its last incarnation retires"
+    );
+    let tenured = tenured_over(&worn, 15);
+    assert_eq!(
+        (
+            tenured.open,
+            tenured.code.as_str(),
+            tenured.reason.as_deref()
+        ),
+        (
+            Opened::Refused,
+            "bounds",
+            Some("the arena's 15 receive-write buffers fall below the 16 the storage's fills need")
+        ),
+        "{tenured:?}"
+    );
+    let bytes = shape.values().buffer_bytes;
+    let roomy = super::owner_tests::arena_of((8, bytes), (33, bytes), 1);
+    let handed = sizing::Wide {
+        shape: &shape,
+        width,
+        cut: None,
+    };
+    let config = super::owner::endpoint(&handed, &roomy);
+    assert_eq!(
+        (config.put.puts, config.get_reserve, config.request_slots),
+        (32, 2, 34),
+        "the endpoint a tenure handed that width starts"
+    );
+    let tenured = tenured_over(&roomy, width);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.ended),
+        (Opened::Cold, "opened fresh", &None),
+        "{tenured:?}"
+    );
+}
+
+#[test]
+fn each_committed_workload_file_of_a_plain_measure_sizes_and_attaches_the_gated_owner_of_its_kind_and_the_composed_file_ends_at_its_parse()
+ {
+    use super::super::cell::inputs::Reader;
+    use super::owner_reach_tests::{bound, checking, facts_of};
+    use crate::bind::DeviceKind;
+    use crate::storage::PoolKind;
+    let targets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../verification/measurement/targets");
+    let composed = "KESTRIKE_CELL_WORKLOAD: composition: the key is unknown";
+    let rows = [
+        ("workload-nvme.json", Some(DeviceKind::Nvme), None),
+        ("workload-ebs.json", None, None),
+        ("workload-hdd.json", Some(DeviceKind::Hdd), None),
+        ("workload-ebs-full.json", None, Some(composed)),
+    ];
+    let least = crate::net::owner_tests::OWNER.put.puts;
+    for (file, kind, refused) in rows {
+        let committed = std::fs::read(targets.join(file)).unwrap();
+        let stated: serde_json::Value = serde_json::from_slice(&committed).unwrap();
+        let word = kind.map_or_else(|| "ebs".to_owned(), |kind| kind.to_string());
+        assert_eq!(stated["kind"], word.as_str(), "{file}: the file's kind");
+        let width = u32::try_from(stated["rates"]["concurrency"].as_u64().unwrap()).unwrap();
+        let bytes = stated["sizes"]["volume_gib"].as_u64().unwrap() << 30;
+        let mut cycle = custody::Cycle::new();
+        std::fs::write(cycle.root.join("workload.json"), &committed).unwrap();
+        let given = [("BYTES", bytes.to_string()), ("KEYS", "32".to_owned())];
+        cycle
+            .vars
+            .extend(given.map(|(name, value)| (Reader::name(name), value)));
+        let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
+        let digest = super::super::cell::tools::sha256_of(&committed);
+        let crash = super::instants::Given::default();
+        let _supplied = kind.map(crate::storage::device::assume_supplies);
+        assert_eq!(sizing::selected(), kind, "{file}: the thread's kind");
+        let carried = super::commands::carried(&exercise, &digest, &crash, None);
+        if let Some(refused) = refused {
+            assert!(stated["composition"].is_object(), "{file}");
+            assert_eq!(carried, Err(refused.to_owned()), "{file}");
+            continue;
+        }
+        assert_eq!(stated.get("composition"), None, "{file}");
+        let (pattern, puts) = carried.unwrap_or_else(|why| panic!("{file}: {why}"));
+        let planned = kind.and_then(|_| super::super::cell::binding::puts(&word, None).unwrap());
+        assert_eq!(kind.is_some(), planned.is_some(), "{file}: the plan's PUTs");
+        let held = planned.map_or(width.max(least), |planned| width.clamp(least, planned));
+        assert_eq!(puts, held, "{file}: the PUTs in flight");
+        let (_, shape) = exercise.shaped(&committed, None).unwrap();
+        let kinded = sizing::kinded(shape).unwrap();
+        assert_eq!(kinded.record.is_some(), kind.is_some(), "{file}");
+        let (handed, _) = super::commands::handed(&kinded, (pattern, puts));
+        let placed = kinded.arena(TestPlatform::heap(4096));
+        let buffers = placed.config().pool(PoolKind::ReceiveWrite).count;
+        assert!(
+            sizing::put_cap(&handed) < buffers,
+            "{file}: {puts} PUTs and one more on {buffers} receive-write buffers"
+        );
+        let mut rig = Sim::shaped(&placed, &kinded);
+        let run = Run {
+            shape: kinded.clone(),
+            width: Some(puts),
+            pattern,
+            keys: exercise.keys,
+            ..Run::of(1)
+        };
+        let tenured = match kind {
+            Some(kind) => {
+                let mapped = super::owner_tests::entry(kind);
+                rig.facts = Some(match kind {
+                    DeviceKind::Nvme => |capacity| facts_of(DeviceKind::Nvme, capacity, 131_072),
+                    _ => |capacity| facts_of(DeviceKind::Hdd, capacity, 262_144),
+                });
+                tenured_by(&mut rig, &mut checking(&mapped), &bound(&mapped), run)
+            }
+            None => tenured_by(&mut rig, &mut Doubled::new(), &owner_setup(), run),
+        };
+        assert_eq!(
+            (tenured.open, tenured.code.as_str(), &tenured.ended),
+            (Opened::Cold, "opened fresh", &None),
+            "{file}: {tenured:?}"
+        );
+    }
+}
+
+/// The command's handoff runs its tenure at the width [`super::commands::carried`] returned, where a handoff of
+/// the exercise shape's concurrency would run it at the least PUT cap. A workload file whose
+/// `rates.concurrency` reads 15 goes through `carried` into [`super::commands::handed`], by which the command's
+/// tenure pairs its shape with what `carried` returned. The figures are worked by hand. The serial exercise
+/// shape places 8 response buffers and 16 receive-write buffers, and 2 read operations over 8 response buffers
+/// at two a read back 2 slots. A width of 15 is a PUT cap of 15, the table's and its one peer's, so the endpoint
+/// is 15 PUTs beside 2 read-backed slots, a table of 17 that the one peer may fill, and the storage's 15 fill
+/// records and one need 16 receive-write buffers. Over the placed arena a simulated tenure of the handoff opens
+/// fresh on 16 of 16, and over 15 receive-write buffers it is refused `bounds` with both figures. A handoff of
+/// the shape's concurrency, 1, would give the least PUT cap, 2, and a tenure that opens over the 15. A file that
+/// reads 8 gives 8 PUTs and a table of 10 over the same arena, where a handoff of the widest the arena holds
+/// would give 15. The cases without hardware that enter the command's own tenure end at its admission or at its
+/// arena's placement, ahead of every read of the width, so the command's text is read: `served` binds what
+/// `carried` returned once and hands that binding to the tenure, and the tenure names its argument in its
+/// parameter and in one call of `handed`, binds `shape` once and builds no wide shape of its own. A text read
+/// holds those lines as written and no value of a run.
+#[test]
+fn the_command_s_handoff_runs_its_tenure_at_the_width_carried_returned() {
+    use crate::storage::PoolKind;
+    let cycle = custody::Cycle::new();
+    let stated = String::from_utf8(custody::WORKLOAD.to_vec()).unwrap();
+    let crash = super::instants::Given::default();
+    // The workload file at `width` through the command's own reading: the key count, the exercise shape and
+    // what `carried` returned for it.
+    let carried_at = |width: u32| {
+        let stating = format!("\"concurrency\": {width},");
+        let wide = stated.replace("\"concurrency\": 2,", &stating);
+        assert_ne!(wide, stated, "the fixture states a concurrency of 2");
+        std::fs::write(cycle.root.join("workload.json"), &wide).unwrap();
+        let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
+        let workload = std::fs::read(&exercise.workload).unwrap();
+        let digest = super::super::cell::tools::sha256_of(&workload);
+        let carried = super::commands::carried(&exercise, &digest, &crash, None).unwrap();
+        let (_, shape) = exercise.shaped(&workload, None).unwrap();
+        assert_eq!(shape.concurrency, 1, "the exercise shape stays serial");
+        (exercise.keys, shape, carried)
+    };
+    // The endpoint's PUT cap and its one peer's, the read-backed slots and that peer's, the table and that
+    // peer's share of it, and the wire slots of a session and of the serve core.
+    let endpoint_of = |handed: &sizing::Wide<'_>,
+                       arena: &crate::storage::BufferArena<TestPlatform>| {
+        let config = super::owner::endpoint(handed, arena);
+        (
+            (config.put.puts, config.put.peer_puts),
+            (config.get_reserve, config.peer_get_reserve),
+            (config.request_slots, config.peer_requests),
+            (config.caps.slots, config.serve.slots),
+        )
+    };
+    let (keys, shape, carried) = carried_at(15);
+    let (handed, pattern) = super::commands::handed(&shape, carried);
+    let placed = shape.arena(TestPlatform::heap(4096));
+    let pools = placed.config();
+    assert_eq!(
+        (
+            pools.pool(PoolKind::ReadResponse).count,
+            pools.pool(PoolKind::ReceiveWrite).count
+        ),
+        (8, 16),
+        "the arena the command places for the serial shape"
+    );
+    assert_eq!(
+        endpoint_of(&handed, &placed),
+        ((15, 15), (2, 2), (17, 17), (17, 17)),
+        "the endpoint a tenure of the handoff starts"
+    );
+    let tenured_over = |arena: &crate::storage::BufferArena<TestPlatform>| {
+        let setup = owner_setup();
+        let mut rig = Sim::shaped(arena, &shape);
+        let run = Run {
+            shape: handed.shape.clone(),
+            width: Some(handed.width),
+            pattern,
+            keys,
+            ..Run::of(1)
+        };
+        tenured_by(&mut rig, &mut Doubled::new(), &setup, run)
+    };
+    let tenured = tenured_over(&placed);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.ended),
+        (Opened::Cold, "opened fresh", &None),
+        "{tenured:?}"
+    );
+    let bytes = shape.values().buffer_bytes;
+    let short = super::owner_tests::arena_of((8, bytes), (15, bytes), 1);
+    let tenured = tenured_over(&short);
+    assert_eq!(
+        (
+            tenured.open,
+            tenured.code.as_str(),
+            tenured.reason.as_deref()
+        ),
+        (
+            Opened::Refused,
+            "bounds",
+            Some("the arena's 15 receive-write buffers fall below the 16 the storage's fills need")
+        ),
+        "{tenured:?}"
+    );
+    let (_, serial, carried) = carried_at(8);
+    let (lesser, _) = super::commands::handed(&serial, carried);
+    assert_eq!(
+        endpoint_of(&lesser, &placed),
+        ((8, 8), (2, 2), (10, 10), (10, 10)),
+        "the endpoint of a handoff below the widest the placed arena holds"
+    );
+    // The hop from `served` into the tenure, which no case without hardware observes, is read as text.
+    let source = include_str!("commands.rs");
+    let body = |opening: &str| {
+        let from = &source[source.find(opening).unwrap()..];
+        &from[..from.find("\n}\n").unwrap()]
+    };
+    let served = body("\npub(crate) fn served(");
+    let bound = "    let pattern = match carried(exercise, loaded.1, crash, shape.cpus) {\n        \
+                 Ok(pattern) => pattern,\n";
+    assert_eq!(served.matches(bound).count(), 1, "{bound}");
+    assert_eq!(
+        (
+            served.matches("            (shape, pattern),\n").count(),
+            served.matches("pattern").count()
+        ),
+        (1, 4),
+        "the binding is the tenure's argument and stands nowhere else"
+    );
+    let tenure = body("\nfn tenure(");
+    let paired = "    let (wide, pattern) = handed(shape, carried);\n    let shape = &wide;\n";
+    assert_eq!(tenure.matches(paired).count(), 1, "{paired}");
+    assert_eq!(
+        (
+            tenure.matches("carried").count(),
+            tenure.matches("handed(").count(),
+            tenure.matches("let shape").count()
+        ),
+        (2, 1, 1),
+        "the argument stands in the parameter and in the one call of `handed`, and `shape` is bound once"
+    );
+    assert!(
+        !tenure.contains("Wide {"),
+        "the tenure builds no wide shape of its own"
+    );
 }
 
 #[test]
@@ -3304,9 +4971,9 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
     let line = |value: serde_json::Value| format!("{value}\n");
     let record = |owner: &str, named: serde_json::Value| {
         line(serde_json::json!({
-            "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "owner": owner,
+            "form": 3, "run": RUN, "cycle": CYCLE, "ordinal": 2, "owner": owner,
             "why": "w", "checkpoint_named": named, "seeded": [], "played": ["attachment-listing"],
-            "seed": SEED, "keys": KEYS,
+            "seed": SEED, "keys": KEYS, "queue": null, "ceiling_ns": 1_000_000, "recovery": null,
             "first_publish": {"cause": "time-ceiling", "turn_us": 1},
         }))
     };
@@ -3398,6 +5065,21 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
             serde_json::json!({"cause": "time-ceiling", "turn_us": 1}),
             true,
             true,
+        ),
+        (
+            serde_json::json!({"cause": "cold-open", "turn_us": 1}),
+            true,
+            true,
+        ),
+        (
+            serde_json::json!({"cause": "cold-open", "turn_us": null}),
+            true,
+            false,
+        ),
+        (
+            serde_json::json!({"cause": "cold-open", "turn_us": -1}),
+            false,
+            false,
         ),
         (serde_json::json!({}), false, false),
         (
@@ -3515,6 +5197,102 @@ fn a_gated_start_given_an_unknown_instant_exits_2_ahead_of_its_launch() {
 }
 
 #[test]
+fn a_gated_start_given_a_timeout_below_the_floor_or_late_with_no_timeout_exits_2_ahead_of_its_launch()
+ {
+    use super::instants::{Armed, Instant};
+    let host = super::super::cell::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the start's rows need the host's PID namespace");
+        return;
+    }
+    // One start over a cycle that can launch: its exit, the units it made and the launches it ran, what its
+    // binder handed the unit, and the instant of the armed record behind it.
+    let started = |given: &[(&str, &str)]| {
+        let mut cycle = custody::Cycle::new();
+        let manifest = format!(
+            "kernel=6.1.0-wc\nconfig_sha256={}\npatch=distribution-unpatched\n\
+             module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n",
+            "aa".repeat(32),
+            "bb".repeat(32)
+        );
+        let wc = cycle.root.join("wc");
+        std::fs::write(&wc, manifest).unwrap();
+        std::fs::set_permissions(&wc, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        let named = |(name, value): &(&str, &str)| ((*name).to_owned(), (*value).to_owned());
+        cycle.vars.extend(given.iter().map(named));
+        let (var, base) = (cycle.var(), cycle.base());
+        let (made, launched) = (Cell::new(0), Cell::new(0));
+        let handed = RefCell::new(Vec::new());
+        let units = |_: &super::super::cell::inputs::Base| {
+            made.set(made.get() + 1);
+            Lingering {
+                ran: Vec::new(),
+                stopped: Vec::new(),
+                unit: String::new(),
+            }
+        };
+        let caller = (super::super::cell::commands::own_euid(), (0, &host));
+        let exit =
+            super::commands::start_under(&var, caller, units, |exercise, _, _, _, binder, _| {
+                launched.set(launched.get() + 1);
+                *handed.borrow_mut() = binder.passed();
+                let boot = crate::bind::mappings_tests::sample(None).boot;
+                let clocks = (1_000_000, None, None);
+                let start =
+                    super::super::cell::exercise::start_record(&base, 1, &boot, clocks, true);
+                let name = super::super::cell::exercise::record_name("start", 1);
+                state::publish(&exercise.base.state, &name, start.as_bytes()).unwrap();
+                0
+            });
+        let armed = Armed::read(&cycle.state, &base, 1).unwrap();
+        let armed = armed.map(|armed| armed.instant);
+        (
+            exit,
+            launched.get(),
+            handed.into_inner(),
+            (made.get(), armed),
+        )
+    };
+    let (instant, timeout) = ("KESTRIKE_CELL_INSTANT", super::late_completion::TIMEOUT);
+    let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    // The controls: each refused row below differs from one of them in the timeout's variable alone.
+    let (exit, launches, handed, (units, armed)) =
+        started(&[(instant, "late"), (timeout, "200000")]);
+    assert_eq!(
+        (exit, launches, armed),
+        (0, 1, Some(Instant::Late)),
+        "late with a timeout at the floor launches, and the armed record states the word"
+    );
+    assert_eq!(
+        handed,
+        [pair(instant, "late"), pair(timeout, "200000")],
+        "the binder hands the unit the word and the timeout"
+    );
+    let (exit, launches, handed, (_, armed)) = started(&[(timeout, "200000")]);
+    assert_eq!(
+        (exit, launches, armed),
+        (0, 1, None),
+        "a timeout with no instant launches"
+    );
+    assert_eq!(handed, [pair(timeout, "200000")]);
+    assert!(units > 0, "a start that launches makes its units");
+    for refused in [
+        &[(timeout, "199999")][..],
+        &[(instant, "late"), (timeout, "199999")],
+        &[(timeout, "soon")],
+        &[(timeout, "30000001")],
+        &[(instant, "late")],
+    ] {
+        let (exit, launches, _, made) = started(refused);
+        assert_eq!(
+            (exit, launches, made),
+            (2, 0, (0, None)),
+            "{refused:?}: refused ahead of the units, the launch and the armed record"
+        );
+    }
+}
+
+#[test]
 fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_the_tenure() {
     use super::super::cell::commands::Owner;
     use super::instants::{Armed, Given, Instant, refilled};
@@ -3540,7 +5318,9 @@ fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_t
     );
     let exercise = super::super::cell::exercise::Exercise::read(&var).unwrap();
     let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
-    let carried = |crash: &Given| super::commands::carried(&exercise, &digest, crash, None);
+    let carried = |crash: &Given| {
+        super::commands::carried(&exercise, &digest, crash, None).map(|(pattern, _)| pattern)
+    };
     let (plain, streamed) = (
         carried(&Given::default()).unwrap(),
         carried(&given).unwrap(),
@@ -3633,9 +5413,12 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
         "carried(exercise, loaded.1, crash, shape.cpus)",
         "let (base, of) = (&exercise.base, (ordinal, exercise.keys));",
         "instants::Watch::of(&base.state, base, of, crash.instant, instants::parked())",
-        "Armed::lodged(&base.state, base, ordinal, crash)",
+        "Armed::unopposed(&base.state, base, ordinal, crash)",
+        "clock::entered(clock, &base.state, base, ordinal)",
         "let watching = instants::watching(watch);",
-        "commands::owner_held(&exercise.base, ordinal, |lock| {\n        tenure(",
+        "takeover::lodged(base, ordinal, crash.takeover)?;\n        Armed::lodged(&base.state, base, ordinal, crash)\n    };",
+        "commands::owner_held(&exercise.base, ordinal, Some(&lodge), |lock| {\n        let clean = tenure(",
+        "            (armed, clock, &mut road),\n        );\n        commands::Parted {\n            clean,\n            cause: road.0,\n        }\n",
         "    });\n    drop(watching);\n    exit",
     ];
     let places = steps.map(|step| served.find(step).unwrap_or_else(|| panic!("{step}")));
@@ -3646,14 +5429,14 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
     let (_, owner) = source.split_once("pub(crate) fn owner_under(").unwrap();
     let (owner, _) = owner.split_once("\n}\n").unwrap();
     assert!(
-        owner.contains("Given::read(&instant::crash_words(var))")
+        owner.contains("Given::launching(&instant::crash_words(var))")
             && owner.contains("(records, &crash)")
     );
-    let (_, start) = source.split_once("pub(crate) fn start_under<").unwrap();
+    let (_, start) = source.split_once("pub(crate) fn start_kinded<").unwrap();
     let (start, _) = start.split_once("\n}\n").unwrap();
     let steps = [
-        "Given::read(&instant::crash_words(var))",
-        "Cased(binder, crash)",
+        "Given::launching(&instant::crash_words(var))",
+        "kinded(var, binder, word, crash)",
         "ahead_of_launch(exercise, workload_sha256, &crash)",
         "launch(exercise, held, manifest, units, binder, workload_sha256)",
         "behind_launch(exit, exercise, &crash)",
@@ -3677,8 +5460,8 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
 }
 
 #[test]
-fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_it_is_given_another_stream()
-{
+fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_differ_in_late_or_in_the_stream_s_rounds()
+ {
     use super::super::cell::exercise::{Exercise, composing, open_record, record_name};
     use super::instants::{Given, Instant};
     let _words = composing(Composition::Cache { named: None });
@@ -3715,33 +5498,55 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_it_is_gi
         instant: Some(Instant::PayloadWrite),
         ..Given::default()
     };
-    let given = [Given::default(), held, stream(2), stream(3)];
+    let late = |timeout_us: u64| Given {
+        instant: Some(Instant::Late),
+        timeout_us: Some(timeout_us),
+        ..Given::default()
+    };
+    let given = [Given::default(), held, stream(2), stream(3), late(200_000)];
     let admitted = |cycle: &custody::Cycle| given.map(|crash| ahead(cycle, &crash).is_ok());
     cycle.started(1);
+    let fills = |cycle: &custody::Cycle, crash: &Given| {
+        let carried = super::commands::carried(&exercise(cycle), &digest, crash, None);
+        carried
+            .expect("premise: the sizing carries the crash by itself")
+            .0
+            .fills
+    };
+    assert!(
+        fills(&cycle, &late(200_000)) > fills(&cycle, &Given::default()),
+        "premise: the round of late refills a key, so late sizes another tenure than no instant does"
+    );
     assert_eq!(
         admitted(&cycle),
-        [true; 4],
-        "a start behind no open record takes any stream"
+        [true; 5],
+        "a start behind no open record takes any stream and late"
     );
     opened(&cycle, 1, Opened::Refused);
     assert_eq!(
         admitted(&cycle),
-        [true; 4],
+        [true; 5],
         "a refused open is no earlier start"
     );
     cycle.started(2);
     opened(&cycle, 2, Opened::Cold);
     assert_eq!(
         admitted(&cycle),
-        [true, true, false, false],
-        "start 2 holds no armed record, so the start behind it takes no stream"
+        [true, true, false, false, false],
+        "start 2 holds no armed record, so the start behind it takes no stream and no late"
+    );
+    let refused = ahead(&cycle, &late(200_000)).unwrap_err();
+    assert_eq!(
+        refused,
+        "KESTRIKE_CELL_INSTANT, KESTRIKE_CELL_STREAM_ROUNDS: start 2 of the cycle was armed with no stream, \
+         and a start behind it takes the same: it is given late"
     );
     cycle.started(3);
     opened(&cycle, 3, Opened::Cold);
     assert_eq!(super::commands::armed(&exercise(&cycle), &stream(2)), 0);
     assert_eq!(
         admitted(&cycle),
-        [false, false, true, false],
+        [false, false, true, false, false],
         "start 3 was armed with a stream of 2 rounds"
     );
     let refused = ahead(&cycle, &stream(3)).unwrap_err();
@@ -3769,7 +5574,7 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_it_is_gi
         (Instant::PayloadWrite, None, None),
         "a held instant's armed record reads back with no stream"
     );
-    let behind_held = [true, true, false, false];
+    let behind_held = [true, true, false, false, false];
     assert_eq!(
         admitted(&cycle),
         behind_held,
@@ -3781,6 +5586,239 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_it_is_gi
         admitted(&cycle),
         behind_held,
         "the start behind a refused open stands behind the last accepted one, start 4"
+    );
+    cycle.started(6);
+    opened(&cycle, 6, Opened::Cold);
+    assert_eq!(super::commands::armed(&exercise(&cycle), &late(200_000)), 0);
+    let behind_late = [false, false, false, false, true];
+    assert_eq!(
+        admitted(&cycle),
+        behind_late,
+        "start 6 was armed with late, so the start behind it takes late and nothing else"
+    );
+    assert_eq!(
+        ahead(&cycle, &late(250_000)),
+        Ok(()),
+        "a timeout sizes nothing, so late behind late is admitted with another timeout"
+    );
+    let refused = ahead(&cycle, &Given::default()).unwrap_err();
+    assert_eq!(
+        refused,
+        "KESTRIKE_CELL_INSTANT, KESTRIKE_CELL_STREAM_ROUNDS: start 6 of the cycle was armed with late, and a \
+         start behind it takes the same: it is given no stream"
+    );
+    let refused = ahead(&cycle, &stream(1)).unwrap_err();
+    assert!(
+        refused.ends_with(
+            "was armed with late, and a start behind it takes the same: it is given stream rounds 1"
+        ),
+        "a stream of one round refills as late does and is still another start: {refused}"
+    );
+    cycle.started(7);
+    opened(&cycle, 7, Opened::Refused);
+    assert_eq!(
+        admitted(&cycle),
+        behind_late,
+        "the start behind a refused open stands behind the last accepted one, start 6"
+    );
+}
+
+/// The records that an armed gated owner leaves at a clean end beside its open record: its tenure, ready,
+/// endings and end records. Its took record is gone with its hand-back.
+const BESIDE_AN_OPEN: [&str; 4] = ["tenure", "ready", "endings", "end"];
+
+fn stream_of(rounds: u64) -> super::instants::Given {
+    super::instants::Given {
+        instant: Some(super::instants::Instant::Streaming),
+        rounds,
+        ..super::instants::Given::default()
+    }
+}
+
+/// `opened_at` publishes the open record of start `ordinal` of `cycle`: a cold open where `accepted`, and a
+/// refused one otherwise.
+fn opened_at(cycle: &custody::Cycle, ordinal: u64, accepted: bool) {
+    use super::super::cell::exercise::{open_record, record_name};
+    let open = match accepted {
+        true => Opened::Cold,
+        false => Opened::Refused,
+    };
+    let record = super::super::cell::owner::OpenRecord {
+        open,
+        reason_code: if accepted { OPENED_COLD } else { "Unloadable" }.to_owned(),
+        reason: None,
+        generation: accepted.then_some(3),
+        session: accepted.then_some((3 << 32) + 2),
+        owner_file: false,
+        fallback: false,
+        unproven: false,
+        stop: None,
+        cut: None,
+    };
+    let text = open_record(&cycle.base(), ordinal, &record);
+    state::publish(&cycle.state, &record_name("open", ordinal), text.as_bytes()).unwrap();
+}
+
+/// `streamed` is the cycle that an armed gated start 1 leaves behind a stream of two rounds and a clean end:
+/// its start record, an accepted open with the four records of [`BESIDE_AN_OPEN`], and its armed record of two
+/// rounds. The tenure record is the cell's own line, which the rule on a takeover's form opens ahead of a
+/// launch. Each of the other three holds a line that no reader ahead of a launch opens.
+fn streamed() -> custody::Cycle {
+    use super::super::cell::exercise::{Exercise, record_name, tenure_record};
+    let mut cycle = custody::Cycle::new();
+    cycle.started(1);
+    opened_at(&cycle, 1, true);
+    for kind in BESIDE_AN_OPEN {
+        std::fs::write(cycle.state.join(record_name(kind, 1)), b"{}\n").unwrap();
+    }
+    let tenure = tenure_record(&cycle.base(), 1);
+    std::fs::write(cycle.state.join(record_name("tenure", 1)), tenure).unwrap();
+    let exercise = Exercise::read(&cycle.var()).unwrap();
+    assert_eq!(super::commands::armed(&exercise, &stream_of(2)), 0);
+    cycle
+}
+
+/// `ahead_of` is the answer of the next start of `cycle` ahead of its launch to each of four words: no
+/// instant, a held instant, a stream of two rounds and a stream of three.
+fn ahead_of(cycle: &custody::Cycle) -> [Result<(), String>; 4] {
+    use super::super::cell::exercise::Exercise;
+    use super::instants::{Given, Instant};
+    let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
+    let exercise = Exercise::read(&cycle.var()).unwrap();
+    let held = Given {
+        instant: Some(Instant::PayloadWrite),
+        ..Given::default()
+    };
+    [Given::default(), held, stream_of(2), stream_of(3)]
+        .map(|crash| super::commands::ahead_of_launch(&exercise, &digest, &crash))
+}
+
+/// `lost` removes from `cycle` the open record of start 1 and each record of [`BESIDE_AN_OPEN`].
+fn lost(cycle: &custody::Cycle) {
+    use super::super::cell::exercise::record_name;
+    for kind in ["open"].into_iter().chain(BESIDE_AN_OPEN) {
+        std::fs::remove_file(cycle.state.join(record_name(kind, 1))).unwrap();
+    }
+}
+
+/// An armed gated start 1 opened, ran a stream of two rounds and ended a fill, and its owner stopped. The
+/// directory then lost the start's open record and each record of its owner but the endings entry: the armed
+/// record of two rounds and `cell-endings.1` stand. Only the owner of an accepted open writes an endings
+/// record, so the entry shows by its name a tenure that the next start stands behind, and the open record
+/// that the lookup would answer with is gone. So the next start is refused ahead of its launch by the
+/// entry's name, a stream of three rounds among its words, and whatever the entry holds: a whole line,
+/// nothing, a cut line or a directory.
+#[test]
+fn a_start_is_refused_ahead_of_its_launch_where_an_endings_entry_stands_with_no_open_record_of_its_start()
+ {
+    use super::super::cell::exercise::{composing, record_name};
+    let _words = composing(Composition::Cache { named: None });
+    let unopened = "cell-endings.1 stands with no open record of its start";
+    let whole = &b"{\"form\":1,\"run\":\"made-run-1\",\"cycle\":4,\"start\":1,\"seq\":0}\n"[..];
+    for (what, held) in [("whole", whole), ("empty", &b""[..]), ("cut", &whole[..17])] {
+        let cycle = streamed();
+        lost(&cycle);
+        std::fs::write(cycle.state.join(record_name("endings", 1)), held).unwrap();
+        let refused = [(); 4].map(|()| Err(unopened.to_owned()));
+        assert_eq!(ahead_of(&cycle), refused, "an entry that is {what}");
+    }
+    let cycle = streamed();
+    lost(&cycle);
+    std::fs::create_dir(cycle.state.join(record_name("endings", 1))).unwrap();
+    for answer in ahead_of(&cycle) {
+        let refused = answer.expect_err("a directory at the entry's name");
+        assert!(
+            refused.contains("InvalidData"),
+            "the listing's own refusal of a name that is no regular file: {refused}"
+        );
+    }
+}
+
+/// Controls on cycles whose open records stand. The whole history of the armed start, its open record beside
+/// its owner's four other records, holds the next start to the stream of two rounds, as before. So does a
+/// later start whose open reads refused beside its tenure and end records: a refused open that stands is
+/// passed over. And an entry with no open record of a start older than the accepted open that answers
+/// refuses nothing: the lookup ends at that open.
+#[test]
+fn a_start_ahead_of_its_launch_answers_as_before_where_each_open_record_stands_down_to_the_one_it_answers()
+ {
+    use super::super::cell::exercise::{Exercise, composing, record_name, tenure_record};
+    let _words = composing(Composition::Cache { named: None });
+    let admitted = |cycle: &custody::Cycle| ahead_of(cycle).map(|answer| answer.is_ok());
+    let same = [false, false, true, false];
+    let mut cycle = streamed();
+    assert_eq!(admitted(&cycle), same, "start 1 with its open record");
+    let [.., another] = ahead_of(&cycle);
+    assert_eq!(
+        another,
+        Err(
+            "KESTRIKE_CELL_INSTANT, KESTRIKE_CELL_STREAM_ROUNDS: start 1 of the cycle was armed with \
+             stream rounds 2, and a start behind it takes the same: it is given stream rounds 3"
+                .to_owned()
+        )
+    );
+    cycle.started(2);
+    opened_at(&cycle, 2, false);
+    for kind in ["tenure", "end"] {
+        std::fs::write(cycle.state.join(record_name(kind, 2)), b"{}\n").unwrap();
+    }
+    let tenure = tenure_record(&cycle.base(), 2);
+    std::fs::write(cycle.state.join(record_name("tenure", 2)), tenure).unwrap();
+    assert_eq!(
+        admitted(&cycle),
+        same,
+        "behind a start whose open is refused"
+    );
+    let mut cycle = custody::Cycle::new();
+    cycle.started(1);
+    std::fs::write(cycle.state.join(record_name("endings", 1)), b"").unwrap();
+    cycle.started(2);
+    opened_at(&cycle, 2, true);
+    let exercise = Exercise::read(&cycle.var()).unwrap();
+    assert_eq!(super::commands::armed(&exercise, &stream_of(2)), 0);
+    assert_eq!(
+        admitted(&cycle),
+        same,
+        "an entry below the open that answers"
+    );
+}
+
+/// An armed gated start 1 opened, ran a stream of two rounds and ended. Start 2 then served under an accepted
+/// open of its own, and the directory lost that open record: `cell-endings.2` stands with no open record of
+/// its start. The accepted open of start 1 answers for no start above it that served. So the next start, 4,
+/// is refused ahead of its launch by the entry's name under each of its four words, and is not held to the
+/// two rounds of start 1. A start 3 whose open reads refused, above the entry, is passed over and changes
+/// nothing. An end record is no such entry: an owner publishes it behind a refused open as well. So a start
+/// 2 that left its end record alone, its refused open gone, is passed over, and start 1 answers.
+#[test]
+fn a_start_is_refused_ahead_of_its_launch_where_an_endings_entry_with_no_open_stands_above_the_accepted_open_below_it()
+ {
+    use super::super::cell::exercise::{composing, record_name};
+    let _words = composing(Composition::Cache { named: None });
+    let unopened = "cell-endings.2 stands with no open record of its start";
+    for refused_above in [false, true] {
+        let mut cycle = streamed();
+        cycle.started(2);
+        std::fs::write(cycle.state.join(record_name("endings", 2)), b"").unwrap();
+        cycle.started(3);
+        if refused_above {
+            opened_at(&cycle, 3, false);
+        }
+        let refused = [(); 4].map(|()| Err(unopened.to_owned()));
+        assert_eq!(
+            ahead_of(&cycle),
+            refused,
+            "with a refused open of start 3: {refused_above}"
+        );
+    }
+    let mut cycle = streamed();
+    cycle.started(2);
+    std::fs::write(cycle.state.join(record_name("end", 2)), b"").unwrap();
+    cycle.started(3);
+    assert_eq!(
+        ahead_of(&cycle).map(|answer| answer.is_ok()),
+        [false, false, true, false],
+        "behind an end record alone, start 1 holds the next start to its two rounds"
     );
 }
 
@@ -3835,4 +5873,122 @@ fn a_gated_start_writes_its_armed_record_behind_a_launch_that_returned_0_and_beh
     assert_eq!(started(1, 0), 0);
     let armed = Armed::read(&cycle.state, &base, 1).unwrap().unwrap();
     assert_eq!(armed.instant, Instant::PayloadWrite);
+}
+
+#[test]
+fn a_checkpoint_s_point_alone_lengthens_the_capture_s_ceiling_to_a_sixteenth_of_the_limit() {
+    use super::hold::Armed;
+    use super::instant::Instant;
+    let default = 1_000_000;
+    let today = |armed| super::commands::ceiling(armed, None, 160);
+    for point in Instant::POINTS {
+        let slot = point.name().starts_with("checkpoint");
+        let ceiling = today(Armed::Pointed(point));
+        let expected = if slot { 10_000_000_000 } else { default };
+        assert_eq!(ceiling, expected, "{}", point.name());
+        let later = today(Armed::Later(point, 1));
+        assert_eq!(later, default, "{}: a later tenure", point.name());
+    }
+    let plain = today(Armed::First(Instant::SegmentWrite));
+    assert_eq!((plain, today(Armed::Nothing)), (default, default));
+    let plan = 60_000_000_000;
+    let planned = |armed| super::commands::ceiling(armed, Some(plan), 160);
+    for armed in [
+        Armed::Pointed(Instant::SuffixWrite),
+        Armed::Later(Instant::SuffixWrite, 1),
+        Armed::First(Instant::SegmentWrite),
+        Armed::Nothing,
+    ] {
+        assert_eq!(planned(armed), plan, "{armed:?} under the plan's word");
+    }
+    for point in [Instant::CheckpointWrite, Instant::CheckpointLanded] {
+        let own = planned(Armed::Pointed(point));
+        assert_eq!(own, 10_000_000_000, "{} keeps its own", point.name());
+    }
+    let source = include_str!("commands.rs");
+    let body = &source[source.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let passed = "ceiling_ns: ceiling(armed, crash.ceiling_ns, base.limit_s),";
+    let counts = [passed, "ceiling_ns:", "TIME_CEILING_NS"].map(|text| body.matches(text).count());
+    assert_eq!(
+        counts,
+        [1, 1, 0],
+        "the start's tenure hands the owner its arming's ceiling, or the one its word names"
+    );
+}
+
+#[test]
+fn the_gated_owner_s_road_keeps_the_cause_of_its_tenure_s_end_for_the_end_record() {
+    use super::commands::{Owned, Road};
+    use super::owner::Recorded;
+    let lost = "Exit::Rerun(ControllerEvent): DeviceRequest";
+    for ended in [Some("Exit::Rerun(ControllerEvent)"), None] {
+        let tenured = Tenured {
+            open: Opened::Warm,
+            code: String::new(),
+            reason: None,
+            ended: ended.map(str::to_owned),
+            stopped: Stopped::Clean,
+            installed: 0,
+            record: Recorded::Written,
+            start_unsettled: false,
+        };
+        let mut road = Owned::default();
+        assert_eq!(road.0, None, "ahead of the tenure's end");
+        road.caused(ended.map(|_| lost.to_owned()));
+        let served = road.served(&tenured, (true, true), Some(&Ok(Vec::new())));
+        assert_eq!(served, ended.is_none(), "{ended:?}");
+        assert_eq!(road.0.as_deref(), ended.map(|_| lost), "{ended:?}");
+    }
+}
+
+#[test]
+fn the_gated_tenure_hands_its_road_the_cause_with_the_halted_driver_s_event_and_the_stop_request() {
+    let source = include_str!("commands.rs");
+    let body = &source[source.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let handed = concat!(
+        "        (tenured, latched) = takeover::tenured(&mut rig, direct, arming, gated, taking);\n",
+        "    }\n",
+        "    let stop_requested = requested.load(Ordering::Acquire);\n",
+        "    road.caused(cause(\n",
+        "        tenured.ended.as_deref(),\n",
+        "        halted_event().filter(|_| !latched),\n",
+        "        stop_requested,\n",
+        "    ));\n",
+    );
+    assert_eq!(body.matches(handed).count(), 1, "{body}");
+    assert_eq!(body.matches("requested.store(true, ").count(), 1, "{body}");
+    let device = include_str!("../cell/device.rs");
+    let halt = concat!(
+        "    fn halt(&mut self, disk: SpdkDisk<'l>) -> Result<(), Cut> {\n",
+        "        #[cfg(test)]\n",
+        "        held(&disk);\n",
+        "        let halted = self.halted(disk);\n",
+    );
+    assert_eq!(
+        device.matches(halt).count(),
+        1,
+        "the event is kept ahead of the quiesce"
+    );
+    let stopped = concat!(
+        "    fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {\n",
+        "        self.halt(disk.into_inner())\n",
+        "    }\n",
+    );
+    assert_eq!(
+        device.matches(stopped).count(),
+        1,
+        "the gated tenure's stop reaches the halt that keeps the event"
+    );
+    assert_eq!(device.matches("self.halt(disk.into_inner())").count(), 1);
+    assert_eq!(device.matches("disk.quiesce()").count(), 1);
+    let quiesce = device.find("disk.quiesce()").unwrap();
+    let halted = device
+        .find("\n    fn halted(&mut self, mut disk: SpdkDisk<'l>)")
+        .unwrap();
+    assert!(
+        halted < quiesce,
+        "the quiesce stands in the step behind the kept event"
+    );
 }

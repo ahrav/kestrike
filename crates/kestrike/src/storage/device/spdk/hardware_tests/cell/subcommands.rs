@@ -20,12 +20,13 @@ pub(crate) enum Subcommand {
     KindsOwner,
     KindsStart,
     KindsStop,
+    KindsPrepare,
 }
 
 const CELL: &str = "storage::device::spdk::hardware_tests::cell";
 
 impl Subcommand {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::Measure,
         Self::Merge,
         Self::Owner,
@@ -37,6 +38,7 @@ impl Subcommand {
         Self::KindsOwner,
         Self::KindsStart,
         Self::KindsStop,
+        Self::KindsPrepare,
     ];
 
     pub(crate) const fn word(self) -> &'static str {
@@ -52,6 +54,7 @@ impl Subcommand {
             Self::KindsOwner => "kinds-owner",
             Self::KindsStart => "kinds-start",
             Self::KindsStop => "kinds-stop",
+            Self::KindsPrepare => "kinds-prepare",
         }
     }
 
@@ -68,6 +71,7 @@ impl Subcommand {
             Self::KindsOwner => ("binding::kinds", "owner"),
             Self::KindsStart => ("binding::kinds", "start"),
             Self::KindsStop => ("binding::kinds", "stop"),
+            Self::KindsPrepare => ("binding::kinds", "gated_prepare"),
         }
     }
 
@@ -93,6 +97,7 @@ impl Subcommand {
             Self::KindsOwner => binding::kinds_subcommand(Kinds::Owner),
             Self::KindsStart => binding::kinds_subcommand(Kinds::Start),
             Self::KindsStop => binding::kinds_subcommand(Kinds::Stop),
+            Self::KindsPrepare => binding::kinds_subcommand(Kinds::Prepare),
         }
     }
 }
@@ -109,6 +114,7 @@ pub(crate) enum Kinds {
     Owner,
     Start,
     Stop,
+    Prepare,
 }
 
 pub(crate) fn list() -> String {
@@ -143,15 +149,20 @@ pub(crate) const fn started() -> Started {
 
 const _: () = assert!(matches!(started(), Started::Case) == cfg!(test));
 
-pub(crate) fn lane(case: &str, started: Started) -> Vec<String> {
+pub(crate) fn lane(case: &str, started: Started) -> Result<Vec<String>, String> {
     match started {
         Started::Binary => {
             let sub = Subcommand::ALL
                 .into_iter()
                 .find(|sub| sub.case_name() == case);
-            vec![sub.map_or_else(|| case.to_owned(), |sub| sub.word().to_owned())]
+            match sub {
+                Some(sub) => Ok(vec![sub.word().to_owned()]),
+                None => Err(format!(
+                    "{case} is the case of no subcommand of kestrike-measure"
+                )),
+            }
         }
-        Started::Case => units::libtest_lane(case),
+        Started::Case => Ok(units::libtest_lane(case)),
     }
 }
 
@@ -162,15 +173,17 @@ pub(crate) fn entered(
     chosen(&words).map_err(|list| (list, LISTED))
 }
 
+pub(crate) fn listed(list: &str, status: i32) -> ! {
+    let _ignored = super::tools::limits_as_errors();
+    super::said::entered();
+    super::said::written(&list);
+    std::process::exit(status)
+}
+
 #[cfg(not(test))]
 pub fn main() -> ! {
     match entered(std::env::args_os()) {
         Ok(sub) => sub.run(),
-        Err((list, status)) => {
-            let _ignored = super::tools::limits_as_errors();
-            super::said::entered();
-            super::said::written(&list);
-            std::process::exit(status)
-        }
+        Err((list, status)) => listed(&list, status),
     }
 }

@@ -2,18 +2,29 @@
 //! from the fixture's own layout, with `low <= value <= high`.
 
 use super::{
-    ROWS, derive, large, latencies, lost_slots, over_bound, quantile, ranked, rate, sized, slower,
-    stands, started,
+    ROWS, Roomless, kept, large, latencies, lost_slots, occupancy, occupied_slots, over_bound,
+    quantile, ranked, rate, sized, slower, stands, started,
 };
+use crate::heap::limited;
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Verdict};
 use crate::measure::sha256;
 use crate::measure::workload::Workload;
+use crate::tools::measure_raw_pair::allowance::Given;
+use crate::tools::measure_raw_pair::allowance::tests::given;
 use crate::tools::measure_raw_pair::raw::tests::{
-    BEGIN_US, WORKLOAD, armed, drained, part, plan_text, read, read_for, sample, samples,
-    samples_at, samples_for, tape_sha256, taped, taped_for, workload, workload_at, workload_for,
+    BEGIN_US, WORKLOAD, armed, drained, part, part_of, plan_text, read, read_for, sample, samples,
+    samples_at, samples_for, stamped, tape_sha256, taped, taped_for, with_part, workload,
+    workload_at, workload_for,
 };
 use crate::tools::measure_raw_pair::raw::{LOST_US, Part, Raw, Which};
+
+/// The lines under the four values the cases pass: no part of a fixture file holds a figure near the caps
+/// those values give, so each fixture line prints the figure its rows give.
+pub(crate) fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
+    let verdict = super::derive(workload, volume, wire, &given());
+    verdict.expect("the lists of the rows' figures find memory")
+}
 
 fn fixture() -> (Raw, Raw) {
     let read = |which| read(which, &samples(which, 3)).expect("the fixture file reads");
@@ -21,7 +32,7 @@ fn fixture() -> (Raw, Raw) {
 }
 
 /// The lines of a fixture file, counted from 0, that hold the open part's 3,000 rows.
-const OPEN_ROWS: std::ops::Range<usize> = 2..3002;
+pub(crate) const OPEN_ROWS: std::ops::Range<usize> = 2..3002;
 
 /// One line of a fixture file with `us` added to each of its stamps: the three of a row, or the begin or the
 /// end of a part's opening or closing line.
@@ -34,10 +45,8 @@ fn later(line: &str, us: u64) -> String {
             format!("[{intended},{start},{end},{}", fields[3])
         }
         None => {
-            let (head, stamp) = line
-                .rsplit_once(':')
-                .expect("a part's line ends with a stamp");
-            format!("{head}:{}}}", moved(stamp.trim_end_matches('}')))
+            let (head, stamp, behind) = stamped(line);
+            format!("{head}:{}{behind}", us + stamp)
         }
     }
 }
@@ -96,19 +105,6 @@ pub(crate) fn lost(loses: impl Fn(&str) -> bool) -> String {
     };
     let text = samples(Which::Wire, 3);
     text.lines().enumerate().map(rewritten).collect()
-}
-
-/// Where the part `name` of the depth `depth` stands in the fixture file `text`: the places of its opening line
-/// and of its closing line among the file's lines, counted from 0, and its begin.
-fn part_of(text: &str, name: &str, depth: u64) -> (usize, usize, u64) {
-    let opening = format!("{{\"part\":\"{name}\",\"depth\":{depth},\"begin_us\":");
-    let closing = format!("{{\"part\":\"{name}\",\"end_us\":");
-    let place = |head: &str| text.lines().position(|line| line.starts_with(head));
-    let at = place(&opening).expect("the part's opening line");
-    let closed = place(&closing).expect("the part's closing line");
-    let begin = text.lines().nth(at).and_then(|line| line.rsplit_once(':'));
-    let begin: u64 = begin.unwrap().1.trim_end_matches('}').parse().unwrap();
-    (at, closed, begin)
 }
 
 /// The fixture file of `which` and seed 3 for the workload of the depth `depth`, whose part `name` at that depth
@@ -352,8 +348,9 @@ fn bytes(section: &[usize], first: u64, count: u64) -> u128 {
 }
 
 /// DERIVED: a throughput line is the smaller of the volume's and the wire's body bytes a second at depth 4, with
-/// the least and the greatest of the ten tenths of that part's span. Each part spans one second with its rows at
-/// equal gaps, so a tenth holds a tenth of the rows: the wire's 500 hits stand below the volume's 1,000 reads,
+/// the least and the greatest of the ten tenths of that part's span. Each part spans one second, the wire's
+/// with its rows at equal gaps and the volume's with its batches of four rows at equal gaps, so a tenth holds
+/// a tenth of the rows: the wire's 500 hits stand below the volume's 1,000 reads,
 /// and the volume's 400 writes below the wire's 800 fills.
 #[test]
 fn each_throughput_line_is_the_smaller_rate_with_the_least_and_greatest_tenth() {
@@ -387,7 +384,7 @@ fn each_throughput_line_is_the_smaller_rate_with_the_least_and_greatest_tenth() 
     assert_eq!(rates(&wire, true), bytes(&taped.load, 0, 800));
     assert!(rates(&wire, false) < rates(&volume, false), "the hits");
     assert!(rates(&volume, true) < rates(&wire, true), "the fills");
-    let selected = |part: &Part, above: bool| latencies(part, above, |_| true).len();
+    let selected = |part: &Part, above: bool| latencies(part, above, |_| true).unwrap().len();
     assert_eq!(
         [true, false].map(|above| selected(volume.rate(true), above)),
         [400, 0],
@@ -696,7 +693,7 @@ fn a_row_that_waited_more_than_an_hour_for_its_start_counts_with_its_wait() {
     for (raw, which) in [(&volume, Which::Volume), (&wire, Which::Wire)] {
         let text = samples(which, 3);
         let fixture = lasting(text.lines().nth(3001).expect("the last open row"));
-        let longest = latencies(raw.open(), above, |_| true).pop();
+        let longest = latencies(raw.open(), above, |_| true).unwrap().pop();
         assert_eq!(longest, Some(fixture + wait), "{which:?}");
         assert!(fixture + wait > u64::from(u32::MAX));
     }
@@ -1148,6 +1145,63 @@ fn a_throughput_line_is_left_out_where_lost_exchanges_held_more_than_a_twentieth
     assert_eq!(lost_slots(&alone(3), LOST_US), (1_000_000, 3_000_000));
 }
 
+/// The slot time that the rows of a wire's rate part occupied is the sum of each row's time in flight inside
+/// the part's window, a row cut at the window's two ends, of the part's depth times the window. Each part
+/// here begins at 5,000,000 and is read over a window of 1,000,000 microseconds, to 6,000,000, its rows
+/// worked by hand:
+///
+/// - A part of depth 2 that holds its depth for the whole window. One slot holds a row from 5,000,000 to
+///   5,400,000 and one from there to 6,000,000, 400,000 and 600,000 microseconds; the other a row from
+///   5,000,000 to 5,500,000 and one from there to 6,000,000, 500,000 each: 2,000,000 of 2 times 1,000,000.
+/// - That part with a gap of 200,000 in its second slot, whose second row starts at 5,700,000 and holds
+///   300,000: 1,800,000, the whole less the gap.
+/// - A part of depth 1 whose rows cross the window's two ends. A row from 4,900,000 to 5,250,000 holds
+///   250,000 inside the window, a row from 5,300,000 to 5,700,000 its 400,000, a lost row from 5,800,000 to
+///   7,000,000 holds 200,000 inside, and a row from 6,000,000 to 6,100,000 none: 850,000 of 1 times
+///   1,000,000. No accepted file holds a row that starts ahead of its part's begin; the sum cuts one as it
+///   cuts a row that ends behind the window.
+///
+/// A sum of whole rows gives the third part 2,050,000, one cut at the window's end alone 950,000, and one
+/// of the rows that ended ok alone 650,000. The wire's fixture's four rate parts each hold their rows at equal
+/// gaps
+/// over exactly their second, each row for half its gap, 250 rows of 2,000 microseconds, 500 of 1,000, 250
+/// of 2,000 and 800 of 625: 500,000 each, of the part's depth, 1 or 4, times 1,000,000, in the sentences word
+/// for word and the file's order.
+#[test]
+fn the_rows_of_a_wire_s_rate_part_occupy_their_time_in_flight_inside_its_window() {
+    let row = |start_us: u64, end_us: u64| sample(end_us, end_us - start_us, 0, false, true);
+    let held = |second_us: u64| {
+        let rows = vec![
+            row(5_000_000, 5_400_000),
+            row(5_000_000, 5_500_000),
+            row(5_400_000, 6_000_000),
+            row(second_us, 6_000_000),
+        ];
+        occupied_slots(&part("hit", 2, (5_000_000, 6_000_000), rows), 1_000_000)
+    };
+    assert_eq!(held(5_500_000), (2_000_000, 2_000_000));
+    assert_eq!(held(5_700_000), (1_800_000, 2_000_000));
+    let crossing = vec![
+        row(4_900_000, 5_250_000),
+        row(5_300_000, 5_700_000),
+        sample(7_000_000, 1_200_000, 0, false, false),
+        row(6_000_000, 6_100_000),
+    ];
+    let crossing = part("hit-1", 1, (5_000_000, 7_000_000), crossing);
+    assert_eq!(occupied_slots(&crossing, 1_000_000), (850_000, 1_000_000));
+    let (_, wire) = fixture();
+    let sentence = |name: &str, depth: u64| {
+        format!(
+            "slots: the wire's part {name}: 500000 of {depth} times 1000000 slot-microseconds occupied inside its saturation_s, the time its rows were in flight there, an observation that enters no line and no record"
+        )
+    };
+    assert_eq!(
+        occupancy(&workload(), &wire),
+        [("hit-1", 1), ("hit", 4), ("fill-1", 1), ("fill", 4)]
+            .map(|(name, depth)| sentence(name, depth))
+    );
+}
+
 /// The derivation takes the volume's file first and the wire's second. With the two exchanged it would print
 /// the wire's rows plus the volume's medians under the lines' names, and with one file twice one file's rows
 /// plus its own medians: each such call ends before a figure is read.
@@ -1166,7 +1220,7 @@ fn the_derivation_ends_where_the_files_stand_out_of_their_places() {
 /// The fixture file of `which` and seed 3 with every open row started `wait_us` later than the fixture's and
 /// lasting as long from its start, and with the open part's close and every part behind it that much later.
 /// Each open row keeps its intended send, so each latency of the open part is `wait_us` longer.
-fn held_back(which: Which, wait_us: u64) -> String {
+pub(crate) fn held_back(which: Which, wait_us: u64) -> String {
     let rewritten = |(at, line): (usize, &str)| match at {
         row if OPEN_ROWS.contains(&row) => {
             let fields: Vec<&str> = line.trim_start_matches('[').splitn(4, ',').collect();
@@ -1260,8 +1314,8 @@ fn the_classes_of_one_body_size_are_one_record_size() {
     let volume = taken(&samples(Which::Volume, 3), Which::Volume);
     let wire = taken(&samples(Which::Wire, 3), Which::Wire);
     let verdict = derive(&doubled, &volume, &wire);
-    let reads = latencies(volume.open(), false, large(&doubled));
-    let hits = latencies(wire.open(), false, large(&doubled));
+    let reads = latencies(volume.open(), false, large(&doubled)).unwrap();
+    let hits = latencies(wire.open(), false, large(&doubled)).unwrap();
     assert_eq!((reads.len(), hits.len()), (1267, 1267));
     let median = ranked(&hits, P50).expect("the hits of the large object");
     let ranks = ranks_of(1267, P99);
@@ -1331,6 +1385,42 @@ fn the_classes_of_one_body_size_are_one_record_size() {
     assert!(short.is_err() && long.is_err(), "counts of other classes");
 }
 
+/// The derivation holds the bound on a throughput line by record size, and a line stands where a class of
+/// one record size alone would break it. In the workload whose second class holds the large object's body,
+/// the volume's part `read` is given 600 rows of the second class, the first of them failed, 600 of the
+/// third and one of each other class, each started and ended inside the part's second: one failed row in a
+/// class's 600 is more than one in a thousand, and one in the record size's 1,200 is not. `derive` prints
+/// `hit-throughput` with no note of the row, and the line's value is the wire's part's, which counts fewer
+/// bytes: its 500 hits over the saturation section's classes at that workload's body sizes.
+#[test]
+fn a_rate_part_with_one_failed_row_in_a_record_size_s_1200_gives_its_throughput_line() {
+    let doubled = doubled();
+    let taken = |which| read_for(which, &doubled_of(&samples(which, 3)), &doubled).expect("reads");
+    let (volume, wire) = (taken(Which::Volume), taken(Which::Wire));
+    let begin_us = volume.rate(false).begin_us();
+    let classes = [0u8, 3].into_iter().chain([1; 600]).chain([2; 600]);
+    let rows = classes
+        .zip(begin_us + 1..)
+        .enumerate()
+        .map(|(at, (class, end_us))| sample(end_us, 1, class, false, at != 2));
+    let read = part("read", 4, (begin_us, begin_us + 1_000_000), rows.collect());
+    let volume = with_part(volume, 2, read);
+    assert_eq!(
+        started(volume.rate(false), 4, 1_000_000),
+        [[0, 1], [1, 600], [0, 600], [0, 1]]
+    );
+    let verdict = derive(&doubled, &volume, &wire);
+    let saturation = taped(3).saturation;
+    let bodies = [8192u128, 241_011, 241_011, 8076];
+    let hits: u128 = (0..500)
+        .map(|k| bodies[saturation[k % saturation.len()]])
+        .sum();
+    let line = &verdict.lines()[5];
+    assert_eq!((line.name(), line.value()), ("hit-throughput", hits));
+    let named = |note: &&String| note.starts_with("hit-throughput");
+    assert_eq!(verdict.notes().iter().find(named), None);
+}
+
 /// The derivation reaches the record for a volume's file of either arm of the raw volume case. A run that held
 /// a read gives the default run's seven lines and, behind the arm's note, its notes: the held reads
 /// are no rows. A run that wrote nothing gives the default run's five lines of the hit and neither line of the
@@ -1385,4 +1475,139 @@ fn the_first_note_names_the_arm_of_the_volume_s_run() {
     }
     let plain = notes(&default);
     assert!(plain.iter().all(|note| !note.contains("an arm of")));
+}
+
+/// A rate part named `name` at the depth `depth`, of the write or the fill where `above` is set, that spans
+/// one second
+/// and holds in its tenth `k` `large[k]` counting rows of the large object and one of each other class, each
+/// started and ended inside the tenth. A tenth of `n` large rows counts `n * 241,011 + 32,011` body bytes, ten
+/// times that a second.
+pub(crate) fn tenthed(name: &'static str, depth: u64, above: bool, large: [u64; 10]) -> Part {
+    let mut rows = Vec::new();
+    for (tenth, large) in large.into_iter().enumerate() {
+        let classes = [0, 1, 3].into_iter().chain((0..large).map(|_| 2));
+        let ends = BEGIN_US + 100_000 * tenth as u64..;
+        rows.extend(
+            classes
+                .zip(ends)
+                .map(|(class, end_us)| sample(end_us, 0, class, above, true)),
+        );
+    }
+    part(name, depth, (BEGIN_US, BEGIN_US + 1_000_000), rows)
+}
+
+/// A throughput line prints no figure above its row's cap, whichever file's part is the slower, and a note
+/// names the three figures and the cap. Under the cases' four values the hits' cap is 454,865,233 body bytes a
+/// second and the fills' 453,357,029. A part of 250 large rows a tenth counts 602,847,610 bytes a second in
+/// each tenth and one of 300 counts 723,353,110: where the wire's part is the slower, where the volume's is,
+/// and for the fills, the line prints the cap for its value, its low and its high. A volume's part whose first
+/// tenth holds 100 large rows, 241,331,110 bytes a second, keeps that tenth as its low under the cap, beside a
+/// value of 675,150,910 and a high of 723,353,110 that print as the cap. A high alone above the cap is capped
+/// as well, and another sustained rate gives another cap.
+#[test]
+fn a_throughput_line_prints_no_figure_above_its_row_s_cap() {
+    let (volume, wire) = fixture();
+    let made = |device: [u64; 10], transport: [u64; 10], above: bool| {
+        let (names, at) = (
+            if above {
+                ["write", "fill"]
+            } else {
+                ["read", "hit"]
+            },
+            2 + 2 * usize::from(above),
+        );
+        let volume = with_part(volume.clone(), at, tenthed(names[0], 4, above, device));
+        let wire = with_part(wire.clone(), at, tenthed(names[1], 4, above, transport));
+        let verdict = derive(&workload(), &volume, &wire);
+        let line = figures(&verdict)[5 + usize::from(above)];
+        let notes: Vec<String> = verdict.notes().to_vec();
+        (
+            line,
+            notes.into_iter().find(|note| note.contains("the cap of")),
+        )
+    };
+    let capped = |name: &'static str, figures: [u128; 3], cap: u128| {
+        let [value, low, high] = figures;
+        format!(
+            "{name}: the value {value}, the low {low} and the high {high} bytes a second are the part's \
+             figures, and each one above the cap of {cap}, the wire's limit at the sustained rate, prints \
+             as the cap"
+        )
+    };
+    let hits = ("hit-throughput", [454_865_233; 3]);
+    let note = capped("hit-throughput", [602_847_610; 3], 454_865_233);
+    assert_eq!(
+        made([300; 10], [250; 10], false),
+        (hits, Some(note.clone()))
+    );
+    assert_eq!(made([250; 10], [300; 10], false), (hits, Some(note)));
+    let fills = ("fill-throughput", [453_357_029; 3]);
+    let note = capped("fill-throughput", [602_847_610; 3], 453_357_029);
+    assert_eq!(made([300; 10], [250; 10], true), (fills, Some(note)));
+    let mut slow = [300; 10];
+    slow[0] = 100;
+    let low = ("hit-throughput", [454_865_233, 241_331_110, 454_865_233]);
+    let whole = [675_150_910, 241_331_110, 723_353_110];
+    let note = capped("hit-throughput", whole, 454_865_233);
+    assert_eq!(made(slow, [300; 10], false), (low, Some(note)));
+    // A part under the cap prints its figures, with no note: 100 large rows a tenth.
+    let under = ("hit-throughput", [241_331_110; 3]);
+    assert_eq!(made([300; 10], [100; 10], false), (under, None));
+    // A high alone above the cap is capped and noted: nine tenths of 100 large rows and one of 300 give
+    // a value of 289,533,310 under the cap.
+    let mut peaked = [100; 10];
+    peaked[9] = 300;
+    let high = ("hit-throughput", [289_533_310, 241_331_110, 454_865_233]);
+    let whole = [289_533_310, 241_331_110, 723_353_110];
+    let note = capped("hit-throughput", whole, 454_865_233);
+    assert_eq!(made(peaked, [300; 10], false), (high, Some(note)));
+    // The cap follows the sustained rate an order gives: at 1 Gbit a second the hits' is 121,297,395 and the
+    // fills' 120,895,207.
+    let slower = Given {
+        sustained_bits: 1_000_000_000,
+        ..given()
+    };
+    let (mut volume, mut wire) = (volume.clone(), wire.clone());
+    for (at, names, above) in [(2, ["read", "hit"], false), (4, ["write", "fill"], true)] {
+        volume = with_part(volume, at, tenthed(names[0], 4, above, [300; 10]));
+        wire = with_part(wire, at, tenthed(names[1], 4, above, [100; 10]));
+    }
+    let verdict = super::derive(&workload(), &volume, &wire, &slower).unwrap();
+    assert_eq!(figures(&verdict)[5], ("hit-throughput", [121_297_395; 3]));
+    assert_eq!(figures(&verdict)[6], ("fill-throughput", [120_895_207; 3]));
+}
+
+/// A list of the rows' figures takes its room as it grows, by a reservation that can fail, and one that finds
+/// no memory ends the derivation with the members it holds, where a growth that cannot fail would end the
+/// process. A list of four numbers of 8 bytes asks at its fifth for the room of eight: under an allocator
+/// that refuses a request of those 64 bytes the fifth is refused and the list holds its four, and under one
+/// that takes them it holds the fifth. The fixture's 2,211 hits, 577 and 690 of them in two of the four
+/// classes, ask at a list's 513th latency for the room of 1,024: under an allocator that refuses those
+/// 8,192 bytes the hits' list and the classes' lists end at 512 members. The sums of the first latency
+/// line, 2,211 of 16 bytes, ask at the 2,049th for the room of 4,096: under an allocator that refuses those
+/// 65,536 bytes the derivation ends at 2,048 members, and under one that takes them it gives the fixture's
+/// lines.
+#[test]
+fn a_list_of_the_rows_figures_that_finds_no_memory_ends_the_derivation() {
+    let mut list = vec![0u64, 1, 2, 3];
+    assert_eq!(limited(63, || kept(&mut list, 4)), Err(Roomless(4)));
+    assert_eq!(list, [0, 1, 2, 3]);
+    assert_eq!(limited(64, || kept(&mut list, 4)), Ok(()));
+    assert_eq!(list, [0, 1, 2, 3, 4]);
+    let (volume, wire) = fixture();
+    let hits = limited(8191, || latencies(wire.open(), false, |_| true));
+    assert_eq!(hits, Err(Roomless(512)));
+    let classes = limited(8191, || super::by_class(wire.open(), false, 4));
+    assert_eq!(classes, Err(Roomless(512)));
+    let (workload, given) = (workload(), given());
+    let derived = |limit: usize| {
+        let verdict = limited(limit, || super::derive(&workload, &volume, &wire, &given));
+        verdict.map(|verdict| verdict.text())
+    };
+    assert_eq!(derived(65_535), Err(Roomless(2048)));
+    assert_eq!(derived(65_536), Ok(printed()));
+    assert_eq!(
+        Roomless(2048).to_string(),
+        "a list of the rows' figures finds no memory for more rows than its 2048"
+    );
 }

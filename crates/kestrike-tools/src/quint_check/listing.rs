@@ -4,8 +4,12 @@
 //! unset field. The operands behind `cases` select what the array holds: none lists every case
 //! with its input texts and its module, `--fields` lists every case from its declaration alone,
 //! with empty `inputs` and a null `module`, and `--case NAME` pairs list the named cases alone,
-//! each with its input texts and its module. Every form refuses a listing that holds a case whose
-//! family the run table leaves out.
+//! each with its input texts and its module. Behind the members of [`FIELDS`] the `--fields` form
+//! alone holds the member [`STEPPED`]: what the case's site states of the step the runner passes
+//! for it ([`Stepped`]), and `null` for a case of which no site states anything. Every form
+//! refuses a listing that holds a case whose family the run table leaves out. A listing whose
+//! read of a model's text or of a replay's trace is refused a reservation is no refusal: it
+//! ends with [`NO_ROOM`], a status of its own.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -13,7 +17,8 @@ use std::os::fd::AsFd;
 use std::path::Path;
 
 use super::command::unknown;
-use super::dispatch::named;
+use super::dispatch::{named, unreserved};
+use super::stepped::Stepped;
 use super::{Case, Command, DISPATCH, Expected, InputTexts, RUN_TABLE};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::python;
@@ -46,10 +51,22 @@ const FIELDS: [&str; 18] = [
     "module",
 ];
 
+/// The member that the `--fields` form holds behind those of [`FIELDS`].
+const STEPPED: &str = "stepped";
+
+/// The exit status of a listing that a read of a model's text or of a replay's trace ended,
+/// where the allocator refused the read a reservation. It is neither success nor 2, the status
+/// of a refusal: such a read says nothing of the file, so a caller that takes exit 2 as the
+/// runner's answer about its cases takes this end as a failed start.
+pub(crate) const NO_ROOM: u8 = 3;
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum Unlisted {
     /// The text of the library's `Refusal`.
     Refused(String),
+    /// The text of the library's `Refusal` of a read of a model's text or of a replay's trace
+    /// that found no room.
+    NoRoom(String),
     Failed(String),
 }
 
@@ -58,7 +75,7 @@ pub(crate) enum Unlisted {
 enum Listing<'a> {
     /// Every case, each with its input texts and its module.
     Whole,
-    /// Every case, each with empty inputs and a null module.
+    /// Every case, each with empty inputs, a null module and the member [`STEPPED`].
     Fields,
     /// The cases these names hold, each with its input texts and its module.
     Named(Vec<&'a OsStr>),
@@ -94,8 +111,9 @@ fn chosen(operands: &[OsString]) -> Result<Listing<'_>, Unlisted> {
 /// `run` writes the listing that `operands` select to standard output and returns 0. For
 /// `Unlisted::Refused` it writes the text on standard error; for `Unlisted::Failed`, which
 /// includes operands of another form, a name given twice and a name that no case holds, it
-/// prefixes the reason with `quint-check: error:` there; both return 2. A failed write returns
-/// 120.
+/// prefixes the reason with `quint-check: error:` there; both return 2. For
+/// `Unlisted::NoRoom` it writes the text on standard error and returns [`NO_ROOM`]. A failed
+/// write returns 120.
 pub fn run(top: &Path, operands: &[OsString]) -> u8 {
     let listed = chosen(operands).and_then(|listing| gathered(top, RUN_TABLE, &listing));
     let (line, code) = match listed {
@@ -104,6 +122,7 @@ pub fn run(top: &Path, operands: &[OsString]) -> u8 {
             return emit(io::stdout().as_fd(), &text).map_or(120, |()| 0);
         }
         Err(Unlisted::Refused(sentence)) => (format!("{sentence}\n"), 2),
+        Err(Unlisted::NoRoom(sentence)) => (format!("{sentence}\n"), NO_ROOM),
         Err(Unlisted::Failed(reason)) => (format!("quint-check: error: {reason}\n"), 2),
     };
     emit(io::stderr().as_fd(), &line).map_or(120, |()| code)
@@ -116,23 +135,31 @@ pub(crate) fn listed(top: &Path, run_table: &[&str]) -> Result<Vec<Value>, Unlis
     gathered(top, run_table, &Listing::Whole)
 }
 
-/// Lists case fields with empty inputs and a null projection module.
+/// Lists case fields with empty inputs, a null projection module and the member [`STEPPED`].
 pub(crate) fn listed_fields(top: &Path) -> Result<Vec<Value>, Unlisted> {
     gathered(top, RUN_TABLE, &Listing::Fields)
 }
 
 /// `gathered` checks the family of every case against `run_table` in the cases' order. Behind a
 /// case's own check it reads that case's input texts where `listing` holds the case with them.
+/// A note that an earlier read left on this thread says nothing of this listing, so `gathered`
+/// takes it at its entry, for each form and for each caller.
 ///
 /// # Errors
 ///
 /// `gathered` returns `Unlisted::Refused` with the library's sentence for cases it cannot load
-/// and for input texts it refuses, and `Unlisted::Failed` for a name of `Listing::Named` that no
-/// case holds, for a family the run table leaves out and for a case that [`case_value`] or
-/// [`case_fields`] rejects.
+/// and for input texts it refuses, `Unlisted::NoRoom` with that sentence where the thread's
+/// note says that a read of a model's text or of a replay's trace found no room, which
+/// `gathered` takes again where it turns a refusal into its error, and `Unlisted::Failed` for
+/// a name of `Listing::Named` that no case holds, for a family the run table leaves out and
+/// for a case that [`case_value`] or [`case_fields`] rejects.
 fn gathered(top: &Path, run_table: &[&str], listing: &Listing<'_>) -> Result<Vec<Value>, Unlisted> {
+    unreserved();
     let source = top.join("quint");
-    let refused = |refusal: super::Refusal| Unlisted::Refused(refusal.to_string());
+    let refused = |refusal: super::Refusal| match unreserved() {
+        true => Unlisted::NoRoom(refusal.to_string()),
+        false => Unlisted::Refused(refusal.to_string()),
+    };
     let cases = DISPATCH.cases(&source).map_err(refused)?;
     if let Listing::Named(names) = listing
         && let Some(sentence) = unknown(names, &cases)
@@ -150,7 +177,11 @@ fn gathered(top: &Path, run_table: &[&str], listing: &Listing<'_>) -> Result<Vec
             return Err(Unlisted::Failed(reason));
         }
         let row = match listing {
-            Listing::Fields => case_fields(case, &InputTexts::new(), None),
+            Listing::Fields => case_fields(case, &InputTexts::new(), None).map(|mut listed| {
+                let stated = Stepped::of(case).map(|stepped| stepped.member(case));
+                listed.insert(STEPPED, stated.unwrap_or(Value::Null));
+                Value::Object(listed)
+            }),
             Listing::Named(names) if !names.iter().any(|name| named(case, name)) => continue,
             Listing::Whole | Listing::Named(_) => {
                 let inputs = DISPATCH.inputs(case, &source).map_err(refused)?;
@@ -185,10 +216,10 @@ fn case_value(case: &Case, inputs: &InputTexts) -> Result<Value, String> {
     } else {
         None
     };
-    case_fields(case, inputs, module)
+    case_fields(case, inputs, module).map(Value::Object)
 }
 
-fn case_fields(case: &Case, inputs: &InputTexts, module: Option<&str>) -> Result<Value, String> {
+fn case_fields(case: &Case, inputs: &InputTexts, module: Option<&str>) -> Result<Object, String> {
     let f = case.fields();
     let text = |text: &str| Value::String(Text::from(text));
     let optional = |held: &Option<String>| held.as_deref().map_or(Value::Null, text);
@@ -241,5 +272,5 @@ fn case_fields(case: &Case, inputs: &InputTexts, module: Option<&str>) -> Result
     for (field, value) in FIELDS.iter().zip(values) {
         listed.insert(*field, value);
     }
-    Ok(Value::Object(listed))
+    Ok(listed)
 }

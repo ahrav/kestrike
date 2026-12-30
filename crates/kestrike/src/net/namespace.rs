@@ -9,14 +9,20 @@
 //! - Each wire slot keeps its session's highest admitted or settled
 //!   generation, a generation refused while a request held the binding, the
 //!   table handle of the request bound to it, and a retained outcome row. Admission
-//!   binds a request. `unbind` clears the binding and marks the record unbound;
-//!   release clears the binding or the mark. An unbound draining record keeps
-//!   its table slot and peer share until release.
+//!   binds a request. `unbind` and `supersede` clear the binding and mark the
+//!   record unbound; release clears the binding or the mark. An unbound draining
+//!   record keeps its table slot and peer share until release.
 //! - Generations below the watermark route as older. The watermark routes to
 //!   the bound request and row. Higher generations, or an unset watermark, route
 //!   as fresh; admission requires a free binding, a generation above every
 //!   settled one and below [`GENERATION_LIMIT`], and room in the peer's share
 //!   and table, and builds the request record only after all three checks pass.
+//! - A client holds one live request on a wire slot and raises the slot's
+//!   generation with each request, so a GET or a PUT BEGIN that routes as
+//!   fresh on a slot that binds a GET shows that its client left that GET.
+//!   [`Namespace::supersede`] starts the drain if the GET is active and frees
+//!   its binding ahead of the fresh identity's admission. A bound PUT keeps
+//!   its binding, and admission refuses the fresh identity as busy.
 //! - An operation that answers a fresh identity without admitting it settles
 //!   the identity through [`Namespace::settle`]: on a free binding the answer
 //!   the operation keeps becomes the retained row and the generation the
@@ -24,21 +30,20 @@
 //!   no row when the operation keeps none; while a request holds the binding
 //!   the generation is recorded as refused, admission refuses it as busy, and
 //!   the binding's unbind or release raises the watermark to it, after which
-//!   admission refuses it as stale. Each wire identity is admitted at most
-//!   once per session.
+//!   admission refuses it as stale.
 //! - At the watermark, a live record or retained row of another operation yields
 //!   [`Route::WrongOperation`]; [`Namespace::route`] increments its counter, and
 //!   [`Namespace::lookup`] leaves it unchanged. Every other field stays
 //!   unchanged. Rows keep their operation through expiry.
 //! - Release preserves the watermark and row of a slot with no refused
-//!   generation; with one, unbind or release sets the watermark to it and
-//!   drops the row. Admission advances the watermark
+//!   generation; with one, unbind, supersede or release sets the watermark to
+//!   it and drops the row. Admission advances the watermark
 //!   and clears the row. Session retirement clears both. The operation checks
 //!   row epoch and expiry when answering a frame.
 //! - A bound wire slot names a live record of the slot's peer: admission
 //!   binds the handle it just admitted for that peer, and `release` clears
-//!   that binding when it drops the record unless `unbind` cleared it
-//!   earlier.
+//!   that binding when it drops the record unless `unbind` or `supersede`
+//!   cleared it earlier.
 //! - Session retirement preserves live bindings and their census charges. Each
 //!   operation ends its requests and keeps custody until drain completes.
 //!   Release checks the exact table handle and peer before clearing a binding,
@@ -211,6 +216,33 @@ pub struct Namespace<R, T> {
     wrong_operation: u64,
 }
 
+/// A wire slot free for one fresh identity, with room for its record in the table and in its peer's share.
+pub struct Vacancy<'n, R, T> {
+    namespace: &'n mut Namespace<R, T>,
+    peer: PeerId,
+    /// One more than the identity's generation, as [`Mark::seen`] holds it.
+    seen: u64,
+    at: usize,
+}
+
+impl<R: Operated, T> Vacancy<'_, R, T> {
+    /// Admits the identity with the record that `build` gives and returns its table handle. It raises the wire watermark, binds the handle and clears the retained row.
+    #[inline]
+    pub fn bind(self, build: impl FnOnce() -> R) -> RequestId {
+        let Namespace { table, marks, .. } = self.namespace;
+        let id = table.place(self.peer, build);
+        let put = match table.get(id).map(Operated::operation) {
+            Some(Operation::Put) => BOUND_PUT,
+            _ => 0,
+        };
+        marks[self.at] = Mark {
+            seen: self.seen | BOUND | put,
+            active: id.wire(),
+        };
+        id
+    }
+}
+
 impl<R: Operated, T: Operated + Copy> Namespace<R, T> {
     /// Bytes charged beyond the table, or `None` on `usize` overflow.
     pub fn charge(width: u32, peers: u16, table_slots: u32) -> Option<usize> {
@@ -285,11 +317,48 @@ impl<R: Operated, T: Operated + Copy> Namespace<R, T> {
         }
     }
 
+    pub(super) fn give_up(&mut self, peer: PeerId, slot: u16, id: RequestId) {
+        let Some(at) = self.at(peer, slot) else {
+            return;
+        };
+        let mark = self.marks[at];
+        if !mark.binds(id) || mark.seen & BOUND_PUT != 0 {
+            return;
+        }
+        self.unbind(peer, slot, id);
+        if mark.seen & REFUSED == 0 {
+            self.marks[at].seen = (mark.seen & WATERMARK).saturating_sub(1);
+        }
+    }
+
     /// Clears every record's unbound mark, so the namespace refuses the
     /// release of each record its sent terminal unbound.
     #[cfg(test)]
     pub(super) fn forget_unbound(&mut self) {
         self.unbound.fill(0);
+    }
+
+    /// If `wire` is fresh for `peer`'s slot and the slot binds a GET,
+    /// `supersede` frees the binding and returns the GET's table handle.
+    #[inline]
+    pub(super) fn supersede(&mut self, peer: PeerId, wire: RequestId) -> Option<RequestId> {
+        let at = self.at(peer, wire.slot())?;
+        let mark = self.marks[at];
+        let fresh = wire.generation() + 1 > mark.seen & WATERMARK;
+        if !fresh || mark.seen & (BOUND | BOUND_PUT) != BOUND {
+            return None;
+        }
+        let id = RequestId::from_wire(mark.active);
+        debug_assert_eq!(
+            self.table.peer(id),
+            Some(peer),
+            "a bound handle is live for its slot's peer"
+        );
+        self.table.begin_drain(id);
+        self.free(at);
+        let slot = usize::from(id.slot());
+        self.unbound[slot / 64] |= 1 << (slot % 64);
+        Some(id)
     }
 
     #[inline]
@@ -428,10 +497,23 @@ impl<R: Operated, T: Operated + Copy> Namespace<R, T> {
         Ok(())
     }
 
-    pub fn admissible(&self, peer: PeerId, wire: RequestId) -> Result<(), Refusal> {
+    /// The place for the fresh wire identity `wire` of `peer`. It borrows the namespace, so what it checked stands until
+    /// [`Vacancy::bind`], and dropping it changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`admit`](Self::admit).
+    #[inline]
+    pub fn vacancy(&mut self, peer: PeerId, wire: RequestId) -> Result<Vacancy<'_, R, T>, Refusal> {
         let at = self.at(peer, wire.slot()).ok_or(Refusal::Outside)?;
         self.binding(at, wire)?;
-        self.table.room(peer).map_err(Refusal::Pressure)
+        self.table.room(peer).map_err(Refusal::Pressure)?;
+        Ok(Vacancy {
+            namespace: self,
+            peer,
+            seen: wire.generation() + 1,
+            at,
+        })
     }
 
     /// Admits a fresh wire identity and returns its table handle for per-request work.
@@ -455,23 +537,7 @@ impl<R: Operated, T: Operated + Copy> Namespace<R, T> {
         wire: RequestId,
         build: impl FnOnce() -> R,
     ) -> Result<RequestId, Refusal> {
-        let at = self.at(peer, wire.slot()).ok_or(Refusal::Outside)?;
-        self.binding(at, wire)?;
-        self.table.room(peer).map_err(Refusal::Pressure)?;
-        // `admit` holds exclusive access to `self` while `build` runs, preserving the room `room` confirmed.
-        let record = build();
-        let put = match record.operation() {
-            Operation::Get => 0,
-            Operation::Put => BOUND_PUT,
-        };
-        let Ok(id) = self.table.admit(peer, record) else {
-            unreachable!("the table has room for the peer")
-        };
-        self.marks[at] = Mark {
-            seen: (wire.generation() + 1) | BOUND | put,
-            active: id.wire(),
-        };
-        Ok(id)
+        Ok(self.vacancy(peer, wire)?.bind(build))
     }
 
     /// Replaces the retained row when `peer`'s wire `slot` still binds table handle `id`

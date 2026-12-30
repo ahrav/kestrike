@@ -1,3 +1,19 @@
+//! The receipt of a device kind's seeding, and the check of the kind's two files against it.
+//!
+//! A kind's receipt stands beside the kind's directory, under that directory's name with `.seed`
+//! appended. Its text is `seeded <commit>`, then one line each for `start-form.lock` and
+//! `closure.txt`: the file's SHA-256, two spaces and the file's name. The section "The kind's receipt"
+//! of `cell/start-commit-recipe.md` states who writes a receipt and when it is checked.
+//!
+//! - The check opens the parent directory once and each entry below it by name once, from a held
+//!   descriptor and without following a symbolic link. It reads a file's bytes through
+//!   `/proc/self/fd`, from the inode whose type it checked.
+//! - The check takes the receipt's link count and mode from the opened file and reads at most 4,097
+//!   bytes of its text.
+//! - A seeding writes the receipt to a file without a name and then links it, so a process that ends
+//!   ahead of the link leaves no entry at the receipt's name. The seeding needs `/proc` and a file
+//!   system that supports `O_TMPFILE`.
+
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{File, Metadata, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
@@ -12,6 +28,7 @@ use crate::git::is_object_id;
 use crate::host_stop::{Disk, Files};
 use crate::measure::sha256::is_hex;
 use crate::python::hexdigest;
+use crate::verify_receipts::{Unreopened, on_procfs, reopened_within};
 
 pub(super) const LOCK: &str = "start-form.lock";
 pub(super) const LISTING: &str = "closure.txt";
@@ -127,6 +144,7 @@ thread_local! {
 }
 
 /// `regular` checks the entry's type on an `O_PATH | O_NOFOLLOW` descriptor and opens that inode for reading through `/proc/self/fd`, so a read open runs on a regular file alone.
+/// [`reopened_within`] requires `descriptors` to resolve to a directory on procfs before opening the descriptor entry for reading.
 fn regular(
     descriptors: &Path,
     dir: &File,
@@ -145,18 +163,12 @@ fn regular(
     }
     #[cfg(test)]
     READ_OPENS.set(READ_OPENS.get() + 1);
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(through(descriptors, &held))
-        .map_err(|error| match error.raw_os_error() {
-            Some(libc::ENOENT) if !descriptors.exists() => format!(
-                "{}: {} does not resolve, which a check needs",
-                shown.display(),
-                descriptors.display()
-            ),
-            _ => unread(shown, &error),
-        })?;
+    let file = reopened_within(descriptors, on_procfs, &held, &entry).map_err(|unreopened| {
+        match unreopened {
+            Unreopened::System(error) => unread(shown, &error),
+            Unreopened::Refused(words) => format!("{}: {words}", shown.display()),
+        }
+    })?;
     let meta = file.metadata().map_err(|error| unread(shown, &error))?;
     #[cfg(test)]
     if let Some(mut hook) = OPENED.take() {
@@ -182,6 +194,15 @@ pub(super) fn bytes_of(file: &File, shown: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// `check` returns `Ok(())` where `start-form.lock` and `closure.txt` of `kind` have the SHA-256 digests that the
+/// receipt beside `kind` states.
+///
+/// # Errors
+///
+/// `check` returns a refusal that names the path where the receipt, `kind` or one of the two files is missing, is a
+/// symbolic link or has another type, where the receipt has a second name or its group or others may write it, where
+/// one of the two files holds more than [`KEPT_LIMIT`] bytes, where the receipt's text is not the one that the two
+/// digests give, and where a read fails.
 pub(super) fn check(kind: &Path) -> Result<(), String> {
     check_through(Path::new(DESCRIPTORS), kind)
 }
@@ -257,6 +278,14 @@ fn read_through(descriptors: &Path, kind: &Path) -> Result<[Vec<u8>; 2], String>
     Ok([lock, listing])
 }
 
+/// `seed` writes `receipt` beside `kind` with mode 0644 and replaces no entry that stands at the receipt's name. It
+/// reads neither of the kind's two files: the receipt states the digests that the caller gave to [`Receipt::new`].
+///
+/// # Errors
+///
+/// `seed` returns a refusal where `kind` is no directory, where the parent directory takes no file without a name,
+/// where `/proc/self/fd` does not resolve, where an entry stands at the receipt's name, and where a system call
+/// fails. A refusal that says that the receipt may stand comes from a failed link whose outcome could not be read.
 pub(super) fn seed(kind: &Path, receipt: &Receipt) -> Result<(), String> {
     seed_with(&Disk, kind, receipt)
 }

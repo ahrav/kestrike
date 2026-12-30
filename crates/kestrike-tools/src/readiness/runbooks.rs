@@ -32,6 +32,11 @@ const ABSENT_RUNBOOKS: &str = "the alarm catalog is absent, so no runbook slug i
 
 const NO_ROW: &str = "the alarm catalog holds no row";
 
+const VERIFIED: [&str; 2] = ["VERIFIED", "VERIFIED WITH LIMITATIONS"];
+
+const ACTION: &str = "- **Action:**";
+const UNNAMED: &str = "`TBD - BLOCKS EXECUTION`";
+
 fn listed(row: &Value) -> Option<&Text> {
     let Value::Object(row) = row else {
         return None;
@@ -266,8 +271,8 @@ fn kept<T: Clone>(
 /// `ctx`, `None` while the catalog is absent. Each entry of [`read_index`], whose parse bounds its
 /// nesting, passes through
 /// [`check_entry`] in list order with one [`Seen`] and `sources`. `ctx.root` and the root of `sources`
-/// are one absolute, resolved path, which the caller keeps. `sources` can start Git, Cargo, the lister
-/// and the Python command on the conditions [`check_entry`] and [`check_sections`] state.
+/// are one absolute, resolved path, which the caller keeps. `sources` can start Git, Cargo and the lister
+/// on the conditions [`check_entry`] and [`check_sections`] state.
 /// [`readme_text`] reads the README at `ctx.root` and [`check_sections`] checks the index's sections
 /// list, each at most once: on first request or after entry processing for an index that holds an
 /// entry or a section. An entry with a stale reason reads `STALE`. The reasons are each stale reason,
@@ -364,7 +369,7 @@ fn runbooks_with(
         Text::from("a runbook id repeats")
     })?;
     shared(&entries)?;
-    let open_reasons = reasons(&checked, &needs)?;
+    let open_reasons = reasons(&checked, &needs, &by_file)?;
     let (cross_check, open_reasons) =
         crossed(record, alarms, &statuses, entries.len(), open_reasons)?;
     let mut open = Object::new();
@@ -373,6 +378,44 @@ fn runbooks_with(
         Value::Array(open_reasons.into_iter().map(Value::String).collect()),
     );
     Ok((statuses, cross_check, open))
+}
+
+pub fn unstaged(
+    ctx: &Context,
+    statuses: &Object,
+    gamedays: &Object,
+) -> Result<Vec<Value>, Refusal> {
+    let packages = ctx.packages.as_ref().map(Object::iter);
+    let mut staged = BTreeSet::new();
+    for (name, package) in packages.into_iter().flatten() {
+        let judged = gamedays.get_text(name);
+        let held = |key| judged.map(|judged| member(judged, key)).transpose();
+        let injects = held("mode")?
+            .is_some_and(|mode| !python::equal(mode, &Value::String(Text::from("tabletop"))));
+        let free = held("blocked")?.is_some_and(|blocked| !python::truthy(blocked));
+        if injects && free {
+            staged.extend(words(package, "runbooks")?);
+        }
+    }
+    let (entries, _) = read_index(record::pinned_bytes(&ctx.files, "runbooks_sha256")?)?;
+    let mut unstaged = Vec::new();
+    for entry in &entries {
+        let id = word(entry, "id")?;
+        let verified = (VERIFIED.iter())
+            .any(|word| statuses.get_text(id) == Some(&Value::String(Text::from(*word))));
+        let climbed = words(entry, "rungs")?
+            .iter()
+            .any(|rung| **rung == "game-day");
+        if verified && climbed && !staged.contains(id) {
+            unstaged.push(Value::String(text!(
+                "runbook ",
+                id,
+                " lists the game-day rung, and no package of the game-day catalog that injects a fault and is not ",
+                "blocked lists the runbook"
+            )));
+        }
+    }
+    Ok(unstaged)
 }
 
 fn shared(entries: &[Value]) -> Result<(), Refusal> {
@@ -405,6 +448,7 @@ fn shared(entries: &[Value]) -> Result<(), Refusal> {
 fn reasons(
     checked: &[(&Value, Option<Text>)],
     needs: &BTreeMap<Text, Text>,
+    by_file: &BTreeMap<Text, String>,
 ) -> Result<Vec<Text>, Refusal> {
     let mut reasons: Vec<Text> = checked.iter().filter_map(|(_, why)| why.clone()).collect();
     for (entry, _) in checked {
@@ -443,6 +487,21 @@ fn reasons(
             asked,
             " before the first writable wave"
         ));
+    }
+    for (entry, why) in checked {
+        let rungs = words(entry, "rungs")?;
+        let live = |rung: &&Text| LIVE.iter().any(|live| **rung == *live);
+        if *word(entry, "status")? != "VERIFIED" || why.is_some() || !rungs.iter().any(live) {
+            continue;
+        }
+        let unnamed = |line: &str| line.starts_with(ACTION) && line.contains(UNNAMED);
+        if by_file[word(entry, "file")?].lines().any(unnamed) {
+            reasons.push(text!(
+                "runbook ",
+                word(entry, "id")?,
+                " reads VERIFIED at a live rung over a step whose Action holds TBD - BLOCKS EXECUTION in its first line"
+            ));
+        }
     }
     if checked.is_empty() {
         reasons.push(Text::from("the runbook index holds no entry"));
@@ -527,8 +586,8 @@ fn crossed(
 /// the pin `runbooks_sha256`, which [`optional_file`] reads under [`INPUT_LIMIT`], with a new
 /// [`Seen`]. After reading the runbook, `entry_digest` reads the README only if the runbook cites
 /// anchors. It reads the index only after all cited anchors resolve. `root` and the root of `sources`
-/// are one absolute, resolved path, which the caller keeps. `sources` can start Git, Cargo, the lister
-/// and the Python command on the conditions [`check_sections`] states.
+/// are one absolute, resolved path, which the caller keeps. `sources` can start Git, Cargo and the lister
+/// on the conditions [`check_sections`] states.
 ///
 /// # Errors
 ///

@@ -3,7 +3,7 @@
 //!
 //! Invariant:
 //!
-//! - ONE-RESULT: The case prints at most one `RESULT` line, the cell's object with its six members. A status
+//! - ONE-RESULT: The case prints at most one `RESULT` line, the cell's object with its members. A status
 //!   other than 0 of the cell's check passes through with no line. Under an instant, `ok` is true only where
 //!   the cell's `ok` is true and [`reading::Report::verdict`] passes the reading of the start the cell
 //!   judged: every fact of the reading passes, the unit the cycle's hold left reads as that hold
@@ -43,26 +43,55 @@ use super::commands::{judging, usage, written};
 use super::hold::Armed;
 use super::instant::{self, Instant};
 use super::reading::{self, Start, UNREAD};
+use super::takeover;
 
 /// The gated check's command: [`check_under`] over the cell's own check with its own seams, for the owner of
 /// the state directory that the cell's check demands. Each seam is the cell's own behind one note: from inside
 /// the cell's invocation it notes the state directory that invocation holds ([`Witness::note`]), so the gated
 /// check ties its judgment to the directory and the start the cell's check itself judged, and to no report
-/// that another writer left.
+/// that another writer left. A cycle that a takeover's word arms is [`super::crash`]'s to judge: this command exits
+/// 2 where the word is set, and where a start of the cycle was given a form ([`Witness::unarmed`]).
 pub(crate) fn check_command(var: Var<'_>) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
+    if let Err(why) = takeover::unarmed(var) {
+        return usage(&why);
+    }
     let cell = |var: Var<'_>, printed: &mut Vec<u8>, seen: &Witness| {
-        let answers = |dir: &Path| {
-            seen.note(dir);
-            answering(dir)
-        };
-        let calls = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
-            seen.note(&exercise.base.state);
-            remote(exercise, pattern, opening)
-        };
-        commands::check_as(var, caller, (answers, calls), &mut clock_us, printed)
+        let base = Exercise::read(var).map(|exercise| exercise.base);
+        let answers = listened(seen, base, answering);
+        let calls = connected(seen, remote);
+        let seams = (answers, calls);
+        super::covered::checked(var, caller, seams, remote, &mut clock_us, printed)
     };
     check_under(var, caller.0, cell, &mut Printed)
+}
+
+/// `listened` puts two acts ahead of `listening`, the cell's seam behind a refused open. The cell's check runs that seam
+/// or the one of [`connected`] behind its choice of the open and ahead of its first request and its report. The seam
+/// notes the directory ([`Witness::note`]) and ends the check over a cycle of a takeover ([`Witness::unarmed`]).
+pub(crate) fn listened(
+    seen: &Witness,
+    base: Result<Base, String>,
+    listening: impl FnOnce(&Path) -> Result<bool, String>,
+) -> impl FnOnce(&Path) -> Result<bool, String> {
+    move |dir: &Path| {
+        seen.note(dir);
+        let state = dir.to_owned();
+        seen.unarmed(base.map(|base| Base { state, ..base }))?;
+        listening(dir)
+    }
+}
+
+/// `connected` puts the two acts of [`listened`] ahead of `connect`, the cell's seam that gives its connection.
+pub(crate) fn connected<C>(
+    seen: &Witness,
+    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+) -> impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String> {
+    move |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
+        seen.note(&exercise.base.state);
+        seen.unarmed(Ok(exercise.base.clone()))?;
+        connect(exercise, pattern, opening)
+    }
 }
 
 /// `check_under` is the one composition the command and its cases run: [`check_by`] over the cell's check
@@ -93,11 +122,31 @@ struct Seen {
 }
 
 /// The witness of one cell's check, which the seams the gated command hands that check fill from inside it.
-/// It holds nothing where no seam ran, and nothing an invocation can be tied by where two notes differ.
+/// `noted` holds nothing where no seam ran, and nothing an invocation can be tied by where two notes differ. `armed` is
+/// the refusal of a cycle that a takeover arms.
 #[derive(Default)]
-pub(crate) struct Witness(std::cell::RefCell<Option<Result<Seen, ()>>>);
+pub(crate) struct Witness {
+    noted: std::cell::RefCell<Option<Result<Seen, ()>>>,
+    armed: std::cell::RefCell<Option<String>>,
+}
 
 impl Witness {
+    /// `unarmed` holds the cycle in the directory of `base` to no form, up to its last start ([`takeover::judges`]). An
+    /// owner states the form of its start ahead of its open record, so behind the check's choice of an open the form of
+    /// that open's start stands. A refusal stays here, and [`check_by`] ends with 2 for it.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of `base`, of the listing of the starts and of [`takeover::judges`].
+    fn unarmed(&self, base: Result<Base, String>) -> Result<(), String> {
+        let judged = base.and_then(|base| {
+            let start = last_start(&base.state);
+            let start = start.map_err(|error| format!("the starts: {:?}", error.kind()))?;
+            takeover::judges(&base, start, None)
+        });
+        judged.inspect_err(|why| *self.armed.borrow_mut() = Some(why.clone()))
+    }
+
     /// `note` notes what the cell's check judges through `dir`, the state directory its invocation holds:
     /// the directory's device and inode, its last start and the digest of that start's record. A note that
     /// does not read, and a second note that differs from the first, void the witness.
@@ -110,7 +159,7 @@ impl Witness {
                 launch: reading::launched(dir, ordinal),
             })
             .ok_or(());
-        let mut held = self.0.borrow_mut();
+        let mut held = self.noted.borrow_mut();
         *held = match held.take() {
             None => Some(noted),
             Some(first) if first == noted => Some(first),
@@ -127,7 +176,7 @@ impl Witness {
             ordinal: held.by.ordinal,
             launch: held.launch.clone(),
         });
-        let noted = self.0.borrow().clone().and_then(Result::ok);
+        let noted = self.noted.borrow().clone().and_then(Result::ok);
         held.launch.is_some() && kept.is_some() && noted == kept
     }
 }
@@ -138,7 +187,8 @@ impl Witness {
 /// an arm's word that is neither of the two and, under the event arm, an instant's word that neither reader
 /// takes, one that names no point of the kind, and a word of a crash's instant, which names no state for an
 /// event check to judge by. Under the control arm that reader reads no instant's word, so a
-/// word that ends a gated start there, by the crash's reader, ends no check. It returns the status of
+/// word that ends a gated start there, by the crash's reader, ends no check. It returns 2 as well, with nothing printed,
+/// where the witness found a cycle that a takeover arms, whatever `cell` returned. Elsewhere it returns the status of
 /// `cell` where that is not 0, with nothing printed; and behind a status of 0 what [`judged`] returns. Under an
 /// instant it holds the state directory of `owner` from ahead of `cell` to the end of its judgment
 /// ([`Held::admitted`]). It hands `cell` a [`Witness`], which the cell's check fills from inside its own
@@ -158,7 +208,11 @@ pub(crate) fn check_by(
     let held = instant.map(|instant| (instant, Held::admitted(var, owner)));
     let mut printed = Vec::new();
     let seen = Witness::default();
-    match cell(&mut printed, &seen) {
+    let exit = cell(&mut printed, &seen);
+    if let Some(why) = seen.armed.take() {
+        return usage(&why);
+    }
+    match exit {
         0 => {
             let witnessed = |held: &&Held| seen.saw(held);
             let under = held
@@ -309,7 +363,7 @@ impl Read {
 /// `check:reading`. A failure of the completed writes reads `check:held-unit` only where it is the held
 /// unit's alone: the unit does not read as its hold requires, and the comparison passes once each piece of
 /// the unit is taken as that hold requires. Where those facts pass, a landed hold with a piece over a
-/// completed write of another length than that piece reads `check:completed-length`: the check judges
+/// completed write longer than that piece reads `check:completed-length`: the check judges
 /// no such write. The record counts as one that does not
 /// replay where the check does not admit it as the cycle's second start does, or where the report is not of
 /// it: a record whose header states another instant than `instant`, the one the check's words name, or whose
@@ -341,6 +395,7 @@ fn read(held: &Held, instant: Instant, result: &Value) -> Read {
     let replayed = reading::record(&dir, by, u64::MAX).ok().filter(|replay| {
         let writer = Armed::Later(instant, replay.header.ordinal);
         replay.header.instant == instant
+            && !replay.pointed
             && written(writer, &base).is_ok()
             && report.writes.as_ref() == Some(&replay.sha256)
             && launch.is_some()
@@ -369,21 +424,27 @@ fn lined<'t>(text: &'t str, tag: &str) -> Result<&'t str, String> {
 
 /// `stated` is the result object of the one `RESULT` line in `cell`, the output of the cell's check, or `None`
 /// where it holds no such line.
-fn stated(cell: &[u8]) -> Option<Value> {
+pub(super) fn stated(cell: &[u8]) -> Option<Value> {
     let result = lined(std::str::from_utf8(cell).ok()?, "RESULT").ok()?;
     serde_json::from_str(result).ok()
 }
 
+pub(crate) fn failed_as(result: &mut Value, rule: &str) {
+    (result["ok"], result["reason_code"]) = (false.into(), rule.into());
+    if let Some(members) = result.as_object_mut() {
+        members.remove("order");
+    }
+}
+
 /// `resulted` is the gated result for the cell's result object `cell`: the same members, with `format_version`
-/// as its decimal text. Where the cell's `ok` is true and the reading has a failing `fact`, `ok` is false and
-/// `reason_code` is that fact. `None` for an object whose `format_version` is no whole number or whose `ok` is
-/// no boolean.
+/// as its decimal text. Where the cell's `ok` is true and the reading has a failing `fact`, `ok` is false,
+/// `reason_code` is that fact and `order` is left out. `None` for an object whose `format_version` is no whole
+/// number or whose `ok` is no boolean.
 pub(crate) fn resulted(cell: &Value, fact: Option<&str>) -> Option<Value> {
     let mut result = cell.clone();
     result["format_version"] = json!(cell["format_version"].as_u64()?.to_string());
     if let (true, Some(fact)) = (cell["ok"].as_bool()?, fact) {
-        result["ok"] = json!(false);
-        result["reason_code"] = json!(fact);
+        failed_as(&mut result, fact);
     }
     Some(result)
 }
@@ -394,6 +455,7 @@ pub(crate) const READING_TAG: &str = "READING";
 /// `printed` reads the `RESULT` and `CLOCK` lines of the cell's check from `cell` and writes the gated ones to
 /// `out`: the `RESULT` line of [`resulted`], the cell's `CLOCK` line as it stands and, where a check under an
 /// instant found a report, that report as one `READING` line.
+/// `printed` copies each `INVALIDATED` line from `cell` to `out` after the `CLOCK` line.
 ///
 /// # Errors
 ///
@@ -409,8 +471,12 @@ pub(crate) fn printed(
     let result = (serde_json::from_str::<Value>(result).ok())
         .and_then(|cell| resulted(&cell, read.and_then(Read::fact)))
         .ok_or("the cell's result states no format version and verdict")?;
+    let invalidated = super::super::cell::boundary::INVALIDATED;
+    let mut stated =
+        (text.lines()).filter_map(|line| line.strip_prefix(invalidated)?.strip_prefix(' '));
     let written = tagged(out, "RESULT", &result.to_string())
         .and_then(|()| tagged(out, "CLOCK", clock))
+        .and_then(|()| stated.try_for_each(|line| tagged(out, invalidated, line)))
         .and_then(|()| match read {
             Some(Read::Stands { line, .. }) => tagged(out, READING_TAG, line.trim_end()),
             Some(Read::Missing) | None => Ok(()),

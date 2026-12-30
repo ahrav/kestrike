@@ -17,7 +17,7 @@ use super::{
     Committed, END, GATE_KEYS, GATES, HARDWARE, KEYS, KINDS, OWNER_INPUTS, PINS, PLATFORM,
     STANDING, STANDING_PINS, SUBJECT, check_alarms, check_classes, check_fis,
     check_gameday_catalog, check_gamedays, check_items, check_launch, check_pins, check_runbooks,
-    filled, monitors, need,
+    filled, monitors, need, unstaged,
 };
 use crate::hit_gate::{self, Refusal};
 use crate::json::{Integer, Object, Value};
@@ -630,7 +630,7 @@ fn texts_of(names: &[&str]) -> Value {
 /// `NOT READY`.
 ///
 /// The caller builds `sources` and `ctx.context` over one absolute, resolved checkout path. Through
-/// [`check_runbooks`], `sources` can start Git, Cargo, the lister and the Python command.
+/// [`check_runbooks`], `sources` can start Git, Cargo and the lister.
 /// `deferred` pairs a gate id with the reason its lift stays deferred, a gate that two pairs name
 /// taking both reasons, and `owners` pairs a package id with its owning judge's key, the first pair
 /// for an id naming its judge; a caller usually passes [`super::DEFERRED`] and
@@ -694,6 +694,8 @@ pub fn check(
             }
         }
     }
+    let unclimbed = unstaged(&context, &statuses, &gamedays)?;
+    extend(&mut judged, &Text::from("runbooks"), unclimbed)?;
     let mut found = check_gates(record, ctx, &judged, deferred)?;
     let gates = field(record, "gates")?;
     let pins = field(record, "pins")?;

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-decision-and-receipt-successor-rule-verified-a-held-end-follows-a-released-receipt-alone",
+  "kind": "contract-change",
+  "changed": "loss-decision-and-receipt-successor-rule-verified changes in one clause, the exception that lets an exit that ended leave its receipt as a loss's. Receipt::succeeds admitted a held end at the same attempt over any open receipt of the exit, and none at the next attempt over a created one. A released receipt that ended while it stood created therefore ended unheld, and its release served the loss behind it: the create and the flip went out with no release of the loss. A held end from a receipt that no operator had released, and one that added a judged tenure in the same write, were admitted as well, and no step writes either. The rule now admits a held end only from a released receipt and only in a write that keeps the judged tenure as it stood, at the same attempt over an open receipt and at the next attempt over a created one. The harness's restated rule and its assertion on an ended exit follow, with one cover for each of the two held ends. It read: \"an unheld owner-lost receipt may be followed by an open loss receipt, unreleased, at the same attempt where it stands open, held or unheld there, and unheld at the next attempt where it records a created volume, and by none where it stands issued,\" It reads: \"an unheld owner-lost receipt may be followed by an open loss receipt, unreleased, at the same attempt where it stands open and at the next attempt where it records a created volume, held only where the owner-lost receipt was released and the write adds no judged tenure, and by none where it stands issued,\".",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-decision-and-receipt-successor-rule-verified",
+    "reason": "The record's invariant states which writes end an exit's receipt as a loss's. A release of an exit never serves its loss, so the write that ends a released receipt beside a confirmed loss stores the loss's hold, and the clause admits that hold from a released receipt at both attempts and from no other."
+  }
+}

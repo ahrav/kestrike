@@ -8,12 +8,12 @@ use serde_json::{Value, json};
 
 use super::super::super::limits::{Limits, NamespaceFacts};
 use super::super::TICK;
-use super::binding::session_at;
-use super::device::{limits, requested};
+use super::binding::{Rated, session_at};
+use super::device::{limits, queue_depth};
 use super::json::{self, Field};
 use super::owner::{BUFFER_BYTES, ENGINE_BUDGET, OwnerFile, Shape, sourced, variant};
 use super::tools::sha256_of;
-use crate::failover::records::{Layout, NamedCheckpoint};
+use crate::failover::records::{Layout, NamedCheckpoint, slot_units};
 use crate::storage::device::{BufferConfig, PoolKind, PoolSpec};
 use crate::storage::placement::NodeMask;
 use crate::storage::portable::scripted::ScriptedClock;
@@ -23,7 +23,7 @@ use crate::storage::volume_fixture::facts_for;
 use crate::storage::warm_cycle::{Captured, warmed};
 use crate::storage::{
     AttachError, AttachFacts, BufferArena, CommandToken, CompletionSink, DeviceGeometry,
-    DeviceRange, Disk, DmaRange, EngineBudget, IO_UNIT, QuiesceStatus, RefusalReason,
+    DeviceRange, Disk, DmaRange, EngineBudget, IO_UNIT, KeptBytes, QuiesceStatus, RefusalReason,
     ReservationCommand, ReservationLimits, ServingAuthority, SubmitRefusal, TickConfig,
     ValidatedBufferConfig, Volume,
 };
@@ -54,8 +54,42 @@ pub(crate) struct Values {
     pub(crate) buffer_bytes: u32,
     /// The command table's depth at each attach.
     pub(crate) table_depth: u16,
-    /// The plan's metadata commands, and the maintenance pool's count.
+    /// The maintenance pool holds at least `metadata_commands` buffers.
     pub(crate) metadata_commands: u32,
+    /// A zero `write_join` preserves the six-member JSON form.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) write_join: u32,
+    #[serde(skip_serializing_if = "is_unset")]
+    pub(crate) best_fit: bool,
+    #[serde(skip_serializing_if = "is_unset")]
+    pub(crate) hold_full: bool,
+    /// The buffers of the read and the write pool, where the host's plan states them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) read_buffers: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) write_buffers: Option<u32>,
+    /// The read pool uses the host plan's `read_buffer_bytes` value when present and `buffer_bytes` otherwise.
+    #[serde(skip)]
+    pub(crate) read_buffer_bytes: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) fills: Option<u32>,
+    #[serde(skip_serializing)]
+    pub(crate) gets: Option<u32>,
+    #[serde(skip_serializing)]
+    pub(crate) packets: Option<u32>,
+    /// `kept_tails` reports whether the host's plan configures kept tails for the volume's kind, regardless of the place count.
+    #[serde(skip)]
+    pub(crate) kept_tails: bool,
+    #[serde(skip)]
+    pub(crate) kept_bytes: KeptBytes,
+}
+
+fn is_unset(value: &bool) -> bool {
+    !*value
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 impl Values {
@@ -67,51 +101,102 @@ impl Values {
             buffer_bytes: BUFFER_BYTES,
             table_depth: TABLE_DEPTH,
             metadata_commands: METADATA_COMMANDS,
+            write_join: 0,
+            best_fit: false,
+            hold_full: false,
+            read_buffers: None,
+            write_buffers: None,
+            read_buffer_bytes: None,
+            fills: None,
+            gets: None,
+            packets: None,
+            kept_tails: false,
+            kept_bytes: KeptBytes::NONE,
         }
     }
 
     /// Each read operation holds one read-pool buffer per command, up to `1 + read_ahead` buffers. The pool holds
     /// that many for every operation at once.
     pub(crate) fn read_buffers(&self) -> Option<u32> {
+        if self.read_buffers.is_some() {
+            return self.read_buffers;
+        }
         let held = (self.read_ops).checked_mul(1 + u32::from(self.read_ahead))?;
         held.max(4).checked_add(4)
     }
 
-    /// `pools` returns `None` if the `ReadResponse` or `ReceiveWrite` buffer count exceeds `u32::MAX`.
+    /// The plan uses `table_depth` to bound warm-read demand on the maintenance pool, at most [`READ_DEPTH`] reads.
+    ///
+    /// [`READ_DEPTH`]: crate::storage::checkpoint::READ_DEPTH
+    pub(crate) fn warm_reads(&self) -> u32 {
+        (crate::storage::checkpoint::READ_DEPTH as u32).min(u32::from(self.table_depth))
+    }
+
+    /// The measurement cell reserves enough maintenance buffers for either metadata commands or warm reads.
+    pub(crate) fn maintenance(&self) -> u32 {
+        self.metadata_commands.max(self.warm_reads())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pools(&self, node: u32) -> Option<Result<ValidatedBufferConfig, String>> {
+        self.pools_holding(self.metadata_commands, node)
+    }
+
+    pub(crate) fn cell_pools(&self, node: u32) -> Option<Result<ValidatedBufferConfig, String>> {
+        self.pools_holding(self.maintenance(), node)
+    }
+
+    /// `pools_holding` returns `None` if the `ReadResponse` or `ReceiveWrite` buffer count exceeds `u32::MAX`.
     ///
     /// # Errors
     ///
-    /// `pools` returns `Some(Err(_))` if `NodeMask::from_nodes(&[0])` returns `None` or `BufferConfig::validate` rejects the configuration.
-    pub(crate) fn pools(&self) -> Option<Result<ValidatedBufferConfig, String>> {
+    /// `pools_holding` returns `Some(Err(_))` if `node` lies outside a [`NodeMask`] or `BufferConfig::validate` rejects the configuration.
+    fn pools_holding(
+        &self,
+        maintenance: u32,
+        node: u32,
+    ) -> Option<Result<ValidatedBufferConfig, String>> {
         use crate::storage::device::{BufferConfig, PoolKind, PoolSpec};
         let slots = self.read_buffers()?;
-        let receive = slots.checked_mul(2)?;
+        let receive = self.write_buffers.or(slots.checked_mul(2))?;
         let pool = |kind, count, buffer_len| PoolSpec {
             kind,
             count,
             buffer_len,
         };
+        let read_len = self.read_buffer_bytes.unwrap_or(self.buffer_bytes);
         let pools = [
-            pool(PoolKind::ReadResponse, slots, self.buffer_bytes),
+            pool(PoolKind::ReadResponse, slots, read_len),
             pool(PoolKind::ReceiveWrite, receive, self.buffer_bytes),
-            pool(
-                PoolKind::Maintenance,
-                self.metadata_commands,
-                self.buffer_bytes,
-            ),
+            pool(PoolKind::Maintenance, maintenance, self.buffer_bytes),
             pool(PoolKind::Reservation, 2, IO_UNIT as u32),
+            pool(
+                PoolKind::PacketReceive,
+                self.packets.unwrap_or(0),
+                BUFFER_BYTES,
+            ),
         ];
-        let Some(nodes) = crate::storage::placement::NodeMask::from_nodes(&[0]) else {
-            return Some(Err("arena: node 0".to_owned()));
+        let pools = &pools[..pools.len() - usize::from(self.packets.is_none())];
+        let nodes = match mask_of(node) {
+            Ok(nodes) => nodes,
+            Err(refused) => return Some(Err(format!("arena: {refused}"))),
         };
         let config = BufferConfig {
             hugepage: crate::storage::os::HugepageSize::TwoMiB,
             nodes,
-            pools: &pools,
+            pools,
         };
         let validated = config.validate();
         Some(validated.map_err(|error| format!("arena config: {error:?}")))
     }
+}
+
+pub(crate) fn mask_of(node: u32) -> Result<NodeMask, String> {
+    NodeMask::from_nodes(&[node as usize]).ok_or_else(|| format!("node {node}"))
+}
+
+pub(crate) fn share_json(share: crate::storage::HostShare) -> Value {
+    json!({"bytes": share.bytes, "interval": share.interval, "owners": share.owners})
 }
 
 pub(crate) fn arena_pages(pools: &ValidatedBufferConfig) -> u64 {
@@ -124,6 +209,13 @@ pub(crate) fn arena_pages(pools: &ValidatedBufferConfig) -> u64 {
 pub(crate) struct Record {
     sha256: String,
     values: Values,
+    tick: TickConfig,
+    journal: Option<u64>,
+    /// The most delta blocks of the journal's region on the volume's kind, where the volume holds a journal.
+    region: Option<u64>,
+    share: Option<crate::storage::HostShare>,
+    parts: Option<u32>,
+    budget: Option<usize>,
 }
 
 fn whole<T>(field: &Field<'_>, high: T) -> Result<T, String>
@@ -138,7 +230,8 @@ where
 }
 
 impl Record {
-    /// `parse` reads one JSON object with exactly the six members, each a digits-only whole number of its type.
+    /// `parse` reads one JSON object with exactly the six members and an optional seventh, `write_join`, each a
+    /// digits-only whole number of its type. An absent `write_join` reads 0.
     ///
     /// # Errors
     ///
@@ -147,21 +240,27 @@ impl Record {
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {
         let read = || {
             let root = json::parse(bytes)?;
-            let [
-                read_ops,
-                read_commands,
-                read_ahead,
-                buffer_bytes,
-                table_depth,
-                metadata_commands,
-            ] = Field::root(&root).members([
-                "read_ops",
-                "read_commands",
-                "read_ahead",
-                "buffer_bytes",
-                "table_depth",
-                "metadata_commands",
-            ])?;
+            let (
+                [
+                    read_ops,
+                    read_commands,
+                    read_ahead,
+                    buffer_bytes,
+                    table_depth,
+                    metadata_commands,
+                ],
+                [write_join, best_fit, hold_full],
+            ) = Field::root(&root).members_with(
+                [
+                    "read_ops",
+                    "read_commands",
+                    "read_ahead",
+                    "buffer_bytes",
+                    "table_depth",
+                    "metadata_commands",
+                ],
+                ["write_join", "best_fit", "hold_full"],
+            )?;
             Ok(Values {
                 read_ops: whole(&read_ops, u32::MAX)?,
                 read_commands: whole(&read_commands, u32::MAX)?,
@@ -169,23 +268,172 @@ impl Record {
                 buffer_bytes: whole(&buffer_bytes, u32::MAX)?,
                 table_depth: whole(&table_depth, u16::MAX)?,
                 metadata_commands: whole(&metadata_commands, u32::MAX)?,
+                write_join: write_join.map_or(Ok(0), |join| whole(&join, u32::MAX))?,
+                best_fit: best_fit.map_or(Ok(false), |field| field.boolean())?,
+                hold_full: hold_full.map_or(Ok(false), |field| field.boolean())?,
+                read_buffers: None,
+                write_buffers: None,
+                read_buffer_bytes: None,
+                fills: None,
+                gets: None,
+                packets: None,
+                kept_tails: false,
+                kept_bytes: KeptBytes::NONE,
             })
         };
         let values = read().map_err(|error: String| format!("{VARIABLE}: {error}"))?;
         Ok(Self {
             sha256: sha256_of(bytes),
             values,
+            tick: TICK,
+            journal: None,
+            region: None,
+            share: None,
+            parts: None,
+            budget: None,
         })
+    }
+
+    fn absent(concurrency: u32) -> Self {
+        Self {
+            sha256: String::new(),
+            values: Values::absent(concurrency),
+            tick: TICK,
+            journal: None,
+            region: None,
+            share: None,
+            parts: None,
+            budget: None,
+        }
+    }
+
+    pub(crate) fn journaled(record: Option<Self>, concurrency: u32, kind: &str) -> Self {
+        Self {
+            journal: Some(super::binding::paced(kind)),
+            region: Some(super::binding::region(kind)),
+            ..record.unwrap_or_else(|| Self::absent(concurrency))
+        }
+    }
+
+    /// The bytes a second of a capture pass where the volume holds a journal.
+    pub(crate) fn journal(&self) -> Option<u64> {
+        self.journal
+    }
+
+    pub(crate) fn parts(&self) -> Option<u32> {
+        self.parts
+    }
+
+    pub(crate) fn region(&self) -> Option<u64> {
+        self.region
+    }
+
+    /// The shape, the storage poll and the buffers of the host's plan for a volume of `kind`, at the rates and under the limits of `rated` where the run states its volume's rates.
+    ///
+    /// # Errors
+    ///
+    /// The plan's refusal of that start, in the plan's words, and the errors of [`parse`](Self::parse).
+    pub(crate) fn selected(kind: &str, rated: Option<&Rated>) -> Result<Option<Self>, String> {
+        let members = super::binding::selected(kind, rated)?;
+        let read = |members: Value| Self::parse(members.to_string().as_bytes());
+        let record = members.map(read).transpose()?;
+        let (read_buffers, write_buffers) = super::binding::buffers(kind, rated)?.unzip();
+        let read_buffer_bytes = super::binding::read_buffer(kind, rated)?;
+        let tick = super::binding::tick(kind, rated)?;
+        let kept_tails = super::binding::keeps(kind, rated)?;
+        let (best_fit, hold_full) = super::binding::fit(kind);
+        Ok(record.map(|record| Self {
+            parts: Some(super::binding::parts(kind)),
+            tick,
+            values: Values {
+                read_buffers,
+                write_buffers,
+                read_buffer_bytes,
+                kept_tails,
+                kept_bytes: super::binding::kept_bytes(kind, KeptBytes::NONE),
+                best_fit,
+                hold_full,
+                ..record.values
+            },
+            ..record
+        }))
     }
 
     pub(crate) fn values(&self) -> Values {
         self.values
     }
 
+    pub(crate) fn filling(&self, fills: u32) -> Self {
+        let values = Values {
+            fills: Some(fills),
+            ..self.values
+        };
+        Self {
+            values,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn lending(record: Option<Self>, concurrency: u32, packets: u32) -> Self {
+        let record = record.unwrap_or_else(|| Self::absent(concurrency));
+        let values = Values {
+            packets: Some(packets),
+            ..record.values
+        };
+        Self { values, ..record }
+    }
+
+    /// The storage of a plan over the record validates under `bytes`, where a plan over any other takes [`ENGINE_BUDGET`].
+    pub(crate) fn budgeted(record: Option<Self>, concurrency: u32, bytes: usize) -> Self {
+        Self {
+            budget: Some(bytes),
+            ..record.unwrap_or_else(|| Self::absent(concurrency))
+        }
+    }
+
+    pub(crate) fn budget(&self) -> Option<usize> {
+        self.budget
+    }
+
+    pub(crate) fn hitting(&self, gets: u32) -> Self {
+        let values = Values {
+            gets: Some(gets),
+            ..self.values
+        };
+        Self {
+            values,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn tick(&self) -> TickConfig {
+        self.tick
+    }
+
+    pub(crate) fn shared(self, share: Option<crate::storage::HostShare>) -> Self {
+        Self { share, ..self }
+    }
+
+    pub(crate) fn share(&self) -> Option<crate::storage::HostShare> {
+        self.share
+    }
+
     pub(crate) fn json(&self) -> Value {
         let mut object = json!(self.values);
         object["sha256"] = json!(self.sha256);
         object
+    }
+}
+
+impl Shape {
+    /// A named record polls as the harness did ahead of the product's shapes ([`TICK`]).
+    pub(crate) fn tick(&self) -> TickConfig {
+        self.record.as_ref().map_or(TICK, Record::tick)
+    }
+
+    /// Whether the run holds the open writes of the host's plan, as every shape of [`Record::selected`] does.
+    pub(crate) fn bounded(&self) -> bool {
+        self.values().write_buffers.is_some()
     }
 }
 
@@ -215,7 +463,7 @@ pub(crate) fn granted(capacity: u64, values: &Values) -> Result<Limits, String> 
         boundary: 0,
         max_queue_size: IO_QUEUE,
     };
-    let granted = namespace.limits(requested(values.table_depth).queue_depth);
+    let granted = namespace.limits(queue_depth(values.table_depth));
     granted.map_err(|error| format!("{error:?}"))
 }
 
@@ -317,6 +565,8 @@ unsafe impl Disk for Dry {
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.facts.as_ref()
     }
+
+    super::binding::dry_ring!();
 }
 
 pub(crate) struct Planner {
@@ -339,6 +589,7 @@ pub(crate) fn planned(
     session: Session,
 ) -> Result<usize, String> {
     let storage = shape.storage(true)?;
+    storage.platform.returning();
     let specs: Vec<PoolSpec> = (PoolKind::ALL.into_iter())
         .map(|kind| pools.pool(kind))
         .filter(|spec| spec.count > 0)
@@ -380,31 +631,27 @@ pub(crate) fn unbudgeted_arena(
         .map_err(|error| format!("arena: {error:?}"))
 }
 
-/// `warm_at` uses `DRY_NONCE` as a fixed-width nonce placeholder to size a dry charge.
+/// `stopped` uses `DRY_NONCE` as a fixed-width nonce placeholder to size a dry charge.
 const DRY_NONCE: u128 = 0;
 
-/// `warm_at` returns `authority` carrying a warm source over a checkpoint of `units` units.
-///
-/// # Errors
-///
-/// `warm_at` propagates errors from `sourced` unchanged.
-pub(crate) fn warm_at(
-    layout: Layout,
-    units: u32,
-    authority: ServingAuthority,
-) -> Result<ServingAuthority, String> {
+/// A dry charge models the clean stop's checkpoint size as `slot_units(shape.keys)` units.
+pub(crate) fn stop_units(shape: &Shape) -> Result<u32, String> {
+    u32::try_from(slot_units(shape.keys)).map_err(|_| "keys: slot units".to_owned())
+}
+
+/// The checkpoint's session 0 precedes the `session_at(1, 0)` session that `charged` passes to [`planned`].
+fn stopped(units: u32) -> OwnerFile {
     let named = NamedCheckpoint {
         units,
         ..NamedCheckpoint::default()
     };
-    let file = OwnerFile {
+    OwnerFile {
         serial: String::new(),
         session: 0,
         captured: Captured { named, entries: 0 },
         nonce: DRY_NONCE,
-    };
-    let source = sourced(layout, &file, &authority)?;
-    Ok(warmed(authority, source))
+        format: None,
+    }
 }
 
 pub(crate) fn budgeted(pools: &ValidatedBufferConfig) -> Result<(), String> {
@@ -422,28 +669,72 @@ pub(crate) fn budgeted(pools: &ValidatedBufferConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// Input checks must calculate the dry attach charge and hugepage count for the arena the run builds: `Cell` for `device::cell_arena`, `Stand` for `device::arena`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Arena {
+    Cell,
+    #[cfg(test)]
+    Stand,
+}
+
+impl Arena {
+    pub(crate) fn pools(self, shape: &Shape) -> Result<ValidatedBufferConfig, String> {
+        match self {
+            Self::Cell => shape.cell_pools(),
+            #[cfg(test)]
+            Self::Stand => shape.pools(),
+        }
+    }
+
+    pub(crate) fn pooled(self, values: &Values) -> Option<Result<ValidatedBufferConfig, String>> {
+        match self {
+            Self::Cell => values.cell_pools(0),
+            #[cfg(test)]
+            Self::Stand => values.pools(0),
+        }
+    }
+
+    pub(crate) fn of(kind: &str) -> Self {
+        #[cfg(test)]
+        if kind == "io2" {
+            return Self::Stand;
+        }
+        let _ = kind;
+        Self::Cell
+    }
+}
+
 /// `charged` returns the bytes `Volume::attach_charge` computes for a storage of the shape's plan, a heap arena
-/// of its pools and a [`Dry`] driver. With a warm guard the storage holds the warm plan's recovery limits and
-/// the authority carries a warm source over a one-unit checkpoint. When `shape.guard()?` yields `None`, the
-/// storage holds the cold plan.
+/// of the pools `arena` selects and a [`Dry`] driver. With a warm guard, `charged` returns [`planned`]'s charge
+/// for a checkpoint of [`stop_units`] units. When `shape.guard()?` yields `None`, `charged` returns the cold
+/// attach charge from `Volume::attach_charge`.
 ///
 /// # Errors
 ///
 /// `charged` returns validation errors from the plan, pools or arena, errors from [`budgeted`], or the
 /// attach error variant. `held` prefixes these errors with `REFUSED` and `: `.
-pub(crate) fn charged(shape: &Shape) -> Result<usize, String> {
+pub(crate) fn charged(shape: &Shape, arena: Arena) -> Result<usize, String> {
     let values = shape.values();
     let layout = shape.admitted()?;
-    budgeted(&shape.pools()?)?;
-    let warm = shape.guard()?.is_some();
-    let storage = shape.storage(warm)?;
-    let arena = shape.try_arena(TestPlatform::heap(PAGE))?;
+    let pools = arena.pools(shape)?;
+    budgeted(&pools)?;
     let limits = limits().map_err(|limits| limits.code)?;
     let disk = Dry::new(shape.bytes, &values, limits)?;
-    let mut authority = ServingAuthority::fixture_limits_under(limits, session_at(1, 0));
-    if warm {
-        authority = warm_at(layout, 1, authority)?;
+    let session = session_at(1, 0);
+    if shape.guard()?.is_some() {
+        let planner = Planner {
+            table_depth: values.table_depth,
+            tick: shape.tick(),
+            budget: usize::MAX,
+        };
+        let file = stopped(stop_units(shape)?);
+        return planned((planner, &pools), &disk, (shape, layout), &file, session);
     }
+    let storage = shape.storage(false)?;
+    storage.platform.returning();
+    let arena = unbudgeted_arena(&pools, shape.platform())?;
+    arena.platform().returning();
+    let authority = ServingAuthority::fixture_limits_under(limits, session);
     let charged = Volume::attach_charge(
         &storage,
         &arena,
@@ -451,31 +742,53 @@ pub(crate) fn charged(shape: &Shape) -> Result<usize, String> {
         &*ScriptedClock::trusted(),
         &authority,
         values.table_depth,
-        TICK,
+        shape.tick(),
     );
     charged.map_err(|error| variant(&error))
 }
 
-/// Admission requires `read_ops >= shape.concurrency` and a successful [`charged`] result of at most
-/// `ENGINE_BUDGET` bytes, the budget of each rig's attach.
+/// Admission requires the charge returned by `weighed` to be at most `budget - budget.div_ceil(100)` bytes.
 ///
 /// # Errors
 ///
 /// Every error starts with `REFUSED`.
-pub(crate) fn dry_checked(shape: &Shape) -> Result<(), String> {
-    held(shape, ENGINE_BUDGET)
+pub(crate) fn dry_checked(shape: &Shape, budget: usize, arena: Arena) -> Result<(), String> {
+    let charge = weighed(shape, arena)?;
+    let admitted = budget - budget.div_ceil(100);
+    let Err(over) = EngineBudget::new(admitted).charge(charge) else {
+        return Ok(());
+    };
+    let code = variant(&AttachError::Envelope(over));
+    let warm = shape.guard().ok().flatten().and(stop_units(shape).ok());
+    let attach = warm.map_or_else(
+        || "the cold attach".to_owned(),
+        |units| format!("the warm attach behind a clean stop's checkpoint of {units} units"),
+    );
+    Err(format!(
+        "{REFUSED}: {code}: {attach} charges {charge} bytes, and the input check admits {admitted} of the attach budget's {budget}"
+    ))
 }
 
 /// `held` applies the checks of [`dry_checked`] with an attach budget of `budget` bytes.
-pub(crate) fn held(shape: &Shape, budget: usize) -> Result<(), String> {
+#[cfg(test)]
+pub(crate) fn held(shape: &Shape, budget: usize, arena: Arena) -> Result<(), String> {
+    let charge = EngineBudget::new(budget).charge(weighed(shape, arena)?);
+    charge.map_err(|over| format!("{REFUSED}: {}", variant(&AttachError::Envelope(over))))
+}
+
+fn weighed(shape: &Shape, arena: Arena) -> Result<usize, String> {
     let read_ops = shape.values().read_ops;
     let refused = |why: String| format!("{REFUSED}: {why}");
-    if read_ops < shape.concurrency {
+    if let Some(gets) = shape.values().gets.filter(|&gets| read_ops < gets) {
+        return Err(refused(format!(
+            "read_ops {read_ops} is below the {gets} gets in flight"
+        )));
+    }
+    if shape.values().gets.is_none() && read_ops < shape.concurrency {
         let floor = shape.concurrency;
         return Err(refused(format!(
             "read_ops {read_ops} is below rates.concurrency {floor}"
         )));
     }
-    let charge = EngineBudget::new(budget).charge(charged(shape).map_err(refused)?);
-    charge.map_err(|over| refused(variant(&AttachError::Envelope(over))))
+    charged(shape, arena).map_err(refused)
 }

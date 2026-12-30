@@ -25,7 +25,8 @@ use std::sync::Arc;
 use crate::storage::{CacheVersion, Crc32c, EngineBudget, EngineBudgetExceeded, SourceRange};
 
 use super::auth::{
-    Authenticated, EntropyError, KeyEntry, KeyError, KeyRing, TAG_LEN, nonce_from, os_entropy,
+    Authenticated, BodyTargets, EntropyError, KeyEntry, KeyError, KeyRing, TAG_LEN, nonce_from,
+    os_entropy,
 };
 use super::client_namespace::{ClientRequest, ClientRequests};
 use super::datagram::{
@@ -37,14 +38,14 @@ use super::fetch::{
     FragmentLease, Outcome, Releases, Terminal, Wanted,
 };
 use super::frame::{
-    Direction, Frame, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW, Status, encode, encode_with_body_crc,
-    mac_input_for, parse, seal,
+    DATA_DIGEST_LEN, Direction, Frame, FrameError, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW,
+    OtherVersion, Status, VERSION, encode, encode_with_body_crc, mac_input_for, parse, seal,
 };
-use super::ownership::{OwnershipBody, Shard};
+use super::ownership::{OwnershipBody, Shard, Tenure, Validity};
 use super::packet::{PacketLease, PacketPool};
 use super::requests::{RequestId, RequestTable};
 use super::serve::header;
-use super::session::{Admitted, Bootstrap, Caps, Role, Sessions};
+use super::session::{Admitted, Bootstrap, Caps, RekeyError, Role, Sessions, quiescent};
 use super::upload::{
     PrepareRefused, SourceSlot, SupplyRefused, UploadConfig, UploadCore, UploadOutcome,
 };
@@ -92,6 +93,45 @@ pub struct ClientConfig {
     pub batch: u32,
 }
 
+impl ClientConfig {
+    /// Holds the fetch and the upload retry interval to at least one microsecond each, the fetch interval first. Each core sets a request's next retry a multiple of its interval behind the time at which it sets it, so an interval of zero removes the wait and each poll finds the retry due again with no time passed: an unanswered GET, or an upload whose control sends are taken and unanswered, can then exhaust its retries in consecutive polls ahead of its deadline, the GET ending as one whose owner does not answer and the upload `Unknown`. The check sets no upper end and reads no other field, `bootstrap_retry_us` among them: the request driver's session policy holds that interval above zero, and a client built without the driver takes it as given. [`Client::initialize`] runs it ahead of every other check.
+    ///
+    /// # Errors
+    ///
+    /// The field of the interval that is zero.
+    pub const fn check_retry_intervals(&self) -> Result<(), ClientConfigField> {
+        if self.fetch.retry_us == 0 {
+            return Err(ClientConfigField::FetchRetryUs);
+        }
+        if self.upload.retry_us == 0 {
+            return Err(ClientConfigField::UploadRetryUs);
+        }
+        Ok(())
+    }
+
+    /// The bytes a client of this configuration charges for its own state over a request table of `slots` request slots for `peers` peers that each hold at most `peer_cap` live requests, in the order [`Client::initialize`] charges the three: the turn's scratch, for each datagram of `batch` a received lease, its description, a send header, an asked request and a staged frame, with the INVALIDATED inbox; the wire slots, by [`ClientRequests::charge_of`], `None` where their bytes pass `usize`; and the upload core, by [`UploadCore::charge`]. The client charges its keys and its sessions ahead of the scratch and its fetch core between the wire slots and the upload core, each by its own function. The function sizes and nothing else: it reads no transport and builds nothing, so a caller sums a client's charges ahead of any allocation.
+    pub fn charges(&self, slots: u32, peers: u16, peer_cap: u32) -> (usize, Option<usize>, usize) {
+        let staged = size_of::<Option<PacketLease<'_>>>()
+            + size_of::<Received>()
+            + HEADER_LEN
+            + TAG_LEN
+            + size_of::<Asked>()
+            + size_of::<Staged>();
+        let scratch = self.batch as usize * staged + INVALIDATED_INBOX * size_of::<Invalidated>();
+        let wires = ClientRequests::charge_of(peers, peer_cap, slots);
+        (scratch, wires, UploadCore::charge(slots))
+    }
+}
+
+/// The field of [`ClientConfig`] that [`ClientConfig::check_retry_intervals`] refuses, which [`ClientError::Config`] carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientConfigField {
+    /// `fetch.retry_us`.
+    FetchRetryUs,
+    /// `upload.retry_us`.
+    UploadRetryUs,
+}
+
 /// The memory a client borrows or takes: the receive pool and release board outlive it, and the request table moves into it.
 pub struct ClientMemory<'m> {
     pub receive: &'m PacketPool<'m>,
@@ -109,23 +149,47 @@ pub enum ClientError {
     Keys(KeyError),
     Fetch(FetchCoreError),
     Budget(EngineBudgetExceeded),
+    /// A retry interval is under its minimum of one microsecond, as [`ClientConfig::check_retry_intervals`] judges it; the field names the interval.
+    Config(ClientConfigField),
     /// The batch is zero.
     Batch,
     /// A session cap lies outside the wire's range: slots in `1..=MAX_SLOT_CAP`, window in `1..=MAX_WINDOW`.
     Caps,
-    /// The receive pool holds fewer data buffers than the fetch core promises, a control reserve smaller than the device ring plus one batch, or a data room shorter than a complete protocol datagram.
-    Pool,
+    /// The receive pool holds fewer data buffers than the fetch core promises (`data_cap` below `boxes`), a control reserve smaller than the device ring plus one batch (`reserve` below `ring + batch`), or a data room shorter than a complete protocol datagram (`data_room` below [`MAX_DATAGRAM`]). The six values are what the three bounds read, so a reader tells which bound failed and by how much. `ring` is the transport's [`rx_ring`](Datagrams::rx_ring), which no configuration states: a started port reports it.
+    Pool {
+        data_cap: u32,
+        boxes: u32,
+        reserve: u32,
+        ring: u32,
+        batch: u32,
+        data_room: u32,
+    },
+}
+
+/// A refused initialization: why, and the transport it was given. The initializer read the transport's receive ring size and nothing else of it, so the caller holds it as it stood before the call. It may own a started port, which the caller reuses or stops.
+#[must_use = "the refusal holds the transport the caller must reuse or stop"]
+pub struct ClientRefusal<D> {
+    pub error: ClientError,
+    pub transport: D,
+}
+
+impl<D> std::fmt::Debug for ClientRefusal<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientRefusal")
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Where the client's session stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionState {
-    /// No session was asked for.
+    /// No session was asked for, or a rekey ended every session and handshake and none was asked for since.
     Idle,
     /// A handshake is under way; an active session, if any, still serves GETs while the shard route admits it.
     Opening,
     Active,
-    /// The last opening spent its resends, the session table refused its HELLO or a resend, or [`Client::abandon_opening`] ended it; an active session, if any, still serves GETs while the shard route admits it. A late CHALLENGE reopens the handshake behind spent resends alone: a refusal of the session table means a retired peer, which takes no reply, and an abandonment draws a bootstrap sequence that no CHALLENGE to the ended opening echoes.
+    /// The last opening spent its resends, the session table refused its HELLO or a resend, or [`Client::abandon_opening`] ended it; an active session, if any, still serves GETs while the shard route admits it.
     Failed,
 }
 
@@ -137,10 +201,6 @@ pub enum GetRefused {
     /// The receive buffers the GET's window needs are reserved by other requests or held leases.
     ReceivePressure,
     /// Every request slot, this peer's share of them, or every wire slot below the session's slot cap is live, or the release board issued its last wire generation.
-    ///
-    /// GETs and uploads share this client's request slots and session slot cap, so the client's live uploads can fill its request slots, causing its GET to fail locally until an upload retires.
-    ///
-    /// [`OwnerConfig::get_reserve`](super::owner::OwnerConfig::get_reserve) reserves slots in the owner's request table for GETs. This client's uploads and GETs both admit into every slot below the session's slot cap, so the application bounds its concurrent uploads to keep slots free for its GETs.
     RequestPressure,
     /// The active session's tenure is not the shard route's Bound tenure: the route is a Candidate, Conflict
     /// or Dark, is Bound to another tenure, or the shard routes hold no route for the shard.
@@ -164,13 +224,15 @@ pub enum PutRefused {
     Interval,
     /// As [`GetRefused::Unrouted`].
     Unrouted,
+    /// An earlier [`Client::invalidate`] call took the last request field, `u64::MAX`, whether or not the transport took its frame. Each later invalidate that has a session, a route and an ordered interval is refused so, ahead of the session's send sequence and with no frame sent, and no later session restores the field. [`Client::put`] never returns it.
+    RequestNumbersSpent,
 }
 
 /// What one poll did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PollReport {
     pub received: u32,
-    /// Of `received`, the datagrams of this poll's receive batch that the client did not drop: each came from the owner, parsed, authenticated, was admitted by the session table and the shard route and was handed to the core its kind reaches. By kind: a CHALLENGE the session table takes; a READY that activates a session, and a copy of the standing session's READY, which counts with no sequence check; a START, PARKED, COMPLETE or ERROR the session admits at its sequence and the shard route admits, whether or not a live GET takes it, and a DATA frame so admitted unless a live GET wants it and its body crc fails; a PUT frame of the five kinds an owner sends that the session and the route admit and the upload core takes; an INVALIDATED so admitted that the inbox has room for; and an ownership frame (HOLDER, WRONG OWNER, HEARTBEAT, PROBE REPLY) the shard routes take, which counts with no sequence check. A kind only a client sends never counts. `Client::receive_batch` alone writes the count, from the value that decides `dropped` for the same datagram, so a received datagram counts in at most one of `accepted` and `dropped`, and a frame left unsent because its session ended or its send sequence ran out counts in `dropped` alone.
+    /// Of `received`, the datagrams of this poll's receive batch that the client did not drop: each came from the owner, parsed, authenticated, was admitted by the session table and the shard route and was handed to the core its kind reaches. By kind: a CHALLENGE the session table takes; a READY that activates a session, and a copy of the standing session's READY, which counts with no sequence check; a PARKED or ERROR the session admits at its sequence and the shard route admits, whether or not a live GET takes it, and a DATA frame so admitted unless a live GET wants it and its body crc fails; a PUT frame of the five kinds an owner sends that the session and the route admit and the upload core takes; an INVALIDATED so admitted that the inbox has room for; and an ownership frame of the other three kinds (WRONG OWNER, HEARTBEAT, PROBE REPLY) the shard routes take, which counts with no sequence check. A HOLDER the shard routes take counts in `holders` alone. A kind only a client sends never counts. `Client::receive_batch` alone writes the count, from the value that decides `dropped` for the same datagram, so a received datagram counts in at most one of `accepted` and `dropped`, and a frame left unsent because its session ended or its send sequence ran out counts in `dropped` alone.
     pub accepted: u32,
     /// Datagrams the transport took, a packed datagram once.
     pub sent: u32,
@@ -182,6 +244,12 @@ pub struct PollReport {
     pub blocked: bool,
     /// The transport failed the receive or a send, or a frame failed to encode or tag; the error number of the last failure, when it had one.
     pub failed: Option<Option<i32>>,
+    /// `other_version` records the wire versions from the last `FrameError::Version` for an owner datagram in this poll: `found` comes from the datagram and `spoken` is `VERSION`. The datagram also counts in `dropped`.
+    pub other_version: Option<OtherVersion>,
+    /// The poll counts each HOLDER frame a shard route takes only in `holders`.
+    pub holders: u32,
+    /// The poll reports `withheld = true` only when it first withholds the active session and ends its GETs and uploads because the shard route does not bind its tenure.
+    pub withheld: bool,
     /// GETs this poll decided, whose terminal observations [`Client::terminal`] then gives. A GET that
     /// [`Client::cancel`] or [`Client::close`] ends counts in the fetch report's outcomes alone.
     /// The close consumes the client with that report, so callers read [`Client::fetch_report`] before closing.
@@ -217,6 +285,8 @@ pub struct Client<'m, D> {
     meta: Box<[Received]>,
     /// The encoded and tagged request frames of one send batch, `batch` of them kept between polls.
     frames: Box<[[u8; HEADER_LEN]]>,
+    /// `header_tags[i]` holds the header tag of `frames[i]` when `frames[i]` is a sealed PUT DATA frame.
+    header_tags: Box<[[u8; TAG_LEN]]>,
     /// What each frame staged in `frames` asks, in order, kept between polls at its full capacity.
     asked: Vec<Asked>,
     staged: Vec<Staged>,
@@ -236,19 +306,50 @@ pub struct Client<'m, D> {
     refused_retry_us: Option<u64>,
     /// Whether the upload core takes the next contested lone send: a poll with one send left after any bootstrap frame while both the fetch and upload cores may have a frame due. Each contested poll flips it, so the two cores take those sends in turn.
     lone_send_to_upload: bool,
-    /// The request field of the last INVALIDATE sent.
+    get_waits: bool,
+    /// The last request field that an invalidate call took, 0 before the first.
     invalidate_request: u64,
     /// The client retains up to [`INVALIDATED_INBOX`] INVALIDATED acknowledgments until [`Client::take_invalidated`] consumes them.
     invalidated: VecDeque<Invalidated>,
 }
 
-/// An INVALIDATED the owner sent: the key and the inclusive version interval of the INVALIDATE it acknowledges.
+/// An INVALIDATED the owner sent: the key and the inclusive version interval of the INVALIDATE it acknowledges, with the epoch of the session that admitted it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Invalidated {
     pub request: u64,
     pub key: [u8; 32],
     pub low: u64,
     pub high: u64,
+    /// The epoch of the session the frame was admitted under, read from the frame's header: the admission held that header's epoch and both boot nonces to the client's active session, so the frame came under the session that stood when it arrived. An epoch names a session inside one owner boot, and the session an owner opens behind its restart can bear an epoch an earlier boot's session bore.
+    pub epoch: u64,
+}
+
+/// What [`Client::invalidate_under`] returns for an INVALIDATE the transport took: the request field the call took, and the epoch of the session that sent the frame, which an [`Invalidated`] admitted under that session repeats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidateSent {
+    pub request: u64,
+    pub epoch: u64,
+}
+
+/// What [`Client::observe`] reads of the client's session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionObserved {
+    pub state: SessionState,
+    /// The activating READYs the client accepted over its life. A copy of the standing session's READY is none.
+    pub activations: u64,
+    /// The active session, as its READY declared it; `None` while the session table holds no active session. A session whose send sequence was spent is gone from the table, so this reads `None` there while `state` still reads `Active`.
+    pub active: Option<ActiveSession>,
+}
+
+/// The active session as the READY that activated it declared it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveSession {
+    /// The owner's boot nonce, which differs between two boots of one owner.
+    pub owner_nonce: [u8; 16],
+    /// The shard the READY named, which the client merged into the shard routes on that READY.
+    pub shard: Shard,
+    /// The tenure the READY named.
+    pub tenure: Tenure,
 }
 
 impl<'m, D: Datagrams<'m>> Client<'m, D> {
@@ -256,7 +357,9 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     ///
     /// # Errors
     ///
-    /// `Batch` for a zero batch, `Caps` for a session cap outside the wire's range, `Pool` for a receive pool whose data cap is below `fetch.boxes`, whose control reserve is below the transport's [`rx_ring`](Datagrams::rx_ring) plus `batch`, or whose data room is shorter than [`MAX_DATAGRAM`], `Entropy` when no boot nonce is available, `Keys` for a refused key set, `Fetch` when the request structures are refused, or `Budget`; `budget` is unchanged on every error.
+    /// A [`ClientRefusal`] that holds the cause and `transport`: `Config` for a fetch or an upload retry interval under one microsecond, naming its field, as [`ClientConfig::check_retry_intervals`] judges the two ahead of every other check, `Batch` for a zero batch, `Caps` for a session cap outside the wire's range, `Pool` for a receive pool whose data cap is below `fetch.boxes`, whose control reserve is below the transport's [`rx_ring`](Datagrams::rx_ring) plus `batch`, or whose data room is shorter than [`MAX_DATAGRAM`], `Entropy` when no boot nonce is available, `Keys` for a refused key set, `Fetch` when the request structures are refused, or `Budget`. On every error `budget` is unchanged, `memory` is consumed, and the refusal returns `transport` as it was given, read through its `rx_ring` alone.
+    ///
+    /// The caller builds again over the returned transport, with a new [`ClientMemory`], or ends the transport's use. To end a native [`Burst`](crate::native::Burst) it takes the port back with [`Burst::into_port`](crate::native::Burst::into_port), stops the port for the device's stop proof, releases each packet mempool with that proof and then undoes the arena's registration.
     pub fn initialize(
         config: ClientConfig,
         memory: ClientMemory<'m>,
@@ -264,7 +367,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         keys: &[KeyEntry<'_>],
         key_epoch: u32,
         budget: &mut EngineBudget,
-    ) -> Result<Self, ClientError> {
+    ) -> Result<Self, ClientRefusal<D>> {
         Self::initialize_with_nonce(
             config, memory, transport, keys, key_epoch, budget, os_entropy,
         )
@@ -272,12 +375,12 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
 
     /// [`initialize`](Self::initialize) with the boot nonce filled by
     /// `nonce` where `initialize` reads the operating system's entropy:
-    /// `nonce` runs only after the `Batch`, `Caps` and `Pool` checks pass
-    /// and before the keys load.
+    /// `nonce` runs only after the `Config`, `Batch`, `Caps` and `Pool` checks
+    /// pass and before the keys load.
     ///
     /// # Errors
     ///
-    /// As [`initialize`](Self::initialize).
+    /// As [`initialize`](Self::initialize): a [`ClientRefusal`] that holds the cause and `transport` as it was given, for the caller to build over again or to stop.
     pub(super) fn initialize_with_nonce(
         config: ClientConfig,
         memory: ClientMemory<'m>,
@@ -286,44 +389,60 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         key_epoch: u32,
         budget: &mut EngineBudget,
         nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
-    ) -> Result<Self, ClientError> {
-        if config.batch == 0 {
-            return Err(ClientError::Batch);
-        }
-        if !(1..=MAX_SLOT_CAP).contains(&config.caps.slots)
-            || !(1..=MAX_WINDOW).contains(&config.caps.window)
-        {
-            return Err(ClientError::Caps);
-        }
-        let pool = memory.receive.report();
-        if memory.receive.data_cap() < config.fetch.boxes
-            || u64::from(memory.receive.control_reserve())
-                < u64::from(transport.rx_ring()) + u64::from(config.batch)
-            || (pool.data_room as usize) < MAX_DATAGRAM
-        {
-            return Err(ClientError::Pool);
-        }
-        let nonce = nonce_from(nonce).map_err(ClientError::Entropy)?;
-        let mut staged = *budget;
-        let ring = KeyRing::load(&[config.principal], keys, key_epoch, &mut staged)
-            .map_err(ClientError::Keys)?;
-        let sessions = Sessions::new(Role::Client, nonce, config.caps, 1, &mut staged)
-            .map_err(ClientError::Budget)?;
+    ) -> Result<Self, ClientRefusal<D>> {
         let batch = config.batch as usize;
-        let scratch_bytes = batch
-            * (size_of::<Option<PacketLease<'m>>>()
-                + size_of::<Received>()
-                + HEADER_LEN
-                + size_of::<Asked>()
-                + size_of::<Staged>())
-            + INVALIDATED_INBOX * size_of::<Invalidated>();
-        staged.charge(scratch_bytes).map_err(ClientError::Budget)?;
-        let mut requests = ClientRequests::new(memory.requests, memory.releases, &mut staged)
-            .map_err(ClientError::Fetch)?;
-        let fetch =
-            FetchCore::new(config.fetch, &mut requests, &mut staged).map_err(ClientError::Fetch)?;
-        let upload = UploadCore::new(config.upload, memory.sources, &mut requests, &mut staged)
-            .map_err(ClientError::Fetch)?;
+        // Every check and every charged build runs here, once, over a borrow of the transport that reads its receive ring alone. The transport is whole at their end and moves to the client or to the refusal. The checks stand in this function, in a closure called at once, because the reach register `verification/reach/net.json` names this function as the site of each cause.
+        let built = (|| {
+            config
+                .check_retry_intervals()
+                .map_err(ClientError::Config)?;
+            if config.batch == 0 {
+                return Err(ClientError::Batch);
+            }
+            if !(1..=MAX_SLOT_CAP).contains(&config.caps.slots)
+                || !(1..=MAX_WINDOW).contains(&config.caps.window)
+            {
+                return Err(ClientError::Caps);
+            }
+            let (data_cap, reserve) = (memory.receive.data_cap(), memory.receive.control_reserve());
+            let (ring, data_room) = (transport.rx_ring(), memory.receive.report().data_room);
+            let boxes = config.fetch.boxes;
+            if data_cap < boxes
+                || u64::from(reserve) < u64::from(ring) + u64::from(config.batch)
+                || (data_room as usize) < MAX_DATAGRAM
+            {
+                return Err(ClientError::Pool {
+                    data_cap,
+                    boxes,
+                    reserve,
+                    ring,
+                    batch: config.batch,
+                    data_room,
+                });
+            }
+            let nonce = nonce_from(nonce).map_err(ClientError::Entropy)?;
+            let mut staged = *budget;
+            let ring = KeyRing::load(&[config.principal], keys, key_epoch, &mut staged)
+                .map_err(ClientError::Keys)?;
+            let sessions = Sessions::new(Role::Client, nonce, config.caps, 1, &mut staged)
+                .map_err(ClientError::Budget)?;
+            // The scratch's bytes are the first of the client's own charges, by the function a caller sums them with.
+            let table = &memory.requests;
+            let (scratch_bytes, ..) =
+                config.charges(table.slots(), table.peers(), table.peer_cap());
+            staged.charge(scratch_bytes).map_err(ClientError::Budget)?;
+            let mut requests = ClientRequests::new(memory.requests, memory.releases, &mut staged)
+                .map_err(ClientError::Fetch)?;
+            let fetch = FetchCore::new(config.fetch, &mut requests, &mut staged)
+                .map_err(ClientError::Fetch)?;
+            let upload = UploadCore::new(config.upload, memory.sources, &mut requests, &mut staged)
+                .map_err(ClientError::Fetch)?;
+            Ok((staged, ring, sessions, requests, fetch, upload))
+        })();
+        let (staged, ring, sessions, requests, fetch, upload) = match built {
+            Ok(built) => built,
+            Err(error) => return Err(ClientRefusal { error, transport }),
+        };
         *budget = staged;
         Ok(Self {
             config,
@@ -343,6 +462,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             scratch: std::iter::repeat_with(|| None).take(batch).collect(),
             meta: vec![Received::default(); batch].into_boxed_slice(),
             frames: vec![[0; HEADER_LEN]; batch].into_boxed_slice(),
+            header_tags: vec![[0; TAG_LEN]; batch].into_boxed_slice(),
             asked: Vec::with_capacity(batch),
             staged: Vec::with_capacity(batch),
             state: SessionState::Idle,
@@ -352,6 +472,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             refused_retry_us: None,
             refused: AdmissionRefusals::default(),
             lone_send_to_upload: true,
+            get_waits: false,
             invalidate_request: 0,
             invalidated: VecDeque::with_capacity(INVALIDATED_INBOX),
         })
@@ -391,6 +512,12 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.bootstrap_sent = sent;
     }
 
+    /// Sets the last request field that an invalidate call took to `request`, so a test reaches the field's last value without that many calls.
+    #[cfg(test)]
+    pub(super) fn seed_invalidate_request(&mut self, request: u64) {
+        self.invalidate_request = request;
+    }
+
     /// This client's boot nonce, which every session it opens carries.
     #[cfg(test)]
     pub(super) fn boot_nonce(&self) -> [u8; 16] {
@@ -419,6 +546,88 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.state = SessionState::Failed;
         // A refusal here is a retired peer or a spent bootstrap sequence, for which no reply is accepted either. At the table's last bootstrap sequence the draw itself retires the peer, which ends the active session too, as the next opening's own draw would.
         let _unsent = self.sessions.hello(OWNER);
+    }
+
+    /// What [`rekey`](Self::rekey) would answer for `entries` at `key_epoch`, with nothing changed: it reads the census of this client's own request table and asks the key ring whether it would take the entries. A caller that rekeys several clients asks each of them here first, and a `rekey` that follows with no other call on this client between the two does not refuse.
+    ///
+    /// # Errors
+    ///
+    /// As [`rekey`](Self::rekey) refuses: `Busy` with the census while a request is active or draining, else `Keys` as the ring refuses the entries, a replacement at the ring's own key epoch among them.
+    pub fn can_rekey(&self, entries: &[KeyEntry<'_>], key_epoch: u32) -> Result<(), RekeyError> {
+        quiescent(self.requests.table().census())?;
+        (self.ring.replaceable(entries, key_epoch)).map_err(RekeyError::Keys)
+    }
+
+    /// Re-keys this quiescent client in place, over [`Sessions::rekey`]: the ring holds `entries` at `key_epoch`, every session and pending handshake has ended, and the client's next HELLO bears the boot nonce `nonce`, which its caller holds to no zero. The active session ends as a replaced one does, with the reports it still owed of its retired requests. The bootstrap frame that waited to leave belonged to an ended handshake and is discarded, with the retry time of a send that the transport refused, and the state reads [`SessionState::Idle`], as on a client that asked for no session. So no frame leaves under the earlier key epoch behind the call, a frame that arrives under it is dropped at the ring's epoch check, and the next session is the one a later [`session`](Self::session) opens. The count of activating READYs, the request fields and every charged array stay.
+    ///
+    /// # Errors
+    ///
+    /// `Busy` with the census while a request is active or draining, else `Keys` as the ring refuses the entries; either leaves the client as it was.
+    pub fn rekey(
+        &mut self,
+        entries: &[KeyEntry<'_>],
+        key_epoch: u32,
+        nonce: [u8; 16],
+    ) -> Result<(), RekeyError> {
+        let census = self.requests.table().census();
+        let ended = self.sessions.active(OWNER);
+        (self.sessions).rekey(&mut self.ring, entries, key_epoch, nonce, census)?;
+        if let Some(session) = ended {
+            end_requests(
+                &mut self.fetch,
+                &mut self.upload,
+                &mut self.requests,
+                session.epoch,
+            );
+        }
+        self.bootstrap = None;
+        // A send the transport refused bore a frame of a session or a handshake that ended here, so its retry names a time for nothing.
+        self.refused_retry_us = None;
+        self.state = SessionState::Idle;
+        Ok(())
+    }
+
+    /// Transmission requires an active session, its nonces, and a shard. The WHO HOLDS frame names the shard and session tenure, carries the session's nonces and epoch, and uses sequence 0 to preserve the session's send sequence. `who_holds` returns `true` exactly when the transport takes the frame.
+    pub fn who_holds(&mut self) -> bool {
+        let nonces = self.sessions.nonces(OWNER);
+        let (Some(active), Some((owner_nonce, client_nonce)), Some(shard), Ok(validity)) = (
+            self.sessions.active(OWNER),
+            nonces,
+            self.shard,
+            Validity::new(0),
+        ) else {
+            return false;
+        };
+        let question = OwnershipBody {
+            shard,
+            volume: None,
+            tenure: self.sessions.tenure(OWNER),
+            report_age_us: 0,
+            responder: None,
+            validity,
+        };
+        let mut body = [0; OwnershipBody::FIXED_LEN];
+        if question.encode(Kind::WhoHolds, &mut body).is_err() {
+            return false;
+        }
+        let header = Header {
+            principal: self.config.principal,
+            key_epoch: self.ring.epoch(),
+            owner_nonce,
+            client_nonce,
+            epoch: active.epoch,
+            datagram_len: body.len() as u32,
+            ..header(Kind::WhoHolds, 0, [0; 32])
+        };
+        let (crc, endpoint) = (self.crc, self.config.endpoint);
+        transmit(
+            crc,
+            &self.ring,
+            &mut self.transport,
+            endpoint,
+            &header,
+            &body,
+        ) == Sent::Taken
     }
 
     /// Starts a GET for `key` under the active session, accepting at most `metadata_cap` and `body_cap` bytes and ending by `now_us + wait_us`.
@@ -503,21 +712,26 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         if !self.routable() {
             return Err(GetRefused::Unrouted);
         }
-        self.fetch
+        let admitted = self
+            .fetch
             .fetch(&mut self.requests, session, key, limits, now_us)
             .map_err(|pressure| match pressure {
                 FetchPressure::Receive => GetRefused::ReceivePressure,
                 FetchPressure::Identity(_) => GetRefused::RequestPressure,
-            })
+            });
+        self.get_waits = admitted == Err(GetRefused::RequestPressure);
+        admitted
     }
 
     /// Starts an upload of `key` at cache `version` under the active session, ending by `now_us + wait_us`; its BEGIN names `version`. Uploads and GETs share this client's request table.
     ///
-    /// The owner rejects a version 0 upload with [`Status::Contended`](super::Status::Contended), reported as [`UploadOutcome::Failed`], when its coverage holds any interval of `key`, including intervals above 0. For a nonzero version, coverage causes rejection when an interval contains the upload's version.
+    /// The owner rejects a version 0 upload with [`Status::Covered`](super::Status::Covered), reported as [`UploadOutcome::Failed`], when its coverage holds any interval of `key`, including intervals above 0. For a nonzero version, coverage causes rejection when an interval contains the upload's version.
+    ///
+    /// The owner rejects every version with [`Status::AttemptExhausted`](super::Status::AttemptExhausted) when it knows `key`'s coverage page is saturated.
     ///
     /// # Errors
     ///
-    /// `NoSession` without an active owner session, `Unrouted` as for [`get`](Self::get), and `RequestPressure` when the session's slot cap, the request table or the wire generations refuse the request.
+    /// `NoSession` without an active owner session, `Unrouted` as for [`get`](Self::get), and `RequestPressure` when live uploads fill the session's upload share, or when the session's slot cap, the request table or the wire generations refuse the request.
     pub fn put(
         &mut self,
         key: [u8; 32],
@@ -529,16 +743,32 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         if !self.routable() {
             return Err(PutRefused::Unrouted);
         }
+        if self.uploads_hold_their_share() {
+            return Err(PutRefused::RequestPressure);
+        }
         self.upload
             .put(&mut self.requests, session, key, version, now_us, wait_us)
             .map_err(|_| PutRefused::RequestPressure)
     }
 
-    /// The client sends an INVALIDATE for `key`'s versions `low..=high` under the active owner session and returns the request field when the transport takes the frame. The client sends the frame once; retrying is the caller's. The INVALIDATE or its INVALIDATED can be lost on the link, dropped at the owner's full reply ring, or dropped at this client's full inbox, so the caller resends with a new `invalidate` call, which returns a new request field, until [`Client::take_invalidated`] returns an [`Invalidated`] carrying that request.
+    pub(super) fn has_upload_share(&self) -> bool {
+        (self.sessions.active(OWNER)).is_some_and(|session| self.upload.share(session.epoch) > 0)
+    }
+
+    fn uploads_hold_their_share(&self) -> bool {
+        self.sessions.active(OWNER).is_some_and(|session| {
+            self.upload
+                .holds_share(&self.requests, session, self.get_waits)
+        })
+    }
+
+    /// The client sends an INVALIDATE for `key`'s versions `low..=high` under the active owner session and returns the request field when the transport takes the frame. The client sends the frame once; retrying is the caller's. The INVALIDATE or its INVALIDATED can be lost on the link or dropped at this client's full inbox, and an owner that retires this client's session, whose authority ends or whose device is lost drops each INVALIDATED it has not sent, so the caller resends with a new `invalidate` call, which returns a new request field, until [`Client::take_invalidated`] returns an [`Invalidated`] carrying that request. An owner's full reply ring loses no INVALIDATED of a session that is still this client's active one at the owner: the owner keeps the answer and offers it to the ring again once the ring has room.
+    ///
+    /// To include every version through `high` in the INVALIDATE, the caller sends `0..=high`.
     ///
     /// # Errors
     ///
-    /// The client returns `NoSession` when the active owner session or its nonces are unavailable, `Unrouted` as for [`get`](Self::get), `Interval` when `low > high`, and `RequestPressure` when sequence allocation fails or the transport refuses or fails the frame.
+    /// The client returns `NoSession` when the active owner session or its nonces are unavailable, `Unrouted` as for [`get`](Self::get), `Interval` when `low > high`, `RequestNumbersSpent` once a call has taken the last request field, and `RequestPressure` when sequence allocation fails or the transport refuses or fails the frame. A call takes its request field once the session has given it a send sequence, whether or not the transport then takes the frame, so refused and failed frames count toward the last field.
     pub fn invalidate(&mut self, key: [u8; 32], low: u64, high: u64) -> Result<u64, PutRefused> {
         let active = self.sessions.active(OWNER).ok_or(PutRefused::NoSession)?;
         if !self.routable() {
@@ -558,6 +788,10 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         let (owner_nonce, client_nonce) = sessions.nonces(OWNER).ok_or(PutRefused::NoSession)?;
         if low > high {
             return Err(PutRefused::Interval);
+        }
+        // The last request field is used once. The refusal stands ahead of the send sequence, so it takes nothing of the session.
+        if self.invalidate_request == u64::MAX {
+            return Err(PutRefused::RequestNumbersSpent);
         }
         // A spent send sequence ends the session, so its requests end with it.
         let Ok(sequence) = sessions.next_sequence(OWNER) else {
@@ -580,6 +814,28 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             Sent::Taken => Ok(self.invalidate_request),
             _ => Err(PutRefused::RequestPressure),
         }
+    }
+
+    /// [`invalidate`](Self::invalidate), returning beside the request field the epoch of the session that sent the frame. The session is read ahead of the call, and nothing between that read and the send changes the client's active session, so a call that returns a request field sent its frame under the epoch returned with it.
+    ///
+    /// # Errors
+    ///
+    /// As [`invalidate`](Self::invalidate).
+    pub fn invalidate_under(
+        &mut self,
+        key: [u8; 32],
+        low: u64,
+        high: u64,
+    ) -> Result<InvalidateSent, PutRefused> {
+        let active = self.sessions.active(OWNER).ok_or(PutRefused::NoSession)?;
+        let request = self.invalidate(key, low, high)?;
+        let epoch = active.epoch;
+        Ok(InvalidateSent { request, epoch })
+    }
+
+    /// The interval, in microseconds, at which a caller offers again a request that waited for local buffer capacity no datagram brings back: the lesser of the fetch and the upload retry interval of the client's configuration.
+    pub fn capacity_interval_us(&self) -> u64 {
+        self.config.fetch.retry_us.min(self.config.upload.retry_us)
     }
 
     /// The oldest INVALIDATED received and not yet taken. The inbox holds `INVALIDATED_INBOX` untaken acknowledgments and drops the next one to arrive.
@@ -611,24 +867,49 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.upload.outcome(&self.requests, id)
     }
 
+    pub fn put_first(&self, id: RequestId) -> Option<u32> {
+        self.upload.first(&self.requests, id)
+    }
+
+    #[inline]
+    pub(crate) fn rest_put(&mut self, id: RequestId, tag: u32) -> bool {
+        self.upload.rest(&self.requests, id, tag)
+    }
+
+    #[inline]
+    pub(crate) fn drain_rested(&mut self, each: impl FnMut(u32)) {
+        self.upload.drain_rested(each);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn put_idle(&self, id: RequestId, supplied: u32) -> bool {
+        self.upload.idle(&self.requests, id, supplied)
+    }
+
     /// Upload `id`'s fill serial, cumulative receipt base and grant.
     #[cfg(test)]
-    pub(super) fn put_receipt(&self, id: RequestId) -> Option<(u64, u32, u32)> {
+    pub(crate) fn put_receipt(&self, id: RequestId) -> Option<(u64, u32, u32)> {
         self.upload.receipt(&self.requests, id)
     }
 
     /// The request ID carried by upload `id`'s frames; `id` is the
     /// request-table handle.
-    #[cfg(test)]
-    pub(super) fn put_wire(&self, id: RequestId) -> Option<u64> {
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn put_wire(&self, id: RequestId) -> Option<u64> {
         self.requests.upload(id).map(|upload| upload.wire())
     }
 
     /// The request ID carried by GET `id`'s frames; `id` is the
     /// request-table handle.
-    #[cfg(test)]
-    pub(super) fn get_wire(&self, id: RequestId) -> Option<u64> {
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn get_wire(&self, id: RequestId) -> Option<u64> {
         self.requests.fetch(id).map(|fetch| fetch.wire())
+    }
+
+    /// `admitted` returns `Fetch::admitted` when `id` names a live GET, and zero when `id` names a retired request or a PUT.
+    #[cfg(test)]
+    pub(super) fn admitted(&self, id: RequestId) -> u32 {
+        self.requests.fetch(id).map_or(0, |fetch| fetch.admitted())
     }
 
     /// RESULT frames this client's uploads have accepted.
@@ -687,6 +968,22 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.fetch.first_taken(&self.requests, id)
     }
 
+    /// The transport's first take of a GET frame for `id` records the poll's `now_us`.
+    pub(crate) fn first_taken_us(&self, id: RequestId) -> Option<u64> {
+        self.fetch.first_taken_us(&self.requests, id)
+    }
+
+    /// `drain_touched` calls `each` once per distinct touched slot, in ascending slot order.
+    #[inline]
+    pub(crate) fn drain_touched(&mut self, each: impl FnMut(u16)) {
+        self.fetch.drain_touched(each);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn holds_next(&self, id: RequestId) -> bool {
+        self.fetch.holds_next(&self.requests, id)
+    }
+
     /// Ends request `id`. A GET ends at once, its outcome taking the time of the client's latest poll or admission, and sends its CANCEL. A PUT with a control frame in a chunk handed to a send call sends PUT CANCEL and settles on the owner's reply, or `Unknown` once retries run out; any other PUT ends `NotStarted`.
     pub fn cancel(&mut self, id: RequestId) {
         self.fetch.cancel(&mut self.requests, id);
@@ -709,21 +1006,28 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     /// After a waiting HELLO or CONFIRM, the poll selects its frames in this order: the GET, ACK and CANCEL frames of the requests in request-table slot order from a cursor, wrapping, then PUT control frames, then PUT DATA frames. The frames leave in that order, except that each GET frame after the poll's first GET moves up behind it, and the poll's GET frames leave as packed GETs: datagrams of up to [`MAX_PACKED_GETS`] GET frames cut from the poll's first GET frame, each frame with its own session sequence and tag. Every other frame leaves in a datagram of its own, so a poll with fewer than two GET frames sends each frame in a datagram of its own, in the order it selected them. A packed datagram needs an owner that accepts packed datagrams: every owner this client can open a session with accepts them, and an owner that does not drops the datagram whole as `Malformed`, with no reply.
     #[inline]
     pub fn poll(&mut self, now_us: u64) -> PollReport {
+        self.poll_into(now_us, &mut NoDestinations)
+    }
+
+    /// `poll_into` asks `sink` for writable payload ranges for the turn's GET fragments.
+    #[inline]
+    pub fn poll_into(&mut self, now_us: u64, sink: &mut impl Destinations) -> PollReport {
         let mut report = PollReport::default();
-        self.turn(now_us, &mut report);
+        self.turn(now_us, &mut report, sink);
         report
     }
 
     /// The turn [`poll`](Self::poll) describes, counted into `report`. `poll` is the `#[inline]` wrapper that builds the report, so in a caller that inlines it the report lives in the caller's frame and the turn fills it there.
-    fn turn(&mut self, now_us: u64, report: &mut PollReport) {
+    fn turn(&mut self, now_us: u64, report: &mut PollReport, sink: &mut impl Destinations) {
         let decided = self.fetch.decided();
         self.fetch.begin(now_us);
         self.refused_retry_us = None;
         self.fetch.expire(&mut self.requests, now_us);
-        self.receive_batch(now_us, report);
-        self.withhold_unrouted();
+        self.receive_batch(now_us, report, sink);
+        report.withheld = self.withhold_unrouted();
         self.fetch.tick(&mut self.requests, now_us);
-        self.upload.tick(&mut self.requests, now_us);
+        self.upload
+            .tick(&mut self.requests, now_us, &report.accepted);
         self.bootstrap_tick(now_us);
         // A send sequence that ran out during the turn's sends deleted its session from the session table, so the session's requests end as a replaced session's do.
         if let Some(epoch) = self.send_batch(now_us, report) {
@@ -733,17 +1037,18 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         report.decided = u32::try_from(self.fetch.decided() - decided).unwrap_or(u32::MAX);
     }
 
-    fn withhold_unrouted(&mut self) {
+    /// When the shard route stops admitting the active session's tenure, `withhold_unrouted` ends the session's GETs and uploads. It returns `true` only on the transition to `withheld = true`. A later call clears `withheld` if the route binds that tenure again.
+    fn withhold_unrouted(&mut self) -> bool {
         if self.withheld {
             self.withheld = match (self.shard, self.sessions.tenure(OWNER)) {
                 (Some(shard), Some(tenure)) => !self.routes.binds(shard, tenure),
                 _ => self.sessions.active(OWNER).is_some(),
             };
-            return;
+            return false;
         }
         // A session the route admits is active and keeps its requests.
         if self.routable() {
-            return;
+            return false;
         }
         if let Some(session) = self.sessions.active(OWNER) {
             end_requests(
@@ -754,9 +1059,15 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             );
             self.withheld = true;
         }
+        self.withheld
     }
 
-    fn receive_batch(&mut self, now_us: u64, report: &mut PollReport) {
+    fn receive_batch(
+        &mut self,
+        now_us: u64,
+        report: &mut PollReport,
+        sink: &mut impl Destinations,
+    ) {
         let got = match self
             .transport
             .receive(self.receive, &mut self.scratch, &mut self.meta)
@@ -813,6 +1124,8 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             withheld,
             session_wires,
             unrouted: 0,
+            holders: 0,
+            other_version: None,
         };
         // Datagrams go two at a time, their tags verified together; a datagram without a parsed partner is verified alone.
         let got = got.min(scratch.len());
@@ -828,17 +1141,22 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 report.dropped += 1;
                 continue;
             };
+            let aim = inbox.aim(&first);
             let partner = (at < got)
                 .then(|| scratch[at].take())
                 .flatten()
                 .map(|lease| (lease, meta[at]));
             let Some((other, other_meta)) = partner else {
-                let accepted = match inbox.alone(&first) {
-                    Some(frame) => {
+                let accepted = match inbox.alone(&first, lent(sink, aim)) {
+                    Some(frame) if !frame.copied() => {
                         let taken = inbox.dispatch(&frame, now_us);
                         inbox.finish(taken, frame.header(), lease, now_us)
                     }
-                    None => false,
+                    Some(frame) => {
+                        let taken = inbox.dispatch(&frame, now_us);
+                        inbox.finish_copied(taken, frame.header(), lease, (aim, sink), now_us)
+                    }
+                    None => refused(aim, sink),
                 };
                 report.accepted += u32::from(accepted);
                 report.dropped += u32::from(!accepted);
@@ -847,43 +1165,70 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             at += 1;
             let Some(second) = inbox.parsed(&other, other_meta) else {
                 report.dropped += 1;
-                let accepted = match inbox.alone(&first) {
-                    Some(frame) => {
+                let accepted = match inbox.alone(&first, lent(sink, aim)) {
+                    Some(frame) if !frame.copied() => {
                         let taken = inbox.dispatch(&frame, now_us);
                         inbox.finish(taken, frame.header(), lease, now_us)
                     }
-                    None => false,
+                    Some(frame) => {
+                        let taken = inbox.dispatch(&frame, now_us);
+                        inbox.finish_copied(taken, frame.header(), lease, (aim, sink), now_us)
+                    }
+                    None => refused(aim, sink),
                 };
                 report.accepted += u32::from(accepted);
                 report.dropped += u32::from(!accepted);
                 continue;
             };
-            let (verified_first, verified_second) = inbox.ring.authenticate_pair(
+            let beside = inbox.aim(&second).filter(|beside| {
+                aim.is_none_or(|aim| (aim.request, aim.offset) != (beside.request, beside.offset))
+            });
+            let (verified_first, verified_second) = inbox.ring.authenticate_pair_into(
                 (&first, OWNER),
                 (&second, OWNER),
                 inbox.endpoint,
                 Direction::OwnerToClient,
+                &mut Lent {
+                    sink: &mut *sink,
+                    aims: [aim, beside],
+                },
             );
             let accepted = match verified_first {
-                Ok(frame) => {
+                Ok(frame) if !frame.copied() => {
                     let taken = inbox.dispatch(&frame, now_us);
                     inbox.finish(taken, frame.header(), lease, now_us)
                 }
-                Err(_) => false,
+                Ok(frame) => {
+                    let taken = inbox.dispatch(&frame, now_us);
+                    inbox.finish_copied(taken, frame.header(), lease, (aim, sink), now_us)
+                }
+                Err(_) => refused(aim, sink),
             };
             report.accepted += u32::from(accepted);
             report.dropped += u32::from(!accepted);
             let accepted = match verified_second {
-                Ok(frame) => {
+                Ok(frame) if !frame.copied() => {
                     let taken = inbox.dispatch(&frame, now_us);
                     inbox.finish(taken, frame.header(), other, now_us)
                 }
-                Err(_) => false,
+                Ok(frame) => {
+                    let taken = inbox.dispatch(&frame, now_us);
+                    inbox.finish_copied(taken, frame.header(), other, (beside, sink), now_us)
+                }
+                Err(_) => refused(beside, sink),
             };
             report.accepted += u32::from(accepted);
             report.dropped += u32::from(!accepted);
         }
         report.unrouted += inbox.unrouted;
+        report.holders += inbox.holders;
+        report.accepted -= inbox.holders;
+        if let Some(found) = inbox.other_version {
+            report.other_version = Some(OtherVersion {
+                found,
+                spoken: VERSION,
+            });
+        }
     }
 
     /// Resends the bootstrap frame of an opening that went unanswered, or fails the opening once its resends are spent. The resend is the pending handshake's CONFIRM while [`Sessions::confirm`] grants a repeat, and a fresh HELLO otherwise.
@@ -929,6 +1274,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             bootstrap_sent,
             bootstrap_due_us,
             frames,
+            header_tags,
             asked,
             staged,
             lone_send_to_upload,
@@ -983,48 +1329,54 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         let mut block = 0..0;
         if fetch.marked() {
             let mut get_staged = false;
-            fetch.poll(requests, now_us, fetch_budget, |ask| {
-                let live = of_session(sessions, *session_wires, ask.epoch, ask.header.request);
-                // A frame whose session ended goes unsent; its request ended with it.
-                let Some((owner_nonce, client_nonce)) = live else {
-                    report.dropped += 1;
-                    return true;
-                };
-                // A frame whose send sequence ran out goes unsent; the poll ends its session's requests after the sends.
-                let Ok(sequence) = sessions.next_sequence(OWNER) else {
-                    report.dropped += 1;
-                    spent = Some(ask.epoch);
-                    return true;
-                };
-                let header = Header {
-                    principal: config.principal,
-                    key_epoch: ring.epoch(),
-                    owner_nonce,
-                    client_nonce,
-                    sequence,
-                    epoch: ask.epoch,
-                    ..ask.header
-                };
-                // The fetch core hands out at most `fetch_budget` frames, so a box is left for each.
-                let Some(encoded) = frames.get_mut(asked.len()) else {
-                    return false;
-                };
-                if encode(*crc, &header, [&[], &[]], encoded).is_ok() {
-                    if ask.header.kind == Kind::Get {
-                        // The fetch core hands out a poll's GET frames with no other frame between them, so each staged GET extends the block by one frame.
-                        if !get_staged {
-                            get_staged = true;
-                            block = asked.len()..asked.len();
+            fetch.poll(
+                requests,
+                now_us,
+                fetch_budget,
+                #[inline(always)]
+                |ask| {
+                    let live = of_session(sessions, *session_wires, ask.epoch, ask.header.request);
+                    // A frame whose session ended goes unsent; its request ended with it.
+                    let Some((owner_nonce, client_nonce)) = live else {
+                        report.dropped += 1;
+                        return true;
+                    };
+                    // A frame whose send sequence ran out goes unsent; the poll ends its session's requests after the sends.
+                    let Ok(sequence) = sessions.next_sequence(OWNER) else {
+                        report.dropped += 1;
+                        spent = Some(ask.epoch);
+                        return true;
+                    };
+                    let header = Header {
+                        principal: config.principal,
+                        key_epoch: ring.epoch(),
+                        owner_nonce,
+                        client_nonce,
+                        sequence,
+                        epoch: ask.epoch,
+                        ..ask.header
+                    };
+                    // The fetch core hands out at most `fetch_budget` frames, so a box is left for each.
+                    let Some(encoded) = frames.get_mut(asked.len()) else {
+                        return false;
+                    };
+                    if encode(*crc, &header, [&[], &[]], encoded).is_ok() {
+                        if ask.header.kind == Kind::Get {
+                            // The fetch core hands out a poll's GET frames with no other frame between them, so each staged GET extends the block by one frame.
+                            if !get_staged {
+                                get_staged = true;
+                                block = asked.len()..asked.len();
+                            }
+                            debug_assert_eq!(block.end, asked.len());
+                            block.end += 1;
                         }
-                        debug_assert_eq!(block.end, asked.len());
-                        block.end += 1;
+                        asked.push(Asked::from(&ask));
+                    } else {
+                        Sent::Failed(None).record(report);
                     }
-                    asked.push(Asked::from(&ask));
-                } else {
-                    Sent::Failed(None).record(report);
-                }
-                true
-            });
+                    true
+                },
+            );
         }
         staged.clear();
         // `frames` holds, in wire order: the fetch frames handed out ahead of the first GET, the GET block at `block`,
@@ -1112,6 +1464,14 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             &mut frames[data..fetched + staged.len()],
             (&staged[polled..], upload.slots()),
         );
+        // The header tag covers the data tag embedded in the sealed header.
+        let tagged = ring.header_tags(
+            OWNER,
+            config.endpoint,
+            &frames[data..data + sealed],
+            &mut header_tags[data..data + sealed],
+        );
+        let sealed = if tagged.is_some() { sealed } else { 0 };
         // Unsealed frames are PUT DATA, so their upload's retry sets the wake.
         if polled + sealed < staged.len() {
             Sent::Failed(None).record(report);
@@ -1152,7 +1512,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         } else {
             send_staged(
                 transport,
-                &frames[..total],
+                (&frames[..total], &header_tags[..total]),
                 block,
                 (&staged[..polled + sealed], upload.slots()),
                 report,
@@ -1192,11 +1552,11 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     pub fn close(mut self, now_us: u64) -> (PollReport, D) {
         self.fetch.cancel_all(&mut self.requests);
         self.upload.close_all(&mut self.requests);
+        self.requests.ripen(u64::MAX);
         self.bootstrap = None;
         // Only a refusal during this close stops the drain; an earlier poll's refusal has no bearing on it.
         self.refused_retry_us = None;
         let mut report = PollReport::default();
-        // Each turn sends or drops at least one due CANCEL unless the transport refuses, so the loop ends within one turn per live request.
         while self.fetch.due(&self.requests) && self.refused_retry_us.is_none() {
             self.send_batch(now_us, &mut report);
         }
@@ -1209,6 +1569,10 @@ impl<D> Client<'_, D> {
     pub(super) fn sessions_mut(&mut self) -> &mut Sessions {
         &mut self.sessions
     }
+
+    pub(super) fn reread(&mut self, read: fn(u16) -> u16) {
+        self.upload.reread(read);
+    }
 }
 
 impl<D> Client<'_, D> {
@@ -1220,6 +1584,23 @@ impl<D> Client<'_, D> {
     /// The fetch core's counters over the client's life.
     pub fn fetch_report(&self) -> FetchReport {
         self.fetch.report()
+    }
+
+    /// The session as it stands: the state, the count of activating READYs, and the active session's owner boot nonce with the shard and the tenure its READY declared. The count and the active session's values come from what the READY handler stored at its one decode of that READY, and `state` is the engine's state at this call; the read changes nothing.
+    pub fn observe(&self) -> SessionObserved {
+        let active = (self.sessions.nonces(OWNER))
+            .zip(self.sessions.tenure(OWNER))
+            .zip(self.shard)
+            .map(|(((owner_nonce, _), tenure), shard)| ActiveSession {
+                owner_nonce,
+                shard,
+                tenure,
+            });
+        SessionObserved {
+            state: self.state,
+            activations: self.sessions.report().activations,
+            active,
+        }
     }
 
     /// GETs refused at admission over the client's life, one count per refused call, by cause. A refused GET
@@ -1251,6 +1632,70 @@ impl<D> Client<'_, D> {
     }
 }
 
+/// [`Client::poll_into`] writes to a GET fragment's destination range before verifying the frame's tag and zeroes the range if it drops the frame. Read the range only when the fragment's lease reports [`FragmentLease::copied`].
+pub trait Destinations {
+    /// `destination` returns `len` writable bytes at payload `offset` for GET `request`. Returning `None` keeps the fragment in its datagram.
+    fn destination(&mut self, request: RequestId, offset: u64, len: usize) -> Option<&mut [u8]>;
+}
+
+/// `NoDestinations` keeps every fragment in its datagram.
+pub struct NoDestinations;
+
+impl Destinations for NoDestinations {
+    #[inline(always)]
+    fn destination(&mut self, _request: RequestId, _offset: u64, _len: usize) -> Option<&mut [u8]> {
+        None
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Aim {
+    request: RequestId,
+    offset: u64,
+    len: usize,
+}
+
+struct Lent<'s, S> {
+    sink: &'s mut S,
+    aims: [Option<Aim>; 2],
+}
+
+impl<S: Destinations> BodyTargets for Lent<'_, S> {
+    #[inline(always)]
+    fn target(&mut self, at: usize) -> Option<&mut [u8]> {
+        lent(self.sink, self.aims[at])
+    }
+}
+
+#[inline(always)]
+fn lent(sink: &mut impl Destinations, aim: Option<Aim>) -> Option<&mut [u8]> {
+    match aim {
+        Some(aim) => range(sink, aim),
+        None => None,
+    }
+}
+
+#[inline(never)]
+fn range(sink: &mut impl Destinations, aim: Aim) -> Option<&mut [u8]> {
+    sink.destination(aim.request, aim.offset, aim.len)
+}
+
+#[cold]
+#[inline(never)]
+fn clear(aim: Option<Aim>, sink: &mut impl Destinations) {
+    if let Some(to) = lent(sink, aim) {
+        to.fill(0);
+    }
+}
+
+#[inline(always)]
+fn refused(aim: Option<Aim>, sink: &mut impl Destinations) -> bool {
+    if aim.is_some() {
+        clear(aim, sink);
+    }
+    false
+}
+
 /// The client's receive side for one batch: the parts of the endpoint a received datagram reaches.
 struct Inbox<'c, 'm> {
     endpoint: u32,
@@ -1271,22 +1716,54 @@ struct Inbox<'c, 'm> {
     withheld: &'c mut bool,
     session_wires: &'c mut u64,
     unrouted: u32,
+    holders: u32,
+    other_version: Option<u16>,
 }
 
 impl<'m> Inbox<'_, 'm> {
     /// The datagram parsed, when it came from the owner and parses.
-    fn parsed<'b>(&self, lease: &'b PacketLease<'m>, meta: Received) -> Option<Frame<'b>> {
+    fn parsed<'b>(&mut self, lease: &'b PacketLease<'m>, meta: Received) -> Option<Frame<'b>> {
         if meta.peer != Some(OWNER) {
             return None;
         }
-        parse(self.crc, lease.bytes(), meta.truncated).ok()
+        match parse(self.crc, lease.bytes(), meta.truncated) {
+            Ok(frame) => Some(frame),
+            Err(FrameError::Version { found }) => {
+                self.other_version = Some(found);
+                None
+            }
+            Err(_) => None,
+        }
     }
 
     /// One parsed datagram authenticated alone; `None` for a frame that failed to authenticate. The caller dispatches and completes it as it does each frame of a verified pair, decoding the header `finish` takes from the authenticated frame at the call site.
-    fn alone<'f, 'b>(&self, frame: &'f Frame<'b>) -> Option<Authenticated<'f, 'b>> {
+    fn alone<'f, 'b>(
+        &self,
+        frame: &'f Frame<'b>,
+        to: Option<&mut [u8]>,
+    ) -> Option<Authenticated<'f, 'b>> {
         self.ring
-            .authenticate(frame, OWNER, self.endpoint, Direction::OwnerToClient)
+            .authenticate_with_crc(frame, OWNER, self.endpoint, Direction::OwnerToClient, to)
             .ok()
+    }
+
+    #[inline(always)]
+    fn aim(&self, frame: &Frame<'_>) -> Option<Aim> {
+        if frame.kind() != Kind::Data || frame.raw_body().len() < super::data_hash::COPIES_FROM {
+            return None;
+        }
+        self.aimed(frame)
+    }
+
+    #[inline(never)]
+    fn aimed(&self, frame: &Frame<'_>) -> Option<Aim> {
+        let header = frame.header();
+        let (request, offset) = self.fetch.destined(self.requests, OWNER, &header)?;
+        Some(Aim {
+            request,
+            offset,
+            len: frame.raw_body().len(),
+        })
     }
 
     /// Completes a dispatched datagram, handing an admitted DATA frame's lease to the fetch core under its session, and returns whether the datagram was accepted.
@@ -1306,6 +1783,36 @@ impl<'m> Inbox<'_, 'm> {
                 true
             }
         }
+    }
+
+    #[inline(never)]
+    fn finish_copied(
+        &mut self,
+        taken: Taken,
+        header: Header,
+        lease: PacketLease<'m>,
+        (aim, sink): (Option<Aim>, &mut impl Destinations),
+        now_us: u64,
+    ) -> bool {
+        let (accepted, held) = match taken {
+            Taken::Dropped => (false, false),
+            Taken::Accepted => return true,
+            Taken::Data(session, wanted) => {
+                let held = self.fetch.hold_data(
+                    self.requests,
+                    session,
+                    &header,
+                    wanted,
+                    (lease, true),
+                    now_us,
+                );
+                (true, held)
+            }
+        };
+        if !held {
+            clear(aim, sink);
+        }
+        accepted
     }
 
     /// Whether the shard route admits a response on the active session, checked for each frame before the fetch or
@@ -1372,7 +1879,8 @@ impl<'m> Inbox<'_, 'm> {
                 let had_active = self.sessions.active(OWNER).is_some();
                 match self.sessions.on_ready(frame) {
                     Ok((_, None, _)) if had_active => Taken::Accepted,
-                    Ok((_, replaced, ready)) => {
+                    Ok((session, replaced, ready)) => {
+                        self.upload.owner_takes(session, &frame.header());
                         *self.state = SessionState::Active;
                         *self.bootstrap = None;
                         self.routes.ready(ready.shard, ready.tenure, self.binder());
@@ -1394,21 +1902,18 @@ impl<'m> Inbox<'_, 'm> {
                     Err(_) => Taken::Dropped,
                 }
             }
-            Kind::Start | Kind::Data | Kind::Complete | Kind::Error | Kind::Parked => {
+            Kind::Data | Kind::Error | Kind::Parked => {
                 let Some(session) = self.admit_response(frame) else {
                     return Taken::Dropped;
                 };
                 match header.kind {
-                    Kind::Start => self.fetch.start(self.requests, session, &header, now_us),
                     Kind::Data => {
-                        // The request check precedes the body crc: a fragment the window refuses drops before its body is summed, and a frame whose body crc failed drops after the session admitted it, so its sequence counts as seen.
                         let wanted = self.fetch.wants(self.requests, session, &header);
-                        if wanted.is_some() && frame.frame().check_body(self.crc).is_err() {
+                        if wanted.is_some() && frame.check_body(self.crc).is_err() {
                             return Taken::Dropped;
                         }
                         return Taken::Data(session, wanted);
                     }
-                    Kind::Complete => self.fetch.complete(self.requests, session, &header),
                     Kind::Parked => self.fetch.parked(self.requests, session, &header),
                     _ => self.fetch.error(self.requests, session, &header),
                 }
@@ -1445,6 +1950,7 @@ impl<'m> Inbox<'_, 'm> {
                     (None, _) => Receiver::Unbound,
                 };
                 if self.routes.reply(&body, receiver).is_some() {
+                    self.holders += u32::from(header.kind == Kind::Holder);
                     Taken::Accepted
                 } else {
                     self.unrouted += 1;
@@ -1505,11 +2011,12 @@ enum Taken {
     Data(Admitted, Option<Wanted>),
 }
 
-/// The error number a transport failure carries, if any.
+/// The error number a transport failure carries, if any. A send that met a transport whose recovery is due reads as the input-output error the client's callers count for it.
 fn code_of(error: DatagramError) -> Option<i32> {
     match error {
         DatagramError::Failed { code } => code,
         DatagramError::Closed => None,
+        DatagramError::RecoveryDue => Some(libc::EIO),
     }
 }
 
@@ -1545,7 +2052,11 @@ pub(super) fn seal_data(
     frames: &mut [[u8; HEADER_LEN]],
     (staged, slots): (&[Staged], &[SourceSlot<'_>]),
 ) -> usize {
-    seal_tagged(ring, endpoint, frames, |at| {
+    if frames.is_empty() {
+        return 0;
+    }
+    let mut digests = [[0; DATA_DIGEST_LEN]; GROUP];
+    seal_tagged(ring, endpoint, frames, &mut digests, |at| {
         staged[at]
             .2
             .and_then(|slot| slots.get(usize::from(slot)))
@@ -1558,7 +2069,7 @@ fn seal_headers(ring: &KeyRing, endpoint: u32, frames: &mut [[u8; HEADER_LEN]]) 
     if let [frame] = frames {
         return usize::from(tag_frame(ring, endpoint, &[], frame));
     }
-    seal_tagged(ring, endpoint, frames, |_| Some(&[]))
+    seal_tagged(ring, endpoint, frames, &mut [], |_| Some(&[]))
 }
 
 /// Whether a [`KeyRing::tags`] call of sixteen frames gives its last frame to the next call, given the `after` frames that follow it: when exactly one follows and `vector` reports no vector pass, so the last call tags a pair together. With the pass the call keeps its sixteenth frame, which fills a lane the pass runs whatever the count, and the frame that follows hashes alone. `vector` is asked only when one frame follows.
@@ -1567,14 +2078,17 @@ pub(super) fn yields_a_frame(after: usize, vector: impl FnOnce() -> bool) -> boo
     after == 1 && !vector()
 }
 
+/// [`seal_tagged`] passes at most `GROUP` frames to each [`KeyRing::tags`] call.
+const GROUP: usize = 16;
+
 /// Tags each frame of `frames` over the body `body` returns for its index, up to sixteen frames to one [`KeyRing::tags`] call. A call of sixteen that one frame follows [`yields_a_frame`] to it. The return value counts frames tagged consecutively from the start of `frames`.
 fn seal_tagged<'b>(
     ring: &KeyRing,
     endpoint: u32,
     frames: &mut [[u8; HEADER_LEN]],
+    digests: &mut [[u8; DATA_DIGEST_LEN]],
     body: impl Fn(usize) -> Option<&'b [u8]>,
 ) -> usize {
-    const GROUP: usize = 16;
     let mut sealed = 0;
     while sealed < frames.len() {
         let mut end = frames.len().min(sealed + GROUP);
@@ -1583,18 +2097,25 @@ fn seal_tagged<'b>(
         }
         let mut tags = [[0; TAG_LEN]; GROUP];
         let mut taken = 0;
-        let input = |at: usize| {
-            mac_input_for(
-                &frames[at],
-                [body(at)?, &[]],
-                endpoint,
-                Direction::ClientToOwner,
-            )
+        let mut scratch = digests.iter_mut();
+        let mut input = |at: usize| {
+            let payload = [body(at)?, &[]];
+            match scratch.next() {
+                Some(digest) => ring.mac_input(
+                    OWNER,
+                    &frames[at],
+                    payload,
+                    (endpoint, Direction::ClientToOwner),
+                    digest,
+                ),
+                None => mac_input_for(&frames[at], payload, endpoint, Direction::ClientToOwner),
+            }
         };
         if let Some(first) = input(sealed) {
             // `MacInput` has no empty value, so the first input fills the array before each slot takes its own.
             let mut inputs = [first; GROUP];
-            for at in sealed..end {
+            taken = 1;
+            for at in sealed + 1..end {
                 let Some(input) = input(at) else {
                     break;
                 };
@@ -1639,7 +2160,7 @@ fn seal_tagged<'b>(
 #[inline(never)]
 fn send_staged<'a, D: Datagrams<'a>>(
     transport: &mut D,
-    frames: &[[u8; HEADER_LEN]],
+    (frames, header_tags): (&[[u8; HEADER_LEN]], &[[u8; TAG_LEN]]),
     block: Range<usize>,
     (staged, slots): (&[Staged], &[SourceSlot<'a>]),
     report: &mut PollReport,
@@ -1656,10 +2177,9 @@ fn send_staged<'a, D: Datagrams<'a>>(
         }
     };
     let piece = |at: usize| {
-        at.checked_sub(fetched)
-            .and_then(|at| staged[at].2)
-            .and_then(|slot| slots.get(usize::from(slot)))
-            .and_then(SourceSlot::piece)
+        let slot = at.checked_sub(fetched).and_then(|at| staged[at].2)?;
+        let slot = slots.get(usize::from(slot))?;
+        Some((&header_tags[at], slot.piece()?, slot.resends()))
     };
     let (mut done, mut reached) = (0, 0);
     while done < frames.len() {
@@ -1674,18 +2194,23 @@ fn send_staged<'a, D: Datagrams<'a>>(
                 payload: [Payload::EMPTY, Payload::EMPTY],
             };
             let mut datagrams = [EMPTY; SEND_CHUNK];
+            let mut resends = [0; SEND_CHUNK];
             let (mut count, mut at) = (0, done);
             while count < SEND_CHUNK && at < frames.len() {
                 let end = cut(at);
                 let datagram = &mut datagrams[count];
                 datagram.header = frames[at..end].as_flattened();
-                if let Some(piece) = piece(at) {
-                    datagram.payload[0] = Payload::Retained(piece);
+                if let Some((header_tag, piece, resend)) = piece(at) {
+                    datagram.payload = [Payload::Inline(header_tag), Payload::Retained(piece)];
+                    resends[count] = resend;
                 }
                 (count, at) = (count + 1, end);
             }
             reached = at;
-            (transport.send(&datagrams[..count]), count)
+            (
+                transport.send_counted(&datagrams[..count], &resends[..count]),
+                count,
+            )
         };
         match sent {
             Ok(0) => {
@@ -1719,17 +2244,18 @@ fn send_staged<'a, D: Datagrams<'a>>(
 fn send_one<'a, D: Datagrams<'a>>(
     transport: &mut D,
     frames: &[[u8; HEADER_LEN]],
-    piece: Option<SourceRange<'_, 'a>>,
+    piece: Option<(&[u8; TAG_LEN], SourceRange<'_, 'a>, u8)>,
 ) -> Result<usize, DatagramError> {
+    let resend = piece.as_ref().map_or(0, |(_, _, resend)| *resend);
     let datagram = Outgoing {
         peer: OWNER,
         header: frames.as_flattened(),
-        payload: [
-            piece.map_or(Payload::EMPTY, Payload::Retained),
-            Payload::EMPTY,
-        ],
+        payload: match piece {
+            Some((header_tag, piece, _)) => [Payload::Inline(header_tag), Payload::Retained(piece)],
+            None => [Payload::EMPTY, Payload::EMPTY],
+        },
     };
-    transport.send(std::slice::from_ref(&datagram))
+    transport.send_counted(std::slice::from_ref(&datagram), &[resend])
 }
 
 fn received_invalidated(invalidated: &mut VecDeque<Invalidated>, header: &Header) -> Taken {
@@ -1741,6 +2267,7 @@ fn received_invalidated(invalidated: &mut VecDeque<Invalidated>, header: &Header
         key: header.key,
         low: header.allocation,
         high: header.offset,
+        epoch: header.epoch,
     });
     Taken::Accepted
 }

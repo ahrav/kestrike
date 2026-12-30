@@ -42,6 +42,14 @@ fn kept_at(aside: &str, held: &File, name: &str) -> io::Result<()> {
 }
 
 impl State {
+    pub(in super::super) fn admitted(path: &Path, go: Go<'_>) -> Result<State, String> {
+        Locked::of(path)?.probed(go)
+    }
+
+    fn admitted_by(path: &Path, go: Go<'_>, rename: Rename<'_>) -> Result<State, String> {
+        Locked::of(path)?.probed_by(go, rename)
+    }
+
     /// `publish` is `published` with the kernel's sync of the directory.
     fn publish(&self, name: &str, bytes: &[u8], go: Go<'_>) -> Result<(), String> {
         self.published(name, bytes, &File::sync_all, go)
@@ -154,6 +162,105 @@ fn a_second_admission_of_one_directory_is_refused_while_the_first_stands() {
         Ok(()),
         "the lock ends with its holder"
     );
+}
+
+#[test]
+fn a_locked_directory_refuses_a_second_lock_and_holds_no_entry_until_its_probe() {
+    let scratch = Scratch::new("measure-raw-state-locked");
+    let path = directory(&scratch, "state", 0o700);
+    let locked = Locked::of(&path).expect("the directory is locked");
+    assert!(names(&path).is_empty(), "{:?}", names(&path));
+    let second = Locked::of(&path).err().expect("a second lock is refused");
+    assert_eq!(
+        second,
+        format!("the state directory {path:?} {LOCKED}"),
+        "the lock stands ahead of the probe"
+    );
+    assert_eq!(
+        fs::canonicalize(locked.home()).expect("the held directory's name resolves"),
+        fs::canonicalize(&path).expect("the path resolves"),
+        "the name a child takes as its working directory is the held directory's"
+    );
+    assert_eq!(held_beneath(&path), 1);
+    drop(locked);
+    assert_eq!(held_beneath(&path), 0, "a dropped lock holds no descriptor");
+    let again = unlocked(|| Locked::of(&path)).expect("a dropped lock frees the directory");
+    let state = again
+        .probed(&free)
+        .expect("the locked directory takes its probe");
+    assert!(names(&path).is_empty(), "{:?}", names(&path));
+    let held = refused(&path);
+    assert!(
+        held.ends_with(LOCKED),
+        "the probed state keeps the lock: {held}"
+    );
+    drop(state);
+}
+
+#[test]
+fn an_entry_or_another_directory_met_at_the_probe_refuses_it_with_no_probe_file_made() {
+    let scratch = Scratch::new("measure-raw-state-probe-late");
+    let path = directory(&scratch, "state", 0o700);
+    let renames = std::cell::Cell::new(0_u32);
+    let counted = |held: &File, from: &str, to: &str| {
+        renames.set(renames.get() + 1);
+        renamed(held, from, to)
+    };
+    let locked = Locked::of(&path).expect("the directory is locked");
+    fs::write(path.join("left"), b"a child's\n").expect("the entry is made");
+    let reason = locked.probed_by(&free, &counted).err().expect("a refusal");
+    assert_eq!(
+        reason,
+        format!(
+            "the state directory {path:?} holds \"left\": a raw measure starts in an empty \
+             state directory"
+        )
+    );
+    assert_eq!(names(&path), ["left"], "the probe made a file");
+    assert_eq!(
+        fs::read(path.join("left")).expect("the entry reads"),
+        b"a child's\n"
+    );
+    assert_eq!(held_beneath(&path), 0, "the refused probe holds the lock");
+    fs::remove_file(path.join("left")).expect("the entry is removed");
+
+    let locked = unlocked(|| Locked::of(&path)).expect("the directory is locked");
+    let aside = scratch.0.join("aside");
+    fs::rename(&path, &aside).expect("the held directory is moved");
+    let other = directory(&scratch, "state", 0o700);
+    let reason = locked.probed_by(&free, &counted).err().expect("a refusal");
+    assert_eq!(
+        reason,
+        format!("the state directory {path:?} names another directory than the one admitted")
+    );
+    assert!(names(&aside).is_empty() && names(&other).is_empty());
+    assert_eq!(renames.get(), 0, "a refused probe started its rename");
+}
+
+#[test]
+fn a_mode_changed_behind_the_lock_refuses_the_probe_with_no_probe_file_made() {
+    let scratch = Scratch::new("measure-raw-state-probe-mode");
+    for mode in [0o750, 0o701, 0o777, 0o1700] {
+        let path = directory(&scratch, &format!("state-{mode:o}"), 0o700);
+        let user = fs::metadata(&path).expect("the status reads").uid();
+        let renames = std::cell::Cell::new(0_u32);
+        let counted = |held: &File, from: &str, to: &str| {
+            renames.set(renames.get() + 1);
+            renamed(held, from, to)
+        };
+        let locked = Locked::of(&path).expect("the directory is locked");
+        fs::set_permissions(&path, Permissions::from_mode(mode)).expect("the mode is set");
+        let reason = locked.probed_by(&free, &counted).err().expect("a refusal");
+        assert_eq!(
+            reason,
+            format!(
+                "the state directory {path:?} is owned by user {user} with mode {mode:o}: it \
+                 must be a directory of user {user} with mode 700"
+            )
+        );
+        assert!(names(&path).is_empty(), "{:?}", names(&path));
+        assert_eq!(renames.get(), 0, "a refused probe started its rename");
+    }
 }
 
 #[test]
@@ -388,6 +495,37 @@ fn an_input_file_is_one_regular_file_within_its_limit_with_no_link_at_its_last_n
     assert_eq!(file(&scratch.0, 10), other);
     let absent = file(&scratch.0.join("absent"), 10).expect_err("an absent path is refused");
     assert!(absent.contains("No such file or directory"), "{absent}");
+}
+
+#[test]
+fn an_input_path_opens_with_o_path_at_the_entry_its_last_name_holds() {
+    let scratch = Scratch::new("measure-raw-state-pinned");
+    let path = scratch.0.join("workload.json");
+    fs::write(&path, b"0123456789").expect("the file is written");
+    let flags = |file: &File, command: libc::c_int| {
+        // SAFETY: `file` keeps the descriptor valid throughout `fcntl`.
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), command) };
+        let failed = io::Error::last_os_error();
+        assert!(flags >= 0, "fcntl reads the flags: {failed}");
+        flags
+    };
+    let opened = pinned(&path).expect("the path opens");
+    let status = flags(&opened, libc::F_GETFL);
+    assert_eq!(status & libc::O_PATH, libc::O_PATH, "{status:o}");
+    let descriptor = flags(&opened, libc::F_GETFD);
+    assert_eq!(descriptor & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
+    let mut byte = [0_u8; 1];
+    let unread = (&opened)
+        .read(&mut byte)
+        .expect_err("a descriptor opened with O_PATH reads no byte");
+    assert_eq!(unread.raw_os_error(), Some(libc::EBADF));
+    let link = scratch.0.join("link");
+    symlink(&path, &link).expect("the link is made");
+    let held = pinned(&link).expect("the link itself opens");
+    let kind = held.metadata().expect("the status reads").file_type();
+    assert!(kind.is_symlink(), "{kind:?}");
+    let named = pinned(Path::new("work\0load.json")).expect_err("a NUL ends no path");
+    assert_eq!(named.kind(), io::ErrorKind::InvalidInput);
 }
 
 #[test]
@@ -1162,8 +1300,73 @@ fn a_withdrawal_removes_the_staged_file_whatever_the_record_s_removal_returns() 
     let reason = state
         .publish(RECORD, b"own\n", &go)
         .expect_err("the staged file is not removed");
-    assert_eq!(reason, stated(&unstaged));
+    assert_eq!(
+        reason,
+        format!("cell-record: left at its bound; the installed entry is removed again; {unstaged}")
+    );
     assert_eq!(names(&path), both[1..]);
+}
+
+#[test]
+fn a_withdrawal_that_unlinks_the_record_is_synced_where_the_staged_file_s_removal_fails() {
+    let scratch = Scratch::new("measure-raw-state-unlink-synced");
+    let failed = io::Error::from_raw_os_error(libc::EIO);
+    let exists = io::Error::from_raw_os_error(libc::EEXIST);
+    let left = ["cell-record.tmp", "cell-record.tmp.withdrawn"];
+    let refused = "left at its bound";
+    for (case, unsynced) in [
+        ("synced", None),
+        ("unsynced", Some(failed.to_string())),
+        ("refused", Some(refused.to_owned())),
+    ] {
+        let path = directory(&scratch, &format!("state-{case}"), 0o700);
+        let state = State::admitted(&path, &free).expect("the directory is admitted");
+        fs::write(path.join(left[1]), b"another writer's\n").expect("the aside name is taken");
+        let record = path.join(RECORD);
+        let installed = std::cell::Cell::new(false);
+        let go = || {
+            let stands = record.exists();
+            installed.set(installed.get() || stands);
+            match case == "refused" && installed.get() && !stands {
+                true => Err(io::Error::other(refused)),
+                false => Ok(()),
+            }
+        };
+        let seen = std::cell::RefCell::new(Vec::new());
+        let counted = |held: &File| {
+            assert!(
+                std::ptr::eq(held, &state.held),
+                "{case}: the sync takes the admitted directory's descriptor"
+            );
+            seen.borrow_mut().push(names(&path));
+            match case == "unsynced" {
+                true => Err(io::Error::from_raw_os_error(libc::EIO)),
+                false => held.sync_all(),
+            }
+        };
+        let reason = state
+            .published(RECORD, b"{\"exit\": 0}\n", &counted, &go)
+            .expect_err("the staged file's removal fails");
+        let syncs: &[[&str; 2]] = match case == "refused" {
+            true => &[],
+            false => &[left],
+        };
+        assert_eq!(
+            *seen.borrow(),
+            syncs,
+            "{case}: the one directory sync stands behind the record's unlink"
+        );
+        let unstaged = format!("cell-record.tmp is not removed: {exists}");
+        let stated = match unsynced {
+            None => format!("the installed entry is removed again; {unstaged}"),
+            Some(cause) => format!(
+                "the installed entry is not removed for certain: {unstaged}; its removal is not \
+                 synced: {cause}, so cell-record may stand"
+            ),
+        };
+        assert_eq!(reason, format!("cell-record: {exists}; {stated}"), "{case}");
+        assert_eq!(names(&path), left, "{case}");
+    }
 }
 
 #[test]

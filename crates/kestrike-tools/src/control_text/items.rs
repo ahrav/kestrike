@@ -7,14 +7,24 @@ use std::sync::LazyLock;
 use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
-use super::declarations::{blanks, inline_spans, masked_name_end, outermost, spaces, visibility};
-use super::generated::{KEYWORDS, attributed};
+use super::declarations::{
+    blank, blanks, inline_spans, masked_name_end, outermost, spaces, visibility,
+};
+use super::generated::{KEYWORDS, item_starts_at};
 use super::walk::Gate;
-use crate::classes::{SPACE, WORD, compiled, is_word, word_edges};
+#[cfg(target_os = "linux")]
+use crate::classes::word_edges;
+use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::{production_text::closing, rust_text};
 
+/// The head of a function's header through `fn`, behind spaces and tabs. The blanks between
+/// a visibility and the next keyword are the lexer's, as in a module's header.
 fn prefix() -> String {
-    format!(r"\A[ \t]*(?:{}{SPACE}+)?(?:async{SPACE}+)?fn", visibility())
+    format!(
+        r"\A[ \t]*(?:{}{}+)?(?:async{SPACE}+)?fn",
+        visibility(),
+        blank()
+    )
 }
 
 fn indented(bytes: &[u8], mut at: usize) -> usize {
@@ -360,15 +370,16 @@ fn behind_attributes(code: &str, mut at: usize) -> usize {
 }
 
 /// `placed_run` reads the run of outer attributes that one item owns, from line start `at` in
-/// masked `code`. The run is whole where no attribute stands directly ahead of `at`, each of
+/// masked `code`. The run is whole where an item may start at `at` ([`item_starts_at`]), each of
 /// its attributes opens with `#[` behind spaces and tabs and runs to its matching `]`, and
 /// [`feed`] matches behind that bracket, so an attribute may span lines and ends its last
 /// line. A line that [`feed`] matches from its start belongs to the run. Every other run is
-/// [`Run::Unread`]: one whose head stands ahead of `at`, one with an attribute that never
+/// [`Run::Unread`]: one whose head stands ahead of `at`, behind an attribute or a qualifier
+/// there, one with an attribute that never
 /// closes, and one with a token behind an attribute's closing bracket on its line.
 fn placed_run(code: &str, mut at: usize) -> Run {
     let bytes = code.as_bytes();
-    if attributed(&code[..at]) {
+    if !item_starts_at(code, at) {
         return Run::Unread(behind_attributes(code, at));
     }
     let mut test = false;
@@ -584,16 +595,18 @@ pub(crate) fn body_opens_inner(code: &str, named: usize) -> bool {
 /// `None` where the body holds an attribute that names `cfg` behind the run the header
 /// owns, on a statement, an expression or a nested item: what stands below such an attribute
 /// is compiled in some builds alone, the reader weighs no attribute of a body, and a text
-/// taken from the function could be one the lane's build never compiles.
+/// taken from the function could be one the lane's build never compiles. The blanks between
+/// the tokens that open an attribute are the lexer's ([`blanks`]).
+#[cfg(target_os = "linux")]
 pub(crate) fn live_text(item: &str) -> Option<String> {
     let masked = rust_text::code(item);
     let body = run_end(&masked);
     let mut at = body;
     while let Some(found) = masked[at..].find('#') {
         let open = at + found;
-        let rest = masked[open + 1..].trim_start_matches(spaces);
+        let rest = masked[open + 1..].trim_start_matches(blanks);
         let rest = rest.strip_prefix('!').unwrap_or(rest);
-        let rest = rest.trim_start_matches(spaces);
+        let rest = rest.trim_start_matches(blanks);
         at = open + 1;
         if !rest.starts_with('[') {
             continue;

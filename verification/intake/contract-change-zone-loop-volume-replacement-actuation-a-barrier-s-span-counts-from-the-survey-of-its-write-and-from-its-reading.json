@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-a-barrier-s-span-counts-from-the-survey-of-its-write-and-from-its-reading",
+  "kind": "contract-change",
+  "changed": "zone-loop-volume-replacement-actuation changes in one clause, the one on a barrier that no detach follows, and no clause or case leaves the record. A barrier's write was dated by the reading that the loop took ahead of it, and the span was counted from that reading alone. A barrier decided five seconds into its tick was then reused by the survey that lay the span behind the survey of its write, since that survey's decision read less than the span behind the reading, and the next survey fell behind a peer's second clean listing: the flip committed on the earlier version. A barrier now keeps the survey of its write beside the reading, and a reuse asks the span of both. A write-back that finds its barrier's version standing judges the span once more behind its read of the shard record. It read: \"or where the reading that the loop took ahead of that barrier's own write lies detach_settle_us less three times tick_us or more behind a reading of the loop's clock at the reuse, a span that counts from the write and that no sighting renews,\" It reads: \"or where the survey of that barrier's own write lies detach_settle_us less three times tick_us or more behind the tick's survey, or the reading that the loop took ahead of that write lies as far behind a reading of the loop's clock at the reuse, a span that counts from the write and that no sighting renews,\". The record's tests gain four cases of failover::zone_loop::tests::replace::barrier: the span from the survey of the write and the write-back's second judgment, each failing on the earlier step, and a provider read and a fresh listing of two instances that return behind the span, which hold the reading at each reuse.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "That record states how long a standing barrier counts. The clause now counts the span from the survey of the write as well as from its reading, which keeps two ticks for a late survey whatever the time into its tick at which the loop decides."
+  }
+}

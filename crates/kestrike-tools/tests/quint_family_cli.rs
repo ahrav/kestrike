@@ -27,6 +27,10 @@ const SHORT_TRACES: [(&str, &str, usize); 3] = [
     ("creation", "creation-run-attach-once-reached", 13),
 ];
 
+/// The states of the shortest trace to each witness of the session model, recorded from one-worker runs
+/// of the pinned checker. A reach case of the session family holds its witness's count as a floor.
+const LEAST_TRACES: &str = include_str!("../src/quint_check/session_least_recorded.json");
+
 /// The declared paths serve as exact keys in the recorded blob map.
 #[derive(Clone, Copy)]
 pub(crate) struct Sources<'a> {
@@ -164,14 +168,10 @@ fn required_rows(record: &Object, refusals: &[Refusal<'_>]) -> bool {
 }
 
 /// The digest covers the child's exit status and log after row overrides for each refusal row and each
-/// run row that [`SHORT_TRACES`] pins for the recording's family.
+/// run row that [`pinned`] names for the recording's family.
 fn refusal_stimuli(record: &Object) -> String {
-    let family = record.get("family").map(text);
-    let pinned = |name: &str| {
-        SHORT_TRACES
-            .iter()
-            .any(|(of, case, _)| Some(*of) == family && *case == name)
-    };
+    let pinned = record.get("family").map(text).map(pinned);
+    let pinned = pinned.unwrap_or_default();
     let probes = array(member(record, "rows"))
         .iter()
         .filter_map(|row| {
@@ -179,7 +179,7 @@ fn refusal_stimuli(record: &Object) -> String {
             let id = member(row, "id");
             if text(id)
                 .strip_prefix("run-")
-                .is_some_and(|name| !pinned(name))
+                .is_some_and(|name| !pinned.contains_key(name))
             {
                 return None;
             }
@@ -300,6 +300,7 @@ fn run(top: &Path, record: &Object, row: &Object, selected: &[&str]) -> Outcome 
         .env_clear()
         .env("PATH", path)
         .env("LC_ALL", "C.UTF-8")
+        .env("QUINT_HOME", root)
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -314,12 +315,20 @@ fn run(top: &Path, record: &Object, row: &Object, selected: &[&str]) -> Outcome 
     observed(bounded(cmd, WITHIN), root)
 }
 
-fn logged_endpoint(contents: &str, expected: Option<u16>) -> Result<String, &'static str> {
+fn logged(
+    contents: &str,
+    frozen: Option<&str>,
+    expected: Option<u16>,
+    cargo: bool,
+) -> Result<bool, &'static str> {
+    let relayed = cargo && frozen.is_some_and(|frozen| frozen.starts_with("arg=test\n"));
+    let locked = contents.starts_with("arg=test\narg=--locked\n");
+    let mut wanted = frozen.unwrap_or_default().split_inclusive('\n');
+    let mut same = frozen.is_some();
     let mut endpoint = false;
     let mut observed = None;
-    let mut normalized = String::new();
-    for line in contents.split_inclusive('\n') {
-        if endpoint {
+    for (at, line) in contents.split_inclusive('\n').enumerate() {
+        let read = if endpoint {
             let port: u16 = line
                 .strip_prefix("arg=127.0.0.1:")
                 .and_then(|line| line.strip_suffix('\n'))
@@ -329,11 +338,14 @@ fn logged_endpoint(contents: &str, expected: Option<u16>) -> Result<String, &'st
             if observed.replace(port).is_some() {
                 return Err("duplicate logged TLC endpoint");
             }
-            normalized.push_str("arg=127.0.0.1:{port}\n");
+            "arg=127.0.0.1:{port}\n"
         } else {
-            normalized.push_str(line);
-        }
+            line
+        };
         endpoint = line == "arg=--server-endpoint\n";
+        if !(relayed && locked && at == 1) {
+            same &= wanted.next() == Some(read);
+        }
     }
     if endpoint {
         return Err("missing logged TLC endpoint argument");
@@ -341,7 +353,10 @@ fn logged_endpoint(contents: &str, expected: Option<u16>) -> Result<String, &'st
     if expected.is_some() && expected != observed {
         return Err("logged TLC endpoint differs from result port");
     }
-    Ok(normalized)
+    if relayed && !locked {
+        return Err("Cargo --locked immediately after test");
+    }
+    Ok(same && wanted.next().is_none())
 }
 
 pub(super) fn comparison(row: &Object, found: &Outcome, cargo: bool) -> Result<(), &'static str> {
@@ -367,9 +382,9 @@ pub(super) fn comparison(row: &Object, found: &Outcome, cargo: bool) -> Result<(
     }
     let recorded: BTreeMap<_, _> = object(member(row, "files"))
         .iter()
-        .map(|(name, data)| (name.to_str().unwrap(), text(data).to_owned()))
+        .map(|(name, data)| (name.to_str().unwrap(), text(data)))
         .collect();
-    let mut actual = BTreeMap::new();
+    let (mut compared, mut same) = (0, true);
     for (name, contents) in &found.files {
         let tail = name
             .strip_prefix("out/")
@@ -377,31 +392,20 @@ pub(super) fn comparison(row: &Object, found: &Outcome, cargo: bool) -> Result<(
         if tail.is_empty() || tail == "results.json" {
             continue;
         }
-        let contents = if tail.ends_with(".qnt") {
-            hexdigest(contents.as_bytes())
+        let frozen = recorded.get(tail).copied();
+        same &= if tail.ends_with(".qnt") {
+            frozen == Some(hexdigest(contents.as_bytes()).as_str())
         } else if let Some(case) = tail.strip_suffix("/quint.log") {
-            let log = logged_endpoint(contents, ports.remove(case))?;
-            if cargo
-                && recorded
-                    .get(tail)
-                    .is_some_and(|frozen| frozen.starts_with("arg=test\n"))
-            {
-                let rest = log
-                    .strip_prefix("arg=test\narg=--locked\n")
-                    .ok_or("Cargo --locked immediately after test")?;
-                format!("arg=test\n{rest}")
-            } else {
-                log
-            }
+            logged(contents, frozen, ports.remove(case), cargo)?
         } else {
-            contents.to_owned()
+            frozen == Some(contents.as_str())
         };
-        actual.insert(tail, contents);
+        compared += 1;
     }
     if !ports.is_empty() {
         return Err("missing TLC log for recorded result port");
     }
-    if actual != recorded {
+    if !same || compared != recorded.len() {
         return Err("output entries or bytes");
     }
     Ok(())
@@ -420,6 +424,61 @@ fn trace_refusal(name: &str, held: usize, declared: &str) -> Option<String> {
             "{name}: the violation's trace holds {held} states, not states 1 to {declared} in order"
         )
     })
+}
+
+/// Each witness of the session model with the states of its shortest trace, in the model's order, as the
+/// recorded runs gave them.
+pub(crate) fn least_traces() -> Vec<(String, usize)> {
+    let recorded = json::parse_unique(LEAST_TRACES).expect("the recorded traces parse");
+    let trace = |row: &Value| {
+        let [witness, states] = array(row) else {
+            panic!("a row holds a witness and its states")
+        };
+        let states = usize::try_from(code(states)).expect("a trace holds states");
+        (text(witness).to_owned(), states)
+    };
+    let traces = array(member(object(&recorded), "traces"));
+    traces.iter().map(trace).collect()
+}
+
+/// The run rows of the session recording that hold the runner's refusal of their two-state log under a
+/// reach case's floor, each with the judge's sentence: the row of each witness whose recorded shortest
+/// trace holds more than two states. The session family binds no `BOUND`, so the sentence names the
+/// log's own count as its upper limit. A recording of another family holds no such row.
+fn floored(family: &str) -> BTreeMap<String, String> {
+    let refused = |(witness, least): (String, usize)| {
+        let name = format!("reach-{witness}");
+        let reason = format!(
+            "{name}: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in \
+             order with {} < N <= 2",
+            least - 1
+        );
+        (name, reason)
+    };
+    let traces = least_traces().into_iter();
+    let traces = traces.filter(|(_, least)| family == "session" && *least > 2);
+    traces.map(refused).collect()
+}
+
+/// The run rows of `family` whose two-state log holds another count than the exact trace their case
+/// declares, each with the refusal's sentence: the rows of [`SHORT_TRACES`].
+fn exact(family: &str) -> BTreeMap<String, String> {
+    SHORT_TRACES
+        .iter()
+        .filter(|(of, ..)| *of == family)
+        .filter_map(|(_, name, declared)| {
+            let reason = trace_refusal(name, 2, &declared.to_string())?;
+            Some(((*name).to_owned(), reason))
+        })
+        .collect()
+}
+
+/// The run rows of `family` that hold the runner's refusal of their two-state log, each with the
+/// refusal's sentence: the rows of [`exact`] and those of [`floored`].
+fn pinned(family: &str) -> BTreeMap<String, String> {
+    let mut pinned = exact(family);
+    pinned.extend(floored(family));
+    pinned
 }
 
 fn short_traces(top: &Path, family: &str, record: &Object) -> BTreeMap<String, String> {
@@ -449,22 +508,18 @@ fn short_traces(top: &Path, family: &str, record: &Object) -> BTreeMap<String, S
         .collect()
 }
 
+/// The run rows of `family` that hold a refusal by length, each with its sentence. The rows whose log
+/// differs from the exact trace their case declares must be those of [`exact`]; the rows of [`floored`]
+/// join them, and the run of each row holds it to the runner's own end.
 fn departed(top: &Path, family: &str, record: &Object) -> Result<BTreeMap<String, String>, String> {
-    let pinned: BTreeMap<String, String> = SHORT_TRACES
-        .iter()
-        .filter(|(of, ..)| *of == family)
-        .filter_map(|(_, name, declared)| {
-            let reason = trace_refusal(name, 2, &declared.to_string())?;
-            Some(((*name).to_owned(), reason))
-        })
-        .collect();
+    let pinned = exact(family);
     let found = short_traces(top, family, record);
     if found != pinned {
         return Err(format!(
             "{family}: the run rows with a short trace are {found:?}, not the pinned {pinned:?}"
         ));
     }
-    Ok(found)
+    Ok(self::pinned(family))
 }
 
 fn note_names(note: Option<&str>, short: &BTreeMap<String, String>) -> Result<(), String> {
@@ -534,7 +589,7 @@ fn source_path(name: &str, extension: &str) -> bool {
 
 fn worker_path(text: &str) -> bool {
     let continues_a_path =
-        |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'-' | b'_' | b'}');
+        |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'}');
     ["/home/", "/data/"].iter().any(|root| {
         text.match_indices(root)
             .any(|(at, _)| !text[..at].bytes().next_back().is_some_and(continues_a_path))
@@ -722,6 +777,7 @@ fn a_family_replay_reads_its_supplied_checkout() {
     let scratch = scratch("#!/bin/sh\nexit 99\n");
     let selected = scratch.0.join("checkout");
     fs::create_dir_all(selected.join("quint")).unwrap();
+    crate::quint_check::pinned(&selected);
     for entry in fs::read_dir(checkout.join("quint")).unwrap() {
         let entry = entry.unwrap();
         if entry.path().extension().is_some_and(|ext| ext == "qnt") {
@@ -963,6 +1019,7 @@ fn a_worker_path_is_refused_where_it_starts_a_path() {
         log("Output directory: /data/u/x"),
         log(r"first line\n/home/u/x"),
         log("jar:file:/data/u/x"),
+        log("file:///home/u/x"),
         r#""files":{"/home/u/x":""}"#.to_owned(),
     ] {
         assert_eq!(
@@ -1059,6 +1116,7 @@ fn cargo_replay_requires_the_locked_insertion_and_preserves_declared_argv() {
     for changed in [
         "arg=test\narg=--locked\narg=--locked\narg=-p\narg=keyops\nreport\n",
         "arg=test\narg=--locked\narg=-p\narg=keyops\na different report\n",
+        "arg=test\narg=--locked\narg=-p\narg=keyops\n",
     ] {
         found.files.insert(log_path.into(), changed.into());
         assert_eq!(

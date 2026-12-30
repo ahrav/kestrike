@@ -1,6 +1,6 @@
 //! Namespace and qpair facts against the driver's effective limits.
 
-use super::limits::{LimitsError, MAX_COMMAND, NamespaceFacts, completion_cap};
+use super::limits::{LimitsError, MAX_COMMAND, NamespaceFacts, Slice, completion_cap, entries_for};
 
 fn facts(sector_size: u32) -> NamespaceFacts {
     NamespaceFacts {
@@ -29,7 +29,11 @@ fn both_sector_sizes_yield_a_4k_aligned_transfer_and_a_tracker_bounded_depth() {
             (64, 256, 64)
         );
         // A 256-entry qpair keeps 64 entries of completion headroom.
-        assert_eq!(facts(sector).limits(1000).unwrap().depth, 192);
+        let full = facts(sector).limits(1000).unwrap();
+        assert_eq!(
+            (full.depth, full.commands, full.io_queue_requests),
+            (192, 192, 192)
+        );
     }
 }
 
@@ -49,31 +53,16 @@ fn the_transfer_is_capped_at_256k_and_rounded_down_to_4k() {
 }
 
 #[test]
-fn a_boundary_splits_commands_so_depth_counts_child_trackers() {
-    let mut split = facts(512);
-    split.boundary = 64; // 32 KiB
-    let limits = split.limits(1000).unwrap();
-    // A 128 KiB command crosses at most four 32 KiB boundaries: five children and the parent.
-    assert_eq!((limits.depth, limits.io_queue_requests), (192 / 5, 38 * 6));
-    // The 255-sector limit rounds down to 124 KiB. A command that starts one sector before a 32 KiB boundary crosses
-    // four boundaries: five children and the parent. A 27-entry qpair has 21 trackers.
-    let mut rounded = facts(512);
-    (
-        rounded.boundary,
-        rounded.max_transfer,
-        rounded.max_queue_size,
-    ) = (64, 255 * 512, 27);
-    let limits = rounded.limits(8).unwrap();
-    assert_eq!((limits.depth, limits.io_queue_requests), (4, 24));
-    // A 128 KiB command crosses a 256 KiB boundary at most once: two children and the parent. A 12-entry qpair has 9
-    // trackers.
-    let mut wide = facts(512);
-    (wide.boundary, wide.max_queue_size) = (512, 12);
-    let limits = wide.limits(8).unwrap();
-    assert_eq!((limits.depth, limits.io_queue_requests), (4, 12));
-    split.max_queue_size = 4;
-    assert_eq!(split.limits(8), Err(LimitsError::Depth));
-    assert_eq!(facts(512).limits(0), Err(LimitsError::Depth));
+fn a_queue_with_no_tracker_and_a_requested_depth_of_zero_refuse_the_depth() {
+    for (entries, requested) in [(0, 8), (1, 8), (256, 0)] {
+        let mut qpair = facts(512);
+        qpair.max_queue_size = entries;
+        assert_eq!(
+            qpair.limits(requested),
+            Err(LimitsError::Depth),
+            "{entries} entries, {requested} requested"
+        );
+    }
 }
 
 #[test]
@@ -122,6 +111,95 @@ fn trackers_leave_the_qpair_s_completion_headroom() {
             qpair.limits(u32::MAX).unwrap().depth,
             trackers,
             "{entries} entries"
+        );
+    }
+}
+
+#[test]
+fn a_stated_boundary_of_any_size_refuses_behind_the_capacity_and_ahead_of_the_transfer() {
+    for boundary in [1, 64, 100, 255, 256, 512, 1 << 31, u32::MAX] {
+        let refused = Err(LimitsError::Boundary(boundary));
+        let mut stated = facts(512);
+        stated.boundary = boundary;
+        assert_eq!(stated.limits(8), refused);
+        stated.max_transfer = 0;
+        assert_eq!(stated.limits(8), refused, "{boundary}: no transfer");
+        stated.sectors = 7;
+        assert_eq!(
+            stated.limits(8),
+            Err(LimitsError::ZeroCapacity),
+            "{boundary}: no capacity"
+        );
+    }
+}
+
+/// `Slice::on` checks whole 4 KiB units, then the capacity, then the base through `off_grain`.
+#[test]
+fn a_slice_is_held_to_whole_units_then_to_the_capacity_then_to_the_lengths_of_its_base() {
+    const CAPACITY: u64 = 1 << 30;
+    const LAST: u64 = u64::MAX - 4095;
+    let on = |base, length| Slice { base, length }.on(CAPACITY, |_| None);
+    for (base, length) in [
+        (0, 0),
+        (4096, 0),
+        (512, 4096),
+        (0, 4608),
+        (512, 2 * CAPACITY),
+    ] {
+        let refused = Err(LimitsError::SliceUnits);
+        assert_eq!(on(base, length), refused, "{base} {length}");
+    }
+    for (base, length) in [
+        (0, CAPACITY + 4096),
+        (4096, CAPACITY),
+        (CAPACITY, 4096),
+        (LAST, 4096),
+        (LAST, LAST),
+    ] {
+        let refused = Err(LimitsError::SliceEnd);
+        assert_eq!(on(base, length), refused, "{base} {length}");
+    }
+    for (base, length) in [
+        (0, CAPACITY),
+        (0, 4096),
+        (4096, CAPACITY - 4096),
+        (CAPACITY - 4096, 4096),
+    ] {
+        let taken = Ok(Slice { base, length });
+        assert_eq!(on(base, length), taken, "{base} {length}");
+    }
+    let judged = |base, length| Slice { base, length }.on(CAPACITY, |base| Some(base / 2));
+    assert_eq!(judged(8192, 4096), Err(LimitsError::SliceBase(4096)));
+    let zero = Slice {
+        base: 0,
+        length: 4096,
+    };
+    assert_eq!(judged(0, 4096), Ok(zero), "no length judges base zero");
+    assert_eq!(judged(512, 4096), Err(LimitsError::SliceUnits));
+    assert_eq!(judged(8192, CAPACITY), Err(LimitsError::SliceEnd));
+}
+
+#[test]
+fn the_entries_asked_for_a_count_of_commands_leave_a_pair_that_many_behind_its_completion_headroom()
+{
+    let by_hand = [
+        (1, 2),
+        (3, 4),
+        (192, 256),
+        (204, 272),
+        (236, 315),
+        (384, 512),
+        (1000, 1128),
+    ];
+    for (commands, entries) in by_hand {
+        assert_eq!(entries_for(commands), entries, "{commands} commands");
+    }
+    for commands in 1..=4096 {
+        let entries = entries_for(commands);
+        let held = entries - completion_cap(entries);
+        assert!(
+            (commands..commands + 2).contains(&held),
+            "{entries} entries hold {held} commands for {commands}"
         );
     }
 }

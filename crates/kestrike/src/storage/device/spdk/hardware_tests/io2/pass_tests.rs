@@ -540,11 +540,17 @@ fn a_pass_released_ahead_of_its_proof_ends_early_and_does_not_read_intact() {
 /// A unit command that the device fails, and a unit that reads back other bytes than the stage holds, each end the pass early at that unit, with no proof taken.
 #[test]
 fn a_failed_unit_command_and_an_unequal_read_back_each_end_the_pass_early() {
+    let start_form = include_str!("cell_form.rs") == include_str!("cell_form.start.rs");
+    let failed = if start_form {
+        "capture-unit 1: Failed { slot: 0, unit: 1 }"
+    } else {
+        "capture-unit 1: Failed { slot: 0, unit: 1, count: 1 }"
+    };
     let rows = [
         (
             Unit::Written(1),
             Fault::Status(DeviceStatus::Kernel(-5)),
-            "capture-unit 1: Failed { slot: 0, unit: 1 }",
+            failed,
         ),
         (
             Unit::Reading(1),
@@ -621,7 +627,7 @@ fn a_busy_mutex_keeps_the_pass_s_end_and_a_refused_end_is_an_early_end() {
     );
     assert!(!pass.borrow().ended() && !pass.borrow().intact());
     drop(busy);
-    drop(super::cell_form::membership(storage).unwrap().finish());
+    super::cell_form::membership(storage).unwrap().finish();
     stepped(&mut sim, &mut tenure, (&pass, &now), |pass| pass.ended());
     let pass = pass.into_inner();
     let cut = pass.ended_early().map(|cut| cut.what.as_str());
@@ -1202,4 +1208,98 @@ fn the_pass_s_type_is_the_module_s_own_and_the_shared_items_are_open_to_the_crat
     }
     let module = include_str!("mod.rs");
     assert_eq!(module.matches("\npub(super) mod pass;\n").count(), 1);
+}
+
+struct Freeing<'p, 'a, 's> {
+    sim: &'p mut Sim<'a>,
+    pass: &'p RefCell<Pass<'s>>,
+    now: &'p Cell<u64>,
+    freed: Vec<(Turn, usize)>,
+}
+
+impl<'a> Rig<'a> for Freeing<'_, 'a, '_> {
+    type Disk = Disk<'a>;
+
+    const PATIENCE: Patience = <Sim<'a> as Rig<'a>>::PATIENCE;
+
+    fn attach<'v>(
+        &mut self,
+        storage: &'v Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'v, 'a, Self::Disk> {
+        self.sim.attach(storage, authority)
+    }
+
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        let mut pass = self.pass.borrow_mut();
+        let turn = pass.turn();
+        let before = crate::instrument::deallocated_bytes();
+        pass.step(volume, self.now.get());
+        let freed = crate::instrument::deallocated_bytes().wrapping_sub(before);
+        drop(pass);
+        self.freed.push((turn, freed));
+        self.sim.step(volume, out);
+    }
+
+    fn read_failure(&self) -> Option<String> {
+        self.sim.read_failure()
+    }
+
+    fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Checkpointed) {
+        self.sim.fault(volume, captured);
+    }
+
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        self.sim.close(volume);
+    }
+}
+
+#[test]
+fn the_step_that_ends_the_stage_frees_less_than_one_unit() {
+    let (mut plan, dir, tape) = (plan(), Dir::new(), Tape::parse(TAPE).unwrap());
+    plan.shape.keys = 8 + 40;
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &plan.shape);
+    let (storages, now) = (Storages::default(), Cell::new(FIRST_US));
+    let mut tenure = loaded(&mut sim, dir.path(), (&plan, &tape), &storages, &now);
+    let layout = plan.shape.admitted().unwrap();
+    let pass = RefCell::new(Pass::new(tenure.volume(), layout, 1).unwrap());
+    pass.borrow_mut()
+        .start(now.get(), || Ok(now.get()))
+        .unwrap();
+    let mut rig = Freeing {
+        sim: &mut sim,
+        pass: &pass,
+        now: &now,
+        freed: Vec::new(),
+    };
+    let mut ops = Local::new(&mut rig, &mut tenure, 6, &plan.shape.classes).unwrap();
+    let mut ended = Vec::new();
+    for _ in 0..1 << 16 {
+        if pass.borrow().ended() {
+            break;
+        }
+        now.set(now.get() + STEP_US);
+        ops.step(&mut ended);
+    }
+    drop(ops);
+    let freed = rig.freed;
+    assert!(pass.borrow().intact(), "premise: the pass ran to its end");
+    let units = pass.borrow().units();
+    assert!(
+        units >= 2,
+        "premise: a stage of a header unit and a row unit: {units}"
+    );
+    let ending: Vec<usize> = (freed.iter())
+        .filter(|(turn, _)| *turn == Turn::Finish)
+        .map(|(_, freed)| *freed)
+        .collect();
+    assert!(!ending.is_empty(), "premise: a step ended the stage");
+    let most = ending.iter().copied().max().unwrap_or(0);
+    assert!(
+        most < crate::storage::IO_UNIT,
+        "the step that ended a stage of {units} units freed {most} bytes"
+    );
+    drop(pass);
+    stop(&mut sim, tenure).unwrap();
 }

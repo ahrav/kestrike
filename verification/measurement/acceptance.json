@@ -5,7 +5,7 @@
   "frame": {"version": 6, "sha256": "c8d0e69ff71b8ce170b02435d6e6dc307f9366a5aee698a2d99bb8a719b873be"},
   "statistics": {"version": 2, "sha256": "f63dd09e006737a43da7dfe66cb7f011b23dd3df32bcd6e21b90ec135279bf64"},
   "policy": {"version": 6, "sha256": "5294eff57a5ef348f7f8a99d77083297527dc28182c509c8f70995e311f24380"},
-  "sizing": "72a0099b735d7f80a1a5b6f2d8cb6deb34c05e6744e730d834d7b1436beb2753"
+  "sizing": "331f8c681d6596150959edce1a4fe400b51889f3c6a54acf44d7b67184b81ae6"
  },
  "columns": {
   "safety": {
@@ -300,7 +300,6 @@
   "power-loss": "backend durability and power loss are unmeasured: the reset and kill leave the host and volume powered, and no case cuts volume power",
   "provider-phenomena": "unresolved provider phenomena stay unmeasured: the END provider contract and holder-only runtime preemption are open, and the model cases resting on them are blocked",
   "store-restore": "no case restores the store, so the reopen claim has no run behind it",
-  "trace-replay": "registered model-to-Rust trace replay of the history cases is open: hand-written tests witness their outcomes, and no trace binds a test to its model case",
   "package-retention": "the CR-1 and PK-1 retention verdict judges the served set, the unaffected bytes and the warm-load install; no package row measures fault-local damage or the recent unprotected suffix",
   "package-conservation": "the CR-1 and PK-1 residuals verdict and their proxy sample residuals once the second tenure's reservations drop, and no checkpoint or frontier publication follows, so neither cites conservation and the publish-aligned boundary is unmeasured for those classes"
  },

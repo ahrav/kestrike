@@ -17,6 +17,7 @@ use super::lookup::LookupError;
 use super::lookup_tests::lookup;
 use super::owner::Storage;
 use super::owner_fixture::write_tokens;
+use super::placed_claim_hint_tests::logged;
 use super::publish_tests::{
     RETRIES, TRIES, budget, candidates, install_seam, key, one_chain, one_fingerprint, report,
 };
@@ -26,10 +27,10 @@ use super::register::Registration;
 use super::reserve::ReserveError;
 use super::seeded::SplitMix64;
 use super::tables::{SlotIndex, SlotState};
-use super::test_platform::{TestPlatform, finalize};
+use super::test_platform::{Op, TestPlatform, finalize};
 use super::volume_fixture::{
-    BUFFER, DEPTH, Device, SESSION, TICK, ample_io, arena, arena_with, bootstrap, device_with,
-    drive, extent, place, record_bytes, settle, step,
+    BUFFER, DEPTH, Device, TICK, ample_io, arena, arena_with, bootstrap, device_with, drive,
+    extent, place, record_bytes, settle, step,
 };
 use super::writable_tests::{bytes, partition, reserve, reserve_until_refused, wide, wide_over};
 use super::{
@@ -126,7 +127,7 @@ fn read_by<'s>(
                 "the route rides along"
             );
             dev.volume
-                .read_key_prepared(reader, &context, retries, budget, u64::MAX)
+                .read_key_prepared(reader, &context, None, retries, budget, u64::MAX, |_| true)
         }
     }
 }
@@ -453,6 +454,38 @@ fn key_read_holds_its_lookup_s_right(entry: Entry) {
     );
 }
 
+#[test]
+fn the_terminal_of_a_read_s_command_hints_its_object_s_slot_record_for_a_store() {
+    let storage = wide(2, 8);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let k = key(1);
+    let publisher = published(&storage, &mut dev, &k, 5, &bytes(1000, 4));
+    let slot = publisher.id().slot_index();
+    drop(publisher);
+    let record = std::ptr::from_ref(&storage.live_pool().unwrap().records()[slot]).addr();
+    let mut reader = storage.register().unwrap();
+    let read = dev
+        .volume
+        .read_key(&mut reader, &k, RETRIES, &mut budget(), u64::MAX);
+    read.unwrap();
+    let mut out = Vec::with_capacity(4);
+    let stores_at_the_record =
+        |hints: &[(usize, bool)]| hints.iter().filter(|hint| **hint == (record, true)).count();
+    let (_, idle) = logged(|| dev.volume.poll_storage(0, &mut out));
+    assert_eq!(stores_at_the_record(&idle), 0, "no terminal arrived");
+    dev.control.tick(64);
+    let (_, arrived) = logged(|| dev.volume.poll_storage(0, &mut out));
+    assert_eq!(stores_at_the_record(&arrived), 1, "the read's terminal");
+    assert!(matches!(
+        out.last(),
+        Some(ReadEvent::Done {
+            status: ReadStatus::Complete,
+            ..
+        })
+    ));
+}
+
 /// A key read of `k` through `reader` by `entry`, and its refusal if any.
 fn key_read<'s>(
     entry: Entry,
@@ -505,7 +538,15 @@ fn every_refused_key_read_releases(entry: Entry) {
         let mut untouched = budget();
         assert_eq!(
             dev.volume
-                .read_key_prepared(&mut reader, &context, RETRIES, &mut untouched, u64::MAX)
+                .read_key_prepared(
+                    &mut reader,
+                    &context,
+                    None,
+                    RETRIES,
+                    &mut untouched,
+                    u64::MAX,
+                    |_| true,
+                )
                 .err(),
             Some(KeyReadError::ForeignRegistration)
         );
@@ -620,6 +661,7 @@ fn an_integrity_failure_on_a_resident_hit_is_a_typed_outcome_and_changes_no_inde
         let rights = refs(&storage, slot);
         let op = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
         let delivered = drive(&mut dev.volume, &dev.control, op);
+        settle(&mut dev.volume, &dev.control);
         match damage {
             Damage::None => {
                 assert_eq!(delivered.status, ReadStatus::Complete);
@@ -665,6 +707,7 @@ fn an_integrity_failure_on_a_resident_hit_is_a_typed_outcome_and_changes_no_inde
             // the lookup's lease.
             let op = dev.volume.read(hit.duplicate(), u64::MAX).unwrap();
             let delivered = drive(&mut dev.volume, &dev.control, op);
+            settle(&mut dev.volume, &dev.control);
             assert!(
                 matches!(
                     delivered.status,
@@ -817,7 +860,7 @@ fn a_stale_earlier_incarnation_record_at_a_lease_s_extent_is_refused() {
     let id = lease.id();
     let locator = storage.live_pool().unwrap().records()[id.slot_index()].locator();
     let earlier = AllocationId::new(id.slot(), id.incarnation() - 1);
-    let stale = record_bytes(&storage, k, earlier, SESSION, &[], &payload);
+    let stale = record_bytes(&storage, k, earlier, dev.volume.session(), &[], &payload);
     place(&storage, &dev.control, locator, &stale);
     let op = dev.volume.read(lease, u64::MAX).unwrap();
     let delivered = drive(&mut dev.volume, &dev.control, op);
@@ -917,6 +960,124 @@ fn a_forged_fingerprint_hit_ends_in_a_key_mismatch_and_exposes_no_byte() {
         dev.volume.report().lookup_false_positives,
         before.lookup_false_positives + 1
     );
+    settle(&mut dev.volume, &dev.control);
+}
+
+/// Another key's whole record at a resident's first extent, as a write the device acknowledged and did not keep
+/// leaves it: two objects of one length are published and the second's record is written over the first's
+/// extent. A lookup of the first key still names the first object, and its read ends `HeaderMismatch(Key)` with
+/// no byte exposed. The read counts once as a header mismatch and once among the first extents' key
+/// mismatches, with no chunk mismatch, and the count of read defects reads 1. A count that leaves the first
+/// extents' key mismatches out reads 0 here, for a read that no other member of the report's entry tells from
+/// a miss.
+#[test]
+fn another_key_s_whole_record_at_a_resident_s_first_extent_counts_one_read_defect() {
+    let storage = wide(2, 8);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let (resident, other) = (key(0x11), key(0x12));
+    let lease = published(&storage, &mut dev, &resident, 0, &bytes(3000, 4));
+    let foreign = published(&storage, &mut dev, &other, 0, &bytes(3000, 5));
+    let records = storage.live_pool().unwrap().records();
+    let locator = |id: AllocationId| records[id.slot_index()].locator();
+    let record = extent(&storage, &dev.control, locator(foreign.id()));
+    place(&storage, &dev.control, locator(lease.id()), &record);
+    let mut reader = storage.register().unwrap();
+    let hit = lookup(&mut reader, &resident, RETRIES).unwrap();
+    assert_eq!(hit.id(), lease.id(), "the index still names the resident");
+    let before = dev.volume.report();
+    let op = dev.volume.read(hit, u64::MAX).unwrap();
+    let delivered = drive(&mut dev.volume, &dev.control, op);
+    assert_eq!(
+        delivered.status,
+        ReadStatus::HeaderMismatch(HeaderMismatch::Key)
+    );
+    assert!(delivered.bytes.is_empty() && delivered.ranges.is_empty());
+    let after = dev.volume.report();
+    assert_eq!(
+        (
+            after.header_mismatch - before.header_mismatch,
+            after.lookup_false_positives - before.lookup_false_positives,
+            after.chunk_mismatch - before.chunk_mismatch,
+        ),
+        (1, 1, 0)
+    );
+    assert_eq!(crate::failover::report::read_defects(&after), 1);
+    settle(&mut dev.volume, &dev.control);
+}
+
+/// The header, first-extent key and chunk mismatches of the volume's report, and its read defects.
+pub(super) fn counted(dev: &Device<'_, '_>) -> ((u64, u64, u64), u64) {
+    let report = dev.volume.report();
+    let mismatches = (
+        report.header_mismatch,
+        report.lookup_false_positives,
+        report.chunk_mismatch,
+    );
+    (mismatches, crate::failover::report::read_defects(&report))
+}
+
+/// Counted once or never, on one volume. A key read of a key nothing was published under, by each of the
+/// volume's two entries, is refused at its lookup and starts no read, and a read of the record as written
+/// completes: neither moves a mismatch count or the count of read defects. The record with one payload byte
+/// flipped ends `ChunkMismatch`, and a record of the object's own key and allocation word under another session
+/// ends `HeaderMismatch(Session)`: each failed read moves one mismatch count by one and the read defects by
+/// one, so the two failed reads count 2 and no read counts in two places.
+#[test]
+fn each_failed_read_counts_one_read_defect_and_a_miss_and_a_complete_read_count_none() {
+    fn read<'s>(dev: &mut Device<'s, '_>, lease: &ExtentLease<'s, TestPlatform>) -> ReadStatus {
+        let op = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+        drive(&mut dev.volume, &dev.control, op).status
+    }
+    let storage = wide(2, 8);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let payload = bytes(3000, 4);
+    let k = key(1);
+    let lease = published(&storage, &mut dev, &k, 0, &payload);
+    let locator = storage.live_pool().unwrap().records()[lease.id().slot_index()].locator();
+    let written = extent(&storage, &dev.control, locator);
+
+    let mut reader = storage.register().unwrap();
+    for entry in ENTRIES {
+        assert_eq!(
+            key_read(entry, &mut dev, &mut reader, &key(2)),
+            Some(KeyReadError::Lookup(LookupError::Missing)),
+            "{entry:?}"
+        );
+        assert_eq!(
+            counted(&dev),
+            ((0, 0, 0), 0),
+            "{entry:?}: a plain index miss"
+        );
+    }
+    assert_eq!(read(&mut dev, &lease), ReadStatus::Complete);
+    assert_eq!(counted(&dev), ((0, 0, 0), 0), "a complete read");
+
+    let mut flipped = written.clone();
+    let header = storage
+        .record
+        .layout(0, payload.len() as u32)
+        .header_bytes();
+    flipped[header + 5] ^= 0x10;
+    place(&storage, &dev.control, locator, &flipped);
+    assert_eq!(
+        read(&mut dev, &lease),
+        ReadStatus::ChunkMismatch { index: 0 }
+    );
+    assert_eq!(counted(&dev), ((0, 0, 1), 1), "a bad chunk");
+
+    let (session, other) = (dev.volume.session(), dev.volume.session() + 1);
+    let resealed = record_bytes(&storage, k, lease.id(), other, &[], &payload);
+    place(&storage, &dev.control, locator, &resealed);
+    assert_eq!(
+        read(&mut dev, &lease),
+        ReadStatus::HeaderMismatch(HeaderMismatch::Session {
+            expected: session,
+            found: other,
+        })
+    );
+    assert_eq!(counted(&dev), ((1, 0, 1), 2), "a same-key session failure");
     settle(&mut dev.volume, &dev.control);
 }
 
@@ -1369,7 +1530,8 @@ fn a_volume_dropped_before_quiescence_frees_nothing() {
                 (PoolKind::Maintenance, 0),
                 (PoolKind::PacketReceive, 0),
                 (PoolKind::PacketHeader, 0),
-                (PoolKind::Reservation, 0)
+                (PoolKind::Reservation, 0),
+                (PoolKind::ReceiveSmall, 0)
             ],
             "dropped {dropped}, closes {closes}"
         );
@@ -1395,6 +1557,21 @@ fn a_volume_dropped_before_quiescence_frees_nothing() {
                 "dropped {dropped}, closes {closes}: finalization stays blocked on the two slots"
             );
         }
+        let log = storage.platform.log();
+        let open = super::CloseBlockers {
+            held_slots: 2,
+            ..super::CloseBlockers::default()
+        };
+        assert_eq!(
+            storage.close_out(),
+            Err(super::CloseRefusal::Held(open)),
+            "dropped {dropped}, closes {closes}: the close ends on the two operations' slots"
+        );
+        assert_eq!(
+            (storage.mapped_bytes(), log.ranges(Op::Unmap).len()),
+            (log.live_bytes(), 0),
+            "dropped {dropped}, closes {closes}: the refused close keeps and counts every mapping"
+        );
     }
 }
 
@@ -1743,9 +1920,15 @@ fn a_prepared_key_read_serves_only_its_own_key_and_validates_afresh() {
         reader: &mut Registration<'s, TestPlatform>,
         context: super::prepare::PreparedLookup<'s, TestPlatform>,
     ) -> Result<super::volume_fixture::Delivered, KeyReadError> {
-        let op =
-            dev.volume
-                .read_key_prepared(reader, &context, RETRIES, &mut budget(), u64::MAX)?;
+        let op = dev.volume.read_key_prepared(
+            reader,
+            &context,
+            None,
+            RETRIES,
+            &mut budget(),
+            u64::MAX,
+            |_| true,
+        )?;
         Ok(drive(&mut dev.volume, &dev.control, op))
     }
 
@@ -1941,4 +2124,86 @@ fn a_lost_foreign_volume_refuses_publication_as_foreign() {
     assert_eq!(report(&storage, 0).visible, 0);
     assert!(candidates(&storage, &key(2)).is_empty());
     conserved_after_service(&storage, slot, FREE);
+}
+
+/// A joined command is at the device when a later poll's flush records the device's loss behind a refused submit, and the same poll takes the command's `Written` terminal. On the lost device the terminal completes no unit, so the fill's set fails as a device failure. Publication refuses the fill `Lost`: the shard's sequence and visible count stand, the key has no candidate, and a lookup of the key misses.
+#[test]
+fn a_written_terminal_taken_behind_a_flush_that_recorded_the_loss_leaves_the_fill_unpublished() {
+    let storage = super::owner_fixture::storage_joining(2 * IO_UNIT as u32);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let mut fill = reserve(&storage, &key(2), 0, 100).unwrap();
+    assert_eq!(
+        fill.receive(&mut dev.volume, &bytes(100, 2), &mut ample_io()),
+        Ok(100)
+    );
+    assert_eq!(
+        dev.volume.waiting_runs(),
+        1,
+        "premise: the fill's one segment waits in a run"
+    );
+    let mut out = Vec::with_capacity(8);
+    dev.volume.poll_storage(0, &mut out);
+    assert_eq!(
+        (
+            dev.volume.waiting_runs(),
+            dev.volume.report().writes_submitted
+        ),
+        (0, 1),
+        "premise: the joined command is at the device"
+    );
+    // Reserved before the loss, which withdraws readiness for later reservations.
+    let mut other = reserve(&storage, &key(3), 0, 100).unwrap();
+    assert_eq!(
+        other.receive(&mut dev.volume, &bytes(100, 3), &mut ample_io()),
+        Ok(100)
+    );
+    assert_eq!(dev.volume.waiting_runs(), 1, "premise: a second run waits");
+    dev.control.tick(64);
+    dev.control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::DeviceGone,
+        code: None,
+    });
+    out.clear();
+    dev.volume.poll_storage(0, &mut out);
+    let polled = dev.volume.report();
+    assert_eq!(
+        (
+            polled.writes_refused,
+            polled.writes_done,
+            polled.writes_failed
+        ),
+        (1, 0, 1),
+        "premise: one poll refused the second run's submit and took the joined command's Written terminal, which the lost device fails"
+    );
+    assert!(
+        dev.volume.is_lost(),
+        "premise: the refused submit recorded the loss"
+    );
+    let failed = fill.progress(&dev.volume);
+    assert!(
+        failed.failed && failed.completed_units == 0 && !fill.is_ready(&dev.volume),
+        "the terminal completed no unit on the lost device: {failed:?}"
+    );
+    let before = report(&storage, 0);
+    assert_eq!(
+        fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+            .err(),
+        Some(FillPublishError::Lost)
+    );
+    let after = report(&storage, 0);
+    assert_eq!(
+        (after.sequence, after.visible),
+        (before.sequence, 0),
+        "the refusal leaves the shard as it was"
+    );
+    assert!(candidates(&storage, &key(2)).is_empty());
+    let mut reader = storage.register().unwrap();
+    assert_eq!(
+        lookup(&mut reader, &key(2), RETRIES).err(),
+        Some(LookupError::Missing),
+        "a lookup of the key finds no object to serve"
+    );
+    drop(reader);
+    other.abort();
 }

@@ -3,8 +3,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use crate::storage::EngineBudget;
 use crate::storage::owner_fixture::{arena, storage};
+use crate::storage::{CacheVersion, EngineBudget};
 
 use super::datagram::PeerId;
 use super::fetch::Outcome;
@@ -12,10 +12,11 @@ use super::frame::{Header, Kind, Status};
 use super::geometry::FRAGMENT_LEN;
 use super::link::{Faults, network};
 use super::owner::{OwnerConfig, OwnerError};
-use super::owner_tests::{OWNER, PRINCIPALS, TestOwner, payload, pool};
+use super::owner_tests::{OWNER, PRINCIPALS, TestOwner, key, payload, pool};
 use super::put::PutConfig;
 use super::put_tests::{Scene, error, request, scene_with, send_all, start_owner, upload_at};
 use super::requests::GENERATION_LIMIT;
+use super::session::Caps;
 
 /// Saturation states an audited history reached.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -63,7 +64,7 @@ pub(super) fn audit(owner: &TestOwner<'_, '_, '_>, config: &OwnerConfig, reached
     let serve = owner.serve_report();
     let pressure = serve.refused_pressure;
     assert_eq!(
-        pressure.busy + pressure.peer + pressure.table,
+        pressure.busy + pressure.peer + pressure.table + pressure.reads,
         serve.refused_of(super::frame::Status::RequestPressure),
         "{serve:?}"
     );
@@ -82,6 +83,11 @@ pub(super) fn audit(owner: &TestOwner<'_, '_, '_>, config: &OwnerConfig, reached
         }
     }
     let census = owner.census();
+    assert_eq!(
+        owner.live_gets(),
+        census.live() - core.live,
+        "the serve core's GET count is the live records that are no PUT's"
+    );
     if census.live() + census.retired == config.request_slots {
         seen.full_table = true;
         assert!(
@@ -99,12 +105,12 @@ pub(super) fn audited(scene: &mut Scene<'_, '_>, config: OwnerConfig) -> Rc<Cell
     reached
 }
 
-fn started(config: OwnerConfig) -> Result<(), (OwnerError, bool)> {
+pub(super) fn started(config: OwnerConfig) -> Result<(), (OwnerError, bool)> {
     let storage = storage(8);
     let buffers = arena(8);
     let receive = pool();
-    let (_a, first, _net_a) = network(64, 8384, 94, [Faults::default(); 2]);
-    let (_b, second, _net_b) = network(64, 8384, 95, [Faults::default(); 2]);
+    let (_a, first, _net_a) = network(64, 8400, 94, [Faults::default(); 2]);
+    let (_b, second, _net_b) = network(64, 8400, 95, [Faults::default(); 2]);
     match start_owner(
         &storage,
         &buffers,
@@ -182,6 +188,10 @@ fn start_refuses_every_reserve_that_leaves_puts_too_few_slots_and_admits_each_ex
         );
     }
     let one_record_share = OwnerConfig {
+        caps: Caps {
+            slots: 1,
+            ..OWNER.caps
+        },
         peer_requests: 1,
         ..reserving(1, 1, 2, 1)
     };
@@ -197,7 +207,12 @@ fn start_refuses_every_reserve_that_leaves_puts_too_few_slots_and_admits_each_ex
     );
 }
 
+/// Each peer has a one-record share across two request slots. The session slot cap limits each session to wire slot 0.
 const ZERO_PEER_CAP: OwnerConfig = OwnerConfig {
+    caps: Caps {
+        slots: 1,
+        ..OWNER.caps
+    },
     request_slots: 2,
     peer_requests: 1,
     get_reserve: 1,
@@ -223,8 +238,8 @@ fn negative_control_a_peer_put_cap_of_one_starts_a_begin_the_zero_cap_refuses() 
     zero_peer_cap(OWNER);
 }
 
-/// Runs the owner under `run`, audits every turn against `run` with a zero per-peer PUT cap, and sends each peer a
-/// fresh BEGIN, which must be refused under request pressure, and then a GET it serves.
+/// Runs the owner under `run` and audits every turn against `run` with a zero per-peer PUT cap. The owner must refuse
+/// each peer's fresh BEGIN under request pressure and then serve that peer's GET. Both requests name wire slot 0.
 fn zero_peer_cap(run: OwnerConfig) {
     let judged = OwnerConfig {
         put: PutConfig {
@@ -236,9 +251,17 @@ fn zero_peer_cap(run: OwnerConfig) {
     scene_with(run, &PRINCIPALS, |mut scene| {
         let reached = audited(&mut scene, judged);
         for peer in [0, 1] {
-            // The refused BEGIN settles its wire identity, so it takes a slot
-            // the client's GET below leaves alone.
-            let begin = scene.frame(peer, Kind::PutBegin, request(3, 1), 5, |_| {});
+            // The template GET is local to the client. Retiring it frees wire slot 0 for the client's generation-1 GET.
+            let template = scene.template_id(peer);
+            scene.clients[peer].cancel(template);
+            scene.clients[peer].poll(scene.turn * 100);
+            scene.nets[peer].borrow_mut().clear(1);
+            assert!(
+                scene.clients[peer].retire(template),
+                "premise: peer {peer}'s template GET retired"
+            );
+            // The refused BEGIN settles generation 0 of the slot, below the generation of the client's GET.
+            let begin = scene.frame(peer, Kind::PutBegin, request(0, 0), 5, |_| {});
             assert_eq!(
                 error(&scene.one(peer, &begin)),
                 Some(Status::RequestPressure),
@@ -261,7 +284,7 @@ fn saturated_put_caps_with_a_timed_out_draining_put_leave_each_peer_a_get_inside
     scene_with(OWNER, &PRINCIPALS, |mut scene| {
         let reached = audited(&mut scene, OWNER);
         let object = payload(2 * FRAGMENT_LEN as usize, 61);
-        let (at, serial) = upload_at(&mut scene, request(3, 1), &object, 30);
+        let (at, serial) = upload_at(&mut scene, request(0, 1), &object, 30);
         let writes = send_all(&mut scene, at, serial, &object, 0..2);
         for &token in &writes {
             scene.control.hold(token);
@@ -276,10 +299,11 @@ fn saturated_put_caps_with_a_timed_out_draining_put_leave_each_peer_a_get_inside
             "the timed-out upload drains its held writes"
         );
         scene.replies(1);
-        scene.begin(0, request(3, 1), 6);
+        scene.begin(0, request(0, 1), 6);
         assert_eq!(scene.owner.put_report().live_peak, 2);
         for peer in [0, 1] {
-            let begin = scene.frame(peer, Kind::PutBegin, request(2, 1), 7, |_| {});
+            // Each refused BEGIN settles generation 0 of wire slot 1, below the generation of the peer's GET there.
+            let begin = scene.frame(peer, Kind::PutBegin, request(1, 0), 7, |_| {});
             assert_eq!(
                 error(&scene.one(peer, &begin)),
                 Some(Status::RequestPressure),
@@ -304,7 +328,7 @@ fn saturated_put_caps_with_a_timed_out_draining_put_leave_each_peer_a_get_inside
             "the timed-out upload released at its writes' end"
         );
         scene.refresh(1);
-        scene.begin(1, request(3, 2), 8);
+        scene.begin(1, request(0, 2), 8);
         let seen = reached.get();
         assert!(
             seen.put_cap && seen.peer_put_cap && seen.full_share,
@@ -327,10 +351,10 @@ fn gets_beside_saturated_puts(retired: bool) -> (u32, Vec<Status>, u32, Reached)
             assert_eq!(scene.owner.census().retired, 1);
             scene.refresh(0);
         }
-        scene.begin(0, request(3, 1), 5);
-        scene.begin(1, request(3, 1), 6);
+        scene.begin(0, request(0, 1), 5);
+        scene.begin(1, request(0, 1), 6);
         let gets: [(usize, Header); 2] =
-            [1, 0].map(|peer| (peer, scene.get(peer, request(2, 1), 1)));
+            [1, 0].map(|peer| (peer, scene.get(peer, request(1, 2), 1)));
         for (peer, get) in &gets {
             scene.inject(*peer, get);
             scene.polls(2);
@@ -339,7 +363,7 @@ fn gets_beside_saturated_puts(retired: bool) -> (u32, Vec<Status>, u32, Reached)
         let refused = scene
             .sent(0)
             .iter()
-            .filter(|header| header.kind == Kind::Error && header.request == request(2, 1))
+            .filter(|header| header.kind == Kind::Error && header.request == request(1, 2))
             .filter_map(|header| Status::from_wire(header.status))
             .collect();
         let puts = scene.owner.put_occupancy().live;
@@ -391,7 +415,7 @@ fn a_release_the_namespace_refuses_keeps_the_put_charge() {
     scene_with(OWNER, &PRINCIPALS, |mut scene| {
         let reached = audited(&mut scene, OWNER);
         let object = payload(2 * FRAGMENT_LEN as usize, 81);
-        let (at, serial) = upload_at(&mut scene, request(3, 1), &object, 60_000);
+        let (at, serial) = upload_at(&mut scene, request(1, 1), &object, 60_000);
         let writes = send_all(&mut scene, at, serial, &object, 0..2);
         for &token in &writes {
             scene.control.hold(token);
@@ -418,5 +442,144 @@ fn a_release_the_namespace_refuses_keeps_the_put_charge() {
             "the refused release keeps the record and its charge"
         );
         assert!(reached.get().peer_put_cap);
+    });
+}
+
+#[test]
+fn start_refuses_a_put_reserve_that_leaves_a_peer_s_gets_fewer_places_than_their_reserve() {
+    let reserving = |peer_put_reserve| OwnerConfig {
+        peer_put_reserve,
+        ..OWNER
+    };
+    assert_eq!((OWNER.peer_requests, OWNER.peer_get_reserve), (2, 1));
+    assert_eq!(started(reserving(1)), Ok(()), "one GET place stays");
+    for past in [2, 3, u32::MAX] {
+        assert_eq!(
+            started(reserving(past)),
+            Err((OwnerError::GetReserve, true)),
+            "a PUT reserve of {past}"
+        );
+    }
+}
+
+#[test]
+fn a_peer_s_gets_stop_at_their_places_and_its_begin_takes_the_reserved_slot() {
+    let config = OwnerConfig {
+        caps: Caps {
+            slots: 3,
+            ..OWNER.caps
+        },
+        request_slots: 6,
+        peer_requests: 3,
+        peer_put_reserve: 1,
+        ..OWNER
+    };
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        let live = |scene: &Scene<'_, '_>| {
+            let census = scene.owner.peer_census(PeerId(1));
+            census.active + census.draining
+        };
+        let mut reads = Vec::new();
+        for slot in [0, 1] {
+            let get = scene.get(1, request(slot, 1), 1);
+            scene.inject(1, &get);
+            scene.polls(1);
+            let read = crate::storage::owner_fixture::last_read(&scene.control).expect("a read");
+            scene.control.hold(read);
+            reads.push(read);
+        }
+        let third = scene.get(1, request(2, 1), 1);
+        scene.inject(1, &third);
+        scene.polls(2);
+        let errors: Vec<_> = (scene.sent(1).iter())
+            .filter(|reply| reply.kind == Kind::Error && reply.request == third.request)
+            .filter_map(|reply| Status::from_wire(reply.status))
+            .collect();
+        let refused = scene.owner.serve_report().refused_pressure;
+        assert_eq!(
+            (
+                live(&scene),
+                refused.peer,
+                refused.busy + refused.table + refused.reads,
+                errors
+            ),
+            (2, 1, 0, vec![Status::RequestPressure]),
+            "the third GET is refused at the peer's two GET places while a slot of its share is free"
+        );
+        scene.begin(1, request(2, 2), 5);
+        let put = scene.owner.put_report();
+        assert_eq!(
+            (
+                live(&scene),
+                scene.owner.put_occupancy().records[1],
+                put.begun,
+                put.refused_namespace
+            ),
+            (3, 1, 1, 0),
+            "the peer's BEGIN takes the slot its GETs left"
+        );
+        for read in reads {
+            scene.control.release(read);
+        }
+        scene.turns(20);
+    });
+}
+
+#[test]
+fn a_get_that_ended_keeps_its_place_until_the_link_returns_its_buffers() {
+    use super::link::TxRelease;
+    let config = OwnerConfig {
+        caps: Caps {
+            slots: 3,
+            ..OWNER.caps
+        },
+        request_slots: 6,
+        peer_requests: 3,
+        peer_put_reserve: 1,
+        ..OWNER
+    };
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        let object = (Some(Outcome::Complete), payload(1000, 1));
+        scene.nets[1]
+            .borrow_mut()
+            .set_tx_release(TxRelease::Withheld);
+        for _ in 0..2 {
+            assert_eq!(scene.read(1, 1, 0), object);
+        }
+        let census = scene.owner.peer_census(PeerId(1));
+        assert_eq!(
+            (census.active, census.draining),
+            (0, 2),
+            "premise: both GETs ended and their records wait for the link's returns"
+        );
+        let pressure = Outcome::Pressure(Status::RequestPressure);
+        assert_eq!(
+            scene.read(1, 1, 0).0,
+            Some(pressure),
+            "a third GET finds both GET places held"
+        );
+        assert_eq!(scene.owner.serve_report().refused_pressure.peer, 1);
+        let now = scene.turn * 100;
+        let begun = scene.clients[1].put(key(5), CacheVersion(0), now, 30_000_000);
+        begun.expect("the client starts a PUT beside its ended GETs");
+        let _ = scene.clients[1].poll(now);
+        scene.turns(2);
+        let put = scene.owner.put_report();
+        assert_eq!(
+            (
+                scene.owner.put_occupancy().records[1],
+                put.begun,
+                put.refused_namespace
+            ),
+            (1, 1, 0),
+            "a BEGIN beside the two ended GETs takes the reserved slot"
+        );
+        scene.nets[1].borrow_mut().release_tx();
+        scene.turns(4);
+        assert_eq!(
+            scene.read(1, 1, 0),
+            object,
+            "the returned buffers free the places"
+        );
     });
 }

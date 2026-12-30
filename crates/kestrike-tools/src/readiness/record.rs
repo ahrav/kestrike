@@ -410,7 +410,7 @@ pub const GAMEDAY_PREREQUISITES: [(&str, u64); 14] = [
     ("GD-10", 6),
     ("GD-11", 4),
     ("GD-12", 9),
-    ("GD-13", 11),
+    ("GD-13", 12),
     ("GD-14", 4),
 ];
 
@@ -680,7 +680,12 @@ pub fn casefold(text: &Text) -> Text {
 /// Handles compare under the recorded Unicode 13.0.0 folding, so a code point assigned later keeps
 /// itself on both sides.
 pub fn same_person(a: &Text, b: &Text) -> bool {
-    casefold(&a.strip()) == casefold(&b.strip())
+    let handle = |text: &Text| {
+        let folded = casefold(&text.strip());
+        let mention = usize::from(folded.starts_with(&Text::from("@")));
+        Text::from_code_points(folded.code_points().skip(mention))
+    };
+    handle(a) == handle(b)
 }
 
 /// The inputs a readiness check reads beside the record. [`check_pins`] holds `files` to the record's

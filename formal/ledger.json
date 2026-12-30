@@ -1,0 +1,101 @@
+{
+  "schema": 1,
+  "system": "kestrike",
+  "targets": [
+    {
+      "id": "d-closed-release-model",
+      "title": "The suffix model with a close of admission",
+      "paths": [
+        "quint/suffix.qnt"
+      ],
+      "backend": "quint",
+      "kind": "model",
+      "artifact": "quint",
+      "selector": {
+        "file": "suffix.qnt",
+        "main": "suffixClosed",
+        "max-steps": "12",
+        "witness": "neverClosedReleaseRecovered"
+      },
+      "bounds": "class bounded check; suffixClosed binds BOUND = 12 and UNCERTIFIED = 4 over two keys, two payload units and a delta region of four blocks, within 12 steps",
+      "hypotheses": [],
+      "rationale": "The outcome needs a release, a claim, a crash and a recovery across two tenures, and the suffix model holds the release rule and the recovery."
+    }
+  ],
+  "hypotheses": [],
+  "properties": [],
+  "uncovered": [
+    {
+      "item": "d-answered-closed-release-then-claim-then-crash",
+      "why": "The question of the hypothesis d-closed-release-then-claim-then-crash is answered, and the hypothesis left this file: the history is not reachable. It ends at its fourth step, the reservation that commits on the returned extent. Service returns a slot whose removal is not durable only when it reads admission closed under the pool gate (reusable in crates/kestrike/src/storage/recovery/durable.rs, called by Walk::visit in crates/kestrike/src/storage/release.rs). A one-extent claim reads that cutoff again under the same gate, and nothing reopens it. A placement of a promised object reads no cutoff and can take the extent, but its fill is refused at the shard hold ahead of every device write. Held by the repository's workspace lane, class simulation result over the simulated device and the store double, crash and warm load included: records return-under-closed-admission-recovers-intact and placement-behind-a-close-writes-no-returned-unit, and beside them the test storage::volume::warm::suffix_sim_tests::a_reservation_paused_ahead_of_its_gate_try_takes_no_extent_that_a_closed_service_returned, which rejects a claim that judges a cutoff sample taken ahead of the gate. The refusal at the shard hold is held apart from these by the record fill-cutoff-refusal-takes-no-credit-and-names-no-place, class unit-test result on test builds, one thread, one tenure, no device. The entry d-standing-suffix-closed-admission-model names the model that holds the closed return and the claim. No loom kernel holds the closed return."
+    },
+    {
+      "item": "d-answered-stale-payload-attempt-lands-on-reused-unit",
+      "why": "The question of the hypothesis d-stale-payload-attempt-lands-on-reused-unit is answered, and the hypothesis left this file: the history is not reachable as written. A write right in the slot's count keeps the unit from returning until the command's terminal, and a landing behind a command's posted success breaks the premise COMPLETED-LANDS-NO-LATER of docs/storage-assumptions.md, and not d-premise-end, which speaks of the change of tenure. If the device breaks that premise, the read refuses: a landed header by the identity check, and a landed payload by the chunk's crc32c, apart from a collision of that checksum. The later fill is then lost, and no byte of the earlier attempt is returned as its content. Held by the repository's workspace lane, class simulation result over the simulated device: records held-write-extent-refuses-reservation and stale-attempt-on-a-reused-extent-serves-no-byte, and beside them the tests storage::volume::write_tests::a_stale_payload_attempt_on_an_extent_reused_under_its_key_ends_the_read_at_the_first_chunk_it_landed_on and storage::sequence_write_tests::a_stale_header_landed_on_a_later_extent_ends_the_read_behind_the_extents_ahead_of_it. The entry d-standing-suffix-stale-attempt-reused-unit-model names the model that holds the write right, the read and the recovery at a reused unit."
+    },
+    {
+      "item": "d-premise-end",
+      "why": "END is a premise about the whole start sequence, and no longer about the volume's reservation service alone: at the fencing boundary every attempt of an earlier tenure has ended, by the step of that start's road. At a restart that step is the disable of the controller in the start's connect; at a takeover of a lost host, the detach and two complete listings; at a planned transfer, the other host's preempt, until the outgoing owner waits. A preempt of the own key was measured not to end open writes on io2. No backend can establish a property of the device. It stands as an external assumption."
+    },
+    {
+      "item": "d-standing-buffer-obligation-sets-verified",
+      "why": "Held by the repository's verus lane, class proven, every input that meets the requires clauses of the decision contracts the record names; the proof judges each decision alone, against the legality table of verification/verus/src/model.rs, which the Verus inventory lists as trusted beside the pool's custody shells, its record cells and the two items on what a device reads and writes while a hold lives, and the pool-wide free-stack and conservation invariants stay with the test nic_tests::seeded_histories_conserve_every_partition. The pool's listed effect sites apply the decisions outside the proof; pool-wide conservation stays with the seeded history. Verus is verify-only in the formal binary. Record buffer-obligation-sets-verified, cited under excluded of verification/checkpoint-recovery/ledger.json."
+    },
+    {
+      "item": "d-standing-command-table-custody-decisions-verified",
+      "why": "Held by the repository's verus lane, class proven, every input that meets the requires clauses of the decision contracts the record names; the proof judges each decision alone, against the record and admission states the contracts name. The command table's listed effect sites are excluded; the Disk contract I2, I6 and I10 is trusted. Verus is verify-only in the formal binary. Record command-table-custody-decisions-verified, cited under excluded of verification/checkpoint-recovery/ledger.json."
+    },
+    {
+      "item": "d-standing-durable-prefix-release-orders-persistence-before-reuse",
+      "why": "Held by the repository's loom lane, class bounded check, one kernel over the production advance and reusable at preemption bound 4, admission open, with the writer, the block's persistence, the extent's return and service with its load as stand-ins inside the kernel. loom is no backend of the formal binary. Record durable-prefix-release-orders-persistence-before-reuse, cited under excluded of verification/checkpoint-recovery/ledger.json."
+    },
+    {
+      "item": "d-standing-extent-placement-model",
+      "why": "Held by the repository's quint lane, class bounded check, quint/extent.qnt at BOUND = 15: eight units, an index of two runs, with each directed run at its recipe's length; the check holds for the model alone: the model is written by hand, and the workspace lane's replay of its 10 committed traces, 178 steps in all, links it to the code on those traces and on no other schedule; the replay's one further case of 14 steps is the committed trace fullIndexDrop with four states appended in the test, which no run of the model wrote. A second check by the formal binary is out of scope. Records extent-placement-model and extent-trace-correspondence, cited under excluded of verification/checkpoint-recovery/ledger.json."
+    },
+    {
+      "item": "d-standing-extent-plan-decisions-and-owner-map-verified",
+      "why": "Held by the repository's verus lane, class proven, every input that meets the requires clauses of the items the record names, over the ghost unit map and record table, with at most one contiguous extent per slot; the claim requires an empty slot record and an already free input range; the proofs judge the contracts alone: that the claim installs the reserved locator on its own slot's record and that the table release reads its own slot's record stay with the audited effect-site rows and the seeded gate-held reserve history, and that the slot record's locator, written by the claim or by a restored install, names the owner's extent is the rightful-locator item that the Verus inventory lists as trusted at the commit that adds this item. Verus is verify-only in the formal binary. Record extent-plan-decisions-and-owner-map-verified, cited under excluded of verification/checkpoint-recovery/ledger.json."
+    },
+    {
+      "item": "d-standing-grace-reader-protection-model",
+      "why": "Held by the repository's quint lane, class bounded check, quint/grace.qnt at BOUND = 10: two readers, two records, with each directed run at its recipe's length; the check holds for the model alone, in the order of whole calls, and the memory orderings inside a call are outside it: the model is written by hand, and the workspace lane's replay of its 13 committed traces, 165 steps in all, links it to the code on those traces and on no other schedule. A second check by the formal binary is out of scope. Records grace-reader-protection-model and grace-trace-correspondence, cited under excluded of verification/checkpoint-recovery/ledger.json."
+    },
+    {
+      "item": "d-standing-grace-sc-points-protect-pinned-reader",
+      "why": "Held by the repository's loom lane, class bounded check, the record's kernels within the preemption bounds the module sets, 3 for the grace kernel and 2 for the reused-registration, collector and terminal-band kernels, over the module's own substitutions: loom atomics for the index entry, the slot's record and the claimed bound, the kernels' service, the collectors' gate as a loom mutex, the terminal band's words, service and allocation, and the strength Model for the production Sequential. loom is no backend of the formal binary. Record grace-sc-points-protect-pinned-reader, cited under excluded of verification/checkpoint-recovery/ledger.json."
+    },
+    {
+      "item": "d-standing-mc-cas-result-reclamation",
+      "why": "Held by the repository's loom lane, class bounded check, the record's kernels within the preemption bounds the module sets, 3 for the grace kernel and 2 for the handoff kernel, over the module's own substitutions: loom atomics for the index entry, the slot's record and the claimed bound, the kernels' service and reclaimers, and the strength Model for the production Sequential. loom is no backend of the formal binary. Record mc-cas-result-reclamation, cited under excluded of verification/checkpoint-recovery/ledger.json."
+    },
+    {
+      "item": "d-standing-persisted-prefix-advances-only-over-gapless-completions-verified",
+      "why": "Held by the repository's verus lane, class proven, every input of durable::advance with a prefix below u64::MAX, which its requires clause admits; the proof judges the contract alone, and the rule that every persisted block is the next one is the suffix log's UNIQUE-BLOCK; the gapless run starts at the writer's starting LSN; the durable-prefix reading assumes that the supplied LSN's block persisted. The suffix delta writer is an excluded effect site: the log advances the durable prefix only through `advance`, and the tick stores that prefix with release. Verus is verify-only in the formal binary. Record persisted-prefix-advances-only-over-gapless-completions-verified, cited under excluded of verification/checkpoint-recovery/ledger.json."
+    },
+    {
+      "item": "d-standing-pool-custody-model",
+      "why": "Held by the repository's quint lane, class bounded check, quint/pool.qnt at BOUND = 11: two buffers, incarnations 0 to 3, two device references a buffer, with each directed run at its recipe's length; the check holds for the model alone: the model is written by hand, and the workspace lane's replay of its 12 committed traces, 147 steps in all, links it to the code on those traces and on no other schedule. A second check by the formal binary is out of scope. Records pool-custody-model and pool-trace-correspondence, cited under excluded of verification/checkpoint-recovery/ledger.json."
+    },
+    {
+      "item": "d-standing-preserve-barrier-gated-reuse-model",
+      "why": "Held by the repository's quint lane, class bounded check, quint/preserve.qnt at BOUND = 9: two keys, three payload units, three checkpoint slots, a journal of two blocks, with its two damage cases at BOUND = 8 and each run at its recipe's length; the model frees a quarantined unit inside a tenure only at its barrier, while the code runs no in-tenure barrier; the entry d-answered-stale-payload-attempt-lands-on-reused-unit states that case; the model quarantines the row units of every slot that a Publish's settling acknowledgment drops from the possibly named set, and of no slot that leaves the set at a recovery or a fallback, while the code leaves free the slot named at the tenure's start when it leaves the set, since no attempt of that tenure reached it; the record's entry of excluded names these two differences beside the difference in the reuse of journal blocks, the fence's two further premises, the durable lineage registrant set and the all-registrant refinement, and the case of the entry d-answered-closed-release-then-claim-then-crash. A second check by the formal binary is out of scope. Record preserve-barrier-gated-reuse-model, cited under excluded of verification/checkpoint-recovery/ledger.json."
+    },
+    {
+      "item": "d-standing-reclaim-slot-reuse-model",
+      "why": "Held by the repository's quint lane, class bounded check, quint/reclaim.qnt at BOUND = 11: two readers, two lease rights, with each directed run at its recipe's length; the check holds for the model alone, in the order of whole calls, and the memory orderings inside an operation are outside it: the model is written by hand, and the workspace lane's replay of its 11 committed traces, 156 steps in all, links it to the code on those traces and on no other schedule. A second check by the formal binary is out of scope. Records reclaim-slot-reuse-model and reclaim-trace-correspondence, cited under excluded of verification/checkpoint-recovery/ledger.json."
+    },
+    {
+      "item": "d-standing-reuse-needs-no-refs-and-a-durable-retire-verified",
+      "why": "Held by the repository's verus lane, class proven, every input of durable::reusable, and every input of durable::position with an LSN at or below LSN_LIMIT, which its requires clause admits; the proof judges the contracts alone, and the call of reusable in Walk::visit stays with the workspace reuse tests. `reusable` admits a retired slot only at zero rights. With admission open it admits `NO_RECORD` at any prefix; otherwise the position must not be `UNSTAGED` and its block LSN must be below the prefix it is given, which slot service takes as the lower of the durable prefix and the certified end. With admission closed it admits any position at zero rights. Admission by this predicate does not itself return the slot. The case of the entry d-answered-closed-release-then-claim-then-crash starts from a return under closed admission. Verus is verify-only in the formal binary. Record reuse-needs-no-refs-and-a-durable-retire-verified, cited under excluded of verification/checkpoint-recovery/ledger.json."
+    },
+    {
+      "item": "d-standing-suffix-closed-admission-model",
+      "why": "Held by the repository's quint lane, class bounded check, the module suffixClosed of quint/suffix.qnt at BOUND = 12 steps from the initial state and UNCERTIFIED = 4: two keys, two payload units, a delta region of four blocks and every action of the suffix model's free scheduler. It speaks of a unit released after admission closed, while the durable prefix does not cover the block that records its entry's removal, or behind the close's drain, which records none. Three properties hold, one for each later reading of the close: no claim of one extent takes such a unit (ClosedReturnUntaken), no claim and no placement gets its writable grant (ClosedReturnUngranted), and no later fill of the tenure writes it (ClosedReleaseUnclaimed). A fourth holds the entries that the drain took out: the first drain bars every later capture, and a recovery loads each such entry whose INSERT was sealed, apart from the losses that the suffix model admits (DrainedEntryRetained). A claim that samples the close ahead of the pool's gate and does not read it again breaks the first, and a placement whose grant reads no close breaks the second. Neither fault writes the unit, since the readings behind it refuse, which a search of each weakened model shows to 10 steps; the control of the write leaves out both later readings, and a capture that starts behind the drain breaks the fourth. The check holds for the model alone: the model is written by hand, and no trace links it to the code; the close and each reading of it are single steps, and slot service samples the durable prefix and the close and returns a unit in one, so the memory orderings are outside it; one claim runs at a time, gives its unit back as it ends and publishes no entry, and it meets no budget, no busy gate and no reserve; slot rights, leases, grace and the planned exit's actions are absent. A second check by the formal binary is out of scope. Record suffix-closed-admission-model of verification/obligations.json."
+    },
+    {
+      "item": "d-standing-suffix-stale-attempt-reused-unit-model",
+      "why": "Held by the repository's quint lane, class bounded check, the module suffixAttempt of quint/attempt.qnt over the suffix model at UNCERTIFIED = 4: two keys, two payload units, one filling tenure and one recovery, 18 steps from the initial state, and 14 steps behind a root of 11 that frees the unit of an entry removed by a durable REMOVE. Three properties answer the question. ReturnMeetsNoRight: slot service passes no unit to the return while the allocation that held it counts a write right. FreeHoldsNoCommand: no unit is free while a command on it is outstanding, the unit of a fill that ended without an entry included. StaleAttemptServesNoHit: a read hands off the bytes that the entry's own fill wrote or nothing, in the filling tenure and in the one that recovered the entry; a recovery installs an entry from its record and reads no payload, so it can install one whose unit holds an earlier attempt's bytes, and the read refuses it. Each control but one leaves one rule out: a visit of slot service that asks for no write right stops at the return's own check and breaks the first property, a right that ends at the first of two terminals passes both checks and breaks the second, and a read with no checksum question, a read whose identity question asks the key alone and a hand-off that reads the unit again break the third. The control with two rules left out, the visit's check and the return's, breaks the second; the check holds for the model alone: the model is written by hand, and no trace links it to the code; that a completed write never lands again stays the premise d-premise-end, and the third property holds in the runs that break it; that two fills' bytes have two checksums is a premise of the model, and the entry that a stale landing hits is lost; one fill is open at a time, the read is one full buffer with a well-formed header and one chunk, and failed terminals, refused submissions, joined commands, leases, replacements, split records, capture passes, certification and block damage are absent. A second check by the formal binary is out of scope. Record suffix-stale-attempt-reused-unit-model of verification/obligations.json."
+    }
+  ]
+}

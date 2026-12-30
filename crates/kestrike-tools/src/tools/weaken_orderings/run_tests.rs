@@ -12,6 +12,7 @@ use super::{
     report_through, rows, selected_from, settled,
 };
 use crate::json::{self, Text, Value};
+use crate::measurement_frame::test_support::shell_word;
 use crate::orderings::check::{CATALOG, Models};
 use crate::paths::Outside;
 use crate::paths::tests::{Scratch, names_in};
@@ -40,10 +41,10 @@ fn test_of(argv: &[OsString]) -> String {
 
 fn passing(log: &Path, test: &str) -> String {
     format!(
-        "echo '{test}' >> '{}'; echo '   Compiling kestrike v0.1.0 (copy)'; echo 'running 1 test'; \
+        "echo '{test}' >> {}; echo '   Compiling kestrike v0.1.0 (copy)'; echo 'running 1 test'; \
          echo 'test {test} ... ok'; echo; \
          echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out'",
-        log.display()
+        shell_word(log)
     )
 }
 
@@ -143,10 +144,11 @@ fn restore(
         }
     });
     let script = format!(
-        "echo '{test}' >> '{}'; trap 'touch {}; exit 143' TERM; touch {}; sleep 60 & wait",
-        log.display(),
-        at.join("stopped").display(),
-        at.join("sleeping").display()
+        "echo '{test}' >> {}; stopped={}; trap 'touch \"$stopped\"; exit 143' TERM; touch {}; \
+         sleep 60 & wait",
+        shell_word(&log),
+        shell_word(at.join("stopped")),
+        shell_word(at.join("sleeping"))
     );
     let ran = execute(
         launch,
@@ -1418,6 +1420,47 @@ fn a_declaration_that_can_be_read_once_is_prepared_from_the_text_the_check_read(
     }
     let kept = recorded(&checked.1, GENMC).expect("recorded");
     assert_eq!(kept.text.as_bytes(), committed);
+}
+
+/// The check of the run's copy refuses a FIFO with no writer in the place of the crate's `mod.rs`, by its
+/// path. Behind `LIMIT`, which stands above the time of a check of a whole copy, the case opens the FIFO for
+/// writing until the check has ended, so a reader that waits gets the end of the file and the case fails.
+#[test]
+fn a_special_file_in_the_place_of_the_copy_s_module_root_is_refused_by_the_copy_s_check() {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    const LIMIT: Duration = Duration::from_secs(300);
+    const ROOT: &str = "crates/kestrike/src/mod.rs";
+    let scratch = Scratch::new("weaken-special-copy");
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let runner = accepted(&scratch, &launch);
+    let path = runner.copy.join(ROOT);
+    fs::remove_file(&path).expect("removed");
+    crate::orderings::sources::tests::fifo(&path);
+    let (running, ended) = channel::<()>();
+    let opener = std::thread::spawn(move || {
+        let mut wait = LIMIT;
+        while ended.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
+            wait = Duration::from_millis(100);
+            let mut writer = fs::OpenOptions::new();
+            let _ = writer
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&path);
+        }
+    });
+    let found = checked_catalog(&|path| runner.source(path), &runner.copy);
+    drop(running);
+    opener.join().expect("the opener ends");
+    match found {
+        Err(Halt::Stop { code: 2, reason }) => {
+            let refused = format!("{ROOT} cannot be read to classify");
+            assert!(reason.to_string().contains(&refused), "{reason}");
+        }
+        Err(other) => panic!("a refusal of exit 2, not {other:?}"),
+        Ok(_) => panic!("the check refuses the copy"),
+    }
 }
 
 /// `refusal` is the reason of the refusal of exit 2 that the run's steps behind the check `checked`

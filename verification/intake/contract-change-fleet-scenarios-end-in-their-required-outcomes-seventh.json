@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-scenarios-end-in-their-required-outcomes-seventh",
+  "kind": "contract-change",
+  "changed": "One count of the invariant of fleet-scenarios-end-in-their-required-outcomes in verification/obligations.json: the reached-situations line counts 113 required situations where it counted 116. Behind the takeover fence the zone-paused entry's run reaches six situations, az-down, withdrawn, paused-owner-attaches-fenced and its three return witnesses, where it reached nine: the fenced owner's attach ends at the fence and no leftover entry stands under the zone hold, so the entry requires paused-owner-attaches-fenced, which no other entry required, and no longer requires ends-under-zone-hold, leftover-entries-ended, leftover-instances-detached and leftover-pairs-dropped, which no other catalog entry requires. The catalog's 124 entries, 119 of them legal, and its 1984 member lines, 1904 of them legal, are unchanged by the fence. The directed standby-loss tests keep their checks of those four. The fleet-scenarios row of scripts/test-inventory.json and its selector sample follow in the same change.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-scenarios-end-in-their-required-outcomes",
+    "reason": "The record's rule is unchanged: every legal run ends with credit pass and every member line is judged by the row's table, and the reached-situations line names each situation a catalog entry requires. The count follows the catalog's required situations, which the fenced zone-paused run moves."
+  }
+}

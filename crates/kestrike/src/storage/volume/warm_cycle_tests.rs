@@ -66,7 +66,7 @@ use super::super::super::volume_fixture::{
     MEDIA, ample_io, close_and_release, device_byte, fenced, record_bytes,
 };
 #[cfg(test)]
-use super::super::super::volume_fixture::{attach_under, step};
+use super::super::super::volume_fixture::{attach_granted, step};
 #[cfg(test)]
 use super::super::super::{BufferArena, ExtentLease, ReadStatus, Storage};
 use super::super::super::{Disk, ReadEvent, ServingAuthority, Volume};
@@ -380,7 +380,8 @@ pub(crate) fn before<'a, R: Rig<'a>>(rig: &mut R, authority: ServingAuthority) -
             done,
             UnitDone::Written {
                 slot: stage.slot(),
-                unit
+                unit,
+                count: 1
             }
         );
     }
@@ -464,7 +465,7 @@ pub(crate) fn after<'a, R: Rig<'a>>(
         reserved: 0,
         overlapping: 0,
         first_hit: None,
-        omitted: warm.omitted,
+        omitted: warm.omitted.saturating_add(warm.expired),
         installed: warm.installed,
         session,
         checkpoint_session: captured.named.session,
@@ -494,6 +495,7 @@ pub(crate) fn after<'a, R: Rig<'a>>(
             Err(other) => panic!("object {n}: {other:?}"),
         }
     }
+    storage.readiness.opened();
     let mut reservations = Vec::new();
     loop {
         match storage.reserve(Some(0), Some(100), &mut WorkBudget::new(1 << 20)) {
@@ -860,6 +862,7 @@ pub(crate) struct Simulated<'a> {
     control: Option<SimControl>,
     fault: Fault,
     damage: Option<Damage>,
+    grant: u32,
 }
 
 #[cfg(test)]
@@ -871,6 +874,7 @@ impl<'a> Simulated<'a> {
             control: None,
             fault,
             damage: None,
+            grant: BUFFER,
         }
     }
 }
@@ -886,8 +890,15 @@ impl<'a> Rig<'a> for Simulated<'a> {
         storage: &'s Storage<TestPlatform>,
         authority: ServingAuthority,
     ) -> RigVolume<'s, 'a, Self::Disk> {
-        let (volume, control) =
-            attach_under(storage, self.arena, &self.media, authority).expect("attach");
+        let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
+        let (volume, control) = attach_granted(
+            storage,
+            self.arena,
+            &self.media,
+            (authority, clock),
+            self.grant,
+        )
+        .expect("attach");
         self.control = Some(control);
         volume
     }
@@ -1441,4 +1452,441 @@ fn a_capture_line_parses_only_in_its_own_shape() {
         None
     );
     assert_eq!(Captured::parse("entered"), None);
+}
+
+#[test]
+fn a_full_extent_fill_cut_between_its_two_commands_over_a_131_072_grant_reads_missing_after_a_warm_reopen()
+ {
+    const GRANT: u32 = 131_072;
+    const CUT: u8 = 0xC7;
+    let kept = [1u8, 2];
+    let body_cap = super::super::super::geometry::EXTENT_PAYLOAD as usize;
+    let arena = pools_with(TestPlatform::heap(4096), (4, GRANT), (9, GRANT), BUFFER, 2);
+    let mut rig = Simulated::new(&arena, Fault::ProcessDeath);
+    rig.grant = GRANT;
+    let storage = super::sim_tests::storage_bodied(65 + 64, body_cap);
+    let authority = ServingAuthority::fixture_under(session_at(3, 2));
+    let (tenure, session) = (authority.session().shard(), authority.session().get());
+    let mut volume = rig.attach(&storage, authority.laid_out(layout()));
+    let mut out = Vec::with_capacity(16);
+    open(&mut rig, &mut volume, &mut out);
+    for n in kept {
+        let lease = publish(&mut rig, &storage, &mut volume, n, &mut out);
+        let (bytes, status) = read(&mut rig, &mut volume, lease, &mut out);
+        assert_eq!((status, bytes == payload(n)), (ReadStatus::Complete, true));
+    }
+    storage.start_capture(1024, true, 1024).unwrap();
+    let entries = drain(&storage);
+    let mut possible = PossiblyNamed::new((tenure, session), layout(), None);
+    let checkpoint = Checkpoint {
+        shard: tenure,
+        session,
+        capture: CAPTURE,
+    };
+    let mut stage = StagedCheckpoint::new(
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        &mut possible,
+        (checkpoint, &entries),
+        &EngineBudget::unlimited(),
+    )
+    .unwrap();
+    for unit in 0..stage.units().len() as u32 {
+        volume
+            .stage_unit_write(&possible, &mut stage, unit)
+            .unwrap();
+        let _ = wait(Simulated::PATIENCE, "a checkpoint unit", || {
+            rig.step(&mut volume, &mut out);
+            out.clear();
+            volume.take_unit()
+        });
+    }
+    let captured = Captured {
+        named: stage.named(),
+        entries: entries.len(),
+    };
+    let control = rig.control.clone().expect("an attached disk");
+    let writes = |control: &SimControl| -> Vec<crate::storage::CommandToken> {
+        (control.capture().events.iter())
+            .filter_map(|event| match event {
+                super::super::super::device::sim::Captured::Submitted {
+                    token,
+                    operation: crate::storage::Operation::Write,
+                    ..
+                } => Some(*token),
+                _ => None,
+            })
+            .collect()
+    };
+    let before = writes(&control).len();
+    let body = vec![0x5c; body_cap];
+    let mut fill = super::super::super::writable_tests::reserve_at(
+        &storage,
+        &key(CUT),
+        crate::storage::CacheVersion(0),
+        0,
+        body.len(),
+    )
+    .expect("a full-extent reservation");
+    let (mut taken, mut held) = (0, None);
+    wait(Simulated::PATIENCE, "the cut fill's two commands", || {
+        if taken < body.len()
+            && let Ok(count) = fill.receive(&mut volume, &body[taken..], &mut ample_io())
+        {
+            taken += count;
+        }
+        let ours = writes(&control)[before..].to_vec();
+        if held.is_none()
+            && let [_, header] = ours[..]
+        {
+            control.hold(header);
+            held = Some(header);
+        }
+        rig.step(&mut volume, &mut out);
+        out.clear();
+        (held.is_some() && control.outstanding() == 1).then_some(())
+    });
+    let ready = fill.is_ready(&volume);
+    let published = (fill.publish(&mut volume, DEADLINE, TRIES, &mut budget())).map(|_| ());
+    let _cut = control.cut(0xC7);
+    std::mem::forget(volume);
+    std::mem::forget(storage);
+    rig.control = None;
+
+    let storage = super::sim_tests::storage_bodied(65 + 64, body_cap);
+    let mut authority = ServingAuthority::fixture_under(session_at(3, 3));
+    let record = ShardRecord {
+        shard: authority.session().shard(),
+        generation: ShardGeneration::new(authority.session().generation().get()).unwrap(),
+        checkpoint: Some(captured.named),
+        cut: 0,
+        ancestry: Ancestry::new(&[]).unwrap(),
+        ..record()
+    };
+    let coverage = fenced(&[]);
+    let source = WarmSource::new(&record, layout(), authority.session(), &coverage);
+    authority.warm = source.map(Box::new);
+    let mut volume = rig.attach(&storage, authority);
+    wait(Simulated::PATIENCE, "the warm load", || {
+        if volume.readiness().initializing() {
+            rig.step(&mut volume, &mut out);
+            out.clear();
+        }
+        (!volume.readiness().initializing()).then_some(())
+    });
+    let outcome = volume.metadata_outcome();
+    live(&storage, &mut volume);
+    let installed = volume.recovery_report().warm.installed;
+    let mut reader = storage.register().unwrap();
+    let mut served = Vec::new();
+    for n in kept {
+        let lease = lookup(&mut reader, &key(n), 4).expect("a retained object");
+        let (bytes, status) = read(&mut rig, &mut volume, lease, &mut out);
+        served.push((n, status, bytes == payload(n)));
+    }
+    let cut = lookup(&mut reader, &key(CUT), 4).map(|_| ());
+    drop((reader, out));
+    rig.close(volume);
+    assert!(
+        held.is_some() && !ready,
+        "premise: the header segment never landed"
+    );
+    assert_eq!(
+        published,
+        Err(crate::storage::FillPublishError::Incomplete),
+        "a fill cut between its two commands publishes nothing"
+    );
+    assert_eq!(outcome, MetadataOutcome::Open, "the warm load commits");
+    assert_eq!(installed, kept.len() as u64);
+    assert_eq!(
+        served,
+        [
+            (1, ReadStatus::Complete, true),
+            (2, ReadStatus::Complete, true)
+        ]
+    );
+    assert_eq!(cut, Err(LookupError::Missing));
+}
+
+/// What the device holds of a lent fill's two commands at the power cut.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Landed {
+    /// The header's segment alone.
+    Page,
+    /// The later segment alone.
+    Payload,
+    /// Both, with every piece owed.
+    Owed,
+    /// Both, and the fill is refuted.
+    Refuted,
+}
+
+/// A lent fill of two commands on a volume that sends ahead leaves both commands with its last piece, the
+/// header's last, and no piece is counted. The device lands what `landed` names, the fill's publication is
+/// refused `Incomplete`, and the power is cut. The next start, cold or warm from the checkpoint the first tenure
+/// captured ahead of the fill, finds no object under the fill's key; the warm start serves the two captured
+/// objects. Returns nothing: each premise and each reading is asserted here.
+#[cfg(test)]
+fn lent_fill_cut(landed: Landed, warm: bool) {
+    const GRANT: u32 = 131_072;
+    const CUT: u8 = 0xC7;
+    let said = format!("{landed:?}, warm {warm}");
+    let kept = [1u8, 2];
+    let body_cap = super::super::super::geometry::EXTENT_PAYLOAD as usize;
+    let arena = pools_with(TestPlatform::heap(4096), (40, GRANT), (9, GRANT), BUFFER, 2);
+    let mut rig = Simulated::new(&arena, Fault::ProcessDeath);
+    rig.grant = GRANT;
+    let storage = super::sim_tests::storage_bodied(65 + 64, body_cap);
+    let authority = ServingAuthority::fixture_under(session_at(3, 2));
+    let (tenure, session) = (authority.session().shard(), authority.session().get());
+    let mut volume = rig.attach(&storage, authority.laid_out(layout()));
+    let mut out = Vec::with_capacity(16);
+    open(&mut rig, &mut volume, &mut out);
+    for n in kept {
+        let lease = publish(&mut rig, &storage, &mut volume, n, &mut out);
+        let (bytes, status) = read(&mut rig, &mut volume, lease, &mut out);
+        assert_eq!((status, bytes == payload(n)), (ReadStatus::Complete, true));
+    }
+    storage.start_capture(1024, true, 1024).unwrap();
+    let entries = drain(&storage);
+    let mut possible = PossiblyNamed::new((tenure, session), layout(), None);
+    let checkpoint = Checkpoint {
+        shard: tenure,
+        session,
+        capture: CAPTURE,
+    };
+    let mut stage = StagedCheckpoint::new(
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        &mut possible,
+        (checkpoint, &entries),
+        &EngineBudget::unlimited(),
+    )
+    .unwrap();
+    for unit in 0..stage.units().len() as u32 {
+        volume
+            .stage_unit_write(&possible, &mut stage, unit)
+            .unwrap();
+        let _ = wait(Simulated::PATIENCE, "a checkpoint unit", || {
+            rig.step(&mut volume, &mut out);
+            out.clear();
+            volume.take_unit()
+        });
+    }
+    let captured = Captured {
+        named: stage.named(),
+        entries: entries.len(),
+    };
+    let control = rig.control.clone().expect("an attached disk");
+    let writes = |control: &SimControl| -> Vec<crate::storage::CommandToken> {
+        (control.capture().events.iter())
+            .filter_map(|event| match event {
+                super::super::super::device::sim::Captured::Submitted {
+                    token,
+                    operation: crate::storage::Operation::Write,
+                    ..
+                } => Some(*token),
+                _ => None,
+            })
+            .collect()
+    };
+    let before = writes(&control).len();
+    volume.lend_ahead(true);
+    let len = GRANT as usize + 20_000;
+    let body: Vec<u8> = (0..len).map(|at| (at % 251) as u8).collect();
+    let mut fill = super::super::super::writable_tests::reserve_at(
+        &storage,
+        &key(CUT),
+        crate::storage::CacheVersion(0),
+        0,
+        len,
+    )
+    .expect("a reservation");
+    let first = fill.lends(&volume).expect("the fill lends");
+    let crc = Crc32c::detect();
+    let unit = crate::storage::IO_UNIT;
+    let (mut packets, mut at) = (Vec::new(), 0);
+    while at < len {
+        let end = (at + if at == 0 { first } else { 8192 }).min(len);
+        let fragment = &body[at..end];
+        let mut packet = arena
+            .acquire(crate::storage::PoolKind::ReadResponse)
+            .expect("a packet");
+        packet.bytes_mut()[unit..unit + fragment.len()].copy_from_slice(fragment);
+        let piece = packet.source(unit..unit + fragment.len()).unwrap();
+        let lent = fill.lend(
+            &mut volume,
+            piece.hold().unwrap(),
+            crc.checksum(fragment),
+            &mut ample_io(),
+        );
+        assert!(lent.is_ok(), "{said}: the fill takes the piece at {at}");
+        packets.push(packet);
+        at = end;
+    }
+    let ours = writes(&control)[before..].to_vec();
+    let [payload_command, page_command] = ours[..] else {
+        panic!("{said}: premise: the last piece sends two commands: {ours:?}");
+    };
+    let out_at_cut = match landed {
+        Landed::Page => {
+            control.hold(payload_command);
+            1
+        }
+        Landed::Payload => {
+            control.hold(page_command);
+            1
+        }
+        Landed::Owed | Landed::Refuted => 0,
+    };
+    wait(Simulated::PATIENCE, "the commands that land", || {
+        rig.step(&mut volume, &mut out);
+        out.clear();
+        (control.outstanding() == out_at_cut).then_some(())
+    });
+    if landed == Landed::Refuted {
+        fill.refuted();
+    }
+    let progress = fill.progress(&volume);
+    let page_units = GRANT / unit as u32;
+    let done = match landed {
+        Landed::Page => page_units,
+        Landed::Payload => progress.len_units - page_units,
+        Landed::Owed | Landed::Refuted => progress.len_units,
+    };
+    assert_eq!(
+        (progress.completed_units, progress.failed),
+        (done, false),
+        "{said}: premise: the units that landed"
+    );
+    assert!(!fill.is_ready(&volume), "{said}: the fill is not ready");
+    let published = (fill.publish(&mut volume, DEADLINE, TRIES, &mut budget())).map(|_| ());
+    assert_eq!(
+        published,
+        Err(crate::storage::FillPublishError::Incomplete),
+        "{said}: the publication is refused"
+    );
+    let _cut = control.cut(0xC7);
+    std::mem::forget(packets);
+    std::mem::forget(volume);
+    std::mem::forget(storage);
+    rig.control = None;
+
+    let storage = super::sim_tests::storage_bodied(65 + 64, body_cap);
+    let mut authority = ServingAuthority::fixture_under(session_at(3, 3));
+    let mut volume = if warm {
+        let record = ShardRecord {
+            shard: authority.session().shard(),
+            generation: ShardGeneration::new(authority.session().generation().get()).unwrap(),
+            checkpoint: Some(captured.named),
+            cut: 0,
+            ancestry: Ancestry::new(&[]).unwrap(),
+            ..record()
+        };
+        let coverage = fenced(&[]);
+        let source = WarmSource::new(&record, layout(), authority.session(), &coverage);
+        authority.warm = source.map(Box::new);
+        let mut volume = rig.attach(&storage, authority);
+        wait(Simulated::PATIENCE, "the warm load", || {
+            if volume.readiness().initializing() {
+                rig.step(&mut volume, &mut out);
+                out.clear();
+            }
+            (!volume.readiness().initializing()).then_some(())
+        });
+        volume
+    } else {
+        let mut volume = rig.attach(&storage, authority.laid_out(layout()));
+        open(&mut rig, &mut volume, &mut out);
+        volume
+    };
+    let outcome = volume.metadata_outcome();
+    if warm {
+        live(&storage, &mut volume);
+    }
+    let installed = volume.recovery_report().warm.installed;
+    let mut reader = storage.register().unwrap();
+    let mut served = Vec::new();
+    for n in kept {
+        match lookup(&mut reader, &key(n), 4) {
+            Ok(lease) => {
+                let (bytes, status) = read(&mut rig, &mut volume, lease, &mut out);
+                served.push((n, status, bytes == payload(n)));
+            }
+            Err(missing) => assert_eq!(
+                (missing, warm),
+                (LookupError::Missing, false),
+                "{said}: object {n}"
+            ),
+        }
+    }
+    let cut = lookup(&mut reader, &key(CUT), 4).map(|_| ());
+    drop((reader, out));
+    rig.close(volume);
+    assert_eq!(outcome, MetadataOutcome::Open, "{said}: the start opens");
+    let retained: Vec<(u8, ReadStatus, bool)> = match warm {
+        true => kept.map(|n| (n, ReadStatus::Complete, true)).to_vec(),
+        false => Vec::new(),
+    };
+    assert_eq!(
+        (installed, served),
+        (retained.len() as u64, retained),
+        "{said}: the objects the start serves"
+    );
+    assert_eq!(
+        cut,
+        Err(LookupError::Missing),
+        "{said}: no start finds the fill's object"
+    );
+}
+
+/// The four cuts of a lent fill whose header's command left with its last payload command, each behind a cold and
+/// a warm start: behind the header's segment alone, behind the later segment alone, and behind both with the
+/// pieces owed and with the fill refuted. The wrong form names the record to a start by its landed header.
+#[test]
+fn a_power_cut_behind_a_lent_fill_s_header_or_payload_or_both_unchecked_leaves_no_object_for_a_cold_or_a_warm_start()
+ {
+    for landed in [Landed::Page, Landed::Payload, Landed::Owed, Landed::Refuted] {
+        for warm in [false, true] {
+            lent_fill_cut(landed, warm);
+        }
+    }
+}
+
+#[test]
+fn metadata_writes_over_a_131_072_grant_carry_whole_blocks_of_a_16_384_byte_unit_in_one_command_each()
+ {
+    const GRANT: u32 = 131_072;
+    let _unit = super::super::super::volume_fixture::Unit::hold(16_384);
+    let arena = pools_with(TestPlatform::heap(4096), (4, GRANT), (9, GRANT), BUFFER, 2);
+    let mut rig = Simulated::new(&arena, Fault::ProcessDeath);
+    rig.grant = GRANT;
+    let storage = storage(1);
+    let authority = ServingAuthority::fixture_under(session_at(3, 2));
+    let mut volume = rig.attach(&storage, authority.laid_out(layout()));
+    let mut out = Vec::with_capacity(16);
+    open(&mut rig, &mut volume, &mut out);
+    let capture = rig.control.clone().expect("an attached disk").capture();
+    let writes: Vec<u32> = (capture.events.iter())
+        .filter_map(|event| match event {
+            super::super::super::device::sim::Captured::Submitted {
+                operation: crate::storage::Operation::Write,
+                device,
+                ..
+            } => Some(device.byte_len()),
+            _ => None,
+        })
+        .collect();
+    drop(out);
+    rig.close(volume);
+    assert!(
+        !capture.overflow,
+        "premise: the capture holds every command"
+    );
+    assert!(!writes.is_empty(), "premise: the bootstrap wrote metadata");
+    for len in &writes {
+        assert!(
+            len.is_multiple_of(16_384) && *len <= GRANT,
+            "a metadata command of {len} bytes splits a block of the unit: {writes:?}"
+        );
+    }
 }

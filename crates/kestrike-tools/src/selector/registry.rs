@@ -33,7 +33,7 @@ pub const QUARANTINE_FIELDS: [&str; 5] = ["ticket", "date", "expiry", "recipe", 
 /// The most days after its `date` that [`policy_gaps`] admits for a quarantine's `expiry`.
 pub const MAX_QUARANTINE_DAYS: u32 = 90;
 
-const QUARANTINE: &str = "flaky-quarantine";
+pub(super) const QUARANTINE: &str = "flaky-quarantine";
 
 /// The deepest nesting of arrays and objects that [`load_registry`] takes, counted as the brackets of the
 /// text outside strings. Python's `json` module raises `RecursionError` at a depth that its recursion limit
@@ -79,7 +79,7 @@ impl Row {
 }
 
 /// `Registry` holds the rows in the file's order, each key once.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Registry {
     rows: Vec<Row>,
     index: HashMap<Key, usize>,

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call-the-recorded-held-count",
+  "kind": "contract-change",
+  "changed": "One record of verification/obligations.json changes its invariant, and no record is new. The clause of a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call on idle turns behind a throttled page said that a turn starts no scan of the held pairs while every held page waits out its throttle hold, until a hold ends or the held count changes. The early return of Duties::cover in crates/kestrike/src/host/duties.rs stands behind a recorded count: page_quiet equals the owner's held count, no waiting page's hold has ended and no follow-up request is saved. A turn records the count where its scan begins at the lowest page and it gathers no request while a throttled page waits. A scan that begins above the last page written, finds no page and meets no waiting page whose hold has ended clears the cursor, records nothing and leaves the scan from the lowest page to the next turn, so two turns scan while the one held page waits. The clause now states what records the count and what a recorded count stops, and its case is stated with its one held pair. The behavior of the code is as it was. The row contract-change-a-saturated-commit-answers-every-pair-held-on-its-page repeats the earlier clause in one sentence, and its later sentence on Duties::cover states the recorded count.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call",
+    "reason": "The record states the recorded count. host::duties::cover_tests::an_idle_turn_behind_a_throttled_page_sorts_the_held_pairs_again_only_once_a_hold_ends_or_a_pair_is_held counts two scans in eight idle turns, and it now reads on each of those turns that the count is recorded behind the second scan and at no earlier turn."
+  }
+}

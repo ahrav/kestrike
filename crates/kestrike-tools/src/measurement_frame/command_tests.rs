@@ -15,10 +15,14 @@ use super::{
 use crate::environ::set;
 use crate::fixtures::tests::script;
 use crate::hardware_lane::ENVELOPE;
-use crate::heap::limited;
+use crate::heap::{asked, limited};
 use crate::hit_gate::run_support::{Arranged, EPISODE, client_named, text as gate_text};
-use crate::hit_gate::test_support::{CANDIDATE, DIGEST, MAIN, REQUESTS, UNFIT_LIMIT, padded, top};
-use crate::hit_gate::{Form, Lane, ObligationIds, READ_LIMIT, Refusal, read_document, render};
+use crate::hit_gate::test_support::{
+    CANDIDATE, DIGEST, MAIN, REQUESTS, UNFIT_LIMIT, padded, repeated, top,
+};
+use crate::hit_gate::{
+    Form, Lane, ObligationIds, READ_LIMIT, Refusal, parse_unique, read_document, read_file, render,
+};
 use crate::json::{self, Object, Value};
 use crate::judges;
 use crate::measurement_frame::binding::tests::COMMIT;
@@ -32,14 +36,17 @@ use crate::measurement_frame::report::comparison_support::{
 };
 use crate::measurement_frame::report::{Judges, report_by};
 use crate::measurement_frame::report_support::{
-    Campaign, at, at_mut, held, holding, id_at, supported, word,
+    Campaign, at, at_mut, holding, id_at, pinned, supported, word,
 };
 use crate::measurement_frame::samples::per_request;
-use crate::measurement_frame::test_support::{Opens, counts, items, members, shell_word};
+use crate::measurement_frame::test_support::{
+    Opens, counts, items, members, padded_key, shell_word,
+};
 use crate::measurement_frame::tracked_tree::commit;
 use crate::measurement_frame::{Sources, check, level, load, pin, report, ticket};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
+use crate::sizing_worksheet::check_support::command_support::input as worksheet_input;
 use crate::sizing_worksheet::evaluate_support::self_test_text;
 use crate::text::Text;
 
@@ -354,9 +361,9 @@ fn replay_labeled(row: &Object, sources: &mut Sources, base: &str, label: &str) 
     found
 }
 
-/// `Starts` is the start log of a case's own wrappers: each of the Cargo and Python commands of a
-/// tree's `Sources` and the `git` first on its `PATH` appends its name to `log`, then runs the program
-/// it wraps by its whole path.
+/// `Starts` is the start log of a case's own wrappers: the Cargo command of a tree's `Sources` and
+/// the `git` first on its `PATH` each append their name to `log`, then run the program they wrap by
+/// its whole path.
 struct Starts {
     _scratch: Scratch,
     log: PathBuf,
@@ -401,7 +408,6 @@ fn watched(tree: &Tree) -> (Sources, Starts) {
         at
     };
     let cargo = wrapper("cargo", Path::new(plain.cargo()));
-    let python = wrapper("python3", Path::new(plain.python()));
     wrapper("git", &git);
     let searched =
         std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&path)))
@@ -412,8 +418,7 @@ fn watched(tree: &Tree) -> (Sources, Starts) {
         plain.build().to_path_buf(),
         environ,
     )
-    .with_cargo(cargo.into_os_string())
-    .with_python(python.into_os_string());
+    .with_cargo(cargo.into_os_string());
     (
         sources,
         Starts {
@@ -544,6 +549,73 @@ fn check_over_the_recorded_inputs_prints_its_open_items_whole() {
     assert!(!items(members(&open).get("open").expect("an open list")).is_empty());
 }
 
+/// The `statistics.rs` reply witnesses the `request_tail` hardware-source lookup. The
+/// `judgment.rs` reply witnesses the `hit_latency` hardware-source lookup. One decoded `path`
+/// among the sources of the frame's fields, stages and calibration terms names each file, so the
+/// replay of `check` reads both replies through those two lookups.
+///
+/// A check that resolves neither field's source leaves both unread; it passes each case that asks
+/// for no unread reply where a third field anchors the same file.
+///
+/// A second citation of the same path fails the uniqueness check even when the JSON whitespace
+/// differs. The case requires byte-for-byte equality between the frame texts of this command file
+/// and the worksheet's.
+#[test]
+fn check_reads_the_reply_of_each_file_that_request_tail_or_hit_latency_alone_anchors() {
+    let text = input("frame");
+    assert!(
+        worksheet_input("frame") == text,
+        "the worksheet's command file holds this frame's text"
+    );
+    let frame = json::parse_unique(&text).expect("the recorded frame is JSON");
+    let cited: Vec<&Text> = ["fields", "stages", "calibration"]
+        .into_iter()
+        .flat_map(|section| members(at(&frame, section)).iter())
+        .flat_map(|(_, term)| members(at(term, "sources")).iter())
+        .filter_map(|(_, source)| members(source).get("path").map(string))
+        .collect();
+    let tree = tree(&[]);
+    let replies: Vec<String> = [
+        (
+            "request_tail",
+            "crates/kestrike-tools/src/hit_gate/statistics.rs",
+            "pub fn latency_us",
+        ),
+        (
+            "hit_latency",
+            "crates/kestrike-tools/src/hit_gate/judgment.rs",
+            "pub fn judge",
+        ),
+    ]
+    .into_iter()
+    .map(|(field, path, symbol)| {
+        let source = at(at(at(at(&frame, "fields"), field), "sources"), "hardware");
+        assert_eq!(
+            (at(source, "path"), at(source, "symbol")),
+            (&word(path), &word(symbol)),
+            "{field}"
+        );
+        let citing = cited.iter().filter(|cited| ***cited == path).count();
+        assert_eq!(citing, 1, "the sources that cite {path}");
+        hexdigest(&std::fs::read(tree.root().join(path)).expect("the anchor's file reads"))
+    })
+    .collect();
+    let unread = tree.unread();
+    assert!(
+        replies.iter().all(|reply| unread.contains(reply)),
+        "{replies:?}"
+    );
+    replayed("check", &mut tree.sources(), "");
+    let unread = tree.unread();
+    assert_eq!(
+        replies
+            .iter()
+            .filter(|reply| unread.contains(reply))
+            .collect::<Vec<_>>(),
+        Vec::<&String>::new()
+    );
+}
+
 #[test]
 fn a_count_of_zero_and_the_largest_print_their_floors_and_one_above_is_refused_ahead_of_the_check()
 {
@@ -642,6 +714,38 @@ fn a_small_accepted_alpha_keeps_a_finite_z() {
 #[test]
 fn a_negative_request_count_is_refused_as_itself() {
     idle(&["a negative count"], "floors 0");
+}
+
+/// The row `a base with the log` holds in its member `committed` the earlier log that its recorder
+/// gave the script for the base: the recorder made no commit and put a stand-in in the place of
+/// the script's lookup of the base's log, which returned the member. The case commits the member's
+/// text at a base and replays the row over it, so the check reads the member through Git. A member
+/// that kept a digest the inputs' log no longer holds, as one that a change of the frame's bytes
+/// left behind, is an earlier log whose entry the records rewrite: the check refuses it, where the
+/// row records exit 0. The case of the three bases commits the inputs' log for this row and reads
+/// the member of the rewritten row alone, so it passes such a member.
+///
+/// The byte comparison with the inputs' log rejects a member that dropped its last frame entry.
+/// The `a base with a rewritten log` fixture isolates changes to `statistics`.
+#[test]
+fn the_row_of_a_base_with_the_log_checks_over_the_log_its_member_holds() {
+    let name = "a base with the log";
+    let member = |name: &str| match row(name).get("committed") {
+        Some(Value::String(committed)) => committed.to_string(),
+        other => panic!("the row holds its committed log, not {other:?}"),
+    };
+    let committed = member(name);
+    assert_eq!(committed, input("log"));
+    let tree = tree(&[(LOG, committed.as_bytes())]);
+    let base = commit(tree.root(), name);
+    let mut sources = tree.sources();
+    replayed(name, &mut sources, &base);
+    let parsed = |text: &str| json::parse_unique(text).expect("a log is JSON");
+    let rewritten = parsed(&member("a base with a rewritten log"));
+    let log = parsed(&input("log"));
+    let (rewritten, log) = (members(&rewritten), members(&log));
+    assert_eq!(rewritten.without("statistics"), log.without("statistics"));
+    assert_ne!(rewritten.get("statistics"), log.get("statistics"));
 }
 
 #[test]
@@ -1019,7 +1123,6 @@ fn checkout_sources_takes_the_resolved_top_and_the_first_variable_of_each_name()
     assert_eq!(sources.build(), resolved);
     assert_eq!(sources.environ(), &environ[..2]);
     assert_eq!(sources.cargo(), "cargo");
-    assert_eq!(sources.python(), "python3");
     assert_eq!(sources.limit(), Duration::from_secs(600));
     assert_eq!(sources.blob_limit(), READ_LIMIT);
     std::os::unix::fs::symlink("loop", scratch.0.join("loop")).expect("the loop is made");
@@ -1052,6 +1155,24 @@ fn a_top_that_does_not_resolve_is_refused_on_one_line() {
     );
     assert_eq!(line.matches('\n').count(), 1, "{line}");
     assert!(line.ends_with("loop\n"), "{line}");
+}
+
+/// Under a limit that refuses every request of the allocator, `refused` writes the line of a marked
+/// refusal and returns 2, returns 120 where the stream refuses the write, and asks for no byte.
+#[test]
+fn the_refusal_line_for_no_room_asks_nothing_of_the_allocator() {
+    let mark = Refusal::unfit();
+    let mut err = Vec::with_capacity(64);
+    let ((taken, failed), bytes) = limited(0, || {
+        asked(|| (refused(&mut err, &mark), refused(&mut Full, &mark)))
+    });
+    assert_eq!(taken, 2, "the written line's exit");
+    assert_eq!(
+        std::str::from_utf8(&err),
+        Ok("measurement-frame: refused: \n")
+    );
+    assert_eq!(failed, 120, "the failed write's exit");
+    assert_eq!(bytes, 0, "bytes asked");
 }
 
 #[test]
@@ -1577,7 +1698,7 @@ impl Twin {
         let (campaign, records, log) = scored_campaign(value, None, &[&format!("{WARM}/{IDLE}")]);
         let scratch = Scratch::new("command-twin");
         let path = scratch.0.join("records");
-        for (file, bytes) in held(&records) {
+        for (file, bytes) in pinned(&records) {
             let file = file.to_string();
             let name = file.rsplit('/').next().expect("a record path names a file");
             written(&path.join(name), &bytes);
@@ -1706,6 +1827,28 @@ fn the_verdict_is_recorded_above_gate_head_with_the_retained_receipts_digest() {
         &found,
         &format!("gate head {other} is not the unpatched candidate {COMMIT} the campaign measured"),
     );
+}
+
+/// A campaign whose id takes its target has no id where the field of the target's cell key holds a
+/// lone surrogate: `report` ends with the fault of the id's part at exit 2 and writes no receipt. The
+/// case changes the cell alone, so the cited receipt still reads; a report that left such a key out
+/// of the id would write a receipt and exit 1.
+#[test]
+fn a_target_key_that_no_id_hashes_ends_the_report_with_no_receipt() {
+    let mut twin = Twin::new(&valued(regressing));
+    let cell = TARGET.replace(r#""rto""#, r#""\ud800""#);
+    object(at_mut(&mut twin.campaign.value, "target")).insert("cell", word(&cell));
+    assert_eq!(
+        twin.report(&mut standing),
+        Ran {
+            exit: 2,
+            out: String::new(),
+            err: "measurement-frame: refused: the campaign id's part '\\ud800' holds a lone \
+                  surrogate, which has no UTF-8 form\n"
+                .to_owned(),
+        }
+    );
+    assert!(!twin.receipt().exists());
 }
 
 #[test]
@@ -2524,6 +2667,42 @@ fn a_receipt_with_a_hit_gate_part_holds_each_judge_s_own_build_time_digest() {
 }
 
 #[test]
+fn a_campaign_that_repeats_a_key_is_refused_by_the_key_s_name_and_no_receipt_is_written() {
+    let twin = Twin::new(&valued(regressing));
+    let mut args = twin.staged("report");
+    args.extend(["--output".into(), twin.receipt().into()]);
+    let campaign = twin.scratch.0.join("campaign.json");
+    for (text, key) in repeated(&twin.campaign.value) {
+        replaced(&campaign, text.as_bytes());
+        let found = ran_by(&args, &mut twin.tree.sources(), &mut standing);
+        let refusal = format!(
+            "measurement-frame: refused: campaign {} repeats the object key {key}\n",
+            campaign.display()
+        );
+        assert_eq!(
+            found,
+            Ran {
+                exit: 2,
+                out: String::new(),
+                err: refusal,
+            },
+            "{text}"
+        );
+        assert!(!twin.receipt().exists(), "{text}");
+    }
+    let found = twin.report(&mut standing);
+    assert_eq!(
+        (found.exit, found.out.as_str(), found.err.as_str()),
+        (1, "", "")
+    );
+    let sound = json::line(&twin.campaign.value);
+    assert_eq!(
+        at(&twin.read_receipt(), "campaign_sha256"),
+        &word(&hexdigest(sound.as_bytes()))
+    );
+}
+
+#[test]
 fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays() {
     let (records, _) = committed();
     let mut campaign = Campaign::new(records);
@@ -2570,14 +2749,109 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
         b"earlier\n"
     );
     assert_eq!(names(&scratch.0), ["campaign.json", "receipt.json"]);
-    let passed = ran(&args, &mut tree.sources());
-    assert_eq!(
-        (passed.exit, passed.out.as_str(), passed.err.as_str()),
-        (1, "", "")
+    let whole = ran(&args, &mut tree.sources());
+    let refusal = format!(
+        "measurement-frame: refused: campaign {} repeats the object key 'cells'\n",
+        path.display()
     );
-    let data = std::fs::read_to_string(&output).expect("the receipt reads");
-    let receipt = json::parse(&data).expect("the receipt is JSON");
-    let campaign_sha256 = hexdigest(text.as_bytes());
-    assert_eq!(at(&receipt, "campaign_sha256"), &word(&campaign_sha256));
+    assert_eq!(
+        (whole.exit, whole.out.as_str(), whole.err.as_str()),
+        (2, "", refusal.as_str()),
+        "with room the reader reaches the end of the padded text, whose padding repeats a key"
+    );
+    assert_eq!(
+        std::fs::read(&output).expect("the receipt reads"),
+        b"earlier\n"
+    );
     assert_eq!(names(&scratch.0), ["campaign.json", "receipt.json"]);
+}
+
+/// The decode of a target's cell key that finds no room ends `report` as a failed reservation of
+/// the campaign's JSON parse does: exit 2, the refusal line with an empty sentence, and the earlier
+/// receipt as it stood. The campaign's policy pin stands above the last version whose ids leave the
+/// target out, so its id takes the key's term and the decode stands ahead of every receipt. The
+/// preflight reads and parses this fixture's campaign file under the same limit, which rules out
+/// the parse of the file, the other failure that prints this line; it rules out no later fault.
+/// With room the padded key names the same term, so the id stands, and the cited receipt holds no
+/// such cell.
+#[test]
+fn a_target_whose_cell_key_finds_no_room_is_refused_and_the_earlier_receipt_stays() {
+    let mut twin = Twin::new(&valued(regressing));
+    let campaign = twin.scratch.0.join("campaign.json");
+    let mut args = twin.staged("report");
+    args.extend(["--output".into(), twin.receipt().into()]);
+    let mut sources = twin.tree.sources();
+    let mut limited_run = || {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let exit = limited(UNFIT_LIMIT, || {
+            command(
+                &top(),
+                &args,
+                &mut sources,
+                &mut standing,
+                &mut out,
+                &mut err,
+            )
+        });
+        (exit, out, String::from_utf8(err).expect("UTF-8"))
+    };
+    assert_eq!(
+        limited_run(),
+        (1, Vec::new(), String::new()),
+        "the campaign as built is reported under the limit"
+    );
+    let padded = padded_key(&TARGET);
+    object(at_mut(&mut twin.campaign.value, "target")).insert("cell", word(&padded));
+    replaced(&campaign, json::line(&twin.campaign.value).as_bytes());
+    replaced(&twin.receipt(), b"earlier\n");
+    let read = limited(UNFIT_LIMIT, || {
+        let data = read_file(&campaign, Form::Text, &Text::from("campaign"), None)?;
+        parse_unique(&data, &Text::from("campaign")).map(|_| data)
+    });
+    let Ok(data) = read else {
+        panic!("the read and the parse of the padded campaign fit under the limit");
+    };
+    let (exit, out, err) = limited_run();
+    assert!(
+        exit == 2 && out.is_empty() && err == "measurement-frame: refused: \n",
+        "under the limit: exit {exit}, {} bytes of standard output, {} of standard error",
+        out.len(),
+        err.len()
+    );
+    let kept = std::fs::read(twin.receipt()).expect("the receipt reads");
+    assert!(
+        kept == b"earlier\n",
+        "the earlier receipt changed and holds {} bytes",
+        kept.len()
+    );
+    let entries = ["campaign.json", "receipt.json", "records"];
+    assert_eq!(names(&twin.scratch.0), entries);
+    let whole = ran_by(&args, &mut twin.tree.sources(), &mut standing);
+    assert!(
+        whole.exit == 1 && whole.out.is_empty() && whole.err.is_empty(),
+        "with room: exit {}, {} bytes of standard output, {} of standard error",
+        whole.exit,
+        whole.out.len(),
+        whole.err.len()
+    );
+    assert_eq!(names(&twin.scratch.0), entries);
+    let receipt = twin.read_receipt();
+    assert_eq!(
+        at(&receipt, "campaign_sha256"),
+        &word(&hexdigest(&data)),
+        "the receipt is the padded campaign's"
+    );
+    let id_reason = Text::from("the campaign id is not ");
+    assert!(
+        !items(at(&receipt, "reasons"))
+            .iter()
+            .any(|reason| string(reason).starts_with(&id_reason)),
+        "the padded key names the term the id was built from"
+    );
+    let absent = word(&format!("the target receipt holds no cell {padded}"));
+    let ticket = at(at(&receipt, "comparison"), "ticket");
+    assert!(
+        items(at(ticket, "reasons")).contains(&absent),
+        "the ticket names the padded cell as one the target receipt lacks"
+    );
 }

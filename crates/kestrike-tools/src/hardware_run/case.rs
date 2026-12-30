@@ -1,6 +1,60 @@
 //! [`Execution::run_case`] runs one case of a role: its two listings, the checks of its inputs and
 //! its predecessor's readiness, its start under supervision, its end, and the verdicts that decide
 //! whether the case fails the role.
+//!
+//! The case reads the mappings file its inputs name once ahead of its start and, where the
+//! supervision of a started case returns with no error, once behind it, each through the host
+//! module's bounded reader. A file that reader refuses ahead of the start leaves the case
+//! unstarted. One it refuses behind the case fails the role and records a null digest, and its
+//! sentence is the role's first failure only where no earlier failure stands. An error of
+//! supervision behind the start leaves the case's entry without `mappings_after`. The lane keeps
+//! no descriptor between the two reads: the two digests it records compare the bytes the two
+//! reads returned, and what the path held between them is not the lane's to show.
+//!
+//! Where the entry records a mappings file ahead of the case and the read behind it gives no
+//! digest, the entry says why in `mappings_unread`: `absent` where the reader found no entry at
+//! the path, as an unlink of the file leaves it, `refused` where the reader refused the file,
+//! and `failed` for every other read that gave no facts. The lane judges none of the three
+//! beyond the refusal: the judge's pass (`hardware_lane/defects.rs`) reads the member, and takes
+//! a null digest behind a case only under `absent`. The case's exit event, which the lane appends
+//! to the observer's log behind that read, holds the same member with the same word, and no such
+//! member where the entry holds none: the judge's reads of a run's files
+//! (`hardware_lane/judge/run_files.rs`) hold the entry's word to the event's. Where the read
+//! behind the case gives another digest than the read ahead of it, the lane fails nothing for it
+//! and the exit event holds that second digest as `mappings_changed`; where both reads give one
+//! digest, the event holds it as `mappings_unchanged`; and the event of a case with no digest
+//! ahead of it or none behind it holds neither member. The judge's reads refuse a case whose
+//! exit event holds the first member, and one whose entry records another digest than the
+//! second, so the
+//! entry's two digests, which are the receipt's own, do not decide alone.
+//!
+//! The lane's memory does not follow the length of a file that a case's profile or its inputs
+//! name, or that its executable writes ahead of the case's start. The digest of the abrupt-death
+//! evidence is taken over a streamed read through a block of fixed size, so the entry's `evidence`
+//! holds the SHA-256 of every byte of a file of any length. Each listing is read through the host
+//! module's reader with a bound, which stops one byte past [`LISTING_BYTES`], and a longer one
+//! fails the role and leaves the case unstarted, with neither count recorded. A case's two
+//! transcripts are read whole behind the start, and the observer's log is read whole ahead of the
+//! start and behind it.
+//!
+//! The entry's `summary`, `executed`, `witness_counts`, `missing_witnesses` and `closed` are read
+//! from the case's two transcripts. A transcript that the host module's reader does not return
+//! fails the role, and the entry then holds none of the five: an unread stream is not recorded
+//! as one that printed nothing. The failure's sentence names the transcript's path and is the
+//! role's first failure only where no earlier failure stands. In either case the entry shows
+//! it: one that holds `end` and no `summary` is of a case whose transcript the lane did not
+//! read.
+//!
+//! The abrupt-death evidence is opened only at the path the environment holds under the name of
+//! the profile's `evidence`. With that variable unset the case is unrun, as where the path names
+//! no regular file, and the lane opens no path for it.
+//!
+//! A case whose entry records a mappings file starts with [`RECORD_SHA256`] set to the digest of
+//! the read ahead of its start, the `sha256` of the entry's `mappings`, so the case can hold the
+//! record it acts on to the one the lane read. The lane sets the variable itself, as it sets
+//! `KESTRIKE_EPISODE`: the value is no input of the case, the entry's `inputs` do not hold it, and
+//! a case with no mappings file starts without the variable whatever the lane's own environment
+//! holds under the name.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -13,7 +67,7 @@ use super::entry::object;
 use super::lane::Case;
 use super::role::{Execution, Halt};
 use crate::environ::Environ;
-use crate::hardware_host::{self as hh, read};
+use crate::hardware_host::{self as hh, MappingsRead, MappingsRefusal, read};
 use crate::hardware_lane::{self as hl, CHANNEL, MAPPINGS_FORMAT, PATH_INPUTS};
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
@@ -21,6 +75,20 @@ use crate::python::{repr, truthy};
 use crate::selector::parse_summaries;
 use crate::test_run::{Supervised, supervise};
 use crate::text::{Text, text};
+
+/// The most bytes of a listing the lane reads. A listing is what the test executable prints for
+/// `--list --exact <id>`: one line of the id and seven bytes more for each test of that name, and
+/// libtest's count line. The whole listing of the longest id of the committed manifest is under
+/// 200 bytes. 1 MiB stands some five thousand times above that, so no listing of a manifest's
+/// case meets it, and it holds the lane's read of a listing to that size whatever the executable
+/// prints.
+const LISTING_BYTES: usize = 1 << 20;
+
+/// The variable under which a case gets the SHA-256 the lane recorded of its mappings file ahead
+/// of its start, as 64 lowercase hexadecimal digits. The hardware release case reads it under this
+/// name (`crates/kestrike/src/bind/group_hardware_tests.rs`), and the manifest check refuses a case
+/// or a role's `env` that names it.
+const RECORD_SHA256: &str = "KESTRIKE_RECORD_SHA256";
 
 fn string(value: &Value) -> Text {
     match value {
@@ -108,8 +176,19 @@ impl Execution<'_> {
             };
             let wanted = text!(id, ": test");
             let listed = if status == 0 {
-                let lines = read(&out).unwrap_or_default();
+                let Ok(lines) = hh::read_within(&out, LISTING_BYTES) else {
+                    self.fail(text!(
+                        id,
+                        " has a listing at ",
+                        Text::from_os(out.as_os_str()).repr(),
+                        " that is longer than ",
+                        LISTING_BYTES,
+                        " bytes"
+                    ));
+                    return Ok(());
+                };
                 let count = lines
+                    .unwrap_or_default()
                     .splitlines()
                     .iter()
                     .filter(|line| **line == wanted)
@@ -162,23 +241,22 @@ impl Execution<'_> {
         if let Some(Value::String(evidence)) = self.profile().get("evidence").cloned()
             && !evidence.is_empty()
         {
-            let path =
-                value_of(&environment, &evidence).unwrap_or_else(|| Text::from("/nonexistent"));
-            let mut file = match evidence_file(&path) {
-                Ok(Some(file)) => file,
-                Ok(None) => {
+            let path = value_of(&environment, &evidence);
+            let (path, file) = match (path.as_ref().map_or(Ok(None), evidence_file), path) {
+                (Ok(Some(file)), Some(path)) => (path, file),
+                (Err(error), Some(path)) => return Err(self.faulted(unread(&path, &error))),
+                // No variable, which names no path to open, or no regular file at its path.
+                _ => {
                     let unrun = text!("no abrupt-death evidence named by ", &evidence);
                     entry.insert("unrun", Value::String(unrun.clone()));
                     self.fail(text!(id, " unrun: ", unrun));
                     return Ok(());
                 }
+            };
+            let digest = match crate::guest_binder::sha256(&file) {
+                Ok(digest) => digest,
                 Err(error) => return Err(self.faulted(unread(&path, &error))),
             };
-            let mut bytes = Vec::new();
-            if let Err(error) = std::io::Read::read_to_end(&mut file, &mut bytes) {
-                return Err(self.faulted(unread(&path, &error)));
-            }
-            let digest = crate::python::hexdigest(&bytes);
             let mut named = Object::new();
             named.insert("path", Value::String(path));
             named.insert("sha256", Value::String(Text::from(digest)));
@@ -193,22 +271,6 @@ impl Execution<'_> {
             self.fail(text!(id, " unrun: ", unrun));
             return Ok(());
         }
-        for name in PATH_INPUTS {
-            if inputs.iter().any(|input| *input == name) {
-                let value = value_of(&environment, &Text::from(name)).unwrap_or_default();
-                if !value.as_bytes().starts_with(b"/") {
-                    self.fail(text!(
-                        id,
-                        " names a relative ",
-                        name,
-                        " ",
-                        value.repr(),
-                        "; the lane takes an absolute path"
-                    ));
-                    return Ok(());
-                }
-            }
-        }
         let role = self.role().clone();
         let mut declared: Vec<Text> = inputs.clone();
         if let Some(Value::Object(env)) = role.get("env") {
@@ -216,6 +278,26 @@ impl Execution<'_> {
         }
         declared.sort_by(|a, b| a.code_points().cmp(b.code_points()));
         declared.dedup();
+        // A path input selects the case's mappings file whichever of the case and its role's `env`
+        // names it, since the case is given the names of both.
+        let selectors: Vec<&str> = PATH_INPUTS
+            .into_iter()
+            .filter(|name| declared.iter().any(|input| *input == *name))
+            .collect();
+        for name in &selectors {
+            let value = value_of(&environment, &Text::from(*name)).unwrap_or_default();
+            if !value.as_bytes().starts_with(b"/") {
+                self.fail(text!(
+                    id,
+                    " names a relative ",
+                    *name,
+                    " ",
+                    value.repr(),
+                    "; the lane takes an absolute path"
+                ));
+                return Ok(());
+            }
+        }
         let mut given = Object::new();
         for name in &declared {
             if let Some(value) = value_of(&environment, name) {
@@ -227,22 +309,29 @@ impl Execution<'_> {
             Ok(path) => path,
             Err(fault) => return Err(self.faulted(fault)),
         };
-        let facts = match &path {
-            Value::String(path) => path.to_os().and_then(|path| hh::mappings_facts(&path)),
-            _ => None,
+        let facts = match named_mappings(&path) {
+            Ok(read) => read.facts(),
+            Err(refused) => {
+                entry.insert("mappings", Value::Null);
+                self.fail(text!(
+                    id,
+                    " names a mappings file at ",
+                    repr(&path),
+                    " that ",
+                    refused.to_string()
+                ));
+                return Ok(());
+            }
         };
         entry.insert("mappings", facts.map_or(Value::Null, Value::Object));
-        let names_path = PATH_INPUTS
-            .iter()
-            .any(|name| inputs.iter().any(|input| *input == *name));
-        if names_path {
+        if !selectors.is_empty() {
             match hl::mappings_identity(entry) {
                 Ok(true) => {}
                 Ok(false) => {
                     self.fail(text!(
                         id,
                         " names no readable mappings file of format ",
-                        MAPPINGS_FORMAT,
+                        MAPPINGS_FORMAT.join(" or ").as_str(),
                         " at ",
                         repr(&path)
                     ));
@@ -318,6 +407,12 @@ impl Execution<'_> {
             }
         }
         crate::environ::set(&mut env, "KESTRIKE_EPISODE", self.args.episode.clone());
+        if let Some(Value::Object(facts)) = entry.get("mappings")
+            && let Some(Value::String(digest)) = facts.get("sha256")
+            && let Some(digest) = digest.to_os()
+        {
+            crate::environ::set(&mut env, RECORD_SHA256, digest);
+        }
         let arguments = match hl::case_arguments(case) {
             Ok(arguments) => arguments,
             Err(fault) => return Err(self.faulted(fault)),
@@ -372,16 +467,29 @@ impl Execution<'_> {
             &stderr,
         );
         if matches!(started, Ok(Some(_))) {
-            let after_facts = match hl::mappings_path(&given) {
-                Ok(Value::String(path)) => path.to_os().and_then(|path| hh::mappings_facts(&path)),
-                _ => None,
+            let (digest, unread) = match named_mappings(&path) {
+                Ok(MappingsRead::Facts(facts)) => (facts.get("sha256").cloned(), None),
+                Ok(MappingsRead::Absent) => (None, Some("absent")),
+                Ok(MappingsRead::Failed) => (None, Some("failed")),
+                Err(refused) => {
+                    self.fail(text!(
+                        id,
+                        " ended with a mappings file at ",
+                        repr(&path),
+                        " that ",
+                        refused.to_string()
+                    ));
+                    (None, Some("refused"))
+                }
             };
-            entry.insert(
-                "mappings_after",
-                after_facts
-                    .and_then(|facts| facts.get("sha256").cloned())
-                    .unwrap_or(Value::Null),
-            );
+            entry.insert("mappings_after", digest.unwrap_or(Value::Null));
+            // The word stands only beside a reading ahead of the case: a case with no mappings
+            // file has no reading for the judge to hold the one behind it to.
+            if let Some(word) = unread
+                && matches!(entry.get("mappings"), Some(Value::Object(_)))
+            {
+                entry.insert("mappings_unread", Value::String(Text::from(word)));
+            }
         }
         if let Some(opened) = opened {
             let exchanges = self.close_channel(opened);
@@ -393,6 +501,18 @@ impl Execution<'_> {
         }
     }
 
+    /// `after_case` records the case's exit and its exit event, then what its two transcripts
+    /// print. A transcript that the host module's reader does not return fails the role ahead of
+    /// every verdict, by a sentence with its path that is the role's first failure where no
+    /// earlier one stands, and the entry then holds none of `summary`, `executed`,
+    /// `witness_counts`, `missing_witnesses` and `closed`. A role that declares a kill fails, by
+    /// the words of a case that was not killed at its declared point, where the entry holds no
+    /// `killed`, where the case's status is not -9, and where what the lane stored of its kill
+    /// holds `ended`: the leader had then ended ahead of the lane's send, as by a SIGKILL of its
+    /// own, and the kill at the declared point did not end it. An entry that holds custody
+    /// beside its `killed` fails by its group's outliving the kill, in those words' place, and
+    /// the words are the role's first failure only where no earlier one stands, as a kill that
+    /// the lane stored as `unrecorded` leaves one.
     #[expect(clippy::too_many_arguments)]
     fn after_case(
         &mut self,
@@ -409,6 +529,27 @@ impl Execution<'_> {
         let mut fields = Object::new();
         fields.insert("case", Value::String(id.clone()));
         fields.insert("status", status_value);
+        // The word of an unread path stands in the exit event as in the entry, so the log holds
+        // what the lane said of that read and the judge's reads hold the receipt's copy to it.
+        if let Some(word) = entry.get("mappings_unread") {
+            fields.insert("mappings_unread", word.clone());
+        }
+        // So does the digest of that read: the entry's two digests are the receipt's own, so the
+        // event names the one digest both reads gave, or the second where it is another, and the
+        // judge's reads hold the entry to the first and refuse on the second.
+        let before = match entry.get("mappings") {
+            Some(Value::Object(facts)) => facts.get("sha256"),
+            _ => None,
+        };
+        if let (Some(Value::String(before)), Some(Value::String(after))) =
+            (before, entry.get("mappings_after"))
+        {
+            let member = match before == after {
+                true => "mappings_unchanged",
+                false => "mappings_changed",
+            };
+            fields.insert(member, Value::String(after.clone()));
+        }
         let lane = self.lane.as_mut().expect("the lane stands ahead of a case");
         let delivered = Delivered::new();
         let appended = lane.observer.append(
@@ -421,9 +562,17 @@ impl Execution<'_> {
             Ok(event) => entry.insert("end", event.map_or(Value::Null, Value::Object)),
             Err(error) => return Err(self.faulted(Text::from(error.to_string()))),
         }
-        let mut output = read(stdout).unwrap_or_default();
-        output.push_str("\n");
-        output.push_text(&read(stderr).unwrap_or_default());
+        let mut output = Text::new();
+        for (path, between) in [(stdout, ""), (stderr, "\n")] {
+            let Some(transcript) = read(path) else {
+                let at = Text::from_os(path.as_os_str()).repr();
+                let reason = text!(id, " has a transcript at ", at, " that cannot be read");
+                self.fail(reason);
+                return Ok(());
+            };
+            output.push_str(between);
+            output.push_text(&transcript);
+        }
         let prefix = Text::from("test result:");
         let summary: Vec<Text> = output
             .splitlines()
@@ -484,16 +633,34 @@ impl Execution<'_> {
             _ => Value::Null,
         };
         entry.insert("closed", closed.clone());
+        // The lane's hold writes `stopped` where the census of the ending step finds a member in
+        // the group of a leader that has ended. Where the group is gone behind the hold's stop,
+        // the entry gains no `custody`. The judge turns down each entry that holds `stopped`, so
+        // a case that would pass with it fails the role here, in either kind of role.
+        let halted = entry.get("stopped").map(|proof| {
+            text!(
+                id,
+                "'s process group was stopped by the lane: ",
+                string(proof)
+            )
+        });
         if role.get("kill").is_some() {
+            // A stored kill that holds `ended` found the leader ended ahead of the lane's send.
+            let ended = |killed: &Value| match killed {
+                Value::Object(kill) => kill.get("ended").is_some(),
+                _ => false,
+            };
             if entry.get("custody").is_some() && entry.get("killed").is_some() {
                 self.fail(text!(id, "'s process group outlived its scheduled SIGKILL"));
-            } else if entry.get("killed").is_none() || status != Some(-libc::SIGKILL) {
+            } else if entry.get("killed").is_none_or(ended) || status != Some(-libc::SIGKILL) {
                 let shown = status.map_or_else(|| "None".to_owned(), |status| status.to_string());
                 self.fail(text!(
                     id,
                     " was not killed at its declared point; exit ",
                     shown
                 ));
+            } else if let Some(halted) = halted {
+                self.fail(halted);
             } else if !missing.is_empty() {
                 self.fail(text!(id, " lacks witnesses ", repr(&names(&missing))));
             }
@@ -530,6 +697,10 @@ impl Execution<'_> {
             self.fail(text!(id, " left descendants running"));
             return Ok(());
         }
+        if let Some(halted) = halted {
+            self.fail(halted);
+            return Ok(());
+        }
         if !missing.is_empty() {
             self.fail(text!(id, " lacks witnesses ", repr(&names(&missing))));
             return Ok(());
@@ -555,6 +726,21 @@ impl Execution<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// `named_mappings` reads the mappings file that `path` names through [`hh::mappings_read`]. It
+/// returns [`MappingsRead::Failed`] where `path` is no text or names no path the system can
+/// spell, and else the reader's answer: the file's facts, [`MappingsRead::Absent`] for a path
+/// with no entry, [`MappingsRead::Failed`] for a file the reader cannot read or that is no
+/// regular file, or the reader's refusal of a file longer than the format's byte limit or of a
+/// read that returns another count of bytes than the size reported ahead of it.
+fn named_mappings(path: &Value) -> Result<MappingsRead, MappingsRefusal> {
+    match path {
+        Value::String(path) => path
+            .to_os()
+            .map_or(Ok(MappingsRead::Failed), |path| hh::mappings_read(&path)),
+        _ => Ok(MappingsRead::Failed),
     }
 }
 

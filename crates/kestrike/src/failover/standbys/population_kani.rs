@@ -170,6 +170,7 @@ mod verification {
 
     fn candidate() -> HostReport {
         HostReport {
+            schema: crate::failover::report::SCHEMA,
             writer: WriterId {
                 host: host(),
                 boot: kani::any(),
@@ -195,9 +196,15 @@ mod verification {
                     peers: Members::Unavailable,
                     self_suspect_us: None,
                     nominations: None,
+                    clock: None,
                 },
                 producer_missing: Members::Unavailable,
                 recovery_io: Gauge::Unavailable,
+                instance: None,
+                entries_refused: None,
+                other_version_frames: None,
+                other_version_statuses: None,
+                unstarted_owners: None,
             },
             entries: Vec::new(),
         }
@@ -725,6 +732,7 @@ mod verification {
             withheld: false,
             quarantine: false,
             flip: false,
+            spent: false,
             withdrawal: None,
             refusal: None,
             enumeration: Enumeration::Unavailable,
@@ -736,6 +744,7 @@ mod verification {
             captures: Captures {
                 refused: None,
                 abandoned: None,
+                side_list: false,
             },
             exit: None,
             pressure: Pressure {
@@ -750,6 +759,7 @@ mod verification {
             metadata: None,
             load_refusal: None,
             load_cause: None,
+            clock_class: None,
             recovery: Recovery::UNAVAILABLE,
             phase: None,
             ended: None,
@@ -767,6 +777,24 @@ mod verification {
             invalidations: Gauge::Unavailable,
             read_defects: None,
             served: None,
+            ended_exit: None,
+            witness: None,
+            absent_pairs: None,
+            missed: None,
+            evicted: None,
+            reports_late: None,
+            read_errors: None,
+            write_errors: None,
+            read_failed: None,
+            write_failed: None,
+            holds_refused: None,
+            holdings: crate::failover::report::Holdings::UNAVAILABLE,
+            connect_us: None,
+            put_refusals: crate::failover::report::PutRefusals::UNAVAILABLE,
+            fills_waiting: None,
+            store_silent: None,
+            exceeded: None,
+            grown_bytes: None,
         }
     }
 

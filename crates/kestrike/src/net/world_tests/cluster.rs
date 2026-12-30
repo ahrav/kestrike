@@ -1,17 +1,34 @@
 //! The generated cluster world: several production owners, each with its
-//! own storage, device and two links, and two logical clients that each
-//! hold one session with every owner, all driven by one turn controller
-//! from one chooser.
+//! own storage, device and two links, and two logical clients, each one
+//! request driver that holds a session with every owner, all driven by one
+//! turn controller from one chooser.
 //!
 //! A profile in [`PROFILES`] declares ranges, and the run's root draws the
 //! topology inside them before any owner starts: the owner count, the key
 //! count and the hot key. The swarm family's root also selects the shape
 //! itself, as [`swarm`] describes. Every key routes to one owner by the declared
-//! contract `key % owners`. Logical client 0 uploads and both clients
+//! contract `key % owners`. A logical client is the request driver the
+//! hardware runs, over the test transport that joins its link to each
+//! owner: its endpoint `i` is owner `i`, its slot `i` declares the shard
+//! owner `i` announces, it opens every session itself and it routes each
+//! key by the key function the run gives both drivers, the contract's
+//! [`key_number`]. The controller turns each driver by one candidate of
+//! its client. Logical client 0 uploads and both clients
 //! read, so competing GETs and PUTs meet on shared keys, and each client's
 //! requests cross owners as the keys they name route.
 //!
+//! A profile stands its partitions on the fixture's geometry, or names an
+//! attach shape: each partition's storage then holds the shape's members
+//! over room for whole extents, its stand's buffers, device and command
+//! table the shape's buffer length and depth, and the stand's attach
+//! requires the shape's own admission, the one a serving gate asks.
+//!
 //! A run alternates fault phases and healthy phases on one retained world.
+//! The drivers open their sessions in the run, from their first turns, and
+//! the first fault phase issues its first operation once each client has
+//! held a session with every owner, so its operations are drawn from every
+//! partition and both clients; a session that ends later holds no
+//! operation back but its own partition's.
 //! A fault phase turns on the profile's link faults, device faults and
 //! delayed transmit returns and issues its budget of generated operations,
 //! each selected by the chooser among the operations valid in the current
@@ -25,15 +42,22 @@
 //! phase that follows turns the faults off, drains every outstanding
 //! operation, then probes every owner: client 0 publishes a fresh version
 //! of a key the owner holds and the other client must read exactly that
-//! version. A
+//! version. An owner whose storage stopped its fills behind a failed write
+//! refuses that upload with `StoragePressure`, and the other client's read
+//! must then end complete or with `Missing`. A
 //! client keeps an upload's source slot while a link holds a device
-//! reference to it, so once the owner's links hold none, no source slot or
-//! upload may remain held. A probe that fails three times, or a healed
+//! reference to it, and its driver retires an ended request in a turn of
+//! its own. So once the owner's links hold none, and behind the wait of
+//! [`RETIRE_WAIT_US`] those turns get, no unretired request, source slot
+//! or upload may remain. A probe that fails three times, or a healed
 //! owner that keeps finished work's resources, ends the run unsuccessful.
 //!
-//! The generator sends each key's operations to the owner the checker's
-//! contract names; the wrong-owner control sends key 0's to the next
-//! owner. Every uploaded object's bytes name its key, version and
+//! The drivers send each key's operations to the owner their key function
+//! names, which is the owner the checker's contract names; the wrong-owner
+//! control gives them a function that sends key 0's to the next owner. The
+//! checker takes the owner that served an operation from the driver's
+//! report of the endpoint whose reply decided it. Every uploaded object's
+//! bytes name its key, version and
 //! the owner it was sent to, and the checker matches each completed GET
 //! against the uploads it recorded. A complete GET whose bytes are not
 //! exactly one upload of its key at its uploaded length, an incomplete GET
@@ -68,6 +92,11 @@
 //! stale read, and every pending outcome report still finds its upload.
 //!
 //! A GET with outcome `Missing`, `Pressure` or `Failed` exposes zero bytes.
+//! A driver's terminal carries a complete object alone, so the bytes an
+//! engine handed a GET that did not complete are read from the driver's
+//! test record of the fragments its own step took, and the checker judges
+//! them as it judges an engine's: [`fetched`] gives the outcome the engine
+//! classifies such a GET under.
 //!
 //! In a profile with versioned sessions each owner holds a fenced
 //! coverage over a store of its own. An upload names its cache version,
@@ -76,7 +105,7 @@
 //! the owner removes the key's object when it first holds the frame's
 //! entry, a cover event writes the coverage page, and the owner then sends
 //! INVALIDATED.
-//! The client poll that receives it raises the key's floor past those
+//! The turn of client 0's driver that receives it raises the key's floor past those
 //! versions, so a GET issued later that returns one of them is a stale
 //! read. It also marks each upload of the key to that owner up to those
 //! versions as covered. The owner's index that binds one binds a version
@@ -85,8 +114,9 @@
 //! at each stopped boundary, while the checker carries the upload. An
 //! upload admitted
 //! before the INVALIDATE that publishes after it is such a binding. The
-//! client sends each INVALIDATE once. When the links lose it or the
-//! owner's INVALIDATED, the client receives no acknowledgment, which
+//! driver sends each INVALIDATE once. When the links lose it or the
+//! owner's INVALIDATED, the invalidate ends unacknowledged, at its deadline
+//! or at its endpoint's next session, which
 //! raises no floor and covers nothing. A direct
 //! invalidation alone reports its removal, so the checks of that report
 //! against the owner's index, and the rule against reporting a removed
@@ -98,7 +128,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::oracle::{Label, Obligation};
+use crate::oracle::{Label, Obligation, RuleText};
 use crate::sim::action::{ActionKind, Profile};
 use crate::sim::choice::{CANDIDATE_LEN, Candidate, ChoiceError, Chooser, Domain, Site};
 use crate::sim::entropy::{DrawRefusal, draw, key_pair, key_pair_site, nonce_site};
@@ -110,19 +140,22 @@ use crate::storage::store::Client as StoreClient;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store_tests::seeded_under;
 use crate::storage::{
-    AllocationId, CacheVersion, CommandToken, DeviceStatus, Operation, SECTOR, SlotIndex,
-    WorkBudget,
+    AllocationId, AttachShape, CacheVersion, CommandToken, DeviceStatus, EXTENT_PAYLOAD, Operation,
+    SECTOR, SlotIndex, WorkBudget,
 };
 
 use super::super::audit::{Audit, Class, Verdict};
-use super::super::client::SessionState;
+use super::super::driver::{
+    KEY_NUMBER_BASE, KeyFunction, Outcome, Request, SessionPolicy, Submit, Terminal, key_number,
+};
 use super::super::fetch::Outcome as Fetched;
+use super::super::frame::Status;
 use super::super::geometry::FRAGMENT_LEN;
 use super::super::link::{Draws, Faults, LinkLimits, TxRelease};
 use super::super::observe::{Failure, FirstFailure, Lenses, Registry, boundary, conserved};
-use super::super::owner_tests::{OWNER, PRINCIPALS, key, payload};
-use super::super::put_tests::{Drawn, Scene, fenced_coverage, scenes_drawn};
-use super::super::requests::RequestId;
+use super::super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, key, payload};
+use super::super::ownership::Shard;
+use super::super::put_tests::{Drawn, Routing, Stand, fenced_coverage, stands_drawn};
 use super::super::rules::MANIFEST;
 use super::super::upload::UploadOutcome;
 use super::bundle::Collected;
@@ -130,8 +163,10 @@ use super::{
     Geometry, LINK_TURN_US, STAGES, TTL_MS, WAIT_US, WorldKind, check_turn_limits, poll_owner,
     ticks, upload_code,
 };
+use clients::{Clients, Decided, Handle, Logical};
 
 pub(crate) mod causes;
+mod clients;
 mod order;
 #[cfg(test)]
 mod order_tests;
@@ -140,7 +175,7 @@ mod swarm;
 mod tests;
 
 /// The generator version every cluster profile's record names.
-pub(crate) const GENERATOR: u8 = 4;
+pub(crate) const GENERATOR: u8 = 5;
 
 /// The most owners a cluster profile admits.
 pub(crate) const MAX_OWNERS: u8 = 4;
@@ -155,16 +190,69 @@ pub(crate) const CLIENTS: usize = 2;
 /// unsuccessful.
 const PROBES: u32 = 3;
 
+/// How long the resource judgment of a probed owner waits, behind the last
+/// device reference its links returned, for a driver to retire a decided
+/// request: sixteen link turns. A driver retires an ended request in the
+/// first of its turns in which the engine lets the request go, a GET once
+/// its CANCEL has left and an upload once the device has returned its
+/// source slots. A driver whose ended request waits names its turn's own
+/// time, so it turns at least once a link turn, and a healthy phase's links
+/// refuse no send, so the CANCEL leaves in the driver's next turn and the
+/// request retires in that turn. Two link turns therefore bound a
+/// retirement, and the wait allows eight times that.
+const RETIRE_WAIT_US: u64 = 16 * LINK_TURN_US;
+
 /// The wait before a failed probe's next attempt: a request's deadline plus
 /// the owner's linger, past which the owner holds no result of a request
 /// the fault phase left, so the retry meets none of them.
 const RETRY_WAIT_US: u64 = WAIT_US + OWNER.serve.linger_us;
 
+/// Operations each logical client's driver holds at once: a profile's GETs
+/// in flight at every owner, client 0's upload at each, and the
+/// invalidates of one fault phase that have no terminal yet. A driver
+/// whose table is full refuses a submit, and the run counts that
+/// operation as refused.
+const ENTRIES: u32 = 256;
+
+/// The body cap of every GET and PUT of a logical client's driver, above
+/// every size a profile uploads; a GET's buffer holds it.
+const BODY_CAP: u32 = 1 << 20;
+
+/// The session policy of each logical client's driver: the backoff's
+/// ceiling at four opening times of the fixtures' client, five bootstrap
+/// frames 5 ms apart, and the silence floor at the retry interval of its
+/// fetch and its upload.
+const POLICY: SessionPolicy = SessionPolicy {
+    backoff_ceiling_us: 100_000,
+    silence_floor_us: 3_000,
+};
+
+/// The shard the owner of cell `cell` announces and its slot declares: the
+/// fixtures' shard for cell 0 and the next number for each next cell, so
+/// the slots' shards rise in cell order. The number is a function of the
+/// owner's place alone and takes no draw.
+fn shard_of(cell: u8) -> Shard {
+    let first = crate::storage::store_tests::shard().get();
+    Shard::new(first + u32::from(cell)).expect("a shard number above the fixtures' own")
+}
+
+/// The wrong-owner control's key function: [`key_number`]'s slot for every
+/// key but key 0, whose operations go to the slot after it.
+fn next_owner_for_key_zero(key: &[u8; 32], slots: u32) -> u32 {
+    let slot = key_number(key, slots);
+    if key[0] == KEY_BASE && slots > 0 {
+        (slot + 1) % slots
+    } else {
+        slot
+    }
+}
+
 /// A deliberately wrong cluster behavior a control profile plants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Plant {
     None,
-    /// Key 0's operations go to the owner after the one its contract names.
+    /// The drivers' key function sends key 0's operations to the owner
+    /// after the one its contract names.
     WrongOwner,
     /// A completed GET of a key with two publications returns the older
     /// publication's bytes.
@@ -173,15 +261,17 @@ pub(crate) enum Plant {
     /// bytes of the version just below its floor: a delayed completion that
     /// crosses a cut with stale bytes.
     LateStale,
-    /// One upload's request is never retired, so its source slots stay
-    /// held: a leaked credit.
+    /// At owner 0's next collected upload, client 0's engine of that owner
+    /// keeps a decided upload request that nothing retires, so its request
+    /// slot stays held: a leaked credit.
     Leak,
     /// A payload byte of a bound object on owner 0's device changes.
     Corrupt,
     /// A completed GET hands its client a last byte other than the one the
     /// owner sent.
     Misread,
-    /// Client 0's INVALIDATE names a key no upload takes, and the run
+    /// Client 0's INVALIDATE names a key no upload takes, which routes as
+    /// its own key does, and the run
     /// tracks it as the INVALIDATE of its own key: an acknowledged
     /// invalidation that removed nothing, which leaves the key's object
     /// bound. It takes effect only in a shape that invalidates over
@@ -349,6 +439,16 @@ pub(crate) struct Shape {
     /// The upload bound the shape declares in place of its own: a member of
     /// a drawn family declares the bound of the family's envelope.
     uploads: Option<u64>,
+    /// The attach shape every partition stands on: its storage holds the
+    /// shape's members over room for whole extents
+    /// ([`storage_of_extents`](crate::storage::owner_fixture::storage_of_extents)),
+    /// its buffers and its device's largest transfer the shape's buffer
+    /// length, and its device's queue and command table the shape's depth;
+    /// each stand asks the shape's admission ahead of its attach, and
+    /// driver 0 holds, at that partition's endpoint, a source slot for
+    /// each fragment of the shape's buffer. `None` stands every partition
+    /// on the fixture's geometry.
+    attach: Option<AttachShape>,
 }
 
 /// Faults of `loss`, `duplicate` and `reorder` percent and at most `delay`
@@ -405,6 +505,7 @@ const BROAD: Shape = Shape {
     first_version: 0,
     compact: true,
     uploads: None,
+    attach: None,
     minima: Minima {
         published: 4,
         hits: 1,
@@ -424,9 +525,9 @@ const PRESSURE: Shape = Shape {
     keys: (6, 8),
     sizes: &[2 * FRAGMENT_LEN, 3 * FRAGMENT_LEN - 100],
     hot: 2,
-    concurrency: 1,
+    concurrency: 2,
     phases: 2,
-    phase_ops: 40,
+    phase_ops: 160,
     faults: link_faults(5, 5, 5, 1),
     device: SOUND,
     sustained: false,
@@ -441,6 +542,7 @@ const PRESSURE: Shape = Shape {
     first_version: 0,
     compact: true,
     uploads: None,
+    attach: None,
     minima: Minima {
         published: 10,
         hits: 4,
@@ -449,6 +551,39 @@ const PRESSURE: Shape = Shape {
         healthy: 2,
         reused: 1,
     },
+};
+
+/// The extent profile: the pressure profile's sibling on the `ebs` attach
+/// shape. It runs the pressure profile's owners, keys, phases and faults,
+/// with every partition on the shape and every upload one whole extent's
+/// payload, 31 fragments, which a partition on the shape writes and reads
+/// with one command each. Its property is the cluster checker's rule "a
+/// GET returned bytes no upload of its key wrote" (`CLUSTER` of
+/// `narrate::rules`), which also judges the pressure profile's runs: a
+/// complete GET's bytes are exactly one upload of its key at its uploaded
+/// length.
+///
+/// Several owners' whole extents fall at one world time, 31 fragments
+/// sent and 31 read each, and a driver's turn moves as many of them as
+/// its transport takes. Under `GENERATOR` 5 and the supervisor's default
+/// turn limits (`turns` 20,000, `same_time` 400, `no_progress` 5,000),
+/// each of the roots 1 to 500 ends done, and none fails.
+const EXTENT: Shape = Shape {
+    name: "cluster-extent",
+    sizes: &[EXTENT_PAYLOAD as u32],
+    attach: Some(AttachShape {
+        write_join: 262_144,
+        ..AttachShape::EBS
+    }),
+    minima: Minima {
+        published: 6,
+        hits: 8,
+        cross: 4,
+        faults: 1,
+        healthy: 2,
+        reused: 2,
+    },
+    ..PRESSURE
 };
 
 /// A virtual day.
@@ -492,8 +627,8 @@ const LATE: Shape = Shape {
 /// Every cluster profile admission accepts: the broad, pressure and long
 /// profiles, the controls whose planted wrong behavior the checks must
 /// fail, the swarm family's envelope and the envelope of each swarm
-/// control.
-pub(crate) const PROFILES: [Shape; 20] = [
+/// control, and the extent profile.
+pub(crate) const PROFILES: [Shape; 21] = [
     BROAD,
     PRESSURE,
     Shape {
@@ -555,6 +690,7 @@ pub(crate) const PROFILES: [Shape; 20] = [
     ordered("cluster-order-1", Plant::Depth1),
     ordered("cluster-order-2", Plant::Depth2),
     ordered("cluster-order-3", Plant::Depth3),
+    EXTENT,
 ];
 
 const fn ordered(name: &'static str, plant: Plant) -> Shape {
@@ -590,10 +726,19 @@ impl Shape {
         self.sizes.iter().copied().max().unwrap_or(0)
     }
 
-    /// Client 0's source-byte bound: the larger of its source slot pool and
-    /// its largest upload object.
+    /// The depth of each partition's device queue and command table: the
+    /// attach shape's, or the fixture's.
+    pub(crate) fn disk_depth(&self) -> u16 {
+        let fixture = crate::storage::owner_fixture::DEPTH;
+        self.attach.map_or(fixture, |attach| attach.table_depth)
+    }
+
+    /// Client 0's source-byte bound: the larger of the source slot pool its
+    /// driver holds at a partition's endpoint and its largest upload
+    /// object.
     pub(crate) fn source_bytes(&self) -> u64 {
-        let pool = u64::from(super::super::put_tests::SOURCES) * u64::from(FRAGMENT_LEN);
+        let slots = super::super::put_tests::sources_on(self.attach);
+        let pool = u64::from(slots) * u64::from(FRAGMENT_LEN);
         u64::from(self.largest()).max(pool)
     }
 
@@ -675,15 +820,15 @@ pub(crate) fn shape_at(name: &str, root: u64) -> Option<&'static Shape> {
     }
 }
 
-/// The action kinds a cluster run executes.
-pub(crate) const DECLARED: [ActionKind; 8] = [
+/// The action kinds a cluster run executes. A driver declares a put's
+/// lengths and supplies its fragments in its own turns, so a run has no
+/// action of either.
+pub(crate) const DECLARED: [ActionKind; 6] = [
     ActionKind::Get,
     ActionKind::Read,
     ActionKind::Cancel,
     ActionKind::Invalidate,
     ActionKind::PutInvoke,
-    ActionKind::PutPrepare,
-    ActionKind::Supply,
     ActionKind::PutOutcome,
 ];
 
@@ -818,11 +963,15 @@ pub(crate) fn sites() -> Vec<Site> {
 }
 
 const OWNER_POLL: u8 = 1;
+/// The turn of a logical client's driver. Its candidate names the client
+/// and no owner: its cell is 0 in every run.
 const CLIENT_POLL: u8 = 2;
 const SERVICE: u8 = 3;
 const READ: u8 = 4;
-const PREPARE: u8 = 5;
-const SUPPLY: u8 = 6;
+/// The collection of a decided upload. Codes 5 and 6 name no event: a
+/// driver prepares and supplies an upload inside its own turns. The
+/// narrator keeps their names, `prepare` and `supply`, for bundles
+/// recorded before generator version 5.
 const OUTCOME: u8 = 7;
 pub(super) const PROBE: u8 = 8;
 const COVER: u8 = 9;
@@ -918,22 +1067,27 @@ fn names(acknowledged: &[(u8, u32)], key: u8, version: u32) -> bool {
 /// coverage pages, which the store of a cluster run gives no cause for.
 const WITHDRAWN: &str = "an owner's fencing withdrew from its coverage pages";
 
-/// An INVALIDATE client 0 sent whose INVALIDATED it is yet to take: the
-/// frame's request field, its key, and the newest version the key had
-/// taken when it was sent. The frame's interval ends at that version's
-/// cache version.
+/// An invalidate client 0's driver holds with no terminal collected: its
+/// handle, its key, and the newest version the key had taken when it was
+/// submitted. Its interval ends at that version's cache version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Invalidating {
-    request: u64,
+    id: Handle,
     key: u8,
     newest: u32,
 }
 
-/// A fixture key index no upload takes.
-const UNTAKEN: u8 = KEY_BASE - 1;
+/// The key the unremoved plant's INVALIDATE names in place of `key`: one
+/// no upload takes, whose first byte is `key`'s own, so the drivers route
+/// it to `key`'s owner.
+fn untaken(key: u8) -> [u8; 32] {
+    let mut named = key_bytes(key);
+    named[31] = !named[31];
+    named
+}
 
 /// The fixture key index logical key 0 takes.
-const KEY_BASE: u8 = 100;
+pub(crate) const KEY_BASE: u8 = 100;
 
 /// The registry label of the upload of `key` at `version`.
 fn upload_label(key: u8, version: u32) -> Label {
@@ -1025,7 +1179,7 @@ pub(crate) struct Reached {
     /// out or was cancelled, or it ended after a partial transfer.
     pub(crate) refused: u64,
     /// Invalidations that removed a bound object, and under versioned
-    /// sessions the INVALIDATEs whose acknowledgment client 0 took.
+    /// sessions the invalidates client 0's driver ended acknowledged.
     pub(crate) invalidated: u64,
     /// Cancels of an undecided GET.
     pub(crate) cancelled: u64,
@@ -1053,6 +1207,8 @@ struct Checker {
     /// The owner, key and version the last decided GET read exactly, `None`
     /// when it missed, was refused or failed a check.
     last: Option<(u8, u8, u32)>,
+    /// Whether the last decided GET ended complete or with `Missing`.
+    answered: bool,
     first: FirstFailure,
     /// The most uploads the checker carried at once.
     carried: usize,
@@ -1060,8 +1216,8 @@ struct Checker {
     windows: u32,
     /// The plant is armed: its windows closed.
     planted: bool,
-    /// The owner whose client holds the request the leak plant left
-    /// unretired.
+    /// The owner at which client 0's engine holds the request the leak
+    /// plant left unretired.
     leaked: Option<u8>,
     /// The plant did what a rule forbids: an owner the contract does not
     /// name completed a GET of key 0, a completed GET's bytes were swapped
@@ -1243,14 +1399,18 @@ impl Checker {
                 published, removed, ..
             } = *upload;
             if published {
-                self.violation("an owner reported a version a GET read as not published");
+                self.violation(rule!(
+                    "an owner reported a version a GET read as not published"
+                ));
             }
             if removed {
-                self.violation(REMOVED_UNPUBLISHED);
+                self.violation(rule!(REMOVED_UNPUBLISHED));
             }
         }
         if bound == Some(version) {
-            self.violation("an owner reported a version it binds as not published");
+            self.violation(rule!(
+                "an owner reported a version it binds as not published"
+            ));
         }
     }
 
@@ -1267,19 +1427,23 @@ impl Checker {
     /// invalidation reported the removal.
     fn invalidated(&mut self, key: u8, removed: u32, bound: bool) {
         if bound {
-            self.violation("an owner reported a removal while its index binds the key");
+            self.violation(rule!(
+                "an owner reported a removal while its index binds the key"
+            ));
         }
         let Some(upload) = self.keys[usize::from(key)].uploads.get_mut(&removed) else {
-            self.foreign("an invalidation removed bytes no upload of its key wrote");
+            self.foreign(rule!(
+                "an invalidation removed bytes no upload of its key wrote"
+            ));
             return;
         };
         let (again, no_effect) = (upload.removed, upload.no_effect);
         upload.removed = true;
         if again {
-            self.violation(REMOVED_REBOUND);
+            self.violation(rule!(REMOVED_REBOUND));
         }
         if no_effect {
-            self.violation(REMOVED_UNPUBLISHED);
+            self.violation(rule!(REMOVED_UNPUBLISHED));
         }
         let state = &mut self.keys[usize::from(key)];
         let newest = state
@@ -1343,7 +1507,9 @@ impl Checker {
     /// whether the owner's index bound the key when the call began.
     fn unremoved(&mut self, bound: bool) {
         if bound {
-            self.violation("an owner reported no removal while its index bound the key");
+            self.violation(rule!(
+                "an owner reported no removal while its index bound the key"
+            ));
         }
     }
 
@@ -1354,7 +1520,9 @@ impl Checker {
     /// may end another key's mapping of the same fingerprint.
     fn removal(&self, before: Option<AllocationId>, removed: AllocationId) {
         if before.is_some_and(|before| before != removed) {
-            self.violation("an owner reported removing an allocation its index did not bind");
+            self.violation(rule!(
+                "an owner reported removing an allocation its index did not bind"
+            ));
         }
     }
 
@@ -1384,17 +1552,19 @@ impl Checker {
     /// older than an upload of the key to the same owner whose publication
     /// was collected or read. `None` for a binding no rule refuses and for
     /// a version no upload took.
-    fn binding_rule(&self, key: u8, version: u32, owner: u8) -> Option<&'static str> {
+    fn binding_rule(&self, key: u8, version: u32, owner: u8) -> Option<RuleText> {
         let uploads = &self.keys.get(usize::from(key))?.uploads;
         let upload = uploads.get(&version)?;
         if upload.no_effect {
-            return Some("an owner binds a version it reported as not published");
+            return Some(rule!(
+                "an owner binds a version it reported as not published"
+            ));
         }
         if upload.removed {
-            return Some(REMOVED_REBOUND);
+            return Some(rule!(REMOVED_REBOUND));
         }
         if upload.covered {
-            return Some(COVERED_REBOUND);
+            return Some(rule!(COVERED_REBOUND));
         }
         uploads
             .range((
@@ -1402,7 +1572,9 @@ impl Checker {
                 std::ops::Bound::Unbounded,
             ))
             .any(|(_, newer)| newer.published && newer.owner == owner)
-            .then_some("an owner binds a version older than one it published")
+            .then_some(rule!(
+                "an owner binds a version older than one it published"
+            ))
     }
 
     /// Judges `owner`'s index binding of `key`, `bound`, as the upload of
@@ -1414,9 +1586,9 @@ impl Checker {
         match bound {
             None => false,
             Some(bound) if bound != Some(version) => {
-                self.violation(
-                    "an owner reported a publication while its index binds another version",
-                );
+                self.violation(rule!(
+                    "an owner reported a publication while its index binds another version"
+                ));
                 false
             }
             Some(_) => {
@@ -1434,12 +1606,12 @@ impl Checker {
         read.map_err(|failure| self.first.record(failure)).ok()
     }
 
-    fn violation(&self, rule: &'static str) {
+    fn violation(&self, rule: RuleText) {
         self.first
             .record(Failure::Violation(Obligation::History, rule));
     }
 
-    fn foreign(&self, rule: &'static str) {
+    fn foreign(&self, rule: RuleText) {
         self.first
             .record(Failure::Violation(Obligation::Bytes, rule));
     }
@@ -1464,9 +1636,11 @@ impl Checker {
 
     /// Judges a decided GET, and keeps what it read exactly as `last`.
     fn decided(&mut self, get: Judged, outcome: Fetched, bytes: &[u8]) {
+        let answered = matches!(outcome, Fetched::Complete | Fetched::Missing);
         self.last = self
             .judged(get, outcome, bytes)
             .map(|version| (get.owner, get.key, version));
+        self.answered = answered;
     }
 
     /// Whether `bytes` are a prefix of one upload of `key` its owner did
@@ -1528,7 +1702,7 @@ impl Checker {
         match outcome {
             Fetched::Complete => {}
             Fetched::Incomplete(_) if bytes.is_empty() => {
-                self.foreign("an incomplete GET exposed no bytes");
+                self.foreign(rule!("an incomplete GET exposed no bytes"));
                 return None;
             }
             Fetched::Incomplete(_) if !self.prefix_of_one(key, bytes) => {
@@ -1542,20 +1716,24 @@ impl Checker {
                         && !state.uploads.contains_key(&version)
                 });
                 if retired {
-                    self.violation(
-                        "an incomplete GET exposed bytes of a version or owner it could not read",
-                    );
+                    self.violation(rule!(
+                        "an incomplete GET exposed bytes of a version or owner it could not read"
+                    ));
                 } else if self.starting(key, bytes).next().is_some() {
-                    self.violation("a GET returned a version its owner reported as not published");
+                    self.violation(rule!(
+                        "a GET returned a version its owner reported as not published"
+                    ));
                 } else {
-                    self.foreign("an incomplete GET exposed bytes no one upload of its key wrote");
+                    self.foreign(rule!(
+                        "an incomplete GET exposed bytes no one upload of its key wrote"
+                    ));
                 }
                 return None;
             }
             Fetched::Incomplete(_) if self.readable(get, bytes).next().is_none() => {
-                self.violation(
-                    "an incomplete GET exposed bytes of a version or owner it could not read",
-                );
+                self.violation(rule!(
+                    "an incomplete GET exposed bytes of a version or owner it could not read"
+                ));
                 return None;
             }
             Fetched::Incomplete(_) => {
@@ -1573,7 +1751,9 @@ impl Checker {
                 return None;
             }
             Fetched::Missing | Fetched::Pressure(_) | Fetched::Failed(_) if !bytes.is_empty() => {
-                self.foreign("a GET exposed bytes under an outcome that hands none out");
+                self.foreign(rule!(
+                    "a GET exposed bytes under an outcome that hands none out"
+                ));
                 return None;
             }
             Fetched::Missing => {
@@ -1591,29 +1771,33 @@ impl Checker {
                 && !state.uploads.contains_key(&version)
                 && version < state.retired_below
             {
-                self.violation(
-                    "a GET returned a version older than one collected or removed before it",
-                );
+                self.violation(rule!(
+                    "a GET returned a version older than one collected or removed before it"
+                ));
                 return None;
             }
         }
         let Some(version) = self.recorded(key, bytes) else {
-            self.foreign("a GET returned bytes no upload of its key wrote");
+            self.foreign(rule!("a GET returned bytes no upload of its key wrote"));
             return None;
         };
         let upload = self.keys[usize::from(key)].uploads[&version];
         if upload.no_effect {
-            self.violation("a GET returned a version its owner reported as not published");
+            self.violation(rule!(
+                "a GET returned a version its owner reported as not published"
+            ));
             return None;
         }
         if upload.owner != self.route(key) || upload.owner != owner {
-            self.violation("a key was served from an owner its routing contract does not name");
+            self.violation(rule!(
+                "a key was served from an owner its routing contract does not name"
+            ));
             return None;
         }
         if version < floor {
-            self.violation(
-                "a GET returned a version older than one collected or removed before it",
-            );
+            self.violation(rule!(
+                "a GET returned a version older than one collected or removed before it"
+            ));
             return None;
         }
         self.keys[usize::from(key)].learned(version);
@@ -1645,7 +1829,7 @@ struct Judged {
 
 /// One GET a logical client holds at a cell.
 struct Get {
-    id: RequestId,
+    id: Handle,
     key: u8,
     floor: u32,
     /// Window cuts before the GET was issued.
@@ -1656,33 +1840,87 @@ struct Get {
     /// The GET's issue number at its partition, from 1.
     issue: u64,
     probe: bool,
-    bytes: Vec<u8>,
+    /// The generator cancelled the GET, which it does once.
+    cancelled: bool,
 }
 
 /// Client 0's upload at a cell.
 struct Put {
-    id: RequestId,
+    id: Handle,
     key: u8,
     version: u32,
-    object: Vec<u8>,
-    prepared: bool,
-    supplied: Vec<bool>,
     outcome: Option<UploadOutcome>,
     /// Whether this upload is a healthy phase's probe, whose upload stays
     /// until the cluster takes its outcome.
     probe: bool,
 }
 
-/// One owner's partition of the cluster: its scene, the operations its
-/// sessions hold, and the checks of its stopped boundaries.
+/// The outcome the engine classifies a GET under whose driver ended it
+/// `outcome` with `status`, `exposed` being whether an engine handed the
+/// GET a fragment: the engine's own classifier over the terminal's status,
+/// and over the status the engine gives its wait, a cancel and a refused
+/// admission where the driver's deadline, the caller's cancel or the
+/// router ended the GET with none. So a GET that failed behind exposed
+/// bytes reads `Incomplete`, as the engine decides it, whatever the
+/// driver's terminal calls it.
+fn fetched(outcome: Outcome, status: Option<Status>, exposed: bool) -> Fetched {
+    match (outcome, status) {
+        (Outcome::Complete, _) => Fetched::Complete,
+        (Outcome::Missing, _) => Fetched::Missing,
+        (Outcome::Pressure | Outcome::Failed, Some(status)) => Fetched::of(status, exposed),
+        (Outcome::Expired, _) => Fetched::of(Status::TimedOut, exposed),
+        (Outcome::Cancelled, _) => Fetched::of(Status::Cancelled, exposed),
+        (Outcome::OwnerUnavailable, _) => Fetched::of(Status::OwnerUnavailable, false),
+        // A driver ends a get in no other way: the rest are a put's and an invalidate's endings, the stop's, which a hosted handle writes, and a refused or failed get, which carries the engine's status.
+        (outcome, status) => unreachable!("a get ended {outcome:?} with status {status:?}"),
+    }
+}
+
+/// The outcome an upload's terminal reports, as the engine names it: a put
+/// its deadline ended may be published, and one no endpoint of its slot
+/// admitted left nothing.
+fn uploaded(terminal: &Terminal) -> UploadOutcome {
+    match (terminal.outcome, terminal.status) {
+        (Outcome::Published, _) => UploadOutcome::Published,
+        (Outcome::Failed, Some(status)) => UploadOutcome::Failed(status),
+        (Outcome::NotStarted | Outcome::OwnerUnavailable, _) => UploadOutcome::NotStarted,
+        (Outcome::Unknown | Outcome::Expired, _) => UploadOutcome::Unknown,
+        // A driver ends a put in no other way: the rest are a get's and an invalidate's endings, the stop's, and a failed put, which carries the owner's status.
+        (outcome, status) => unreachable!("a put ended {outcome:?} with status {status:?}"),
+    }
+}
+
+thread_local! {
+    /// A case's planted fault: the links of this cell's owner lose every
+    /// datagram in every phase, so the owner never answers a client.
+    static SILENT: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+}
+
+/// The planted fault of [`silenced`], taken out again where this drops.
+struct Silenced;
+
+impl Drop for Silenced {
+    fn drop(&mut self) {
+        SILENT.set(None);
+    }
+}
+
+/// Plants, for the cluster worlds run on this thread while the returned
+/// guard lives, an owner of cell `cell` that never answers.
+fn silenced(cell: u8) -> Silenced {
+    SILENT.set(Some(cell));
+    Silenced
+}
+
+/// One owner's partition of the cluster: its stand, the operations the
+/// logical clients hold at it, and the checks of its stopped boundaries.
 struct Part<'s, 'm> {
     cell: u8,
-    scene: Scene<'s, 'm>,
+    stand: Stand<'s, 'm>,
+    /// The cluster's logical clients, which every partition shares.
+    clients: Rc<RefCell<Clients<'m>>>,
     owner_due: u64,
     service_due: u64,
-    /// Each client polled since its last read or outcome collection, so
-    /// those can observe something new.
-    polled: [bool; CLIENTS],
     gets: [Vec<Get>; CLIENTS],
     put: Option<Put>,
     registry: Registry,
@@ -1691,21 +1929,21 @@ struct Part<'s, 'm> {
     /// Slots a publication at this owner has bound, so a slot bound again
     /// counts as reuse.
     slots: Vec<usize>,
-    /// An upload step was refused; it waits for an owner poll, client poll,
-    /// service or disk event applied at this partition.
-    blocked: bool,
-    /// Decided requests each client has yet to retire: a request keeps its
-    /// receive promise or source slots until its client retires it.
-    retiring: [Vec<RequestId>; CLIENTS],
+    /// Collected operations whose engine requests their drivers have yet
+    /// to retire: a request keeps its receive promise or source slots
+    /// until its driver retires it.
+    retiring: [Vec<Handle>; CLIENTS],
     /// The device's outcomes, absorbed after every event this partition
     /// applies, so its bounded event log drops none unread.
     device: Audit,
     /// Device events logged over its life that `device` has read.
     device_seen: u64,
-    /// The number of GETs this partition's sessions accepted, of every
-    /// key: the issue number of the latest, 0 before the first.
+    /// The number of GETs of this partition that a client's driver took, of
+    /// every key and whether or not an engine has admitted each yet: the
+    /// issue number of the latest, 0 before the first.
     accepted_gets: u64,
-    /// The next decided upload's request is never retired.
+    /// At the partition's next collected upload the leak plant plants an
+    /// upload at client 0's engine of this owner that nothing retires.
     leak: bool,
     /// The leaked-unit plant reserved its unit.
     leaked_unit: bool,
@@ -1725,14 +1963,15 @@ struct Part<'s, 'm> {
     /// The coverage store's client under versioned sessions: the owner
     /// writes its coverage pages through it.
     store: Option<StoreClient<Shared, MemLog>>,
-    /// The INVALIDATEs client 0 sent whose INVALIDATED it is yet to take,
-    /// oldest first. One the owner never acknowledges, and one whose
-    /// INVALIDATED a link, the owner's reply queue or the client's inbox
-    /// dropped, stays for the length of the run, so the list holds at most
-    /// one entry for each INVALIDATE the run sent.
+    /// The invalidates client 0's driver accepted whose terminal is yet to
+    /// be collected, oldest first. Each leaves the list when its terminal
+    /// is collected, acknowledged or not: one whose acknowledgment never
+    /// reaches the driver ends at its deadline or at its endpoint's next
+    /// session.
     invalidating: Vec<Invalidating>,
     /// Under the unremoved plant, the key and newest version of each
-    /// acknowledgment client 0 took, in the order it took them.
+    /// invalidate client 0's driver ended acknowledged, in the order their
+    /// terminals were collected.
     unremoved: Vec<(u8, u32)>,
     /// Under the unremoved plant, an upload's outcome collection or a
     /// stopped boundary found the index binding a version one of those
@@ -1755,8 +1994,8 @@ struct Part<'s, 'm> {
 }
 
 /// What the cluster asks of one owner's partition. The trait erases each
-/// partition's scene lifetimes, so a world's partitions are of one type
-/// whatever memory their scenes borrow, and a test's stand-in for a
+/// partition's stand lifetimes, so a world's partitions are of one type
+/// whatever memory their stands borrow, and a test's stand-in for a
 /// partition joins them.
 trait Cell {
     fn runnable(&self, now: u64, out: &mut Vec<Candidate>);
@@ -1776,22 +2015,30 @@ trait Cell {
     /// partition with no owner, judges nothing.
     fn account(&mut self, _checker: &Checker) {}
     fn apply(&mut self, event: &Candidate, now: u64, checker: &mut Checker, plant: Plant) -> u64;
+    /// Reports to `checker` each invalidate of this partition that its
+    /// driver has ended since the last call, as the turn of client 0's
+    /// driver that ended it would: the cluster calls it behind every
+    /// event, since a driver turns at its own candidate and behind every
+    /// submit and cancel. The default, for a partition no driver serves,
+    /// reports nothing.
+    fn acknowledged(&mut self, _checker: &mut Checker, _plant: Plant) {}
     /// Issues a GET of `key` by `client`, recording the key's floor and the
     /// window cuts so far as `issued`; a `probe` GET is the healthy phase's
     /// own read.
     fn get(&mut self, client: usize, key: u8, issued: (u32, u32), probe: bool, now: u64) -> u64;
     fn put(&mut self, key: u8, version: u32, object: Vec<u8>, probe: bool, now: u64) -> u64;
-    /// Invalidates `key`. Under versioned sessions client 0 sends an
-    /// INVALIDATE, `APPLIED` when the client took the frame, and the
-    /// acknowledgment reaches `checker` at the client poll that receives
-    /// it. Otherwise the call invalidates at the owner and reports the
+    /// Invalidates `key`. Under versioned sessions the call submits client
+    /// 0's invalidate to its driver, `APPLIED` when the driver accepted
+    /// the submit, and the acknowledgment reaches `checker` behind the
+    /// event in which client 0's driver ends the invalidate. Otherwise the
+    /// call invalidates at the owner and reports the
     /// result to `checker`; `APPLIED` when the owner removed an object. A
     /// failed read of the index before the call, or a binding of bytes no
     /// upload of `key` wrote, refuses the invalidation.
     fn invalidate(&mut self, key: u8, now: u64, checker: &mut Checker, plant: Plant) -> u64;
     /// Whether `client` holds an undecided GET of `key`.
     fn cancellable(&self, client: usize, key: u8) -> bool;
-    fn cancel(&mut self, client: usize, key: u8) -> u64;
+    fn cancel(&mut self, client: usize, key: u8, now: u64) -> u64;
     fn set_faults(&mut self, links: Faults, device: DeviceFaults, release: TxRelease);
     /// A link holds a device reference of a datagram: one it has queued,
     /// or one it delivered whose reference the sender is yet to reclaim.
@@ -1802,13 +2049,14 @@ trait Cell {
     /// No GET or upload is outstanding, and the owner holds no active or
     /// draining request: a healthy phase probes a quiesced owner.
     fn idle(&self) -> bool;
-    /// Retires every decided request its client lets go; whether none
-    /// remains.
+    /// Drops each collected operation whose engine request its driver has
+    /// retired; whether none remains.
     fn retired(&mut self) -> bool;
     /// No source slot holds a piece and no upload is live.
     fn reclaimed(&self) -> bool;
     /// Takes a decided probe upload's outcome.
     fn take_probe(&mut self) -> Option<UploadOutcome>;
+    fn fills_stopped(&self) -> bool;
     /// Takes what the partition collected since the last call.
     fn take_collected(&mut self) -> Collected;
     fn audits(&mut self, out: &mut Vec<Event>);
@@ -1819,8 +2067,6 @@ trait Cell {
     fn take_draw_errors(&mut self);
     fn defect(&self) -> Option<Defect>;
     fn set_clocks(&self, now: u64);
-    /// The time the partition's setup left its actors at.
-    fn start(&self) -> u64;
     /// Faults its links delivered: injected audit records.
     fn injected(&self) -> u64;
     /// Truncated datagrams the partition's links delivered toward its
@@ -1853,7 +2099,8 @@ trait Cell {
     /// records one of its link audits held at once before it retired the
     /// passing ones.
     fn peaks(&self) -> (usize, usize);
-    /// Makes the next decided upload's request leak.
+    /// Arms the leak plant: the partition's next collected upload plants an
+    /// upload at client 0's engine of its owner that nothing retires.
     fn leak(&mut self);
     /// Changes a payload byte of a bound uploaded object; whether one was
     /// bound. The stopped boundary that follows detects it.
@@ -1862,15 +2109,7 @@ trait Cell {
 
 impl<'s, 'm> Part<'s, 'm> {
     fn inbound(&self, side: usize, net: usize) -> bool {
-        self.scene.nets[net].borrow().receivable(side) > 0
-    }
-
-    fn client_due(&self, client: usize, now: u64) -> bool {
-        self.inbound(0, client)
-            || self.scene.nets[client].borrow().reclaimable(0) > 0
-            || self.scene.clients[client]
-                .next_deadline_us()
-                .is_some_and(|due| due <= now)
+        self.stand.nets[net].borrow().receivable(side) > 0
     }
 
     /// Draws the device fault of the command `event` names, ready entry
@@ -1898,7 +2137,7 @@ impl<'s, 'm> Part<'s, 'm> {
             let mut unmoved = *event;
             unmoved.0[1] = Stage::Execute as u8;
             if !self
-                .scene
+                .stand
                 .control
                 .candidates(Stage::Execute)
                 .contains(&unmoved)
@@ -1924,7 +2163,7 @@ impl<'s, 'm> Part<'s, 'm> {
                 1 + drawn as u32
             }
         };
-        let token = self.scene.control.ready(stage)[index];
+        let token = self.stand.control.ready(stage)[index];
         let len = u32::from(length) * SECTOR as u32;
         let fault = device_fault(op, kind, sectors);
         match self.attach(token, fault, len) {
@@ -1947,11 +2186,11 @@ impl<'s, 'm> Part<'s, 'm> {
                 ..
             }) => {
                 if let Err(refusal) = self.attach(token, refused_tear(op), len) {
-                    panic!("{refusal:?}\n{}", self.scene.control.describe());
+                    panic!("{refusal:?}\n{}", self.stand.control.describe());
                 }
                 self.applied.torn_refused += 1;
             }
-            Err(refusal) => panic!("{refusal:?}\n{}", self.scene.control.describe()),
+            Err(refusal) => panic!("{refusal:?}\n{}", self.stand.control.describe()),
         }
     }
 
@@ -1984,71 +2223,86 @@ impl<'s, 'm> Part<'s, 'm> {
                 "a prefix of {sectors} sectors on a command of {len} bytes"
             );
         }
-        self.scene.control.try_fault(token, fault)
+        self.stand.control.try_fault(token, fault)
     }
 
-    /// Sends client 0's INVALIDATE of `key` over every version the key has
-    /// taken and tracks it until its acknowledgment; `REFUSED` when the
-    /// key took no version or the client refused the frame. Under the
-    /// unremoved plant the frame names [`UNTAKEN`] in place of `key`.
-    fn request_invalidation(&mut self, key: u8, checker: &Checker, plant: Plant) -> u64 {
+    /// Submits client 0's invalidate of `key` over every version the key
+    /// has taken and tracks it until its terminal; `REFUSED` when the key
+    /// took no version or the driver refused the submit. Under the
+    /// unremoved plant the invalidate names [`untaken`]'s key in place of
+    /// `key`.
+    fn request_invalidation(&mut self, key: u8, now: u64, checker: &Checker, plant: Plant) -> u64 {
         let Some(newest) = checker.taken(key) else {
             return REFUSED;
         };
         let named = match plant {
-            Plant::Unremoved => super::super::owner_tests::key(UNTAKEN),
+            Plant::Unremoved => untaken(key),
             _ => key_bytes(key),
         };
-        let sent = self.scene.clients[0].invalidate(named, 1, cache_version(newest));
-        let Ok(request) = sent else {
+        let submit = Submit {
+            key: named,
+            request: Request::Invalidate {
+                low: 1,
+                high: cache_version(newest),
+            },
+            intended_us: now,
+            attempted_us: now,
+            deadline_us: now + WAIT_US,
+            buffer: Box::default(),
+        };
+        let Ok(id) = self.clients.borrow_mut().submit(0, submit, now) else {
             return REFUSED;
         };
-        self.invalidating.push(Invalidating {
-            request,
-            key,
-            newest,
-        });
+        self.invalidating.push(Invalidating { id, key, newest });
         APPLIED
     }
 
-    /// Takes every INVALIDATED client 0 received and reports each one that
-    /// answers a tracked INVALIDATE to `checker`, and fails this
-    /// partition's index when [`Checker::binding_rule`] refuses the
-    /// version it binds the key to, as it does a version that INVALIDATE
+    /// Collects the terminal of each tracked invalidate that has one, and
+    /// reports each acknowledged one to `checker` under the owner whose
+    /// INVALIDATED decided it, the endpoint its terminal names, and fails
+    /// this partition's index when [`Checker::binding_rule`] refuses the
+    /// version it binds the key to, as it does a version that invalidate
     /// named while the checker carries its upload; an index read that
     /// fails is the run's failure. Under the unremoved plant it also
-    /// records each one for the plant's own judgment. An
-    /// INVALIDATED answers the INVALIDATE whose request field it carries,
-    /// and the key and version reported are the ones that INVALIDATE was
-    /// sent with: the frame's own key and interval are not read.
+    /// records each one for the plant's own judgment. An invalidate that
+    /// ended in any other way, at its deadline or at its endpoint's next
+    /// session, is dropped: it raises no floor and covers nothing. The key
+    /// and version reported are the ones the invalidate was submitted
+    /// with.
     fn take_acknowledgments(&mut self, checker: &mut Checker, plant: Plant) {
-        while let Some(acknowledged) = self.scene.clients[0].take_invalidated() {
-            let tracked = self
-                .invalidating
-                .iter()
-                .position(|sent| sent.request == acknowledged.request);
-            if let Some(at) = tracked {
-                let sent = self.invalidating.remove(at);
-                checker.acknowledged(sent.key, sent.newest, self.cell);
-                // The owner removed the key's object before it acknowledged,
-                // so its index binds none of the versions the INVALIDATE
-                // named. The binding is judged as a stopped boundary judges
-                // it, for an upload the checker still carries.
-                let bound = checker
-                    .settled(self.bound(sent.key, checker))
-                    .flatten()
-                    .and_then(|(_, version)| version);
-                if plant == Plant::Unremoved {
-                    let acknowledged = (sent.key, sent.newest);
-                    checker.acted |=
-                        bound.is_some_and(|version| names(&[acknowledged], sent.key, version));
-                    self.unremoved.push(acknowledged);
-                }
-                if let Some(rule) =
-                    bound.and_then(|version| checker.binding_rule(sent.key, version, self.cell))
-                {
-                    checker.violation(rule);
-                }
+        let mut at = 0;
+        while at < self.invalidating.len() {
+            let id = self.invalidating[at].id;
+            let Some(Decided { terminal, .. }) = self.clients.borrow_mut().collect(0, id) else {
+                at += 1;
+                continue;
+            };
+            let sent = self.invalidating.remove(at);
+            if terminal.outcome != Outcome::Acknowledged {
+                continue;
+            }
+            let owner = terminal
+                .endpoint
+                .map_or(self.cell, |endpoint| endpoint as u8);
+            checker.acknowledged(sent.key, sent.newest, owner);
+            // The owner removed the key's object before it acknowledged,
+            // so its index binds none of the versions the INVALIDATE
+            // named. The binding is judged as a stopped boundary judges
+            // it, for an upload the checker still carries.
+            let bound = checker
+                .settled(self.bound(sent.key, checker))
+                .flatten()
+                .and_then(|(_, version)| version);
+            if plant == Plant::Unremoved {
+                let acknowledged = (sent.key, sent.newest);
+                checker.acted |=
+                    bound.is_some_and(|version| names(&[acknowledged], sent.key, version));
+                self.unremoved.push(acknowledged);
+            }
+            if let Some(rule) =
+                bound.and_then(|version| checker.binding_rule(sent.key, version, owner))
+            {
+                checker.violation(rule);
             }
         }
     }
@@ -2061,7 +2315,7 @@ impl<'s, 'm> Part<'s, 'm> {
         let store = self.store.as_mut().expect("a versioned partition");
         let mut acknowledged = Vec::new();
         match self
-            .scene
+            .stand
             .owner
             .cover_pending(store, &mut acknowledged, now)
         {
@@ -2085,7 +2339,7 @@ impl<'s, 'm> Part<'s, 'm> {
         &self,
         mut found: impl FnMut(AllocationId, [u8; 32], &[u8]) -> Option<T>,
     ) -> Result<Option<T>, Failure> {
-        let media = self.scene.media();
+        let media = self.stand.media();
         let storage = media.storage();
         let (mut bindings, mut facts, mut record) = (Vec::new(), Vec::new(), Vec::new());
         let unreadable = |_| Failure::Unsuccessful("the storage was no longer live");
@@ -2115,31 +2369,54 @@ impl<'s, 'm> Part<'s, 'm> {
         })
     }
 
+    /// Collects the terminal of GET `at` of `client` and judges it. The
+    /// checker reads a complete object from the terminal, and for a GET
+    /// that did not complete the bytes an engine handed it, from the
+    /// driver's record of its own takes; whether an engine handed it any
+    /// is read from the driver's mark of a get whose step took a fragment,
+    /// which stands whether or not the record of the bytes was armed. The
+    /// buffer the terminal returns says nothing of it: a driver lends an
+    /// engine the buffer for the fragments that arrive, in any order, and
+    /// clears what it lent where the get fails, though no step took a
+    /// fragment. The owner that served the GET is the endpoint whose reply
+    /// decided it, as the terminal names it; with none, the endpoint whose
+    /// engine handed it bytes; and with neither, a GET that reached no
+    /// reply and exposed no byte, this partition's owner, which the
+    /// drivers' key function names for its key.
     fn read(&mut self, client: usize, at: usize, checker: &mut Checker, plant: Plant) -> u64 {
-        self.polled[client] = false;
-        let get = &mut self.gets[client][at];
-        let mut observed = 0;
-        while let Some(fragment) = self.scene.clients[client].take(get.id) {
-            get.bytes.extend_from_slice(fragment.bytes());
-            observed += 1;
-        }
-        let Some(outcome) = self.scene.clients[client].outcome(get.id) else {
-            return observed;
+        let id = self.gets[client][at].id;
+        let Some(decided) = self.clients.borrow_mut().collect(client, id) else {
+            return REFUSED;
+        };
+        let Decided {
+            terminal,
+            handed,
+            exposed,
+        } = decided;
+        let get = self.gets[client].remove(at);
+        self.retiring[client].push(id);
+        let handing = exposed.as_ref().map(|exposed| exposed.endpoint as u8);
+        let owner = (terminal.endpoint.map(|endpoint| endpoint as u8))
+            .or(handing)
+            .unwrap_or(self.cell);
+        let (ended, status) = (terminal.outcome, terminal.status);
+        let complete = ended == Outcome::Complete;
+        let (outcome, mut bytes) = if complete {
+            (Fetched::Complete, terminal.bytes().to_vec())
+        } else {
+            let bytes = exposed.map_or_else(Vec::new, |exposed| exposed.bytes);
+            (fetched(ended, status, handed), bytes)
         };
         let logical = u16::try_from(client).expect("a client index");
         self.collected
-            .add(Collected::Get(logical, self.cell.into(), outcome));
-        self.retiring[client].push(get.id);
-        let get = self.gets[client].remove(at);
+            .add(Collected::Get(logical, owner.into(), outcome));
         let judged = Judged {
             client,
-            owner: self.cell,
+            owner,
             key: get.key,
             floor: get.floor,
             probe: get.probe,
         };
-        let mut bytes = get.bytes;
-        let complete = outcome == Fetched::Complete;
         let older = match plant {
             _ if !complete => None,
             Plant::StaleRead => checker.older_publication(&bytes),
@@ -2161,8 +2438,7 @@ impl<'s, 'm> Part<'s, 'm> {
             checker.acted |= decoded(&older).is_some_and(|(_, _, version)| version < get.floor);
             bytes = older;
         }
-        checker.acted |=
-            plant == Plant::WrongOwner && complete && self.cell != checker.route(get.key);
+        checker.acted |= plant == Plant::WrongOwner && complete && owner != checker.route(get.key);
         // The plant acted once a GET issued after an acknowledgment of its
         // key completes with a version that acknowledgment named.
         checker.acted |= plant == Plant::Unremoved
@@ -2181,88 +2457,67 @@ impl<'s, 'm> Part<'s, 'm> {
             checker.acted = true;
         }
         checker.decided(judged, outcome, &bytes);
-        observed + 1
+        APPLIED
     }
 
-    fn act_put(&mut self, code: u8, fragment: u32, checker: &mut Checker) -> u64 {
+    /// Collects the terminal of the partition's upload and reports its
+    /// outcome to `checker` under the owner whose reply decided it, the
+    /// endpoint its terminal names, or this partition's owner where no
+    /// reply did. Under the armed leak plant the collection also plants
+    /// the leak at client 0's engine of this owner.
+    fn collect_put(&mut self, now: u64, checker: &mut Checker) -> u64 {
         let Some(put) = self.put.as_mut() else {
             return REFUSED;
         };
-        let client = &mut self.scene.clients[0];
-        match code {
-            PREPARE => {
-                let prepared = client
-                    .prepare(put.id, 0, put.object.len() as u32, TTL_MS)
-                    .is_ok();
-                put.prepared = prepared;
-                u64::from(prepared)
-            }
-            SUPPLY => {
-                let start = fragment as usize * FRAGMENT_LEN as usize;
-                let end = (start + FRAGMENT_LEN as usize).min(put.object.len());
-                let supplied = client
-                    .supply(put.id, fragment, &put.object[start..end])
-                    .is_ok();
-                put.supplied[fragment as usize] |= supplied;
-                u64::from(supplied)
-            }
-            OUTCOME => {
-                self.polled[0] = false;
-                let Some(outcome) = client.put_outcome(put.id) else {
-                    return REFUSED;
-                };
-                self.collected
-                    .add(Collected::Put(0, self.cell.into(), outcome));
-                put.outcome = Some(outcome);
-                if outcome == UploadOutcome::Unknown {
-                    client.abandon(put.id);
-                }
-                if self.leak {
-                    self.leak = false;
-                    checker.leaked = Some(self.cell);
-                } else {
-                    self.retiring[0].push(put.id);
-                }
-                let (key, version, probe) = (put.key, put.version, put.probe);
-                match outcome {
-                    UploadOutcome::Published => {
-                        checker.published(key, version, probe);
-                        checker.order.published(key, version, self.accepted_gets);
-                        let bound = checker.settled(self.bound(key, checker));
-                        if let Some(Some((_, Some(bound)))) = bound {
-                            self.late |= names(&self.unremoved, key, bound);
-                        }
-                        if let Some(bound) = bound
-                            && let Some((allocation, _)) = bound.filter(|&(_, named)| {
-                                checker.collected(key, version, self.cell, Some(named))
-                            })
-                        {
-                            let slot = allocation.slot_index();
-                            if self.slots.contains(&slot) {
-                                checker.reached.reused += 1;
-                            } else {
-                                self.slots.push(slot);
-                            }
-                        }
-                    }
-                    UploadOutcome::Failed(_) | UploadOutcome::NotStarted => {
-                        if let Some(bound) = checker.settled(self.bound(key, checker)) {
-                            let bound = bound.and_then(|(_, version)| version);
-                            self.late |=
-                                bound.is_some_and(|bound| names(&self.unremoved, key, bound));
-                            checker.unpublished(key, version, bound);
-                        }
-                    }
-                    UploadOutcome::Unknown => {}
-                }
-                // A probe's upload stays until the cluster takes its outcome.
-                if !probe {
-                    self.put = None;
-                }
-                upload_code(outcome)
-            }
-            _ => unreachable!("upload code {code}"),
+        let Some(Decided { terminal, .. }) = self.clients.borrow_mut().collect(0, put.id) else {
+            return REFUSED;
+        };
+        let outcome = uploaded(&terminal);
+        let owner = terminal
+            .endpoint
+            .map_or(self.cell, |endpoint| endpoint as u8);
+        self.collected.add(Collected::Put(0, owner.into(), outcome));
+        put.outcome = Some(outcome);
+        self.retiring[0].push(put.id);
+        let (key, version, probe) = (put.key, put.version, put.probe);
+        if self.leak && self.clients.borrow_mut().leak(key_bytes(key), now) {
+            self.leak = false;
+            checker.leaked = Some(self.cell);
         }
+        match outcome {
+            UploadOutcome::Published => {
+                checker.published(key, version, probe);
+                checker.order.published(key, version, self.accepted_gets);
+                let bound = checker.settled(self.bound(key, checker));
+                if let Some(Some((_, Some(bound)))) = bound {
+                    self.late |= names(&self.unremoved, key, bound);
+                }
+                if let Some(bound) = bound
+                    && let Some((allocation, _)) = bound
+                        .filter(|&(_, named)| checker.collected(key, version, owner, Some(named)))
+                {
+                    let slot = allocation.slot_index();
+                    if self.slots.contains(&slot) {
+                        checker.reached.reused += 1;
+                    } else {
+                        self.slots.push(slot);
+                    }
+                }
+            }
+            UploadOutcome::Failed(_) | UploadOutcome::NotStarted => {
+                if let Some(bound) = checker.settled(self.bound(key, checker)) {
+                    let bound = bound.and_then(|(_, version)| version);
+                    self.late |= bound.is_some_and(|bound| names(&self.unremoved, key, bound));
+                    checker.unpublished(key, version, bound);
+                }
+            }
+            UploadOutcome::Unknown => {}
+        }
+        // A probe's upload stays until the cluster takes its outcome.
+        if !probe {
+            self.put = None;
+        }
+        upload_code(outcome)
     }
 }
 
@@ -2270,17 +2525,14 @@ impl Cell for Part<'_, '_> {
     fn runnable(&self, now: u64, out: &mut Vec<Candidate>) {
         let cell = self.cell;
         let owner_inbound = (0..2)
-            .any(|net| self.inbound(1, net) || self.scene.nets[net].borrow().reclaimable(1) > 0);
-        if self.owner_due <= now || owner_inbound || self.scene.control.deliverable() > 0 {
+            .any(|net| self.inbound(1, net) || self.stand.nets[net].borrow().reclaimable(1) > 0);
+        if self.owner_due <= now || owner_inbound || self.stand.control.deliverable() > 0 {
             out.push(candidate(OWNER_POLL, cell, 0, 0, 0, 0));
         }
+        let clients = self.clients.borrow();
         for client in 0..CLIENTS {
-            if self.client_due(client, now) {
-                out.push(candidate(CLIENT_POLL, cell, client, 0, 0, 0));
-            }
             for (at, get) in self.gets[client].iter().enumerate() {
-                // A decided GET stays readable without another poll.
-                if self.polled[client] || self.scene.clients[client].outcome(get.id).is_some() {
+                if clients.decided(client, get.id) {
                     out.push(candidate(READ, cell, client, at as u32, 0, 0));
                 }
             }
@@ -2288,31 +2540,20 @@ impl Cell for Part<'_, '_> {
         if self.service_due <= now {
             out.push(candidate(SERVICE, cell, 0, 0, 0, 0));
         }
-        if self.store.is_some() && self.scene.owner.held_invalidations() > 0 {
+        if self.store.is_some() && self.stand.owner.held_invalidations() > 0 {
             out.push(candidate(COVER, cell, 0, 0, 0, 0));
         }
         if let Some(put) = &self.put
             && put.outcome.is_none()
-            && !self.blocked
+            && clients.decided(0, put.id)
         {
-            if !put.prepared {
-                out.push(candidate(PREPARE, cell, 0, 0, put.key, 0));
-            } else {
-                for (fragment, done) in put.supplied.iter().enumerate() {
-                    if !done {
-                        out.push(candidate(SUPPLY, cell, 0, fragment as u32, put.key, 0));
-                    }
-                }
-            }
-            if self.polled[0] || self.scene.clients[0].put_outcome(put.id).is_some() {
-                out.push(candidate(OUTCOME, cell, 0, 0, put.key, 0));
-            }
+            out.push(candidate(OUTCOME, cell, 0, 0, put.key, 0));
         }
         // A disk candidate carries the partition in its ordinal's top byte,
         // which every ordinal below 2^56 leaves zero; `apply` clears it again
         // before matching the device's own candidate.
         for stage in STAGES {
-            for mut disk in self.scene.control.candidates(stage) {
+            for mut disk in self.stand.control.candidates(stage) {
                 assert_eq!(disk.0[2], 0, "a disk ordinal below 2^56");
                 disk.0[2] = cell;
                 out.push(disk);
@@ -2321,10 +2562,8 @@ impl Cell for Part<'_, '_> {
     }
 
     fn next_due(&self, now: u64) -> Option<u64> {
-        let clients =
-            (0..CLIENTS).filter_map(|client| self.scene.clients[client].next_deadline_us());
         let arrivals = self
-            .scene
+            .stand
             .nets
             .iter()
             .flat_map(|net| {
@@ -2335,21 +2574,20 @@ impl Cell for Part<'_, '_> {
             .map(|turn| turn * LINK_TURN_US);
         [self.owner_due, self.service_due]
             .into_iter()
-            .chain(clients)
             .chain(arrivals)
             .filter(|&due| due > now)
             .min()
     }
 
     fn advance(&mut self, now: u64, checker: &Checker) {
-        for net in &self.scene.nets {
+        for net in &self.stand.nets {
             net.borrow_mut().advance(now / LINK_TURN_US);
         }
         self.check(checker);
     }
 
     fn check(&mut self, checker: &Checker) {
-        let media = self.scene.media();
+        let media = self.stand.media();
         if let Err(failure) = boundary(&media, &self.registry, &mut self.lenses) {
             checker.first.record(failure);
         }
@@ -2379,7 +2617,7 @@ impl Cell for Part<'_, '_> {
 
     fn account(&mut self, checker: &Checker) {
         if std::mem::take(&mut self.accounts_due)
-            && let Err(failure) = self.scene.accounts()
+            && let Err(failure) = self.stand.accounts()
         {
             checker.first.record(failure);
         }
@@ -2387,7 +2625,7 @@ impl Cell for Part<'_, '_> {
 
     fn conserve(&mut self, checker: &Checker) -> bool {
         let before = self.lenses.judgments();
-        if let Err(failure) = conserved(self.scene.storage, &mut self.lenses) {
+        if let Err(failure) = conserved(self.stand.storage, &mut self.lenses) {
             checker.first.record(failure);
         }
         self.lenses.judgments() > before
@@ -2395,11 +2633,6 @@ impl Cell for Part<'_, '_> {
 
     fn apply(&mut self, event: &Candidate, now: u64, checker: &mut Checker, plant: Plant) -> u64 {
         let bytes = event.0;
-        if !matches!(bytes[1], PREPARE | SUPPLY | OUTCOME | READ)
-            || bytes[0] != Domain::Workload as u8
-        {
-            self.blocked = false;
-        }
         self.retired();
         if bytes[0] == Domain::Disk as u8 {
             let mut wanted = *event;
@@ -2409,7 +2642,7 @@ impl Cell for Part<'_, '_> {
                 .find(|stage| *stage as u8 == bytes[1])
                 .expect("a disk stage");
             let index = self
-                .scene
+                .stand
                 .control
                 .candidates(stage)
                 .iter()
@@ -2419,7 +2652,7 @@ impl Cell for Part<'_, '_> {
                 self.fault_command(&wanted, stage, index);
             }
             let selected = self
-                .scene
+                .stand
                 .control
                 .select(stage, index)
                 .expect("a ready entry");
@@ -2434,20 +2667,20 @@ impl Cell for Part<'_, '_> {
                     && self.cell == 0
                     && !self.leaked_unit
                 {
-                    self.leaked_unit = leak_unit(self.scene.storage);
+                    self.leaked_unit = leak_unit(self.stand.storage);
                     checker.acted |= self.leaked_unit;
                 }
                 let uncounted = plant == Plant::Uncounted && checker.planted && self.cell == 0;
                 if uncounted
-                    && self.scene.owner.transport().swallow_unarmed()
+                    && self.stand.owner.transport().swallow_unarmed()
                     && (0..2).any(|net| self.inbound(1, net))
                 {
-                    self.scene.owner.transport_mut().swallow_next();
+                    self.stand.owner.transport_mut().swallow_next();
                 }
-                let (before, report, due, outcome) = poll_owner(&mut self.scene, now);
-                checker.acted |= uncounted && self.scene.owner.transport().swallowed();
+                let (before, report, due, outcome) = poll_owner(&mut self.stand.owner, now);
+                checker.acted |= uncounted && self.stand.owner.transport().swallowed();
                 check_turn_limits(
-                    &self.scene.owner,
+                    &self.stand.owner,
                     (&before, &report),
                     u64::from(OWNER.batch),
                     OWNER.follow.wake,
@@ -2455,29 +2688,21 @@ impl Cell for Part<'_, '_> {
                 self.owner_due = due.max(self.resting);
                 outcome
             }
-            CLIENT_POLL => {
-                self.polled[client] = true;
-                let report = self.scene.clients[client].poll(now);
-                if client == 0 {
-                    self.take_acknowledgments(checker, plant);
-                }
-                u64::from(report.received) | u64::from(report.sent) << 32
-            }
             COVER => self.cover(now, checker),
             SERVICE => {
-                let calls = self.scene.control.driver_calls();
-                self.scene.owner.service_disk();
+                let calls = self.stand.control.driver_calls();
+                self.stand.owner.service_disk();
                 self.service_due = (now + super::super::owner::MAINTAIN_REST_US).max(self.resting);
-                (self.scene.control.driver_calls() - calls) as u64
+                (self.stand.control.driver_calls() - calls) as u64
             }
             READ => self.read(client, arg as usize, checker, plant),
-            PREPARE | SUPPLY | OUTCOME => {
-                let outcome = self.act_put(bytes[1], arg, checker);
-                self.blocked = outcome == REFUSED && bytes[1] != OUTCOME;
-                outcome
-            }
+            OUTCOME => self.collect_put(now, checker),
             code => unreachable!("cell event code {code}"),
         }
+    }
+
+    fn acknowledged(&mut self, checker: &mut Checker, plant: Plant) {
+        self.take_acknowledgments(checker, plant);
     }
 
     fn get(
@@ -2488,8 +2713,16 @@ impl Cell for Part<'_, '_> {
         probe: bool,
         now: u64,
     ) -> u64 {
-        let Ok(id) = self.scene.clients[client].get(key_bytes(key), 0, 1 << 20, now, WAIT_US)
-        else {
+        let buffer = vec![0; BODY_CAP as usize].into_boxed_slice();
+        let submit = Submit {
+            key: key_bytes(key),
+            request: Request::Get,
+            intended_us: now,
+            attempted_us: now,
+            deadline_us: now + WAIT_US,
+            buffer,
+        };
+        let Ok(id) = self.clients.borrow_mut().submit(client, submit, now) else {
             return REFUSED;
         };
         self.accepted_gets += 1;
@@ -2501,7 +2734,7 @@ impl Cell for Part<'_, '_> {
             acknowledged: self.unremoved.len(),
             issue: self.accepted_gets,
             probe,
-            bytes: Vec::new(),
+            cancelled: false,
         });
         APPLIED
     }
@@ -2511,23 +2744,28 @@ impl Cell for Part<'_, '_> {
             Some(_) => cache_version(version),
             None => 0,
         });
-        let Ok(id) = self.scene.clients[0].put(key_bytes(key), named, now, WAIT_US) else {
+        let submit = Submit {
+            key: key_bytes(key),
+            request: Request::Put {
+                version: named,
+                metadata_len: 0,
+                body_len: object.len() as u32,
+                ttl_ms: TTL_MS,
+            },
+            intended_us: now,
+            attempted_us: now,
+            deadline_us: now + WAIT_US,
+            buffer: object.clone().into_boxed_slice(),
+        };
+        let Ok(id) = self.clients.borrow_mut().submit(0, submit, now) else {
             return REFUSED;
         };
-        self.registry.register(
-            key_bytes(key),
-            upload_label(key, version),
-            0,
-            object.clone(),
-        );
-        let fragments = object.len().div_ceil(FRAGMENT_LEN as usize);
+        self.registry
+            .register(key_bytes(key), upload_label(key, version), 0, object);
         self.put = Some(Put {
             id,
             key,
             version,
-            object,
-            prepared: false,
-            supplied: vec![false; fragments],
             outcome: None,
             probe,
         });
@@ -2536,17 +2774,17 @@ impl Cell for Part<'_, '_> {
 
     fn invalidate(&mut self, key: u8, now: u64, checker: &mut Checker, plant: Plant) -> u64 {
         if self.store.is_some() {
-            return self.request_invalidation(key, checker, plant);
+            return self.request_invalidation(key, now, checker, plant);
         }
         let Some(before) = checker.settled(self.bound(key, checker)) else {
             return REFUSED;
         };
         if let Some((_, None)) = before {
-            checker.foreign("an owner binds bytes no upload of its key wrote");
+            checker.foreign(rule!("an owner binds bytes no upload of its key wrote"));
             return REFUSED;
         }
         let mut budget = WorkBudget::new(1 << 20);
-        let Ok(done) = self.scene.owner.invalidate(&key_bytes(key), 3, &mut budget) else {
+        let Ok(done) = self.stand.owner.invalidate(&key_bytes(key), 3, &mut budget) else {
             return REFUSED;
         };
         let Some((removed, _)) = done.removed else {
@@ -2569,26 +2807,30 @@ impl Cell for Part<'_, '_> {
     }
 
     fn cancellable(&self, client: usize, key: u8) -> bool {
+        let clients = self.clients.borrow();
         self.gets[client]
             .iter()
-            .any(|get| get.key == key && self.scene.clients[client].outcome(get.id).is_none())
+            .any(|get| get.key == key && !get.cancelled && !clients.decided(client, get.id))
     }
 
-    fn cancel(&mut self, client: usize, key: u8) -> u64 {
-        let session = &self.scene.clients[client];
+    fn cancel(&mut self, client: usize, key: u8, now: u64) -> u64 {
+        let mut clients = self.clients.borrow_mut();
         let Some(get) = self.gets[client]
-            .iter()
-            .find(|get| get.key == key && session.outcome(get.id).is_none())
+            .iter_mut()
+            .find(|get| get.key == key && !get.cancelled && !clients.decided(client, get.id))
         else {
             return REFUSED;
         };
-        let id = get.id;
-        self.scene.clients[client].cancel(id);
-        APPLIED
+        get.cancelled = clients.cancel(client, get.id, now);
+        u64::from(get.cancelled)
     }
 
     fn set_faults(&mut self, links: Faults, device: DeviceFaults, release: TxRelease) {
-        for net in &self.scene.nets {
+        let links = match SILENT.get() == Some(self.cell) {
+            true => Faults { loss: 100, ..links },
+            false => links,
+        };
+        for net in &self.stand.nets {
             let mut net = net.borrow_mut();
             net.set_faults(0, links);
             net.set_faults(1, links);
@@ -2598,14 +2840,14 @@ impl Cell for Part<'_, '_> {
     }
 
     fn returning(&self) -> bool {
-        self.scene
+        self.stand
             .nets
             .iter()
             .any(|net| net.borrow().nic_held() > 0)
     }
 
     fn active(&self, client: usize) -> bool {
-        self.scene.clients[client].state() == SessionState::Active
+        self.clients.borrow().active(client, self.cell)
     }
 
     fn pending(&self, client: usize) -> usize {
@@ -2617,34 +2859,32 @@ impl Cell for Part<'_, '_> {
     }
 
     fn idle(&self) -> bool {
-        let census = self.scene.owner.census();
+        let census = self.stand.owner.census();
         self.gets.iter().all(Vec::is_empty)
             && self.put.is_none()
             && census.active + census.draining == 0
     }
 
     fn retired(&mut self) -> bool {
+        let clients = self.clients.borrow();
         for client in 0..CLIENTS {
-            let scene = &mut self.scene;
-            self.retiring[client].retain(|&id| !scene.clients[client].retire(id));
+            self.retiring[client].retain(|&id| !clients.retired(client, id));
         }
         self.retiring.iter().all(Vec::is_empty)
     }
 
     fn reclaimed(&self) -> bool {
-        let client = &self.scene.clients[0];
-        self.retiring.iter().all(Vec::is_empty)
-            && client.live_uploads() == 0
-            && client
-                .sources()
-                .iter()
-                .all(|slot| slot.piece().is_none() && !slot.device_held())
+        self.retiring.iter().all(Vec::is_empty) && self.clients.borrow().reclaimed(self.cell)
     }
 
     fn take_probe(&mut self) -> Option<UploadOutcome> {
         let outcome = self.put.as_ref().filter(|put| put.probe)?.outcome?;
         self.put = None;
         Some(outcome)
+    }
+
+    fn fills_stopped(&self) -> bool {
+        self.stand.owner.storage().kept_units() != 0
     }
 
     fn take_collected(&mut self) -> Collected {
@@ -2656,7 +2896,7 @@ impl Cell for Part<'_, '_> {
     /// failing records between calls.
     fn audits(&mut self, out: &mut Vec<Event>) {
         for net in 0..2 {
-            let mut link = self.scene.nets[net].borrow_mut();
+            let mut link = self.stand.nets[net].borrow_mut();
             let records = link.audit().records();
             for record in &records[self.audited[net].min(records.len())..] {
                 // A cluster AUDIT event names partition `cell`'s link `net`
@@ -2675,29 +2915,29 @@ impl Cell for Part<'_, '_> {
 
     fn absorb(&mut self) {
         self.device.absorb_since(
-            &self.scene.control,
+            &self.stand.control,
             u16::from(self.cell),
             &mut self.device_seen,
         );
     }
 
     fn verdict(&self) -> Verdict {
-        self.scene.nets[0]
+        self.stand.nets[0]
             .borrow()
             .verdict(&[])
-            .then(self.scene.nets[1].borrow().verdict(&[]))
+            .then(self.stand.nets[1].borrow().verdict(&[]))
             .then(self.device.verdict(&[]))
     }
 
     fn take_draw_errors(&mut self) {
-        for net in &self.scene.nets {
+        for net in &self.stand.nets {
             net.borrow_mut().take_draw_error();
         }
         self.draw_error = None;
     }
 
     fn defect(&self) -> Option<Defect> {
-        self.scene
+        self.stand
             .nets
             .iter()
             .find_map(|net| net.borrow().draw_error())
@@ -2706,11 +2946,7 @@ impl Cell for Part<'_, '_> {
     }
 
     fn set_clocks(&self, now: u64) {
-        set_clock(self.scene.storage, &[Some(ticks(now))]);
-    }
-
-    fn start(&self) -> u64 {
-        self.scene.turn * LINK_TURN_US
+        set_clock(self.stand.storage, &[Some(ticks(now))]);
     }
 
     fn injected(&self) -> u64 {
@@ -2720,12 +2956,12 @@ impl Cell for Part<'_, '_> {
     fn truncation(&self) -> Truncation {
         Truncation {
             delivered: self
-                .scene
+                .stand
                 .nets
                 .iter()
                 .map(|net| net.borrow().report(1).truncated)
                 .sum(),
-            dropped: self.scene.owner.report().dropped_by
+            dropped: self.stand.owner.report().dropped_by
                 [crate::net::DropReason::Truncated as usize],
         }
     }
@@ -2760,7 +2996,7 @@ impl Cell for Part<'_, '_> {
     }
 
     fn kept(&self) -> usize {
-        self.scene
+        self.stand
             .nets
             .iter()
             .map(|net| net.borrow().audit().records().len())
@@ -2776,7 +3012,9 @@ impl Cell for Part<'_, '_> {
     }
 
     fn corrupt(&mut self, keys: u8) -> bool {
-        (0..keys).any(|key| super::bundle::change_published(&self.scene, KEY_BASE + key))
+        let media = self.stand.media();
+        (0..keys)
+            .any(|key| super::bundle::change_published(&media, &self.stand.control, KEY_BASE + key))
     }
 }
 
@@ -2787,10 +3025,11 @@ enum Probe {
     Start,
     /// The fresh upload of this version runs.
     Uploading(u32),
-    /// The upload of this version published; its read is not yet issued.
-    Published(u32),
-    /// The read of this version runs.
-    Reading(u32),
+    /// The upload of this version published, or a stopped owner refused it
+    /// (`None`); the read is not yet issued.
+    Decided(Option<u32>),
+    /// The read behind that upload runs.
+    Reading(Option<u32>),
 }
 
 /// Where a run stands in its phases.
@@ -2900,15 +3139,18 @@ impl Topology {
 /// The reading client of a probe.
 const READER: usize = CLIENTS - 1;
 
-/// The cluster world over its partitions.
+/// The cluster world over its partitions and its logical clients.
 struct Cluster<'c> {
     shape: &'static Shape,
     topology: Topology,
     cells: Vec<Box<dyn Cell + 'c>>,
+    /// The logical clients, whose drivers the controller turns.
+    clients: Box<dyn Logical + 'c>,
+    /// The key function the logical clients' drivers route by.
+    key_function: KeyFunction,
     checker: Checker,
     phase: Phase,
     progress: u64,
-    start: u64,
     /// Actions executed since the last `emit`.
     acts: Vec<(ActionKind, u64)>,
     failure_emitted: bool,
@@ -2920,6 +3162,18 @@ struct Cluster<'c> {
     /// A generated operation or probe step was refused; both wait for an
     /// event that is neither.
     stalled: bool,
+    /// Each logical client's driver has held an active session with every
+    /// owner at once. The drivers open their sessions in the run, and the
+    /// first fault phase's operations wait for this, so the workload draws
+    /// from every partition and both clients from its first operation.
+    /// Nothing but those
+    /// sessions sets it: while an owner never answers, its clients' drivers
+    /// go on opening under their session policy, no operation is issued
+    /// and no progress is made, so the controller's `no_progress` limit
+    /// ends the run `Inconclusive(NoProgress)`, or its turn limit ends it
+    /// `Inconclusive(Total)` where that limit is the lower; either counts
+    /// as no pass.
+    opened: bool,
     /// The time of the latest clock move or turn.
     now: u64,
     /// Window events not yet emitted.
@@ -2932,6 +3186,10 @@ struct Cluster<'c> {
     rested_us: u64,
     /// Probe steps wait until this turn time.
     resume_at: u64,
+    /// The time at which the resource judgment of the probed owner first
+    /// found its links clear of device references with a decided request
+    /// unretired, while a driver named a turn; `None` outside such a wait.
+    clear_at: Option<u64>,
 }
 
 impl Cluster<'_> {
@@ -3034,8 +3292,9 @@ impl Cluster<'_> {
             .fold(Verdict::Pass, |verdict, cell| verdict.then(cell.verdict()))
     }
 
-    /// Arms the profile's plant once `plant_after` windows closed: the
-    /// leak plant makes owner 0's next decided upload leak.
+    /// Arms the profile's plant once `plant_after` windows closed: under
+    /// the leak plant, owner 0's next collected upload plants an upload at
+    /// client 0's engine that nothing retires.
     fn arm(&mut self) {
         if !self.checker.planted && self.checker.windows >= self.shape.plant_after {
             self.checker.planted = true;
@@ -3045,15 +3304,13 @@ impl Cluster<'_> {
         }
     }
 
-    /// The owner a key's operations go to: the contract's, or under the
-    /// wrong-owner plant, key 0's to the next owner.
+    /// The owner a key's operations go to: the one the drivers' key
+    /// function names, which is the contract's or, under the wrong-owner
+    /// plant, the next owner for key 0. The partition of that owner holds
+    /// the key's operations.
     fn destination(&self, key: u8) -> u8 {
-        let route = self.checker.route(key);
-        if self.shape.plant == Plant::WrongOwner && key == 0 {
-            (route + 1) % self.topology.owners
-        } else {
-            route
-        }
+        let slot = (self.key_function)(&key_bytes(key), u32::from(self.topology.owners));
+        u8::try_from(slot).expect("a slot below the owner count")
     }
 
     fn enter_faulted(&mut self) {
@@ -3086,7 +3343,7 @@ impl Cluster<'_> {
     /// Generated operations valid now, the hot key's taking its weight in
     /// candidate slots.
     fn proposed(&self, out: &mut Vec<Candidate>) {
-        if self.stalled || !matches!(self.phase, Phase::Faulted(left) if left > 0) {
+        if self.stalled || !self.opened || !matches!(self.phase, Phase::Faulted(left) if left > 0) {
             return;
         }
         let concurrency = usize::from(self.shape.concurrency);
@@ -3128,10 +3385,12 @@ impl Cluster<'_> {
         if now < self.resume_at {
             return;
         }
-        let cell = &self.cells[usize::from(owner)];
+        // The probe's upload and read are held where every operation of
+        // the owner's key is: at the partition the drivers route the key to.
+        let cell = &self.cells[usize::from(self.destination(owner))];
         let ready = match probe {
             Probe::Start => cell.active(0) && !cell.uploading(),
-            Probe::Published(_) => cell.active(READER) && cell.pending(READER) == 0,
+            Probe::Decided(_) => cell.active(READER) && cell.pending(READER) == 0,
             Probe::Uploading(_) | Probe::Reading(_) => false,
         };
         if ready && !self.stalled {
@@ -3179,7 +3438,7 @@ impl Cluster<'_> {
                 self.cells[cell].invalidate(key, now, &mut self.checker, self.shape.plant),
             ),
             CANCEL => {
-                let outcome = self.cells[cell].cancel(client, key);
+                let outcome = self.cells[cell].cancel(client, key, now);
                 self.checker.reached.cancelled += outcome;
                 (ActionKind::Cancel, outcome)
             }
@@ -3188,14 +3447,16 @@ impl Cluster<'_> {
         self.acted(kind, outcome)
     }
 
-    /// Starts an upload of `key` of `len` bytes at `owner`; the checker
-    /// records it and the run counts it only when the client accepted it.
+    /// Starts an upload of `key` of `len` bytes whose object names
+    /// `owner`, at the partition the drivers route the key to; the checker
+    /// records it and the run counts it only when the driver accepted it.
     fn upload(&mut self, owner: u8, key: u8, len: u32, probe: bool, now: u64) -> u64 {
         let Some(version) = self.checker.next_version(key) else {
             return REFUSED;
         };
         let object = content(key, version, owner, len);
-        let outcome = self.cells[usize::from(owner)].put(key, version, object, probe, now);
+        let home = usize::from(self.destination(key));
+        let outcome = self.cells[home].put(key, version, object, probe, now);
         if outcome != REFUSED {
             self.checker.invoked(key, owner, len);
             self.puts += 1;
@@ -3235,7 +3496,7 @@ impl Cluster<'_> {
         else {
             unreachable!("a probe outside its phase");
         };
-        let (cell, key) = (usize::from(owner), owner);
+        let (cell, key) = (usize::from(self.destination(owner)), owner);
         let (kind, outcome, next) = match probe {
             Probe::Start => {
                 let Some(version) = self.checker.next_version(key) else {
@@ -3245,7 +3506,7 @@ impl Cluster<'_> {
                 let outcome = self.upload(owner, key, self.shape.sizes[0], true, now);
                 (ActionKind::PutInvoke, outcome, Probe::Uploading(version))
             }
-            Probe::Published(version) => {
+            Probe::Decided(version) => {
                 let floor = (self.checker.floor(key), self.checker.windows);
                 let outcome = self.cells[cell].get(READER, key, floor, true, now);
                 (ActionKind::Get, outcome, Probe::Reading(version))
@@ -3285,12 +3546,20 @@ impl Cluster<'_> {
     /// outcomes were also collected, a healthy phase whose operations all decided
     /// and whose links hold no device reference probes its first owner, a
     /// decided probe upload is read or retried, a decided probe read passes
-    /// to the next owner once its owner retired and reclaimed its work, and
-    /// the last owner's passes the world to rest, to the next fault phase
-    /// or to its end; a rest whose time came begins the next fault phase. A
-    /// probe read whose owner kept work waits while the owner's links hold
-    /// a device reference and ends the run unsuccessful once they hold
-    /// none. A reference the links never return keeps the healthy phase and
+    /// to the next owner once its owner's requests are retired and its
+    /// work reclaimed, and the last owner's passes the world to rest, to
+    /// the next fault phase or to its end; a rest whose time came begins
+    /// the next fault phase. A probe read whose owner kept work waits while
+    /// the owner's links hold
+    /// a device reference. Behind the last returned reference it waits,
+    /// while a driver names a turn, at most [`RETIRE_WAIT_US`] of the run's
+    /// clock for that driver to retire the request, and a request that
+    /// stands unretired then ends the run unsuccessful; where no driver
+    /// names a turn nothing can retire the request, and the run ends so at
+    /// once. The span of that second wait is counted on the run's clock and
+    /// in no count of turns, and a limit of the run that falls inside it
+    /// ends the run `inconclusive`, as it ends any wait.
+    /// A reference the links never return keeps the healthy phase and
     /// the probe read waiting, and one of the run's limits then ends the
     /// run `inconclusive`.
     fn settle(&mut self, now: u64) {
@@ -3316,34 +3585,61 @@ impl Cluster<'_> {
                     owner,
                     attempt,
                     probe: Probe::Uploading(version),
-                } => match self.cells[usize::from(owner)].take_probe() {
-                    Some(UploadOutcome::Published) => {
-                        self.phase = Phase::Probing {
-                            owner,
-                            attempt,
-                            probe: Probe::Published(version),
-                        };
-                    }
-                    Some(_) => self.retry(owner, attempt, now),
-                    None => return,
-                },
+                } => {
+                    let home = usize::from(self.destination(owner));
+                    let cell = &mut self.cells[home];
+                    let refused = UploadOutcome::Failed(Status::StoragePressure);
+                    let decided = match cell.take_probe() {
+                        Some(UploadOutcome::Published) => Some(version),
+                        Some(outcome) if outcome == refused && cell.fills_stopped() => None,
+                        Some(_) => {
+                            self.retry(owner, attempt, now);
+                            continue;
+                        }
+                        None => return,
+                    };
+                    self.phase = Phase::Probing {
+                        owner,
+                        attempt,
+                        probe: Probe::Decided(decided),
+                    };
+                }
                 Phase::Probing {
                     owner,
                     attempt,
                     probe: Probe::Reading(version),
-                } if self.cells[usize::from(owner)].pending(READER) == 0 => {
-                    if self.checker.last != Some((owner, owner, version)) {
+                } if self.cells[usize::from(self.destination(owner))].pending(READER) == 0 => {
+                    let passed = match version {
+                        Some(version) => self.checker.last == Some((owner, owner, version)),
+                        None => self.checker.answered,
+                    };
+                    if !passed {
                         self.retry(owner, attempt, now);
                         continue;
                     }
+                    let mut turns = Vec::new();
+                    self.clients.runnable(now, &mut turns);
+                    let turning = !turns.is_empty() || self.clients.next_due(now).is_some();
                     let owned = &mut self.cells[usize::from(owner)];
                     let kept = !owned.retired() || !owned.reclaimed();
                     // A client keeps an upload's source slot while the
                     // device holds a reference to it, so the judgment
                     // waits for the links to return every reference.
                     if kept && owned.returning() {
+                        self.clear_at = None;
                         return;
                     }
+                    // A driver retires an engine request in a turn of its
+                    // own, so behind the last returned reference the
+                    // judgment waits `RETIRE_WAIT_US` for the turns a
+                    // driver names, and no longer.
+                    if kept && turning {
+                        let clear = *self.clear_at.get_or_insert(now);
+                        if now - clear < RETIRE_WAIT_US {
+                            return;
+                        }
+                    }
+                    self.clear_at = None;
                     // The rule forbids a healed owner keeping finished
                     // work's resources, so a leaked request breaks it at
                     // this judgment of its owner, whatever the judgment
@@ -3396,7 +3692,8 @@ impl Cluster<'_> {
 
     /// The topology and every profile field that shapes the run's actions,
     /// as the configuration record's bytes. The minima judge the finished
-    /// run and stay out; the profile name and `GENERATOR` fix them.
+    /// run and stay out, as does the attach shape; the profile name and
+    /// `GENERATOR` fix them.
     fn record(&self) -> Vec<u8> {
         let shape = self.shape;
         let mut out = vec![GENERATOR];
@@ -3483,8 +3780,10 @@ impl World for Cluster<'_> {
         self.record()
     }
 
+    /// A cluster's setup takes no turn: each driver opens its sessions in
+    /// the run.
     fn start(&self) -> u64 {
-        self.start
+        0
     }
 
     /// Moves every partition's link clocks and checks every partition's
@@ -3502,6 +3801,7 @@ impl World for Cluster<'_> {
         for cell in &self.cells {
             cell.runnable(now, &mut out);
         }
+        self.clients.runnable(now, &mut out);
         self.proposed(&mut out);
         self.probing(now, &mut out);
         out.sort();
@@ -3513,6 +3813,7 @@ impl World for Cluster<'_> {
         self.cells
             .iter()
             .filter_map(|cell| cell.next_due(now))
+            .chain(self.clients.next_due(now))
             .chain(resume)
             .min()
     }
@@ -3535,6 +3836,9 @@ impl World for Cluster<'_> {
             let outcome = self.probe_step(now);
             self.stalled = outcome == REFUSED;
             outcome
+        } else if workload && bytes[1] == CLIENT_POLL {
+            self.stalled = false;
+            self.clients.turn(usize::from(bytes[3]), now)
         } else {
             self.stalled = false;
             let plant = self.shape.plant;
@@ -3542,8 +3846,6 @@ impl World for Cluster<'_> {
                 self.cells[usize::from(cell)].apply(&event, now, &mut self.checker, plant);
             let kind = match bytes[1] {
                 READ => Some(ActionKind::Read),
-                PREPARE => Some(ActionKind::PutPrepare),
-                SUPPLY => Some(ActionKind::Supply),
                 OUTCOME => Some(ActionKind::PutOutcome),
                 _ => None,
             };
@@ -3552,9 +3854,15 @@ impl World for Cluster<'_> {
             }
             applied
         };
+        // A driver turns at its own candidate and behind every submit and
+        // cancel, so any event can have ended an invalidate.
+        let plant = self.shape.plant;
         for cell in &mut self.cells {
+            cell.acknowledged(&mut self.checker, plant);
             cell.absorb();
         }
+        self.opened = self.opened
+            || (self.cells.iter()).all(|cell| (0..CLIENTS).all(|client| cell.active(client)));
         self.settle(now);
         outcome
     }
@@ -3721,13 +4029,16 @@ impl<H: Hook> Hook for Streaming<'_, H> {
     }
 }
 
-/// One partition's drawn setup: its owner's and two clients' boot nonces
-/// and its index key pair.
+/// One partition's setup: its owner's and two clients' boot nonces and its
+/// index key pair, each drawn, and the attach shape its profile stands it
+/// on.
 struct Setup {
     nonces: [[u8; 16]; 3],
     hasher: crate::index::KeyHasher,
     /// The incarnation of the partition's storage key-pair actor.
     incarnation: u32,
+    /// [`Shape::attach`] of the run's profile.
+    attach: Option<AttachShape>,
 }
 
 /// Draws the topology inside `shape`'s ranges and every partition's setup
@@ -3752,33 +4063,41 @@ fn drawn_setup(draws: &Draws, shape: &Shape) -> Result<(Topology, Vec<Setup>), D
             nonces,
             hasher,
             incarnation,
+            attach: shape.attach,
         });
     }
     Ok((topology, setups))
 }
 
-/// The body of [`nest`], run over every partition.
-type Body<'b> = dyn FnMut(Vec<Box<dyn Cell + '_>>) + 'b;
+/// The body of [`partitioned`], run over every partition and the logical
+/// clients.
+type Body<'b> = dyn FnMut(Vec<Box<dyn Cell + '_>>, Box<dyn Logical + '_>) + 'b;
 
-/// Builds the partitions of `setups` from `at` on and runs `body` over
-/// `cells` and then those partitions. Every partition's storage is made
-/// first and every scene's memory lives in one scope; from there each
-/// partition is built whole, from its links' launch to its `Part`, before
-/// the next partition's links launch. The thread's device unit must stay
-/// as it is from this call until `body` runs.
-fn nest<'c>(
-    at: usize,
+/// Builds one partition for each of `setups` and the two logical clients
+/// over them, and runs `body` over both. Every partition's storage is made
+/// first, and every stand's memory and both drivers' live in one scope;
+/// from there each owner is built whole, from its links' launch to its
+/// start, before the next owner's links launch, and the drivers behind
+/// the last. The drivers route by `key_function` over one slot for each
+/// partition, declared under the shard [`shard_of`] gives its cell, which
+/// its owner announces, and each opens its sessions at its first turn.
+/// The thread's device unit must stay as it is from this call until
+/// `body` runs.
+fn partitioned(
     (setups, draws, versioned): (&[Setup], &Draws, bool),
     (registry, link): (usize, LinkLimits),
-    cells: Vec<Box<dyn Cell + 'c>>,
+    key_function: KeyFunction,
     body: &mut Body<'_>,
 ) {
-    // Each setup from `at` on with its cell's number.
-    let numbered = || setups.iter().enumerate().skip(at);
-    let drawn = numbered()
+    let drawn = (setups.iter().enumerate())
         .map(|(cell, setup)| {
-            let (shape, chunk_len) = Geometry::Fixture.shape();
-            let mut storage = crate::storage::owner_fixture::storage_shaped_as(shape, chunk_len);
+            let mut storage = match setup.attach {
+                None => {
+                    let (shape, chunk_len) = Geometry::Fixture.shape();
+                    crate::storage::owner_fixture::storage_with_read_share(shape, chunk_len, 8, 3)
+                }
+                Some(attach) => crate::storage::owner_fixture::storage_of_extents(attach),
+            };
             storage.install_hasher(setup.hasher.clone());
             let (_, _, links) = actors(cell as u8);
             let drawn = Drawn {
@@ -3786,42 +4105,57 @@ fn nest<'c>(
                 draws,
                 links,
             };
-            (storage, drawn)
+            (storage, setup.attach, [shard_of(cell as u8); 2], drawn)
         })
         .collect();
-    scenes_drawn(drawn, OWNER, &PRINCIPALS, |scenes| {
-        let mut cells: Vec<Box<dyn Cell + '_>> = cells;
-        for ((cell, setup), mut scene) in numbered().zip(scenes) {
+    let routing = Routing {
+        key_function,
+        entries: ENTRIES,
+        limits: super::super::driver::Limits {
+            metadata_cap: 0,
+            body_cap: BODY_CAP,
+        },
+        policy: POLICY,
+    };
+    // Partitions run under `FOUR_SLOTS`, on the fixture's storage and on an attach shape's alike: a session gives a driver's engine four wire slots at its owner, under a share of four requests a peer.
+    let owner = (FOUR_SLOTS, &PRINCIPALS[..]);
+    stands_drawn(drawn, owner, routing, |stands, drivers| {
+        let nets = [0, 1].map(|client| -> Vec<_> {
+            (stands.iter())
+                .map(|stand| Rc::clone(&stand.nets[client]))
+                .collect()
+        });
+        let clients = Rc::new(RefCell::new(Clients::new(drivers, nets)));
+        let mut cells: Vec<Box<dyn Cell + '_>> = Vec::new();
+        for ((cell, setup), mut stand) in setups.iter().enumerate().zip(stands) {
             // `install_coverage` accepts a fencing only before the owner's
             // first publication, so a versioned owner's fencing over a fresh
             // store is installed here.
             let store = versioned.then(|| {
-                let seeded = seeded_under(scene.owner.tenure());
-                let (fencing, client) = fenced_coverage(&seeded, scene.owner.tenure());
-                let installed = scene.owner.install_coverage(fencing);
+                let seeded = seeded_under(stand.owner.tenure());
+                let (fencing, client) = fenced_coverage(&seeded, stand.owner.tenure());
+                let installed = stand.owner.install_coverage(fencing);
                 assert!(installed.is_ok(), "an owner that published nothing");
                 client
             });
             let mut known = Registry::new(registry);
-            // The object every scene's owner publishes before the run.
+            // The object every stand's owner publishes before the run.
             known.register(key(1), Label(1), 0, payload(1000, 1));
-            for net in &scene.nets {
+            for net in &stand.nets {
                 net.borrow_mut().set_limits(link);
             }
-            let start = scene.turn * LINK_TURN_US;
             let part = Part {
                 cell: cell as u8,
-                scene,
-                owner_due: start,
-                service_due: start,
-                polled: [false; CLIENTS],
+                stand,
+                clients: Rc::clone(&clients),
+                owner_due: 0,
+                service_due: 0,
                 gets: [Vec::new(), Vec::new()],
                 put: None,
                 registry: known,
                 lenses: Lenses::default(),
                 audited: [0; 2],
                 slots: Vec::new(),
-                blocked: false,
                 retiring: [Vec::new(), Vec::new()],
                 device: Audit::new(MANIFEST.records),
                 device_seen: 0,
@@ -3845,7 +4179,7 @@ fn nest<'c>(
             };
             cells.push(Box::new(part));
         }
-        body(cells);
+        body(cells, Box::new(clients));
     });
 }
 
@@ -3881,6 +4215,7 @@ pub(crate) fn run(
                     nonces: actors(cell).1.map(|actor| [actor as u8; 16]),
                     hasher: crate::index::KeyHasher::with_key_pair(0, 0),
                     incarnation: 0,
+                    attach: shape.attach,
                 })
                 .collect();
             (topology, setups, Some(refusal))
@@ -3888,18 +4223,24 @@ pub(crate) fn run(
     };
     let first = FirstFailure::default();
     let mut ran = None;
-    nest(
-        0,
+    // Both drivers and the generator take the one key function: the
+    // contract's, or the wrong-owner control's.
+    let key_function: KeyFunction = match shape.plant {
+        Plant::WrongOwner => next_owner_for_key_zero,
+        _ => key_number,
+    };
+    partitioned(
         (&setups, &draws, shape.versioned),
         (registry, link),
-        Vec::new(),
-        &mut |cells| {
-            let start = cells.iter().map(|cell| cell.start()).max().unwrap_or(0);
+        key_function,
+        &mut |cells, clients| {
             let mut world = Cluster {
                 shape,
                 conserved: vec![0; cells.len()],
                 topology,
                 cells,
+                clients,
+                key_function,
                 checker: Checker {
                     owners: topology.owners,
                     keys: vec![
@@ -3914,6 +4255,7 @@ pub(crate) fn run(
                     served: [0; CLIENTS].map(|_| vec![false; usize::from(topology.owners)]),
                     reached: Reached::default(),
                     last: None,
+                    answered: false,
                     first: first.clone(),
                     carried: 0,
                     windows: 0,
@@ -3924,19 +4266,20 @@ pub(crate) fn run(
                 },
                 phase: Phase::Done,
                 progress: 0,
-                start,
                 acts: Vec::new(),
                 failure_emitted: false,
                 boundaries: 0,
                 draw_refusal,
                 puts: 0,
                 stalled: false,
-                now: start,
+                opened: false,
+                now: 0,
                 window_events: Vec::new(),
                 marks: Marks::default(),
                 corrupted: false,
                 rested_us: 0,
                 resume_at: 0,
+                clear_at: None,
             };
             world.arm();
             world.enter_faulted();

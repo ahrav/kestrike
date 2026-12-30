@@ -13,8 +13,9 @@ use std::io::Write;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Stdio};
 
+use super::git::spawned;
 use super::json::{self, Object, Value};
 use super::python;
 
@@ -357,13 +358,18 @@ pub(super) fn snapshot(root: &Path) -> Tree {
 /// its standard output, so a commit's id is a function of the files it holds.
 pub(super) fn git(top: &Path, words: &[&str]) -> Result<Vec<u8>, String> {
     let search = std::env::var_os("PATH").unwrap_or_else(|| SEARCH.into());
-    let mut git = Command::new("git");
-    git.arg("-C").arg(top).args(words);
-    git.env_clear().env("PATH", &search).envs(AUTHOR);
-    let run = git
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| format!("git {} cannot start: {error}", words[0]))?;
+    let mut environ: Vec<(OsString, OsString)> = vec![("PATH".into(), search)];
+    environ.extend(AUTHOR.map(|(name, value)| (name.into(), value.into())));
+    let run = spawned(&environ, "git", |git| {
+        git.args(["-c", "maintenance.auto=false", "-C"]);
+        git.arg(top).args(words);
+        git.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    })
+    .and_then(Child::wait_with_output)
+    .map_err(|error| format!("git {} cannot start: {error}", words[0]))?;
     if !run.status.success() {
         let said = String::from_utf8_lossy(&run.stderr);
         return Err(format!(
@@ -377,7 +383,7 @@ pub(super) fn git(top: &Path, words: &[&str]) -> Result<Vec<u8>, String> {
 /// `committed` makes `top` a repository whose one commit holds the files that stand in it, on the
 /// branch `replay` and under the name `origin/main`. The repository names its objects by SHA-1
 /// and starts from an empty template.
-fn committed(top: &Path) -> Result<(), String> {
+pub(super) fn committed(top: &Path) -> Result<(), String> {
     for words in [
         &[
             "init",
@@ -637,6 +643,24 @@ fn member_planted(root: &Path, holder: &Object, name: &str, what: &str) -> Resul
     }
 }
 
+/// The revision that every recorded evidence directory's receipt names.
+const RAN_AT: &str = "0123456789abcdef0123456789abcdef01234567\n";
+
+fn committed_runs(work: &Path, row: &Object) -> std::io::Result<()> {
+    let Some(Value::Object(files)) = row.get("work") else {
+        return Ok(());
+    };
+    for (path, _) in files.iter() {
+        let named = path.to_str().and_then(|path| path.rsplit_once('/'));
+        if let Some((evidence, name)) = named
+            && !name.is_empty()
+        {
+            fs::write(work.join(evidence).join("commit.txt"), RAN_AT)?;
+        }
+    }
+    Ok(())
+}
+
 /// `ran` writes the document's checkout with the row's `files` over it, the row's `work` beside
 /// it, and runs the row's `args` through the seam under the row's `env`, `PATH` as [`SEARCH`]
 /// and the row's `results` as `RESULTS`. A row with a `base` member first commits the checkout
@@ -669,6 +693,7 @@ fn ran(
     member_planted(&places.top, row, "files", name)?;
     manifests(&places.top).map_err(|error| format!("{name}: {error}"))?;
     member_planted(&places.work, row, "work", name)?;
+    committed_runs(&places.work, row).map_err(|error| format!("{name}: {error}"))?;
     let (held, before) = (snapshot(&places.top), snapshot(&places.work));
     let mut environ: Vec<(OsString, OsString)> = vec![("PATH".into(), SEARCH.into())];
     if let Some(env) = row.get("env") {

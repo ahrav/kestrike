@@ -1,7 +1,8 @@
 //! The chaos record guard: the entries of a tip's chaos tree, the records pushed commits add or change, and
-//! the read of each record for what may be an AWS account number.
+//! the read of each record for what may be an AWS account number and of each new record for a value of the
+//! host that made it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::sync::LazyLock;
 
@@ -104,16 +105,42 @@ pub(super) fn tip_records(
     Ok((failures, records))
 }
 
+/// What [`pushed_records`] reads of the pushed commits.
+pub(super) struct Pushed {
+    pub(super) failures: Vec<String>,
+    pub(super) records: Vec<Record>,
+    /// The blob of each new record, one that no parent of its commit holds at that path. A record a
+    /// merge takes from one of its parents is not new.
+    pub(super) new: HashSet<String>,
+}
+
+/// `parents` counts the parents of each of `commits`.
+fn parents(reads: Reads<'_>, commits: &[Text]) -> Result<HashMap<Text, usize>, Failure> {
+    if commits.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut args = ["rev-list", "--no-walk", "--parents"]
+        .map(OsString::from)
+        .to_vec();
+    args.extend(commits.iter().map(argument));
+    let listed = git(reads, &args)?;
+    let counted = |line: &str| {
+        let mut ids = crate::text::words(line);
+        Some((Text::from(ids.next()?), ids.count()))
+    };
+    Ok(listed.lines().filter_map(counted).collect())
+}
+
 /// `pushed_records` returns the failures of the chaos records that `commits` add or change, and those
 /// records. Each merge's change against each of its parents counts, and a root commit adds each record it
 /// holds. A record that a commit deletes is skipped, and a commit that makes a record path a link or a
 /// submodule fails: Git sends that entry with the commit, and it is no JSON record to read.
-pub(super) fn pushed_records(
-    reads: Reads<'_>,
-    commits: &[Text],
-) -> Result<(Vec<String>, Vec<Record>), Failure> {
+pub(super) fn pushed_records(reads: Reads<'_>, commits: &[Text]) -> Result<Pushed, Failure> {
     let (mut failures, mut records) = (Vec::new(), Vec::new());
+    let mut new = HashSet::new();
+    let parents = parents(reads, commits)?;
     for commit in commits {
+        let mut differing: HashMap<&str, usize> = HashMap::new();
         let mut args: Vec<OsString> = [
             "diff-tree",
             "-r",
@@ -139,6 +166,14 @@ pub(super) fn pushed_records(
                 continue;
             }
             if REGULAR.contains(mode) {
+                let differing = differing.entry(path).or_default();
+                *differing += 1;
+                if parents
+                    .get(commit)
+                    .is_none_or(|parents| *differing >= *parents)
+                {
+                    new.insert((*oid).to_owned());
+                }
                 records.push(Record {
                     commit: commit.clone(),
                     path: path.to_owned(),
@@ -153,7 +188,11 @@ pub(super) fn pushed_records(
             }
         }
     }
-    Ok((failures, records))
+    Ok(Pushed {
+        failures,
+        records,
+        new,
+    })
 }
 
 /// `account_numbers` returns a failure for each of `records` that holds what may be an AWS account number,
@@ -169,12 +208,17 @@ pub fn account_numbers(environ: &Environ, records: &[Record]) -> Result<Vec<Stri
         environ,
         probe: unprobed,
     };
-    read_accounts(reads, records)
+    read_records(reads, records, &HashSet::new())
 }
 
-/// `read_accounts` is [`account_numbers`] with the batch read made through `reads`, whose probe runs once
-/// it returns.
-pub(super) fn read_accounts(reads: Reads<'_>, records: &[Record]) -> Result<Vec<String>, Failure> {
+/// `read_records` is [`account_numbers`] with the batch read made through `reads`, whose probe runs once
+/// it returns. It also returns a failure for each record whose blob `new` names and that holds a value of
+/// the host by [`host_value`].
+pub(super) fn read_records(
+    reads: Reads<'_>,
+    records: &[Record],
+    new: &HashSet<String>,
+) -> Result<Vec<String>, Failure> {
     let mut seen = HashSet::new();
     let unique: Vec<&Record> = records
         .iter()
@@ -192,7 +236,13 @@ pub(super) fn read_accounts(reads: Reads<'_>, records: &[Record]) -> Result<Vec<
             failures.push(format!("{at} is a chaos record Git could not read"));
             continue;
         };
-        match record_values(&String::from_utf8_lossy(&bytes)) {
+        let text = String::from_utf8_lossy(&bytes);
+        if new.contains(&record.oid) && host_value(&text) {
+            failures.push(format!(
+                "{at} holds what may be an absolute path or a user's number"
+            ));
+        }
+        match record_values(&text) {
             None => failures.push(format!("{at} is a chaos record that is not JSON")),
             Some(values) if values.iter().any(account_number) => {
                 failures.push(format!("{at} holds what may be an AWS account number"));
@@ -224,6 +274,98 @@ pub fn record_values(text: &str) -> Option<Vec<Text>> {
     Some(found)
 }
 
+/// A text that starts with `/` is an absolute path. Inside a text one opens at a `/` behind a space, a
+/// quote, an opening bracket or another mark that ends a word, with any character but a space behind its
+/// slashes. Behind `:` two slashes open the host of a URL, and any other count opens a path. A user's
+/// number is digits behind `user`, `uid` or `gid` and one of `-`, `@` and `=`.
+static HOST_VALUE: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(
+        r#"\A/|[\s"'`=,;|&(\[{]/+[^\s/]|:(?:/|/{3,})[^\s/]|(?i:\b(?:user|e?[ug]id)[-@=][0-9])"#,
+    )
+});
+
+/// The keys whose number is a user's.
+const USER_KEYS: [&str; 5] = ["uid", "euid", "gid", "egid", "user"];
+
+static USER_PAIR: LazyLock<Regex> = LazyLock::new(|| {
+    let keys = USER_KEYS.join("|");
+    compiled(&format!(r#""(?:{keys})"\s*:\s*"?\s*-?[0-9]"#))
+});
+
+/// `unhosted` returns `text` with `<path>` in place of each absolute path that [`HOST_VALUE`] opens,
+/// up to the next whitespace character, single quote, double quote, or backtick, `<user>` in place
+/// of the ASCII digits of each number matched by [`HOST_VALUE`] or [`USER_PAIR`], and `<account>` in
+/// place of each account number that [`account`] finds in the result. `unhosted` preserves the path
+/// delimiter and the number's key and separator.
+pub fn unhosted(text: &str) -> String {
+    let quote = |mark: char| mark.is_whitespace() || "\"'`".contains(mark);
+    let mut cleared = String::with_capacity(text.len());
+    let mut at = 0;
+    loop {
+        let found = [HOST_VALUE.find_at(text, at), USER_PAIR.find_at(text, at)];
+        let first = found.into_iter().flatten().min_by_key(regex::Match::start);
+        let Some(found) = first else { break };
+        let (kept, word) = match found.as_str().find('/') {
+            Some(slash) => (found.start() + slash, "<path>"),
+            None => (found.end() - 1, "<user>"),
+        };
+        cleared.push_str(&text[at..kept]);
+        cleared.push_str(word);
+        let rest = &text[kept..];
+        let end = match word {
+            "<path>" => rest.find(quote),
+            _ => rest.find(|digit: char| !digit.is_ascii_digit()),
+        };
+        at = kept + end.unwrap_or(rest.len());
+    }
+    cleared.push_str(&text[at..]);
+    let mut named = String::with_capacity(cleared.len());
+    let mut at = 0;
+    while let Some((start, length)) = account(cleared.as_bytes(), at) {
+        named.push_str(&cleared[at..start]);
+        named.push_str("<account>");
+        at = start + length;
+    }
+    named.push_str(&cleared[at..]);
+    named
+}
+
+/// `host_value` holds when a key or a string of the JSON document `text`, at any depth, holds a match of
+/// [`HOST_VALUE`], or a key of [`USER_KEYS`] names an integer or a decimal string. It is false for a text
+/// that is no JSON document.
+pub fn host_value(text: &str) -> bool {
+    let mut pending: Vec<Value> = parse_members(text).into_iter().collect();
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Array(items) => {
+                let user = |key: &Text| USER_KEYS.iter().any(|name| *key == *name);
+                let numbered = |pair: &[Value]| {
+                    matches!(pair, [Value::String(key), Value::Integer(_)]
+                        if user(key))
+                };
+                // An object reads as its keys and values in turn, so a key stands at each even place, and
+                // a string behind a value is the next key.
+                let spelled = |pair: &[Value; 2]| {
+                    matches!(pair, [Value::String(key), Value::String(value)]
+                        if user(key) && decimal(value))
+                };
+                if items.windows(2).any(numbered) || items.as_chunks().0.iter().any(spelled) {
+                    return true;
+                }
+                pending.extend(items);
+            }
+            Value::String(text) if HOST_VALUE.is_match(&text.to_string()) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn decimal(value: &Text) -> bool {
+    let digits = value.strip();
+    !digits.is_empty() && digits.as_bytes().iter().all(u8::is_ascii_digit)
+}
+
 /// `account_number` holds when `value` holds 12 ASCII digits with no ASCII letter or digit beside them, so a
 /// digit run inside a SHA-256 digest is no match, or three groups of 4 ASCII digits joined by `-` with no
 /// ASCII letter, digit or `-` beside them.
@@ -231,7 +373,12 @@ pub fn record_values(text: &str) -> Option<Vec<Text>> {
 /// Every test is of an ASCII byte, and each byte of a code point outside ASCII is 0x80 or above in the
 /// text's encoding, so the bytes are tested in place of the code points.
 pub fn account_number(value: &Text) -> bool {
-    let bytes = value.as_bytes();
+    account(value.as_bytes(), 0).is_some()
+}
+
+/// `account` returns the offset and the length of the first match of either form of
+/// [`account_number`] that starts at or after byte offset `from` in `bytes`.
+fn account(bytes: &[u8], from: usize) -> Option<(usize, usize)> {
     let digit = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_digit);
     let word = |at: Option<usize>| {
         at.and_then(|at| bytes.get(at))
@@ -239,7 +386,7 @@ pub fn account_number(value: &Text) -> bool {
     };
     let dash = |at: Option<usize>| at.and_then(|at| bytes.get(at)) == Some(&b'-');
     let digits = |from: usize, count: usize| (from..from + count).all(digit);
-    (0..bytes.len()).any(|at| {
+    (from..bytes.len()).find_map(|at| {
         let before = at.checked_sub(1);
         let twelve = !word(before) && digits(at, 12) && !word(Some(at + 12));
         let grouped = !word(before)
@@ -251,6 +398,10 @@ pub fn account_number(value: &Text) -> bool {
             && digits(at + 10, 4)
             && !word(Some(at + 14))
             && !dash(Some(at + 14));
-        twelve || grouped
+        match (twelve, grouped) {
+            (true, _) => Some((at, 12)),
+            (_, true) => Some((at, 14)),
+            _ => None,
+        }
     })
 }

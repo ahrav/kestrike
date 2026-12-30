@@ -36,6 +36,40 @@
 
 ::core::include!("mod.rs");
 
+// The worker brings in no test attribute, so a test function of the tree is a
+// standard `#[test]`, which a build without the harness drops, and only
+// `test_module!` reaches the root macros. Each passes its tokens through: the
+// worker compiles every module of the tree, whichever target keeps its tests.
+macro_rules! library_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use library_unit_test;
+
+macro_rules! net_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use net_unit_test;
+
+macro_rules! failover_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use failover_unit_test;
+
+macro_rules! storage_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use storage_unit_test;
+
+macro_rules! cell_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use cell_unit_test;
+
+macro_rules! command_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use command_unit_test;
+
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 fn main() {
     crate::storage::INLINE_RECOVERY.with(|inline| inline.set(true));
@@ -118,7 +152,7 @@ mod cases {
 
     /// Every case the worker runs, in listing order; a build under
     /// `cfg(protocol_contract)` ends it with the protocol contract case.
-    pub(super) const CASES: [Case; 64 + cfg!(protocol_contract) as usize] = [
+    pub(super) const CASES: [Case; 68 + cfg!(protocol_contract) as usize] = [
         (
             "choice::derivation_vectors_match_in_a_fresh_process",
             vectors_hold,
@@ -318,6 +352,22 @@ mod cases {
             seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts,
         ),
         (
+            SINGLE_REACH_CUTS,
+            seeded_cuts_of_an_instance_reach_tenure_restart_on_a_durable_prefix,
+        ),
+        (
+            SINGLE_REACH_REPLACEMENTS,
+            seeded_replacements_depose_the_old_owner_and_refuse_the_old_device,
+        ),
+        (
+            ATTACHED_CUTS,
+            seeded_cuts_of_an_attached_reach_tenure_restart_on_a_durable_prefix,
+        ),
+        (
+            ATTACHED_REPLACEMENTS,
+            seeded_replacements_on_attached_reach_depose_the_old_owner_and_refuse_the_old_device,
+        ),
+        (
             COLLISION,
             a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16,
         ),
@@ -394,6 +444,18 @@ mod cases {
     const HANDOFF: &str =
         "handoff::seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts";
 
+    /// The long-run lane selects `SINGLE_REACH_CUTS` with `--ignored`.
+    const SINGLE_REACH_CUTS: &str =
+        "single_reach::seeded_cuts_of_an_instance_reach_tenure_restart_on_a_durable_prefix";
+
+    const SINGLE_REACH_REPLACEMENTS: &str =
+        "single_reach::seeded_replacements_depose_the_old_owner_and_refuse_the_old_device";
+
+    const ATTACHED_CUTS: &str =
+        "single_reach::seeded_cuts_of_an_attached_reach_tenure_restart_on_a_durable_prefix";
+
+    const ATTACHED_REPLACEMENTS: &str = "single_reach::seeded_replacements_on_attached_reach_depose_the_old_owner_and_refuse_the_old_device";
+
     /// The long-run lane selects `COLLISION` with `--ignored`.
     const COLLISION: &str =
         "boundary::a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16";
@@ -403,7 +465,7 @@ mod cases {
     /// attribute. Each names, after its last `::`, a function of this
     /// file whose ignore attribute carries the registry's cause text; the
     /// run reads this list, and the attribute only states the cause.
-    pub(super) const IGNORED: [&str; 20] = [
+    pub(super) const IGNORED: [&str; 24] = [
         LONG_RUN,
         SEEDS,
         GEOMETRIES,
@@ -423,6 +485,10 @@ mod cases {
         FLEET_DELAYS,
         FLEET_ERRORS,
         FLEET_RECONCILERS,
+        SINGLE_REACH_CUTS,
+        SINGLE_REACH_REPLACEMENTS,
+        ATTACHED_CUTS,
+        ATTACHED_REPLACEMENTS,
         COLLISION,
     ];
 
@@ -2223,6 +2289,40 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 .args(args)
                 .output()
                 .map_err(|error| error.to_string())
+        }
+
+        /// `run_abreast` attempts to start one worker per entry in `runs`
+        /// before waiting for any worker, each with a cleared environment and
+        /// standard input connected to the null device. It waits for every
+        /// worker that started and returns the outputs in the order of
+        /// `runs`, or the first spawn or wait error in that order.
+        fn run_abreast(
+            &self,
+            runs: &[Vec<&std::ffi::OsStr>],
+        ) -> Result<Vec<std::process::Output>, String> {
+            use std::process::Stdio;
+            let started: Vec<_> = runs
+                .iter()
+                .map(|args| {
+                    self.command()
+                        .args(args)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                })
+                .collect();
+            let mut outputs = Vec::with_capacity(started.len());
+            let mut failed = None;
+            for child in started {
+                match child.and_then(std::process::Child::wait_with_output) {
+                    Ok(output) => outputs.push(output),
+                    Err(error) => {
+                        failed.get_or_insert(error.to_string());
+                    }
+                }
+            }
+            failed.map_or(Ok(outputs), Err)
         }
 
         /// Writes manifest `text` to `PROFILE.manifest` and runs it into
@@ -4301,8 +4401,8 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
 
     /// Fresh worker processes branch and explore recorded histories at turn
     /// and script milestones. c4 records no upload and advances its clock
-    /// once after several turns; h5-put's step 3 returns `STAY` before it
-    /// completes. Each branch forks two suffixes, and every child is
+    /// several times, each time behind further turns; h5-put's step 3
+    /// returns `STAY` before it completes. Each branch forks two suffixes, and every child is
     /// credited: c4 at `turn-0`, at `turn-1` (twice, alike) and at
     /// `script-5`, h5-put at `script-3`, the faulted upload at `turn-0`,
     /// before any upload state, and at `turn-3`, whose upload is not
@@ -4327,14 +4427,15 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         let scratch = Scratch::new("sim-milestones")?;
         let dir = &scratch.dir;
         let executable = own_digest()?;
-        // Root 228 gives the cluster-broad run a second stopped boundary,
-        // where `turn-1` forks (`boundary=2`), and a tree at
-        // `turn-1` in which every leaf reaches its goal.
+        // Root 1 gives the cluster-broad run a second stopped boundary,
+        // where `turn-1` forks (`boundary=2`), and a tree at `turn-1` in
+        // which every leaf reaches its goal. It is the first root from 1
+        // upward that holds both.
         let roots = [
             ("c4", 3),
             ("h5-put", 3),
             ("faulted", 3),
-            ("cluster-broad", 228),
+            ("cluster-broad", 1),
         ];
         for (profile, root) in roots {
             let text = crate::sim::manifest_tests::sample(profile, &executable, &platform())
@@ -4359,7 +4460,7 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             ("c4", "turn-0", 1, "none", "c4-turn-0", 2),
             ("c4", "turn-1", 2, "none", "c4-turn-1", 2),
             ("c4", "turn-1", 2, "none", "c4-turn-1-again", 2),
-            ("c4", "script-5", 2, "none", "c4-script-5", 2),
+            ("c4", "script-5", 3, "none", "c4-script-5", 2),
             ("h5-put", "script-3", 2, "none", "h5-script-3", 1),
             ("cluster-broad", "turn-1", 2, "none", "cluster-turn-1", 2),
             ("faulted", "turn-0", 1, "none", "faulted-turn-0", 2),
@@ -4388,10 +4489,10 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         if printed[1] != printed[2] {
             return Err(format!("{} against {}", printed[1], printed[2]));
         }
-        for (profile, name) in [
-            ("c4", "turn-1"),
-            ("c4", "script-5"),
-            ("cluster-broad", "turn-1"),
+        for (profile, name, boundary) in [
+            ("c4", "turn-1", 2),
+            ("c4", "script-5", 3),
+            ("cluster-broad", "turn-1", 2),
         ] {
             let output = format!("explore-{profile}-{name}");
             let (code, text, _) = run(("--explore", profile, name), &[], &output)?;
@@ -4406,7 +4507,7 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             }
             if code != Some(COUNTS)
                 || !text.contains(&format!(
-                    "\nwitness: {name} holds=true boundary=2 upload=none "
+                    "\nwitness: {name} holds=true boundary={boundary} upload=none "
                 ))
                 || !text.lines().any(|line| line.starts_with("leaf: "))
                 || !credited
@@ -4521,7 +4622,9 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// them replays in a third into a bundle with the same three, and
     /// inspecting it prints the drawn topology and each coverage count its
     /// coverage event recorded, under its name in order, and the unavailable
-    /// dimensions, with no unsuccessful line. A cluster-version-end run
+    /// dimensions, with no unsuccessful line. The same bundle with one draw
+    /// changed does not replay: a fourth process reports where it diverged.
+    /// A cluster-version-end run
     /// inspects with cause unsuccessful and names the version counter's end
     /// as its unsuccessful rule.
     fn cluster_bundles_agree() -> Result<(), String> {
@@ -4586,6 +4689,33 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 loaded[0]
             ));
         }
+        // The control: the recorded bundle with one draw changed, the first
+        // selection among several candidates moved to the next candidate.
+        let recorded = std::fs::read(&bundle).map_err(|error| error.to_string())?;
+        let changed = crate::sim::trace::reseal(&recorded, parsed.capacity(), |records| {
+            let bound = |record: &[u8]| u64::from_le_bytes(record[13..21].try_into().unwrap());
+            let selection = (records.iter_mut())
+                .find(|record| record[0] == 3 && record[4] == 3 && bound(&record[..]) > 1)
+                .expect("a selection among several candidates");
+            let value = u64::from_le_bytes(selection[5..13].try_into().unwrap());
+            let next = (value + 1) % bound(&selection[..]);
+            selection[5..13].copy_from_slice(&next.to_le_bytes());
+        });
+        create(dir, "changed.bundle", &changed)?;
+        let (changed, output) = (dir.join("changed.bundle"), dir.join("changed.replay"));
+        let diverged = scratch.run(&[
+            "--replay".as_ref(),
+            changed.as_os_str(),
+            "--output".as_ref(),
+            output.as_os_str(),
+        ])?;
+        let printed = String::from_utf8_lossy(&diverged.stdout).into_owned();
+        if diverged.status.code() != Some(DIVERGED) || !printed.starts_with("replay: diverged") {
+            return Err(format!(
+                "the cluster bundle with one changed draw replayed {}: {printed}",
+                diverged.status
+            ));
+        }
         let inspected = scratch.run(&[
             "--inspect".as_ref(),
             bundle.as_os_str(),
@@ -4639,79 +4769,106 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// unavailable and the cause of a violating or unsuccessful ending, and
     /// replays to its digest, decision count and terminal in another.
     fn histories_replayed() -> Result<(), String> {
+        // `ABREAST` caps the number of fresh worker processes that run
+        // concurrently during recording or replay.
+        const ABREAST: usize = 4;
         let scratch = Scratch::new("sim-histories")?;
         let dir = &scratch.dir;
         let executable = own_digest()?;
-        let run = |args: &[&std::ffi::OsStr]| scratch.run(args);
-        for history in crate::net::world_tests::histories::every() {
-            let text = crate::sim::manifest_tests::sample(history.name, &executable, &platform());
-            let manifest = dir.join(format!("{}.manifest", history.name));
-            let bundle = dir.join(format!("{}.bundle", history.name));
-            let output = dir.join(format!("{}.replay", history.name));
-            std::fs::write(&manifest, &text).map_err(|e| e.to_string())?;
-            let recorded = run(&[
-                "--manifest".as_ref(),
-                manifest.as_os_str(),
-                "--bundle".as_ref(),
-                bundle.as_os_str(),
-            ])?;
-            if !matches!(recorded.status.code(), Some(COUNTS | COMPLETE)) {
-                return Err(format!("{} recorded {}", history.name, recorded.status));
+        let histories: Vec<_> = crate::net::world_tests::histories::every().collect();
+        // Each chunk records its histories concurrently and then replays
+        // them concurrently; the test checks and reports results in listing
+        // order.
+        for abreast in histories.chunks(ABREAST) {
+            let mut runs = Vec::with_capacity(abreast.len());
+            for history in abreast {
+                let text =
+                    crate::sim::manifest_tests::sample(history.name, &executable, &platform());
+                let [manifest, bundle, output] = ["manifest", "bundle", "replay"]
+                    .map(|kind| dir.join(format!("{}.{kind}", history.name)));
+                std::fs::write(&manifest, &text).map_err(|e| e.to_string())?;
+                runs.push((*history, text, manifest, bundle, output));
             }
-            let bytes = std::fs::read(&bundle).map_err(|e| e.to_string())?;
-            let capacity = Manifest::parse(&text)
-                .map_err(|error| format!("{error:?}"))?
-                .capacity()
-                .records();
-            let loaded =
-                load(&bytes, capacity).map_err(|error| format!("{}: {error:?}", history.name))?;
-            history.ends_as_declared(&loaded)?;
-            // The run's summary names the history, prints its operations and
-            // witnesses unavailable, since its steps record no action, and
-            // names the declared ending of a violating or unsuccessful one
-            // as its cause.
-            let summary = String::from_utf8_lossy(&recorded.stdout).into_owned();
-            let fields = summary_fields(&summary)?;
-            let value = |key: &str| summary_value(&fields, key);
-            let caused = match history.expect {
-                Expect::Violation(obligation, _) => {
-                    value("cause") == Some(&format!("violation, violating {obligation:?}"))
+            let records: Vec<Vec<&std::ffi::OsStr>> = runs
+                .iter()
+                .map(|(_, _, manifest, bundle, _)| {
+                    vec![
+                        "--manifest".as_ref(),
+                        manifest.as_os_str(),
+                        "--bundle".as_ref(),
+                        bundle.as_os_str(),
+                    ]
+                })
+                .collect();
+            let recordings = scratch.run_abreast(&records)?;
+            let mut digests = Vec::with_capacity(runs.len());
+            for ((history, text, _, bundle, _), recorded) in runs.iter().zip(&recordings) {
+                if !matches!(recorded.status.code(), Some(COUNTS | COMPLETE)) {
+                    return Err(format!("{} recorded {}", history.name, recorded.status));
                 }
-                Expect::Unsuccessful(_) => value("cause") == Some("unsuccessful"),
-                Expect::Pass => value("cause").is_none(),
-            };
-            if value("profile") != Some(history.name)
-                || value("operations") != Some("unavailable")
-                || value("witnesses") != Some("unavailable")
-                || !caused
-            {
-                return Err(format!("{} printed {summary}", history.name));
+                let bytes = std::fs::read(bundle).map_err(|e| e.to_string())?;
+                let capacity = Manifest::parse(text)
+                    .map_err(|error| format!("{error:?}"))?
+                    .capacity()
+                    .records();
+                let loaded = load(&bytes, capacity)
+                    .map_err(|error| format!("{}: {error:?}", history.name))?;
+                history.ends_as_declared(&loaded)?;
+                // The run's summary names the history, prints its operations and
+                // witnesses unavailable, since its steps record no action, and
+                // names the declared ending of a violating or unsuccessful one
+                // as its cause.
+                let summary = String::from_utf8_lossy(&recorded.stdout).into_owned();
+                let fields = summary_fields(&summary)?;
+                let value = |key: &str| summary_value(&fields, key);
+                let caused = match history.expect {
+                    Expect::Violation(obligation, _) => {
+                        value("cause") == Some(&format!("violation, violating {obligation:?}"))
+                    }
+                    Expect::Unsuccessful(_) => value("cause") == Some("unsuccessful"),
+                    Expect::Pass => value("cause").is_none(),
+                };
+                if value("profile") != Some(history.name)
+                    || value("operations") != Some("unavailable")
+                    || value("witnesses") != Some("unavailable")
+                    || !caused
+                {
+                    return Err(format!("{} printed {summary}", history.name));
+                }
+                digests.push(hex(&loaded.digest));
             }
-            let replayed = run(&[
-                "--replay".as_ref(),
-                bundle.as_os_str(),
-                "--output".as_ref(),
-                output.as_os_str(),
-            ])?;
-            let printed = String::from_utf8_lossy(&replayed.stdout).into_owned();
-            if replayed.status.code() != Some(REPRODUCED)
-                || !printed.starts_with("replay: reproduced")
-            {
-                return Err(format!(
-                    "{} replayed {}: {printed}",
-                    history.name, replayed.status
-                ));
+            let replays: Vec<Vec<&std::ffi::OsStr>> = runs
+                .iter()
+                .map(|(_, _, _, bundle, output)| {
+                    vec![
+                        "--replay".as_ref(),
+                        bundle.as_os_str(),
+                        "--output".as_ref(),
+                        output.as_os_str(),
+                    ]
+                })
+                .collect();
+            let replayings = scratch.run_abreast(&replays)?;
+            for (((history, ..), digest), replayed) in runs.iter().zip(&digests).zip(&replayings) {
+                let printed = String::from_utf8_lossy(&replayed.stdout).into_owned();
+                if replayed.status.code() != Some(REPRODUCED)
+                    || !printed.starts_with("replay: reproduced")
+                {
+                    return Err(format!(
+                        "{} replayed {}: {printed}",
+                        history.name, replayed.status
+                    ));
+                }
+                let kind = if COHORTS.iter().any(|cohort| cohort.name == history.name) {
+                    "cohort"
+                } else {
+                    "history"
+                };
+                println!(
+                    "{kind}: {} digest {digest} ended as declared and replayed in a fresh process",
+                    history.name
+                );
             }
-            let kind = if COHORTS.iter().any(|cohort| cohort.name == history.name) {
-                "cohort"
-            } else {
-                "history"
-            };
-            println!(
-                "{kind}: {} digest {} ended as declared and replayed in a fresh process",
-                history.name,
-                hex(&loaded.digest)
-            );
         }
         Ok(())
     }
@@ -5918,6 +6075,13 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         }
         let runs = fresh_runs_of(&["--ignored", "--exact", FLEET_DIGESTS])?;
         reported_and_refuses_a_change(&runs, PREFIX, &expected)?;
+        // The lane's judge reads each process's rows from this output, under the process's label.
+        for (process, run) in runs.iter().enumerate() {
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            for row in stdout.lines().filter_map(|line| line.strip_prefix(PREFIX)) {
+                println!("fleet: process {} scenario-digest {row}", process + 1);
+            }
+        }
         println!(
             "fleet: {} scenario digests of root 1 reported alike by two fresh processes",
             expected.len()
@@ -6014,6 +6178,47 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     fn seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts()
     -> Result<(), String> {
         for line in crate::host::duties::transfer_tests::handoff_cycles(1..=16, 8)? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    #[ignore = "seeded power cuts of an Instance-reach tenure over a sealed metadata area, 16 seeds of four sweeps and a chain of 8 tenures each; the long-run lane runs it with --ignored"]
+    fn seeded_cuts_of_an_instance_reach_tenure_restart_on_a_durable_prefix() -> Result<(), String> {
+        use crate::host::duties::step_tests::power_cut_tests::{INSTANCE, single_reach_cuts};
+        for line in single_reach_cuts(INSTANCE, 1..=16)? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    #[ignore = "seeded replacements of an Instance-reach shard's device with the old owner running, 16 seeds of one replacement each; the long-run lane runs it with --ignored"]
+    fn seeded_replacements_depose_the_old_owner_and_refuse_the_old_device() -> Result<(), String> {
+        use crate::host::duties::step_tests::power_cut_tests::{
+            INSTANCE, single_reach_replacements,
+        };
+        for line in single_reach_replacements(INSTANCE, 1..=16)? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    #[ignore = "seeded power cuts of an Attached-reach tenure over an atomic metadata area, 16 seeds of four sweeps and a chain of 8 tenures each; the long-run lane runs it with --ignored"]
+    fn seeded_cuts_of_an_attached_reach_tenure_restart_on_a_durable_prefix() -> Result<(), String> {
+        use crate::host::duties::step_tests::power_cut_tests::{ATTACHED, single_reach_cuts};
+        for line in single_reach_cuts(ATTACHED, 1..=16)? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    #[ignore = "seeded replacements of an Attached-reach shard's device with the old owner running, 16 seeds of one replacement each; the long-run lane runs it with --ignored"]
+    fn seeded_replacements_on_attached_reach_depose_the_old_owner_and_refuse_the_old_device()
+    -> Result<(), String> {
+        use crate::host::duties::step_tests::power_cut_tests::{
+            ATTACHED, single_reach_replacements,
+        };
+        for line in single_reach_replacements(ATTACHED, 1..=16)? {
             println!("{line}");
         }
         Ok(())
@@ -6510,7 +6715,8 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 .collect();
             if !run.status.success() || reported != expected {
                 return Err(format!(
-                    "process {process} exited {}, reported {reported:?}, expected {expected:?}: {stdout}{}",
+                    "process {} exited {}, reported {reported:?}, expected {expected:?}: {stdout}{}",
+                    process + 1,
                     run.status,
                     String::from_utf8_lossy(&run.stderr)
                 ));

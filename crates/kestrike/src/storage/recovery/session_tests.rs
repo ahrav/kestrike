@@ -54,12 +54,23 @@ pub(crate) fn session_at(generation: u64, attempts: u32) -> Session {
     Session::activate(bump(&store_at(generation, attempts)).unwrap()).unwrap()
 }
 
+pub(crate) fn session_over(record: ShardRecord) -> Session {
+    let store = Shared::new();
+    client(&store).create_shard(record).unwrap();
+    Session::activate(bump(&store).unwrap()).unwrap()
+}
+
 /// A fresh session at generation 1 for each call on the calling thread, each above every earlier one since the
 /// sequence last restarted: the first is `2^32 + 2`, so an attach that follows another on the same medium writes a
 /// higher session.
 pub(crate) fn next_session() -> Session {
+    next_session_on(shard())
+}
+
+/// [`next_session`] on `shard`: the next session of the calling thread's sequence, at generation 1 of `shard`'s own record, so a fixture's volume attached under it announces that shard.
+pub(crate) fn next_session_on(shard: crate::net::ownership::Shard) -> Session {
     DRAWN.set(DRAWN.get() + 1);
-    session_at(1, NEXT.replace(NEXT.get() + 1))
+    session_on(shard, 1, NEXT.replace(NEXT.get() + 1))
 }
 
 /// The encoded session the calling thread's next [`next_session`] returns.

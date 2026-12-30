@@ -452,15 +452,15 @@ fn listed(id: &Text, name: &str, items: Vec<Value>) -> Value {
 ///
 /// # Errors
 ///
-/// `intake_judgment` propagates a [`Fault`] from [`records_of`] for `catalog`, from
-/// [`regression_target`] and from `lookups`.
+/// `intake_judgment` propagates a [`Fault`] from [`register_rows`], from [`records_of`] for
+/// `catalog`, from [`regression_target`] and from `lookups`.
 pub fn intake_judgment(
     top: &Path,
     catalog: &Value,
     directory: &Path,
     fuzz: &[Text],
     lookups: &mut dyn Lookups,
-) -> Result<(Vec<Refusal>, Object), Fault> {
+) -> Result<(Vec<Refusal>, Object, Files), Fault> {
     let mut refusals = Vec::new();
     let mut refuse = |record: Text, reason: Text| {
         refusals.push(Refusal {
@@ -469,7 +469,7 @@ pub fn intake_judgment(
             reason,
         });
     };
-    let (rows, exclusions) = register_rows(directory, &mut refuse);
+    let (rows, exclusions) = register_rows(directory, &mut refuse)?;
     let catalog_records = records_of(catalog)?;
     let records = catalog_records
         .iter()
@@ -489,8 +489,10 @@ pub fn intake_judgment(
     };
     let mut kinds = [0usize; INTAKE_KINDS.len()];
     let (mut escapes, mut disagreements, mut unapproved) = (Vec::new(), Vec::new(), Vec::new());
+    let mut admitted = Vec::new();
     for (name, row) in rows.iter() {
-        if !same(row.get("id"), Some(&Value::String(name.clone()))) {
+        let named = same(row.get("id"), Some(&Value::String(name.clone())));
+        if !named {
             let id = shown(row.get("id"));
             refuse(
                 name.clone(),
@@ -529,8 +531,22 @@ pub fn intake_judgment(
                 }
                 disagreement_gaps(row)
             }
+            "contract-change" => {
+                let mut gaps = judge.action_gaps(row.get("property_action"))?;
+                match row.get("changed") {
+                    None => gaps.push("lacks changed".into()),
+                    Some(changed) if !nonblank(changed) => {
+                        gaps.push("changed is no nonblank text".into());
+                    }
+                    Some(_) => {}
+                }
+                gaps
+            }
             _ => judge.action_gaps(row.get("property_action"))?,
         };
+        if named && gaps.is_empty() {
+            admitted.push((name.clone(), row.clone()));
+        }
         for gap in gaps {
             refuse(name.clone(), gap);
         }
@@ -564,5 +580,5 @@ pub fn intake_judgment(
     extra.insert("open_disagreements", Value::Array(disagreements));
     extra.insert("open_exclusions", Value::Array(unapproved));
     drop(refuse);
-    Ok((refusals, extra))
+    Ok((refusals, extra, admitted.into_iter().collect()))
 }

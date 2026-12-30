@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-attach-shape-follows-the-kind-held-to-the-grant-names-the-absent-key",
+  "kind": "contract-change",
+  "changed": "The clause START-FITS of the invariant of attach-shape-follows-the-kind-held-to-the-grant says that 1,834,944 keys are the most the plan admits where the configuration omits engine_bytes, and that plan::BUDGET, 1,073,741,824 bytes, is the floor of the start's allowance (Plan::allowance). It called the count the most the plan admits and the constant the bound of every start. The plan takes its engine budget from the key engine_bytes and sizes the start's allowance from its entries and its volume's units, so a plan under a larger key admits more keys under a larger allowance. The clause's keys, volume, journal, slot, coverage, terms and bound are unchanged.",
+  "property_action": {
+    "action": "none",
+    "reason": "No clause is dropped and none is weaker: the clause holds the same charge inside the same 1,073,741,824 bytes at the same sizing, and names the configuration under which that sizing is the largest. host::plan::tests::an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_its_budget holds it as before and reads one key more refused at the engine budget of an absent key."
+  }
+}

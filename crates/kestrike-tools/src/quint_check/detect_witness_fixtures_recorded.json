@@ -2,143 +2,144 @@
  "recorded": {
   "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
   "blobs": {
-   "quint/detect.qnt": "87096e5f6ec9f79d4bf68e8a94b140530f4d0e62",
+   "quint/detect.qnt": "67afc968791921383c8f44c19f06d0f15f7babaa",
    "quint/detect_witness_fixtures.py": "001ea763e15441107e6c1e4b1f620d97e8dcaee2"
   },
   "python": "3.9.25",
   "quint": "0.33.0",
   "command": "LC_ALL=C.UTF-8 python3 -I -B quint/detect_witness_fixtures.py --quint <quint 0.33.0> --output <new directory>",
-  "digest": "SHA-256 of each trace with its one match of \"description\":\"Created by Quint on [^\"]*\",\"timestamp\":[0-9]+, removed"
+  "digest": "SHA-256 of each trace with its one match of \"description\":\"Created by Quint on [^\"]*\",\"timestamp\":[0-9]+, removed",
+  "note": "The rows are the record of the Python writer at this commit. The model changed once since: quint/detect.qnt stands at blob 67afc968791921383c8f44c19f06d0f15f7babaa, and its blob here names that file. The tool detect_witness_fixtures wrote the 32 traces again for that model: each differs from the writer's trace in its model_sha256 and in the description and timestamp of its run, and in nothing else, and each row holds the digest of the new trace. The Python writer was not started over the new model."
  },
  "exit": 0,
  "traces": [
   [
    "Heartbeat",
-   "d45bdef3e5ff0bcb17154d1ea563096c7f409ed2cf8cefdd74ff7e4d3a428067"
+   "e26627b0aa9408363cc250059466f1e3baf879285d862f787f91812569246548"
   ],
   [
    "Duplicate",
-   "10edf079d8336158dc7de2c3a02647d1fb6e59d253c75b5b5f33c803d68c9c0c"
+   "1469adb7a1ec9a25285e589f2c644ba1aac6bb24bf3e880dbd45e80f9ee856fe"
   ],
   [
    "Silent",
-   "e54bee0c99d4601696e3448cb42f7b261b429b2aaf1b554f494f5496e7a86d13"
+   "7a6d83e4dd5b4229a025917d3ee569fd869e9419e07e4b7c7ceafda7fa6031bf"
   ],
   [
    "Gray",
-   "cc5122ab79b6074877de75a08244b54fbbff1c1712d37b83aec7553acbbb0e83"
+   "9cf5020b5532b4721270cf6974c83a6f920e6c026a4112af9fbd99fcbbece4f5"
   ],
   [
    "UnknownWindow",
-   "8488ff3dbfee315d3488384d9bdbd2c6fb4b1685a87a11e319454fa9ca679630"
+   "781fd4d4ce44ae7b6debd89afbf992c1a4531f7f383f40f053b2eecdfa610bdb"
   ],
   [
    "AliveWindow",
-   "e87fceb0d6d7bcbac18a44188d0b16a0f800e99311d2fadd3b8625b592d54138"
+   "a4e3fa7da531050ae070d1b21309fdbdc428ec6401d85254c334531336f2c0c6"
   ],
   [
    "Gap",
-   "29f0f442fcb6a3c58fca43f7f7d85163153122b97c1bb87df00d7036fd062e0d"
+   "4a1045f9b4110d21bfe0551fe49595d349d9b2b9efb1f4940362a284c24c60af"
   ],
   [
    "Probe",
-   "ab2eab04cd6ea7b29e00d243f04f5027752c327580373093312c9b20007e5597"
+   "c31d3829cb9d7116bf79909d940dc44f79e29dc83a68df931ff0397fb3635e2d"
   ],
   [
    "Nominate",
-   "10ac79568917371232f7e379b85d94bed4d03718781e5e023c6c59b9f0d05882"
+   "21e029419aa6a86b02ee1f32315a4aaa8986633836b531b780131bd86f6c0488"
   ],
   [
    "Retracked",
-   "e90798ed58c90a72408310eb6ce81bad7e285644a03e9ba6983f9e8a041111c8"
+   "5e79a947bd3d0c14fef6ae9ebb453fe12b1a9d76e0eb36f6828d9ad198c19d4c"
   ],
   [
    "Declared",
-   "c51661c7ec674736671cc9ce9d717db6792e69172c77c75789e028b13897506f"
+   "6139ace7907da23baa38b80067090d0e2d6fc3698c816bcc0f9953685bece65a"
   ],
   [
    "DeclaredAged",
-   "9536916e9b250dded5c7d5e7fe4db44ad3956ea176f036a6bda25cc9780cb8a6"
+   "723c2f2b84f468dc86dad6a618bd0c4f9c9296326c4df0e9093cfd06035f4c7d"
   ],
   [
    "DeclaredDemoted",
-   "8c7de1895181631953666d0909cc31a78ec09cd6611dd4aa5fea974b6d3d0ef7"
+   "ded6c72b849653099dba39d3290a035e9ec6f7cd0c02b3aee28e345089c0f159"
   ],
   [
    "GrayPromoted",
-   "d6de7ee6fce1ff0a1787752f0b5e0c9c809319f8299b704133dc5bebe93e7d0c"
+   "e57b956800b4945269b68d8a8d756eee967eb83dae4c6b2603bd6307ae7c19f1"
   ],
   [
    "DeclaredNominate",
-   "49249ea08fab3d926242ca203a77ed75b8c0b33d6327f156749a0866eb3c770a"
+   "d6cf0de2c082afb02ee39bce21ba6adc520de7270fa7733e9cccad8493bf4d80"
   ],
   [
    "GrayKindDeclaredVotes",
-   "6592cd20b57a50f7c1f4edfd367e025acd0c684c40c0ee53ae7bcd9f12e6768d"
+   "b7eca7ffd9c36cc4a817490850834cad686f654ff87d7fbc0d4ed254ea016c5f"
   ],
   [
    "DeclaredKindGrayVotes",
-   "387e85f1c32b83d02594b1b03a3f4e1727231e74d9007177bebf689bc2e8e7e5"
+   "6ea6c74014655b104db3f0c827848c8bd018caa6d61599102200e3227e26f47d"
   ],
   [
    "SilentExitAcrossUnhealthy",
-   "43d9152b880294df5dcac1f940a1d9bb671d9cd37dd5a196f9db7fb5422f73b6"
+   "07e604d3a3fcd74bea61d7708761df373f6fdd7000c2a852a7ee15c75be44f62"
   ],
   [
    "Bounds",
-   "6d444587041023df739b5a07378d3aa03c37242399496afe734c1f0431110a7d"
+   "a849d420182775a270643127a2c5036a17a2c52d5508dafea64657879593ead0"
   ],
   [
    "Dwell",
-   "3fdb8f949b09ada71448d3462a1c04f4087dbd5e156f2aa5e98e9481c4f9143d"
+   "3e04d5f0bd272111d3459f51c1adc5e46a0440e452da62af6f4ad246075e64d6"
   ],
   [
    "StaleSuspicion",
-   "b84f9706bd6eca131a3eaac85c85a2eeee1c8294694421592654bf0ef4bfd5b5"
+   "8053f093189cc576e29a88eb4ec2d4a4b757428e7268f9bda0c2cc6968f88b18"
   ],
   [
    "Time",
-   "22ea63324c2580e2476a96c562efa283a09c5dee6f3b915253837976bf69026b"
+   "c9139b61b513a8454d5a23aa0bfc911c9f7a9ad4a5c3d56de1e0e27f86e48b8a"
   ],
   [
    "ProbeBound",
-   "afbbdc66472cad65b200eb5a744d80529ebb6ddae98c4a9d60ca72897582c81c"
+   "3b5528640fa89f1e3d5b479aa986959682acd19085a7ce6e331868ce508304ab"
   ],
   [
    "ObserverUnhealthy",
-   "175406fa41ea828640084e119b4df4fa1568c8ef77b0cedcfe0f4860e3e4c2eb"
+   "970af350eef62e42d5e78b4e84864c72a00d21617fc1f6000cc7207aac941e40"
   ],
   [
    "HolderGrace",
-   "98177b15f5de1fd4aae498ae11c59f9e98069957870215ae1924e8be468879d9"
+   "692f8a8870a5cf50ae8aae6e28864e7e6b62603263d92967dbfb442d95f784a8"
   ],
   [
    "SelfSuspect",
-   "3835517ae395e5bd287d96367d96a6580fc96e9f5153570a6d9f45d3a4e6b585"
+   "711d17f40d44a9820d07372b0df900818195daf758bdd2a09f730c8598d0b158"
   ],
   [
    "Alive",
-   "580ceb9cc571ef6a541306efe41c1e8eee6bcd123fe341e2ac2c8da72812511a"
+   "2b950feb74c9933f3adb91b20e0cfbfb0aea20dfdc418ff3518c4c8eee0e42cd"
   ],
   [
    "Unknown",
-   "4e3d2ded4f83c12f37007a96a4723b7cc827bc2161cef242b69c18af106533b0"
+   "8630b5ac0816de0c517fbc5b0ed4d710b0f97cdaa66b8c8c0b8d7e45e0792007"
   ],
   [
    "Quorum",
-   "ff64efcfa2944f5945ad351b793b523c44b4df7f26d58a40b8921776ecf4afe0"
+   "4d635ee4cfe5bb575c8a98e64fa3bdefae9ea22225dd068d13d7baac87c3ea99"
   ],
   [
    "GrayNeedsSecondClass",
-   "b06e24a4e7d5f5e6d1eb579adbf65179aeaca313ff62f66cfe7d92f7541ed540"
+   "9e77801fa09cc288e642dbccf84a581c04c8b36a8a50a2fec0b591e7259521aa"
   ],
   [
    "ClockUntrusted",
-   "e09012a8be876a7870bcbf638c1f21ea1c5b422391e92fdfa0ffa1cf8e0255e6"
+   "4b4709a78d6e5a61ea627ce4f97458f40bfb29f5a4d3cc1111c9aaca6498aa31"
   ],
   [
    "ExhaustedThenSilent",
-   "df6beccf5acb9f9fd3a2c1f482205696206049141d72f74d375ea7aaa7c9573e"
+   "a91f9c2d575a83ac5e7239076d13383d4aaac4b6dd783775cff24fcbafdb8d55"
   ]
  ]
 }

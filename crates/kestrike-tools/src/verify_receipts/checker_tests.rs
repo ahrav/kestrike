@@ -8,6 +8,8 @@ use std::path::Path;
 
 use super::checker::{CHECKERS, Checker, Run, derive_checker_receipt};
 use super::starts::{Limit, Starts};
+use super::test_support::{ROOM, no_room, wide};
+use crate::heap::{limited, refusals};
 use crate::json;
 use crate::paths::tests::Scratch;
 
@@ -234,4 +236,39 @@ fn every_checker_job_is_named_once_and_its_declaration_stands_in_the_checkout() 
     jobs.dedup();
     assert_eq!(jobs.len(), CHECKERS.len());
     assert_eq!(Checker::of("workspace"), None);
+}
+
+/// A valid document of a judge's `derive` whose parse finds no room is a crash of the read,
+/// which names the start and the reservation, and not a judge that printed no report and
+/// receipt: under the thread's limit the reader is refused the one reservation of the
+/// receipt's wide array, and with the limit lifted the same output derives the receipt. The
+/// control is an output that is no JSON ahead of its wide array, which is the judge's own
+/// crash under the limit, on no refused request, and without it.
+#[test]
+fn a_derived_document_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_other_document() {
+    let pair = |first: &str| {
+        format!(
+            r#"{{"report": {{"code": 0}}, "receipt": {{"job": "genmc", "samples": {}}}}}"#,
+            wide(first, "0")
+        )
+    };
+    let lane = Lane::new("checker-no-room", pair("0").as_bytes(), r#"{"code": 0}"#);
+    let derive = || lane.derive("genmc", None).map(|(_, reported)| reported);
+    let evidence = lane.scratch.0.join("evidence");
+    let fault = format!(
+        "judge-genmc derive --evidence={} --revision=abc123 --profile=pr printed an output whose read found no room: {}",
+        evidence.display(),
+        no_room(&pair("0"))
+    );
+    assert_eq!(refusals(|| limited(ROOM, derive)), (Err(fault), 1));
+    assert_eq!(derive(), Ok(true));
+
+    let lane = Lane::new("checker-no-room-blamed", pair("NaN").as_bytes(), "{}");
+    let derive = || lane.derive("genmc", None).map(|(_, reported)| reported);
+    let blamed = Err(
+        "judge-genmc derive printed no report and receipt: holds NaN, which is no JSON value"
+            .to_owned(),
+    );
+    assert_eq!(refusals(|| limited(ROOM, derive)), (blamed.clone(), 0));
+    assert_eq!(derive(), blamed);
 }

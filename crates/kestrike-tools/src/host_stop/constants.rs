@@ -38,6 +38,7 @@ pub const ALARM_NAME_MAX: usize = 255;
 pub const MISSING_DATA: [&str; 2] = ["missing", "breaching"];
 /// The state reason code of an instance a user's request stopped.
 pub const USER_SHUTDOWN: &str = "Client.UserInitiatedShutdown";
+pub const STEPS_LINE: &str = "GD-2's restoration steps: ";
 /// The words before the steps' digest at the end of an abort mark's detail.
 pub const STEPS_PREFIX: &str = "; restoration steps sha256 ";
 
@@ -48,6 +49,9 @@ pub static INSTANCE: LazyLock<Regex> = LazyLock::new(|| compiled(r"\Ai-[0-9a-z]{
 /// An ISO time `YYYY-MM-DDTHH:MM:SSZ` with seconds 00 to 59.
 pub static ISO: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-5][0-9]Z\z"));
+pub static EVIDENCE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"\A[0-9A-Za-z][0-9A-Za-z._-]{0,63}\z"));
+pub const SPENT: &str = ".spent";
 /// A stop's transition reason, capturing its second `YYYY-MM-DD HH:MM:SS`.
 pub static USER_STOP: LazyLock<Regex> = LazyLock::new(|| {
     compiled(

@@ -34,7 +34,8 @@
 //!   share that is zero or that, taken once for each peer, exceeds the
 //!   slots, an arena without both packet kinds, a receive data room
 //!   shorter than one whole frame, a batch that is zero or above the
-//!   receive reserve, a reserve at or above the receive pool's count, and
+//!   receive reserve, a reserve below the receive ring its caller states
+//!   plus the batch, a reserve at or above the receive pool's count, and
 //!   a request table whose bytes overflow `usize`. It takes the peers'
 //!   shares as a `u16` times a `u32` in `u64`, which holds every such
 //!   product. The charge it computes is the bytes of one request table,
@@ -91,7 +92,7 @@ pub struct EndpointConfig {
     pub request_slots: u32,
     /// Live requests one peer may hold, active and draining together; at most `request_slots`.
     pub peer_requests: u32,
-    /// Receive buffers data use can never take; at least `batch`, below the receive pool's count.
+    /// Receive buffers the view keeps for control use: at least the stated receive ring plus `batch`, and below the receive pool's count.
     pub receive_reserve: u32,
     /// Datagrams one receive or send call handles.
     pub batch: u32,
@@ -113,6 +114,12 @@ pub enum EndpointConfigError {
     },
     /// The batch is zero or above the receive reserve.
     Batch,
+    /// `reserve` is below `ring + batch`, where `ring` is the receive ring [`EndpointConfig::validate`] was given.
+    Ring {
+        reserve: u32,
+        ring: u32,
+        batch: u32,
+    },
     Receive(PacketPoolError),
     /// The total charge overflows `usize`.
     Overflow,
@@ -142,17 +149,19 @@ pub struct EndpointMemory<'a, T> {
 }
 
 impl EndpointConfig {
-    /// Checks the shape against `arena` and computes the charge of a table holding `T` request state.
+    /// Validation checks the endpoint configuration against `arena` and computes the request table's byte charge for `T`. `ring` counts receive buffers the caller's transport keeps posted. Validation requires `ring + batch <= receive_reserve` and computes the sum in `u64`.
+    /// Passing `0` for `ring` reduces the reserve check to `batch <= receive_reserve`.
     ///
     /// # Errors
     ///
     /// The first failing check, in this order: `NoPeers`, `RequestSlots`,
     /// `PeerRequests`, `MissingKind` for each packet kind, `ReceiveRoom`,
-    /// `Batch`, `Receive` for a reserve not below the receive count,
-    /// then `Overflow`.
+    /// `Batch`, `Ring` for a reserve below `ring` plus the batch, `Receive`
+    /// for a reserve at or above the receive count, then `Overflow`.
     pub fn validate<T>(
         &self,
         arena: &ValidatedBufferConfig,
+        ring: u32,
     ) -> Result<ValidEndpointConfig<T>, EndpointConfigError> {
         if self.peers == 0 {
             return Err(EndpointConfigError::NoPeers);
@@ -171,12 +180,20 @@ impl EndpointConfig {
             return Err(EndpointConfigError::MissingKind(kind));
         }
         let stride = arena.pool(PoolKind::PacketReceive).buffer_len as usize;
-        let receive = PacketLayout::of(stride).map_or(0, |layout| layout.data_room);
+        let private = PacketLayout::private(PoolKind::PacketReceive);
+        let receive = PacketLayout::of(stride, private).map_or(0, |layout| layout.data_room);
         if receive < FRAME_OVERHEAD + MAX_DATAGRAM {
             return Err(EndpointConfigError::ReceiveRoom { data_room: receive });
         }
         if self.batch == 0 || self.batch > self.receive_reserve {
             return Err(EndpointConfigError::Batch);
+        }
+        if u64::from(ring) + u64::from(self.batch) > u64::from(self.receive_reserve) {
+            return Err(EndpointConfigError::Ring {
+                reserve: self.receive_reserve,
+                ring,
+                batch: self.batch,
+            });
         }
         if self.receive_reserve >= arena.pool(PoolKind::PacketReceive).count {
             return Err(EndpointConfigError::Receive(PacketPoolError::Reserve));
@@ -223,13 +240,17 @@ impl<T> ValidEndpointConfig<T> {
         self.charge
     }
 
+    pub fn request_slots(&self) -> u32 {
+        self.config.request_slots
+    }
+
     /// Allocates a request table of the validated slots, peers and peer share after charging [`charge`](Self::charge) bytes to a copy of `budget`, then writes the copy back.
     ///
     /// The table comes from the validated configuration alone, so the call may be repeated. Each call charges, and nothing is returned to `budget` when the table drops: an [`EngineBudget`] has no refund, so a caller that builds again holds budget for each build.
     ///
     /// A table is one part of a client's memory. A client built again over the arena of an earlier [`initialize`](Self::initialize) also takes:
     ///
-    /// - that call's receive view, by reference. The arena gives one view of each packet kind at a time, so every build shares it. Each client checks its own fetch boxes against the view's whole data cap, and its transport's receive ring plus its batch against the view's whole control reserve, so the caller sizes both for the sum over the clients that live together. A transport that posts its receive buffers through the view, and that a closed client handed back, can still hold buffers it posted; a successor over another such transport leaves room for them in the control reserve until they return. A native receive mempool ([`PacketMempool::receive`](crate::native::PacketMempool::receive)) serves the view's kind alone and claims it only while every receive buffer is free, so a native successor keeps the earlier client's mempools and reuses what its close returned. The returned transport, a [`Burst`](crate::native::Burst), borrows its pools and carries its addressing. Where that addressing still fits, the successor takes the `Burst` whole. Otherwise, from a `Burst` that is not [poisoned](crate::native::Burst::poisoned), it takes the port out with [`Burst::into_port`](crate::native::Burst::into_port), which stops the port of a poisoned one, and passes the port and a new [`Wire`](crate::native::Wire) to [`Burst::over`](crate::native::Burst::over) with the same pools; the new `Wire` and the new `Burst` each charge their state to the budget they are given. Only replacing the receive mempool itself needs the earlier mempool's [`release`](crate::native::PacketMempool::release), which takes the device's stop proof and so ends the port's use, and every receive buffer free. Dropping a `PacketMempool` does not end its claim. A refused rebuild consumes the transport: [`Client::initialize`](super::Client::initialize) takes it by value and returns only its error, so the `Burst` drops with the [`EnaPort`](crate::native::EnaPort) it owns, and a dropped port stops a started device and never returns its lease. Behind that the caller has no stop proof, so it can neither `release` that device's mempools nor undo the registration; only a proven stop does either.
+    /// - that call's receive view, by reference. The arena gives one view of each packet kind at a time, so every build shares it. Each client checks its own fetch boxes against the view's whole data cap, and its transport's receive ring plus its batch against the view's whole control reserve, so the caller sizes both for the sum over the clients that live together. A transport that posts its receive buffers through the view, and that a closed client handed back, can still hold buffers it posted; a successor over another such transport leaves room for them in the control reserve until they return. A native receive mempool ([`PacketMempool::receive`](crate::native::PacketMempool::receive)) serves the view's kind alone and claims it only while every receive buffer is free, so a native successor keeps the earlier client's mempools and reuses what its close returned. The returned transport, a [`Burst`](crate::native::Burst), borrows its pools and carries its addressing. Where that addressing still fits, the successor takes the `Burst` whole. Otherwise, from a `Burst` that is not [poisoned](crate::native::Burst::poisoned), it takes the port out with [`Burst::into_port`](crate::native::Burst::into_port), which stops the port of a poisoned one, and passes the port and a new [`Wire`](crate::native::Wire) to [`Burst::over`](crate::native::Burst::over) with the same pools; the new `Wire` and the new `Burst` each charge their state to the budget they are given. Only replacing the receive mempool itself needs the earlier mempool's [`release`](crate::native::PacketMempool::release), which takes the device's stop proof and so ends the port's use, and every receive buffer free. Dropping a `PacketMempool` does not end its claim. A refused rebuild returns the transport: [`Client::initialize`](super::Client::initialize) takes it by value, reads its receive ring's size alone and hands it back with the cause in a [`ClientRefusal`](super::ClientRefusal), so the caller still holds the `Burst` and the [`EnaPort`](crate::native::EnaPort) it owns. The caller builds again over it, with a new table, or ends its use: it takes the port out with `Burst::into_port`, stops it for the device's stop proof, `release`s that device's mempools with the proof and then undoes the registration. A port that is dropped instead stops a started device and never returns its lease, so a caller that drops the refusal has no stop proof and can do neither; only a proven stop does either.
     /// - a release board ([`Releases`](super::Releases)) of at least the table's slots. A board serves one live client at a time and passes to a successor once the earlier client is closed and dropped. On the earlier client's board, the fragment leases the application still holds from it stay counted against the successor's fetch boxes until they drop; for a client on another board, the caller leaves room for them in the view's data cap.
     /// - source slots of its own for the PUT data it streams, from [`sources`], which charges them to the budget it is given; a client that streams none takes an empty slice.
     /// - the application's one [`ShardRoutes`](super::ShardRoutes) table, which all its clients share.
@@ -336,7 +357,12 @@ pub enum SourcesError {
     Budget(EngineBudgetExceeded),
 }
 
-/// Acquires `count` of `arena`'s `ReadResponse` buffers as source slots after charging `count * size_of::<SourceSlot>()` bytes, which are the bytes the slots allocate, to a copy of `budget`, then writes the copy back. Each call charges, and nothing is returned to `budget` when the slots drop. A slot holds its buffer until it drops; the buffer returns to the pool's free stack only after the device's last reference to it.
+/// Bytes [`sources`] charges for `count` source slots: the bytes the slots allocate.
+pub fn sources_charge(count: u32) -> usize {
+    count as usize * size_of::<SourceSlot<'_>>()
+}
+
+/// Acquires `count` of `arena`'s `ReadResponse` buffers as source slots after charging [`sources_charge`] of `count` bytes, which are the bytes the slots allocate, to a copy of `budget`, then writes the copy back. Each call charges, and nothing is returned to `budget` when the slots drop. A slot holds its buffer until it drops; the buffer returns to the pool's free stack only after the device's last reference to it.
 ///
 /// # Errors
 ///
@@ -355,7 +381,7 @@ pub fn sources<'a, P: Platform>(
     }
     let mut staged = *budget;
     staged
-        .charge(count as usize * size_of::<SourceSlot<'a>>())
+        .charge(sources_charge(count))
         .map_err(SourcesError::Budget)?;
     // A pool known to be short refuses before a buffer leaves it.
     if arena.pools().pool(PoolKind::ReadResponse).free_count() < count {

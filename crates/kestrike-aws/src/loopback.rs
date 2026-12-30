@@ -7,7 +7,8 @@ use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -16,7 +17,7 @@ use crate::client::{Call, Client, Stage};
 use crate::clock::{Clock, basic, parse_utc};
 use crate::config::{Config, Service};
 use crate::credentials::{REFRESH_WAIT, Role};
-use crate::wire::{Lost, Reply, Request, Wire};
+use crate::wire::{Lost, Reply, Request, Step, Wire};
 
 pub(crate) enum Answer {
     Reply(Vec<u8>),
@@ -25,6 +26,7 @@ pub(crate) enum Answer {
     /// close sends a TCP reset over the unread body.
     Reset(Vec<u8>),
     Keep(Vec<u8>),
+    Apart(Vec<Vec<u8>>, Duration),
     /// The server writes these bytes, holds the connection open for the
     /// duration, then closes it.
     Stall(Vec<u8>, Duration),
@@ -162,6 +164,15 @@ pub(crate) fn serve(script: impl Fn(&str) -> Answer + Send + Sync + 'static) -> 
                 }
                 Answer::Keep(bytes) => {
                     let _ = stream.write_all(&bytes);
+                    true
+                }
+                Answer::Apart(parts, interval) => {
+                    for (nth, part) in parts.iter().enumerate() {
+                        if nth > 0 {
+                            thread::sleep(interval);
+                        }
+                        let _ = stream.write_all(part);
+                    }
                     true
                 }
                 Answer::Stall(bytes, hold) => {
@@ -346,6 +357,52 @@ pub(crate) fn metadata(credentials: Arc<Mutex<Credentials>>) -> Server {
     })
 }
 
+/// The answer of role `cache-role` to a request of `path`: the session
+/// token, the listing, or the document of key `AKIDSLOW`, which expires an
+/// hour after `origin()`.
+fn slow_answer(path: &str) -> Answer {
+    Answer::Reply(match path {
+        TOKEN_PATH => reply("200 OK", b"token"),
+        LISTING_PATH => reply("200 OK", b"cache-role"),
+        _ => reply(
+            "200 OK",
+            document("AKIDSLOW", origin() + Duration::from_secs(3600)).as_bytes(),
+        ),
+    })
+}
+
+pub(crate) fn slow_metadata(delays: [Duration; 3]) -> Server {
+    imds(move |path| {
+        thread::sleep(match path {
+            TOKEN_PATH => delays[0],
+            LISTING_PATH => delays[1],
+            _ => delays[2],
+        });
+        slow_answer(path)
+    })
+}
+
+/// The longest `held_metadata` holds an answer, so a case that releases
+/// none ends at its own assertion.
+const HOLD: Duration = Duration::from_secs(10);
+
+/// `held_metadata` answers as `slow_metadata` does with no delay, and
+/// holds its answer to each request of path `held` until the returned
+/// sender passes one message for it or drops. A case sends the message
+/// once the event has happened that the answer has to follow, so the
+/// case's own steps order the two.
+pub(crate) fn held_metadata(held: &'static str) -> (Server, Sender<()>) {
+    let (release, holds) = mpsc::channel();
+    let holds = Mutex::new(holds);
+    let server = imds(move |path| {
+        if path == held {
+            let _ = holds.lock().unwrap().recv_timeout(HOLD);
+        }
+        slow_answer(path)
+    });
+    (server, release)
+}
+
 pub(crate) fn document(key: &str, expiry: SystemTime) -> String {
     format!(
         r#"{{"Code":"Success","LastUpdated":"2026-01-01T00:00:00Z","Type":"AWS-HMAC","AccessKeyId":"{key}","SecretAccessKey":"secret-{key}","Token":"token-{key}","Expiration":"{}"}}"#,
@@ -398,6 +455,32 @@ pub(crate) fn origin() -> SystemTime {
     parse_utc("2026-01-01T00:00:00Z").unwrap()
 }
 
+/// The first `now()` fixes the baseline; `set` replaces the offset from
+/// that baseline in whole milliseconds.
+pub(crate) struct Hand {
+    start: OnceLock<Instant>,
+    ahead_ms: AtomicU64,
+}
+
+impl Hand {
+    pub(crate) const fn new() -> Self {
+        Self {
+            start: OnceLock::new(),
+            ahead_ms: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn now(&self) -> Instant {
+        let ahead = Duration::from_millis(self.ahead_ms.load(Ordering::SeqCst));
+        *self.start.get_or_init(Instant::now) + ahead
+    }
+
+    pub(crate) fn set(&self, ahead: Duration) {
+        let ahead = u64::try_from(ahead.as_millis()).unwrap();
+        self.ahead_ms.store(ahead, Ordering::SeqCst);
+    }
+}
+
 pub(crate) const CAP: usize = 1024;
 
 pub(crate) fn service(deadline: Duration) -> Service {
@@ -417,10 +500,20 @@ pub(crate) fn client<W: Wire>(
     clock: Manual,
     deadline: Duration,
 ) -> Client<W, Manual> {
+    client_of(wire, host, Role::at(metadata), clock, deadline)
+}
+
+pub(crate) fn client_of<W: Wire>(
+    wire: W,
+    host: String,
+    role: Role,
+    clock: Manual,
+    deadline: Duration,
+) -> Client<W, Manual> {
     let config = Config::new(service(deadline), "us-east-1")
         .unwrap()
         .at(host);
-    Client::new(config, wire, Role::at(metadata), clock)
+    Client::new(config, wire, role, clock)
 }
 
 /// `warmed` returns a role that holds the credentials the metadata double
@@ -496,6 +589,7 @@ pub(crate) struct Scripted {
     pub(crate) tls: bool,
     pub(crate) requests: usize,
     pub(crate) expect: Expect,
+    pub(crate) step: Option<Step>,
 }
 
 impl Scripted {
@@ -507,6 +601,7 @@ impl Scripted {
             tls: false,
             requests,
             expect,
+            step: None,
         }
     }
 
@@ -607,9 +702,11 @@ pub(crate) fn faults(deadline: Duration) -> Vec<Scripted> {
             tls: false,
             requests: 0,
             expect: Expect::Lost(Stage::Connect, ErrorKind::ConnectionRefused),
+            step: Some(Step::Connect),
         },
         Scripted {
             tls: true,
+            step: Some(Step::Handshake),
             ..Scripted::at(
                 "TLS failure",
                 greet(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"),
@@ -619,6 +716,7 @@ pub(crate) fn faults(deadline: Duration) -> Vec<Scripted> {
         },
         Scripted {
             tls: true,
+            step: Some(Step::Handshake),
             ..Scripted::at(
                 "silent TLS peer",
                 greet(b""),

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-a-rolling-host-beside-an-owner-left-out",
+  "kind": "contract-change",
+  "changed": "The passage of deploy-gate-admission-grading-and-halts on the host cap says that a rolling host is left out only where, for each shard whose record names it owner, its report holds an owner's entry at the record's tenure that serves or rolls; that a report which leaves the shard out ends no count of a roll's time; and that a Rollback opens a host past its roll's time to its own restarts and, for a handoff, changes nothing. The record gains four tests, and its first sentence names the hosts that roll by themselves. A reader of the change found the three: a host with one owner in its roll and a second that is down has a fresh report with no row of the second, and the gate left that host out of the cap; one report without the row gave an outlasted roll a second time; and the exception behind a Rollback reached a Handoff. Each case fails on the earlier code.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "That record states which hosts take a place under the host cap and which rolls hold an action back. The passage now reads an owner that a report leaves out as an owner whose state is unknown."
+  }
+}

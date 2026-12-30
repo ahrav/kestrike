@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-sessions-with-every-owner-the-held-place",
+  "kind": "contract-change",
+  "changed": "The request driver's build holds a place of the shared shard route table for each slot's declared shard, all of them or none, as its last refusal, ahead of its first turn (ShardRoutes::hold, called from Driver::new). The invariant of b-sessions-with-every-owner gains the held place in its clause on the route table and one clause for an endpoint that announces two shards no slot declares and then its slot's shard. The standing clause on the table of slots plus endpoints now says that the build held a place for each declared shard and that the table holds a route for each shard announced where the endpoints announce no more undeclared shards than its spare places. The new clause says that the first undeclared shard is given the one spare place of a table of two, that the second is refused a route, a refusal the table counts, and that the endpoint serves its slot's next put under the declared shard. Every other clause stands as it was.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-sessions-with-every-owner",
+    "reason": "The record held the route table as one of slots plus endpoints that holds a route for each shard announced, which its case showed for one undeclared shard. A route keeps its place for the table's life, so an endpoint that announced two undeclared shards, by its READYs or by an ownership frame and a READY, filled a table of two, and the declared shard's READY then got no place for the client's life. The build now holds the declared shard's place, and the record holds what follows: two cases drive the two histories over one slot of one endpoint and a table of two, read the table's count of places and of refused frames, and end with a put the endpoint publishes under the declared shard, and two more drive the same histories at the hosted runtime over the simulated link, each ending with a published put and a get that reads its bytes. Neither clause could be stated before the build claimed a place."
+  }
+}

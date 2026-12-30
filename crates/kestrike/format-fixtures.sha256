@@ -1,6 +1,7 @@
 30e4287e81bc40084763822192cf4bdadb2fe18480fb150e9d58a9099a6f05b3  src/failover/fixtures/volume-v2.rec
 7fd2172769618b84ffe0fe1eeb185c057d5b27230b2b6be186223435d2033dc8  src/failover/fixtures/volume-v3.rec
 74f79df2d4347adfd6e3cd60e1129ac66665835e945970fdafd98d466a260a9d  src/failover/fixtures/volume-v4.rec
+018ada3a7aec03578db8c85227468394c2469502be56030a750c1edd1ea296a4  src/failover/fixtures/volume-v5.rec
 975f0a82a4eeb2556d9f3e15e9ae4ac163c34560a2dc627ceeb6b675de53bf2b  src/failover/fixtures/planned-restart-v1.req
 31632b2ba44dbcab308ebe6eb4cd4c871dec566ed7b70996f4d762a5205ad57e  src/failover/fixtures/planned-transfer-v1.req
 efa32567ff84b9e1b36d23e5b164d9409328e28cfe76b56dab5589f5c4f4f302  src/sim/fixtures/planted-v1.bundle
@@ -21,3 +22,9 @@ d35f14b0da34edf6f185fbb75f9b8148135ec0fb4d155817ec40264bd6e13f35  src/storage/re
 7ad745d730465713c13eb5c1a7b38380eac70d0e29f9471b1ee08bf9c1c97a3b  src/storage/recovery/fixtures/root-sealed-1.block
 82779813c5e53e600b12b915253bf71320084d78b10df4599e4bf04ddb3dab72  src/storage/recovery/fixtures/checkpoint-sealed-1.slot
 71a533a0196aac9b6170cbbd41458c548337415061c8d2af0605e7f926086f7b  src/storage/recovery/fixtures/delta-sealed-1.blocks
+fb73fc455c7b832058cf7e6ff170a7083ad5afbbbb91812e30c8db28e3e8f257  src/storage/store/fixtures/watermark-v2.marks
+e14945f1d060f37e68008a4bd4e9013692acafc8a80df43bb293724726ac0e21  src/storage/store/fixtures/watermark-v3.marks
+bd4c7ebf6d23241aa9f05ec389c2e1b9f4dd2bf46c52e19c19e7ea2e7142a578  src/failover/fixtures/report-schema-9-cases.json
+62708242ec171e1b3879f6de41e6b793839f36db1d7541afb8d897976fdab59c  src/failover/fixtures/link-version-10-status.hex
+998482e518b1ee10e72b4e3c36dd29af3a4a70bac31e4388341179b1d3e8dff0  src/failover/fixtures/report-schema-10-cases.json
+1c8916c99cb3df847a9a43a26e88a2dc75e0b3862d8f0ab256bdae578ff6088f  src/failover/fixtures/link-version-11-status.hex

@@ -1,10 +1,11 @@
 //! Admission of a recovered checkpoint: a warm start loads every entry, a cold start loads none.
 //!
-//! `load_guard` checks the whole entry set against the pool's limits, and the named-slot reader's decode checks the same rules, in the same order, as its windows decode, then the rules a final set of the slot's entries and its suffix's can fail; `guarded_load` turns the batch verdict into either the entries themselves or one eviction event per entry plus one alarm naming the refusal. Admission is all-or-nothing, so a loaded pool holds distinct keys, distinct in-range slots, and pairwise disjoint extents whose total fits the payload minus the reserve.
+//! `load_guard` checks the whole entry set against the pool's limits, and the named-slot reader's decode checks the same rules, in the same order, as its windows decode, then `Entries` over the final set of the slot's entries and its suffix's; the warm install holds the units of the entries it restores to the capacity at its marks; `guarded_load` turns the batch verdict into either the entries themselves or one eviction event per entry plus one alarm naming the refusal. Admission is all-or-nothing, so a loaded pool holds distinct keys, distinct in-range slots, and pairwise disjoint extents whose total fits the payload minus the reserve.
 
 use super::super::IO_UNIT;
 use super::super::extent::{ExtentLocator, LOCATOR_LEN_LIMIT};
 use super::super::geometry::{DIRECT_UNITS, EXTENT_LIMIT};
+use super::super::kept::KEPT_MAX;
 use super::super::ledger::EngineBudget;
 use super::super::record::{RecordConfig, RecordPricer};
 use super::capture::CaptureEntry;
@@ -23,6 +24,10 @@ pub struct LoadLimits {
     /// Most entries a checkpoint may carry.
     pub n_max: usize,
     pub record_chunk_len: u32,
+    /// The extent count above which suffix replay filters a range-checked INSERT from its live entries.
+    pub extents: usize,
+    #[cfg_attr(test, serde(default))]
+    pub tails: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(test, derive(serde::Serialize, serde::Deserialize))]
@@ -51,7 +56,7 @@ pub enum LoadRefusal {
     /// The device could not read a unit of the named slot.
     Unreadable,
     /// A warm install found an admitted entry whose restoration and retained-set membership remain unresolved, a slot
-    /// load that withheld an entry, or a clock that withholds every pair.
+    /// load that withheld an entry, or a clock that withholds a present pair the load may hold.
     Unrestorable,
     /// The suffix replay listed a block's LSN in `SuffixReport::other`.
     OtherEncoding,
@@ -67,7 +72,18 @@ pub enum LoadCause {
     Limit,
     /// The recovery clock's verdict.
     Clock,
+    /// A slot of a later family version than this build reads.
+    Later,
 }
+
+impl LoadCause {
+    /// Whether the cold fallback may drop the checkpoint of a load refused with this cause: `Saved` and `Limit`.
+    /// A load refused with the cause `Clock` or `Later` keeps its checkpoint.
+    pub const fn droppable(self) -> bool {
+        matches!(self, Self::Saved | Self::Limit)
+    }
+}
+
 /// Why a checkpoint entry was evicted at load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(test, derive(serde::Serialize, serde::Deserialize))]
@@ -264,6 +280,18 @@ pub(super) fn checked(limits: LoadLimits) -> Result<(RecordPricer, u64), LoadRef
 /// `EXTENT_LIMIT` extents, and a tail inside one unit.
 pub(super) fn entry_in_bounds(extents: usize, tail: u16) -> bool {
     extents > 0 && extents <= EXTENT_LIMIT as usize && usize::from(tail) < IO_UNIT
+}
+
+pub(super) fn apart_in_bounds(extents: usize, tail: u16) -> bool {
+    let tail = usize::from(tail).checked_sub(IO_UNIT);
+    extents == 1 && tail.is_some_and(|tail| (1..=KEPT_MAX).contains(&tail))
+}
+
+pub(super) fn end_fits(record: &RecordPricer, last: u64, tail: u16) -> bool {
+    match apart_in_bounds(1, tail) {
+        true => ExtentLocator::from_bits(last).len_units() > 0,
+        false => last_fits(record, last, tail),
+    }
 }
 
 /// The units `[start, end)` extent `bits` covers, when its length is positive and at most `DIRECT_UNITS` and it lies

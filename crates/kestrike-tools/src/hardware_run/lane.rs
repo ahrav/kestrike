@@ -1,7 +1,8 @@
 //! A [`Lane`] is the state of one role's cases on a host: the role's custody over the resolved
-//! custody directory, its observer log, its clocks, the lane's recorded signal, the groups its holds
-//! found alive and the role's first failure. [`Lane::wait_after`] waits for the predecessor's
-//! readiness, and `relay` appends a case's observations to the log.
+//! custody directory, its observer log, its clocks, the lane's recorded signal, the rows of what
+//! it holds and the role's first failure. A row names a group that a hold found alive or, under
+//! group 0, a host that a marker with no process group holds. [`Lane::wait_after`] waits for the
+//! predecessor's readiness, and `relay` appends a case's observations to the log.
 //!
 //! Within a process, at most one lane holds a claim on each resolved custody directory, so only the
 //! claiming lane writes the process's sentinel there. Every census of a lane reads the process
@@ -393,7 +394,9 @@ impl<'a, C: Clocks> Lane<'a, C> {
 
     /// Each group whose hold found it alive, by its ID, with the custody text the hold set in the
     /// case's entry. The text can name a stop that the hold could not prove or a marker it could not
-    /// write; the custody directory shows whether the marker exists.
+    /// write; the custody directory shows whether the marker exists. A row under group 0 names no
+    /// group: it carries the custody text of a marker with a null `pgid`, a silent controller's
+    /// or an unproven device stop's, which holds the host whatever process lives on it.
     pub fn held(&self) -> &[(u32, Text)] {
         &self.held
     }
@@ -520,9 +523,10 @@ impl<'a, C: Clocks> Lane<'a, C> {
 }
 
 /// `failure` returns `true` for observer errors the lane records as the case's stop: `Directory`,
-/// `Open`, `Lock`, `Held`, `Clock`, `Read`, `Node` and `Write`.
+/// `Open`, `Lock`, `Held`, `Clock`, `Read`, `Node` and `Write`, and `Written` over one of them.
 pub(super) fn failure(error: &ObserverError) -> bool {
     match error {
+        ObserverError::Written(error) => failure(error),
         ObserverError::Directory(_)
         | ObserverError::Open(_)
         | ObserverError::Lock(_)

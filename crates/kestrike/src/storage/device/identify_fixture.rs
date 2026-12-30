@@ -13,7 +13,6 @@ use super::identify::{
 
 pub(crate) const SERIAL: &str = "vol0123456789abcdef0";
 const EBS_MODEL: &str = "Amazon Elastic Block Store";
-#[cfg(test)]
 pub(crate) const INSTANCE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
 /// 64 GiB of 512-byte blocks.
 #[cfg(test)]
@@ -171,6 +170,56 @@ fn put(page: &mut [u8; IDENTIFY_LEN], at: usize, bytes: &[u8]) {
     page[at..at + bytes.len()].copy_from_slice(bytes);
 }
 
+/// These Identify fields describe namespace sharing and reservation
+/// capabilities.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) struct Sharing {
+    pub(crate) nmic: u8,
+    pub(crate) rescap: u8,
+    pub(crate) cmic: u8,
+    pub(crate) ctratt: u32,
+    pub(crate) oncs: u16,
+}
+
+#[cfg(test)]
+pub(crate) const MULTI_ATTACH_IO2: Sharing = Sharing {
+    nmic: 0x1,
+    rescap: 0x7f,
+    cmic: 0,
+    ctratt: 0x1,
+    oncs: 0x20,
+};
+
+#[cfg(test)]
+pub(crate) fn shared(read: Sharing) -> AttachFacts {
+    let fields = Fields {
+        ctratt: read.ctratt,
+        oncs: read.oncs,
+        ..EBS
+    };
+    edited(facts(fields), |controller, namespace| {
+        controller[76] = read.cmic;
+        (namespace[30], namespace[31]) = (read.nmic, read.rescap);
+    })
+}
+
+/// `edit` receives the Identify Controller page, then the Identify Namespace
+/// page.
+#[cfg(test)]
+pub(crate) fn edited(
+    mut facts: AttachFacts,
+    edit: impl FnOnce(&mut [u8; IDENTIFY_LEN], &mut [u8; IDENTIFY_LEN]),
+) -> AttachFacts {
+    let raw = facts.identify.raw();
+    let mut controller = Box::new(*raw.controller());
+    let mut namespace = Box::new(*raw.namespace());
+    edit(&mut controller, &mut namespace);
+    let raw = IdentifyRaw::from_parts(raw.record().nsid, controller, namespace);
+    facts.identify = IdentifySnapshot::new(raw, facts.identify.transfer());
+    facts
+}
+
 fn padded(text: &str, width: usize) -> Vec<u8> {
     assert!(text.len() <= width, "{text:?} exceeds {width} bytes");
     let mut field = text.as_bytes().to_vec();
@@ -195,7 +244,11 @@ pub(crate) fn facts_sized(fields: Fields, sectors: u64) -> AttachFacts {
     let mut c = Box::new([0u8; IDENTIFY_LEN]);
     put(&mut c, 0, &fields.vid.to_le_bytes());
     put(&mut c, 4, &padded(fields.serial, 20));
-    put(&mut c, 24, &padded(fields.model, 40));
+    let model = match STATED_HDD.get() {
+        true => INSTANCE_MODEL,
+        false => fields.model,
+    };
+    put(&mut c, 24, &padded(model, 40));
     put(&mut c, 64, &padded("2.0", 8));
     put(&mut c, 80, &0x0001_0400u32.to_le_bytes());
     c[77] = fields.mdts;
@@ -220,6 +273,10 @@ pub(crate) fn facts_sized(fields: Fields, sectors: u64) -> AttachFacts {
         put(&mut n, 642, &granularity.to_le_bytes());
         put(&mut n, 644, &boundary.to_le_bytes());
     }
+    let (kind, read_share) = match STATED_HDD.get() {
+        true => (crate::bind::DeviceKind::Hdd, ReadShare::Kept),
+        false => (crate::bind::DeviceKind::Ebs, ReadShare::Lent),
+    };
     AttachFacts {
         identity: AttachedIdentity {
             serial: fields.serial.to_owned(),
@@ -228,7 +285,33 @@ pub(crate) fn facts_sized(fields: Fields, sectors: u64) -> AttachFacts {
             capacity: sectors * u64::from(sector_size),
         },
         identify: IdentifySnapshot::new(IdentifyRaw::from_parts(1, c, n), fields.limits),
+        kind,
         block_write: BlockWrite::Atomic,
-        read_share: ReadShare::Lent,
+        read_share,
+    }
+}
+
+thread_local! {
+    static STATED_HDD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While the calling thread holds `StatedHdd`, [`facts_sized`] returns `DeviceKind::Hdd` and `ReadShare::Kept`.
+#[must_use = "the facts return to the kind ebs once the guard drops"]
+#[cfg(test)]
+pub(crate) struct StatedHdd(std::marker::PhantomData<*const ()>);
+
+#[cfg(test)]
+impl StatedHdd {
+    pub(crate) fn hold() -> Self {
+        assert!(!STATED_HDD.get(), "the stated kind is held once");
+        STATED_HDD.set(true);
+        Self(std::marker::PhantomData)
+    }
+}
+
+#[cfg(test)]
+impl Drop for StatedHdd {
+    fn drop(&mut self) {
+        STATED_HDD.set(false);
     }
 }

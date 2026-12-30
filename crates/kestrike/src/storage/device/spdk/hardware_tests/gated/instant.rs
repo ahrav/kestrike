@@ -1,7 +1,9 @@
 //! The nine named states of the cache's write path and the two words of a gated command that name one.
 //!
-//! Invariant:
+//! Invariants:
 //!
+//! - POINT-WORDS: `KESTRIKE_CELL_POINT` names a state of [`Instant::POINTS`], and `KESTRIKE_CELL_INSTANT` a
+//!   state of [`Instant::ALL`].
 //! - EVENT-ALONE: The writes record's reader, [`named`], reads the instant's word under the event arm alone.
 //!   Under the control arm it names no state of the write path, whatever the instant's word holds. The arm is
 //!   that reader's: the crash's reader knows none and reads the word under either. The cell's reader of a
@@ -23,7 +25,7 @@
 
 use std::ffi::OsString;
 
-use super::super::cell::commands::Var;
+use super::super::cell::commands::{Var, once_each};
 use super::super::cell::inputs::Reader;
 use super::super::cell::rules::Arm;
 
@@ -41,13 +43,22 @@ The gated start and its owner also read:
                              segment-landed, header-write, header-landed, suffix-write, suffix-landed; another word
                              exits 2, and so does root-slot-landed on the network-disk kind; an empty word and a
                              word of a crash's instant (payload-write-outstanding, suffix-write-outstanding,
-                             streaming, loss) name no state here. suffix-write is a state of the write path, read
-                             under the event arm alone; suffix-write-outstanding is a crash's instant, read under
-                             either. The gated check reads the same two words and no crash: under event it exits 2
-                             for a word of a crash's instant, since it then judges a state's reading and takes no
-                             pass on such a word; a crash exercise's check runs with the word unset, or under
-                             control
-With an instant, the cycle's first tenure writes cell-writes in the state directory: a header line, then a
+                             streaming, walk-done, unit-written, units-verified, publish-submitted, publish-committed,
+                             late, loss) name no state here. suffix-write is a state of the write path, read under
+                             the event arm alone; suffix-write-outstanding is a crash's instant, read under either.
+                             The check of gated::commands reads the same two words and no crash: under event it
+                             exits 2 for a word of a crash's instant, since it then judges a state's reading and
+                             takes no pass on such a word. A crash exercise's cycle is judged by
+                             gated::crash::check, which reads no instant's word and takes each interrupted
+                             start's instant from its cell-armed.<ordinal> record under either arm
+  KESTRIKE_CELL_POINT        unset or empty, or one of segment-write, segment-landed, header-write, header-landed,
+                             suffix-write, suffix-landed, checkpoint-write, checkpoint-landed, invalidation-write,
+                             invalidation-landed: the point of a crash exercise's kill, read under either arm.
+                             Another word exits 2, and so does a point beside a nonempty KESTRIKE_CELL_INSTANT,
+                             a point other than the one the cycle's cell-writes states, and checkpoint-write or
+                             checkpoint-landed beside KESTRIKE_CELL_CEILING in the cycle's first tenure
+With an instant, the cycle's first tenure writes cell-writes in the state directory: a header line, then,
+where the tenure arms a hold, a line of the regions that hold was armed by, a
 line behind each driver's attach that states the attach's facts and the persistence profile the cache
 derives from them, a
 synced line ahead of each write it passes to the device and of each write completion it hands to the cache, a
@@ -66,11 +77,16 @@ completed write left on the device, ahead of its bind or, where the kernel's nod
 owner's driver ahead of the cache, a road that gives no read on a cell while that driver stands under the
 medium gate, and writes cell-reading. The gated check then prints a passing result of the
 cell's check with ok false and check:reading where that reading does not stand whole, and with
-check:completed-write where a piece read short or with other bytes.
+check:completed-write where a piece read short or with other bytes, but for a failure that is the held
+unit's alone, which reads check:held-unit.
 With an instant the cycle's first tenure also holds the first write that the instant names: it reads the
 write's range through its driver, keeps the write of a -write state from the device or withholds the
-completion of a -landed state's, appends the hold's line to cell-writes, replaces cell-trip and parks. A
-cell-trip beside no cell-writes, one that is no trip record's line, and one of another tenure than
+completion of a -landed state's, appends the hold's line to cell-writes, makes the mark cell-trip-pending
+durable, replaces cell-trip, takes the mark away once that publish returned, and parks. Where the mark's
+removal does not return, it parks where no entry is seen at the mark's name, and beside an entry there it
+does not park and withdraws the cell-trip it published. A
+cell-trip beside no cell-writes, one beside cell-trip-pending, one that is no trip record's line, and one
+of another tenure than
 cell-writes states, exit 2. The start that
 finds its cycle's cell-writes reads the held unit behind the record's pieces, and the gated check prints
 check:held-unit where that unit does not read whole as its hold requires, as it stood at the hold for a kept
@@ -88,6 +104,10 @@ pub(crate) enum Instant {
     HeaderLanded,
     SuffixWrite,
     SuffixLanded,
+    CheckpointWrite,
+    CheckpointLanded,
+    InvalidationWrite,
+    InvalidationLanded,
 }
 
 impl Instant {
@@ -103,6 +123,19 @@ impl Instant {
         Self::SuffixLanded,
     ];
 
+    pub(crate) const POINTS: [Self; 10] = [
+        Self::SegmentWrite,
+        Self::SegmentLanded,
+        Self::HeaderWrite,
+        Self::HeaderLanded,
+        Self::SuffixWrite,
+        Self::SuffixLanded,
+        Self::CheckpointWrite,
+        Self::CheckpointLanded,
+        Self::InvalidationWrite,
+        Self::InvalidationLanded,
+    ];
+
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::ActivationWrite => "activation-write",
@@ -114,11 +147,20 @@ impl Instant {
             Self::HeaderLanded => "header-landed",
             Self::SuffixWrite => "suffix-write",
             Self::SuffixLanded => "suffix-landed",
+            Self::CheckpointWrite => "checkpoint-write",
+            Self::CheckpointLanded => "checkpoint-landed",
+            Self::InvalidationWrite => "invalidation-write",
+            Self::InvalidationLanded => "invalidation-landed",
         }
     }
 
     pub(crate) fn parse(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|instant| instant.name() == name)
+        let stated = Self::ALL.into_iter().chain(Self::POINTS);
+        stated.into_iter().find(|instant| instant.name() == name)
+    }
+
+    fn worded(word: &str) -> Option<Self> {
+        Self::parse(word).filter(|instant| Self::ALL.contains(instant))
     }
 
     /// Whether the state keeps its write from the device, a `-write` state. A `-landed` state passes the
@@ -129,11 +171,15 @@ impl Instant {
             | Self::RootSlotWrite
             | Self::SegmentWrite
             | Self::HeaderWrite
-            | Self::SuffixWrite => true,
+            | Self::SuffixWrite
+            | Self::CheckpointWrite
+            | Self::InvalidationWrite => true,
             Self::RootSlotLanded
             | Self::SegmentLanded
             | Self::HeaderLanded
-            | Self::SuffixLanded => false,
+            | Self::SuffixLanded
+            | Self::CheckpointLanded
+            | Self::InvalidationLanded => false,
         }
     }
 
@@ -193,14 +239,11 @@ pub(crate) fn named(var: Var<'_>) -> Result<Option<Instant>, String> {
 
 /// `worded` reads what the instant's word names to the writes record's reader, with one read of each of the
 /// two variables.
-///
-/// # Errors
-///
-/// The arm's name for a word that is neither `event` nor `control`, and [`refused`] for an instant's word outside
-/// the nine names and a crash's words, or one that is not UTF-8.
 pub(crate) fn worded(var: Var<'_>) -> Result<Word, String> {
     let reader = Reader(var);
-    let arm = Arm::parse(reader.set(ARM)?.as_deref()).ok_or_else(|| Reader::name(ARM))?;
+    let arm = reader.set(ARM)?;
+    let arm = Arm::parse(arm.as_deref())
+        .ok_or_else(|| Reader::refused(ARM, arm.as_deref().unwrap_or(""), Arm::WORDS))?;
     if arm == Arm::Control {
         return Ok(Word::Unset);
     }
@@ -214,7 +257,7 @@ pub(crate) fn worded(var: Var<'_>) -> Result<Word, String> {
     if super::instants::Instant::parse(&word).is_some() {
         return Ok(Word::Crash);
     }
-    (Instant::parse(&word).map(Word::State)).ok_or_else(|| refused(rule))
+    (Instant::worded(&word).map(Word::State)).ok_or_else(|| refused(rule))
 }
 
 /// `crash_words` is `var` as the crash's reader takes it ([`super::instants::Given::read`]): the instant's
@@ -224,7 +267,7 @@ pub(crate) fn crash_words(var: Var<'_>) -> impl Fn(&str) -> Option<OsString> + '
     move |name| {
         let value = var(name)?;
         let state = name == Reader::name(INSTANT)
-            && (value.to_str()).is_some_and(|word| Instant::parse(word).is_some());
+            && (value.to_str()).is_some_and(|word| Instant::worded(word).is_some());
         (!state).then_some(value)
     }
 }
@@ -240,11 +283,7 @@ pub(crate) fn observed(var: Var<'_>) -> impl Fn(&str) -> Option<OsString> + '_ {
 /// the value observed here, whatever `var` gives for the name later. Every other variable reads as `var`
 /// gives it.
 pub(crate) fn once(var: Var<'_>, name: String) -> impl Fn(&str) -> Option<OsString> + '_ {
-    let word = var(&name);
-    move |asked| match asked == name {
-        true => word.clone(),
-        false => var(asked),
-    }
+    once_each(var, vec![name])
 }
 
 /// `beside` is the one refusal of a gated start and of a gated owner for what the crash's reader refused,

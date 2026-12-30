@@ -32,7 +32,7 @@
 //!   so an operator finds them by filtering on that tag.
 //! - SETTLE-AFTER-REFUSAL: `settle` is the read `loss::Provider` gives an
 //!   issued token whose layout `holds` refuses, as after a rebuild with
-//!   another replacement layout. It sends one `DescribeVolumes` request,
+//!   a different `VolumeSpec`. `settle` sends one `DescribeVolumes` request,
 //!   filtered to the volumes of the account's region whose `TOKEN_TAG` tag
 //!   holds the token, for a token of ASCII letters, digits and hyphens,
 //!   each of which an EC2 filter value matches literally. A 200 reply that
@@ -107,6 +107,13 @@ struct Walk {
     last: u64,
 }
 
+/// The bytes a second `io2` provisions for each 1,000 provisioned IOPS:
+/// 0.256 MiB for each of them.
+const IO2_BYTES_PER_1000_IOPS: u64 = 256 << 20;
+
+/// The most bytes a second an `io2` volume provisions, 4,000 MiB.
+const IO2_BYTES_MOST: u64 = 4_000 << 20;
+
 /// The shape of every volume one zone's adapter creates: `io2` with
 /// Multi-Attach enabled, so a shard's owner and its standby attach it
 /// together, encrypted under `kms_key` or, when it is `None`, the account's
@@ -154,9 +161,8 @@ impl VolumeSpec {
 
     /// Whether a volume of this spec holds `layout`:
     /// `Layout::check_created_on` admits it for the spec's units, so the
-    /// layout meets the rule the zone configuration holds its replacement
-    /// layout to and leaves the volume two payload units or more, the
-    /// fewest a validated volume holds.
+    /// layout meets LAYOUT-CREATED and leaves the volume two payload units
+    /// or more, the fewest a validated volume holds.
     fn holds(&self, layout: &Layout) -> bool {
         self.check(layout).is_ok()
     }
@@ -164,6 +170,17 @@ impl VolumeSpec {
     fn check(&self, layout: &Layout) -> Result<(), LayoutRefusal> {
         let units = (u64::from(self.size_gib) << 30) / IO_UNIT as u64;
         layout.check_created_on(units)
+    }
+
+    /// The two rates `io2` provisions for a volume of this spec, as the
+    /// owner's configuration of that volume states them in `volume_iops`
+    /// and `volume_bytes_per_sec`: the provisioned IOPS, and 0.256 MiB a
+    /// second for each of them, at most 4,000 MiB a second, in bytes
+    /// rounded down.
+    pub fn rates(&self) -> (u64, u64) {
+        let iops = u64::from(self.iops);
+        let bytes = iops.saturating_mul(IO2_BYTES_PER_1000_IOPS) / 1000;
+        (iops, bytes.min(IO2_BYTES_MOST))
     }
 
     /// `keyed` tests whether the listed volume's `kmsKeyId` satisfies the
@@ -199,9 +216,8 @@ pub struct VolumeActions<W, C = SystemClock> {
 impl<W: Wire, C: Clock> VolumeActions<W, C> {
     /// The adapter of the zone `bounds` configures, creating volumes of
     /// `spec`. `None` when `client` signs for another service or a region
-    /// outside the zone's name, when `spec` falls outside the `io2` ranges
-    /// its fields state, or when a volume of `spec` does not hold the zone's
-    /// replacement layout as `holds` states. Construction checks these
+    /// outside the zone's name, or when `spec` falls outside the `io2` ranges
+    /// its fields state. Construction checks these
     /// offline; EC2 checks the account's zone and the key's permissions
     /// when it answers a create.
     ///
@@ -220,7 +236,7 @@ impl<W: Wire, C: Clock> VolumeActions<W, C> {
                 suffix.len() == 1 && suffix.bytes().all(|byte| byte.is_ascii_lowercase())
             });
         let admitted = serves(&client, &config.name) && standard;
-        (admitted && spec.valid() && spec.holds(&config.replacement)).then(|| Self {
+        (admitted && spec.valid()).then(|| Self {
             client,
             zone: config.name.clone(),
             spec,
@@ -373,8 +389,11 @@ impl<W: Wire, C: Clock> Provider for VolumeActions<W, C> {
     /// `read_volume` returns `Unlisted` if the exchange fails, the reply does
     /// not identify the last page, or `volumeSet` does not contain exactly
     /// one item with `volumeId` equal to `volume`.
+    /// `read_volume` also returns `Unlisted` when `capacity` rejects the
+    /// row's `size` or `stated_layout` rejects the row's `tagSet`.
     fn read_volume(&mut self, volume: VolumeId) -> Result<ListedLayout, Unlisted> {
-        one_volume(&mut self.client, &volume, listed_layout)
+        let deadline = self.client.deadline_from_now();
+        one_volume(&mut self.client, &volume, deadline, listed_layout)
     }
 }
 

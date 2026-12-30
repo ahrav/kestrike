@@ -134,6 +134,7 @@ impl State {
         executable(&dir.join("bin/java"), corpus.java);
         executable(&dir.join("bin/python3"), PYTHON3);
         executable(&dir.join("tree/scripts/tool.sh"), corpus.launcher);
+        crate::quint_check::pinned(&dir.join("tree"));
         let models = dir.join("tree/quint");
         let own = format!("{}.qnt", corpus.family);
         for entry in fs::read_dir(top().join("quint")).expect("the models list") {
@@ -152,7 +153,8 @@ impl State {
         let tree = dir.join("tree");
         let git = |words: &[&str]| {
             let mut git = Command::new("git");
-            git.args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
+            crate::git_support::unmaintained(&mut git)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
                 .arg(&tree)
                 .args(words)
                 .env_clear()
@@ -184,7 +186,9 @@ impl State {
 
     /// `working` names a process whose working directory lies in the state directory. A process
     /// whose directory the kernel does not show to this user, or that ended behind the listing, is
-    /// none of the start's.
+    /// none of the start's. Neither is a process whose directory's path is too long for the kernel
+    /// to return, which reads as `ENAMETOOLONG`: the state directory's path is short and no start
+    /// nests a directory that far below it, so that process works outside it.
     fn working(&self) -> Result<Option<String>, String> {
         let listed = |error: std::io::Error| format!("/proc: {error}");
         for entry in fs::read_dir("/proc").map_err(listed)? {
@@ -200,7 +204,7 @@ impl State {
                 }
                 Ok(_) => (),
                 Err(error) => match error.raw_os_error() {
-                    Some(libc::ENOENT | libc::ESRCH | libc::EACCES) => (),
+                    Some(libc::ENOENT | libc::ESRCH | libc::EACCES | libc::ENAMETOOLONG) => (),
                     _ => return Err(format!("/proc/{id}/cwd: {error}")),
                 },
             }
@@ -284,6 +288,7 @@ impl State {
             .env("LC_ALL", "C.UTF-8")
             .env("PATH", format!("{state}/bin:/usr/bin:/bin"))
             .env("TMPDIR", at("tmp"))
+            .env("QUINT_HOME", at("tmp"))
             .env("HOME", &self.dir)
             .env("PROBE", row.probe)
             .env("REPORT", &reports)
@@ -580,4 +585,45 @@ impl State {
             None => Ok(()),
         }
     }
+}
+
+/// A sleeper works below twenty nested directories of 250 characters, outside a state directory
+/// whose path is short, and the kernel answers a read of the sleeper's working directory with
+/// `ENAMETOOLONG`. [`State::working`] passes over the sleeper. The case rejects a reader that ends
+/// with an error at a working directory it cannot read: that reader fails a start while a process
+/// of another case works below a path of that length.
+///
+/// Each half of the nesting stands under a path the kernel takes, and the sleeper starts in the
+/// lower half before the rename that puts that half below the upper one.
+#[test]
+fn working_passes_over_a_process_whose_working_directory_is_too_long_to_read() {
+    let deep = super::Kept::new("quint-starts-deep-");
+    let state = State {
+        dir: fresh(deep.0.parent().expect("the scratch root"), "quint-starts-"),
+        revision: String::new(),
+    };
+    let name = "0".repeat(250);
+    let nested = |top: &str| (0..10).fold(deep.0.join(top), |path, _| path.join(&name));
+    let (upper, lower) = (nested("upper"), nested("lower"));
+    fs::create_dir_all(&upper).expect("the upper half is made");
+    fs::create_dir_all(&lower).expect("the lower half is made");
+    let mut sleeper = Command::new("/usr/bin/sleep")
+        .arg("30")
+        .current_dir(&lower)
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("sleep starts");
+    let moved = fs::rename(deep.0.join("lower"), upper.join("lower"));
+    let link = format!("/proc/{}/cwd", sleeper.id());
+    let unread = fs::read_link(link).map_err(|error| error.raw_os_error());
+    let found = state.working();
+    let ended = sleeper.kill().and_then(|()| sleeper.wait());
+    moved.expect("the lower half moves below the upper half");
+    assert_eq!(
+        unread,
+        Err(Some(libc::ENAMETOOLONG)),
+        "the kernel returns no path for the sleeper's working directory"
+    );
+    assert_eq!(found, Ok(None));
+    ended.expect("the sleeper is killed and reaped");
 }

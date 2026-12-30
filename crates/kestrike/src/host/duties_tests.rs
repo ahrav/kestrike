@@ -30,15 +30,25 @@ use crate::storage::store::{Client, Item, Key, Outcome, Store, Unavailable, Wate
 use crate::storage::store_tests::{client as store_client, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{object_key, storage as test_storage};
-use crate::storage::{CacheVersion, CpuSet, FillPublishError, Storage, WorkBudget, WritableFill};
+use crate::storage::{
+    CacheVersion, CpuSet, Disk, FillPublishError, LoadedEnds, Storage, WorkBudget, WritableFill,
+};
 
 const VIEW_US: u64 = TEST_VIEW_US;
+
+#[path = "duties_open_retry_tests.rs"]
+mod open_retry_tests;
 
 pub(crate) const TEST_VIEW_US: u64 = 2_500;
 
 pub(crate) fn periods() -> Periods {
     let bounds = bounds_of(limits());
     Periods::new(&bounds, TEST_VIEW_US, 50 * TEST_VIEW_US, (500, 1_000)).unwrap()
+}
+
+pub(crate) fn brisk_periods() -> Periods {
+    let bounds = bounds_of(limits());
+    Periods::new(&bounds, 500, 50 * TEST_VIEW_US, (100, 200)).unwrap()
 }
 
 fn instance(host: Host) -> Option<InstanceId> {
@@ -164,6 +174,23 @@ fn serve_turns<'w>(
     served.exit
 }
 
+/// One turn of `duties` at the turn's sample `now`, on a thread that pauses for `pause_us` between that sample and
+/// the turn's later steps: the turn clock reads `now + pause_us` at each reading behind the sample. Returns the
+/// turn's exit and the count of those readings.
+pub(crate) fn turn_behind_a_pause<'w, S: Store, L: WatermarkLog, D: Disk>(
+    duties: &mut Duties<'_, S, L, TestPlatform>,
+    owner: &mut TestOwner<'w, D>,
+    now: u64,
+    pause_us: u64,
+) -> (Option<Exit>, u32) {
+    let mut reads = 0;
+    let exit = duties.turn_reading(owner, now, &mut || {
+        reads += 1;
+        now + pause_us
+    });
+    (exit, reads)
+}
+
 pub(crate) fn rewrite<R: Record>(store: &Shared, key: Key, edit: impl FnOnce(R) -> R) {
     let item = store.0.borrow().current(&key).cloned().unwrap();
     let write = Write::Exact {
@@ -185,7 +212,7 @@ fn delta_blocks(store: &Shared) -> u64 {
     required_history(&shard_now(store), &volume.value().layout).1
 }
 
-fn unnamed_volume() -> (Shared, Media) {
+pub(super) fn unnamed_volume() -> (Shared, Media) {
     let (store, media) = warm_volume_certified(1);
     rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| ShardRecord {
         checkpoint: None,
@@ -226,10 +253,10 @@ impl Gets {
     }
 }
 
-pub(super) type Filling<'w> = Option<(WritableFill<'w, 'w, TestPlatform>, usize)>;
+pub(crate) type Filling<'w> = Option<(WritableFill<'w, 'w, TestPlatform>, usize)>;
 
-pub(super) fn fill_step<'w>(
-    owner: &mut TestOwner<'w>,
+pub(crate) fn fill_step<'w, D: Disk>(
+    owner: &mut TestOwner<'w, D>,
     storage: &'w Storage<TestPlatform>,
     filling: &mut Filling<'w>,
     n: u8,
@@ -239,22 +266,26 @@ pub(super) fn fill_step<'w>(
 
 /// One turn of a local FILL of object `n` with `payload`, four metadata bytes and the body after them, as
 /// [`fill_step`] runs it.
-pub(super) fn fill_bytes_until<'w>(
-    owner: &mut TestOwner<'w>,
+pub(crate) fn fill_bytes_until<'w, D: Disk>(
+    owner: &mut TestOwner<'w, D>,
     storage: &'w Storage<TestPlatform>,
     filling: &mut Filling<'w>,
     (n, payload): (u8, &[u8]),
     expires_at_ticks: u64,
 ) -> Option<Result<(), FillPublishError>> {
     if filling.is_none() {
-        let fill = reserve_at(
+        let reserved = reserve_at(
             storage,
             &object_key(n),
             CacheVersion(0),
             4,
             payload.len() - 4,
-        )
-        .expect("a FILL reserves while the log is closed");
+        );
+        let fill = match reserved {
+            Ok(fill) => fill,
+            Err(crate::storage::FillReserveError::Bootstrapping) => return None,
+            Err(refusal) => panic!("a FILL reserves at Live: {refusal:?}"),
+        };
         *filling = Some((fill, 0));
     }
     let (fill, taken) = filling.as_mut()?;
@@ -295,7 +326,7 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
         let mut commits = Vec::new();
         let mut filling: Filling<'_> = None;
         let (mut closed, opened) = (None, Cell::new(None));
-        let mut session = 0;
+        let (mut session, mut ends) = (0, None);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
                 if opened.get().is_some() {
@@ -305,6 +336,7 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
             |owner, now| {
                 let exit = duties.turn(owner, now);
                 session = owner.tenure().get();
+                ends = owner.certified();
                 let inline = duties.lane.inline_mut();
                 if viewed.is_none() && duties.open == Open::Viewing && inline.held() == 1 {
                     viewed = Some(calls.borrow().clone());
@@ -312,7 +344,8 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
                 match duties.open {
                     Open::Confirming if inline.held() == 1 && closed.is_none() => {
                         assert!(!log_open(storage));
-                        closed = fill_step(owner, storage, &mut filling, 9);
+                        let held = reserve_at(storage, &object_key(9), CacheVersion(0), 4, 40);
+                        closed = Some(held.map(drop).err());
                     }
                     Open::Opened if opened.get().is_none() => {
                         assert!(log_open(storage));
@@ -337,14 +370,14 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
             "READ-ORDER: the View reads the volume record first"
         );
         assert_eq!(
-            duties.ends,
-            [(recorded.session, recorded.end)],
+            ends.as_ref().map(LoadedEnds::as_slice),
+            Some(&[(recorded.session, recorded.end)][..]),
             "the warm load read the predecessor's one block whole"
         );
         assert_eq!(
             closed,
-            Some(Err(FillPublishError::History)),
-            "a fill before the log opens"
+            Some(Some(crate::storage::FillReserveError::Bootstrapping)),
+            "a fill before the log opens is refused its reservation"
         );
         assert_eq!(opened.get(), Some(Ok(())), "a fill after the log opens");
         assert_eq!(
@@ -366,6 +399,177 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
         assert_eq!(predecessor.certified, recorded.end);
         let last = chain.last().copied().unwrap();
         assert_eq!(last.session, session, "the tenure recorded its own suffix");
+    });
+}
+
+#[test]
+fn a_warm_tenure_answers_each_wire_purge_of_a_resident_key_and_grants_its_wire_put_once_its_open_ends()
+ {
+    use super::capture::nanos;
+    use crate::host::serve::loop_tests::OWNER_END;
+    use crate::net::{Invalidated, SessionState, UploadOutcome};
+    use crate::storage::owner_fixture::set_clock;
+    const HELD: u64 = 200;
+    const RESIDENTS: usize = 4;
+    let interval = (3_u64, 5_u64);
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let (mut duties, _) = inline_duties(&stage);
+        let storage = stage.storage;
+        let (running, opened) = (Cell::new(false), Cell::new(false));
+        let held_open = Cell::new(None);
+        let mut active_at = None;
+        let mut get: Option<(RequestId, Vec<u8>)> = None;
+        let mut gets: Vec<(u64, Fetched)> = Vec::new();
+        // `purges` records each INVALIDATE the transport accepts as (round, object, request field, link-assigned datagram ordinal).
+        let mut purges: Vec<(u64, u8, u64, u64)> = Vec::new();
+        // Whether the link had delivered each INVALIDATE to the owner when the held rounds ended.
+        let mut delivered: Option<Vec<bool>> = None;
+        let mut answers: Vec<(u64, Invalidated)> = Vec::new();
+        let mut puts: Vec<(RequestId, bool)> = Vec::new();
+        let mut outcomes: [Option<(u64, UploadOutcome)>; 2] = [None; 2];
+        let (served, _) = stage.serve_until(
+            |rounds, turn, stop| {
+                let now = turn * ROUND_US;
+                if rounds.client.borrow().state() != SessionState::Active {
+                    return;
+                }
+                let since = turn - *active_at.get_or_insert(turn);
+                let asks = match gets.len() {
+                    0 => true,
+                    1 => answers.len() == RESIDENTS && outcomes[1].is_some(),
+                    _ => false,
+                };
+                if asks && get.is_none() {
+                    get = Some((rounds.get(1), Vec::new()));
+                }
+                let fetched = (get.as_mut()).and_then(|(id, bytes)| rounds.fetched(*id, bytes));
+                if let Some(outcome) = fetched {
+                    gets.push((since, outcome));
+                    get = None;
+                }
+                let mut client = rounds.client.borrow_mut();
+                while purges.len() < RESIDENTS || purges.len() == RESIDENTS && since >= HELD / 2 {
+                    let n = (purges.len() % RESIDENTS) as u8 + 1;
+                    let ordinal = rounds.carried();
+                    let sent = client.invalidate(object_key(n), interval.0, interval.1);
+                    let Ok(request) = sent else {
+                        break;
+                    };
+                    purges.push((since, n, request, ordinal));
+                }
+                while let Some(invalidated) = client.take_invalidated() {
+                    answers.push((since, invalidated));
+                }
+                // One PUT with the open held, and one behind the open and the first one's end.
+                let next = match puts.len() {
+                    0 => true,
+                    1 => opened.get() && outcomes[0].is_some(),
+                    _ => false,
+                };
+                let key = object_key(200 + puts.len() as u8);
+                if next && let Ok(id) = client.put(key, CacheVersion(0), now, 30_000_000) {
+                    puts.push((id, false));
+                }
+                for (at, (id, prepared)) in puts.iter_mut().enumerate() {
+                    if !*prepared {
+                        *prepared = client.prepare(*id, 0, 0, 60_000).is_ok();
+                    }
+                    if outcomes[at].is_none()
+                        && let Some(outcome) = client.put_outcome(*id)
+                    {
+                        outcomes[at] = Some((since, outcome));
+                        // A decided upload gives its request slot back.
+                        let _ = client.retire(*id);
+                    }
+                }
+                if since >= HELD {
+                    let reached =
+                        |purge: &(u64, u8, u64, u64)| rounds.delivered(OWNER_END, purge.3);
+                    delivered.get_or_insert_with(|| purges.iter().map(reached).collect());
+                    running.set(true);
+                }
+                if gets.len() == 2 {
+                    stop.store(true, Ordering::Release);
+                } else {
+                    assert!(
+                        since < 40 * HELD,
+                        "the scene ends inside its budget of rounds"
+                    );
+                }
+            },
+            |owner, now| {
+                set_clock(storage, &[Some(nanos(now))]);
+                let exit = duties.turn(owner, now);
+                if running.get() {
+                    duties.lane.inline_mut().release();
+                } else {
+                    let waiting = owner.unremoved_invalidations();
+                    held_open.set(Some((owner.put_report(), waiting)));
+                    let lane = (duties.open, duties.lane.inline_mut().held());
+                    assert_eq!(
+                        (lane, owner.held_invalidations()),
+                        ((Open::Viewing, 1), 0),
+                        "the lane holds the View's completion, and the owner holds no INVALIDATE toward a page write"
+                    );
+                    if waiting == RESIDENTS {
+                        let log = storage.with_suffix(|log| (log.required(), log.is_open()));
+                        assert_eq!(log, Ok((true, false)), "the log is required and closed");
+                    }
+                }
+                if !opened.get() && duties.open == Open::Opened && log_open(storage) {
+                    opened.set(true);
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert!(served.teardown.is_ok(), "the stopped tenure tears down");
+        assert!(
+            matches!(gets[0], (since, Fetched::Complete) if since < HELD),
+            "the restored object is a hit while the open is held: {gets:?}"
+        );
+        assert_eq!(gets[1].1, Fetched::Missing, "no GET reads a purged object");
+        assert!(
+            purges[..RESIDENTS].iter().all(|purge| purge.0 == 0),
+            "an INVALIDATE of each resident leaves in the round the session reads active: {purges:?}"
+        );
+        assert!(
+            (HELD / 2..HELD).contains(&purges[RESIDENTS].0),
+            "the first one's resend leaves inside the held rounds: {purges:?}"
+        );
+        assert_eq!(
+            delivered,
+            Some(vec![true; RESIDENTS + 1]),
+            "the link delivered each INVALIDATE to the owner ahead of the lane's first landing"
+        );
+        let mut answered: Vec<_> = (answers.iter())
+            .map(|(since, answer)| (answer.request, answer.key, *since >= HELD))
+            .collect();
+        answered.sort_unstable();
+        let mut last: Vec<_> = (purges[1..].iter())
+            .map(|&(_, n, request, _)| (request, object_key(n), true))
+            .collect();
+        last.sort_unstable();
+        assert_eq!(
+            answered, last,
+            "the last INVALIDATE of each resident draws its INVALIDATED, behind the open: {purges:?}"
+        );
+        let [waited, published] = outcomes;
+        let (held, waiting) = held_open.take().expect("a turn of the held open");
+        assert_eq!(waiting, RESIDENTS, "each pair waits for its removal");
+        assert_eq!(
+            (held.journal_waits, held.published, held.failed_publish),
+            (1, 0, 0),
+            "at the last turn of the held open the PUT waits for journal room with no grant: {held:?}"
+        );
+        assert!(
+            matches!(waited, Some((since, UploadOutcome::Published)) if since >= HELD),
+            "the PUT of the held open publishes behind the open: {waited:?}"
+        );
+        assert!(
+            matches!(published, Some((_, UploadOutcome::Published))),
+            "the PUT behind the open publishes: {published:?}"
+        );
     });
 }
 
@@ -656,31 +860,116 @@ fn a_view_that_contradicts_the_tenure_stops_the_open_with_no_write() {
 }
 
 #[test]
-fn unbounded_suffix_limits_stop_the_open_before_any_request() {
-    for case in ["no queue", "no step"] {
+fn suffix_bounds_that_admit_no_log_stop_the_open_before_any_write() {
+    let region = crate::storage::warm_sim::region();
+    type Case = (&'static str, fn(&mut SuffixBounds, u64), bool);
+    let cases: [Case; 9] = [
+        (
+            "no queue",
+            |bounds, _| bounds.limits.queue_blocks = 0,
+            false,
+        ),
+        ("a step of 0", |bounds, _| bounds.step = 0, false),
+        ("a step of 2", |bounds, _| bounds.step = 2, false),
+        ("a step of 4", |bounds, _| bounds.step = 4, false),
+        ("a step of 5", |bounds, _| bounds.step = 5, false),
+        ("a step of 6", |bounds, _| bounds.step = 6, true),
+        ("a margin of 4", |bounds, _| bounds.margin = 4, false),
+        (
+            "a margin at the delta region",
+            |bounds, region| bounds.margin = region,
+            false,
+        ),
+        (
+            "a step past the delta region",
+            |bounds, region| bounds.step = region + 1,
+            false,
+        ),
+    ];
+    for (case, change, opens) in cases {
         staged(|mut stage| {
-            let mut unbounded = bounds();
-            match case {
-                "no queue" => unbounded.limits.queue_blocks = 0,
-                _ => unbounded.step = 0,
+            let mut under = SuffixBounds {
+                step: 8,
+                margin: 5,
+                ..bounds()
+            };
+            change(&mut under, region);
+            let before = shard_now(&stage.store);
+            let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), under);
+            let settings = under.admitted().is_err();
+            if settings {
+                duties.lane.inline_mut().hold();
             }
-            let (mut duties, calls) =
-                duties_with(&stage, MemLog::default(), volume_id(), unbounded);
-            let exit = serve_turns(&mut stage, 100, |owner, now| duties.turn(owner, now));
+            let mut session = 0;
+            let exit = serve_turns(&mut stage, 100, |owner, now| {
+                session = owner.tenure().get();
+                duties.turn(owner, now)
+            });
             assert_eq!(exit, Exit::Stopped);
+            let after = shard_now(&stage.store);
+            let own = after.ancestry.as_slice().last().copied();
+            let own = own.filter(|last| last.session == session);
+            if opens {
+                assert_eq!(duties.open, Open::Opened, "{case}");
+                let reserved = own.map(|own| own.end - own.start);
+                assert_eq!(reserved, Some(under.step), "{case}: {after:?}");
+                return;
+            }
             assert_eq!(duties.open, Open::Stopped, "{case}");
+            assert_eq!(settings, !case.ends_with("the delta region"), "{case}");
             assert!(writes(&calls).is_empty(), "{case}: {:?}", calls.borrow());
+            assert_eq!((after, own), (before, None), "{case}");
         });
     }
 }
 
 #[test]
+fn a_stored_layout_of_five_delta_blocks_stops_the_open_before_any_write_and_one_of_seven_opens() {
+    for (blocks, opens) in [(5, false), (7, true)] {
+        let case = format!("{blocks} delta blocks");
+        let _region = crate::storage::warm_sim::regioned(blocks);
+        staged(|mut stage| {
+            let under = SuffixBounds {
+                step: 6,
+                margin: 5,
+                ..bounds()
+            };
+            assert_eq!(under.admitted(), Ok(()), "{case}: premise");
+            assert_eq!(delta_blocks(&stage.store), blocks, "{case}: premise");
+            let before = shard_now(&stage.store);
+            let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), under);
+            let mut session = 0;
+            let exit = serve_turns(&mut stage, 100, |owner, now| {
+                session = owner.tenure().get();
+                duties.turn(owner, now)
+            });
+            assert_eq!(exit, Exit::Stopped, "{case}");
+            let after = shard_now(&stage.store);
+            let own = after.ancestry.as_slice().last().copied();
+            let own = own.filter(|last| last.session == session);
+            if opens {
+                assert_eq!(duties.open, Open::Opened, "{case}");
+                let reserved = own.map(|own| own.end - own.start);
+                assert_eq!(reserved, Some(6), "{case}: {after:?}");
+                return;
+            }
+            assert_eq!(duties.open, Open::Stopped, "{case}");
+            assert!(writes(&calls).is_empty(), "{case}: {:?}", calls.borrow());
+            assert_eq!((after, own), (before, None), "{case}");
+        });
+    }
+}
+
+/// The recorded suffix ends three blocks under the capacity, fewer than the least region, so the open asks a
+/// whole step from there and the store's chain rule refuses the reservation.
+#[test]
 fn a_reservation_the_chain_refuses_stops_the_open() {
-    staged_over(warm_volume_certified(0), |mut stage| {
-        let mut past = bounds();
-        past.step = delta_blocks(&stage.store);
+    use crate::host::serve::tests::warm_volume_holding;
+    let region = delta_blocks(&warm_volume_certified(0).0);
+    let (store, media, _) = warm_volume_holding((0, region - 3), false, |replace, _| vec![replace]);
+    staged_over((store, media), |mut stage| {
         let before = shard_commits(&stage.store);
-        let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), past);
+        let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
         assert_eq!(
             serve_turns(&mut stage, 300, |owner, now| duties.turn(owner, now)),
             Exit::Stopped
@@ -731,7 +1020,7 @@ fn an_open_over_a_busy_capture_mutex_reserves_nothing_and_its_repeat_reserves_an
         );
         assert_eq!(served.exit, Exit::Stopped);
         assert_eq!(opens.len(), 2, "{opens:?}");
-        assert!(opens[1].0 >= opens[0].0 + VIEW_US, "{opens:?}");
+        assert_eq!(opens[1].0, opens[0].0 + 2 * ROUND_US, "{opens:?}");
         assert_eq!(
             (opens[0].1, opens[1].1),
             (1, 1),
@@ -957,25 +1246,15 @@ fn a_lane_over_other_storage_stops_the_open_before_any_request() {
 }
 
 #[test]
-fn a_stopped_open_leaves_the_certified_ends_with_the_owner() {
+fn an_open_under_bounds_with_no_queue_stops_with_no_write() {
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut unbounded = bounds();
         unbounded.limits.queue_blocks = 0;
         let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), unbounded);
-        let mut ends = None;
-        let exit = serve_turns(&mut stage, 50, |owner, now| {
-            let exit = duties.turn(owner, now);
-            if duties.open == Open::Stopped && ends.is_none() {
-                ends = Some(owner.certified());
-            }
-            exit
-        });
+        let exit = serve_turns(&mut stage, 50, |owner, now| duties.turn(owner, now));
         assert_eq!(exit, Exit::Stopped);
+        assert_eq!(duties.open, Open::Stopped);
         assert!(writes(&calls).is_empty());
-        let ends = ends
-            .flatten()
-            .expect("the owner keeps the warm load's ends");
-        assert_eq!(ends.len(), 1);
     });
 }
 
@@ -1137,6 +1416,44 @@ fn a_retry_view_with_another_layout_stops_the_open() {
 }
 
 #[test]
+fn a_cold_first_view_requires_the_layout_bound_at_attach() {
+    for (changed, expected) in [(true, Open::Stopped), (false, Open::Confirming)] {
+        staged_over(unnamed_volume(), |mut stage| {
+            let store = stage.store.clone();
+            let key = Key::Volume(volume_id());
+            let owner = stage.owner.as_ref().unwrap();
+            assert!(owner.warm_layout().is_none() && delta_blocks(&store) >= bounds().step);
+            rewrite::<VolumeRecord>(&store, key, |mut volume| {
+                assert!(owner.admits_layout(&volume.layout));
+                volume.layout.entries -= u32::from(changed);
+                assert!(volume.layout.check_floor().is_ok());
+                volume
+            });
+            let commits = shard_commits(&store);
+            let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
+            assert!(matches!(duties.possible, super::Set::Unbuilt));
+            let mut adopted = None;
+            serve_turns(&mut stage, 100, |owner, now| {
+                let viewing = duties.open == Open::Viewing;
+                let exit = duties.turn(owner, now);
+                if viewing && duties.open != Open::Viewing {
+                    assert!(duties.viewed_tenure);
+                    assert_eq!(duties.views, 1, "the first View decides");
+                    assert_eq!(owner.readiness(), crate::storage::Readiness::Live);
+                    adopted = Some((duties.open, log_open(owner.storage())));
+                    return Some(Exit::Stopped);
+                }
+                exit
+            });
+            assert_eq!(adopted, Some((expected, false)));
+            if changed {
+                assert_eq!((writes(&calls), shard_commits(&store)), (vec![], commits));
+            }
+        });
+    }
+}
+
+#[test]
 fn a_first_view_with_another_layout_than_the_warm_load_read_stops_the_open() {
     staged_over(warm_volume_certified(0), |mut stage| {
         let store = stage.store.clone();
@@ -1148,23 +1465,163 @@ fn a_first_view_with_another_layout_than_the_warm_load_read_stops_the_open() {
         });
         let commits = shard_commits(&store);
         let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
-        let mut ends = None;
-        let exit = serve_turns(&mut stage, 100, |owner, now| {
-            let exit = duties.turn(owner, now);
-            if duties.open == Open::Stopped && ends.is_none() {
-                ends = Some(owner.certified());
-            }
-            exit
-        });
+        let exit = serve_turns(&mut stage, 100, |owner, now| duties.turn(owner, now));
         assert_eq!(exit, Exit::Stopped);
         assert_eq!(duties.open, Open::Stopped);
         assert_eq!(writes(&calls), [], "the View's reads alone");
         assert_eq!(shard_commits(&store), commits);
         assert!(!log_open(storage), "no log opens over the other layout");
+    });
+}
+
+/// LOAD-BEFORE-CHAIN: a tenure that attached cold, over a record that named no checkpoint, builds no set when its
+/// first View shows a record that names one. The record then names the warm fixture's checkpoint and holds its
+/// predecessor suffix, whose certified end no load of this tenure wrote: the open stops with no write, no log
+/// opens, and the record keeps that suffix as its last with its certified end unchanged. In the sibling arm the
+/// record stays unnamed and the same cold tenure confirms its View, so the stop is the named checkpoint's.
+#[test]
+fn a_cold_tenures_first_view_of_a_record_that_names_a_checkpoint_builds_no_set() {
+    for names in [true, false] {
+        let (store, media) = warm_volume_certified(1);
+        let named = shard_now(&store);
         assert!(
-            ends.flatten().is_some(),
-            "the owner keeps the warm load's ends"
+            named.checkpoint.is_some() && named.ancestry.as_slice().len() == 1,
+            "premise: the fixture's record names a checkpoint and one predecessor suffix"
         );
+        rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| ShardRecord {
+            checkpoint: None,
+            cut: 0,
+            ancestry: Ancestry::new(&[]).unwrap(),
+            ..record
+        });
+        staged_over((store, media), |mut stage| {
+            let (store, storage) = (stage.store.clone(), stage.storage);
+            if names {
+                rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| ShardRecord {
+                    checkpoint: named.checkpoint,
+                    cut: named.cut,
+                    ancestry: named.ancestry,
+                    ..record
+                });
+            }
+            let commits = shard_commits(&store);
+            let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
+            let mut cold = None;
+            let exit = serve_turns(&mut stage, 100, |owner, now| {
+                cold.get_or_insert(owner.warm_layout().is_none());
+                duties.turn(owner, now)
+            });
+            assert_eq!(cold, Some(true), "premise: the tenure attached cold");
+            assert_eq!(exit, Exit::Stopped, "names {names}");
+            let record = shard_now(&store);
+            if names {
+                assert_eq!(
+                    duties.open,
+                    Open::Stopped,
+                    "the named checkpoint stops the open"
+                );
+                assert!(writes(&calls).is_empty(), "the View's reads alone");
+                assert_eq!(shard_commits(&store), commits);
+                assert_eq!(
+                    record.ancestry.as_slice(),
+                    named.ancestry.as_slice(),
+                    "no suffix of the tenure follows the predecessor's, whose certified end stands"
+                );
+            } else {
+                assert_eq!(
+                    duties.open,
+                    Open::Opened,
+                    "the unnamed record's View is confirmed"
+                );
+                assert_eq!(writes(&calls), [Key::Shard(shard())], "the Confirm alone");
+                assert!(record.ancestry.as_slice().is_empty());
+            }
+            assert!(!log_open(storage), "names {names}: no log opens");
+        });
+    }
+}
+
+/// LOAD-BEFORE-CHAIN on a later View: a tenure that attached cold builds its set over an unnamed record, its
+/// Confirm meets a store error, and the open returns to its View. The record that View shows names a checkpoint
+/// this tenure never published, stated under the tenure's own session, behind a predecessor suffix whose certified
+/// end no load of this tenure wrote. The open stops there: no Confirm and no reservation of a suffix follow the
+/// failed Confirm, no log opens, and the record keeps the predecessor's suffix as its last.
+#[test]
+fn a_cold_tenures_retry_view_of_a_record_that_names_a_checkpoint_it_never_published_stops_the_open()
+{
+    let (store, media) = warm_volume_certified(1);
+    let named = shard_now(&store);
+    let foreign = named
+        .checkpoint
+        .expect("premise: the fixture's record names a checkpoint");
+    assert_eq!(
+        named.ancestry.as_slice().len(),
+        1,
+        "premise: the fixture's record holds one predecessor suffix"
+    );
+    rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| ShardRecord {
+        checkpoint: None,
+        cut: 0,
+        ancestry: Ancestry::new(&[]).unwrap(),
+        ..record
+    });
+    staged_over((store, media), |mut stage| {
+        let (store, storage) = (stage.store.clone(), stage.storage);
+        let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
+        store.schedule(Arm::Pass);
+        store.schedule(Arm::Pass);
+        store.schedule(Arm::Unavailable);
+        let mut cold = None;
+        let mut shown = None;
+        let mut was = Open::Due;
+        let exit = serve_turns(&mut stage, 300, |owner, now| {
+            cold.get_or_insert(owner.warm_layout().is_none());
+            let session = owner.tenure().get();
+            let exit = duties.turn(owner, now);
+            let returned = was == Open::Confirming && duties.open == Open::Viewing;
+            was = duties.open;
+            if shown.is_none() && returned {
+                let unpublished = crate::failover::records::NamedCheckpoint { session, ..foreign };
+                rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| ShardRecord {
+                    checkpoint: Some(unpublished),
+                    cut: named.cut,
+                    ancestry: named.ancestry,
+                    ..record
+                });
+                shown = Some((unpublished, shard_commits(&store)));
+            }
+            exit
+        });
+        assert_eq!(cold, Some(true), "premise: the tenure attached cold");
+        let (unpublished, commits) =
+            shown.expect("premise: the Confirm failed and the open returned to its View");
+        assert_ne!(
+            unpublished, foreign,
+            "premise: the record states the tenure's own session for a checkpoint it never published"
+        );
+        assert_eq!(exit, Exit::Stopped);
+        assert_eq!(
+            duties.open,
+            Open::Stopped,
+            "the retry View's named checkpoint stops the open"
+        );
+        assert_eq!(
+            writes(&calls),
+            [Key::Shard(shard())],
+            "the failed Confirm alone: no Confirm and no reservation follow the retry View"
+        );
+        assert_eq!(
+            shard_commits(&store),
+            commits,
+            "no write of the tenure commits"
+        );
+        let record = shard_now(&store);
+        assert_eq!(
+            (record.checkpoint, record.ancestry.as_slice()),
+            (Some(unpublished), named.ancestry.as_slice()),
+            "no suffix of the tenure follows the predecessor's, whose certified end stands"
+        );
+        assert!(!log_open(storage), "no log opens");
     });
 }
 
@@ -1325,6 +1782,10 @@ impl Store for Gated {
 
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 

@@ -8,7 +8,12 @@
 //! a `harness` member of `[lib]`, a `[[test]]` or a `[[bin]]` table that is no boolean is a fault.
 //! A table whose `test` member is `false` roots no target for a command that names no kind,
 //! `[lib]` as a `[[test]]` or a `[[bin]]` table, and stays the candidate of the command that
-//! names it. A manifest roots a target only in a package that Cargo builds: where a written
+//! names it. An `[[example]]` or a `[[bench]]` table of the target's key that sets
+//! `test = true` is a candidate for a command that names no kind, which builds it as a test
+//! executable of the key, and no reader takes a root from it. A command that names one kind
+//! counts the candidates of that kind alone: `--lib` the library, and `--test` the `[[test]]`
+//! tables and the test files that Cargo infers. A manifest roots a target only in a package
+//! that Cargo builds: where a written
 //! `[[test]]`, `[[bin]]`, `[[example]]` or `[[bench]]` table has no one regular file for its
 //! source, a rooting a reader would take is a refusal that names the table and the places
 //! read.
@@ -140,6 +145,11 @@ struct Declared {
     /// The sentence for the first `[[test]]` table whose `harness` member is no boolean, which
     /// [`rooting_and_harness`] gives as the refusal of the test tables' reader.
     untyped: Option<String>,
+    /// Each `[[example]]` and `[[bench]]` table whose name, with `_` for each `-`, is the
+    /// target: its kind, its name and whether its tests are on, or `None` for a `test`
+    /// member that is no boolean. Cargo leaves the tests of such a table off where it
+    /// writes no `test` member.
+    aside: Vec<(&'static str, String, Option<bool>)>,
 }
 
 fn member<'a, 'i>(table: &'a DeTable<'i>, key: &str) -> Option<&'a DeValue<'i>> {
@@ -418,6 +428,7 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
         }
     }
     let mut places = Vec::new();
+    let mut aside = Vec::new();
     for kind in KINDS {
         // The loop above refuses a `test` or `bin` member of another shape. An `example` or
         // `bench` member of another shape holds no table that a place is taken from.
@@ -436,6 +447,10 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
                 if !own {
                     places.extend(sought(table, kind, name, &named));
                 }
+                if matches!(kind.0, "example" | "bench") && name.replace('-', "_") == target {
+                    let on = member(table, "test").map_or(Some(false), |_| tested(table));
+                    aside.push((kind.0, name.to_string(), on));
+                }
             }
         }
     }
@@ -448,6 +463,7 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
         autobins,
         gated,
         untyped,
+        aside,
     })
 }
 
@@ -781,6 +797,7 @@ pub(super) enum Kind {
     Test,
 }
 
+#[cfg(target_os = "linux")]
 impl Kind {
     /// The kind that the command of a lane's entry of `krate` and `target` selects: the lane
     /// script runs `--lib` for the target named as its crate's library and `--test <target>`
@@ -1011,6 +1028,27 @@ fn candidates(
         });
     }
     found.extend(tabled(declared, listed, target, kind)?);
+    // An example or a bench whose tests are on is built as a test executable of its key by a
+    // command that names no kind, and no command of one kind selects it.
+    for (table, name, on) in &declared.aside {
+        let Some(on) = on else {
+            return Err(Stop::Unread(format!(
+                "gives the {table} target {name} a test member that is no boolean"
+            )));
+        };
+        if *on {
+            let clause = format!(
+                "builds the {table} target {name} with its tests on as the test executable \
+                 of {target}, and no reader takes a root from an example or a bench"
+            );
+            found.push(Candidate {
+                shown: format!("the [[{table}]] table {name}"),
+                rooting: Rooting::Unread(clause),
+                selected: None,
+                custom: false,
+            });
+        }
+    }
     for kind in ["test", "bin"] {
         found.extend(discovered(declared, listed, kind, target)?);
     }
@@ -1062,6 +1100,12 @@ fn candidates(
 /// no kind, which builds no test executable for it, and is a candidate for [`Kind::Test`],
 /// since `--test` builds the target it names whatever the member says. A `test` member of
 /// a table of the target's key that is no boolean yields [`Rooting::Unread`].
+/// An `[[example]]` or a `[[bench]]` table of the target's key counts where it sets
+/// `test = true`: a command that names no kind builds it as a test executable of the key,
+/// so beside another candidate it yields the count's [`Rooting::Unread`], and alone a
+/// [`Rooting::Unread`] that names the table, since no reader takes a root from it. Such a
+/// table with its tests off, as Cargo has them where it writes no `test` member, is no
+/// candidate, and no command of one kind counts it.
 /// The library of a `[lib]` table with `test = false` is set aside the same way: it is no
 /// candidate for [`Kind::Every`], where a `[[test]]` or `[[bin]]` table of its key or an
 /// inferred file then answers alone by its own setting, and it is the candidate for

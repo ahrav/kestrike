@@ -163,6 +163,20 @@ fn a_wait_past_the_clock_s_range_is_refused_without_a_panic() {
 }
 
 #[test]
+fn a_program_that_is_started_beside_a_held_lock_gets_no_descriptor_of_it() {
+    let scratch = Scratch::new("inherited");
+    let path = scratch.0.join("lock");
+    let _held = Lock::take(&path, Duration::ZERO).expect("taken");
+    let listed = std::process::Command::new("ls")
+        .args(["-l", "/proc/self/fd"])
+        .output()
+        .expect("ls starts");
+    let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
+    assert!(listed.contains(" -> "), "{listed}");
+    assert!(!listed.contains(path.to_str().expect("UTF-8")), "{listed}");
+}
+
+#[test]
 fn a_held_lock_is_waited_on_and_a_recreated_name_is_refused() {
     let scratch = Scratch::new("lock");
     let path = scratch.0.join("device.lock");

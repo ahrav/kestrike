@@ -23,7 +23,16 @@ a path with a `/` is resolved against the invoking directory. Write
 `--tests=ARGS` with `=`, so a value that starts with `-` stays a value.
 Options are matched by their full names only.
 
-The run judges the head commit, in this order:
+The runner reads the repository Git finds from the invoking directory. From an
+invoking directory at or below the checkout's top, the top of the checkout
+whose launcher started the runner, Git's search ends at that top.
+
+The run judges the head commit and reads no source of the working tree. Where
+the head is the commit of the checkout's `HEAD` and Git's status lists an
+entry under `crates/kestrike/src`, a changed, staged or untracked file, the
+runner says so on standard error ahead of step 2: `mutants: the working tree
+differs from HEAD under crates/kestrike/src; the run judges the commit ID`,
+with the first 12 characters of the commit id. The steps, in this order:
 
 1. It requires `cargo mutants --version` to report the version of the line
    `# Tool pin: cargo-mutants VERSION` in the invoking checkout's
@@ -44,17 +53,17 @@ The run judges the head commit, in this order:
    mutant with its name, file and `diff`.
 4. It runs `cargo mutants --in-place -p kestrike --in-diff DIFF` in the
    worktree, in its own process group, with `--lib --test net_unit --test
-   failover_unit --test storage_unit -- --skip bind:: --skip native:: --skip
-   soak` after the tool's first `--`, the four targets that hold the crate's
-   unit tests, or the shell-split
+   failover_unit --test storage_unit --test cell_unit -- --skip bind:: --skip
+   native:: --skip soak:: --skip soak_tests::` after the tool's first `--`,
+   the five targets that hold the crate's unit tests, or the shell-split
    words of `--tests=ARGS` in their place. On a head whose `kestrike`
-   package lacks the `net_unit`, the `failover_unit` or the `storage_unit`
-   test target the default fails the baseline;
+   package lacks the `net_unit`, the `failover_unit`, the `storage_unit` or
+   the `cell_unit` test target the default fails the baseline;
    for such a head keep `--lib` and the `--test NAME` of each of those
-   targets its manifest holds, with the three skips, as
-   `--tests='--lib --test net_unit --test failover_unit -- --skip bind:: --skip native:: --skip soak'`
-   for a head that lacks only `storage_unit`, and pass
-   `--tests='--lib -- --skip bind:: --skip native:: --skip soak'` for a head
+   targets its manifest holds, with the four skips, as
+   `--tests='--lib --test net_unit --test failover_unit --test storage_unit -- --skip bind:: --skip native:: --skip soak:: --skip soak_tests::'`
+   for a head that lacks only `cell_unit`, and pass
+   `--tests='--lib -- --skip bind:: --skip native:: --skip soak:: --skip soak_tests::'` for a head
    that holds none of them. It sets
    `CARGO_PROFILE_DEV_OPT_LEVEL=1`, `CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
    `RUSTUP_TOOLCHAIN` to the `STABLE` pin of
@@ -72,14 +81,15 @@ The run judges the head commit, in this order:
    of its cargo commands before it exits. Ahead of a mutant's tests the tool
    builds every test target of the package, whatever the test arguments
    name, so a mutant's rebuild compiles the library's test target,
-   `net_unit`, `failover_unit`, `storage_unit` and `sim_worker` side by side
-   wherever Cargo has the jobs, and each of the five compilers holds the
-   crate's whole module tree: built one at a time on two jobs, the library's
-   peaked at 9.2 GiB, `net_unit`'s at 8.8 GiB and `failover_unit`'s at
-   5.9 GiB; in a four-CPU cgroup of 12 GiB on two jobs the library's peaked
-   at 11.7 GiB with the unit tests of `storage` and at 9.4 GiB without them,
-   and `storage_unit`'s at 7.5 GiB; a compiler peaks higher on more jobs,
-   so the host needs room for the five side by side. `CARGO_BUILD_JOBS` passes through and does
+   `net_unit`, `failover_unit`, `storage_unit`, `cell_unit` and `sim_worker`
+   side by side wherever Cargo has the jobs, and each of the six compilers
+   holds the
+   crate's whole module tree: built one at a time on two jobs in a four-CPU
+   cgroup of 12 GiB on 2026-12-19, the library's peaked at 10.0 GiB,
+   `net_unit`'s at 10.4 GiB, `failover_unit`'s at 9.6 GiB, `storage_unit`'s
+   at 9.1 GiB, `cell_unit`'s at 9.5 GiB and `sim_worker`'s at 6.9 GiB, 55.4
+   GiB together; a compiler peaks higher on more jobs,
+   so the host needs room for the six side by side. `CARGO_BUILD_JOBS` passes through and does
    not bound the compilers: the tool gives Cargo a jobserver with one slot
    for each CPU, and Cargo takes its slots from that jobserver whatever the
    variable holds. A compiler the kernel kills for memory fails its build,
@@ -124,7 +134,9 @@ cannot remove and down to 512 levels below the worktree; a directory deeper
 than that stays with everything under it, and so does the worktree.
 
 `report.json` holds `base` and `head` (full commit ids), `diff_sha256` (of
-the bytes the runner wrote to `diff.patch`), `tool_version`, `config_sha256`
+the bytes the runner wrote to `diff.patch`), `diff_files` (the count of files
+that patch names, one for each of its lines that starts with `diff --git `, or
+null when the run wrote no patch), `tool_version`, `config_sha256`
 (the worktree's `.cargo/mutants.toml`, or null when it has none), `tests` (the
 words the runner passes after the tool's first `--`, as the shell split gave
 them: a byte of `--tests=ARGS` that is no UTF-8 is recorded as the escape
@@ -151,7 +163,11 @@ the first 12 characters of the commit ids, with `, shard K/N` after the
 machine for a sharded run. An incomplete run ends it with `incomplete` and
 prints the reason on the next line. An empty diff or an empty listing prints
 `mutants: 0 listed`, writes a complete report with no mutant and starts no
-build.
+build. Behind that line, standard error states which of the two it was:
+`mutants: the range changes no file under crates/kestrike/src` for an empty
+diff, and for an empty listing `mutants: the range changes N files under
+crates/kestrike/src and the listing holds no mutant; .cargo/mutants.toml names
+the files and the mutants a run leaves out`, with `1 file` for one.
 
 Each printed line stays one line: a control character, a line break included,
 is printed escaped, and a lone surrogate of a name or a path that is not UTF-8
@@ -200,7 +216,11 @@ rejected input and writes no report: malformed arguments; a start with
 SIGCHLD ignored, under which no child's exit can be read; a set `GIT_DIR`,
 `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` or
 `GIT_OBJECT_DIRECTORY`; an inherited variable that step 4 refuses; a
-directory outside a Git checkout; an unknown revision; a head or a named base
+directory outside a Git checkout; a directory at or below the checkout's top
+where no directory from it up to that top holds a `.git` entry and a
+repository stands above that top, as in a copy of the tree inside another
+checkout, or where Git prints a top level outside that top; an unknown
+revision; a head or a named base
 for which Git prints anything but one full lowercase object ID and one line
 feed, the base's of the head's length, as Git does for a negated revision
 `^REV`; without `--base`, a

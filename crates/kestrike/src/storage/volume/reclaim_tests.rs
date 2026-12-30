@@ -39,6 +39,7 @@ fn with_ended(ended: &[u32]) -> VolumeRecord {
         host: holder.host,
         pair: own(),
         attach: 0,
+        limits: None,
     }];
     for &seq in ended {
         let host = Host::new(holder.host.get() + 100 + u64::from(seq)).unwrap();
@@ -53,6 +54,7 @@ fn with_ended(ended: &[u32]) -> VolumeRecord {
             host,
             pair: ended_pair(seq),
             attach: seq,
+            limits: None,
         });
         record.next = seq + 1;
     }
@@ -277,7 +279,7 @@ fn copied_across_a_fault(planted: bool) {
         &holder,
         Target::of(&shard),
         own(),
-        Err(crate::failover::evidence::NotSole::Unreadable),
+        Err(crate::storage::PolledRefusal::UNREADABLE),
         &reads,
         dev.serving_sample(),
     );
@@ -332,7 +334,7 @@ fn copied_across_a_fault(planted: bool) {
     );
     assert_eq!(
         dev.polled_since_fault(Ok(copied.clone())),
-        Err(crate::failover::evidence::NotSole::Unreadable),
+        Err(crate::storage::PolledRefusal::UNREADABLE),
         "the view's copy is filtered before the poll, the reclaim step and the withdrawal cause read it"
     );
     assert_eq!(
@@ -610,7 +612,14 @@ fn a_poll_that_does_not_continue_preempts_and_drops_nothing() {
             .iter()
             .any(|entry| entry.pair == ended_pair(1))
     );
-    let retire = Retirement::new(holder.volume, Role::Active, target, Trigger::Events).unwrap();
+    let retire = Retirement::new(
+        serving().shard,
+        holder.volume,
+        Role::Active,
+        target,
+        Trigger::Events,
+    )
+    .unwrap();
     let gate = StandbyGate::qualified();
     let before = registry.borrow().log.len();
     for verdict in [
@@ -720,6 +729,48 @@ fn a_first_sighting_at_a_backward_reading_is_not_recorded() {
         "control: a later Report drops the pair"
     );
     assert_eq!(commands_since(&registry, before), ["report"]);
+}
+
+#[test]
+fn a_first_sighting_below_a_check_s_reading_is_not_recorded() {
+    use crate::failover::serving::MetadataKind;
+    let (storage, arena) = (super::gate_fixture::storage(), arena());
+    let record = with_ended(&[1]);
+    let (mut dev, control, registry, time) = serving_owner(&storage, &arena, &[]);
+    time.set(1_100);
+    ticks(&mut dev, &control, 4);
+    let holder = owner();
+    let polled = dev.poll_report().unwrap();
+    let report = polled.report();
+    assert_eq!(report.submitted_at, 1_100);
+    let gate = StandbyGate::qualified();
+    let before = registry.borrow().log.len();
+    time.set(1_200);
+    assert!(
+        dev.metadata_authorized(MetadataKind::CheckpointRoot),
+        "premise: a check reads 1,200"
+    );
+    time.set(1_150);
+    assert_eq!(
+        dev.owner_reclaim(&gate, &holder, &Verdict::Continue, Ok(&report), &record),
+        Vec::new(),
+        "a reading above the sample of 1,100 and below the check's 1,200"
+    );
+    time.set(1_200);
+    ticks(&mut dev, &control, 4);
+    assert_eq!(
+        poll_and_reclaim(&mut dev, &record),
+        (Verdict::Continue, Vec::new()),
+        "the first recorded sighting is at 1,200, the Report's own submission"
+    );
+    time.set(1_300);
+    ticks(&mut dev, &control, 4);
+    assert_eq!(
+        poll_and_reclaim(&mut dev, &record),
+        (Verdict::Continue, vec![ended_pair(1)]),
+        "control: a later Report drops the pair"
+    );
+    assert_eq!(commands_since(&registry, before), ["report", "report"]);
 }
 
 #[test]
@@ -927,10 +978,19 @@ fn a_loss_query_that_unwinds_behind_an_accepted_preempt_keeps_its_token_and_lose
             outstanding.is_some(),
             "unwinds at {unwinds_at:?}: the accepted preempt's token is recorded"
         );
+        assert!(
+            !dev.table.recorded_loss(),
+            "premise: unwinds at {unwinds_at:?}: the table recorded no loss"
+        );
+        let readiness = dev.readiness();
         assert_eq!(
-            (dev.is_lost(), dev.readiness() == ready),
-            (unwinds_at.is_some(), unwinds_at.is_none()),
-            "unwinds at {unwinds_at:?}: the query that unwound leaves the volume lost and its readiness withdrawn"
+            (readiness, dev.is_lost()),
+            if unwinds_at.is_some() {
+                (crate::storage::readiness::State::Withheld, true)
+            } else {
+                (ready, false)
+            },
+            "unwinds at {unwinds_at:?}: the query that unwound withdraws the readiness ahead of any later read, and leaves the volume lost"
         );
         time.set(1_100);
         let again = catch_unwind(AssertUnwindSafe(|| poll_and_reclaim(&mut dev, &record)));
@@ -1221,4 +1281,52 @@ fn a_continuing_poll_on_a_closed_volume_preempts_and_drops_nothing() {
         "a closed volume"
     );
     assert_eq!(commands_since(&registry, before), Vec::<&str>::new());
+}
+
+/// The ended preempt is a command of the volume's table. While it is outstanding, each close of the volume reports
+/// `Draining` with that one command and the volume keeps its driver. The close that takes the preempt's completion
+/// reports `Quiesced`, and the driver is then lent.
+#[test]
+fn an_outstanding_ended_preempt_holds_the_volume_s_close_until_its_completion() {
+    use crate::storage::{QuiesceProgress, Quiesced};
+    let (storage, arena) = (super::gate_fixture::storage(), arena());
+    let record = with_ended(&[1]);
+    let (mut dev, _control, registry, _time) = serving_owner(&storage, &arena, &[ended_pair(1)]);
+    registry.borrow_mut().budget = Some(0);
+    let before = registry.borrow().log.len();
+    let _ = poll_and_reclaim(&mut dev, &record);
+    assert_eq!(
+        commands_since(&registry, before),
+        ["ended"],
+        "premise: the step submitted the ended preempt"
+    );
+    let table = dev.table_report();
+    assert_eq!(
+        (table.pending, table.abandoned),
+        (1, 0),
+        "premise: the preempt is the table's one outstanding command"
+    );
+    for close in 0..3 {
+        assert_eq!(
+            dev.close(),
+            QuiesceProgress::Draining { outstanding: 1 },
+            "close {close}: the outstanding preempt holds the close"
+        );
+        assert!(
+            dev.disk_mut().is_none(),
+            "close {close}: the volume keeps its driver"
+        );
+    }
+    registry.borrow_mut().budget = None;
+    assert_eq!(
+        dev.close(),
+        QuiesceProgress::Quiesced(Quiesced::AllReturned),
+        "the close that takes the preempt's completion ends the hold"
+    );
+    assert!(dev.disk_mut().is_some(), "the driver is lent");
+    assert_eq!(
+        commands_since(&registry, before),
+        ["ended"],
+        "the closed volume submits nothing behind the preempt"
+    );
 }

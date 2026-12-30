@@ -4,7 +4,11 @@ use std::fs::{self, DirBuilder, Permissions};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::Path;
 
-use super::register::{Files, REGISTER_BYTES, open_at, open_followed, register_rows, strict_json};
+use super::register::{
+    Files, REGISTER_BYTES, open_at, open_followed, register_rows, try_strict_json,
+};
+use super::test_support::{BUFFER_NO_ROOM, ROOM, no_room, padded, wide};
+use crate::heap::{limited, refusals};
 use crate::json::Text;
 use crate::paths::tests::Scratch;
 
@@ -18,9 +22,10 @@ fn register(scratch: &Scratch) -> std::path::PathBuf {
 
 fn read(directory: &Path) -> (Files, Files, Vec<(String, String)>) {
     let mut refused = Vec::new();
-    let (rows, exclusions) = register_rows(directory, &mut |record, reason| {
+    let read = register_rows(directory, &mut |record, reason| {
         refused.push((record.to_string(), reason.to_string()));
     });
+    let (rows, exclusions) = read.expect("each read finds room");
     (rows, exclusions, refused)
 }
 
@@ -192,7 +197,10 @@ fn a_file_that_is_no_strict_json_object_is_refused() {
 
 #[test]
 fn the_strict_read_refuses_the_first_fault_in_the_text_s_order() {
-    let refusal = |text: &str| strict_json(text).expect_err(text);
+    let refusal = |text: &str| {
+        let read = try_strict_json(text).expect("the read finds room");
+        read.expect_err(text)
+    };
     assert_eq!(
         refusal(r#"[{"k": 1, "k": 2}, NaN]"#),
         "repeats the member 'k'"
@@ -213,7 +221,167 @@ fn the_strict_read_refuses_the_first_fault_in_the_text_s_order() {
         refusal(r#"{"it's": 1, "it's": 2}"#),
         r#"repeats the member "it's""#
     );
-    assert!(strict_json("[1e-999, -0.0, 1E2]").is_ok());
+    assert!(matches!(try_strict_json("[1e-999, -0.0, 1E2]"), Ok(Ok(_))));
+}
+
+/// A valid row whose parse finds no room is a fault of the scan and no refused entry: under
+/// the thread's limit the reader is refused the one reservation of the row's wide array, the
+/// scan ends with the crash that names the entry and that reservation, and the sink receives
+/// nothing for it, in the register and in its exclusions alike. With the limit lifted the same
+/// file is a row. The control is a file that is no JSON ahead of its wide array: it is refused
+/// as no JSON object under the limit, on no refused request, and without it. The scan's fault
+/// carries the mark of a refused reservation (`Fault::found_no_room`), which a reader that
+/// builds its crash with no mark fails.
+#[test]
+fn an_entry_whose_parse_finds_no_room_is_a_fault_of_the_scan_and_no_refused_entry() {
+    let row = |first: &str| format!(r#"{{"id": "wide", "samples": {}}}"#, wide(first, "0"));
+    let scan = |directory: &Path| {
+        let mut refused = Vec::new();
+        let read = register_rows(directory, &mut |record, reason| {
+            refused.push((record.to_string(), reason.to_string()));
+        });
+        let stems = read.map(|(rows, exclusions)| (stems(&rows), stems(&exclusions)));
+        let stems = stems.map_err(|fault| (fault.to_string(), fault.found_no_room()));
+        (stems, refused)
+    };
+    let fault = |entry: &str| {
+        let room = no_room(&row("0"));
+        let crash = format!("Crash: unreadable register entry {entry}: {room}");
+        Err((crash, true))
+    };
+    let wide_stem = || vec!["wide".to_owned()];
+
+    let scratch = Scratch::new("register-no-room");
+    let directory = register(&scratch);
+    fs::write(directory.join("wide.json"), row("0")).unwrap();
+    let under = refusals(|| limited(ROOM, || scan(&directory)));
+    assert_eq!(under, ((fault("wide.json"), Vec::new()), 1));
+    assert_eq!(
+        scan(&directory),
+        (Ok((wide_stem(), Vec::new())), Vec::new())
+    );
+
+    fs::write(directory.join("wide.json"), row("NaN")).unwrap();
+    let no_json = pairs(&[(
+        "wide",
+        "wide.json is no JSON object: holds NaN, which is no JSON value",
+    )]);
+    let refused = (Ok((Vec::new(), Vec::new())), no_json);
+    assert_eq!(
+        refusals(|| limited(ROOM, || scan(&directory))),
+        (refused.clone(), 0)
+    );
+    assert_eq!(scan(&directory), refused);
+
+    let scratch = Scratch::new("register-no-room-exclusion");
+    let directory = register(&scratch);
+    fs::create_dir(directory.join("exclusions")).unwrap();
+    fs::write(directory.join("exclusions/wide.json"), row("0")).unwrap();
+    let under = refusals(|| limited(ROOM, || scan(&directory)));
+    assert_eq!(under, ((fault("exclusions/wide.json"), Vec::new()), 1));
+    assert_eq!(
+        scan(&directory),
+        (Ok((Vec::new(), wide_stem())), Vec::new())
+    );
+}
+
+/// A valid row that the read buffer finds no room for is a fault of the scan and no refused
+/// entry: the row stands under the register's byte bound with spaces behind it up to twice
+/// the thread's limit, so the buffer is refused the one reservation that would take it past
+/// the limit, ahead of any parse. The scan ends with the crash that names the entry and that
+/// reservation, and the sink receives nothing; with the limit lifted the same file is a row.
+/// A reader that words the refused reservation as the entry's own fault refuses the row as no
+/// JSON object and ends the scan well. The scan's fault carries the mark of a refused
+/// reservation, which a reader that builds its crash with no mark fails.
+#[test]
+fn an_entry_whose_read_buffer_finds_no_room_is_a_fault_of_the_scan_and_no_refused_entry() {
+    let scratch = Scratch::new("register-buffer-no-room");
+    let directory = register(&scratch);
+    let row = padded(r#"{"id": "wide"}"#);
+    assert!(u64::try_from(row.len()).is_ok_and(|bytes| bytes < REGISTER_BYTES));
+    fs::write(directory.join("wide.json"), row).unwrap();
+    let scan = || {
+        let mut refused = Vec::new();
+        let read = register_rows(&directory, &mut |record, reason| {
+            refused.push((record.to_string(), reason.to_string()));
+        });
+        let rows = read.map(|(rows, _)| stems(&rows));
+        let rows = rows.map_err(|fault| (fault.to_string(), fault.found_no_room()));
+        (rows, refused)
+    };
+    let fault = format!("Crash: unreadable register entry wide.json: {BUFFER_NO_ROOM}");
+    let under = refusals(|| limited(ROOM, scan));
+    assert_eq!(under, ((Err((fault, true)), Vec::new()), 1));
+    assert_eq!(scan(), (Ok(vec!["wide".to_owned()]), Vec::new()));
+}
+
+/// A directory whose listing finds no room for its names is a fault of the scan and no
+/// refused directory. The directory holds one row more than the list of their names holds
+/// within the thread's limit, and the list grows by doubling, so it is refused the one
+/// reservation that would take it past the limit. The scan ends with the crash that names the
+/// directory and the room for one more name, and the sink receives nothing, for the register
+/// and for its exclusions alike; with the limit lifted each row is read. A listing that words
+/// the refused reservation as its own failure refuses the directory, ends the scan well and
+/// gives no row. The scan's fault carries the mark of a refused reservation, which a listing
+/// that builds its crash with no mark fails.
+///
+/// The control is a register that cannot be read for another cause, a name at which no entry
+/// stands: under the same limit it is the refusal under `.` that it is without one, on no
+/// refused request.
+#[test]
+fn a_directory_whose_listing_finds_no_room_is_a_fault_of_the_scan_and_no_refused_directory() {
+    use std::ffi::CString;
+    const LIMIT: usize = 1 << 12;
+    let count = LIMIT / size_of::<CString>() + 1;
+    let fill = |directory: &Path| {
+        for at in 0..count {
+            fs::write(directory.join(format!("r{at}.json")), ROW).unwrap();
+        }
+    };
+    let scan = |directory: &Path| {
+        let mut refused = Vec::new();
+        let read = register_rows(directory, &mut |record, reason| {
+            refused.push((record.to_string(), reason.to_string()));
+        });
+        let counts = read.map(|(rows, exclusions)| (rows.len(), exclusions.len()));
+        let counts = counts.map_err(|fault| (fault.to_string(), fault.found_no_room()));
+        (counts, refused)
+    };
+    let fault = |listed: &str| {
+        let one = size_of::<CString>();
+        let room = format!("{one} more bytes do not fit in memory");
+        let crash = format!("Crash: unreadable register directory {listed}: {room}");
+        Err((crash, true))
+    };
+
+    let scratch = Scratch::new("register-listing-no-room");
+    let absent = scratch.0.join("absent");
+    let unlisted = "the register directory cannot be listed: [Errno 2] No such file or directory: ";
+    for ((read, refused), requests) in [
+        refusals(|| limited(LIMIT, || scan(&absent))),
+        (scan(&absent), 0),
+    ] {
+        assert_eq!((read, requests), (Ok((0, 0)), 0));
+        let [(record, reason)] = refused.as_slice() else {
+            panic!("one refusal, not {refused:?}");
+        };
+        assert_eq!(record, ".");
+        assert!(reason.starts_with(unlisted), "{reason}");
+    }
+
+    let directory = register(&scratch);
+    fill(&directory);
+    let under = refusals(|| limited(LIMIT, || scan(&directory)));
+    assert_eq!(under, ((fault("."), Vec::new()), 1));
+    assert_eq!(scan(&directory), (Ok((count, 0)), Vec::new()));
+
+    let scratch = Scratch::new("register-listing-no-room-exclusions");
+    let directory = register(&scratch);
+    fs::create_dir(directory.join("exclusions")).unwrap();
+    fill(&directory.join("exclusions"));
+    let under = refusals(|| limited(LIMIT, || scan(&directory)));
+    assert_eq!(under, ((fault("exclusions"), Vec::new()), 1));
+    assert_eq!(scan(&directory), (Ok((0, count)), Vec::new()));
 }
 
 #[test]
@@ -266,7 +434,7 @@ fn each_entry_is_read_through_the_descriptor_of_the_directory_that_listed_it() {
     fs::write(directory.join("exclusions/kept.json"), ROW).unwrap();
     let moved = scratch.0.join("moved");
     let mut refused = Vec::new();
-    let (rows, exclusions) = register_rows(&directory, &mut |record: Text, _| {
+    let read = register_rows(&directory, &mut |record: Text, _| {
         if refused.is_empty() {
             fs::rename(&directory, &moved).unwrap();
             fs::create_dir(&directory).unwrap();
@@ -275,6 +443,7 @@ fn each_entry_is_read_through_the_descriptor_of_the_directory_that_listed_it() {
         }
         refused.push(record.to_string());
     });
+    let (rows, exclusions) = read.expect("each read finds room");
     assert_eq!(refused, ["0.txt"]);
     assert_eq!(stems(&rows), ["row"]);
     let (_, row) = rows.iter().next().unwrap();

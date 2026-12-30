@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-a-barrier-s-span-is-judged-by-the-clock-at-the-decision",
+  "kind": "contract-change",
+  "changed": "zone-loop-volume-replacement-actuation changes in one clause, the one on a barrier that no detach follows, and no clause or case leaves the record. The span of a standing barrier was judged by the time of the tick's survey. A step that decided late in its tick, over the survey's listing or over a fresh one, judged a barrier by a time that lay behind it and reused a barrier past its span, so a flip whose two clean listings lay a settle time apart around that sighting committed at the barrier's version. ZoneLoop::bar_left now judges the span by the loop's clock at the decision: ahead of a step the last reading that the actuation took, and a reading of its own behind the steps and behind a fence's fresh listing that shows a bound instance beside a stray one or a contradicted row. An actuation whose clock read no value or read past the tick's end reuses no barrier from then on. It read: \"or where that barrier's own write lies detach_settle_us less three times tick_us or more behind the tick's survey, a span that counts from the write and that no sighting renews (ZoneLoop::bar_stands, ZoneLoop::bar_left),\" It reads: \"or where that barrier's own write lies detach_settle_us less three times tick_us or more behind the loop's clock at the decision to reuse it, a span that counts from the write and that no sighting renews, or where the actuation's clock read no value or read past the tick's end (ZoneLoop::bar_stands, ZoneLoop::bar_left),\". The record's tests gain two cases of failover::zone_loop::tests::replace::barrier: the span judged by a clock that overran or read no value, which on the earlier rule wrote no barrier, and the stated limit of a loop whose surveys lie more than three ticks apart.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "That record states how long a standing barrier counts. The clause now names the clock that the span is judged by and what an unread or overrun clock does, so that the bound holds for a step that decides late in its tick."
+  }
+}

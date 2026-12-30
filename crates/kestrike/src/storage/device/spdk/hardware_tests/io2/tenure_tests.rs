@@ -22,6 +22,9 @@ use super::super::cell::state;
 use super::super::cell::tape::Tape;
 use super::super::cell::timed::{Bounds, Ends, Mode, Row, Sample, run};
 use super::cell_form;
+pub(in crate::storage::device::spdk::hardware_tests) use super::measure_tests::{
+    acquired_once_free, lifecycle_once_free,
+};
 use super::pass::{Flight, GAP_S, pace_us};
 use super::tenure::{
     Arm, Captured, Counted, CutSpan, OWNED, SHARE_PERCENT, Spanned, Stand, Stretch, UNFRESH,
@@ -154,36 +157,27 @@ impl Drop for Dir {
     }
 }
 
-/// The plan of the golden tape: eight objects of the large class, three gets a second.
+/// The plan of the golden tape: eight objects of the large class, three gets a second, two seconds of the steady phase, one of the saturation and three of the restart's span, and 60 at most of the refill.
 pub(super) fn plan() -> Plan {
-    Plan {
-        shape: Shape {
-            bytes: 64 * 1024 * 1024,
-            keys: 8 + 9,
-            classes: vec![
-                Class {
-                    metadata: 64,
-                    body: 4096,
-                },
-                Class {
-                    metadata: 256,
-                    body: 1024 * 1024,
-                },
-            ],
-            concurrency: 2,
-            record: None,
-            cpus: None,
-        },
-        run: "made-run-1".to_owned(),
-        population: 8,
-        rate: 3,
-        steady_s: 2,
-        saturation_s: 1,
-        restart_span_s: 3,
-        refill_cap_s: 60,
-        limit_us: u64::MAX,
-        samples_limit: FILE_LIMIT,
-    }
+    let shape = Shape {
+        bytes: 64 * 1024 * 1024,
+        keys: 8 + 9,
+        classes: vec![
+            Class {
+                metadata: 64,
+                body: 4096,
+            },
+            Class {
+                metadata: 256,
+                body: 1024 * 1024,
+            },
+        ],
+        concurrency: 2,
+        record: None,
+        cpus: None,
+    };
+    let bounds = (u64::MAX, FILE_LIMIT);
+    cell_form::plan(shape, "made-run-1", (8, 3), [2, 1, 3, 60], bounds)
 }
 
 /// The simulated rig is its own stand: both stretches run over it, and it makes each session at the open that takes it.
@@ -296,7 +290,7 @@ impl<'a> CellRig<'a> for Hooked<'a, '_> {
         self.sim.driver()
     }
 
-    fn device_dir(&self) -> Result<&Path, Refused> {
+    fn device_dir(&self) -> Result<cell_form::AdmittedDevice<'_>, Refused> {
         self.sim.device_dir()
     }
 
@@ -2828,4 +2822,126 @@ fn the_run_s_limit_cuts_the_capture_tenure_and_a_plan_with_no_slot_starts_none()
     let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
     assert_eq!((cut, stops), (Some("concurrency"), 0));
     assert!(ran.open.is_none() && ran.samples.text().is_empty());
+}
+
+/// `form_functions` preserves source order and duplicates when pairing each top-level function name with the signature text from [`signature_tokens`].
+///
+/// # Errors
+///
+/// `form_functions` returns `Err` on a Rust parse error, a `cfg` or `cfg_attr` attribute or `cfg!` invocation anywhere in the parsed syntax tree, or a violation of the visibility requirement for top-level functions: `pub(crate)` for a function of the name `device`, which a run outside the module probes its volume by, and `pub(super)` for every other.
+pub(in super::super) fn form_functions(source: &str) -> Result<Vec<(String, String)>, String> {
+    use syn::spanned::Spanned;
+    use syn::visit::Visit;
+    struct Selects(Vec<&'static str>);
+    impl<'ast> Visit<'ast> for Selects {
+        fn visit_attribute(&mut self, attribute: &'ast syn::Attribute) {
+            if attribute.path().is_ident("cfg") || attribute.path().is_ident("cfg_attr") {
+                self.0.push("an attribute `cfg`");
+            }
+            syn::visit::visit_attribute(self, attribute);
+        }
+        fn visit_macro(&mut self, called: &'ast syn::Macro) {
+            if called
+                .path
+                .segments
+                .last()
+                .is_some_and(|last| last.ident == "cfg")
+            {
+                self.0.push("a macro `cfg!`");
+            }
+            selects_in(called.tokens.clone(), &mut self.0);
+            syn::visit::visit_macro(self, called);
+        }
+    }
+    fn selects_in(tokens: proc_macro2::TokenStream, found: &mut Vec<&'static str>) {
+        use proc_macro2::{Delimiter, TokenTree};
+        let trees: Vec<TokenTree> = tokens.into_iter().collect();
+        let punct = |tree: Option<&TokenTree>, mark: char| matches!(tree, Some(TokenTree::Punct(punct)) if punct.as_char() == mark);
+        for (at, tree) in trees.iter().enumerate() {
+            match tree {
+                TokenTree::Ident(ident) if ident == "cfg" && punct(trees.get(at + 1), '!') => {
+                    found.push("a macro `cfg!`");
+                }
+                TokenTree::Punct(hash) if hash.as_char() == '#' => {
+                    let inner = usize::from(punct(trees.get(at + 1), '!'));
+                    if let Some(TokenTree::Group(group)) = trees.get(at + 1 + inner)
+                        && group.delimiter() == Delimiter::Bracket
+                        && matches!(group.stream().into_iter().next(),
+                            Some(TokenTree::Ident(name)) if name == "cfg" || name == "cfg_attr")
+                    {
+                        found.push("an attribute `cfg`");
+                    }
+                }
+                TokenTree::Group(group) => selects_in(group.stream(), found),
+                _ => {}
+            }
+        }
+    }
+    let file =
+        syn::parse_file(source).map_err(|error| format!("the form does not parse: {error}"))?;
+    let mut selects = Selects(Vec::new());
+    selects.visit_file(&file);
+    if let Some(first) = selects.0.first() {
+        return Err(format!("the form selects by {first}"));
+    }
+    let mut found = Vec::new();
+    for item in &file.items {
+        let syn::Item::Fn(function) = item else {
+            continue;
+        };
+        let name = function.sig.ident.to_string();
+        let reach = if name == "device" { "crate" } else { "super" };
+        let own = matches!(&function.vis, syn::Visibility::Restricted(to)
+            if to.in_token.is_none() && to.path.is_ident(reach));
+        if !own {
+            return Err(format!("{name}: a function other than `pub({reach})`"));
+        }
+        let text = (source.get(function.sig.span().byte_range()))
+            .ok_or_else(|| format!("{name}: the signature's span lies outside the form"))?;
+        found.push((name, signature_tokens(text)?));
+    }
+    Ok(found)
+}
+
+/// `signature_tokens` returns text with proc-macro2's token spacing. Tokenization discards ordinary comments and converts doc comments to `doc` attributes. The output preserves all comma tokens except the parameter list's trailing comma.
+///
+/// # Errors
+///
+/// `signature_tokens` returns `Err` if `syn` rejects the signature or proc-macro2 rejects the text after trailing-comma removal.
+pub(in super::super) fn signature_tokens(text: &str) -> Result<String, String> {
+    let signature: syn::Signature =
+        syn::parse_str(text).map_err(|error| format!("the signature does not parse: {error}"))?;
+    let last = match &signature.variadic {
+        Some(variadic) => variadic.comma,
+        None => (signature.inputs.pairs().next_back())
+            .and_then(|pair| pair.punct().map(|comma| **comma)),
+    };
+    let mut text = text.to_owned();
+    if let Some(comma) = last {
+        text.replace_range(comma.spans[0].byte_range(), "");
+    }
+    let tokens: proc_macro2::TokenStream = text
+        .parse()
+        .map_err(|error| format!("the signature does not tokenize: {error}"))?;
+    Ok(tokens.to_string())
+}
+
+/// The extracted text includes the outer attributes of the top-level function named `name`.
+pub(super) fn function_text<'s>(source: &'s str, name: &str) -> &'s str {
+    use syn::spanned::Spanned;
+    let file = syn::parse_file(source).expect("the form parses");
+    let item =
+        (file.items.iter()).find(|item| matches!(item, syn::Item::Fn(f) if f.sig.ident == name));
+    &source[item.expect("the function").span().byte_range()]
+}
+
+/// `block_commented` preserves the text of the top-level function `name` in `source` as a block comment.
+pub(in super::super) fn block_commented(source: &str, name: &str) -> String {
+    let text = function_text(source, name);
+    source.replacen(text, &format!("/*\n{text}\n*/"), 1)
+}
+
+/// `doubled` appends a second copy of the top-level function `name` to `source`.
+pub(in super::super) fn doubled(source: &str, name: &str) -> String {
+    format!("{source}\n{}\n", function_text(source, name))
 }

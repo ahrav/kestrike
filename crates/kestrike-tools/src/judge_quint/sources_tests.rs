@@ -24,10 +24,11 @@ use crate::red_green::evidence::tests::{Lease, write_leased};
 const GIT_LIMIT: Duration = Duration::from_secs(30);
 
 /// Rust sources under `COMPILED` embed these files with `include_str!` or `include_bytes!`.
-const EMBEDDED: [&str; 6] = [
+const EMBEDDED: [&str; 7] = [
     "scripts/hardware-profiles.json",
     "scripts/recovery-package-lines.json",
     "scripts/test-inventory.json",
+    "tla/Recovery.tla",
     "verification/obligations.json",
     "verification/pairs/model.pict",
     "verification/pairs/rows.tsv",
@@ -44,7 +45,7 @@ const COMMITTER: [&str; 8] = [
     "core.hooksPath=",
 ];
 
-const FILES: [&str; 17] = [
+const FILES: [&str; 18] = [
     "Cargo.toml",
     "crates/kestrike/src/lib.rs",
     "crates/spdk-sys/src/lib.rs",
@@ -58,6 +59,7 @@ const FILES: [&str; 17] = [
     "scripts/hardware-profiles.json",
     "scripts/recovery-package-lines.json",
     "scripts/test-inventory.json",
+    "tla/Recovery.tla",
     "verification/obligations.json",
     "verification/pairs/model.pict",
     "verification/pairs/rows.tsv",
@@ -583,7 +585,8 @@ fn each_git_child_of_the_check_and_of_the_head_read_starts_with_lazy_fetch_off()
     let commit = checkout.head();
     let record = checkout.scratch.0.join("lazy");
     let body = format!(
-        "printf '%s\\n' \"${{GIT_NO_LAZY_FETCH-unset}}\" >> {}",
+        "printf '%s %s\\n' \"${{GIT_NO_LAZY_FETCH-unset}}\" \
+         \"${{GIT_ALLOW_PROTOCOL+set}}:${{GIT_ALLOW_PROTOCOL-}}\" >> {}",
         shell_word(&record)
     );
     checkout.stand_in("-C", &body);
@@ -594,7 +597,7 @@ fn each_git_child_of_the_check_and_of_the_head_read_starts_with_lazy_fetch_off()
     );
     let lines = fs::read_to_string(&record).expect("the children are recorded");
     assert!(lines.lines().count() > 1, "{lines}");
-    assert!(lines.lines().all(|line| line == "1"), "{lines}");
+    assert!(lines.lines().all(|line| line == "1 set:"), "{lines}");
 }
 
 #[test]

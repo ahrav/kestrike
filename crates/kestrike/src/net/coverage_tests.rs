@@ -260,7 +260,7 @@ impl Derived {
                 0 < self.min_free_slots && self.min_free_slots < self.slots,
             ),
             (
-                "shard visible limits sum within the slots",
+                "the shard's visible limit is within the slots",
                 self.visible <= self.slots,
             ),
             (
@@ -281,12 +281,13 @@ impl Derived {
                 1 <= self.read_commands && self.read_commands < self.depth,
             ),
             (
-                "read operations cover the request slots",
-                self.read_ops >= self.request_slots,
+                "read operations cover the request slots past the PUT cap",
+                self.read_ops >= self.request_slots.saturating_sub(self.puts),
             ),
             (
-                "response buffers cover two per request and its read-ahead",
-                self.response_buffers >= self.request_slots * (2 + self.read_ahead),
+                "response buffers cover two per slot past the PUT cap and its read-ahead",
+                self.response_buffers
+                    >= self.request_slots.saturating_sub(self.puts) * (2 + self.read_ahead),
             ),
             (
                 "peer shares fit the request slots",
@@ -618,6 +619,11 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
             read_commands: derived.read_commands as u32,
             read_ahead: derived.read_ahead as u8,
             metadata_commands: METADATA_COMMANDS as u32,
+            write_join: 0,
+            pages_out: 0,
+            payload_parts: 1,
+            best_fit: false,
+            hold_full: false,
             metadata_retries: 2,
             clock: crate::storage::TEST_CLOCK,
             feed: crate::storage::TEST_FEED,
@@ -626,11 +632,17 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
             },
             nodes: NodeMask::from_nodes(&[0]).expect("node 0"),
             block_roots: 0,
+            kept_tails: 0,
+            kept_bytes: crate::storage::KeptBytes::NONE,
+            shared_tails: false,
             reserve_units: derived.reserve,
             maintenance: Some(VolumeWatermarks {
                 low_units: derived.low_units,
                 min_free_slots: derived.min_free_slots as usize,
                 retired_units: derived.retired_units,
+                apart_units: u64::MAX,
+                read_units: 0,
+                spare_rights: 0,
             }),
             recovery: crate::storage::test_recovery(),
         },
@@ -643,7 +655,10 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
 pub(super) fn owner_config(derived: &Derived, maintain_minimum: usize) -> OwnerConfig {
     let slots = derived.request_slots as u32;
     OwnerConfig {
-        caps: Caps { slots, window: 4 },
+        caps: Caps {
+            slots: derived.peer_requests as u32,
+            window: 4,
+        },
         serve: ServeConfig {
             slots,
             ..OWNER.serve
@@ -657,7 +672,10 @@ pub(super) fn owner_config(derived: &Derived, maintain_minimum: usize) -> OwnerC
         put: PutConfig {
             puts: derived.puts as u32,
             peer_puts: derived.peer_puts as u32,
+            small_puts: 0,
+            peer_small_puts: 0,
             run_waiters: derived.puts as u32,
+            run_wait_us: 30_000_000,
             get_backlog: u32::MAX,
             commands: 8,
             command_bytes: derived.put_command_bytes as usize,
@@ -665,6 +683,8 @@ pub(super) fn owner_config(derived: &Derived, maintain_minimum: usize) -> OwnerC
             copy_bytes: 1 << 16,
             publish_tries: 4,
             publish_work: 1 << 12,
+            ahead: 0,
+            ahead_large: 0,
         },
         ..OWNER
     }
@@ -719,7 +739,7 @@ fn start(derived: &Derived) -> Result<Served, String> {
     let (volume, control) =
         attach_shaped(&storage, &arena, table_depth(derived), derived.span as u32)
             .map_err(|error| format!("attach: {error:?}"))?;
-    // Headroom counts free runs in whole charges of the largest object's
+    // The empty volume's placeable units count whole charges of the largest object's
     // first extent, which is `record_units` since every row's largest object
     // spans one extent. The object leaves the target rounded up to whole
     // charges free in one run, so maintenance keeps it resident through the
@@ -756,9 +776,9 @@ fn start(derived: &Derived) -> Result<Served, String> {
         put: &PRINCIPALS[peers - 1..peers],
     };
     let (faults, corrupt) = profile_faults(derived.profile);
-    let (client_end, first_end, net) = network(64, 8384, 1, [faults; 2]);
+    let (client_end, first_end, net) = network(64, 8400, 1, [faults; 2]);
     let mut ends = vec![first_end];
-    ends.extend((1..peers).map(|peer| network(4, 8384, peer as u64 + 1, [Faults::default(); 2]).1));
+    ends.extend((1..peers).map(|peer| network(4, 8400, peer as u64 + 1, [Faults::default(); 2]).1));
     let receive = pool();
     let config = owner_config(derived, storage.maintain_minimum());
     let bundle = Bundle {
@@ -946,7 +966,7 @@ fn every_constraint_refuses_a_derivation_that_breaks_it() {
         ),
         (
             |d| d.visible = d.slots + 1,
-            "shard visible limits sum within the slots",
+            "the shard's visible limit is within the slots",
         ),
         (|d| d.span = 4096, "span at least a fragment and a chunk"),
         (|d| d.header_max = d.span + 1, "header windows fit the span"),
@@ -963,12 +983,12 @@ fn every_constraint_refuses_a_derivation_that_breaks_it() {
             "read commands below the table depth",
         ),
         (
-            |d| d.read_ops = d.request_slots - 1,
-            "read operations cover the request slots",
+            |d| d.read_ops = d.request_slots - d.puts - 1,
+            "read operations cover the request slots past the PUT cap",
         ),
         (
-            |d| d.response_buffers -= 1,
-            "response buffers cover two per request and its read-ahead",
+            |d| d.response_buffers = (d.request_slots - d.puts) * (2 + d.read_ahead) - 1,
+            "response buffers cover two per slot past the PUT cap and its read-ahead",
         ),
         (|d| d.peer_requests = 0, "peer shares fit the request slots"),
         (|d| d.batch = 1, "batch of at least two"),
@@ -1029,6 +1049,38 @@ fn production_refuses_a_headroom_target_under_the_floor() {
         }
     );
     assert_eq!(start(&broken).err(), Some(expected));
+}
+
+/// Read operations and response buffers that back the request slots past the PUT cap alone, fewer than the table's slots, break no constraint, and production starts over them. One response buffer fewer breaks the buffers' constraint alone, and production start refuses it with the capacity refusal that names the table, the PUT cap and both counts. A model whose two capacity constraints read the whole request table refuses the first derivation.
+#[test]
+fn production_starts_at_the_slots_past_the_put_cap_and_refuses_one_buffer_short() {
+    let mut backed = putting();
+    backed.read_ops = backed.request_slots - backed.puts;
+    backed.response_buffers = backed.read_ops * (2 + backed.read_ahead);
+    assert!(
+        1 <= backed.read_ops && backed.read_ops < backed.request_slots,
+        "{backed:?}"
+    );
+    assert_eq!(backed.violations(), Vec::<&str>::new(), "{backed:?}");
+    assert!(start(&backed).is_ok(), "{backed:?}");
+
+    let mut short = backed;
+    short.response_buffers -= 1;
+    assert_eq!(
+        short.violations(),
+        ["response buffers cover two per slot past the PUT cap and its read-ahead"],
+        "{short:?}"
+    );
+    let expected = format!(
+        "owner: {:?}",
+        OwnerError::Capacity {
+            slots: short.request_slots as u32,
+            puts: short.puts as u32,
+            read_ops: short.read_ops as u32,
+            buffers: short.response_buffers as u32,
+        }
+    );
+    assert_eq!(start(&short).err(), Some(expected));
 }
 
 #[test]

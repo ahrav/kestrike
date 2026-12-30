@@ -17,7 +17,7 @@
 //! Each run decides its observations into a value and lets the volume and storage go before a test asserts.
 
 use crate::failover::takeover::tests::{
-    Card, a_holds_c_registered, c_host, c_pair, stored_c, takeover_of,
+    Card, a_holds_c_registered, c_host, c_pair, fence_owner, stored_c, takeover_of,
 };
 use crate::oracle::{
     DurableFact, Hypothesis, KeyId, Label, Obligation, Outcome, Script, Verdict, check,
@@ -120,7 +120,7 @@ fn judge(n: u8, captured: bool, excluded: Option<u64>, held: Option<bool>) -> Re
         None => script.recovered_lookup(DURABLE, key, Outcome::Missing, None),
     }
     match check(&script.finish()) {
-        Verdict::Violation(violation) => Err(violation.rule.to_owned()),
+        Verdict::Violation(violation) => Err(violation.rule.text().to_owned()),
         pass if pass.satisfies(&[Obligation::Restart]) => Ok(()),
         other => Err(format!("{other:?}")),
     }
@@ -155,6 +155,7 @@ fn recovered(block: Block) -> Recovered {
     }
 
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    fence_owner(&records);
     let taken = takeover_of(&records, c_host())
         .run(&mut client(&records), &stored_c(), &mut card)
         .expect("the takeover");

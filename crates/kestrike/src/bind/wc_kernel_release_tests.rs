@@ -14,10 +14,10 @@ use std::fs;
 
 use super::fixture::{CONFIG, Fixture, RELEASE};
 use super::host::Host;
-use super::wc::{WcError, WcManifest, sha256};
+use super::wc::{KernelFault, WcError, WcManifest, sha256};
 
-/// The mount table the fixture writes: one line, the root file system, which
-/// covers nothing under `proc`.
+/// The mount table the fixture writes: two records, the root file system and
+/// a `sysfs` at `/sys`, which cover nothing under `proc`.
 const MOUNTS: &str =
     "20 20 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n21 21 0:21 / /sys rw - sysfs sysfs rw\n";
 
@@ -103,7 +103,10 @@ fn a_manifest_that_differs_only_in_kernel_is_refused_kernel() {
         for (name, checked) in checks(&fixture.host, &manifest) {
             assert_eq!(
                 checked,
-                Err(WcError::Kernel),
+                Err(WcError::Kernel(KernelFault::Release {
+                    running: RELEASE.into(),
+                    approved: other.into(),
+                })),
                 "{name}: the host runs {RELEASE:?} and the manifest names {other:?}"
             );
         }
@@ -139,7 +142,10 @@ fn a_manifest_naming_an_installed_release_that_is_not_running_is_refused_kernel(
     for (name, checked) in checks(&fixture.host, &manifest) {
         assert_eq!(
             checked,
-            Err(WcError::Kernel),
+            Err(WcError::Kernel(KernelFault::Release {
+                running: RELEASE.into(),
+                approved: installed.into(),
+            })),
             "{name}: the host runs {RELEASE:?} and the manifest names the installed {installed:?}"
         );
     }
@@ -163,7 +169,10 @@ fn a_host_that_runs_another_release_is_refused_kernel_for_the_approved_manifest(
     for (name, checked) in checks(&fixture.host, &approved) {
         assert_eq!(
             checked,
-            Err(WcError::Kernel),
+            Err(WcError::Kernel(KernelFault::Release {
+                running: running.into(),
+                approved: RELEASE.into(),
+            })),
             "{name}: the host runs {running:?} and the manifest names {RELEASE:?}"
         );
     }
@@ -181,12 +190,14 @@ fn a_host_that_runs_another_release_is_refused_kernel_for_the_approved_manifest(
 }
 
 /// Beside the release comparison, the other release clauses of `Kernel`: the
-/// release is unreadable, a mount the mount table lists covers it, or the
-/// mount table is unreadable. Each host refuses the approved manifest.
+/// release is unreadable, a mount the mount table lists covers it, the mount
+/// table is unreadable, or the mount table reads whole and fails its check,
+/// as where a third record repeats the root record's mount ID. Each host
+/// refuses the approved manifest.
 #[test]
 fn an_unreadable_or_covered_release_is_refused_kernel() {
     type Stage = fn(&Fixture);
-    let staged: [(&str, Stage); 3] = [
+    let staged: [(&str, Stage); 4] = [
         ("the release is unreadable", |fixture| {
             fs::remove_file(fixture.root.join("proc/sys/kernel/osrelease")).unwrap();
         }),
@@ -197,6 +208,12 @@ fn an_unreadable_or_covered_release_is_refused_kernel() {
         ("the mount table is unreadable", |fixture| {
             fs::remove_file(fixture.root.join("proc/thread-self/mountinfo")).unwrap();
         }),
+        (
+            "the mount table reads whole and fails its check",
+            |fixture| {
+                fixture.table(&format!("{MOUNTS}20 20 0:22 / /mnt rw - tmpfs tmpfs rw\n"));
+            },
+        ),
     ];
     for (case, stage) in staged {
         let fixture = Fixture::new(512);
@@ -210,7 +227,10 @@ fn an_unreadable_or_covered_release_is_refused_kernel() {
         }
         stage(&fixture);
         for (name, checked) in checks(&fixture.host, &manifest) {
-            assert_eq!(checked, Err(WcError::Kernel), "{name}: {case}");
+            let unread = KernelFault::ReleaseUnread {
+                approved: RELEASE.into(),
+            };
+            assert_eq!(checked, Err(WcError::Kernel(unread)), "{name}: {case}");
         }
     }
 }

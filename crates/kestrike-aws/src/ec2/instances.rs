@@ -13,7 +13,26 @@
 //! any workload in the zone, and any page failure make the view `Unlisted`, never a view with instances
 //! missing, so under LOST-NEEDS-TWO-CLASSES every host the directory has
 //! not retired reads `Unknown`. A zone other than the listing's is
-//! `Unlisted` before any request.
+//! `Unlisted` before any request. When a read returns `Unlisted`, the
+//! adapter holds its first failure as a `Refusal` (`Instances::refused`).
+//!
+//! A row that names another availability zone makes the view `Unlisted`:
+//! a row that holds an `availabilityZone` field whose text is not exactly
+//! the listing's name (`ZoneListing::check_row`). The adapter holds the
+//! row as `Refusal::Row`, with the action and the row's place in reply
+//! order, as it holds any row it refuses. Each request is filtered by the
+//! zone's name, so such a row is the one sign a reply gives that it is not
+//! the zone's listing. The zone loop counts a host's instance absent from
+//! a whole listing that omits it, once a numbered tick
+//! (`zone_loop::evidence`), and a reply that holds another zone's rows
+//! where the zone's own should stand would read as such a listing; as
+//! `Unlisted` it is no answer, and the loop counts no absence from it. A
+//! row with no `availabilityZone` field passes the check: an omitted field
+//! shows nothing against the filter. For as long as a reply holds a row
+//! that names another zone the zone has no instance listing, as when the
+//! control plane is unavailable. The check reads the rows a reply holds: a
+//! reply that omits an instance and holds no row of another zone passes
+//! it.
 //!
 use std::collections::BTreeMap;
 
@@ -24,7 +43,7 @@ use kestrike::failover::zone_loop::sources::InstanceSource;
 
 use crate::client::Client;
 use crate::clock::{Clock, SystemClock};
-use crate::ec2::pages::{Describe, ZoneListing};
+use crate::ec2::pages::{Describe, Refusal, ZoneListing};
 use crate::ec2::xml::Element;
 use crate::wire::Wire;
 
@@ -46,6 +65,8 @@ const ZONE_INSTANCES: Describe = Describe {
 pub struct Instances<W, C = SystemClock> {
     client: Client<W, C>,
     listing: ZoneListing,
+    /// When a read returns `Unlisted`, `refused` holds its first failure until the next read starts.
+    refused: Option<Refusal>,
 }
 
 impl<W: Wire, C: Clock> Instances<W, C> {
@@ -54,20 +75,27 @@ impl<W: Wire, C: Clock> Instances<W, C> {
     /// The check reads names only; it does not show that the account has
     /// the zone.
     pub fn new(client: Client<W, C>, listing: ZoneListing) -> Option<Self> {
-        listing
-            .served_by(&client)
-            .then_some(Self { client, listing })
+        listing.served_by(&client).then_some(Self {
+            client,
+            listing,
+            refused: None,
+        })
     }
-}
 
-impl<W: Wire, C: Clock> InstanceSource for Instances<W, C> {
-    fn instances(&mut self, zone: Zone) -> Result<Vec<Instance>, Unlisted> {
+    /// `refused()` returns the first failure from the last `InstanceSource::instances` call if that call returned
+    /// `Unlisted`, and `None` otherwise.
+    pub fn refused(&self) -> Option<&Refusal> {
+        self.refused.as_ref()
+    }
+
+    fn zone_listing(&mut self, zone: Zone) -> Result<Vec<Instance>, Refusal> {
         self.listing.check(zone)?;
         let deadline = self.client.deadline_from_now();
         let mut listed = Vec::new();
         let mut rows = BTreeMap::new();
         self.listing
             .read(&mut self.client, &ZONE_INSTANCES, deadline, |item| {
+                self.listing.check_row(item)?;
                 let instance = instance(item).ok_or(Unlisted)?;
                 match rows.insert(instance.instance, instance) {
                     Some(prior) if prior != instance => Err(Unlisted),
@@ -78,6 +106,16 @@ impl<W: Wire, C: Clock> InstanceSource for Instances<W, C> {
                 }
             })?;
         Ok(listed)
+    }
+}
+
+impl<W: Wire, C: Clock> InstanceSource for Instances<W, C> {
+    fn instances(&mut self, zone: Zone) -> Result<Vec<Instance>, Unlisted> {
+        self.refused = None;
+        self.zone_listing(zone).map_err(|refusal| {
+            self.refused = Some(refusal);
+            Unlisted
+        })
     }
 }
 

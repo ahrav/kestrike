@@ -2,7 +2,7 @@ use super::inputs::{Inputs, fresh, peers, reads, restart, takeover};
 use crate::failover::attachments::{Mismatch, Peer};
 use crate::failover::detect::tests::clock;
 use crate::failover::fresh::tests::{fresh_of, registrant};
-use crate::failover::poll::{self, Verdict};
+use crate::failover::poll::{self, Holder, Verdict};
 use crate::failover::poll_tests::{report_of, with_events};
 use crate::failover::records::{
     ERA, EventKind, Host, Record, RecordedPair, VolumeId, VolumeRecord,
@@ -24,7 +24,11 @@ use crate::storage::gate_fixture::{bounds_of, limits};
 use crate::storage::store_tests::{client, shard};
 
 pub(super) fn inputs_of(host: Host) -> Inputs {
-    Inputs::new(shard(), holder_of(host), bounds_of(limits()), limits(), 4).unwrap()
+    inputs_over(holder_of(host))
+}
+
+pub(super) fn inputs_over(holder: Holder) -> Inputs {
+    Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).unwrap()
 }
 
 fn peer(host: Host) -> Peer {
@@ -232,7 +236,14 @@ fn the_restart_and_the_takeover_take_the_checked_inputs_and_the_peers() {
     let witness = watch
         .revalidate(&published[0], 40, clock(40), true)
         .unwrap();
-    let built = takeover(&inputs_of(c_host()), &[], &witness, 40).unwrap();
+    let built = takeover(
+        &inputs_of(c_host()),
+        &[],
+        &witness,
+        40,
+        takeover_tests::UNREAD,
+    )
+    .unwrap();
     assert_eq!(
         format!("{built:?}"),
         format!("{:?}", takeover_of(&store, c_host()))
@@ -254,7 +265,7 @@ fn a_detached_peer_stays_bound_for_the_listing() {
         let verdict = |peers: &[Peer]| {
             poll::poll(
                 &holder_of(owner_host()),
-                Target::of(&record),
+                (record.shard, Target::of(&record)),
                 own(),
                 crate::failover::records::attachment_seq(own().key),
                 Ok(&report),
@@ -310,7 +321,7 @@ fn the_newest_attachment_entry_of_a_host_decides_its_peer() {
         assert_eq!(bound, [peer(c_host())], "{kind:?}");
         let verdict = poll::poll(
             &holder_of(owner_host()),
-            Target::of(&record),
+            (record.shard, Target::of(&record)),
             own(),
             crate::failover::records::attachment_seq(own().key),
             Ok(&report),
@@ -347,7 +358,8 @@ fn a_restart_over_the_computed_peers_admits_a_bound_unenrolled_attach() {
         .unwrap();
     assert_eq!(card.log, FULL);
     assert_eq!(shard_now(&reached).attempts, 5);
-    assert_eq!(restarted.into_parts().2, (vec![own()], 0));
+    let parts = restarted.into_parts();
+    assert_eq!((parts.recorded, parts.late), (vec![own()], 0));
 
     let unbound = without_b(owner_host(), &pending);
     let refusing = store_of();
@@ -379,7 +391,7 @@ fn the_poll_admits_a_bound_peer_and_retires_on_an_unbound_recorded_attach() {
     let verdict = |listed: Option<&[String]>, peers: &[Peer]| {
         poll::poll(
             &holder_of(owner_host()),
-            Target::of(&record),
+            (record.shard, Target::of(&record)),
             own(),
             crate::failover::records::attachment_seq(own().key),
             Ok(&report),
@@ -405,7 +417,6 @@ fn the_poll_admits_a_bound_peer_and_retires_on_an_unbound_recorded_attach() {
     assert_eq!(retirement.trigger(), &Trigger::Events);
 }
 
-/// Resolving B's instance lets [`takeover`] proceed while B's pair enrollment is pending.
 #[test]
 fn a_takeover_over_the_computed_peers_admits_a_bound_unenrolled_attach() {
     let record = takeover_tests::shard_record();
@@ -414,14 +425,21 @@ fn a_takeover_over_the_computed_peers_admits_a_bound_unenrolled_attach() {
     let nominated = published[0];
     let volume = b_unenrolled();
     let store = store(record, volume.clone());
+    takeover_tests::fence_among(&store, shard(), |host| host == owner_host());
 
     let unbound = without_b(c_host(), &volume);
     let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
     let witness = watch.revalidate(&nominated, 40, clock(40), true).unwrap();
-    let refused = takeover(&inputs_of(c_host()), &unbound, &witness, 40)
-        .unwrap()
-        .run(&mut client(&store), &stored_c(), &mut card)
-        .unwrap_err();
+    let refused = takeover(
+        &inputs_of(c_host()),
+        &unbound,
+        &witness,
+        40,
+        takeover_tests::UNREAD,
+    )
+    .unwrap()
+    .run(&mut client(&store), &stored_c(), &mut card)
+    .unwrap_err();
     assert_eq!(
         (refused.check, refused.recovery),
         (takeover::Check::Volume(Trigger::Events), None)
@@ -430,12 +448,38 @@ fn a_takeover_over_the_computed_peers_admits_a_bound_unenrolled_attach() {
     assert_eq!(shard_now(&store), record);
 
     let bound = resolved(c_host(), &volume);
-    let build = |now| takeover(&inputs_of(c_host()), &bound, &witness, now);
+    let build = |now| {
+        takeover(
+            &inputs_of(c_host()),
+            &bound,
+            &witness,
+            now,
+            takeover_tests::UNREAD,
+        )
+    };
     assert!(
-        watch.revalidate(&nominated, 40, clock(40), false).is_none(),
-        "an unhealthy observer mints no witness"
+        watch
+            .revalidate(
+                &nominated,
+                40,
+                crate::failover::arbiter::Clock::Untrusted,
+                true
+            )
+            .is_none(),
+        "an untrusted clock mints no witness"
     );
     assert!(build(witness.until_us).is_none(), "an expired witness");
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
+    let refused = (build(40).unwrap())
+        .run(&mut client(&store), &stored_c(), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.recovery),
+        (takeover::Check::Unfenced, None)
+    );
+    assert!(card.log.is_empty());
+    assert_eq!(shard_now(&store), record);
+    takeover_tests::fence_owner(&store);
     let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
     build(40)
         .unwrap()

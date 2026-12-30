@@ -57,6 +57,11 @@ const LIMIT: Duration = Duration::from_secs(60);
 /// parent-death signal, since its parent is the `fork` role, which exits, or the `fork-wait` role,
 /// which the case ends. Ahead of every mode the role writes to `death` the number of the
 /// parent-death signal it started with, 0 for none.
+/// `ready-held` prints `READY` and then writes a custody notice of one line of cause to standard
+/// error ([`notice`]), `ready-held-two` prints `READY` and then writes a notice of two lines of
+/// cause, `held-ready` writes the notice of one line and then `READY`, both to standard error, and
+/// `ready-held-out` writes a line of its own to standard error and then `READY` and the notice of
+/// one line to standard output; the four then sleep for 120 seconds as `ready` does.
 #[test]
 fn role_of_the_supervised_cases() {
     let tester = std::os::unix::process::parent_id();
@@ -101,6 +106,24 @@ fn role_of_the_supervised_cases() {
         "fork-wait" => fork_a_watched_member(&directory, tester, Duration::from_secs(120)),
         "ready" => println!("READY"),
         "ready-err" => eprintln!("READY"),
+        "ready-held" => {
+            println!("READY");
+            wrote(std::io::stderr().lock(), &notice(CAUSE));
+        }
+        "ready-held-two" => {
+            println!("READY");
+            let cause = format!("{CAUSE}\nkestrike: the case's port may reach it too");
+            wrote(std::io::stderr().lock(), &notice(&cause));
+        }
+        "held-ready" => {
+            wrote(std::io::stderr().lock(), &notice(CAUSE));
+            wrote(std::io::stderr().lock(), "READY\n");
+        }
+        "ready-held-out" => {
+            wrote(std::io::stderr().lock(), "the role's own line\n");
+            println!("READY");
+            wrote(std::io::stdout().lock(), &notice(CAUSE));
+        }
         "observe-out-exit" => {
             println!("\nobserve: one 1");
             std::process::exit(0);
@@ -134,6 +157,28 @@ fn role_of_the_supervised_cases() {
 
 /// The C library's `syscall` takes each operand as a long word.
 type Word = libc::c_long;
+
+/// The cause a role names in its custody notice.
+const CAUSE: &str = "the case's device may still reach memory";
+
+/// The line a park writes behind the line or lines of its cause, in the same attempt.
+const SECOND: &str = "kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained";
+
+/// A custody notice as a park of the cache crate writes it: `kestrike: ` and `cause`, then `; ` and
+/// [`super::NOTICE_END`], which end the line, and [`SECOND`] on the line behind it. A `cause` of two
+/// lines gives a notice whose first line does not end with those words.
+fn notice(cause: &str) -> String {
+    format!("kestrike: {cause}; {}\n{SECOND}\n", super::NOTICE_END)
+}
+
+/// `wrote` hands `text` to `stream` in one write and flushes it, so a reader of the role's file
+/// that finds the text's last bytes finds all of it.
+fn wrote(mut stream: impl std::io::Write, text: &str) {
+    let written = stream.write_all(text.as_bytes());
+    written
+        .and_then(|()| stream.flush())
+        .expect("the role's lines are written");
+}
 
 /// `pidfd_open` opens a pidfd for the process that holds `pid` through the test support's checked
 /// open, which owns the value the kernel's `pidfd_open` returns once `/proc` shows it as a pidfd of
@@ -2313,6 +2358,124 @@ fn a_deadline_passed_on_the_turn_the_kill_point_falls_due_stops_the_case_as_a_de
     gated(&mut clocks, printed(place.stdout(), "READY"));
     let stop = Ended::Stopped(Text::from("deadline"));
     assert_eq!(kill_edge(&place, "ready", "0.05", clocks), stop);
+}
+
+/// `withheld_at_the_kill_point` starts the role in `mode` under a kill point of 0.1 seconds behind
+/// its readiness, on the stepped clock, and holds the clock's first reading until `last` holds, so
+/// what `last` waits for stands ahead of the turn the kill point falls due, the third. It requires
+/// that the watch withholds the kill on that turn under `sentence`: the case ends as a supervision
+/// stop with it, the entry's `stop` holds it, the role's failure names it behind the case's id,
+/// the lane slept twice, the readiness was recorded once, and the ending step holds the group with
+/// the stop standing.
+fn withheld_at_the_kill_point(
+    place: &Place,
+    mode: &str,
+    last: impl Fn() -> bool + 'static,
+    sentence: &str,
+) {
+    let interrupt = Interrupt::new();
+    let run = Run::new(place, mode);
+    let mut clocks = stepped(place, 50_000_000);
+    gated(&mut clocks, last);
+    let declared = role("owner", r#"{"ready": "READY", "kill": 0.1}"#);
+    let mut lane = live(place, &place.observer, declared, &interrupt, clocks);
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, place, &run, "60", &mut entry);
+    let stop = Text::from(sentence);
+    assert_eq!(
+        ended(&reaped, Held::Running),
+        Ended::Stopped(stop.clone()),
+        "{mode}"
+    );
+    assert_eq!(member(&entry, "stop"), Value::String(stop), "{mode}");
+    let failure = lane.first_failure().map(ToString::to_string);
+    assert_eq!(failure, Some(format!("the::case: {sentence}")), "{mode}");
+    assert_eq!(
+        lane.clocks.slept, 2,
+        "{mode}: the kill is withheld on the turn the kill point falls due"
+    );
+    assert_eq!(observer_events(place, "ready"), 1, "{mode}");
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (place, &run), "T");
+    assert_eq!(
+        member(&entry, "stop"),
+        string(sentence),
+        "{mode}: a stop that stands"
+    );
+}
+
+/// A case whose output holds a custody notice when its kill point falls due keeps its process. Each
+/// row's output holds the readiness line and one notice, with the leader running: a notice of one
+/// line of cause on standard error, behind the readiness line on standard output; a notice of two
+/// lines of cause, whose first line does not end with the notice's words; a notice ahead of the
+/// readiness line, both on standard error, an order that no case of the committed manifest
+/// produces and that withholds the kill as well, since a park is for good wherever its notice
+/// stands; and a notice on standard output, beside a line of the role's own on standard error.
+/// Each row waits for the role's last write ([`withheld_at_the_kill_point`]), and the watch ends
+/// it as a supervision stop with the notice's sentence.
+///
+/// The case rejects a watch that chooses the kill from the clock alone: it ends each row as
+/// [`Ended::Kill`], and its caller then sends SIGKILL to a process that keeps custody. Its third
+/// row rejects a read that looks for a notice only behind the readiness line of a stream, and its
+/// fourth a read of standard error alone.
+#[test]
+fn the_kill_point_withholds_the_kill_of_a_case_whose_output_holds_a_custody_notice() {
+    const ENDS: &str = "none of them proves the device contained\n";
+    for (label, mode, on_error, last) in [
+        ("run-kill-held", "ready-held", true, ENDS),
+        ("run-kill-held-two", "ready-held-two", true, ENDS),
+        ("run-kill-held-first", "held-ready", true, "READY\n"),
+        ("run-kill-held-out", "ready-held-out", false, ENDS),
+    ] {
+        let place = Place::new(label);
+        let stream = if on_error {
+            place.stderr()
+        } else {
+            place.stdout()
+        };
+        let sentence = "kill withheld: the case's output holds a custody notice";
+        withheld_at_the_kill_point(&place, mode, printed(stream, last), sentence);
+    }
+}
+
+/// A case whose output the lane cannot read when its kill point falls due keeps its process as
+/// well: the lane knows nothing of what such a case wrote. The role prints the readiness line on
+/// standard output, and the gate unlinks the file of its standard error once that line stands, so
+/// the stream gives no text from the lane's first turn on. The watch ends the case as a
+/// supervision stop with a sentence of its own.
+///
+/// The case rejects a read that takes a stream it cannot read for an empty one: it finds no notice
+/// and ends the case as [`Ended::Kill`].
+#[test]
+fn the_kill_point_withholds_the_kill_of_a_case_whose_output_cannot_be_read() {
+    let place = Place::new("run-kill-unread");
+    let (ready, error) = (printed(place.stdout(), "READY"), place.stderr().to_owned());
+    let unlinked = move || ready() && (fs::remove_file(&error).is_ok() || !error.exists());
+    let sentence = "kill withheld: the case's output cannot be read";
+    withheld_at_the_kill_point(&place, "ready", unlinked, sentence);
+}
+
+/// The park of the cache crate ends the last line of its cause with the words the kill point
+/// reads: outside its comments, the park's file holds on exactly one line the format text of a
+/// notice, `kestrike: {why}; `, then [`super::NOTICE_END`], a line feed and the line the park
+/// writes behind its cause.
+///
+/// The case rejects a lane whose words differ from the park's by a word: such a lane finds no
+/// notice in the output of a parked case and kills it at its kill point, on a hardware host alone,
+/// where no case of a worker runs a park.
+#[test]
+fn the_park_ends_its_notice_s_line_with_the_words_the_kill_point_reads() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kestrike/src/storage/device/spdk/connect.rs");
+    let file = fs::read_to_string(&source).expect("the park's file reads");
+    let code = crate::rust_text::code_text(&file, &source).expect("the file's comments close");
+    let written = format!("\"kestrike: {{why}}; {}\\n{{ENDS}}\"", super::NOTICE_END);
+    let lines = code.lines().filter(|line| line.contains(&written)).count();
+    assert_eq!(
+        lines,
+        1,
+        "{} writes {written} on one line",
+        source.display()
+    );
 }
 
 #[test]

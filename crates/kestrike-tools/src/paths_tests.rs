@@ -11,7 +11,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use crate::ownership::{SHARED, real_uid};
+use crate::ownership::{SHARED, real_uid, shared_directories};
 use crate::paths::{
     DEPTH, Leaves, Outside, confined, plain, reached, realpath, realpath_spelled, resolve,
     resolve_naming, resolve_spelled, resolve_spelled_text, single, within,
@@ -92,6 +92,64 @@ impl Scratch {
     /// `under` panics as [`Scratch::made`] does, and with the text of an error it returns.
     pub(crate) fn under(parent: &Path, label: &str) -> Self {
         Self::made(parent, label).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// `tried` creates the scratch directory under the canonical `parent` only after its lineage
+    /// passes the ownership and permission checks.
+    ///
+    /// # Errors
+    ///
+    /// `tried` returns an error if `parent` does not resolve, if [`exposed`] returns a member of
+    /// the resolved parent's lineage, or if the directory cannot be made.
+    ///
+    /// # Panics
+    ///
+    /// After `parent` resolves, `tried` panics if the real and effective user IDs differ. `tried`
+    /// also propagates panics from [`exposed`] and [`Self::unchecked`].
+    pub(crate) fn tried(parent: &Path, label: &str) -> io::Result<Self> {
+        let resolved = parent.canonicalize().map_err(|error| {
+            io::Error::new(error.kind(), format!("{}: {error}", parent.display()))
+        })?;
+        let uid = real_uid();
+        if let Some(member) = exposed(&resolved, uid, root_id()) {
+            let said = format!(
+                "{} lies in {}, which another account owns or which group or others can write \
+                 without the sticky bit",
+                resolved.display(),
+                member.display()
+            );
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, said));
+        }
+        Self::unchecked(&resolved, label, uid)
+    }
+
+    /// `secluded` is [`Scratch::among`] over the temporary directory and the test executable's own.
+    pub(crate) fn secluded(label: &str) -> Self {
+        let exe = std::env::current_exe().expect("the test executable has a path");
+        let beside = exe.parent().expect("the test executable has a directory");
+        Self::among([std::env::temp_dir(), beside.to_path_buf()], label)
+    }
+
+    /// `among` makes the directory in the first of `candidates` for which [`shared_directories`]
+    /// returns an empty list, so a sticky directory that others write, such as `/tmp`, is passed
+    /// over.
+    pub(crate) fn among(candidates: impl IntoIterator<Item = PathBuf>, label: &str) -> Self {
+        for tried in candidates {
+            let Ok(parent) = tried.canonicalize() else {
+                continue;
+            };
+            if !shared_directories(&parent).is_ok_and(|shared| shared.is_empty()) {
+                continue;
+            }
+            if let Ok(scratch) = Self::made(&parent, label) {
+                return scratch;
+            }
+        }
+        panic!(
+            "premise: this user or root owns each directory on the route of the temporary \
+             directory or of the test executable's directory, only its owner writes it, and \
+             this user can make a directory in it"
+        );
     }
 }
 

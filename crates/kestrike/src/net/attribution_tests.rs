@@ -1,25 +1,31 @@
-//! The serve report attributes GET refusals by status and pressure cause, the PUT report attributes fresh BEGINs by cause, the owner report records clock outages during expiry and poisoned grace gates, and it counts each received datagram as handled or under one drop reason.
+//! The serve report attributes GET refusals by status and pressure cause, the PUT report attributes fresh BEGINs by cause, the owner report records clock outages during expiry and poisoned grace gates and carries the storage's totals of evictions and of expiries, and it counts each received datagram as handled or under one drop reason.
 
 use crate::storage::owner_fixture::{
-    Device, arena, expiry_cursor, poison_maintenance, poison_pool, publish, publish_until,
-    residents, set_clock, storage, with_maintenance_held,
+    Device, arena, ask_sweep, expiry_cursor, poison_maintenance, poison_pool, publish,
+    publish_until, residents, set_clock, storage, with_maintenance_held,
 };
 use crate::storage::{CertifyStall, EngineBudget, WorkBudget};
 
 use super::fetch::Outcome;
 use super::frame::{Header, Kind, Status};
+use super::geometry::FRAGMENT_LEN;
 use super::link::{Faults, network};
 use super::owner::{Bundle, Keys, MAINTAIN_REST_US, Owner, OwnerConfig};
-use super::owner_tests::{Mux, OWNER, PRINCIPALS, entries, key, payload, pool};
+use super::owner_tests::{Mux, ONE_REPLY_RING, OWNER, PRINCIPALS, entries, key, payload, pool};
 use super::put::{PutConfig, PutReport};
-use super::put_tests::{Scene, error, refusal_parts, request, scene_over, scene_with};
+use super::put_tests::{
+    Scene, error, fragmentable_storage, pin_holes, ready_upload_from, refusal_parts, request,
+    scene_over, scene_with, send_all,
+};
 use super::requests::GENERATION_LIMIT;
-use super::serve::{ServeConfig, ServeReport};
+use super::serve::ServeReport;
+use super::session::Caps;
 
 const SECOND: u64 = 1_000_000_000;
 
 const TURN_US: u64 = 100;
 
+/// Peer 0's two GETs fill its share and the table. After CANCEL on wire slot 1, the draining GET still counts against both limits while the device holds its read.
 fn saturate(scene: &mut Scene<'_, '_>) {
     for slot in [0, 1] {
         scene.owner.start_request_slot_at(slot, GENERATION_LIMIT);
@@ -32,8 +38,8 @@ fn saturate(scene: &mut Scene<'_, '_>) {
     }
     assert_eq!(scene.owner.census().retired, 2);
     scene.refresh(0);
-    for slot in [2, 3] {
-        let get = scene.get(0, request(slot, 1), 1);
+    for at in [request(0, 1), request(1, 3)] {
+        let get = scene.get(0, at, 1);
         scene.inject(0, &get);
     }
     scene.polls(2);
@@ -41,6 +47,15 @@ fn saturate(scene: &mut Scene<'_, '_>) {
         scene.owner.census().live(),
         2,
         "peer 0 fills its share and the table"
+    );
+    let cancel = super::window_tests::cancel_frame(scene, 0, request(1, 3));
+    scene.inject(0, &cancel);
+    scene.polls(2);
+    let census = scene.owner.census();
+    assert_eq!(
+        (census.active, census.draining),
+        (1, 1),
+        "the cancelled GET drains while the device holds its read"
     );
 }
 
@@ -52,7 +67,7 @@ fn pressure(report: &ServeReport) -> (u64, u64, u64) {
 fn attributed(report: &ServeReport) {
     let (busy, peer, table) = pressure(report);
     assert_eq!(
-        busy + peer + table,
+        busy + peer + table + report.refused_pressure.reads,
         report.refused_of(Status::RequestPressure),
         "{report:?}"
     );
@@ -60,22 +75,17 @@ fn attributed(report: &ServeReport) {
 
 #[test]
 fn each_get_refusal_counts_once_under_its_status_and_pressure_cause() {
-    let config = OwnerConfig {
-        serve: ServeConfig {
-            replies: 1,
-            ..OWNER.serve
-        },
-        ..OWNER
-    };
-    scene_with(config, &PRINCIPALS, |mut scene| {
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
         saturate(&mut scene);
         let quiet = scene.owner.serve_report();
         assert_eq!(pressure(&quiet), (0, 0, 0));
 
         let census = scene.owner.census();
         let peer = scene.get(0, request(1, 1 << 20), 1);
+        let repeat = scene.get(0, request(1, 1 << 20), 1);
         let table = scene.get(1, request(1, 1), 1);
         scene.inject(0, &peer);
+        scene.inject(0, &repeat);
         scene.inject(1, &table);
         scene.polls(1);
         let one_turn = scene.owner.serve_report();
@@ -84,38 +94,36 @@ fn each_get_refusal_counts_once_under_its_status_and_pressure_cause() {
             census,
             "the refusals leave the census"
         );
-        assert_eq!(pressure(&one_turn), (0, 1, 1));
+        assert_eq!(
+            (pressure(&one_turn), one_turn.waited),
+            ((0, 1, 1), quiet.waited + 1),
+            "peer 0's GET waits behind its draining record, and the owner refuses its repeat for the peer's share"
+        );
         assert_eq!(one_turn.refused_of(Status::RequestPressure), 2);
         assert_eq!(one_turn.requests, quiet.requests);
 
-        let busy = scene.get(0, request(2, 2), 1);
-        scene.inject(0, &busy);
-        let stale = scene.get(0, request(3, 0), 1);
+        let stale = scene.get(0, request(0, 0), 1);
         scene.inject(0, &stale);
         let invalid = scene.get(0, request(9, 1), 1);
         scene.inject(0, &invalid);
         scene.polls(1);
         let mixed = scene.owner.serve_report();
-        assert_eq!(
-            pressure(&mixed),
-            (1, 1, 1),
-            "the busy wire slot counts under busy"
-        );
+        assert_eq!(pressure(&mixed), (0, 1, 1));
         assert_eq!(mixed.refused_of(Status::InvalidRequest), 1);
         assert_eq!(
             mixed.refused_by_status.iter().sum::<u64>(),
-            one_turn.refused_by_status.iter().sum::<u64>() + 2,
+            one_turn.refused_by_status.iter().sum::<u64>() + 1,
             "the stale generation's dropped frame is no refusal"
         );
 
         let dropped = mixed.dropped_replies;
-        for slot in [2, 3] {
-            let get = scene.get(1, request(slot, 1), 1);
+        for at in [request(0, 1), request(1, 2)] {
+            let get = scene.get(1, at, 1);
             scene.inject(1, &get);
         }
         scene.polls(1);
         let ring = scene.owner.serve_report();
-        assert_eq!(pressure(&ring), (1, 1, 3));
+        assert_eq!(pressure(&ring), (0, 1, 3));
         assert!(
             ring.dropped_replies > dropped,
             "the one-reply ring dropped a refusal's ERROR"
@@ -174,7 +182,7 @@ fn each_fresh_begin_counts_once_under_its_cause() {
     scene_with(OWNER, &PRINCIPALS, |mut scene| {
         assert_eq!(begin(&mut scene, 1, request(1, 1), 5), None);
         assert_eq!(
-            begin(&mut scene, 1, request(2, 1), 6),
+            begin(&mut scene, 1, request(0, 1), 6),
             Some(Status::RequestPressure)
         );
         assert_eq!(scene.owner.put_report().refused_peer_share, 1);
@@ -183,9 +191,9 @@ fn each_fresh_begin_counts_once_under_its_cause() {
             Some(Status::InProgress)
         );
         assert_eq!(scene.owner.put_report().refused_in_progress, 1);
-        assert_eq!(begin(&mut scene, 0, request(2, 1), 6), None);
+        assert_eq!(begin(&mut scene, 0, request(0, 1), 6), None);
         assert_eq!(
-            begin(&mut scene, 0, request(3, 1), 7),
+            begin(&mut scene, 0, request(1, 2), 7),
             Some(Status::RequestPressure)
         );
         let report = scene.owner.put_report();
@@ -194,12 +202,12 @@ fn each_fresh_begin_counts_once_under_its_cause() {
             (1, 1),
             "both caps spent count under the global cap"
         );
-        let stop = scene.frame(0, Kind::PutCancel, request(2, 1), 6, |header| {
+        let stop = scene.frame(0, Kind::PutCancel, request(0, 1), 6, |header| {
             header.allocation = 0
         });
         assert_eq!(error(&scene.one(0, &stop)), Some(Status::Cancelled));
         assert_eq!(
-            begin(&mut scene, 0, request(3, GENERATION_LIMIT), 7),
+            begin(&mut scene, 0, request(1, GENERATION_LIMIT), 7),
             Some(Status::CounterExhausted)
         );
         assert_eq!(scene.owner.put_report().refused_namespace, 1);
@@ -217,7 +225,7 @@ fn each_fresh_begin_counts_once_under_its_cause() {
         };
         assert_eq!(fill, crate::storage::BeginError::FillSlotsFull);
         assert_eq!(
-            begin(&mut scene, 0, request(0, 1), 8),
+            begin(&mut scene, 0, request(0, 2), 8),
             Some(Status::StoragePressure)
         );
         assert_eq!(scene.owner.put_report().refused_fill_slots, 1);
@@ -271,10 +279,10 @@ fn a_begin_is_admitted_below_the_get_backlog_and_refused_at_it_without_taking_a_
         }
         assert_eq!(scene.live(), 1, "the cancelled PUTs left the table");
 
-        live_get(&mut scene, 0, 2);
+        live_get(&mut scene, 0, 0);
         assert_eq!(scene.live(), 2);
         assert_eq!(
-            begin(&mut scene, 1, request(2, 1), 6),
+            begin(&mut scene, 1, request(1, 2), 6),
             Some(Status::RequestPressure),
             "two live GETs reach the backlog and peer 1's one GET passes half its share"
         );
@@ -296,7 +304,7 @@ fn a_begin_is_admitted_below_the_get_backlog_and_refused_at_it_without_taking_a_
             .expect("the refused BEGIN took no fill authority over its key")
             .abort();
 
-        let get = scene.get(0, request(2, 1), 1);
+        let get = scene.get(0, request(0, 1), 1);
         let cancel = Header {
             kind: Kind::Cancel,
             status: Status::Cancelled as u16,
@@ -315,7 +323,7 @@ fn a_begin_is_admitted_below_the_get_backlog_and_refused_at_it_without_taking_a_
             "the cancelled GET drains while the link holds its bytes"
         );
         assert_eq!(
-            begin(&mut scene, 1, request(3, 1), 7),
+            begin(&mut scene, 1, request(1, 3), 7),
             Some(Status::RequestPressure),
             "a draining GET counts toward the backlog"
         );
@@ -323,10 +331,14 @@ fn a_begin_is_admitted_below_the_get_backlog_and_refused_at_it_without_taking_a_
     });
 }
 
-/// Peer 0's unacknowledged GETs keep the backlog of three full across every BEGIN attempt. Over two peers, half an even share is three quarters of a GET, so the check refuses the BEGIN of a peer that holds one live GET. A peer's count is its live GETs alone: peer 1 with one live PUT counts zero, and the check admits its second BEGIN.
+/// Peer 0's unacknowledged GETs keep the backlog of three full across every BEGIN attempt. Over two peers, half an even share is three quarters of a GET, so the check refuses the BEGIN of a peer that holds one live GET. A peer's count is its live GETs alone: peer 1 with one live PUT counts zero, and the check admits its second BEGIN. Peer 0's GETs bind its three wire slots, so its own BEGIN names one of them under the next generation; the backlog check runs ahead of the namespace and counts the refusal.
 #[test]
 fn one_peers_gets_at_the_backlog_refuse_its_own_begin_and_leave_another_peers_begin_admitted() {
     let config = OwnerConfig {
+        caps: Caps {
+            slots: 3,
+            ..OWNER.caps
+        },
         request_slots: 6,
         peer_requests: 3,
         put: PutConfig {
@@ -339,7 +351,7 @@ fn one_peers_gets_at_the_backlog_refuse_its_own_begin_and_leave_another_peers_be
     };
     let storage = crate::storage::owner_fixture::storage_for_puts(6, 4);
     scene_over(storage, config, &PRINCIPALS, |mut scene| {
-        for slot in [1, 2, 3] {
+        for slot in [0, 1, 2] {
             let get = scene.get(0, request(slot, 1), 1);
             scene.inject(0, &get);
         }
@@ -351,11 +363,11 @@ fn one_peers_gets_at_the_backlog_refuse_its_own_begin_and_leave_another_peers_be
             "peer 1 holds no GET, below half its share of the backlog"
         );
         assert_eq!(
-            begin(&mut scene, 1, request(3, 1), 8),
+            begin(&mut scene, 1, request(2, 1), 8),
             None,
             "peer 1's live PUT is no GET, so peer 1 still holds none of the backlog"
         );
-        for (slot, name) in [(1, 5), (3, 8)] {
+        for (slot, name) in [(1, 5), (2, 8)] {
             let stop = scene.frame(1, Kind::PutCancel, request(slot, 1), name, |header| {
                 header.allocation = 0
             });
@@ -367,12 +379,12 @@ fn one_peers_gets_at_the_backlog_refuse_its_own_begin_and_leave_another_peers_be
         scene.polls(2);
         assert_eq!(scene.live(), 4);
         assert_eq!(
-            begin(&mut scene, 1, request(2, 1), 6),
+            begin(&mut scene, 1, request(2, 2), 6),
             Some(Status::RequestPressure),
             "peer 1's one GET reaches half its share of the backlog"
         );
         assert_eq!(
-            begin(&mut scene, 0, request(0, 1), 7),
+            begin(&mut scene, 0, request(0, 2), 7),
             Some(Status::RequestPressure),
             "peer 0 holds the backlog's GETs"
         );
@@ -401,7 +413,7 @@ fn maintaining<'s, 'a, 'm>(
         epoch: 1,
         put: &[],
     };
-    let (_, end, _) = network(4, 8384, 1, [Faults::default(); 2]);
+    let (_, end, _) = network(4, 8400, 1, [Faults::default(); 2]);
     let config = OwnerConfig {
         maintain_work: 1 << 16,
         ..OWNER
@@ -478,6 +490,7 @@ fn clock_outage(sample: Option<u64>) {
         2,
         "the resident outlives a sample before its deadline"
     );
+    ask_sweep(&storage);
     set_clock(&storage, &[sample]);
     let cursor = expiry_cursor(&storage);
     let (mut outage, mut rested) = (false, false);
@@ -604,6 +617,76 @@ fn a_refused_maintenance_call_counts_its_cause_and_leaves_the_stage_unrested() {
     assert_eq!(owner.report().maintained, 1, "the next turn calls again");
 }
 
+/// The owner report's totals of evictions and of expiries, each checked equal to the storage's total of its kind.
+fn removals(scene: &Scene<'_, '_>) -> (u64, u64) {
+    let (report, totals) = (scene.owner.report(), scene.storage.maintain_totals());
+    let carried = (report.maintenance_evicted, report.maintenance_expired);
+    assert_eq!(carried, (totals.evicted, totals.expired), "{totals:?}");
+    carried
+}
+
+/// Uploads `object`, of two fragments, under key 5 from peer 1 at `at`, runs 40 turns and checks that the owner
+/// published it: a PUT RESULT stands among peer 1's PUT replies, which the check takes off the link as the scene's
+/// next BEGIN requires, and key 5 is visible. The object lives 60 s of the storage clock.
+fn published_put(scene: &mut Scene<'_, '_>, at: u64, object: &[u8]) {
+    let serial = ready_upload_from(scene, 1, at, 5, object);
+    send_all(scene, at, serial, object, 0..2);
+    scene.turns(40);
+    let result = scene
+        .replies(1)
+        .iter()
+        .any(|reply| reply.kind == Kind::PutResult);
+    assert!(
+        result && scene.visible(5),
+        "premise: the PUT published its object"
+    );
+}
+
+/// The owner's report carries the storage's totals of evictions and of expiries as they stand at the report. A
+/// PUT publishes a second object, of several units, and on the then fragmented volume headroom pressure evicts
+/// both objects through the owner's turns: the report reads two evictions, the count of objects and not of their
+/// units, and no expiry. With the pins returned a second PUT publishes an object that lives 60 s, the storage
+/// clock passes that deadline, and the storage's own maintenance call sweeps the object with no owner turn
+/// behind it: the report reads two evictions and one expiry, so the fill reads the total of expiries at the
+/// report and not in the owner's turn.
+#[test]
+fn the_owner_report_carries_the_storage_s_totals_of_evictions_and_expiries() {
+    scene_over(fragmentable_storage(), OWNER, &PRINCIPALS, |mut scene| {
+        assert_eq!(removals(&scene), (0, 0), "premise: nothing removed yet");
+        let object = payload(2 * FRAGMENT_LEN as usize, 36);
+        published_put(&mut scene, request(1, 1), &object);
+        let pins = pin_holes(scene.storage, 8);
+        let evicted = (0..100).any(|_| {
+            scene.polls(1);
+            scene.storage.maintain_totals().evicted == 2
+        });
+        assert!(evicted, "premise: the pressure evicts both objects");
+        let totals = scene.storage.maintain_totals();
+        assert!(
+            totals.evicted_units > totals.evicted,
+            "premise: the victims held more units than there are victims: {totals:?}"
+        );
+        assert_eq!(removals(&scene), (2, 0));
+        for pin in pins {
+            pin.cancel().unwrap();
+        }
+        published_put(&mut scene, request(1, 2), &object);
+        set_clock(scene.storage, &[Some(120 * SECOND)]);
+        ask_sweep(scene.storage);
+        let expired = (0..100).any(|_| {
+            let _ = scene
+                .storage
+                .maintain(&mut WorkBudget::new(OWNER.maintain_work));
+            scene.storage.maintain_totals().expired == 1
+        });
+        assert!(
+            expired,
+            "premise: a sweep past the deadline expires the object"
+        );
+        assert_eq!(removals(&scene), (2, 1));
+    });
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct History {
     census: super::requests::RequestCensus,
@@ -620,8 +703,10 @@ fn refusal_history(refuse: bool) -> (History, (u64, u64, u64)) {
         saturate(&mut scene);
         if refuse {
             let peer = scene.get(0, request(1, 1 << 20), 1);
+            let repeat = scene.get(0, request(1, 1 << 20), 1);
             let table = scene.get(1, request(1, 1), 1);
             scene.inject(0, &peer);
+            scene.inject(0, &repeat);
             scene.inject(1, &table);
         }
         scene.polls(1);
@@ -654,6 +739,7 @@ const REASONS: [super::DropReason; super::DropReason::COUNT] = {
         NoPeer,
         Vacant,
         Truncated,
+        Version,
         Malformed,
         Unauthenticated,
         Session,
@@ -716,8 +802,8 @@ fn examined(
 /// crc differs from its body's crc, the header edited and resealed before
 /// the tag is computed, so authentication passes and the body crc check
 /// refuses it; and a well-formed PUT DATA fragment for an unknown upload,
-/// which the PUT core refuses. After each exactly one counter moved, by one,
-/// `dropped` equals the total of the nine, and `received == handled +
+/// which the PUT core refuses. The owner counts a resealed, tagged GET with version 3 under `Version`. Each case increments exactly one counter by one,
+/// `dropped` equals the sum of `dropped_by`, and `received == handled +
 /// dropped`; a GET of a published object moves `handled` alone. A report
 /// with one entry moved twice fails the accounting.
 #[test]
@@ -745,6 +831,19 @@ fn each_dropped_datagram_counts_once_under_its_reason() {
             scene.inject(0, &get);
             RELABEL.with(|relabels| relabels.borrow_mut().push((0, Relabel::Truncated)));
         }),
+        (Some(DropReason::Version), |scene| {
+            let get = scene.get(0, request(0, 1), 1);
+            let sealed = scene.sealed(0, &get, &[], |_| {});
+            let other = super::frame_tests::recast_to_version(
+                &scene.rings[0],
+                super::PeerId(0),
+                OWNER.endpoint,
+                &sealed,
+                super::Direction::ClientToOwner,
+                3,
+            );
+            scene.nets[0].borrow_mut().inject(1, &other);
+        }),
         (Some(DropReason::Malformed), |scene| {
             let get = scene.get(0, request(0, 1), 1);
             scene.inject_edited(0, &get, &[], |encoded| encoded[0] ^= 1);
@@ -762,14 +861,6 @@ fn each_dropped_datagram_counts_once_under_its_reason() {
         (Some(DropReason::Kind), |scene| {
             let ack = scene.frame(0, Kind::PutAck, request(0, 1), 1, |_| {});
             scene.inject(0, &ack);
-        }),
-        (Some(DropReason::Body), |scene| {
-            let object = payload(3000, 7);
-            let (header, body) = scene.fragment(request(0, 1), 9, &object, 0);
-            scene.inject_edited(1, &header, &body, |encoded| {
-                encoded[164] ^= 1;
-                super::frame_tests::reseal(encoded);
-            });
         }),
         (Some(DropReason::Declined), |scene| {
             let object = payload(3000, 7);
@@ -800,6 +891,21 @@ fn each_dropped_datagram_counts_once_under_its_reason() {
             assert!(accounted(&twice).is_some(), "{reason:?}: the self-test");
         });
     }
+    // The body crc is checked behind the fragment's claim, so its case runs over a ready upload.
+    scene_with(OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(3000, 7);
+        let (at, serial) = super::put_tests::ready_upload(&mut scene, &object);
+        let (before, after) = examined(&mut scene, |scene| {
+            let (header, body) = scene.fragment(at, serial, &object, 0);
+            scene.inject_edited(1, &header, &body, |encoded| {
+                encoded[164] ^= 1;
+                super::frame_tests::reseal(encoded);
+            });
+        });
+        assert_eq!(moved(&before, &after), [(Some(DropReason::Body), 1)]);
+        assert_eq!(after.received - before.received, 1);
+        assert_eq!(accounted(&after), None);
+    });
 }
 
 /// The session table refuses this CONFIRM: its epoch exceeds peer 0's
@@ -957,16 +1063,18 @@ fn the_first_failed_check_names_the_reason_and_each_group_fragment_counts_once()
         assert_eq!(after.received - before.received, 4);
         assert_eq!(
             moved(&before, &after),
-            [(None, 3), (Some(DropReason::Body), 1)]
+            [
+                (None, 1),
+                (Some(DropReason::Body), 1),
+                (Some(DropReason::Declined), 2)
+            ],
+            "the last fragment passes, the third fails its body, and the first two find their place gone"
         );
         assert_eq!(accounted(&after), None);
     });
     scene_with(OWNER, &[], |mut scene| {
         let (before, after) = examined(&mut scene, |scene| group(scene, request(0, 1), 9));
-        assert_eq!(
-            moved(&before, &after),
-            [(Some(DropReason::Body), 1), (Some(DropReason::Declined), 3)]
-        );
+        assert_eq!(moved(&before, &after), [(Some(DropReason::Declined), 4)]);
         assert_eq!(after.received - before.received, 4);
         let (before, after) = examined(&mut scene, |scene| {
             for index in 0..2 {
@@ -979,4 +1087,31 @@ fn the_first_failed_check_names_the_reason_and_each_group_fragment_counts_once()
         assert_eq!(moved(&before, &after), [(Some(DropReason::Declined), 2)]);
         assert_eq!(accounted(&after), None);
     });
+}
+
+/// The owner's report reads the pool's count of the capture mutex's lost tries on the owner thread at the report.
+/// The pool counts from the storage's initialization, so the report of an owner that starts behind one lost try
+/// reads 1 before the owner lost any, and 2, the pool's own count, once a capture pass's call found the mutex held
+/// again.
+#[test]
+fn the_owner_report_reads_the_pool_s_count_of_lost_capture_tries() {
+    use crate::storage::CaptureError;
+    let storage = storage(8);
+    let lose = || {
+        let refused = storage.with_suffix(|_| storage.capture_side_len(1));
+        assert_eq!(refused, Ok(Err(CaptureError::Unavailable)));
+    };
+    lose();
+    let buffers = arena(8);
+    let receive = pool();
+    let device = Device::new(&storage, &buffers);
+    let owner = maintaining(&storage, device, &receive);
+    let before = owner.report().capture_lost;
+    lose();
+    let pool = storage.pool_report().expect("a live pool").capture_lost;
+    assert_eq!(
+        (before, owner.report().capture_lost, pool),
+        (1, 2, 2),
+        "the report's count at the owner's start and behind its lost try, and the pool's"
+    );
 }

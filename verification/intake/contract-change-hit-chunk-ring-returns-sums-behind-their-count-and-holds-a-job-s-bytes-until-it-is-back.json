@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-hit-chunk-ring-returns-sums-behind-their-count-and-holds-a-job-s-bytes-until-it-is-back",
+  "kind": "contract-change",
+  "changed": "verification/obligations.json gains the record hit-chunk-ring-returns-sums-behind-their-count-and-holds-a-job-s-bytes-until-it-is-back with the Loom module hit_checks_model. The volume can hand the crc32c of a read's chunks to a taker that another thread calls (storage/volume/hit_checks.rs): the owner writes where a command's chunks lie into the job of the read's slot, the taker stores each chunk's sum and then the job's count, and the owner compares the sums with the header's words once the count names the last chunk. A read that ends with a job out keeps its record and its arrived bytes until the job is back or the taker was dropped. A volume that was never asked for a taker folds every chunk in its own turn as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "hit-chunk-ring-returns-sums-behind-their-count-and-holds-a-job-s-bytes-until-it-is-back",
+    "reason": "The record states the orders the ring keeps and names the model's five kernels and its three negative controls, one for each order: the sum ahead of its count, the bytes held while a job is out, and one job a place."
+  }
+}
