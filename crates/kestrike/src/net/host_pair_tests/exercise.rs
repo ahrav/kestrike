@@ -219,7 +219,9 @@
 //! probe does not show that a default build binds nothing. The case then runs the lab build's `start`
 //! with the bind command, prints that word's report of a bind at status 0 as
 //! `observe: bind status=0 line=...` and its readiness line, `owner supervised and serving`, serves its
-//! time, runs `stop`, and releases the binding with the bind program's `--release --state-dir`; once the
+//! time, runs `stop`, and releases the binding with the bind program's `--release --state-dir` and
+//! `--volume`, which names the volume of the readiness line: the tool holds the directory's record to
+//! that volume ahead of every device lock and refuses a record of another. Once the
 //! tool has ended at status 0 with its verdict `released` and the mappings file is gone it prints
 //! `observe: release status 0 ...`. A refused bind, a release that left its record and a release whose
 //! verdict is another, as where the tool found nothing to release, print no such line. The second case runs no default build; half its time behind its
@@ -274,7 +276,9 @@
 //! one from the `start` on. From its `start` on the volume can be bound and the unit started:
 //! `kestrike-owner stop --config` stops the unit, and
 //! `kestrike-bind --release --state-dir` of the state directory restores the devices its mappings file
-//! records. Under a mark of the running boot that release is refused, and with the unit stopped no
+//! records. Where the transcript holds a readiness line, that release names the line's volume as well,
+//! `--volume V`, as the case's own does, so that it restores a record of that volume and no other.
+//! Under a mark of the running boot that release is refused, and with the unit stopped no
 //! supervisor starts an owner: a start of the supervisor's unit,
 //! `systemctl start kestrike-owner@<i>.service` for the configuration `<i>.conf`, makes the owner's next
 //! start under the mark, which lifts it where its proofs pass, and the unit's stop and the release
@@ -2576,7 +2580,11 @@ fn supervised(beside: Beside) {
     std::thread::sleep(serve.saturating_sub(since.elapsed()));
     let (status, out) = ran(&binary, &["stop", "--config", &config]);
     assert_eq!(status, Some(0), "stop: {out}");
-    let (status, out) = ran(bind[0], &["--release", "--state-dir", &state]);
+    // The release names the volume of the readiness line, so the bind tool holds its record to it.
+    let volume = (serving.split(' ')).find_map(|word| word.strip_prefix("volume="));
+    let volume = volume.expect("the readiness line names its volume");
+    let release = ["--release", "--state-dir", &state, "--volume", volume];
+    let (status, out) = ran(bind[0], &release);
     assert_eq!(status, Some(0), "the release: {out}");
     assert!(released(&out), "the release's verdict: {out}");
     assert!(absent(), "the release left the mappings file");
