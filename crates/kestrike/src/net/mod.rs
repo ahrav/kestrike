@@ -611,6 +611,8 @@ pub use datagram::{
     DatagramError, Datagrams, FRAME_OVERHEAD, HEADER_LEN, HEADER_TAG_LEN, MAX_DATAGRAM,
     MAX_PACKED_GETS, MAX_PAYLOAD_SLICES, MAX_PEERS, Outgoing, Payload, PeerId, Received,
 };
+#[cfg(test)]
+pub(crate) use fetch::GAP_WAIT_US;
 pub use fetch::{
     Ask, Decider, FIRST_SEND_BUCKETS, Fetch, FetchConfig, FetchCore, FetchCoreError,
     FetchLadderError, FetchLimits, FetchPressure, FetchReport, FragmentLease, Outcome,
