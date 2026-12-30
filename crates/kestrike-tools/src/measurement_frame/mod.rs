@@ -68,11 +68,12 @@
 //! a new version behind that log's entries. With `--base REV`, each kind's list in the log
 //! committed at REV must be the start of the current list of that kind; `check` exits 2 where REV
 //! names no commit, or where the log Git finds at REV is no readable blob, passes the blob limit,
-//! is no JSON or lacks a list for a kind, and skips the prefix check where Git answers that the
-//! commit REV resolves to holds no log. The log is read at the commit that REV first resolved to,
-//! so a branch or a tag that moves or goes while `check` runs changes nothing of the comparison,
-//! and a Git that fails at either lookup, with another end than its answer, ends `check` with
-//! exit 2 and no comparison skipped.
+//! is no JSON or lacks a list for a kind, and skips the prefix check where Git's listing of the
+//! commit REV resolves to holds no entry at the log's path. The log is read at the commit that REV
+//! first resolved to, so a branch or a tag that moves or goes while `check` runs changes nothing
+//! of the comparison. A Git that fails at the lookup, at the listing or at a read of the blob,
+//! with another end than its answer, ends `check` with exit 2 and no comparison skipped: a tree
+//! that Git cannot read on the way to the log is such a failure, and no base without a log.
 //!
 //! A producer source, and a campaign source that names a path and a symbol, must resolve to a
 //! declaration in the repository. For a Rust file, `crates/source-anchors` lists its items, named

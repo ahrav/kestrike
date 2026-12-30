@@ -12,8 +12,8 @@ use crate::hit_gate::Kind;
 use crate::hit_gate::test_support::top;
 use crate::measurement_frame::test_support::shell_word;
 use crate::measurement_frame::tracked_tree::{
-    annotated, answer, commit, environ, git, isolated, output, refused, repository, repository_in,
-    sources, starts,
+    annotated, answer, commit, environ, fed, git, isolated, output, refused, repository,
+    repository_in, sources, starts, unread,
 };
 use crate::paths::tests::Scratch;
 use crate::restart::{Start, started_again};
@@ -503,7 +503,7 @@ fn git_show_starts_five_reads_in_order_and_reads_no_blob_past_its_limit() {
         logged(&log),
         [
             format!("{prefix} rev-parse --verify --quiet --end-of-options HEAD^{{commit}}"),
-            format!("{prefix} rev-parse --verify --quiet --end-of-options {resolved}:ten"),
+            format!("{prefix} ls-tree -z --full-tree {resolved} -- :(literal)ten"),
             format!("{prefix} cat-file -t {id}"),
             format!("{prefix} cat-file -s {id}"),
             format!("{prefix} cat-file blob {id}"),
@@ -566,10 +566,10 @@ fn each_answer_git_gives_a_read_of_a_blob_has_its_own_outcome() {
             ),
         ),
         (
-            "*\":file\") printf '\\377\\n'; exit 0;;",
+            "*\"ls-tree\"*) printf '\\377\\n'; exit 0;;",
             (
                 Kind::Fault,
-                "the object id of file at HEAD is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0",
+                "the entry of file at HEAD is no one record of a full object id: '\u{fffd}\\n'",
             ),
         ),
     ] {
@@ -678,7 +678,7 @@ fn a_size_int_reads_is_compared_with_the_limit_and_one_it_refuses_is_a_fault() {
             10,
             Err((
                 Kind::Fault,
-                "ten at HEAD holds 10 bytes where Git gave its size as -5".to_owned(),
+                "the size of ten at HEAD is negative: '-5\\n'".to_owned(),
             )),
         ),
         (
@@ -722,7 +722,7 @@ fn a_size_int_reads_is_compared_with_the_limit_and_one_it_refuses_is_a_fault() {
             .any(|start| start.contains("cat-file blob"));
         assert_eq!(
             blob_read,
-            !size.starts_with("+11") && size != "1__0" && size.is_ascii(),
+            !size.starts_with("+11") && size != "1__0" && size != "-5" && size.is_ascii(),
             "{size}"
         );
     }
@@ -1505,7 +1505,7 @@ fn held_show_reads_at_a_commit_s_own_id_alone_and_the_base_log_at_every_name() {
         logged(&log),
         [
             ids.lookup(&ids.second),
-            format!("{prefix} rev-parse --verify --quiet --end-of-options {second}:{path}"),
+            format!("{prefix} ls-tree -z --full-tree {second} -- :(literal){path}"),
             format!("{prefix} cat-file -t {blob}"),
             format!("{prefix} cat-file -s {blob}"),
             format!("{prefix} cat-file blob {blob}"),
@@ -1517,7 +1517,7 @@ fn held_show_reads_at_a_commit_s_own_id_alone_and_the_base_log_at_every_name() {
         logged(&log),
         [
             ids.lookup(&ids.second),
-            format!("{prefix} rev-parse --verify --quiet --end-of-options {second}:{lacking}"),
+            format!("{prefix} ls-tree -z --full-tree {second} -- :(literal){lacking}"),
         ]
     );
     assert_eq!(
@@ -1578,7 +1578,7 @@ fn git_show_reads_the_path_of_the_commit_it_first_resolved() {
         [
             ids.lookup("side"),
             format!(
-                "{} rev-parse --verify --quiet --end-of-options {}:{path}",
+                "{} ls-tree -z --full-tree {} -- :(literal){path}",
                 ids.prefix(),
                 ids.second
             ),
@@ -1594,13 +1594,14 @@ fn git_show_reads_the_path_of_the_commit_it_first_resolved() {
 }
 
 /// A lookup reads Git's answer and not its failure: exit 0 is an answer, exit 1 the negative
-/// answer, and any other end a fault that carries Git's status and its standard error. At the
-/// commit lookup and at the path lookup in turn, the stand-in ends with 128 and is ended by a
-/// signal: `git_show`, `prior_log`, `own_commit` and `held_show` each return that fault. With exit
-/// 1 at the commit lookup each read refuses the revision as naming no commit, and with exit 1 at
-/// the path lookup the blob reads return `Ok(None)`. That rejects a reader that takes every failed
-/// end as a commit or a path that is absent, under which a failing Git writes a reason into a
-/// receipt and lets `check --base` skip its comparison.
+/// answer, and any other end a fault that carries Git's status and its standard error. The
+/// listing of a path's entry has one answer, exit 0. At the commit lookup and at the listing in
+/// turn, the stand-in ends with 128 and is ended by a signal: `git_show`, `prior_log`,
+/// `own_commit` and `held_show` each return that fault. With exit 1 at the commit lookup each
+/// read refuses the revision as naming no commit. With exit 1 at the listing the blob reads
+/// return the fault, and an empty listing at exit 0 is the path the commit lacks, `Ok(None)`.
+/// That rejects a reader that takes every failed end as a commit or a path that is absent, under
+/// which a failing Git writes a reason into a receipt and lets `check --base` skip its comparison.
 #[test]
 fn a_lookup_reads_git_s_answer_and_any_other_end_is_a_fault() {
     let ids = Tagged::new("failed-lookup");
@@ -1624,10 +1625,10 @@ fn a_lookup_reads_git_s_answer_and_any_other_end_is_a_fault() {
         assert_eq!(refused(own_commit(&reader, &second)), fault, "{end}");
         assert_eq!(refused(held_show(&reader, &second, &path)), fault, "{end}");
         let bin = Scratch::new("failed-path-bin");
-        let (reader, _) = ids.watched(&bin, &format!("*\":{path}\") {end};;"));
+        let (reader, _) = ids.watched(&bin, &format!("*\"ls-tree\"*) {end};;"));
         let fault = (
             Kind::Fault,
-            format!("git rev-parse of '{at_path}' exited {status}"),
+            format!("git ls-tree of '{at_path}' exited {status}"),
         );
         assert_eq!(refused(git_show(&reader, &second, &path)), fault, "{end}");
         assert_eq!(refused(prior_log(&reader, &second)), fault, "{end}");
@@ -1644,11 +1645,327 @@ fn a_lookup_reads_git_s_answer_and_any_other_end_is_a_fault() {
     assert_eq!(refused(prior_log(&reader, &second)), unnamed);
     assert_eq!(refused(own_commit(&reader, &second)), unnamed);
     assert_eq!(refused(held_show(&reader, &second, &path)), unnamed);
+    let bin = Scratch::new("failed-listing-bin");
+    let (reader, _) = ids.watched(&bin, "*\"ls-tree\"*) exit 1;;");
+    let fault = (
+        Kind::Fault,
+        format!("git ls-tree of '{at_path}' exited 1: "),
+    );
+    assert_eq!(refused(git_show(&reader, &second, &path)), fault);
+    assert_eq!(refused(prior_log(&reader, &second)), fault);
+    assert_eq!(refused(held_show(&reader, &second, &path)), fault);
     let bin = Scratch::new("negative-path-bin");
-    let (reader, _) = ids.watched(&bin, &format!("*\":{path}\") exit 1;;"));
+    let (reader, _) = ids.watched(&bin, "*\"ls-tree\"*) exit 0;;");
     assert_eq!(git_show(&reader, &second, &path), Ok(None));
     assert_eq!(prior_log(&reader, &second), Ok(None));
     assert_eq!(held_show(&reader, &second, &path), Ok(None));
+}
+
+/// A tree that Git cannot read on the way to a path is a fault of the read and no absent path.
+/// The root tree of the first commit names a tree the store lacks as `verification`, and the
+/// second is a commit object whose root tree the store lacks. The fixture's own Git ends its
+/// listing of the log's path with a failure at each, and `prior_log`, `git_show` and `held_show`
+/// return the fault with that status and those words. In the same repository a path a commit
+/// lacks and a path below a file give `Ok(None)`, and the file beside the absent tree reads. That
+/// rejects a reader that takes a failed listing as an absent path, as a quiet lookup of
+/// `<commit>:<path>` reads it with its exit 1: under it a damaged store reads as a base with no
+/// log, and `check --base` skips its comparison.
+#[test]
+fn a_tree_git_cannot_read_on_the_way_to_a_path_is_a_fault_and_no_absent_path() {
+    let scratch = repository("unread-tree", &[("file", b"bytes\n")]);
+    let root = &scratch.0;
+    let whole = Text::from(commit(root, "Hold one file"));
+    let path = Text::from("verification/measurement/revisions.json");
+    let reader = sources(root);
+    let [below, rootless] = unread(root);
+    for id in [&below, &rootless] {
+        let spec = format!(":(literal){path}");
+        let listing = output(
+            root,
+            &environ(),
+            &["ls-tree", "-z", "--full-tree", id, "--", &spec],
+        );
+        assert!(
+            !listing.status.success() && listing.stdout.is_empty(),
+            "Git lists nothing below a tree it cannot read, and fails: {listing:?}"
+        );
+        let fault = (
+            Kind::Fault,
+            format!(
+                "git ls-tree of '{id}:{path}' exited {}: {}",
+                returncode(listing.status),
+                String::from_utf8_lossy(&listing.stderr).trim()
+            ),
+        );
+        let id = Text::from(id.as_str());
+        assert_eq!(refused(prior_log(&reader, &id)), fault);
+        assert_eq!(refused(git_show(&reader, &id, &path)), fault);
+        assert_eq!(refused(held_show(&reader, &id, &path)), fault);
+    }
+    assert_eq!(prior_log(&reader, &whole), Ok(None));
+    assert_eq!(held_show(&reader, &whole, &path), Ok(None));
+    let under = Text::from("file/below");
+    assert_eq!(git_show(&reader, &whole, &under), Ok(None));
+    let beside = Text::from(below.as_str());
+    assert_eq!(
+        held_show(&reader, &beside, &Text::from("kept")),
+        Ok(Some(b"kept\n".to_vec()))
+    );
+}
+
+/// The listing of a path's entry reads Git's answer, and its failure is a fault that names the
+/// revision as the caller wrote it. The stand-in ends the listing with 1, with 128 and by a
+/// signal: `git_show` at `HEAD` returns the fault that names `HEAD` and the path, and the two
+/// starts of the lookup and the listing are the read's only ones. An empty listing at exit 0 is
+/// the path the commit lacks, behind the same two starts. That rejects a reader that takes exit 1
+/// of the listing as the absent path, and one that reads a blob behind a listing that failed.
+#[test]
+fn the_listing_of_an_entry_reads_git_s_answer_and_any_failed_end_is_a_fault() {
+    let ids = Tagged::new("listed-entry");
+    let path = Text::from("verification/measurement/revisions.json");
+    let head = Text::from("HEAD");
+    let two_starts = |log: &Path| {
+        let starts = logged(log);
+        assert_eq!(starts.len(), 2, "{starts:?}");
+        assert_eq!(starts[0], ids.lookup("HEAD"));
+        assert_eq!(
+            starts[1],
+            format!(
+                "{} ls-tree -z --full-tree {} -- :(literal){path}",
+                ids.prefix(),
+                ids.second
+            )
+        );
+    };
+    for (end, status) in [
+        ("exit 1", "1: "),
+        ("echo broken >&2; exit 128", "128: broken"),
+        ("kill -KILL $$", "-9: "),
+    ] {
+        let bin = Scratch::new("listed-entry-bin");
+        let (reader, log) = ids.watched(&bin, &format!("*\"ls-tree\"*) {end};;"));
+        assert_eq!(
+            refused(git_show(&reader, &head, &path)),
+            (
+                Kind::Fault,
+                format!("git ls-tree of 'HEAD:{path}' exited {status}")
+            ),
+            "{end}"
+        );
+        two_starts(&log);
+    }
+    let bin = Scratch::new("listed-entry-bin");
+    let (reader, log) = ids.watched(&bin, "*\"ls-tree\"*) exit 0;;");
+    assert_eq!(git_show(&reader, &head, &path), Ok(None));
+    two_starts(&log);
+}
+
+/// The entry of a path is listed whatever pathspec mode the caller's environment sets. Under
+/// `GIT_LITERAL_PATHSPECS=1` Git reads the magic `:(literal)` as part of the path's name and
+/// lists nothing, at exit 0, for a path that stands: the fixture's own Git shows it. With each
+/// variable of `PATHSPEC_MODES` set alone in the environment of the `Sources`, `prior_log` reads
+/// the log, and the stand-in's record of its own environment at the listing holds none of the
+/// four. That rejects a listing started in the caller's pathspec mode, under which a base with a
+/// log reads as a base with none.
+#[test]
+fn the_entry_is_listed_whatever_pathspec_mode_the_caller_set() {
+    let ids = Tagged::new("pathspec-mode");
+    let root = &ids.scratch.0;
+    let second = Text::from(ids.second.as_str());
+    let spec = ":(literal)verification/measurement/revisions.json";
+    let mut literal = environ();
+    crate::environ::set(&mut literal, "GIT_LITERAL_PATHSPECS", "1".into());
+    let hidden = output(
+        root,
+        &literal,
+        &["ls-tree", "-z", "--full-tree", &ids.second, "--", spec],
+    );
+    assert!(
+        hidden.status.success() && hidden.stdout.is_empty(),
+        "in the literal mode Git lists nothing for the path: {hidden:?}"
+    );
+    for mode in git::PATHSPEC_MODES {
+        let bin = Scratch::new("pathspec-mode-bin");
+        let (log, seen) = (bin.0.join("git.log"), bin.0.join("seen"));
+        let modes = git::PATHSPEC_MODES.map(|name| format!("\"${{{name}-unset}}\""));
+        let answers = format!(
+            "*\"ls-tree\"*) printf '%s %s %s %s\\n' {} > {};;",
+            modes.join(" "),
+            shell_word(&seen)
+        );
+        let mut environ = git_stand_in(&bin.0, &log, &answers);
+        crate::environ::set(&mut environ, mode, "1".into());
+        let reader = Sources::new(root.clone(), root.clone(), environ);
+        assert_eq!(
+            prior_log(&reader, &second),
+            Ok(Some(parsed_log())),
+            "{mode}"
+        );
+        assert_eq!(starts(&seen), ["unset unset unset unset"], "{mode}");
+    }
+}
+
+/// The listing's output is held to one record of the path's entry ahead of any `cat-file`. The
+/// stand-in answers the listing at exit 0 with a name in the id's place, with two records, with
+/// the record of another path and with a record that no NUL ends: each is the fault that shows
+/// the reply, and no `cat-file` starts. The record of a tree and that of a submodule's commit are
+/// the standing refusal, with no `cat-file` start either. That rejects a reader that hands
+/// whatever Git printed to `cat-file` as a name, and one that asks `cat-file` for the kind of a
+/// submodule's commit, which the clone commonly lacks.
+#[test]
+fn a_reply_that_is_no_one_record_of_the_path_s_entry_is_a_fault_ahead_of_any_cat_file() {
+    let scratch = repository("entry-record", &[("file", b"bytes\n")]);
+    commit(&scratch.0, "Hold one file");
+    let id = answer(&scratch.0, &["rev-parse", "HEAD:file"]);
+    let head = Text::from("HEAD");
+    let file = Text::from("file");
+    let read = |printed: &str| {
+        let bin = Scratch::new("entry-record-bin");
+        let log = bin.0.join("git.log");
+        let answers = format!("*\"ls-tree\"*) printf '{printed}'; exit 0;;");
+        let reader = Sources::new(
+            scratch.0.clone(),
+            scratch.0.clone(),
+            git_stand_in(&bin.0, &log, &answers),
+        );
+        let found = refused(git_show(&reader, &head, &file));
+        let starts = logged(&log);
+        assert!(
+            !starts.iter().any(|start| start.contains("cat-file")),
+            "{printed}: {starts:?}"
+        );
+        found
+    };
+    for (printed, shown) in [
+        (
+            "100644 blob HEAD\\tfile\\000".to_owned(),
+            "100644 blob HEAD\\tfile\\x00".to_owned(),
+        ),
+        (
+            format!("100644 blob {id}\\tfile\\000100644 blob {id}\\tfile\\000"),
+            format!("100644 blob {id}\\tfile\\x00100644 blob {id}\\tfile\\x00"),
+        ),
+        (
+            format!("100644 blob {id}\\tother\\000"),
+            format!("100644 blob {id}\\tother\\x00"),
+        ),
+        (
+            format!("100644 blob {id}\\tfile"),
+            format!("100644 blob {id}\\tfile"),
+        ),
+    ] {
+        assert_eq!(
+            read(&printed),
+            (
+                Kind::Fault,
+                format!(
+                    "the entry of file at HEAD is no one record of a full object id: '{shown}'"
+                )
+            )
+        );
+    }
+    for printed in [
+        format!("040000 tree {id}\\tfile\\000"),
+        format!("160000 commit {id}\\tfile\\000"),
+    ] {
+        assert_eq!(
+            read(&printed),
+            (Kind::Refused, "file at HEAD is no readable blob".to_owned())
+        );
+    }
+}
+
+/// Each `cat-file` end is read ahead of its print and of the next start. The stand-in ends the
+/// read of the kind, of the size and of the bytes in turn with 128 and by a signal: each is the
+/// fault with the command, Git's status and its standard error, and the failed start is the
+/// read's last. That rejects a reader that takes each failed end as the entry's refusal, which a
+/// report writes into a receipt as a reason, and one that starts the read of the size before it
+/// has read the status of the kind's.
+#[test]
+fn each_cat_file_end_is_read_ahead_of_its_print_and_of_the_next_start() {
+    let scratch = repository("cat-file-ends", &[("file", b"bytes\n")]);
+    commit(&scratch.0, "Hold one file");
+    let head = Text::from("HEAD");
+    let file = Text::from("file");
+    for (at, command) in ["cat-file -t", "cat-file -s", "cat-file blob"]
+        .into_iter()
+        .enumerate()
+    {
+        for (end, status) in [
+            ("echo broken >&2; exit 128", "128: broken"),
+            ("kill -KILL $$", "-9: "),
+        ] {
+            let bin = Scratch::new("cat-file-ends-bin");
+            let log = bin.0.join("git.log");
+            let answers = format!("*\"{command}\"*) {end};;");
+            let reader = Sources::new(
+                scratch.0.clone(),
+                scratch.0.clone(),
+                git_stand_in(&bin.0, &log, &answers),
+            );
+            assert_eq!(
+                refused(git_show(&reader, &head, &file)),
+                (
+                    Kind::Fault,
+                    format!("git {command} of 'HEAD:file' exited {status}")
+                ),
+                "{command}: {end}"
+            );
+            let starts = logged(&log);
+            assert_eq!(starts.len(), at + 3, "{command}: {starts:?}");
+            assert!(
+                starts[at + 2].contains(command),
+                "the failed start is the last: {starts:?}"
+            );
+        }
+    }
+}
+
+/// The bytes of a blob are held to the id of its entry. The stand-in prints, for the read of the
+/// bytes, other bytes of the same count: the read is the fault that names the id those bytes
+/// have, which the fixture's own Git gives, and the id of the entry. The honest read passes in a
+/// repository of SHA-1 ids and in one of SHA-256 ids, whose entry names an id of 64 digits. That
+/// rejects a reader that holds the bytes to their count alone, and one that takes SHA-1 for every
+/// id.
+#[test]
+fn the_bytes_of_a_blob_are_held_to_the_id_of_its_entry() {
+    let scratch = repository("blob-id", &[("file", b"bytes\n")]);
+    let root = &scratch.0;
+    commit(root, "Hold one file");
+    let head = Text::from("HEAD");
+    let file = Text::from("file");
+    let entry = answer(root, &["rev-parse", "HEAD:file"]);
+    let other = fed(root, &["hash-object", "--stdin"], b"other\n");
+    assert_ne!(entry, other);
+    let bin = Scratch::new("blob-id-bin");
+    let log = bin.0.join("git.log");
+    let answers = "*\"cat-file blob\"*) printf 'other\\n'; exit 0;;";
+    let reader = Sources::new(
+        root.clone(),
+        root.clone(),
+        git_stand_in(&bin.0, &log, answers),
+    );
+    assert_eq!(
+        refused(git_show(&reader, &head, &file)),
+        (
+            Kind::Fault,
+            format!("file at HEAD holds the bytes of blob {other} where its entry names {entry}")
+        )
+    );
+    assert_eq!(
+        git_show(&sources(root), &head, &file),
+        Ok(Some(b"bytes\n".to_vec()))
+    );
+    let mut wide = environ();
+    crate::environ::set(&mut wide, "GIT_DEFAULT_HASH", "sha256".into());
+    let scratch = repository_in("blob-id-wide", &[("file", b"bytes\n")], &wide);
+    let root = &scratch.0;
+    commit(root, "Hold one file");
+    assert_eq!(answer(root, &["rev-parse", "HEAD:file"]).len(), 64);
+    assert_eq!(
+        git_show(&sources(root), &head, &file),
+        Ok(Some(b"bytes\n".to_vec()))
+    );
 }
 
 /// Each Git child of the frame reads the repository Git finds from the root of its `Sources`,

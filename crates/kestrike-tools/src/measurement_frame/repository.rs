@@ -11,6 +11,9 @@ use std::process::Output;
 use std::sync::Arc;
 use std::time::Duration;
 
+use sha1::Sha1;
+use sha2::Sha256;
+
 use super::child::{Ended, command_within, startable};
 use super::lister::Listed;
 use super::vocabulary::{KINDS, RECORDS_PATH};
@@ -19,6 +22,7 @@ use crate::git;
 use crate::hit_gate::{self, READ_LIMIT, Refusal};
 use crate::json::{Integer, Value};
 use crate::python::{int, returncode};
+use crate::red_green::tree::blob_id;
 use crate::text::{Text, text};
 use crate::tools::no_python::STORED;
 
@@ -26,6 +30,9 @@ use crate::tools::no_python::STORED;
 pub type Tracked = BTreeMap<Text, BTreeSet<Text>>;
 
 const LIMIT: Duration = Duration::from_secs(600);
+
+/// The pathspec magic that makes Git read the path behind it as a name.
+const LITERAL: &str = ":(literal)";
 
 /// `Sources` configures reads from one checkout: the root Git lists and reads, the build directory
 /// where Cargo and the lister start, the environment of each child, the Cargo command, the timeout
@@ -119,12 +126,21 @@ impl Sources {
 }
 
 /// `git_show` returns the bytes of the blob at `path` in the tree of the commit that `revision`
-/// resolves to, or `Ok(None)` where that commit holds no such path. It makes two lookups, each with
-/// `--end-of-options` so Git treats a leading `-` as part of the name: `<revision>^{commit}`, and
-/// then `<commit>:<path>` through the id the first lookup printed. The frame so reads Git's answer
-/// and not its failure, and it reads the path of the commit it first resolved: a name that moves
-/// or goes between the two starts changes nothing of the read. Refusals and faults name `revision`
-/// as the caller gave it.
+/// resolves to, or `Ok(None)` where that commit holds no such path. It asks Git for
+/// `<revision>^{commit}`, with `--end-of-options` so Git treats a leading `-` as part of the name,
+/// and then lists the entry of `path` in the tree of the commit that lookup printed, with
+/// `ls-tree -z --full-tree <commit> -- :(literal)<path>`. An empty listing at exit 0 is the absent
+/// path. A listing that ends in any other way is a fault: Git lists nothing, at exit 1, below a
+/// tree it cannot read, so a failed listing shows nothing about the path. The frame so reads Git's
+/// answer and not its failure, and it reads the path of the commit it first resolved: a name that
+/// moves or goes between the starts changes nothing of the read. The listing starts without the
+/// variables of [`git::PATHSPEC_MODES`], under which Git reads the magic `:(literal)` as part of
+/// the path's name and lists nothing for a path that stands.
+///
+/// The listing's output is held to one record of a mode, a kind, a full object id and `path`. The
+/// blob is then read by that id with `cat-file -t`, `-s` and `blob`, each status read before its
+/// output and before the next start, and its bytes are held to the size Git gave and to the id.
+/// Refusals and faults name `revision` as the caller gave it.
 ///
 /// The names `git_show` is held to are a commit's id, a branch, `HEAD`, and a tag's name or id
 /// where the tag ends at a commit, to which Git peels it. [`held_show`] is the read that holds
@@ -134,14 +150,21 @@ impl Sources {
 ///
 /// Refusals: `revision '<revision>' names no commit of this repository` for an empty `revision`,
 /// ahead of any start of Git, for one whose lookup Git answers with exit 1, and for one whose
-/// lookup prints anything but one full object id; and, for the blob, an entry that is no readable
-/// blob, a blob past the limit of `sources`, and a blob Git cannot print.
+/// lookup prints anything but one full object id; and, for the blob, `<path> at <revision> is no
+/// readable blob` for an entry of another kind than a blob, as a tree and a submodule's commit
+/// are, for a `cat-file -t` that exits 1 or prints another kind, and for a `cat-file -s` that
+/// exits 1; a blob past the limit of `sources`; and `<path> at <revision> cannot be read` for a
+/// `cat-file blob` that exits 1.
 ///
-/// Faults: a lookup that ends in any other way than exit 0 or exit 1, a signal among them, with
-/// Git's status and its standard error; a Git that does not start; an environment of `sources`
+/// Faults: a lookup that ends in any other way than exit 0 or exit 1, a listing that ends in any
+/// other way than exit 0, and a `cat-file` start that ends in any other way than exit 0 or exit
+/// 1, a signal among them, each with the command, `<revision>:<path>` or the lookup, Git's status
+/// and its standard error; a Git that does not start; an environment of `sources`
 /// that holds a name Git cannot be given; a `revision` that cannot be encoded as an argument and,
-/// behind the first lookup, a `path` that cannot; an object id of the path that is no UTF-8; a
-/// size that is no decimal number; and a blob whose bytes differ in count from the size Git gave.
+/// behind the first lookup, a `path` that cannot; a listing that is not one record of a mode, a
+/// kind, a full object id and `path`, ended by a NUL; a size that is no decimal number or is
+/// negative; and a blob whose bytes differ in count from the size Git gave, or are the bytes of
+/// another blob than the entry names.
 pub fn git_show(
     sources: &Sources,
     revision: &Text,
@@ -189,9 +212,13 @@ pub fn own_commit(sources: &Sources, id: &Text) -> Result<(), Refusal> {
 /// `held_show` is the read of a blob at a campaign's `revision.commit`: [`own_commit`] for
 /// `revision`, and then the blob at `path` in that commit's tree as [`git_show`] reads it,
 /// `Ok(None)` where the commit holds no such path. The lookup of `<revision>^{commit}` is made
-/// once, by [`own_commit`]. Git starts five times for a read that returns a blob, four for an
-/// entry that is no readable blob or a blob past the limit, twice for a path the commit lacks,
-/// once for a nonempty `revision` that [`own_commit`] refuses, and not at all for an empty one.
+/// once, by [`own_commit`]. Git starts five times for a read that returns a blob (the lookup, the
+/// listing and the three `cat-file` starts) and for bytes that differ from the size or the id;
+/// four times for a blob past the limit and for a size that is negative or no number; three times
+/// for an entry that `cat-file -t` does not read as a blob; twice for a path the commit lacks, for
+/// an entry of another kind than a blob, for a listing off its form and for a listing that fails;
+/// once for a nonempty `revision` that [`own_commit`] refuses; and not at all for an empty one. A
+/// start that ends as a fault is the read's last.
 ///
 /// # Errors
 ///
@@ -216,34 +243,42 @@ fn unnamed(revision: &Text) -> Refusal {
 
 /// `parsed` is Git's answer to `rev-parse --verify --quiet --end-of-options <lookup>`, for which
 /// Git takes exactly one name: what Git prints, without the white space at both ends, for exit 0,
-/// and `None` for exit 1, Git's negative answer. `named` is the lookup as the caller of the read
-/// wrote it, which the faults show.
+/// and `None` for exit 1, Git's negative answer. `lookup` is encoded once, and the faults show it
+/// as the caller of the read wrote it.
 ///
 /// # Errors
 ///
-/// A `named` that cannot be encoded as an argument is a fault ahead of any start. Any end of Git
+/// A `lookup` that cannot be encoded as an argument is a fault ahead of any start. Any end of Git
 /// other than exit 0 and exit 1, a signal among them, is a fault that carries Git's status and its
-/// standard error, so a failing Git reads neither as an absent commit nor as an absent path.
-fn parsed(sources: &Sources, lookup: &Text, named: &Text) -> Result<Option<Vec<u8>>, Refusal> {
-    argument(named)?;
-    let lookup = argument(lookup)?;
+/// standard error, so a failing Git does not read as an absent commit.
+fn parsed(sources: &Sources, lookup: &Text) -> Result<Option<Vec<u8>>, Refusal> {
+    let name = argument(lookup)?;
     let done = shown(
         sources,
         &["rev-parse", "--verify", "--quiet", "--end-of-options"],
-        &lookup,
+        &[name.as_os_str()],
     )?;
     match done.status.code() {
         Some(0) => Ok(Some(stripped(&done.stdout).to_vec())),
         Some(1) => Ok(None),
-        _ => Err(Refusal::fault(text!(
-            "git rev-parse of ",
-            named.repr(),
-            " exited ",
-            returncode(done.status),
-            ": ",
-            lossy(&done.stderr).strip()
-        ))),
+        _ => Err(failed("rev-parse", lookup, &done)),
     }
+}
+
+/// `failed` is the fault of a Git child that ended in another way than the ends its caller reads
+/// as answers: the command's words, `named`, which is the lookup or `<revision>:<path>` as the
+/// caller of the read wrote it, Git's status, a signal's number negated, and Git's standard error.
+fn failed(command: &str, named: &Text, done: &Output) -> Refusal {
+    Refusal::fault(text!(
+        "git ",
+        command,
+        " of ",
+        named.repr(),
+        " exited ",
+        returncode(done.status),
+        ": ",
+        lossy(&done.stderr).strip()
+    ))
 }
 
 /// `resolved` returns the id of the commit that `revision` resolves to, as Git prints it for
@@ -253,8 +288,7 @@ fn resolved(sources: &Sources, revision: &Text) -> Result<Option<Text>, Refusal>
     if revision.is_empty() {
         return Ok(None);
     }
-    let lookup = text!(revision, "^{commit}");
-    let reply = parsed(sources, &lookup, &lookup)?;
+    let reply = parsed(sources, &text!(revision, "^{commit}"))?;
     Ok(reply
         .as_deref()
         .and_then(|reply| std::str::from_utf8(reply).ok())
@@ -264,57 +298,126 @@ fn resolved(sources: &Sources, revision: &Text) -> Result<Option<Text>, Refusal>
 
 /// `blob_at` reads the blob at `path` in the tree of `commit`, the id its caller resolved, and
 /// names `revision`, the caller's own name of that commit, in its refusals and faults. It returns
-/// `Ok(None)` where Git answers that the commit holds no such path.
+/// `Ok(None)` where Git's listing of the commit's tree holds no entry at `path`. `path` is encoded
+/// once, as the listing's pathspec behind [`LITERAL`], and the listing starts in the environment
+/// of [`unredirected`] without the variables of [`git::PATHSPEC_MODES`]. [`git_show`] states the
+/// refusals and the faults.
 fn blob_at(
     sources: &Sources,
     commit: &Text,
     revision: &Text,
     path: &Text,
 ) -> Result<Option<Vec<u8>>, Refusal> {
-    let lookup = text!(commit, ":", path);
-    let Some(entry) = parsed(sources, &lookup, &text!(revision, ":", path))? else {
-        return Ok(None);
+    let named = text!(revision, ":", path);
+    let commit = argument(commit)?;
+    let Some(asked) = path.to_os() else {
+        return Err(unencodable(&named));
     };
-    let blob = String::from_utf8(entry).map_err(|error| {
-        Refusal::fault(text!(
-            "the object id of ",
+    let mut spec = OsString::from(LITERAL);
+    spec.push(&asked);
+    let listing = started(
+        sources,
+        &git::without_pathspec_modes(unredirected(sources)),
+        &["ls-tree", "-z", "--full-tree"],
+        &[commit.as_os_str(), OsStr::new("--"), spec.as_os_str()],
+    )?;
+    if listing.status.code() != Some(0) {
+        return Err(failed("ls-tree", &named, &listing));
+    }
+    if listing.stdout.is_empty() {
+        return Ok(None);
+    }
+    let Some((kind, id)) = record(&listing.stdout, asked.as_bytes()) else {
+        return Err(Refusal::fault(text!(
+            "the entry of ",
             path,
             " at ",
             revision,
-            " is not UTF-8: ",
-            error.utf8_error().to_string()
-        ))
-    })?;
-    let blob = argument(&Text::from(blob).strip())?;
+            " is no one record of a full object id: ",
+            lossy(&listing.stdout).repr()
+        )));
+    };
     let at = |tail: &str| Refusal::refused(text!(path, " at ", revision, tail));
-    let kind = shown(sources, &["cat-file", "-t"], &blob)?;
-    let sized = shown(sources, &["cat-file", "-s"], &blob)?;
-    if !kind.status.success() || stripped(&kind.stdout) != b"blob" || !sized.status.success() {
+    if kind != "blob" {
         return Err(at(" is no readable blob"));
     }
-    let Some(size) = blob_size(&sized.stdout) else {
-        return Err(Refusal::fault(text!(
+    let blob = OsStr::new(id);
+    let kind = shown(sources, &["cat-file", "-t"], &[blob])?;
+    match kind.status.code() {
+        Some(0) if stripped(&kind.stdout) == b"blob" => {}
+        Some(0 | 1) => return Err(at(" is no readable blob")),
+        _ => return Err(failed("cat-file -t", &named, &kind)),
+    }
+    let sized = shown(sources, &["cat-file", "-s"], &[blob])?;
+    match sized.status.code() {
+        Some(0) => {}
+        Some(1) => return Err(at(" is no readable blob")),
+        _ => return Err(failed("cat-file -s", &named, &sized)),
+    }
+    let size_fault = |tail: &str| {
+        Refusal::fault(text!(
             "the size of ",
             path,
             " at ",
             revision,
-            " is no decimal number: ",
+            tail,
             lossy(&sized.stdout).repr()
-        )));
+        ))
     };
+    let Some(size) = blob_size(&sized.stdout) else {
+        return Err(size_fault(" is no decimal number: "));
+    };
+    if size < Integer::from(0_u64) {
+        return Err(size_fault(" is negative: "));
+    }
     if size > Integer::from(sources.blob_limit) {
         return Err(at(&format!(" exceeds {} bytes", sources.blob_limit)));
     }
-    let read = shown(sources, &["cat-file", "blob"], &blob)?;
-    if !read.status.success() {
-        return Err(at(" cannot be read"));
+    let read = shown(sources, &["cat-file", "blob"], &[blob])?;
+    match read.status.code() {
+        Some(0) => {}
+        Some(1) => return Err(at(" cannot be read")),
+        _ => return Err(failed("cat-file blob", &named, &read)),
     }
     let held = Integer::from(read.stdout.len());
     if held != size {
         let tail = format!(" holds {held} bytes where Git gave its size as {size}");
         return Err(Refusal::fault(text!(path, " at ", revision, tail)));
     }
+    // A full object id of 64 digits is a SHA-256 id, and one of 40 digits a SHA-1 id.
+    let stored = if id.len() == 64 {
+        blob_id::<Sha256>(&read.stdout)
+    } else {
+        blob_id::<Sha1>(&read.stdout)
+    };
+    if stored != id {
+        let tail = format!(" holds the bytes of blob {stored} where its entry names {id}");
+        return Err(Refusal::fault(text!(path, " at ", revision, tail)));
+    }
     Ok(Some(read.stdout))
+}
+
+/// `record` reads `listing`, the output of `git ls-tree -z` for one path, as one record: a mode
+/// of ASCII digits, a kind of ASCII lowercase letters and a full object id, with one space
+/// between them, a tab, `path` byte for byte and one NUL, the listing's last byte. It returns the
+/// kind and the id, or `None` for a listing of any other form, as a second record behind the
+/// first gives, whose bytes then stand in the path's place.
+fn record<'l>(listing: &'l [u8], path: &[u8]) -> Option<(&'l str, &'l str)> {
+    let record = listing.strip_suffix(b"\0")?;
+    let tab = record.iter().position(|&byte| byte == b'\t')?;
+    let (fields, name) = (&record[..tab], &record[tab + 1..]);
+    if name != path {
+        return None;
+    }
+    let mut fields = std::str::from_utf8(fields).ok()?.split(' ');
+    let (mode, kind, id) = (fields.next()?, fields.next()?, fields.next()?);
+    let formed = fields.next().is_none()
+        && !mode.is_empty()
+        && mode.bytes().all(|byte| byte.is_ascii_digit())
+        && !kind.is_empty()
+        && kind.bytes().all(|byte| byte.is_ascii_lowercase())
+        && git::is_object_id(id);
+    formed.then_some((kind, id))
 }
 
 /// `prior_log` returns `Ok(None)` where [`git_show`] gives `Ok(None)` for the log's path at `base`.
@@ -474,30 +577,44 @@ fn unredirected(sources: &Sources) -> Environ {
 }
 
 /// `shown` starts `git --no-replace-objects -c core.useReplaceRefs=false -C <root> <args> <last>`
-/// in the environment of [`unredirected`], to which [`git::output`] adds
-/// `GIT_NO_REPLACE_OBJECTS=1`, so Git reads each object as the repository stores it. From Git 2.42
-/// on the flag holds that whatever the configuration sets; [`STORED`] overrides a repository's
-/// `core.useReplaceRefs=true` on an earlier Git as well.
-fn shown(sources: &Sources, args: &[&str], last: &OsStr) -> Result<Output, Refusal> {
+/// in the environment of [`unredirected`], as [`started`] starts it.
+fn shown(sources: &Sources, args: &[&str], last: &[&OsStr]) -> Result<Output, Refusal> {
+    started(sources, &unredirected(sources), args, last)
+}
+
+/// `started` starts `git --no-replace-objects -c core.useReplaceRefs=false -C <root> <args> <last>`
+/// in `environ`, to which [`git::output`] adds `GIT_NO_REPLACE_OBJECTS=1`, so Git reads each
+/// object as the repository stores it. From Git 2.42 on the flag holds that whatever the
+/// configuration sets; [`STORED`] overrides a repository's `core.useReplaceRefs=true` on an
+/// earlier Git as well. The names of the environment of `sources` are checked ahead of the start.
+fn started(
+    sources: &Sources,
+    environ: &Environ,
+    args: &[&str],
+    last: &[&OsStr],
+) -> Result<Output, Refusal> {
     let mut full = vec![OsStr::new("--no-replace-objects")];
     full.extend(STORED.iter().map(OsStr::new));
     full.extend([OsStr::new("-C"), sources.root.as_os_str()]);
     full.extend(args.iter().map(OsStr::new));
-    full.push(last);
+    full.extend(last.iter().copied());
     environ::check(&sources.environ)
         .map_err(|error| Refusal::fault(text!("git: ", error.to_string())))?;
-    git::output(&unredirected(sources), &full)
-        .map_err(|error| Refusal::fault(Text::from(error.to_string())))
+    git::output(environ, &full).map_err(|error| Refusal::fault(Text::from(error.to_string())))
 }
 
 fn argument(text: &Text) -> Result<OsString, Refusal> {
-    text.to_os().ok_or_else(|| {
-        Refusal::fault(text!(
-            "the argument ",
-            text.repr(),
-            " cannot be encoded for git"
-        ))
-    })
+    text.to_os().ok_or_else(|| unencodable(text))
+}
+
+/// `unencodable` is the fault of a text that cannot be given to Git as an argument, which shows
+/// `text`.
+fn unencodable(text: &Text) -> Refusal {
+    Refusal::fault(text!(
+        "the argument ",
+        text.repr(),
+        " cannot be encoded for git"
+    ))
 }
 
 /// `blob_size` reads Git's reply to `cat-file -s` as a decimal number in ASCII. `int` strips white

@@ -109,6 +109,63 @@ fn ran(root: &Path, environ: &Environ, args: &[&str]) -> Output {
     output
 }
 
+/// `fed` is what Git prints for `args` in `root` with `input` as its standard input, without the
+/// white space at its ends.
+pub(crate) fn fed(root: &Path, args: &[&str], input: &[u8]) -> String {
+    use std::io::Write;
+    let mut child = crate::git::spawned(&environ(), "git", |git| {
+        git.arg("-C")
+            .arg(root)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    })
+    .expect("git starts");
+    let mut input_pipe = child.stdin.take().expect("the input is a pipe");
+    input_pipe.write_all(input).expect("the input is written");
+    drop(input_pipe);
+    let output = child.wait_with_output().expect("git ends");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("Git's answer is UTF-8")
+        .trim()
+        .to_owned()
+}
+
+/// `unread` makes two commits in `root`, a repository of SHA-1 ids, below which Git cannot read a
+/// tree, and returns their ids. The root tree of the first names a tree the store lacks as
+/// `verification`, beside the file `kept` with the bytes `kept` and a line feed. The second is a
+/// commit object whose root tree the store lacks. `mktree --missing` and `hash-object -w` add
+/// objects to the store and take none from it.
+pub(crate) fn unread(root: &Path) -> [String; 2] {
+    let kept = fed(root, &["hash-object", "-w", "--stdin"], b"kept\n");
+    let entries = format!(
+        "040000 tree {}\tverification\n100644 blob {kept}\tkept\n",
+        "1".repeat(40)
+    );
+    let tree = fed(root, &["mktree", "--missing"], entries.as_bytes());
+    let identity = ["-c", "user.name=case", "-c", "user.email=case@example.com"];
+    let made = ["commit-tree", "-m", "Name an absent tree", &tree];
+    let below = answer(root, &[&identity[..], &made[..]].concat());
+    let body = format!(
+        "tree {}\nauthor case <case@example.com> 946684800 +0000\n\
+         committer case <case@example.com> 946684800 +0000\n\nName an absent root tree\n",
+        "2".repeat(40)
+    );
+    let rootless = fed(
+        root,
+        &["hash-object", "-t", "commit", "-w", "--stdin"],
+        body.as_bytes(),
+    );
+    [below, rootless]
+}
+
 pub(crate) fn tracked_tree(root: &Path) {
     planted(root, &environ());
 }

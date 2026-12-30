@@ -788,6 +788,44 @@ fn check_reads_its_base_s_log_at_a_tag_s_id_its_name_a_branch_and_head() {
     }
 }
 
+/// `check --base` ends as a fault at a base below which Git cannot read a tree. The tree's first
+/// commit holds the log; the bases are a commit whose root tree names a tree the store lacks as
+/// `verification` and a commit object whose root tree the store lacks. The fixture's own Git ends
+/// its listing of the log's path with a failure at each, and `check` exits 2 with the refusal
+/// line that holds that status and those words, and prints no open list. That rejects a check
+/// that reads such a base as one with no log and skips its comparison.
+#[test]
+fn check_ends_as_a_fault_at_a_base_whose_tree_git_cannot_read() {
+    use crate::measurement_frame::tracked_tree::{environ, output, unread};
+    let row = row("a base with the log");
+    let tree = tree(&[(LOG, input("log").as_bytes())]);
+    commit(tree.root(), "a base with the log");
+    let mut sources = tree.sources();
+    for base in unread(tree.root()) {
+        let spec = format!(":(literal){LOG}");
+        let listing = output(
+            tree.root(),
+            &environ(),
+            &["ls-tree", "-z", "--full-tree", &base, "--", &spec],
+        );
+        assert!(!listing.status.success(), "{listing:?}");
+        let inputs = Inputs::of(row);
+        let found = ran(&recorded_args(row, &inputs.path(), &base), &mut sources);
+        assert_eq!(
+            found,
+            Ran {
+                exit: 2,
+                out: String::new(),
+                err: format!(
+                    "measurement-frame: refused: git ls-tree of '{base}:{LOG}' exited {}: {}\n",
+                    crate::python::returncode(listing.status),
+                    String::from_utf8_lossy(&listing.stderr).trim()
+                ),
+            }
+        );
+    }
+}
+
 #[test]
 fn the_committed_records_check_and_a_report_writes_no_pass() {
     let log = input("log");
