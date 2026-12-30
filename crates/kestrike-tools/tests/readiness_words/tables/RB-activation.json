@@ -527,7 +527,7 @@
              "const ENTRY_PREFIX: &str = \"budgets.\";": 1,
              "let total = host.total_memory().map_err(BudgetsRefusal::Memory)?;": 1,
              "if summed(&counted, bytes) > u128::from(total) {": 1,
-             "Some(dir) if stands(&dir) => {": 1,
+             "Some(Some(dir)) if !stands(&dir) => None,": 1,
              "const HELD_SUFFIX: &str = \".held\";": 1,
              "table.unlink(OsStr::new(&name))?;": 1,
              "format!(\"the free 2 MiB hugepages across the bring-up: {changes}\")": 1}},
