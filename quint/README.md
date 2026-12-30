@@ -14087,8 +14087,10 @@ H, claims the piece's place, sends the piece, and checks T beside the write.
 Only behind T does the piece count for an acknowledgment and the entry. By
 default the record's first page leaves behind T of every piece as well, and with
 the constant `BESIDE` it leaves in the last piece's command. The model states the
-order that this form needs. The PUT of `crates/kestrike/src/net/put.rs` checks
-each frame whole ahead of its claim, so no byte it sends to a drive is unchecked.
+order that this form needs. The PUT of `crates/kestrike/src/net/put.rs` has this
+form: `claim_place` takes a piece's place behind the check of its header, a piece
+of an upload that lends its packets can go to the drive from there, and
+`settle_place` takes the result of its body's check.
 
 An instance is a drive of three to six pages, an object `OLD` that is on it at
 the start, and one or two uploads that take pages one after the other, two
