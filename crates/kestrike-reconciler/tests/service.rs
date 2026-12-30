@@ -1469,7 +1469,7 @@ mod init {
             version::reads(Family::Receipt),
             version::both(Family::Watermark),
             version::reads(Family::AttachmentEra),
-            "family=Report reads=9-14".to_owned(),
+            "family=Report reads=9-15".to_owned(),
             format!("family=configuration reads={0}-{0}", config::FORMAT),
             "family=directory reads=2-3".to_owned(),
             format!(
