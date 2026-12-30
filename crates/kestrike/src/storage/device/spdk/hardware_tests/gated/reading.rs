@@ -1290,6 +1290,13 @@ pub(crate) fn replay_within(
     // over a byte of the held range: the wrapper ends its arming while such a write is still with a
     // driver. That rule is asked behind the state's and the point's, which keep their own words.
     let ahead = &writes[..landed.unwrap_or(writes.len())];
+    // A write stated ahead of the held one with its completion's line, whole or failed, that covers a byte
+    // of the payload, by the regions the record states. Such a line states a range a driver took.
+    let fed = regions.is_some_and(|((_, payload), _)| {
+        let completed = |write: &&Stated| matches!(write.fate, Fate::Completed(_));
+        let covers = |write: &Stated| write.start + write.len > payload;
+        ahead.iter().filter(completed).any(covers)
+    });
     let mut counted = None;
     if let Some(hold) = &parked {
         let Some((regions, behind)) = regions else {
@@ -1345,6 +1352,8 @@ pub(crate) fn replay_within(
         stood,
         published: counted,
         pointed: regions.is_some_and(|(_, behind)| behind),
+        regions: regions.map(|(edges, _)| edges),
+        fed,
         reach,
         sha256: sha256_of(record),
     })
@@ -2698,6 +2707,14 @@ pub(crate) struct Replay {
     /// for a hold whose `armed` line states `behind`.
     pub(crate) published: Option<u64>,
     pub(crate) pointed: bool,
+    /// The regions the record states its hold was armed by, the first byte of the delta region and the first
+    /// byte of the payload ([`armed_by`]), or `None` for a record that states none.
+    pub(crate) regions: Option<(u64, u64)>,
+    /// Whether a write that the record states ahead of the held one, with a `completed` line, whole or
+    /// failed, covers a byte at or past the payload's first byte, by `regions`. In a record that states no
+    /// hold every write stands ahead. It is false for a record that states no regions, and a payload write
+    /// with no terminal line does not count.
+    pub(crate) fed: bool,
     /// The furthest byte a line of the record states, as the byte behind it, with the number of the first
     /// line that states it: a write's line, a read's line, a hold's line and the line of an arming that
     /// ended with no hold each state a range. `None` for a record with no such line. The wrapper

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 71 |
+| Revision | 73 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. Behind a shard row that reads `RetirementRequested` a release ends otherwise: the row stays as it reads and the release shows in the receipt alone, no replacement advances while the request stands (`assess` and `replacements` in `failover/zone_loop/plan.rs`), and step 3 of [RB-retirement](RB-retirement.md) decides by the receipt's phase, so that behind its exit B the flip raises the shard record to the receipt's generation, the released replacement creates no volume and the shard goes on with the spare as its active volume, and behind neither exit the receipt stays released, counts as one of the zone's `replacements_inflight_max` replacements in flight while the request stands, so that another shard's released replacement at `Open` waits behind it, and goes on only once the request ends. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token a repeat makes another volume under it, and once the receipt records one of the token's volumes, each other volume under the token is a candidate of the orphan cleanup ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For a shard of single reach a volume in state `error` by itself is no loss: the shard keeps it, its row reads `Protected`, or `Initial` at `E = 0`, while its owner's host answers, and `LossUnconfirmed` while it does not, the escalation is recorded, and the page stays with the table of the device guide's step G1. With the evidence of a lost tenure, step L1 watches the replacement on a listed disk, and step L2 lists a disk where none fits. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last three sections cover a loss observed alone, which provisions without an operator, a lost disk that one host reaches, and an exhausted generation. |
@@ -22,7 +22,7 @@ Why the release is IRREVERSIBLE: a released receipt stays unheld for every later
 under the cause it was released for (`failover/loss.rs`, CORRELATED-HOLD), and the replacement's owner activates
 by the fresh path at `E = 0`, a cold start on a new volume. Nothing returns the shard to its retained volume after
 that. One write ends a release: a receipt whose `cause:` reads `owner-lost-unfenced` and that ends, since the
-record's owner fenced page 0, the record names another owner, or the active volume is lost while the loop holds
+record's owner fenced page 0, the record names another owner or a standby over an unfenced page 0, or the active volume is lost while the loop holds
 no release for that cause, is written again with `cause: loss` and `released: false`, and with `held: true` where a release stood on it and the loop reads the active volume lost: a release of an exit never serves the loss behind it
 (`Reconciler::end_exit` and `Reconciler::abandon` in `failover/reconcile.rs`). A volume loss behind it is held on
 its own evidence, and that hold takes a diagnosis and a release of its own: the release of the ended receipt,
@@ -278,7 +278,7 @@ pending receipt step 2 admits, does not wait for it.
 - **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED
 - **Precondition:** step 3 concluded the volume is lost, or, for a receipt whose `cause:` reads
   `owner-lost-unfenced`, step U3 of [RB-route-ownership](RB-route-ownership.md) concluded the release;
-  `{approver}` is not the requester. Where the exit of such a receipt is over, its hold was written either beside the loss of the active volume or while the exit still ran, and the receipt does not say which. The exit is over in three states, each read from the records and none inferred from the owner's name: first, the shard record names another owner than the `cause:` line; second, coverage page 0 holds a session's fence of the record's generation, as step U2 of RB-route-ownership splits its `fence:` line, which a returned owner writes with the attempt counter raised; third, the loop holds no release for that cause, where the loss of the active volume alone ends the exit. Where the present active volume is lost, step 3's conclusion is the precondition, as it is in the third state. Where that volume reads available and the exit is over by the first or the second state, the proof of that state is the precondition. On a shard of shared
+  `{approver}` is not the requester. Where the exit of such a receipt is over, its hold was written either beside the loss of the active volume or while the exit still ran, and the receipt does not say which. The exit is over in three states, each read from the records and none inferred from the owner's name: first, the shard record names another owner than the `cause:` line, or a standby while page 0 reads unfenced; second, coverage page 0 holds a session's fence of the record's generation, as step U2 of RB-route-ownership splits its `fence:` line, which a returned owner writes with the attempt counter raised; third, the loop holds no release for that cause, where the loss of the active volume alone ends the exit. Where the present active volume is lost, step 3's conclusion is the precondition, as it is in the third state. Where that volume reads available and the exit is over by the first or the second state, the proof of that state is the precondition. On a shard of shared
   reach whose row reads `RetirementRequested` on step 1's reads or on their repeat for the Target proof, this
   step releases every held receipt whose request's generation is one above the shard record's, at `Open`, at
   `Issued` and at `Created` alike, once step 3 found the shard's active volume lost and the Target proof holds:
@@ -687,7 +687,9 @@ the lost shard, and every shard of the host is once its heartbeats stop.
   row print both `store` and `volumes` in `complete=`, name in the record and the escalation what the ticks left
   unread, the store's unread shards where `store` is missing and the volume listing where `volumes` is, with the
   share of ticks that print both
-  ([Store reads](../../agents/reconciler.md#store-reads) gives the wait for a share). The row fences nothing, and the
+  ([Store reads](../../agents/reconciler.md#store-reads) gives the wait for a share). Where the ticks print both and
+  `part.volumes.unknown` reads above 0, a volume with no health keeps the zone's view incomplete: name the count, and
+  take the ticket `volume-unjudged` for its cause ([RB-route-device](RB-route-device.md)). The row fences nothing, and the
   owner may still serve from the recorded active volume. Escalate to `{escalation_provider}` with the zone's
   volumes and to `{escalation_owner}` with the rows, and record that the row read unresolved evidence.
   `VolumeImpaired` on a row that left `Replacing`, under a hold
@@ -827,7 +829,9 @@ instance and an instance whose row has left the listing with no mark written giv
 - **Retry or reconcile:** read `volume#<volume id>` ahead of any second edit: a record that names a shard shows that the
   loop took the disk.
 - **Rollback or roll-forward:** where this run added a wrong entry, a later edit of the same run takes that entry out
-  while `volume#<volume id>` still prints `no item:`. Every other entry stays until its volume record reads retired, as
+  while `volume#<volume id>` still prints `no item:`, with the place of that read proved
+  ([reading a store record](README.md#reading-a-store-record)): every table but the zone's own prints the same for a disk
+  that the loop took. Every other entry stays until its volume record reads retired, as
   the edit rules state.
 - **Evidence:** both persons, the size with its source, the disk's reading and serial, both directory versions and the
   row behind the edit.

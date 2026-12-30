@@ -303,6 +303,10 @@ impl Store for ParkShard {
     fn namespace(&self) -> Namespace {
         self.0.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
+    }
 }
 
 fn parked_peer_flip(store: Shared) -> Result<Flip, ReconcileError> {
@@ -490,6 +494,10 @@ impl Store for Moved {
 
     fn namespace(&self) -> Namespace {
         self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
     }
 }
 

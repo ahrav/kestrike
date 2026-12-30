@@ -635,12 +635,12 @@ fn the_step_exits_2_where_the_cell_s_check_handed_over_no_report() {
     assert_eq!(String::from_utf8(printed).unwrap(), PASSED);
 }
 
-/// The gated check's command hands the cell's seams, the step's own connection, the clock and the buffer of
-/// the cell's lines to the composition, once.
+/// The wiring of the gated check's command hands the cell's seams, the step's own connection, the clock and
+/// the buffer of the cell's lines to the composition, once.
 #[test]
 fn the_command_runs_the_cell_s_check_and_the_step_through_one_composition() {
     let source = include_str!("check.rs");
-    let command = &source[source.find("\npub(crate) fn check_command(").unwrap()..];
+    let command = &source[source.find("\npub(crate) fn check_for(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     let call =
         "super::covered::checked(var, caller, seams, remote, instant, &mut clock_us, printed)";

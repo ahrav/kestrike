@@ -1918,7 +1918,7 @@ fn a_record_that_arms_a_hold_states_the_hold_s_regions_behind_its_header() {
 }
 
 /// The gated tenure composes the record once: it begins the record through `recorded`, runs the recorded tenure
-/// through `hold::tenured`, and counts a latched record as a tenure that did not serve.
+/// through `takeover::tenured`, which is `hold::tenured` where no takeover arms it, and counts a latched record as a tenure that did not serve.
 #[test]
 fn the_gated_tenure_runs_recorded_where_it_begins_a_record_and_fails_where_the_record_latched() {
     let source = include_str!("commands.rs");
@@ -1933,7 +1933,7 @@ fn the_gated_tenure_runs_recorded_where_it_begins_a_record_and_fails_where_the_r
     assert!(parked < begun, "{body}");
     let arms = "writes.arm(&sized.layout, park)";
     assert_eq!(source.matches(arms).count(), 1, "the hold's one arming");
-    let ran = at("super::hold::tenured(&mut rig, direct, arming, gated);");
+    let ran = at("takeover::tenured(&mut rig, direct, arming, gated, taking);");
     assert!(begun < ran, "{body}");
     assert!(ran < at("parted && served && !latched"), "{body}");
 }
@@ -5078,4 +5078,110 @@ fn an_invalidation_s_point_holds_the_first_block_that_carries_an_invalidation_s_
         }
     }
     assert_eq!(seen, wanted);
+}
+
+const FIRST_WRITES: &str = "storage::device::spdk::hardware_tests::gated::hold_tests::\
+                            a_gated_owner_s_own_records_find_their_start_s_tenure_record_at_their_first_write";
+
+/// The readers take an entry at the name of a gated owner's gated, instant, successor or returned record, or of its
+/// record of its last status, as an entered tenure of its start, so the tenure record has to stand at the first write
+/// of each. Four owners enter a start through the cell's entry. The first opens cold with an ask laid ahead of it and
+/// writes the gated, instant and status records. The open of the second is refused on a disk of other bytes, and it
+/// writes the status record too. The third restarts behind a takeover over no carried store and writes its successor
+/// record beside the refusal. The fourth is of a volume that another host took over and writes the returned record. An
+/// entry that published the tenure record behind the owner's tenure would leave each of the six with none at its first
+/// write.
+#[test]
+fn a_gated_owner_s_own_records_find_their_start_s_tenure_record_at_their_first_write() {
+    use super::super::cell::binding::OwnerLock;
+    use super::super::cell::commands::{Put, owner_held, put};
+    use super::super::cell::exercise::{record_name, start_record};
+    use super::super::cell::state;
+    use super::commands::Road;
+    use super::instants::{Watch, ask, parked, watching};
+    use super::owner_tests::KEYS;
+    use super::returned::{At, Probe, Return, served_by};
+    use super::successor::{Taking, wall_us};
+    let started = || {
+        // The cell's entry takes the owner lock of the state directory, so the fixture holds another directory's.
+        let (mut setup, mut aside) = (owner_setup(), owner_setup());
+        std::mem::swap(&mut setup.lock, &mut aside.lock);
+        drop(aside);
+        let base = super::commands_tests::based(&setup.state);
+        let start = start_record(&base, 1, "boot", (1_000_000, None, None), true);
+        state::publish(&setup.state, &record_name("start", 1), start.as_bytes()).unwrap();
+        (setup, base)
+    };
+    crate::exact_child::run(FIRST_WRITES, Duration::from_secs(120), || {
+        // The names that each owner wrote, each with whether the tenure record stood at its first write.
+        let first = std::sync::Mutex::new(Vec::<std::collections::BTreeMap<String, bool>>::new());
+        let entering = || first.lock().unwrap().push(Default::default());
+        let noting = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+            let tenured = dir.join(record_name("tenure", 1)).is_file();
+            let mut first = first.lock().unwrap();
+            let own = first.last_mut().unwrap();
+            own.entry(name.to_owned()).or_insert(tenured);
+            drop(first);
+            put(dir, name, bytes, form)
+        };
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let taking = Taking::new(None, Rc::new(wall_us));
+        let (mut ended, mut opens) = (None, Vec::new());
+        for (successor, damaged) in [(None, false), (None, true), (Some(&taking), false)] {
+            let ((mut setup, base), (mut rig, _)) = (started(), rig(&arena));
+            if damaged {
+                rig.media.borrow_mut().fill(0x5a);
+            }
+            entering();
+            let watch = Watch::of(&setup.state, &base, (1, KEYS), None, parked()).unwrap();
+            let watching = watching(watch);
+            assert_eq!(ask(&setup.state, &base, 1), Ok(1));
+            owner_held(&base, 1, None, |lock| {
+                setup.lock = lock.0;
+                let run = Run {
+                    publish: &noting,
+                    successor,
+                    ..Run::of(1)
+                };
+                let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+                opens.push(tenured.open);
+                ended = Some(tenured);
+                false
+            });
+            drop(watching);
+        }
+        let (mut setup, base) = started();
+        entering();
+        let unread = || At {
+            boot_us: None,
+            wall_us: None,
+        };
+        let probe = Probe {
+            byte: shape().bytes,
+            peer: None,
+            patience_us: 1,
+            clock: Rc::new(unread),
+        };
+        let tenure = |road: &mut Return, lock: OwnerLock| {
+            setup.lock = lock.0;
+            drop(road.deposed(Doubled::new(), (&arena, 1), &setup.lock));
+            road.served(ended.as_ref().unwrap(), (true, true), None);
+            (true, None)
+        };
+        let mut put =
+            |dir: &Path, name: &str, bytes: &[u8], form: Put| noting(dir, name, bytes, form);
+        served_by(&base, (1, None), probe, tenure, &mut put);
+        assert_eq!(opens, [Opened::Cold, Opened::Refused, Opened::Refused]);
+        let first = first.into_inner().unwrap();
+        let stood = [
+            (0, "gated"),
+            (0, "instant"),
+            (0, "status"),
+            (1, "status"),
+            (2, "successor"),
+            (3, "returned"),
+        ]
+        .map(|(owner, kind)| first[owner].get(&record_name(kind, 1)).copied());
+        assert_eq!(stood, [Some(true); 6], "{first:?}");
+    });
 }

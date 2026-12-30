@@ -26,14 +26,14 @@ use super::bringup::{
 use super::burst::{Burst, BurstError, BurstRefusal, BurstReport, Link, Port, Unproven};
 use super::dataplane::{
     DataplaneError, SOURCE_PORTS, StartupReport, Stop, Unstopped, allowed_devices, claim, controls,
-    current, stations, stop_functions, stop_port,
+    current, owners_devices, stations, stop_functions, stop_port,
 };
 use super::dataplane_tests::{COVERS, MOUNTS, UNSHOWN, bound, host, mappings};
 use super::dma::{DmaObserved, DmaPolicy, DmaReport, IovaMode};
 use super::ena::{EnaPort, Llq, PortError, PortReading, Unclosed};
 use super::ena_reset::tests::Card;
 use super::ena_reset_log_tests::dpdk_lines_leave_standard_error;
-use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
+use super::env::{EnvConfig, EnvError, Environment, PciAddress, Reservation, Unfinished};
 use super::frame_held_tests;
 use super::handoff::Handoff;
 use super::handoff::tests::{DEADLINE, Kept, tally};
@@ -70,6 +70,7 @@ mod card;
 mod frame_held;
 mod pin_order;
 mod runner;
+mod several;
 
 /// The bytes of one page the made library takes.
 const LIBRARY_PAGE: usize = 2 << 20;
@@ -373,6 +374,15 @@ pub(super) struct Script {
     pub(super) at_refused_stop: RefCell<Option<Box<dyn FnMut()>>>,
     pub(super) card: Rc<Card>,
     unported: Cell<bool>,
+    listed: RefCell<Vec<Listed>>,
+    listing: RefCell<Option<Vec<PciAddress>>>,
+    asked: RefCell<Vec<String>>,
+}
+
+struct Listed {
+    bdf: String,
+    dir: Dir,
+    card: Rc<Card>,
 }
 
 impl Script {
@@ -386,6 +396,9 @@ impl Script {
     /// Records the release `stage` and tells whether the script refuses it.
     fn down(&self, stage: ReleaseStage) -> bool {
         self.card.released(stage);
+        for listed in self.listed.borrow().iter() {
+            listed.card.released(stage);
+        }
         self.log.borrow_mut().push(Step::Down(stage));
         self.counted.downs.fetch_add(1, Ordering::SeqCst);
         self.plants(Plant::Refuse(stage)) || self.plants(Plant::Late(stage))
@@ -500,6 +513,23 @@ impl Scripted {
     }
 }
 
+impl Scripted {
+    fn stop_listed(&self, record: &Mappings) -> Result<(), Unstopped> {
+        let interface = record
+            .eni
+            .as_ref()
+            .expect("an owner's record names its function");
+        let bdf = &interface.eni.bdf;
+        self.script.asked.borrow_mut().push(bdf.clone());
+        let listed = self.script.listed.borrow();
+        let listed = listed.iter().find(|listed| listed.bdf == *bdf);
+        let Listed { dir, card, .. } = listed.expect("the start lists the device");
+        let stop = Stop::Reset(Rc::clone(card));
+        let command = Command::file_backed(&dir.0).unwrap();
+        stop_functions([(bdf.as_str(), Ok((command, stop)))]).map_err(Unstopped::Unproven)
+    }
+}
+
 impl Drop for Scripted {
     fn drop(&mut self) {
         // The function's directory stands until this value's fields drop, behind this body.
@@ -585,6 +615,16 @@ impl Stages<TestPlatform> for Scripted {
         current(&self.host.0, mappings)
     }
 
+    fn several(
+        &mut self,
+        drive: &Mappings,
+        owners: &[Mappings],
+    ) -> Result<Vec<PciAddress>, DataplaneError> {
+        let listed = owners_devices(&self.host.0, drive, owners)?;
+        *self.script.listing.borrow_mut() = Some(listed.clone());
+        Ok(listed)
+    }
+
     fn reserve(&mut self) -> Option<Reservation<'static>> {
         Reservation::of(self.latch)
     }
@@ -664,8 +704,9 @@ impl Stages<TestPlatform> for Scripted {
     ) -> Result<Environment, EnvError> {
         assert_eq!(config.core, CORE, "the environment's core is the caller's");
         assert_eq!(config.hugepage_dir, self::config().hugepage_dir);
-        let inventory = mappings(self.script.volume.get());
-        assert_eq!(config.allowed, allowed_devices(&inventory));
+        let allowed = self.script.listing.borrow().clone();
+        let inventory = || allowed_devices(&mappings(self.script.volume.get()));
+        assert_eq!(config.allowed, allowed.unwrap_or_else(inventory));
         let refused = self.script.up(Stage::Environment);
         if let Some(command) = self.script.function.get() {
             self.pci.set_command(command);
@@ -706,6 +747,9 @@ impl Stages<TestPlatform> for Scripted {
             return Err(EnvError::Init(-libc::ENOMEM));
         }
         self.script.card.probed();
+        for listed in self.script.listed.borrow().iter() {
+            listed.card.probed();
+        }
         Ok(Environment::detached())
     }
 
@@ -923,7 +967,6 @@ impl Stages<TestPlatform> for Scripted {
             instance: mappings.instance.clone(),
             eni: eni.id.clone(),
             bdf: eni.bdf.clone(),
-            allowances: None,
             configuration: None,
         })
     }
@@ -1006,6 +1049,9 @@ impl Stages<TestPlatform> for Scripted {
     }
 
     fn stop_allowed(&mut self, _: &Environment, mappings: &Mappings) -> Result<(), Unstopped> {
+        if self.script.listing.borrow().is_some() {
+            return self.stop_listed(mappings);
+        }
         // The call is recorded first, so a case reads from the script's log whether the release called the stop at all.
         let refused = self.script.down(ReleaseStage::PortStop);
         self.script.allowed.set(true);
@@ -4386,13 +4432,14 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
         let lock = crate::bind::OwnerLock::acquire(&state).unwrap();
         // No start of this case attaches a port, so the writer takes no line.
         let lines = Handoff::over(std::io::sink(), "native-binding-lines", 1, 1).unwrap();
-        let start = |config: &DataplaneConfig<'_>, inventory: &Mappings| {
+        let start_on = |observed, config: &DataplaneConfig<'_>, inventory: &Mappings| {
             let platform = TestPlatform::heap(4096);
             let log = platform.log();
             let mut budget = EngineBudget::unlimited();
             let mut ran = false;
             let ended = super::bring_up(
                 config,
+                observed,
                 inventory,
                 MarkKeeper::Start(&lock),
                 None,
@@ -4412,15 +4459,31 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
             assert!(!ran, "the body ran");
             ended.body.err()
         };
+        let start = |config: &DataplaneConfig<'_>, inventory: &Mappings| {
+            start_on(DmaObserved::of_host(), config, inventory)
+        };
         // The stale start carries a configuration the arena refuses, so a start that passed the inventory's check would end at that refusal, ahead of the arena and of the environment's probe.
         // A start whose policy admits a host with no IOMMU takes the directory for its device memory from its caller.
         let mut listed = config();
         listed.dma.allow_no_iommu = true;
-        let unheld = start(&listed, &mappings(false));
-        assert!(
-            matches!(unheld, Some(StartError::Unheld)),
-            "a listed start that is handed no files: {unheld:?}"
-        );
+        let readings = [None, Some(false), Some(true)];
+        for (guest_iommu, vfio_no_iommu) in readings
+            .into_iter()
+            .flat_map(|guest| readings.map(|vfio| (guest, vfio)))
+        {
+            let observed = DmaObserved {
+                guest_iommu,
+                vfio_no_iommu,
+                movable: None,
+            };
+            let refused = start_on(observed, &listed, &mappings(false));
+            let contained = (guest_iommu, vfio_no_iommu) == (Some(true), Some(false));
+            assert_eq!(
+                matches!(refused, Some(StartError::Unheld)),
+                !contained,
+                "a start handed no files under a policy that admits a host with no IOMMU, on {observed:?}: {refused:?}"
+            );
+        }
         let mut invalid = config();
         invalid.arena.pools = &[];
         let stale = start(&invalid, &mappings(false));
@@ -4451,6 +4514,17 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
                 !Environment::latched(),
                 "a refused configuration gives the process's latch back"
             );
+            let handed = DmaObserved {
+                guest_iommu: None,
+                vfio_no_iommu: None,
+                movable: None,
+            };
+            assert_eq!(
+                start_on(handed, &config(), &current),
+                Some(StartError::Dma(handed)),
+                "the bring-up judges the reading that its caller hands it"
+            );
+            assert!(!Environment::latched(), "the refused posture's latch");
             let mark = state.join("cell-unstopped");
             std::fs::write(&mark, &current.boot).unwrap();
             let marked = start(&config(), &current);

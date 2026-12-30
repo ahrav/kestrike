@@ -4759,6 +4759,43 @@ fn a_start_refuses_an_inventory_that_is_not_a_client_s_and_admits_the_client_s_b
     assert_eq!(given, mappings(false), "the start is given its inventory");
 }
 
+#[test]
+fn a_start_refuses_the_record_of_an_owner_s_interface_below_a_shared_drive_s_record() {
+    let _live = Live::enter();
+    let client = Client::new("serve", false);
+    let owner = client.bound.join("owner.0");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&owner)
+        .unwrap();
+    let entry = owner.join("mappings");
+    mappings(false).write(&entry).unwrap();
+    let (_, start) = Client::start_in(&client.root, "serve", &client.state, &entry);
+    let admit = || {
+        super::hosted::admitted_on(&Host::system(), &start, Duration::ZERO, &mut Vec::new())
+            .map(drop)
+    };
+    let drive = Mappings {
+        eni: None,
+        ..mappings(true)
+    };
+    let above = client.bound.join("mappings");
+    drive.write(&above).unwrap();
+    let line = format!(
+        "the mappings: {entry:?}: the record stands in an owner's directory of the drive that the record in {:?} names: a client binds a network interface of its own",
+        client.bound.canonicalize().unwrap()
+    );
+    assert_eq!(admit(), Err(line));
+    std::fs::write(&above, "no record\n").unwrap();
+    let unread = admit().unwrap_err();
+    assert!(
+        unread.contains("the record above its directory did not read"),
+        "{unread}"
+    );
+    mappings(false).write(&above).unwrap();
+    assert_eq!(admit(), Ok(()), "the record above names no controller");
+}
+
 /// What a case's stream took: the bytes of each write, with whether the
 /// start's end record stood where the write was made.
 type Taken = Arc<Mutex<Vec<(Vec<u8>, bool)>>>;
@@ -6568,7 +6605,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             "a shard number of zero",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--shard", "0")])),
             "unstarted",
-            "Config(Slots)",
+            "the start failed: --shard 0 is no shard number: Config(Slots)",
         ),
         (
             "a base port whose last source port is past the port numbers",

@@ -190,7 +190,9 @@ or behind the record's ordinal left an accepted open at the successor generation
 open of that code, the first pattern stands whole in the ledger under the session of the last
 accepted open ahead of that ordinal, at generation g, and the second pattern stands whole behind it under the
 session of the successor's open. A start is passed over in these readings where its start record reads whole
-and it left no tenure, open, ready, took, end or endings record, as a start refused at its bind does. RESULT then
+and it left no tenure, open, ready, took, end, endings, pending, fence, overwrite, readback, instant,
+successor, returned or gated record, no gated owner's record of its last status and no hold record of the
+fixture owner's, as a start refused at its bind does. RESULT then
 reads order shown. Every other check of a return behind a generation change reads check:5, whatever rule
 fails: an accepted open of the former disk, a hit beside its refusal and a pass under StaleSession among them.
 That arm exits 2 where no pattern record stands behind a generation change. An open refused by that code with no
@@ -275,7 +277,10 @@ Required variables:
                              directory it opened there, and states the identifier as the member launch
                              of its open record and its ready record. start's wait refuses a ready or
                              an open record of another launch or of none; fill, check and stop read the
-                             records of any launch.
+                             records of any launch. The owner's entry holds the owner lock through its
+                             tenure record, and takes the one step that its command gave it ahead of that
+                             record: a gated owner leaves the record of its takeover's form there, and no
+                             other owner gives a step.
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC each wait of a command may take, 1 to 604800. start
                              and the owner refuse a limit whose eighth is below twice its rig's patience, one
                              for a checkpoint's last write and one for the close:
@@ -562,16 +567,22 @@ act (a cycle's pattern is written once, and a cut fill leaves its cycle to check
 refuses, answers under another session than its open record's, the channel ends, or a ledger or a pattern
 record that fill finds behind its connect refuses it. fill
 and check exit 2 where a record of the cycle that they read is refused: an
-open, end, tenure, took, ready or endings record above the last start; the last start's start, open, tenure or ready
+open, end, tenure, took, ready, endings, pending, fence, overwrite, readback, instant, successor, returned
+or gated record, a gated owner's record of its last status or a hold record of the fixture owner's above the
+last start; the last start's start, open, tenure or ready
 record, an open record of the last start with no tenure record, and a warm or cold open with no ready record;
 and, where the last open names no owner file, a record of an earlier start. check exits 2 too behind a warm
 or cold open with no pattern record, which it reads ahead of the end record; a check that is given the takeover
 boundary holds the peer's ledger to the cell's seed and key count and judges a successor ahead of that cell's
 own fill, with no pattern record and no ledger; and a check whose caller proves, from the records of the cycle's
 first start, that its owner was held ahead of its open and sent no fill judges the last start with no pattern
-record, over a ledger that is absent or holds its header alone, and reads check:1 for a hit of any key and,
-where the first start's record states that its store named no checkpoint, check:3 for a warm open and for a
-cold one with the code of a first acquisition, while with any other ledger it exits 2 as with no proof. fill
+record, over a ledger that is absent or holds its header alone, and reads check:1 for a hit of any key. A
+result that would pass there reads check:3 for a second open that no restart of the held start gives: one with
+the code of a first acquisition; one whose session states an epoch that is no later than the held start's,
+which is the first attempt's or, where the first start's record names a checkpoint, the next one; one of
+another generation than 1 where that record states that its owner seeded the store; and a warm one where that
+record names no checkpoint. With any
+other ledger it exits 2 as with no proof. fill
 and check exit 2 too where the pattern record that they read ahead of the ledger cannot be read or names
 another workload, seed or key count.
 stop exits 0 in three cases, each with the device released before the limit:
@@ -621,7 +632,10 @@ id of another boot, is removed ahead of an owner's install and ahead of the writ
 whoever wrote it. A record that stop reads and
 refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the
 names of the start, open, end,
-tenure, took, ready and endings records, each tenure record, the open record of each ready record, and the last start's
+tenure, took, ready, endings, pending, fence, overwrite, readback, instant, successor, returned and gated
+records, of the gated owners' records of their last status and of the fixture owner's hold records, each tenure
+record, the open
+record of each ready, pending, fence, overwrite and readback record, and the last start's
 start, open and end records. Over a state directory of another
 identity stop ends its units of the cycle and releases nothing: it exits 1 where it ended a unit now, a unit's
 end failed or it left a unit running, and 2 where it ended none and no custody mark holds it at 1.
@@ -660,7 +674,8 @@ scan, stop reads the listed open records up to the first it refuses, including o
 check exits 0 where it printed both RESULT and CLOCK, whether RESULT's ok reads true or false: a rule that
 fails stands in RESULT's reason_code and leaves the exit at 0. Behind inputs it took, check exits 1, with no RESULT
 unless standard output took RESULT and refused CLOCK: the last start's end record's contents are unreadable or
-malformed; behind a warm or cold open with a pattern record, the last start's owner has ended; behind a refused
+malformed; behind a warm or cold open that check takes, with a pattern record or with none, the last start's
+owner has ended; behind a refused
 open, an end record that claims a clean stop stands, the socket's
 probe fails or an owner listens and the connect fails; no owner
 answers within the limit, the channel ends or a wait reaches the limit; the owner answers another run or cycle,
@@ -913,6 +928,44 @@ fn formed(serial: &str) -> bool {
 pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
     format!("cell-{kind}.{ordinal}")
 }
+
+/// Kinds of records that the cell's owner of a start writes behind that start's tenure record, and that no
+/// other command of the cell writes: the open record, accepted or refused; the ready record, behind an
+/// accepted open; the took record, once the owner holds the device; the end record, behind the tenure's
+/// return; the endings record, which a gated owner whose start's words arm it creates behind its open
+/// record, at the first fill or invalidation it ends; the pending, fence, overwrite and readback records
+/// ([`DISK`]), which a gated owner's recording disk writes when a command asks, behind an accepted open; the
+/// instant record, which a serving gated owner writes at its hold or at a command's ask; the successor record,
+/// which an owner that takes a volume over or restarts behind that takeover writes ahead of its open record; the
+/// returned record of an owner whose volume another host took over, behind its tenure's return; the gated record,
+/// which a gated owner first writes ahead of its open record; the status record, a gated owner's record of its
+/// last status, which a thread of that owner writes inside its tenure from the status that a turn takes ahead of
+/// its look for an accepted open, and which the owner writes once more at its tenure's end, behind a refused open
+/// too, so it shows an entered tenure and no more; and the hold record, which the fixture owner alone writes, at
+/// the state of a fill that its start's words name, behind an accepted open. An entry at such a name counts by its
+/// presence alone, whatever it holds, and its absence shows nothing. The cell's admission of an owner reads the
+/// same fifteen beside the tenure record.
+pub(crate) const OWNED: [&str; 15] = [
+    "open",
+    "ready",
+    "took",
+    "end",
+    "endings",
+    "pending",
+    "fence",
+    "overwrite",
+    "readback",
+    "instant",
+    "successor",
+    "returned",
+    "gated",
+    "status",
+    "hold",
+];
+
+/// The kinds of the recording disk's records, four of [`OWNED`]. Only a tenure that was given a takeover's form
+/// can leave one.
+pub(crate) const DISK: [&str; 4] = ["pending", "fence", "overwrite", "readback"];
 
 /// `ordinals` counts every directory entry toward `SCAN_ENTRIES`, including staging entries and entries with
 /// unrelated names.
@@ -1241,7 +1294,12 @@ pub(crate) fn held(
         .and_then(|line| serde_json::from_str(line).ok())
         .filter(|value: &Value| format!("{value}\n") == text)
         .ok_or(format!("{name} is no record"))?;
-    let own = value["form"].as_u64() == Some(FORM)
+    let form = value["form"].as_u64();
+    let formed = match kind {
+        "gated" => GATED_MEMBERS.iter().any(|&(of, _)| form == Some(of)),
+        _ => form == Some(FORM),
+    };
+    let own = formed
         && value["ordinal"].as_u64() == Some(ordinal)
         && value["run"].as_str() == Some(&base.run)
         && value["cycle"].as_u64() == Some(base.cycle);
@@ -1338,21 +1396,47 @@ pub(crate) fn opening(
     Ok(Some((opening, line)))
 }
 
-/// A gated start's record holds thirteen members: `form`, `run`, `cycle`, `ordinal`, `owner`, `why`,
-/// `checkpoint_named`, `seeded`, `played`, `first_publish`, `seed`, `keys` and `queue`.
-const GATED_MEMBERS: usize = 13;
+/// Each pair is a form of a gated start's record and its count of members. Form 2 holds thirteen: `form`, `run`,
+/// `cycle`, `ordinal`, `owner`, `why`, `checkpoint_named`, `seeded`, `played`, `first_publish`, `seed`, `keys` and
+/// `queue`. Form 1 holds the first twelve.
+const GATED_MEMBERS: [(u64, usize); 2] = [(1, 12), (2, 13)];
 
 /// A start record's `queue` object holds exactly these keys, each with a `u64` value.
 const QUEUE_MEMBERS: [&str; 4] = ["pairs_requested", "pairs", "entries", "commands"];
 
+/// What a gated start's record holds in `played` where its owner wrote it ahead of the open: the one word of the
+/// owner's attachment listing. A restart whose driver the rig supplied adds a second word. The cell names the
+/// list as text, since the start tree holds no gated module.
+#[cfg(test)]
+const PLAYED_AHEAD: [&str; 1] = ["attachment-listing"];
+
+/// What a whole gated start's record states of its tenure's first Publish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum First {
+    /// The record states none: its owner wrote it ahead of a first Publish.
+    None,
+    /// The record states a first Publish and no turn that read it committed.
+    Unturned,
+    /// The record names the turn that read the first Publish committed.
+    Turned,
+}
+
 /// `Gated` is what a whole gated start's record states: the owner it names, whether the store named a checkpoint
-/// as the start began, whether the record names the turn of a committed first Publish, and the seed and key
-/// count of the pattern its owner sized and serves.
+/// as the start began, what the record states of the tenure's first Publish, and the seed and key count of the
+/// pattern its owner sized and serves.
 struct Gated {
     owner: &'static str,
     named: bool,
-    published: bool,
+    published: First,
     pattern: (u64, u64),
+    /// Whether the record's members agree with a write ahead of the open, as the gated owner makes it: form 2
+    /// with a null `queue`, which a connect alone states, a `played` of the attachment listing's one word, and
+    /// no named checkpoint beside a nonempty `seeded`, since an owner that seeds a store found none.
+    #[cfg(test)]
+    ahead: bool,
+    /// Whether `seeded` names a record: the owner found no shard record and wrote the store's own.
+    #[cfg(test)]
+    seeded: bool,
 }
 
 /// `gated` reads the gated start's record `cell-gated.<ordinal>` whole. It returns `None` where no entry stands
@@ -1367,7 +1451,8 @@ struct Gated {
 /// `time-ceiling` or `cold-open` and `turn_us` with null or a `u64`. It returns an error for such a record whose
 /// `owner` is another word than the cache's own.
 ///
-/// `queue` must be null or an object with exactly the keys in `QUEUE_MEMBERS` and a `u64` value for each key.
+/// In form 2, `queue` must be null or an object with exactly the keys in `QUEUE_MEMBERS` and a `u64` value for each
+/// key. Only form 2 defines `queue`.
 fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String> {
     let name = record_name("gated", ordinal);
     let Some(value) = held(dir, "gated", ordinal, base)? else {
@@ -1377,7 +1462,7 @@ fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String>
         (value[member].as_array()).is_some_and(|items| items.iter().all(Value::is_string))
     };
     let published = match value.get("first_publish") {
-        Some(Value::Null) => Some(false),
+        Some(Value::Null) => Some(First::None),
         Some(Value::Object(first))
             if first.len() == 2
                 && matches!(
@@ -1386,22 +1471,29 @@ fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String>
                 ) =>
         {
             match first.get("turn_us") {
-                Some(Value::Null) => Some(false),
-                Some(turn) if turn.is_u64() => Some(true),
+                Some(Value::Null) => Some(First::Unturned),
+                Some(turn) if turn.is_u64() => Some(First::Turned),
                 _ => None,
             }
         }
         _ => None,
     };
+    let form = value["form"].as_u64();
     let queue = match value.get("queue") {
-        Some(Value::Null) => true,
+        None => form == Some(1),
+        Some(Value::Null) => form == Some(2),
         Some(Value::Object(queue)) => {
             let stated = |member: &&str| queue.get(*member).is_some_and(Value::is_u64);
-            queue.len() == QUEUE_MEMBERS.len() && QUEUE_MEMBERS.iter().all(stated)
+            form == Some(2)
+                && queue.len() == QUEUE_MEMBERS.len()
+                && QUEUE_MEMBERS.iter().all(stated)
         }
         _ => false,
     };
-    let whole = (value.as_object()).is_some_and(|members| members.len() == GATED_MEMBERS)
+    let members = value.as_object().map_or(0, serde_json::Map::len);
+    let whole = GATED_MEMBERS
+        .iter()
+        .any(|&(of, count)| form == Some(of) && members == count)
         && queue
         && value["why"].as_str().is_some_and(|why| !why.is_empty())
         && strings("seeded")
@@ -1421,37 +1513,59 @@ fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String>
     if owner != own {
         return Err(format!("{name} names another owner than {own}"));
     }
+    #[cfg(test)]
+    let (ahead, seeded) = {
+        let listed = |member: &str| value[member].as_array().map_or(&[][..], Vec::as_slice);
+        let played = listed("played").iter().map(Value::as_str);
+        let seeded = !listed("seeded").is_empty();
+        let ahead = form == Some(2)
+            && value["queue"].is_null()
+            && played.eq(PLAYED_AHEAD.map(Some))
+            && !(named && seeded);
+        (ahead, seeded)
+    };
     Ok(Some(Gated {
         owner: own,
         named,
         published,
         pattern,
+        #[cfg(test)]
+        ahead,
+        #[cfg(test)]
+        seeded,
     }))
 }
 
-/// `uncheckpointed` is whether the gated start's record of start `ordinal` stands whole and states that its
-/// store named no checkpoint as that start began.
-pub(crate) fn uncheckpointed(dir: &Path, ordinal: u64, base: &Base) -> bool {
-    matches!(gated(dir, ordinal, base), Ok(Some(start)) if !start.named)
+#[cfg(test)]
+thread_local! {
+    /// `unpublished` takes and runs a callback stored in `GATED_READ` once, behind its one read of the gated
+    /// start's record.
+    pub(crate) static GATED_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
-/// `unpublished` is whether the gated start's record of start `ordinal` stands as the record of a start ahead
-/// of its open under the exercise's own pattern: whole, with the exercise's seed and key count, and with no
-/// first Publish stated. A gated owner writes that record ahead of its open, so a record that does not stand
-/// is none, as one that does not read is. A caller's proof that a cycle was cut ahead of its first open asks
-/// it of that start; the gated check alone does, and its module is built under test.
+/// `unpublished` is what the gated start's record of start `ordinal` states of its store, where that record
+/// stands as the record of a start ahead of its open under the exercise's own pattern, and `None` where it does
+/// not. The answer is the checkpoint note, whether the store named a checkpoint as the start began, and then
+/// whether the owner seeded the store. Such a record is whole, holds the exercise's seed and key count, states no
+/// first Publish, with a turn or with none, and its members agree with a write ahead of the open
+/// (`Gated::ahead`). A gated owner writes that record ahead of its open, so a record that does not stand is
+/// none, as one that does not read is. The record is read once and the answer comes from that read alone: a
+/// record that is replaced or taken away behind the read changes nothing of the answer. A caller's proof that a
+/// cycle was cut ahead of its first open asks it of that start; the gated check alone does, and its module is
+/// built under test.
 #[cfg(test)]
-pub(crate) fn unpublished(exercise: &Exercise, ordinal: u64) -> bool {
+pub(crate) fn unpublished(exercise: &Exercise, ordinal: u64) -> Option<(bool, bool)> {
     let base = &exercise.base;
-    // `Gated::published` is false for a first Publish with no turn as well, so the member itself is read.
-    let ahead = held(&base.state, "gated", ordinal, base)
-        .map(|record| record.map(|record| record["first_publish"].is_null()));
-    match (gated(&base.state, ordinal, base), ahead) {
-        (Ok(Some(start)), Ok(Some(ahead))) => {
-            ahead && start.pattern == (exercise.seed, exercise.keys)
-        }
-        _ => false,
+    let start = gated(&base.state, ordinal, base);
+    if let Some(read) = GATED_READ.take() {
+        read();
     }
+    let start = start.ok()??;
+    let ahead = start.published == First::None
+        && start.ahead
+        && start.pattern == (exercise.seed, exercise.keys);
+    ahead.then_some((start.named, start.seeded))
 }
 
 pub(crate) fn clock_marked(dir: &Path) -> Result<bool, String> {
@@ -1510,7 +1624,7 @@ pub(crate) fn composed(
             "{name} states seed {seed} and {keys} keys, another pattern than the command's"
         ));
     }
-    if !gated.published && !refused {
+    if gated.published != First::Turned && !refused {
         return Err(format!(
             "{name} names no committed first Publish beside a warm or cold open"
         ));
@@ -1646,8 +1760,10 @@ pub(crate) fn in_host_time(proc: &Path) -> std::io::Result<bool> {
 /// # Errors
 ///
 /// `clean` returns an error if a visited start has no start record of its ordinal, if an entry stands at the name
-/// of a visited start's open, ready, took, end or endings record while its tenure record does not, or if a
-/// visited end record reads status 0 while the open record of its ordinal is refused or missing.
+/// of a visited start's open, ready, took, end, endings, pending, fence, overwrite, readback, instant, successor,
+/// returned or gated record, of a gated owner's record of its last status or of the fixture owner's hold record
+/// while its tenure record does not, or if a visited end record reads status 0 while the open record of its
+/// ordinal is refused or missing.
 pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Result<bool, String> {
     if open.owner_file {
         return Ok(true);
@@ -1659,9 +1775,11 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
 /// whose open record reads warm or cold. The search passes a start with a refused open and a start with neither
 /// an open record nor a tenure record, and ends with `None` at a start with a tenure record alone. It visits each
 /// earlier start that a start record, a tenure record or a record that only an owner writes behind its tenure
-/// record names: the open, ready, took and end records and a gated owner's endings record. Such a record with no
-/// tenure record of its start is what stands of a tenure whose own record is gone, so the search refuses it and
-/// passes no start it names.
+/// record names: the open, ready, took and end records, a gated owner's endings, instant, successor, returned and
+/// gated records and its record of its last status, the pending, fence, overwrite and readback records of its
+/// recording disk, and the fixture owner's hold record. Such a record with no tenure record of its start is what
+/// stands of a tenure whose own record is gone, so the search refuses it and passes no start it names, also where
+/// that record leaves its name behind the listing.
 ///
 /// # Errors
 ///
@@ -1671,27 +1789,41 @@ pub(crate) fn preceding(
     ordinal: u64,
     base: &Base,
 ) -> Result<Option<(u64, Option<i64>)>, String> {
-    let listed = |kind| {
-        ordinals(dir, kind).map_err(|error| format!("the {kind} records: {:?}", error.kind()))
-    };
-    let mut before = listed("open")?;
-    for kind in ["start", "tenure", "end", "ready", "took", "endings"] {
-        before.extend(listed(kind)?);
+    preceding_in(dir, &named_below(dir, ordinal)?, base)
+}
+
+/// The starts that a directory's records name, each with the first kind of an owner's record that the listing found
+/// for it, or none where its start record alone names it.
+type Named = std::collections::BTreeMap<u64, Option<&'static str>>;
+
+pub(super) fn named_below(dir: &Path, ordinal: u64) -> Result<Named, String> {
+    let mut named = Named::new();
+    for kind in ["start"].into_iter().chain(OWNED).chain(["tenure"]) {
+        let listed = ordinals(dir, kind);
+        let listed = listed.map_err(|error| format!("the {kind} records: {:?}", error.kind()))?;
+        for start in listed.into_iter().filter(|&start| start < ordinal) {
+            let owned = named.entry(start).or_default();
+            *owned = owned.or((kind != "start").then_some(kind));
+        }
     }
-    before.retain(|&before| before < ordinal);
-    before.sort_unstable_by(|a, b| b.cmp(a));
-    before.dedup();
-    for before in before {
+    Ok(named)
+}
+
+/// `preceding_in` is [`preceding`]'s search through the starts `named`.
+pub(super) fn preceding_in(
+    dir: &Path,
+    named: &Named,
+    base: &Base,
+) -> Result<Option<(u64, Option<i64>)>, String> {
+    for (&before, &owned) in named.iter().rev() {
         started(dir, before, base)?;
         let tenured = entered(dir, before, base)?;
-        let owned = ["open", "ready", "took", "end", "endings"];
-        let owned = owned.into_iter().find(|kind| {
-            let record = std::fs::symlink_metadata(dir.join(record_name(kind, before)));
-            !matches!(record, Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-        });
         if let (false, Some(kind)) = (tenured, owned) {
             let name = record_name(kind, before);
-            return Err(format!("{name} stands with no tenure record of its start"));
+            return Err(match kind {
+                "tenure" => format!("{name} was listed and its read found no record"),
+                _ => format!("{name} stands with no tenure record of its start"),
+            });
         }
         let (ended, claimed) = ending(dir, before, base)?
             .map_or((None, false), |(status, claimed)| (Some(status), claimed));
@@ -2133,7 +2265,7 @@ pub(crate) fn judged_under(
                     version,
                     bytes,
                     at_us,
-                    ..
+                    judged_error,
                 } => {
                     let at_us = at_us.filter(|at| {
                         exchange.is_some_and(|(sent, received)| (sent..=received).contains(at))
@@ -2142,7 +2274,7 @@ pub(crate) fn judged_under(
                         (Some(issued), 0) => resolved(pattern, &issued[key as usize], key, &bytes)?,
                         _ => version,
                     };
-                    Answer::hit(pattern, key, version, &bytes, at_us)
+                    Answer::hit(pattern, key, version, &bytes, at_us).judged(judged_error)
                 }
                 Replied::Miss => Answer::Miss,
                 Replied::Foreign => return Err("the owner is of another run or cycle".to_owned()),
