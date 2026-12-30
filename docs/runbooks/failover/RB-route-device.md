@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 71 |
+| Revision | 72 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -286,7 +286,7 @@ the store. Record the recovery line and the counts, and where a minute passes wi
   keep what was written as incomplete and, once no process of the scan runs, scan
   again behind the target proof, in a session that a dropped login does not end. The last note of such a
   scan's standard error file names the offset it had read to, and its report file holds the line of each
-  finding ahead of that offset; the two are no report. Any other status: no report
+  record that ends ahead of that offset; the two are no report. Any other status: no report
   stands and nothing shows its cause; keep what was written as incomplete and give it to the escalation. A
   complete report of a file whose `scanned` line names another interval than `[0, <size>)` for the
   handover's size, whatever its exit: the file is no whole copy of the volume, and the report is none of

@@ -62,7 +62,7 @@
 //! with `digest` in the place of `scan` for the reads of a stated digest,
 //! which stand ahead of the image's line. The held lines go out ahead of
 //! each note of the units' reads, so a scan that is stopped has written the
-//! line of each finding it made ahead of its last note's offset. A note is
+//! line of each record whose reads ended ahead of its last note. A note is
 //! no line of a report, and a standard error that takes none ends no scan.
 
 use std::cell::{Cell, RefCell};
@@ -1837,7 +1837,8 @@ where
 {
     /// Takes the clock's reading at the read at `offset`, writes the held lines out where they are due and
     /// writes a note where one is due. The held lines go out ahead of each note, whatever their own rule
-    /// says, so the output holds the line of each finding the scan made ahead of a note's offset. A read that
+    /// says, so at a note the output holds the line of each finding the scan has made: a record whose chunks
+    /// it reads at the note has none yet. A read that
     /// stands behind the one that took the last reading writes no note: the scan has read past it, as past
     /// the root slots it reads at offset 0 behind its last unit.
     /// The clock's call, the rules' arithmetic and the writes stand out of line here, apart from `read_into`,
