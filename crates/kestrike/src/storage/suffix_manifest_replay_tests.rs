@@ -15,7 +15,7 @@ use crate::storage::publish_tests::{PAGE, index_config, storage_config, storage_
 use crate::storage::recovery::checkpoint::SlotLoad;
 use crate::storage::recovery::delta::BlockHole;
 use crate::storage::recovery::delta_replay::{Hole, SuffixReport};
-use crate::storage::store::{Bumped, Key, Outgoing, Read};
+use crate::storage::store::{Bumped, Key, Outgoing, Read, Version};
 use crate::storage::store_tests::{client, seed_shard, stored};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{Session, Storage};
@@ -64,6 +64,8 @@ enum Handover {
     AnotherCut,
     /// A `recover` hands the reader each suffix as certified to its start.
     Uncertified,
+    /// The report of a `recover` also says that the records which stand at LSN 2 pass the reader's bound.
+    Crowded,
     /// The first append hands the log its record under another version than the one the replay holds.
     AnotherVersion,
 }
@@ -208,7 +210,17 @@ impl Manifest {
         own && self.storage.with_suffix(near).unwrap()
     }
 
-    fn suffix_step(&mut self) -> Result<(), String> {
+    /// Holds a `step` to one write of the record, whose version is then `next`, as read and as stored.
+    fn wrote_once(&self, next: Option<Version>, step: &str) -> Result<(), String> {
+        let committed = Some(stored(&self.store).0);
+        match (Some(self.read.version()), committed) == (next, next) {
+            true => Ok(()),
+            false => Err(format!("version behind {step}")),
+        }
+    }
+
+    fn suffix_step(&mut self, step: &str) -> Result<(), String> {
+        let next = self.read.version().next();
         let tenure = (self.read.clone(), self.session.target());
         let (read, signals) = suffix_step_under_refused_bounds(
             &mut self.client,
@@ -219,7 +231,7 @@ impl Manifest {
         );
         self.read = read.map_err(|error| format!("suffix step: {error:?}"))?;
         signals.ok_or("suffix step sampled no attached log")?;
-        Ok(())
+        self.wrote_once(next, step)
     }
 
     /// The write of the withdrawn owner's planned transfer over the record its certify committed, which moves the owner,
@@ -312,10 +324,7 @@ impl Manifest {
             end,
         )
         .map_err(|error| format!("certify: {error:?}"))?;
-        let committed = Some(stored(&self.store).0);
-        if (Some(self.read.version()), committed) != (next, next) {
-            return Err("version behind a certify".into());
-        }
+        self.wrote_once(next, "a certify")?;
         self.storage.with_suffix(|log| log.certified(end)).unwrap();
         let record = *self.read.value();
         Ok(Certified::Acknowledged {
@@ -558,7 +567,10 @@ fn compare_rows(
     )
     .map_err(|error| format!("reader: {error:?}"))?;
     drive(&mut reader, image, |_| 0);
-    let slot = Inline::load(reader);
+    let mut slot = Inline::load(reader);
+    if recovers && handover == Handover::Crowded {
+        slot.suffix.crowded = Some(2);
+    }
     let region = field(state, "region").as_object().ok_or("model region")?;
     let damaged = (region.values()).filter(|block| block["damaged"] == true);
     let read = damaged.filter_map(|block| block["lsn"].as_u64().filter(|&lsn| lsn >= record.cut));
@@ -574,6 +586,9 @@ fn compare_rows(
     }
     if reported == report.damage.is_empty() {
         return Err("damage".into());
+    }
+    if let Some(lsn) = report.crowded {
+        return Err(format!("crowded at LSN {lsn}"));
     }
     let others = report.unread.len() + report.other.len();
     if report.damage != hole || others != 0 || slot.installable() == reported {
@@ -689,7 +704,8 @@ fn driven((_, json, steps): (&str, &str, usize), handover: Handover) -> Result<u
                     let first = image.len() / IO_UNIT - BLOCKS as usize;
                     image[(first + unit) * IO_UNIT + IO_UNIT / 2] ^= 1;
                 }
-                "certify" | "extend" => manifest.suffix_step()?,
+                "certify" => manifest.suffix_step("a certify")?,
+                "extend" => manifest.suffix_step("an extend")?,
                 "lose" if manifest.storage.with_suffix(|log| log.idle()).unwrap() => {
                     let closes = |log: &mut SuffixLog| {
                         log.close();
@@ -879,6 +895,12 @@ fn a_departed_exit_fails_at_the_resume_the_transfer_and_the_damaged_load() {
     assert_eq!(moved.unwrap_err(), "state 14: transferred cut");
     let uncertified = exit("handoffCutDamageReported", Handover::Uncertified, |_| {});
     assert_eq!(uncertified.unwrap_err(), "state 16: damage");
+    let whole = |trace: &mut Value| region(trace, 16, 2)["damaged"] = false.into();
+    let untailed = exit("handoffCutDamageReported", Handover::Uncertified, whole);
+    let tail = "state 16: tails [Hole { lsn: 2, cause: Chunk }]";
+    assert_eq!(untailed.unwrap_err(), tail);
+    let crowded = exit("handoffCutDamageReported", Handover::Crowded, |_| {});
+    assert_eq!(crowded.unwrap_err(), "state 16: crowded at LSN 2");
     let another = exit("handoffResumeAdmitsFill", Handover::AnotherVersion, |_| {});
     let unread = "state 3: block 0 left unread: front block";
     assert_eq!(another.unwrap_err(), unread);

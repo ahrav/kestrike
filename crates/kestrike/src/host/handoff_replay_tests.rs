@@ -394,7 +394,7 @@ fn replay_resume(json: &str) -> Result<usize, String> {
         let mut samples = observe.borrow_mut();
         let at = match turn.owner.draining() {
             // The first turn that serves behind the refused fill, whether the machine resumed by then or not.
-            None if serves && (samples[1].is_some() || resumed == Some(Resume::Deadline)) => 2,
+            None if serves && (refused || resumed == Some(Resume::Deadline)) => 2,
             None if serves && resumed.is_none() && at_open(turn.duties) => 0,
             Some(DrainStage::Fills) if refused => 1,
             _ => return,
@@ -470,11 +470,13 @@ fn replay_resume(json: &str) -> Result<usize, String> {
     if left.filled != Some(filled) {
         return Err(format!("state 3: fill {:?}", left.filled));
     }
-    let ended = (left.admission_open, left.status);
-    let resumed = (true, Some(ExitStatus::Resumed(Resume::Deadline)));
-    (ended == resumed)
-        .then_some(3)
-        .ok_or_else(|| format!("state 3: end {ended:?}"))
+    if !left.admission_open {
+        return Err("state 3: admission closed".into());
+    }
+    match left.status == Some(ExitStatus::Resumed(Resume::Deadline)) {
+        true => Ok(3),
+        false => Err(format!("state 3: exit status {:?}", left.status)),
+    }
 }
 
 #[test]

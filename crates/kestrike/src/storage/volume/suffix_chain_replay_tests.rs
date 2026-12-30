@@ -359,23 +359,18 @@ impl World {
         }
     }
 
-    /// The bytes that block `b` lands with under write command `command`.
-    fn written(&self, b: &Block, command: i64) -> Box<[u8; IO_UNIT]> {
-        let block = delta::Block {
-            shard: shard(),
-            session: self.sessions[&b.session],
-            lsn: b.lsn as u64,
-        };
-        renamed(block, command as u64, &self.sealed[&b.lsn])
-    }
-
     fn landed(&self, before: &State, after: &State) {
         let lands = |b: &&Block| after.pending.iter().all(|kept| kept.lsn != b.lsn);
         for b in before.pending.iter().filter(lands) {
             let on_unit = after.region.values().find(|on| on.lsn == b.lsn);
             let command = on_unit.map_or(b.command, |on| on.command);
-            self.block(b.lsn)
-                .copy_from_slice(&self.written(b, command)[..]);
+            let block = delta::Block {
+                shard: shard(),
+                session: self.sessions[&b.session],
+                lsn: b.lsn as u64,
+            };
+            let unit = renamed(block, command as u64, &self.sealed[&b.lsn]);
+            self.block(b.lsn).copy_from_slice(&unit[..]);
         }
     }
 
@@ -476,7 +471,9 @@ impl World {
         let named = record.checkpoint.expect("premise: a named checkpoint");
         let slot = (0..named.units).map(|at| layout().prefix_unit(named.slot, at).unwrap());
         let intact = (before.region.values()).filter(|b| b.lsn >= 0 && !b.damaged);
-        let landed = |b: &Block| self.block(b.lsn)[..] == self.written(b, b.command)[..];
+        // Each of these blocks lands under the command of its own LSN, so its unit holds the sealed bytes as they are.
+        let landed =
+            |b: &Block| b.command == b.lsn && self.block(b.lsn)[..] == self.sealed[&b.lsn][..];
         if !intact.clone().all(landed) {
             return Err("intact blocks ahead of the drop".into());
         }
