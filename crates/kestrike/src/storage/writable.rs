@@ -2542,7 +2542,8 @@ fn claim<'s, P: Platform>(
         admitted,
         (layout.metadata_len(), layout.body_len()),
     )?;
-    let layout = match live.tail_units().joins() {
+    // A record of one unit has no whole unit ahead of its tail, so it has no row on a shared page.
+    let layout = match layout.units() > 1 && live.tail_units().joins() {
         true => layout.sharing(&storage.record),
         false => layout,
     };
