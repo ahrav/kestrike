@@ -167,6 +167,8 @@ test_module! { mod session_move_tests; }
 #[cfg(test)]
 mod session_tests;
 #[cfg(test)]
+mod short_removal_tests;
+#[cfg(test)]
 mod slot_counts_tests;
 #[cfg(test)]
 test_module! { mod stale_root_tests; }
