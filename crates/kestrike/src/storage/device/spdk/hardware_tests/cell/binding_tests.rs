@@ -4355,6 +4355,7 @@ const REPLACEMENTS: [(&str, &str, &str); 85] = [
             "        reach: Reach::Shared,\n",
             "        label: None,\n",
             "        binding: None,\n",
+            "        follow: None,\n",
             "    }\n",
             "}\n",
             "\n",
@@ -5322,7 +5323,7 @@ fn the_planned_record_states_each_member_of_the_start_commit_s_store_fixture() {
     assert_eq!(planned.ancestry, Default::default());
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
     let shown = format!("{planned:?}");
-    let later = "standby: None, reach: Shared, label: None, binding: None }";
+    let later = "standby: None, reach: Shared, label: None, binding: None, follow: None }";
     assert_eq!(shown.ends_with(later), head_form, "{shown}");
     assert_eq!(shown.ends_with("standby: None }"), !head_form, "{shown}");
 }
