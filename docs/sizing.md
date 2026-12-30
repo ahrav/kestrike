@@ -952,7 +952,8 @@ So set `host_roles_max` no higher than each of the five allows on the host:
 **What an owner asks of its volume.** In commands a second an owner asks
 its hits, at most twice its changes, and a pass's own commands in the
 seconds of a checkpoint pass. A hit is one read command where the object
-fits the attach shape's command, as every object does on an EBS volume. A
+fits one read command. A large one on an EBS volume whose file states both rates
+is up to 4, or 8 from 172,856 operations a second on. A
 fill is one such write command for its body and one for its journal block,
 a removal is the block's write alone, and changes that arrive together
 share a block. A pass's own commands are a write and a read-back for each
@@ -1287,7 +1288,19 @@ table's shares, the gets and the puts are those of whole buffers at each
 count, so a read's further commands take read commands that stand free and
 wait where none does.
 
-A put writes by the same cut: a record of more than 131,072 bytes leaves in
+A volume of 256,000 operations and the same bytes has 16 for each 262,144. A read
+there holds 7 commands ahead of its first, over the same 1,024 buffers. A record
+of more than 196,608 bytes, which reaches its fourth buffer, leaves in commands
+of 32,768 bytes, the largest object in eight. Every shorter one leaves as on the
+volume above. Sixteen such reads take the 128 read commands, and a further one
+waits for eight that stand free. Hits of 8,076, 8,192, 15,743 and 241,011 bytes
+in equal parts at nine tenths of that
+volume ask 151,300 read commands a second, so the 128 carry them while a
+command takes 0.84 ms in the mean. Cut in four they ask 96,200, and 1.32 ms.
+Where commands take longer, waiting gets fill the 128 places and a further get
+ends `Pressure`; the program that asked may submit it again.
+
+A put is cut in four at the most: a record of more than 131,072 bytes leaves in
 write commands of 65,536 bytes on this volume, each once its own fragments are
 in and checked, and the one with the record's header leaves last. A body of
 253,888 bytes arrives in 32 fragments, 8 to a command: its first write leaves
@@ -1398,7 +1411,8 @@ table of 18 commands, 5 of them for its writes, and 5 puts.
 
 Where the driver keeps 48 of them, the same owner attaches once and serves
 over the same arena with a table of 48: 34 reads and 11 writes, 34 gets and
-11 puts. A host whose volume gives a shorter queue therefore starts with
+11 puts. Four hits of eight commands take 32 of those 34 reads, where eight of
+four do. A host whose volume gives a shorter queue therefore starts with
 fewer requests in flight and the same memory, where that queue still holds
 the 16 commands of the table of an owner with no stated rate; under a queue
 below them the attach refuses.

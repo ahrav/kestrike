@@ -287,8 +287,11 @@ pub(crate) struct KindFacts {
     /// The most PUTs a result of the kind's row holds, at most [`PUTS_MAX`].
     pub(crate) puts: u32,
     pub(crate) reads: Option<u32>,
-    /// `read_parts` caps the number of commands per buffer read for this device kind.
+    /// The most read commands that a record of the longest transfer leaves in, on a volume that states
+    /// [`FAST_OPERATIONS`] or more.
     pub(crate) read_parts: u32,
+    /// The most read buffers that the longest transfer is cut in, each as long as a write command of a large fill.
+    pub(crate) write_parts: u32,
     /// Whether one object's commands leave side by side. An `io2` volume at its limit was read to charge adjoining
     /// commands that stand one behind another on one queue pair as one operation of up to 262,144 bytes, and to end
     /// that joining at another command of 16,384 bytes or more between two of them.
@@ -455,6 +458,11 @@ impl HostGrant {
         }
     }
 
+    /// Whether the volume states [`FAST_OPERATIONS`] operations a second or more.
+    const fn is_fast(&self) -> bool {
+        matches!(self.operations, Some(operations) if operations >= FAST_OPERATIONS)
+    }
+
     /// Whether both rates of the owner's volume are stated.
     pub(crate) const fn states_rates(&self) -> bool {
         self.operations.is_some() && self.bytes.is_some()
@@ -585,7 +593,7 @@ fn rate_need(operations: u64) -> u32 {
     u32::try_from(commands).unwrap_or(u32::MAX)
 }
 
-/// `read_parts` chooses a power-of-two command count for one buffer read.
+/// The read commands of one transfer: the largest power of two, at most `most`, that the stated rates afford.
 fn read_parts(most: u32, host: &HostGrant, buffer: u32, chunk: u32) -> u32 {
     let (Some(operations), Some(bytes)) = (host.operations, host.bytes) else {
         return 1;
@@ -603,6 +611,20 @@ fn read_parts(most: u32, host: &HostGrant, buffer: u32, chunk: u32) -> u32 {
         parts /= 2;
     }
     parts
+}
+
+impl KindFacts {
+    /// EIGHT-FOR-FOUR: where a read holds `read_parts` commands and the row cuts fewer buffers, the record whose bytes
+    /// reach into the last of `write_parts` read buffers of `windows` windows leaves in commands of a part of a buffer:
+    /// the bytes from which on a record does, and the windows of its commands. Every other record fills its buffers.
+    pub(crate) fn fine_cut(&self, read_ahead: u8, buffer: u32, windows: u32) -> Option<(u64, u32)> {
+        let holds = self.read_parts > self.write_parts
+            && u32::from(read_ahead) + 1 == self.read_parts
+            && buffer * self.write_parts == self.transfer
+            && windows.is_multiple_of(self.read_parts / self.write_parts);
+        let from = u64::from(buffer) * u64::from(self.write_parts - 1);
+        holds.then_some((from, windows * self.write_parts / self.read_parts))
+    }
 }
 
 impl ShapeHeld {
@@ -634,7 +656,8 @@ const _: () = {
         let group = super::super::extent::GROUP_UNITS * super::super::IO_UNIT as u64;
         assert!(facts.pages_out.is_none() || facts.write_join as u64 == group);
         let member = MEMBER_UNITS * super::super::IO_UNIT as u32 + KEPT_MAX as u32;
-        assert!(member <= facts.transfer / facts.read_parts);
+        assert!(facts.write_parts > 0 && facts.read_parts.is_multiple_of(facts.write_parts));
+        assert!(member <= facts.transfer / facts.write_parts);
         at += 1;
     }
 };
@@ -816,7 +839,8 @@ impl AttachShape {
                 maintain_by_marks: false,
                 puts: PUTS_MAX,
                 reads: None,
-                read_parts: 4,
+                read_parts: 8,
+                write_parts: 4,
                 side_by_side: true,
                 best_fit: true,
                 hold_full: true,
@@ -844,6 +868,7 @@ impl AttachShape {
                 puts: 32,
                 reads: None,
                 read_parts: 1,
+                write_parts: 1,
                 side_by_side: false,
                 best_fit: true,
                 hold_full: false,
@@ -871,6 +896,7 @@ impl AttachShape {
                 puts: 32,
                 reads: Some(8),
                 read_parts: 1,
+                write_parts: 1,
                 side_by_side: false,
                 best_fit: false,
                 hold_full: false,
@@ -1579,8 +1605,9 @@ impl AttachShape {
     ///   slots of the volume.
     /// - A GET holds one read command at the least, so the GETs are the backed ones, at most the read commands.
     /// - The open writes are the commands the PUTs write at once, one object's for each PUT, and at most what
-    ///   the kind's lending gives the derived shares. Where [`read_parts`] gives several parts, a large record is
-    ///   written in as many commands, and those beyond one a PUT take the write and the metadata shares alone.
+    ///   the kind's lending gives the derived shares. Where a transfer is cut in several buffers, a large record is
+    ///   written in as many commands, and those beyond one a PUT take the write and the metadata shares alone. Its reads
+    ///   can be more ([`KindFacts::fine_cut`]).
     ///
     /// # Errors
     ///
@@ -1674,9 +1701,13 @@ impl AttachShape {
             None => gets,
         };
         let beyond = count.saturating_sub(reads);
-        let parts = read_parts(facts.read_parts, host, shape.buffer_bytes, chunk);
+        let parts = read_parts(facts.write_parts, host, shape.buffer_bytes, chunk);
+        let cut = match host.is_fast() {
+            true => read_parts(facts.read_parts, host, shape.buffer_bytes, chunk),
+            false => parts,
+        };
         let parted =
-            (commands.saturating_mul(parts).saturating_sub(1)).min(u32::from(MAX_READ_AHEAD));
+            (commands.saturating_mul(cut).saturating_sub(1)).min(u32::from(MAX_READ_AHEAD));
         let shape = Self {
             read_ops: count,
             read_commands: reads + beyond,

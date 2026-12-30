@@ -1345,23 +1345,34 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
         assert_eq!(shaped.gets, shape.read_ops, "{context}");
         let by_bytes = shaped.get_bytes.is_some();
         assert_eq!(by_bytes, kind == DeviceKind::Nvme, "{context}");
+        // The commands of the largest object the host admits, worked from the stated rates alone.
+        let cut = match (kind, host.operations, host.bytes) {
+            (DeviceKind::Ebs, Some(operations), Some(bytes)) => {
+                let most = if operations >= 172_856 { 8 } else { 4 };
+                let afforded = u128::from(operations) * 262_144 / u128::from(bytes);
+                [8, 4, 2]
+                    .into_iter()
+                    .find(|cut| *cut <= most && u128::from(*cut) <= afforded)
+            }
+            _ => None,
+        };
+        let cut = cut.unwrap_or(1);
+        let commands = (262_144 / shape.buffer_bytes) * host.extents.max(1) * cut;
+        assert_eq!(
+            u32::from(shape.read_ahead),
+            (commands - 1).min(7),
+            "{context}"
+        );
+        let held = crate::net::buffers_a_read(shape.read_ahead, commands);
         if let Some(bytes) = shaped.get_bytes {
             assert_eq!(bytes, 7_300_000 / u64::from(host.owners), "{context}");
             assert_eq!(shaped.gets, shape.read_commands, "{context}");
         } else {
-            assert!(
-                shaped.gets * (2 + u32::from(shape.read_ahead)) <= shaped.read_buffers,
-                "{context}"
-            );
+            assert!(shaped.gets * held <= shaped.read_buffers, "{context}");
             assert!(shaped.gets <= shape.read_commands, "{context}");
         }
         assert_eq!(
-            crate::net::gets_backed(
-                shape.read_ops,
-                shaped.read_buffers,
-                shape.read_ahead,
-                by_bytes
-            ),
+            crate::net::gets_backed(shape.read_ops, shaped.read_buffers, held, by_bytes),
             shaped.gets,
             "{context}"
         );
@@ -1630,7 +1641,9 @@ fn a_drive_of_two_queue_pairs_holds_168_gets_and_divides_7_300_000_bytes_among_i
 }
 
 /// Each row is worked by hand: the operations stated for each 262,144 bytes of the stated bytes, rounded down to
-/// 1, 2 or 4, with the table of whole buffers beside it. A rule that counted the GETs from the shorter buffers
+/// 1, 2 or 4, with the table of whole buffers beside it. From 172,856 operations on a read holds seven commands ahead
+/// over the same buffers. A volume of 16,000 operations at 500,000,000 bytes a second and one of 64,000 at
+/// 1,000,000,000 afford eight and keep four. A rule that counted the GETs from the shorter buffers
 /// gives the row of 64,000 operations 142 reads and 47 writes, a rule that rounded 3 up gives 48,000 operations
 /// four commands, and a rule that read one rate gives the last two rows four.
 #[test]
@@ -1651,7 +1664,16 @@ fn two_stated_rates_read_a_buffer_in_the_commands_their_operations_afford_up_to_
         (Some(48_000), Some(IO2), full(1), 2),
         (Some(63_999), Some(IO2), full(1), 2),
         (Some(64_000), Some(IO2), full(3), 4),
-        (Some(256_000), Some(4_000_000_000), full(3), 4),
+        (
+            Some(64_000),
+            Some(1_000_000_000),
+            [171, 126, 42, 3, 126, 32],
+            4,
+        ),
+        (Some(16_000), Some(500_000_000), [85, 62, 20, 3, 62, 20], 4),
+        (Some(172_855), Some(4_000_000_000), full(3), 4),
+        (Some(172_856), Some(4_000_000_000), full(7), 4),
+        (Some(256_000), Some(4_000_000_000), full(7), 4),
         (Some(256_000), None, full(0), 1),
         (None, Some(64_000 * 65_536), [96, 70, 23, 0, 70, 23], 1),
     ];
@@ -1672,18 +1694,18 @@ fn two_stated_rates_read_a_buffer_in_the_commands_their_operations_afford_up_to_
 fn a_read_buffer_shorter_than_the_attach_shape_s_holds_whole_chunks_of_the_record() {
     let host = host(Some(256_000), Some(4_000_000_000));
     let driver = driver(192, 262_144, REPORT);
-    for (chunk, part) in [
-        (4_096, 65_536),
-        (8_192, 65_536),
-        (65_536, 65_536),
-        (131_072, 131_072),
-        (262_144, 262_144),
+    for (chunk, part, ahead) in [
+        (4_096, 65_536, 7),
+        (8_192, 65_536, 7),
+        (65_536, 65_536, 3),
+        (131_072, 131_072, 1),
+        (262_144, 262_144, 0),
     ] {
         let shaped = AttachShape::derive(Some(DeviceKind::Ebs), &driver, chunk, &host);
         let shaped = shaped.expect("the rates plan");
         assert_eq!(
             (shaped.read_buffer_bytes, shaped.shape.read_ahead),
-            (part, (262_144 / part - 1) as u8),
+            (part, ahead),
             "a chunk of {chunk} bytes"
         );
     }
