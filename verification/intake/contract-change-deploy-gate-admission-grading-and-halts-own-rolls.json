@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-own-rolls",
+  "kind": "contract-change",
+  "changed": "The invariant of deploy-gate-admission-grading-and-halts in verification/obligations.json gains one passage, behind the clause on the order of the colors, and the record gains eight tests. The host cap counted each host whose report shows an active roll, so in a zone whose own rolls stood above the cap on most ticks the gate admitted no restart, or withheld the first copy of one it had admitted until the progress bound. The cap now leaves out a host that is in flight for its own roll alone, for as long as one roll may take. The new passage opens \"the host cap leaves out a host in flight for its own roll alone\" and ends \"at its admission and at its delivery\". The clause on what raises the hold alarm names the requested restarts of other hosts in place of their rolls. Each of the eight cases fails on the earlier code. Three earlier cases stated the replaced rule: two now fill the cap with a requested restart, and the third states that a Rollback restarts an owner beside another host's own roll as a Start does.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "That record states what the flight counts and when each cap refuses. Its new passage states the one kind of host in flight that takes no place under the host cap, and each fact that gives it one."
+  }
+}

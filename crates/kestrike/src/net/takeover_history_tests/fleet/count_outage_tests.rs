@@ -6,7 +6,7 @@
 //! shard records each round (`Scenario::ImpairedReread`).
 
 use super::faults::{Action, Episode, Faults, Trigger};
-use super::host_tests::{hosted_unstarted, shard_owner_changes, taken};
+use super::host_tests::{hosted_unstarted, taken};
 use super::*;
 
 const LOST: u64 = 31;
@@ -38,13 +38,21 @@ fn outage(scope: Vec<usize>, rounds: u64) -> Episode {
 }
 
 fn played(script: Vec<Episode>) -> Report {
+    played_under(script, None)
+}
+
+fn played_under(script: Vec<Episode>, plant: Option<&'static str>) -> Report {
     let config = Config::impaired_reread(1);
     let (mut fleet, draws) = hosted_unstarted(&config);
     fleet.faults = Faults::new(script, fleet.topology.members.len());
     fleet.alarms.scripted = true;
     fleet.grace_us = Some(GRACE * super::super::ROUND_US);
     let _guards = super::guards(&config);
-    let played = fleet.play_script_with(draws, |fleet, live, slots| fleet.run_hosts(live, slots));
+    let play = || fleet.play_script_with(draws, |fleet, live, slots| fleet.run_hosts(live, slots));
+    let played = match plant {
+        Some(plant) => crate::host::agent::tests::planted(plant, play),
+        None => play(),
+    };
     let report = played.expect("a run inside the limits");
     assert_eq!(report.verdicts.one_owner, Verdict::Pass);
     for (name, verdict) in report.verdicts.named() {
@@ -73,67 +81,111 @@ fn an_outage_of_one_host_s_owner_process_past_the_grace_of_its_first_start_moves
 
 /// Every store request fails from round [`LOST`] until round `end`.
 #[test]
-fn a_whole_store_outage_moves_a_restarting_owner_s_shard_only_past_the_grace_of_its_first_start() {
-    let through = |end: u64| {
-        let script = vec![restart(hosts::FAULTED), outage(Vec::new(), end - LOST)];
-        let report = played(script);
-        let attempts = report.hosts.takeovers.len();
-        let moved = (taken(&report), owner_of(&report, hosts::FAULTED));
-        (moved, attempts, report.recon.first_nomination)
-    };
-    assert_eq!(through(TURNED - 1), ((vec![], H3), 0, None));
-    let (moved, _, nominated) = through(TURNED);
-    assert_eq!(moved, (vec![(S4, H0)], H0));
-    assert!(
-        nominated.is_some_and(|round| round >= TURNED),
-        "{nominated:?}"
-    );
+fn a_host_that_returns_inside_a_whole_store_outage_keeps_its_shard_with_the_hold_and_without_it() {
+    for end in [TURNED - 1, TURNED, LOST + 100, LOST + 160, LOST + 300] {
+        for plant in [None, Some("unheld")] {
+            let script = vec![restart(hosts::FAULTED), outage(Vec::new(), end - LOST)];
+            let report = played_under(script, plant);
+            let moved = (taken(&report), owner_of(&report, hosts::FAULTED));
+            assert_eq!(moved, (vec![], H3), "to round {end}, {plant:?}");
+        }
+    }
 }
 
-/// H0, H3 and H4 restart while every store request fails for 120 rounds. Each standby reads three hosts
-/// declared and holds its nominations (DECLARED-BRAKE in `host::agent`).
-#[test]
-fn three_hosts_that_restart_through_a_whole_store_outage_keep_their_shards() {
-    fn all_unhealthy(fleet: &Fleet<'_>) -> bool {
-        let now = fleet.detector_now();
-        let unhealthy = |at: &usize| {
-            let agent = fleet.hosts[*at].agent.as_ref();
-            agent.is_some_and(|agent| !agent.healthy(now))
-        };
-        [0, 3, 4].iter().all(unhealthy)
-    }
-    let marker = Episode {
-        trigger: Trigger::When(all_unhealthy),
+fn killed(cell: usize) -> Episode {
+    Episode {
+        trigger: Trigger::AtTime(LOST),
         scope: Vec::new(),
-        action: Action::Delay(Vec::new(), 0),
-        heal: Some(0),
-    };
-    let script = || {
-        vec![
-            restart(0),
-            restart(3),
-            restart(4),
-            outage(Vec::new(), 120),
-            marker.clone(),
-        ]
-    };
-    let report = played(script());
-    let healed = LOST + 120;
-    let declared = report.hosts.fired[4].expect("the three hosts read unhealthy together");
-    assert!((TURNED..healed).contains(&declared), "round {declared}");
-    let nominated = report.recon.first_nomination;
-    assert!(
-        nominated.is_none_or(|round| round >= healed),
-        "{nominated:?}"
-    );
-    let early = (report.hosts.takeovers.iter()).filter(|attempt| attempt.round < healed);
-    assert_eq!(early.count(), 0, "{:?}", report.hosts.takeovers);
-    assert_eq!(taken(&report), []);
-    assert_eq!(shard_owner_changes(&report), [0, 0, 0, 0, 0, 0]);
-    let unbraked = crate::failover::detect::tests::planted("unbraked", || played(script()));
-    let nominated = unbraked.recon.first_nomination;
-    assert!(
-        nominated.is_some_and(|round| (declared..healed).contains(&round)),
-        "{nominated:?} behind round {declared}"
-    );
+        action: Action::Kill(cell),
+        heal: None,
+    }
+}
+
+fn killed_through(cells: &[usize], rounds: u64, plant: Option<&'static str>) -> Vec<(u32, u64)> {
+    let mut script: Vec<Episode> = cells.iter().map(|&cell| killed(cell)).collect();
+    script.push(outage(Vec::new(), rounds));
+    taken(&played_under(script, plant))
+}
+
+type Moved = &'static [(u32, u64)];
+
+const KILLED: [(&[usize], Moved); 5] = [
+    (&[3], &[(S4, H0)]),
+    (&[0], &[(1, H3)]),
+    (&[2], &[(3, 1006)]),
+    (&[4, 5], &[(5, 1006), (6, 1002)]),
+    (&[0, 1, 2, 3], &[(3, 1006)]),
+];
+
+#[test]
+fn a_whole_store_outage_moves_no_shard_of_an_owner_process_that_restarts_through_it() {
+    for (cells, _) in KILLED {
+        for rounds in [100, 160] {
+            assert_eq!(
+                killed_through(cells, rounds, None),
+                [],
+                "{cells:?}, {rounds}"
+            );
+        }
+    }
+    for rounds in [62, 63, 200] {
+        assert_eq!(killed_through(&[3], rounds, None), [], "{rounds} rounds");
+    }
+}
+
+#[test]
+fn the_control_that_holds_no_nomination_moves_those_shards_behind_the_whole_store_outage() {
+    for (cells, moved) in KILLED {
+        for rounds in [100, 160] {
+            let taken = killed_through(cells, rounds, Some("unheld"));
+            assert_eq!(
+                taken, moved,
+                "the shards move with the hold off: {cells:?}, {rounds}"
+            );
+        }
+    }
+    assert_eq!(killed_through(&[3], 50, Some("unheld")), []);
+    for rounds in [62, 63, 200] {
+        let taken = killed_through(&[3], rounds, Some("unheld"));
+        assert_eq!(taken, [(S4, H0)], "{rounds} rounds");
+    }
+}
+
+#[test]
+fn three_hosts_whose_owner_processes_restart_through_a_whole_store_outage_keep_their_shards_by_the_brake_alone()
+ {
+    for cells in [[0, 3, 5], [3, 4, 5]] {
+        for plant in [None, Some("unheld")] {
+            assert_eq!(
+                killed_through(&cells, 120, plant),
+                [],
+                "{cells:?}, {plant:?}"
+            );
+        }
+    }
+}
+
+fn acquired(report: &Report) -> u64 {
+    let acquired = (report.hosts.takeovers.iter()).find(|of| of.refused.is_none());
+    acquired.expect("the takeover").round
+}
+
+#[test]
+fn a_nomination_published_ahead_of_a_whole_store_outage_passes_one_grace_later_than_with_no_hold() {
+    let owner = restarting::owner_actor(hosts::FAULTED) as usize;
+    for rounds in [60, 100, 150] {
+        let script = || {
+            let whole = Episode {
+                trigger: Trigger::After(super::faults::Pattern::Nominated, 1),
+                ..outage(Vec::new(), rounds)
+            };
+            vec![killed(hosts::FAULTED), outage(vec![owner], 500), whole]
+        };
+        let twin = played_under(script(), Some("unheld"));
+        let report = played(script());
+        assert_eq!(taken(&twin), [(S4, H0)], "{rounds} rounds");
+        assert_eq!(taken(&report), [(S4, H0)], "{rounds} rounds");
+        let (alone, round) = (acquired(&twin), acquired(&report));
+        assert_eq!(round, alone + GRACE, "{rounds} rounds");
+    }
 }

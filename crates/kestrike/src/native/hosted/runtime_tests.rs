@@ -8,6 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
+use std::task::Poll;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -50,14 +51,14 @@ use crate::native::{Link, RecoveryStage, RecoveryWatch};
 use crate::net::driver::table::Table;
 use crate::net::driver::{DriverError, INVALIDATED_INBOX, Limits, Outcome, Request};
 use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, scenario};
-use crate::net::link::rx_drawn_stands;
+use crate::net::link::{Counts, rx_drawn_stands};
 use crate::net::ownership::Shard;
 use crate::net::rules::Message;
 use crate::net::{
     ClientError, ClientRequest, DatagramError, Datagrams, EndpointConfig, EndpointConfigError,
     EntropyError, FRAGMENT_LEN, FetchCore, FetchCoreError, KeyRing, Kind, Outgoing, PacketLease,
-    PacketPool, Received, Releases, SessionObserved, SessionState, Sessions, ShardRoutes,
-    SourceSlot, SourcesError, Status,
+    PacketPool, Payload, PeerId, Received, Releases, SessionObserved, SessionState, Sessions,
+    ShardRoutes, SourceSlot, SourcesError, Status,
 };
 use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
@@ -330,7 +331,7 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         self.tx_returns();
     }
 
-    fn egress_exceeded(&mut self) -> Option<u64> {
+    fn egress_exceeded(&mut self) -> Poll<Option<u64>> {
         self.end.egress_exceeded()
     }
 
@@ -6138,6 +6139,33 @@ fn the_public_start_refuses_an_inventory_that_is_not_a_client_s_ahead_of_every_s
     assert_eq!(release.stages, RELEASE);
 }
 
+#[test]
+fn the_public_start_refuses_the_record_of_an_owner_s_interface_ahead_of_every_stage() {
+    let _live = Live::enter();
+    let bound = Bound::new("owners-root");
+    let scene = Scripted::new();
+    let drive = Mappings {
+        eni: None,
+        ..mappings(true)
+    };
+    drive.write(&bound.root.join("mappings")).unwrap();
+    let owner = bound.root.join("owner.1");
+    std::fs::create_dir(&owner).unwrap();
+    std::fs::set_permissions(&owner, Permissions::from_mode(0o700)).unwrap();
+    let entry = owner.join("mappings");
+    mappings(false).write(&entry).unwrap();
+    let mut config = bound.config();
+    config.mappings = entry.clone();
+    match scene.public(config).0.err() {
+        Some(StartError::Config(ConfigError::Mappings(cause))) => {
+            let line = format!("{entry:?}: the record stands in an owner's directory of the drive");
+            assert!(cause.starts_with(&line), "{cause}");
+        }
+        other => panic!("refused as the configuration's: {other:?}"),
+    }
+    assert_eq!(scene.reached.load(Ordering::SeqCst), 0);
+}
+
 /// The polling thread's core is one the native environment can name. A thread that is allowed a CPU at or above the environment's limit is bound to one CPU below it, the lowest it is allowed where it runs on none below; a thread whose allowed CPUs all lie below the limit keeps them; and a thread with no allowed CPU below the limit is refused at the thread's stage, with an unreadable core's cause and nothing to release. The limit is the case's own: the higher of two CPUs the kernel allows its thread, so the case needs no host of more CPUs than the environment's limit, and the kernel's own reading of the thread's affinity and CPU is what it holds each outcome to.
 ///
 /// The case rejects a start that hands the environment whatever CPU the scheduler put its new thread on, which the environment refuses at or above its limit, and one that answers a thread with no usable CPU as a stage of the bring-up or as a configuration.
@@ -6300,4 +6328,17 @@ fn an_environment_s_refusal_asks_the_function_s_stop_once_and_only_behind_its_pr
             "{refused:?} behind {release:?}"
         );
     }
+}
+
+#[test]
+fn the_loan_hands_the_transport_the_count_of_a_datagram_s_earlier_sends() {
+    let mut counts = Counts::default();
+    let datagram = Outgoing {
+        peer: PeerId(0),
+        header: &[0; 64],
+        payload: [Payload::EMPTY, Payload::EMPTY],
+    };
+    let sent = (&OnLoan::new(&mut counts)).send_counted(&[datagram; 2], &[0, 3]);
+    assert_eq!(sent, Ok(2));
+    assert_eq!(counts.0, [(PeerId(0), 0), (PeerId(0), 3)]);
 }

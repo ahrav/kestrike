@@ -175,7 +175,8 @@ use super::probe::{self, Event, Primitive};
 use super::recovery::{LSN_SHIFT, NO_RECORD, UNSTAGED, epoch_of, reusable};
 use super::reserve::{Returned, return_extent, return_last};
 use super::slot::Record;
-use super::tables::{SlotIndex, SlotState, Tables};
+use super::tables::{PoolAccess, SlotIndex, SlotState, Tables};
+use super::tail_page::sweep_tail_units;
 use super::volume::VolumeWatermarks;
 use super::word::{self, ABANDONED, ANCHORED, DETACHED, EVICTED, LINKED, RETIRED, STATE};
 
@@ -312,6 +313,7 @@ pub struct ServiceReport {
     pub pending: bool,
     /// Parked residents this call's park pass retired while a volume was attached, which a later retired pass returns once no right remains, and retired slots with no right left that `reusable` refused against `Walk::under`, the waiting set's unvisited slots included. The count is zero once the open volume's metadata halts, so a zero count can leave retired slots in place.
     pub awaiting_journal: usize,
+    pub tail_units_left: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -596,7 +598,29 @@ impl<P: Platform> Storage<P> {
             .visit_bound()
             .checked_mul(2)
             .and_then(|bounds| SERVICE_MINIMUM.checked_add(bounds))
+            .and_then(|minimum| minimum.checked_add(self.tail_step()))
             .expect("validation bounds alloc_search_words, and so the work bound, below this sum's overflow")
+    }
+
+    fn tail_step(&self) -> usize {
+        match self.pool.image.tables.shares_tails() {
+            true => 1 + self.pool.image.extent_bound,
+            false => 0,
+        }
+    }
+
+    fn sweep_tails(&self, access: &mut PoolAccess<'_>, budget: &mut WorkBudget) -> u64 {
+        let units = self.pool.tail_units();
+        if units.owed() == 0 {
+            return 0;
+        }
+        let spare = budget.remaining().saturating_sub(self.service_minimum());
+        let room = self.tail_step().max(spare / 2);
+        let spent = sweep_tail_units(&mut access.tables(), &self.pool, room);
+        budget
+            .debit_n(WorkKind::Visit, spent)
+            .expect("the service minimum holds one step of the sweep");
+        units.owed()
     }
 
     /// Services pending obligations: a retired pass over the retired set, then
@@ -660,6 +684,7 @@ impl<P: Platform> Storage<P> {
         budget
             .debit_n(WorkKind::Update, SERVICE_CONTROLS - 1)
             .expect("the preflight covered the call controls");
+        let tail_units_left = self.sweep_tails(&mut access, budget);
         // A zero `pending_marks` value lets the parked set be skipped: with
         // no park counted, every flagged slot is retired.
         let parked = live.telemetry().pending_marks.load(Ordering::Relaxed);
@@ -679,6 +704,7 @@ impl<P: Platform> Storage<P> {
                 covered: unwalked(passes.retired),
                 park_first,
                 park_covered: unwalked(passes.parked),
+                tail_units_left,
                 ..ServiceReport::default()
             });
         }
@@ -711,6 +737,7 @@ impl<P: Platform> Storage<P> {
                 park_covered: unwalked(passes.parked),
                 pending: true,
                 awaiting_journal: if halted { 0 } else { waiting },
+                tail_units_left,
                 ..ServiceReport::default()
             });
         }
@@ -718,6 +745,7 @@ impl<P: Platform> Storage<P> {
             first,
             park_first,
             pending: true,
+            tail_units_left,
             ..ServiceReport::default()
         };
         // Each pass funds from a tally of the budget and debits what it
@@ -2706,6 +2734,35 @@ mod tests {
         assert_eq!((closed.serviced, partition(&storage)), (8, before));
     }
 
+    /// A dropped fill stands outside the order, where the walk returns it. Ahead of each call the same count of slots
+    /// retires, each with a block below the certified end. For each count from one to sixteen and each of five
+    /// allowances from the least, the calls return the fill within twenty-four calls.
+    #[test]
+    fn a_retired_slot_outside_the_order_returns_under_each_count_of_arrivals_a_call() {
+        const CALLS: usize = 24;
+        for arrive in 1..=16 {
+            for extra in [0, 8, 16, 24, 32] {
+                let storage = storage_with(CALLS * arrive + 9, CALLS * arrive + 1);
+                certify_to(&storage, 1);
+                let fill = medium(&storage);
+                let alone = SlotIndex(fill.id().slot_index());
+                drop(fill);
+                let allowance = storage.service_minimum() + extra;
+                let returned = (1..=CALLS).find(|_| {
+                    for _ in 0..arrive {
+                        waiting_for_blocks(&storage, 0, 1);
+                    }
+                    storage.service(&mut WorkBudget::new(allowance)).unwrap();
+                    storage.slot_state(alone).map(|state| state.0) == Some(SlotState::Free)
+                });
+                assert!(
+                    returned.is_some(),
+                    "{arrive} arrivals a call: the fill outside the order stands behind {CALLS} calls of {allowance} steps"
+                );
+            }
+        }
+    }
+
     struct Waits<L> {
         slot: usize,
         block: Option<u64>,
@@ -3222,6 +3279,7 @@ mod tests {
                 budget_exhausted: false,
                 pending: true,
                 awaiting_journal: 0,
+                tail_units_left: 0,
             }
         );
         // The probes, the slot visits and the visits the two returns counted.
