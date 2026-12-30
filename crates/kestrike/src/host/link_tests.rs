@@ -828,6 +828,11 @@ fn an_inbound_message_is_written_under_each_version_the_link_reads_and_under_no_
     twelve.extend(&sealed[sealed.len() - 8..]);
     assert_eq!(twelve.len() + 25 + 38 + 86, sealed.len());
     assert_eq!(decode(&twelve), Ok(Message::Status(Box::new(status))));
+    let last = sealed.len() - 8;
+    let mut seventeen = [&sealed[..last], &[255; 4], &sealed[last..]].concat();
+    seventeen[..2].copy_from_slice(&17_u16.to_be_bytes());
+    assert_eq!(seventeen.len(), super::STATUS_MOST);
+    assert_eq!(decode(&seventeen), Ok(Message::Status(Box::new(status))));
     let entry = status.entry.unwrap();
     assert_eq!((entry.read_errors, entry.write_errors), (None, None));
     assert_eq!(sealed[head + 571..head + 573], [255, 255]);
@@ -841,8 +846,11 @@ fn an_inbound_message_is_written_under_each_version_the_link_reads_and_under_no_
         assert_eq!(decode(bytes), Ok(Message::Status(Box::new(status))));
     }
     assert_eq!(
-        [&earlier, &eleven, &twelve, &fourteen, &fifteen, &sealed].map(|bytes| version_of(bytes)),
-        [Ok(10), Ok(11), Ok(12), Ok(14), Ok(15), Ok(16)]
+        [
+            &earlier, &eleven, &twelve, &fourteen, &fifteen, &sealed, &seventeen
+        ]
+        .map(|bytes| version_of(bytes)),
+        [Ok(10), Ok(11), Ok(12), Ok(14), Ok(15), Ok(16), Ok(17)]
     );
     let witness = Revalidated {
         shard: Shard::new(7).unwrap(),
@@ -850,7 +858,7 @@ fn an_inbound_message_is_written_under_each_version_the_link_reads_and_under_no_
         until_us: 0x0102_0304_0506_0708,
     };
     let request = Request::new(&[0xAB, 0xCD, 0xEF]).unwrap();
-    for version in [10_u16, 11, 12, 13, 14, 15, 16] {
+    for version in [10_u16, 11, 12, 13, 14, 15, 16, 17] {
         let low = version.to_be_bytes()[1];
         let mut nominate = vec![0, low, 2];
         nominate.extend(7_u32.to_be_bytes());
