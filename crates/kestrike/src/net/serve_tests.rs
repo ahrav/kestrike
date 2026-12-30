@@ -518,6 +518,29 @@ fn a_throttled_request_is_first_once_bytes_refill() {
     core.check_indexes();
 }
 
+#[test]
+fn a_request_that_staged_its_last_fragment_is_not_visited_again_in_the_round() {
+    for fragments in [1, 3] {
+        let mut core = core();
+        let len = fragments * 8192 - 100;
+        let manifest = Manifest {
+            allocation: 7,
+            metadata_len: 0,
+            body_len: len,
+        };
+        let id = started(&mut core, &get(0, 0, 4), 4);
+        let body = payload(len as usize).into();
+        core.chunk(id, manifest, 0..u64::from(len), body, &[], 0);
+        core.read_done(id, ReadEnd::Complete(manifest), 0);
+        take_send_visits();
+        assert_eq!(poll(&mut core, 0).len(), fragments as usize);
+        assert_eq!(take_send_visits(), fragments as usize);
+        core.check_indexes();
+        assert!(poll(&mut core, 1).is_empty());
+        assert_eq!(take_send_visits(), 0, "the request is not ready");
+    }
+}
+
 /// A data round whose bucket holds fewer bytes than the fragment the shaper refused visits no request; once the bucket refills to the fragment, or the refused request's state changes, the round visits again.
 #[test]
 fn a_round_below_the_refused_fragment_visits_no_request() {
