@@ -381,6 +381,8 @@ struct Drive<'d> {
     patience_us: u64,
     /// The window of the bounds the incarnation's inputs hold, in place of the fixtures' unbounded one.
     window: Option<u64>,
+    /// The request limit that the incarnation's store returns.
+    request_us: Option<u64>,
     /// Runs at each reading of the turn clock behind the point where the bring-up ended short, with the device's
     /// control and the reading's count from one. The first is the reading a volume's drain starts at.
     drain: Draining,
@@ -521,6 +523,7 @@ impl Drive<'_> {
             crowded: false,
             patience_us: u64::MAX,
             window: None,
+            request_us: Some(1),
             drain: Box::new(|_, _| {}),
             reading: Box::new(|_, _, _| {}),
             serving: linked(),
@@ -824,6 +827,7 @@ fn incarnation_over(
         crowded,
         patience_us,
         window,
+        request_us,
         mut drain,
         mut reading,
         serving,
@@ -891,7 +895,8 @@ fn incarnation_over(
         Some(_) => Box::new(Ticking::default()),
         None => Box::new(Driving::new(&control, faults)),
     };
-    let recorder = Recorder::new(&world.store);
+    let mut recorder = Recorder::new(&world.store);
+    recorder.request_us = request_us;
     let client = Client::open(recorder.clone(), log).unwrap();
     let local = records.unwrap_or_else(|| world.local());
     let (mut local, mut plane) = (local, fresh_tests::plane_of(&holder));
@@ -1390,6 +1395,63 @@ fn serving_periods_that_pass_the_window_of_the_inputs_bounds_start_no_incarnatio
         assert!(!connected.get(), "no connect");
         assert!(ending.client.is_some(), "the client returns");
         assert_eq!(ran.status, RecoveryStatus::NO_ATTEMPT);
+    }
+}
+
+#[test]
+fn a_store_whose_request_can_outlast_the_periods_store_deadline_starts_no_incarnation() {
+    let stated = linked().periods.store_deadline_us();
+    let told = |ran: &Ran| {
+        let lines = std::str::from_utf8(&ran.opens)
+            .expect("the lines are text")
+            .lines();
+        lines.map(str::to_owned).collect::<Vec<_>>()
+    };
+    for (request_us, serves) in [
+        (Some(stated), true),
+        (Some(stated + 1), false),
+        (None, true),
+    ] {
+        let (world, link) = (World::warm(false), Link::default());
+        let connected = Rc::new(Cell::new(false));
+        let connecting = Rc::clone(&connected);
+        let ran = incarnation(
+            &world,
+            &link,
+            Drive {
+                request_us,
+                connecting: Box::new(move || connecting.set(true)),
+                ..Drive::plain()
+            },
+        );
+        let lines = told(&ran);
+        let unstated = format!(
+            "store states no longest request, so its store_deadline_us rests on the deployment's word: \
+             volume={} incarnation=3 store_deadline_us={stated}",
+            inputs().holder().volume.as_str()
+        );
+        assert_eq!(
+            lines.iter().filter(|line| **line == unstated).count(),
+            usize::from(request_us.is_none()),
+            "{request_us:?}: {lines:?}"
+        );
+        let ending = ran.ending.expect("an owner role ends its incarnation");
+        assert_eq!(connected.get(), serves, "{request_us:?}");
+        if serves {
+            assert_eq!(ending.exit, Exit::Stopped, "{request_us:?}");
+            continue;
+        }
+        let fault = Exit::Fault(format!(
+            "incarnation: a store request can outlast the periods' store deadline: request_us={} \
+             store_deadline_us={stated}",
+            stated + 1
+        ));
+        assert_eq!(ending.open, Opening::Refused(Cause::Exit(fault.clone())));
+        assert_eq!((ending.exit, ending.left), (fault, None));
+        let requests = ran.recorder.take();
+        assert!(requests.is_empty(), "no store request: {requests:?}");
+        assert_eq!(link.status.take(), None, "no Starting status");
+        assert!(ending.client.is_some(), "the client returns");
     }
 }
 
@@ -1905,6 +1967,10 @@ impl Store for Watched {
 
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -3385,7 +3451,6 @@ const ONE_UNIT: PassShape = PassShape {
     run_units: 1,
     walk_slots: crate::failover::records::UNIT_ENTRIES as u32,
     defer_blocks: 0,
-    stated_blocks: 0,
     spread_unit_ns: 0,
 };
 
@@ -3640,7 +3705,12 @@ fn the_duties_keep_whether_their_host_gate_requires_the_granted_shape() {
 fn a_request_intake_with_no_composition_of_the_next_start_is_refused_from_the_serving_inputs() {
     let judged = |serving: &Serving| {
         let unlimited = EngineBudget::unlimited();
-        unserved(serving, &inputs().bounds(), unlimited, (false, true))
+        unserved(
+            serving,
+            (&inputs().bounds(), None),
+            unlimited,
+            (false, true),
+        )
     };
     for mask in [[false, false, true, false], [true; 4]] {
         let uncomposed = Serving {
