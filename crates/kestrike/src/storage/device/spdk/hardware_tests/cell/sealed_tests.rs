@@ -86,13 +86,14 @@ fn lines(kind: &str) -> Vec<String> {
 }
 
 type Fault = fn(&mut Value);
+type Words = (String, u32, Option<u64>, bool);
 
 struct Scripted {
     fault: (u64, Fault),
     refused: Option<u64>,
     uncleared: bool,
     judge: Result<Vec<String>, String>,
-    asked: Vec<Vec<(String, u32, Option<u64>, bool)>>,
+    asked: Vec<Vec<Words>>,
     cleared_behind: Option<usize>,
     judged: Option<String>,
     restart_end: u64,
@@ -374,7 +375,7 @@ fn a_targets_file_of_another_kind_or_with_an_id_twice_is_refused_ahead_of_the_fi
         read(&format!("{hit}, {fill}")).unwrap(),
         ["ebs.hit", "ebs.fill"]
     );
-    let refused = |ids: &str| read(ids).err().expect("a refusal");
+    let refused = |ids: &str| read(ids).expect_err("a refusal");
     assert!(refused(&format!("{hit}, {hit}")).contains("ebs.hit stands twice"));
     for other in [r#"{"id": "nvme.hit"}"#, r#"{"id": "ebsy.hit"}"#] {
         assert!(
