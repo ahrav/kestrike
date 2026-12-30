@@ -763,7 +763,7 @@ impl Driver {
         .map_err(|refused| format!("load {refused:?}"))?;
         drive(&mut reader, &self.image, |_| 0);
         let slot = Inline::load(reader);
-        if slot.damage.is_some() || slot.slot_withheld > 0 || !slot.suffix.withheld.is_empty() {
+        if slot.damage.is_some() || slot.slot_withheld > 0 || slot.suffix.withheld > 0 {
             return Err("load of a damaged slot".into());
         }
         if let Some(hole) = slot.suffix.damage.first() {

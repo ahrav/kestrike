@@ -643,6 +643,9 @@ impl Start<'_> {
                  storage's {slots} slots"
             );
         }
+        if let Some(line) = plan.region_line() {
+            let _ = writeln!(self.err, "kestrike-owner: run: {line}");
+        }
         let checks = (seated.checks.as_slice(), seated.shares.as_deref());
         let plan = match plan.seated(seated.recovery, checks, seated.node) {
             Ok(plan) => plan,

@@ -156,7 +156,7 @@ fn installable(slot: SlotLoad) -> GuardedLoad {
         slot.suffix
     );
     assert_eq!(
-        (slot.slot_withheld, slot.suffix.withheld.len()),
+        (slot.slot_withheld, slot.suffix.withheld),
         (0, 0),
         "the load withholds no slot entry and no journal entry"
     );

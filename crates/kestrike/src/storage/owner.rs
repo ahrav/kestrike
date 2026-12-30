@@ -1020,6 +1020,18 @@ impl Pool {
         unsafe { self.image.tables.kept(&self.control) }
     }
 
+    #[inline(always)]
+    pub(super) fn tail_units(&self) -> super::tail_page::TailUnits<'_> {
+        // SAFETY: as for `try_lock`; the table holds only atomics.
+        unsafe { self.image.tables.tail_units(&self.control) }
+    }
+
+    #[inline(always)]
+    pub(crate) fn tail_places(&self) -> super::tail_page::TailPlaces<'_> {
+        // SAFETY: as for `try_lock`; the table holds only atomics.
+        unsafe { self.image.tables.tail_places(&self.control) }
+    }
+
     /// Every slot's membership step word, in slot order.
     #[inline(always)]
     pub(super) fn steps(&self) -> &[AtomicU64] {
@@ -1136,9 +1148,10 @@ impl Pool {
         let Some(tail) = last_tail else {
             return EXTENT_PAYLOAD as usize;
         };
-        let record_len = super::layout::record_len(locator.len_units(), tail);
-        match self.image.record.payload_of(record_len) {
-            Some(payload) => payload as usize,
+        match self.record_payload(locator.len_units(), tail) {
+            Some(payload) => {
+                (payload as usize).min(locator.len_units() as usize * super::layout::IO_UNIT)
+            }
             None => panic!("a held record's length names no payload"),
         }
     }
@@ -1156,7 +1169,24 @@ impl Pool {
             Some(Held::Sequence { count, .. }) => {
                 count as usize * (1 + bound) + BlockArena::FREE_STEPS
             }
-            Some(Held::Direct(_)) | None => bound,
+            Some(Held::Direct(_)) | None => bound + self.tail_work(),
+        }
+    }
+
+    #[inline(always)]
+    fn record_payload(&self, units: u32, tail: u16) -> Option<u64> {
+        let (record, len) = (&self.image.record, super::layout::record_len(units, tail));
+        match super::tail_page::tail_len(tail) {
+            Some(_) => record.compact_payload_of(len),
+            None => record.payload_of(len),
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn tail_work(&self) -> usize {
+        match self.image.tables.shares_tails() {
+            true => self.image.extent_bound,
+            false => 0,
         }
     }
 
@@ -1171,7 +1201,7 @@ impl Pool {
         } else {
             0
         };
-        self.image.extent_bound + sequence
+        self.image.extent_bound + sequence.max(self.tail_work())
     }
 
     /// The locator of extent `index` of the sequence object `id` holds, read
@@ -1223,7 +1253,7 @@ impl Pool {
         let units = last
             .map(ExtentLocator::len_units)
             .filter(|&units| units != 0)?;
-        (self.image.record).payload_of(super::layout::record_len(units, tail))
+        self.record_payload(units, tail)
     }
 
     /// The headroom watermarks, or `None` for a storage configured without

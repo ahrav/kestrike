@@ -176,7 +176,7 @@ fn claim(keyed: bool) -> Claimed {
         })
     });
     let reserved = allocation.is_ok();
-    let cancelled = allocation.is_ok_and(|allocation| allocation.cancel() == Ok(()));
+    let cancelled = allocation.is_ok_and(|(allocation, _)| allocation.cancel() == Ok(()));
     Claimed {
         window,
         parts: (of_claim, of_bucket),

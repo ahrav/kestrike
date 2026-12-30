@@ -297,7 +297,7 @@
     "storage::record::layout::verification::record_length_units_64_65": 3,
     "storage::record::layout::verification::record_length_units_65536_131072": 3,
     "storage::record::layout::verification::record_length_units_8192_8193": 3,
-    "storage::recovery::checkpoint::verification::row_codec_round_trips_and_refuses_reserved_bytes": 6,
+    "storage::recovery::checkpoint::verification::row_codec_round_trips_and_refuses_reserved_bytes": 9,
     "storage::recovery::checkpoint::verification::unit_identity_is_injective": 4,
     "storage::recovery::sector_kani::verification::a_planted_stamp_over_sector_0_changes_a_byte_outside_the_tags": 6,
     "storage::recovery::sector_kani::verification::each_planted_reading_of_the_stamp_predicate_admits_a_landing_the_reference_refuses": 6,

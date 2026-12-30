@@ -95,6 +95,7 @@ const LIMITS: LoadLimits = LoadLimits {
     n_max: 1 << 10,
     record_chunk_len: 8192,
     extents: super::geometry::EXTENT_LIMIT as usize,
+    tails: false,
 };
 
 const FOREIGN: &str =
@@ -490,7 +491,7 @@ impl Generation {
             *into = *unit(bytes, (lsn - first.lsn) as usize);
             true
         };
-        let bounds = (&prefix, &LIMITS);
+        let bounds = (&prefix, &LIMITS, None);
         let (live, report, ..) = patch(self.write, reader, bounds, first.lsn, &[suffix], read)
             .expect("the judge's limits are valid");
         report.installable().then_some(live)
@@ -698,7 +699,11 @@ fn changed(record: &Record) -> Change<'_> {
         Record::Remove { identity, cause } => (Some((identity, *cause)), None),
         Record::Replace { old, cause, new } => (Some((old, *cause)), Some(new)),
     };
-    Change { removed, inserted }
+    Change {
+        removed,
+        inserted,
+        place: None,
+    }
 }
 
 #[cfg(test)]

@@ -44,7 +44,7 @@ use super::serve::ServeConfig;
 use super::served::Requests;
 use super::session::{Caps, RekeyError};
 
-mod suffix_log;
+pub(super) mod suffix_log;
 
 pub(crate) struct Scene<'s, 'm> {
     pub(crate) owner: TestOwner<'s, 'm, 'm>,

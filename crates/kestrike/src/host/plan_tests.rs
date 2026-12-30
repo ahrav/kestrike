@@ -8222,6 +8222,7 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
         n_max: 1_835_008,
         record_chunk_len: 8192,
         extents: 1,
+        tails: false,
     };
     let named = NamedCheckpoint {
         units: layout.slot_units,
@@ -11142,6 +11143,7 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
             n_max: entries,
             record_chunk_len: 8192,
             extents: 1,
+            tails: false,
         };
         let named = NamedCheckpoint {
             units: layout.slot_units,

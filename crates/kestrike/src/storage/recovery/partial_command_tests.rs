@@ -9,7 +9,8 @@
 
 use super::capture::CaptureEntry;
 use super::delta::{Cause, Record, UNIT_LEN, identity_of};
-use super::delta_replay::{Hole, PLANT, Plant, SuffixLoad, replay};
+use super::delta_replay::{Hole, PLANT, Plant};
+use super::delta_replay_oracle::{SuffixLoad, replay};
 use super::delta_replay_tests::limits;
 use super::delta_tests::{SESSION, remove, shard, wide};
 use super::durable::LSN_SHIFT;

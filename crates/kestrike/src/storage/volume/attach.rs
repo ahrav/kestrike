@@ -17,6 +17,7 @@ use super::super::geometry::EXTENT_PAYLOAD;
 use super::super::held::Held;
 use super::super::image::PoolDescriptor;
 use super::super::join::{FillFollower, JoinedReadError, Observed, Sought, SoughtError};
+use super::super::kept::KEPT_MAX;
 use super::super::lease::{ExtentLease, ReadRight, release_right};
 use super::super::ledger::EngineBudget;
 use super::super::lookup::LookupError;
@@ -30,6 +31,8 @@ use super::super::record::{
 use super::super::recovery::checkpoint::UNIT_LEN;
 use super::super::recovery::{Area, JournalWords};
 use super::super::register::Registration;
+use super::super::tail_page::MEMBER_UNITS;
+use super::super::tail_page::TAIL_ROWS;
 use super::clock::Clock;
 use super::composed::{Composed, Counts, Driven, Pooled};
 use super::config::{AttachError, TickConfig};
@@ -40,7 +43,7 @@ use super::metadata::{
 use super::read::{
     Ahead, Aheads, Command, ControlRefusal, Extent, Grant, Holder, JoinedRefusal, KeyRead,
     KeyReadError, MAX_READ_AHEAD, Noted, Places, RawRead, ReadOp, ReadRecord, ReadRefusal,
-    ReadRefused, ReadSpan, ReadStatus, Seconds, Sequence, Stage, Tail, ValidatedChunk,
+    ReadRefused, ReadSpan, ReadStatus, Row, Seconds, Sequence, Stage, Tail, ValidatedChunk,
 };
 use super::ready::{SlotSet, WaitingSet};
 use super::tick::{Submission, Unsubmitted};
@@ -129,6 +132,7 @@ pub(super) struct Plan {
     one_copy: bool,
     small_join: Option<u32>,
     pages_out: Option<u32>,
+    page_wait_us: u64,
     lends_large: bool,
     order: super::write::ReadOrder,
     following: Option<super::following::Following>,
@@ -261,9 +265,10 @@ pub struct VolumeReport {
     pub header_mismatch: u64,
     /// Reads whose `Done` carried a `ChunkMismatch`.
     pub chunk_mismatch: u64,
-    /// Commands that left their record's last unit to the kept-bytes table.
+    /// `reads_kept` counts commands that use the kept-bytes table for the record's last bytes.
     pub reads_kept: u64,
     pub kept_refused: u64,
+    pub pages_read: u64,
     /// Bytes of arrived reads that ticks folded into their running header and chunk checksums, each tick within its `validate_bytes` budget.
     pub validated_bytes: u64,
     /// Reads whose `Done` carried `HeaderMismatch(Key)` at the first extent:
@@ -416,6 +421,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) read_free: u32,
     /// Commands a read may submit ahead of its current one, under the conditions [`can_read_ahead`](Self::can_read_ahead) checks.
     pub(super) read_ahead: u8,
+    pub(super) shares_tails: bool,
     /// [`write_room`](Self::write_room) also counts unclaimed metadata slots and, while `read_share` is `Lent`, lent read slots.
     pub(super) write_commands: u32,
     /// [`write_room`](Self::write_room) counts lent read slots when `read_share` is `Lent`, the `ebs` kind's read share; the `nvme` and `hdd` kinds attach `Kept`.
@@ -428,6 +434,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) fill_waits: bool,
     pub(super) small_join: Option<u32>,
     pub(super) pages_out: Option<u32>,
+    pub(super) page_wait_us: u64,
     pub(super) lends_large: bool,
     pub(super) order: super::write::ReadOrder,
     /// Write commands charged against the write share, the unclaimed metadata slots and the lent read slots: each from before its driver call to its applied terminal, a definite refusal, or the proven stop that fails a submit whose driver call unwound.
@@ -462,6 +469,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) runs: Box<[super::write::Run<'a>]>,
     pub(super) open_runs: std::collections::VecDeque<u32>,
     pub(super) idle_runs: Vec<u32>,
+    pub(super) tails: super::tail::Tails<'s, P>,
     /// Indexed by a token's table-slot bits; holds the full token, compared on every terminal.
     pub(super) tokens: Box<[Option<Mapped>]>,
     /// Terminals taken from the table and not yet applied, at most `terminal_burst`.
@@ -650,6 +658,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 one_copy,
                 small_join,
                 pages_out,
+                page_wait_us,
                 lends_large,
                 order,
                 following,
@@ -664,6 +673,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // this answer sizes the Report scratch and the write share alike.
         let limits = disk.reservation_limits();
         let read_ops = composed.read_ops;
+        let runs = RunSizes::of(&composed, depth);
         // The relaxed swap elects a single attach through the bit's modification order.
         if storage.attached().swap(true, Ordering::Relaxed) {
             return Err((AttachError::AlreadyAttached, disk));
@@ -765,13 +775,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             max_chunks,
             max_units,
             reads: Records::new(read_ops),
-            places: (0..places_of(read_ops, composed.read_ahead))
+            places: (0..places_of(read_ops, composed.read_ahead, composed.tail_slots > 0))
                 .map(|_| Places::new())
                 .collect(),
             seconds: Seconds::new(),
             read_commands: composed.read_commands,
             read_free: composed.read_commands,
             read_ahead: composed.read_ahead,
+            shares_tails: composed.tail_slots > 0,
             write_commands: u32::from(depth)
                 - composed.read_commands
                 - storage.metadata_commands
@@ -785,6 +796,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             touches: None,
             small_join,
             pages_out,
+            page_wait_us,
             lends_large,
             order,
             write_held: 0,
@@ -809,16 +821,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             segment_end: 0,
             sent_end: 0,
             adjoining: false,
-            runs: (0..run_records(storage.write_join, depth))
-                .map(|_| super::write::Run::idle(storage.write_join as usize / IO_UNIT))
+            runs: (0..runs.records)
+                .map(|_| super::write::Run::idle(runs.members))
                 .collect(),
-            open_runs: std::collections::VecDeque::with_capacity(run_records(
-                storage.write_join,
-                depth,
-            )),
-            idle_runs: (0..run_records(storage.write_join, depth) as u32)
-                .rev()
-                .collect(),
+            tails: super::tail::Tails::new(runs.pages),
+            open_runs: std::collections::VecDeque::with_capacity(runs.records),
+            idle_runs: (0..runs.records as u32).rev().collect(),
             tokens: vec![None; usize::from(depth)].into_boxed_slice(),
             scratch: Vec::with_capacity(tick.terminal_burst as usize),
             report: VolumeReport::default(),
@@ -1074,6 +1082,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let max_chunks = (u64::from(max_units) * UNIT).div_ceil(u64::from(chunk_len)) as u32;
         // Saturating, so a count past `u32::MAX` meets the envelope check instead of wrapping.
         let pinned = usize::from(depth).saturating_mul((write_join as usize / IO_UNIT).max(1));
+        let runs = RunSizes::of(composed, depth);
         let write_sets =
             u32::try_from(composed.fill_records.saturating_add(pinned)).unwrap_or(u32::MAX);
         let response_buffers = pooled.pool(PoolKind::ReadResponse).count as usize;
@@ -1091,7 +1100,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let arrays = [
             super::write::Lending::bytes(write_sets, lending.0, lending.1),
             Records::<ReadRecord<'a>>::metadata_bytes(read_ops),
-            (places_of(read_ops, composed.read_ahead) as usize)
+            (places_of(read_ops, composed.read_ahead, composed.tail_slots > 0) as usize)
                 .saturating_mul(size_of::<Places<'a>>() + size_of::<Box<Places<'a>>>()),
             SlotSet::metadata_bytes(read_ops).saturating_add(WaitingSet::metadata_bytes(read_ops)),
             (read_ops as usize)
@@ -1101,11 +1110,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 .saturating_mul(read.windows() as usize)
                 .saturating_mul(size_of::<u32>()),
             Records::<WriteRecord<'s>>::metadata_bytes(write_sets),
-            run_records(write_join, depth).saturating_mul(
+            runs.records.saturating_mul(
                 size_of::<super::write::Run<'a>>()
-                    + (write_join as usize / IO_UNIT) * size_of::<super::write::Member>()
+                    + runs.members * size_of::<super::write::Member>()
                     + 2 * size_of::<u32>(),
             ),
+            super::tail::Tails::<P>::bytes(runs.pages),
             usize::from(depth) * size_of::<Option<Mapped>>(),
             (tick.terminal_burst as usize).saturating_mul(size_of::<Terminal<'a>>()),
             clock.bytes,
@@ -1205,6 +1215,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             one_copy: AttachShape::facts(facts.kind).one_copy,
             small_join: AttachShape::facts(facts.kind).small_join,
             pages_out,
+            page_wait_us: AttachShape::facts(facts.kind).page_wait_us,
             lends_large,
             order: super::write::ReadOrder::of(facts),
             following: super::following::Following::on(facts, read.limit()),
@@ -1347,12 +1358,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return refuse(ReadRefusal::Closed, lease);
         };
         let request = Self::request(pool, lease.id(), lease.key());
-        let buffer = match self.admit(&request) {
+        let apart = stands_apart(pool, lease.id(), request.locator);
+        let buffer = match self.admit(&request, apart) {
             Ok(buffer) => buffer,
             Err(refusal) => return refuse(refusal, lease),
         };
         let right = lease.into_read_right();
-        self.begin(&request, buffer, deadline, Some(right), None)
+        self.begin(&request, (buffer, apart), deadline, Some(right), None)
             .map_err(|refusal| ReadRefused {
                 refusal,
                 lease: None,
@@ -1541,17 +1553,25 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err(ReadRefusal::HolderRights);
         }
         let request = Self::request(pool, right.id(), key);
+        let apart = stands_apart(pool, right.id(), request.locator);
         // `right` drops on a refusal here, releasing the lookup's right.
-        let buffer = self.admit(&request)?;
+        let buffer = self.admit(&request, apart)?;
         let bound = ByteBound {
             locator: request.locator,
+            apart,
             pool,
             id: right.id(),
         };
         if !admit(bound) {
             return Err(ReadRefusal::Declined);
         }
-        self.begin(&request, buffer, deadline, Some(right.into_id()), holder)
+        self.begin(
+            &request,
+            (buffer, apart),
+            deadline,
+            Some(right.into_id()),
+            holder,
+        )
     }
 
     fn holder_full(&self, pool: &Pool, holder: Holder, id: AllocationId) -> bool {
@@ -1597,8 +1617,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         deadline: u64,
     ) -> Result<ReadOp, ReadRefusal> {
         self.admission_at_sample()?;
-        let buffer = self.admit(request)?;
-        self.begin(request, buffer, deadline, None, None)
+        let buffer = self.admit(request, false)?;
+        self.begin(request, (buffer, false), deadline, None, None)
     }
 
     /// `is_lost` returns `true` if the table's admission is `Lost` or the volume previously observed that admission. An unwind during a tick, `close`, or a loss query also leaves the volume lost.
@@ -1654,11 +1674,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// The layout check of a direct extent, the response buffer and then a free operation record of a read, each refused with nothing held; the buffer comes back for [`begin`](Self::begin). A sequence's extents are checked as the read reaches them; each extent its block holds has at most the largest extent's units.
-    fn admit(&mut self, request: &RawRead) -> Result<Buffer<'a>, ReadRefusal> {
+    fn admit(&mut self, request: &RawRead, apart: bool) -> Result<Buffer<'a>, ReadRefusal> {
         let sequence = matches!(Held::decode(request.locator), Some(Held::Sequence { .. }));
         let len_units = request.locator.len_units();
         if !sequence && (len_units == 0 || len_units > self.max_units) {
             return Err(ReadRefusal::Layout);
+        }
+        if apart {
+            let reach = u64::from(self.read_windows) * u64::from(self.record.chunk_len());
+            let end = u64::from(len_units) * UNIT + KEPT_MAX as u64;
+            if len_units > MEMBER_UNITS || end > reach {
+                return Err(ReadRefusal::Layout);
+            }
         }
         let buffer = self
             .table
@@ -1676,7 +1703,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     fn begin(
         &mut self,
         request: &RawRead,
-        buffer: Buffer<'a>,
+        (buffer, apart): (Buffer<'a>, bool),
         deadline: u64,
         right: Option<AllocationId>,
         holder: Option<Holder>,
@@ -1727,6 +1754,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             unmapped: false,
             command: Command {
                 tail: match (sequence, right) {
+                    _ if apart => Tail::Apart(Row::Wanted),
                     (None, Some(_)) if may_keep_tail(request.locator) => Tail::Open,
                     _ => Tail::Device,
                 },
@@ -1752,6 +1780,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             record.expected.identity.key = request.key;
         }
         match self.submit_command(slot, buffer, false, true) {
+            Ok(()) if self.ahead_waits(slot) => self.waiting.wait(slot, self.share_full()),
             Ok(()) => {}
             Err(unsubmitted) if !self.is_lost() && unsubmitted.waits() => {
                 // The read waits for room outside the ready set, so its deadline joins the bound.
@@ -1841,7 +1870,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Whether the read in `slot` may submit a command ahead now: the volume reads ahead and is neither lost nor closed, the current command is outstanding or verifying with no submit of it unwinding, fewer than `read_ahead` commands are already ahead, and the record holds more to read.
     /// More to read is [`ReadRecord::plans_ahead`]: within the current extent, once its header verified, chunks at or past `next_chunk`, and before it, the extent's end past the newest command's bytes, so the next command ahead starts at that command's end window; then the commands of the [`MAX_READ_AHEAD`] extents after it, the furthest a command ahead reaches.
     pub(super) fn can_read_ahead(&self, slot: u32) -> bool {
-        self.read_ahead > 0
+        (self.read_ahead > 0 || self.shares_tails)
             && !self.lost
             && !self.closed
             && self
@@ -1849,10 +1878,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 .generation_of(slot)
                 .and_then(|generation| self.reads.get(slot, generation))
                 .is_some_and(|record| {
-                    matches!(record.stage, Stage::Reading | Stage::Verifying(_))
-                        && !record.unmapped
-                        && record.ahead.len() < self.read_ahead
-                        && record.plans_ahead()
+                    record.owes_page()
+                        || (matches!(record.stage, Stage::Reading | Stage::Verifying(_))
+                            && !record.unmapped
+                            && record.ahead.len() < self.read_ahead
+                            && record.plans_ahead())
                 })
     }
 
@@ -1887,10 +1917,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some((_, record)) = self.reads.slot_mut(slot) else {
             return Err(Refusal::Closed.into());
         };
-        if self.rewrites.any() && record.right.is_some_and(|id| self.rewrites.names(id)) {
+        let page = ahead && record.owes_page();
+        if !page && self.rewrites.any() && record.right.is_some_and(|id| self.rewrites.names(id)) {
             return Err(Unsubmitted::Rewrite);
         }
-        if ahead && !record.ahead.placed() {
+        let wanted = !ahead && record.command.tail == Tail::Apart(Row::Wanted);
+        if (ahead || wanted) && !record.ahead.placed() {
             let Some(places) = self.places.pop() else {
                 unreachable!("a volume that reads ahead keeps places for each read operation")
             };
@@ -1898,7 +1930,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         let (chunk_len, windows) = (self.record.chunk_len(), self.read_windows);
         // Planning inside the current extent stays inline, so the command stays in registers; only a sequence's extent boundary calls out of line.
-        let mut command = if record.plans_in_current(ahead) {
+        let mut command = if page {
+            let pool = self.storage.live_pool();
+            let place = (pool.zip(record.right))
+                .and_then(|(pool, id)| pool.tail_places().get(id.slot().0))
+                .ok_or(Refusal::Closed)?;
+            Command {
+                start_unit: place.unit(),
+                len: UNIT as u32,
+                tail: Tail::Page,
+                ..Command::default()
+            }
+        } else if record.plans_in_current(ahead) {
             // Every command ahead submits under `can_read_ahead`, so the current extent holds more to read.
             debug_assert!(!ahead || record.more_in_current());
             record.plan_current(ahead, chunk_len, windows)
@@ -1935,10 +1978,27 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             _ => None,
         };
+        let row = match record.right {
+            Some(id) if wanted => self.storage.live_pool().and_then(|pool| {
+                let len = pool.kept().len(id)?;
+                let start = command.len as usize;
+                let behind = (buffer.bytes_mut()).get_mut(start..start + usize::from(len))?;
+                pool.kept().copy(id, len, behind).then_some(len)
+            }),
+            _ => None,
+        };
+        let wants_page = wanted && row.is_none();
+        if wants_page {
+            let spare = (self.table.pools().acquire_unclaimed(PoolKind::ReadResponse))
+                .map_err(|_| Unsubmitted::Buffer)?;
+            record.ahead.spare(spare);
+        }
         let device_len = kept.unwrap_or(command.len);
-        command.tail = match kept {
-            Some(_) => Tail::Kept,
-            None => record.command.tail,
+        command.tail = match (kept, row) {
+            _ if page => Tail::Page,
+            (Some(_), _) => Tail::Kept,
+            (None, Some(len)) => Tail::Apart(Row::Kept(len)),
+            (None, None) => record.command.tail,
         };
         let range = self
             .descriptor
@@ -1959,7 +2019,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     record.next_chunk = command.end;
                 }
                 if ahead {
-                    self.report.reads_ahead += 1;
+                    self.report.reads_ahead += u64::from(!page);
+                    self.report.pages_read += u64::from(page);
                     record.ahead.push(Ahead {
                         command,
                         token: Some(token),
@@ -1969,7 +2030,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     record.token = Some(token);
                     record.command = command;
                     record.stage = Stage::Reading;
-                    self.report.reads_kept += u64::from(kept.is_some());
+                    self.report.reads_kept += u64::from(kept.is_some() || row.is_some());
                 }
                 map_token(&mut self.tokens, token, Owner::Read(slot));
                 #[cfg(test)]
@@ -1979,9 +2040,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.read_free -= 1;
                 self.report.reads_submitted += 1;
                 self.observe_recorded_loss();
+                if wants_page {
+                    self.ask_page(slot);
+                }
                 Ok(())
             }
-            Err(Rejected { refusal, .. }) => {
+            Err(Rejected { buffer, refusal }) => {
+                if page {
+                    record.ahead.spare(buffer);
+                } else if wants_page {
+                    drop(record.ahead.take_spare());
+                }
                 self.next_deadline = bound;
                 self.report.reads_refused += 1;
                 Err(refusal.into())
@@ -2118,7 +2187,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.submit_next(op.slot)
             };
             match submission {
-                Submission::Submitted => self.waiting.set(op.slot, false),
+                Submission::Submitted => self.waiting.set(op.slot, self.ahead_waits(op.slot)),
                 // The read waits for room outside the ready set, so its deadline joins the bound.
                 Submission::Busy => {
                     self.next_deadline = self.next_deadline.min(deadline);
@@ -2393,6 +2462,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 .is_none_or(|(_, set)| set.progress.outstanding_commands == 0)),
             "a write set outstanding after a proven stop"
         );
+        self.settle_released();
         let Ok(disk) = self.table.release_idle() else {
             unreachable!("a quiesced table holds no pending or abandoned record")
         };
@@ -2586,6 +2656,7 @@ fn locate<P: Platform>(
 /// Read admission uses `ByteBound` as an upper bound on the payload bytes a read delivers for object `id`.
 pub(crate) struct ByteBound<'p> {
     locator: ExtentLocator,
+    apart: bool,
     pool: &'p Pool,
     id: AllocationId,
 }
@@ -2594,6 +2665,9 @@ impl ByteBound<'_> {
     /// Each sequence extent contributes [`EXTENT_PAYLOAD`] to the byte bound by default; a direct extent uses `locator.record_end()`. When `look` is true and [`Pool::payload_hint`] returns the last record's payload length, a direct extent uses that length, and the final sequence extent contributes the lesser of that length and [`EXTENT_PAYLOAD`].
     #[inline]
     pub(crate) fn bytes(&self, look: bool) -> u64 {
+        if self.apart {
+            return self.locator.record_end() + KEPT_MAX as u64;
+        }
         let last = look.then(|| self.pool.payload_hint(self.id)).flatten();
         match Held::decode(self.locator) {
             Some(Held::Sequence { count, .. }) => {
@@ -2605,15 +2679,26 @@ impl ByteBound<'_> {
     }
 }
 
-/// When `read_ahead` is positive, `places_of` counts one `Places` per read operation.
-fn places_of(read_ops: u32, read_ahead: u8) -> u32 {
-    if read_ahead > 0 { read_ops } else { 0 }
+/// `places_of` counts one `Places` per read operation when `read_ahead` is positive or `shares_tails` is set.
+fn places_of(read_ops: u32, read_ahead: u8, shares_tails: bool) -> u32 {
+    if read_ahead > 0 || shares_tails {
+        read_ops
+    } else {
+        0
+    }
 }
 
 /// A record may keep a tail when its extent holds two units or more and its record ends within one sector of its last unit's start; the locator states the end in sectors.
 fn may_keep_tail(locator: ExtentLocator) -> bool {
     let units = locator.len_units();
     units >= 2 && locator.record_end() <= u64::from(units - 1) * UNIT + super::super::SECTOR as u64
+}
+
+fn stands_apart(pool: &Pool, id: AllocationId, locator: ExtentLocator) -> bool {
+    let places = pool.tail_places();
+    !places.is_empty()
+        && locator.record_end() == u64::from(locator.len_units()) * UNIT
+        && (pool.kept().len(id).is_some() || places.get(id.slot().0).is_some())
 }
 
 /// For extents longer than one unit, `read_end` rounds the record end up to a `block` boundary and caps the result at the extent length.
@@ -2629,11 +2714,23 @@ pub(super) fn read_end(locator: ExtentLocator, block: u32, whole_unit: bool) -> 
 }
 
 /// The volume allocates one run record per table slot when `write_join > 0`.
-fn run_records(write_join: u32, depth: u16) -> usize {
-    if write_join == 0 {
-        0
-    } else {
-        usize::from(depth)
+#[derive(Clone, Copy)]
+struct RunSizes {
+    records: usize,
+    members: usize,
+    pages: usize,
+}
+
+impl RunSizes {
+    fn of(composed: &Composed<'_>, depth: u16) -> Self {
+        let shares = composed.tail_slots != 0;
+        let depth = usize::from(depth);
+        let kept = |stands: bool, count: usize| if stands { count } else { 0 };
+        Self {
+            records: kept(composed.write_join > 0 || shares, depth),
+            members: composed.write_join as usize / IO_UNIT + kept(shares, usize::from(TAIL_ROWS)),
+            pages: kept(shares, depth),
+        }
     }
 }
 

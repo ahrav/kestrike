@@ -16,7 +16,8 @@ use super::delta::{
     BlockHole, COMMAND_BLOCKS, Cause, Identity, Record, UNIT_LEN, command, decode, identity_of,
     room, verifies,
 };
-use super::delta_replay::{PLANT, Plant, SuffixLoad, replay};
+use super::delta_replay::{PLANT, Plant};
+use super::delta_replay_oracle::{SuffixLoad, replay};
 use super::delta_tests::{SESSION, block, earlier_parts, remove, shard, wide};
 use super::durable::{
     LSN_LIMIT, LSN_READ_LIMIT, LSN_SHIFT, NO_RECORD, UNSTAGED, position, reusable,
@@ -1334,7 +1335,7 @@ fn simulate(seed: u64, reach: &mut Reach) -> Result<(), String> {
         let (live, _, patch, _) = super::delta_replay::patch(
             crate::storage::device::BlockWrite::Atomic,
             reader,
-            (&layout(blocks), &super::delta_replay_tests::limits()),
+            (&layout(blocks), &super::delta_replay_tests::limits(), None),
             cut,
             &chain,
             |lsn, unit| region.read(lsn, unit),

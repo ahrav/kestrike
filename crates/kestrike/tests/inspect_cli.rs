@@ -3441,6 +3441,7 @@ mod plan_word {
             lines[0],
             "sizing volume_bytes=2147483648 keys_max=1835008 object_bytes=1024 engine_bytes=536870912"
         );
+        assert!(lines[1].ends_with(" delta_blocks=65539"), "{}", lines[1]);
         let engine = lines[2].split_once(" budget_bytes=");
         let (charge, budget) = engine.expect("the engine line's budget");
         assert_eq!(budget, "536870912");
@@ -3449,7 +3450,7 @@ mod plan_word {
         assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
         assert_eq!(
             lines[3],
-            "budgets start_bytes=1722326945 headroom_bytes=1073741824 sum_bytes=3332939681"
+            "budgets start_bytes=1771575282 headroom_bytes=1073741824 sum_bytes=3382188018"
         );
         let large = ["137438953472", "20000000", "1024"];
         let (ended, printed, said) = keyed(large, "4294967296");

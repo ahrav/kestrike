@@ -40,7 +40,11 @@ impl Sizing {
         let unkeyed = |refusal: String| Refused { keys: &[], refusal };
         let config =
             configured(volume_bytes, keys_max, object_bytes, engine_bytes).map_err(unkeyed)?;
-        let plan = Plan::starting(&config, CpuSet::empty(), None)?;
+        Self::planned(&config, Plan::starting(&config, CpuSet::empty(), None)?)
+    }
+
+    fn planned(config: &Config, plan: Plan) -> Result<Self, Refused> {
+        let unkeyed = |refusal: String| Refused { keys: &[], refusal };
         let charges = StorageCharges::of(&plan.storage, Some(&plan.index));
         let engine_charge = charges.ok().and_then(|charges| charges.total());
         let Some((engine_charge, rest)) = engine_charge.zip(rest(&plan.storage)) else {
@@ -50,7 +54,7 @@ impl Sizing {
         };
         let journal = AttachShape::passes().map(|(kind, most, (paced, pressed))| {
             let layout = Plan::laid(
-                &config,
+                config,
                 Form {
                     most,
                     ..plan.region.0

@@ -63,19 +63,23 @@ use super::device::{BlockWrite, DeviceRange};
 use super::ledger::EngineBudget;
 use super::record::Crc32c;
 use super::recovery::LoadLimits;
-use super::recovery::checkpoint::{Alone, Counted, Members, encode_counted, stated_version};
+use super::recovery::checkpoint::{
+    Alone, Counted, Members, encode_counted, placed_rows_decode, stated_version,
+};
 pub use super::recovery::checkpoint::{
     Checkpoint, Chunk, Cut, Damage, Done, EncodeRefusal, Loaded, ROW_LEN, ReadEnd, Reread,
     SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, Units, Work, encode, key, rows, run, units,
 };
 use super::recovery::delta::blocks as delta_blocks;
 pub use super::recovery::delta::removes_a_block;
-use super::recovery::delta_replay::{bytes as replay_bytes, region_end, replayed};
+use super::recovery::delta_replay::{region_end, replayed};
+use super::recovery::held::Bound;
 pub use super::recovery::suffix::SuffixLimits;
 use super::recovery::suffix::widest_span;
 use super::recovery::{CaptureEntry, CaptureError};
 pub use super::recovery::{CaptureEpoch, CutIntact};
 use super::store::{Client, Read, Store, StoreError, Version, WatermarkLog};
+use super::tail_page::ReadPlaces;
 pub use super::volume::PlacementRefusal;
 use super::volume::place;
 
@@ -456,6 +460,7 @@ pub struct StagedCheckpoint {
     slot: u32,
     units: Vec<Box<[u8; UNIT_LEN]>>,
     write: BlockWrite,
+    places: Option<u64>,
     verified: Vec<bool>,
     /// A unit write was staged, so an attempt may land on the slot.
     exposed: bool,
@@ -550,6 +555,7 @@ impl StagedCheckpoint {
                 slot,
                 write: seal.1,
                 version: version_of(&units),
+                places: cut.places(),
                 verified,
                 units,
                 exposed: false,
@@ -621,6 +627,7 @@ impl StagedCheckpoint {
             slot,
             write: seal.1,
             version: version_of(&units),
+            places: members.places(),
             verified,
             units,
             exposed: false,
@@ -659,6 +666,7 @@ impl StagedCheckpoint {
             slot,
             write: first.unwrap_or(BlockWrite::Atomic),
             version: version_of(&units),
+            places: None,
             verified: vec![false; units.len()],
             units,
             exposed: false,
@@ -710,13 +718,12 @@ impl StagedCheckpoint {
         self.out = false;
     }
 
-    /// Takes the read-back of unit `unit` of slot `slot`, which returned `read`: a unit of this stage's slot is
-    /// verified when `read` equals its staged bytes and unverified otherwise.
     pub(crate) fn read_back(&mut self, (slot, unit): (u32, u32), read: &[u8; UNIT_LEN]) {
         if slot == self.slot
             && let Some(staged) = self.units.get(unit as usize)
         {
-            self.verified[unit as usize] = **staged == *read;
+            let decodes = |payload| unit == 0 || placed_rows_decode(self.write, read, payload);
+            self.verified[unit as usize] = **staged == *read && self.places.is_none_or(decodes);
         }
     }
 
@@ -870,6 +877,11 @@ pub fn publish<S: Store, L: WatermarkLog>(
         .copied()
         .skip_while(|suffix| suffix.end <= cut.cut())
         .collect();
+    debug_assert!(
+        kept.iter().all(|suffix| suffix.session == session),
+        "a Publish keeps an earlier tenure's suffix: cut {} of {kept:?}",
+        cut.cut()
+    );
     if raises
         && let Some(last) = kept.last_mut()
         && last.session == session
@@ -1771,7 +1783,7 @@ fn planted_unknown() -> bool {
 }
 
 /// The upper bound of [`SlotReader`]'s `windows`. A slot read holds a window from its issue until every destination
-/// applied its facts, and a suffix read from its issue until the read completes.
+/// applied its facts, and a suffix read from its issue until it lands, or, behind `LANDED_READS` landed ones, until a replay job took one.
 pub const WINDOWS: usize = 2 * READ_DEPTH;
 
 const LOST_UNITS: usize = 4;
@@ -1895,14 +1907,13 @@ impl SlotReader {
         (limits, destinations): (&LoadLimits, usize),
         (read_len, windows): (u64, usize),
     ) -> Result<usize, ReaderRefusal> {
-        let runs =
-            || replayed(ancestry, cut, layout).map(|lsns| lsns.end.saturating_sub(lsns.start));
-        runs()
-            .try_fold(0u64, u64::checked_add)
-            .ok_or(ReaderRefusal::Slot)?;
-        let suffixes = runs().try_fold(0usize, |sum, blocks| {
-            sum.checked_add(replay_bytes(blocks, limits.extents)?)
-        });
+        let mut runs = replayed(ancestry, cut, layout);
+        runs.try_fold(0u64, |sum, run| {
+            sum.checked_add(run.end.saturating_sub(run.start))
+        })
+        .ok_or(ReaderRefusal::Slot)?;
+        let suffixes =
+            Bound::of(ancestry, cut, layout, limits).and_then(|bound| bound.bytes(read_len));
         let windows = (windows, read_len as usize);
         SlotDecode::bytes(
             (named.units, layout.slot_units),
@@ -2070,6 +2081,10 @@ impl SlotReader {
         self.budget = (data_units > 1).then(|| retries.saturating_add(1));
         self.until = until;
         self
+    }
+
+    pub(in crate::storage) fn reading_places(&mut self, places: std::sync::Arc<ReadPlaces>) {
+        self.decode.reading_places(places);
     }
 
     pub(in crate::storage) fn expire(&mut self, now: u64) {

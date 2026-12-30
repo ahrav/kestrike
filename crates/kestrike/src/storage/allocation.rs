@@ -453,7 +453,7 @@ impl<'s, P: Platform> ExtentReservation<'s, P> {
             pool.publish_deadline_bound(tables.state.earliest_deadline);
         }
         // The whole object's payload, which the slot's extents hold together.
-        tables.publish_payload(self.layout.payload());
+        tables.publish_payload(self.layout.held_payload());
         tables.record_in(slot);
         tables.state.ledger.filling -= 1;
         tables.state.ledger.resident += 1;

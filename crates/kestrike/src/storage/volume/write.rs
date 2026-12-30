@@ -204,7 +204,8 @@ pub(super) struct WriteRecord<'s> {
     /// The first unit of the extent the set writes now.
     pub(super) start_unit: u64,
     /// Units of the extent the set writes now; `progress.len_units` counts every extent of the object.
-    pub(super) extent_units: u32,
+    pub(super) extent_units: u16,
+    pub(super) apart: bool,
     pub(super) progress: WriteProgress,
     /// A failed device write or a submit unwind sets `device_failed` for the rest of the set's lifetime. A successful device write preserves the flag even if the serving token refuses the fill.
     pub(super) device_failed: bool,
@@ -220,7 +221,7 @@ pub(super) struct WriteRecord<'s> {
 
 impl WriteRecord<'_> {
     fn writes_one_extent_object(&self) -> bool {
-        self.extent_units == self.progress.len_units
+        u32::from(self.extent_units) + u32::from(self.apart) == self.progress.len_units
     }
 }
 
@@ -323,9 +324,10 @@ impl WriteCut {
     }
 
     fn segment(self, record: &WriteRecord<'_>, offset_units: u32) -> u32 {
-        let max = self.command_len(record.extent_units, record.writes_one_extent_object()) as usize;
+        let units = u32::from(record.extent_units);
+        let max = self.command_len(units, record.writes_one_extent_object()) as usize;
         let at = offset_units as usize * IO_UNIT;
-        let remaining = record.extent_units as usize * IO_UNIT - at;
+        let remaining = units as usize * IO_UNIT - at;
         remaining.min(max - at % max) as u32
     }
 }
@@ -363,6 +365,7 @@ pub(super) struct Run<'a> {
     pub(super) len: u32,
     pub(super) small: bool,
     pub(super) members: Vec<Member>,
+    pub(super) page: Option<super::tail::Page>,
 }
 
 impl Run<'_> {
@@ -375,6 +378,7 @@ impl Run<'_> {
             len: 0,
             small: false,
             members: Vec::with_capacity(members),
+            page: None,
         }
     }
 }
@@ -402,6 +406,10 @@ impl Ending {
 
 const fn joins(write_join: u32, pages_out: Option<u32>, units: u32) -> bool {
     write_join > 0 && (pages_out.is_none() || units == 1)
+}
+
+fn units_of(extent: ExtentLocator) -> u16 {
+    u16::try_from(extent.len_units()).expect("a held extent spans at most 64 units")
 }
 
 /// A write command lies inside one held extent, whose locator the same limits admitted.
@@ -594,7 +602,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.joins
     }
 
-    fn class_join(&self, small: bool) -> u32 {
+    pub(super) fn class_join(&self, small: bool) -> u32 {
         match (small, self.small_join) {
             (true, Some(small)) => small.min(self.write_join),
             _ => self.write_join,
@@ -711,7 +719,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let record = WriteRecord {
             authority: self.serving_token(),
             start_unit: locator.start_unit(),
-            extent_units: locator.len_units(),
+            extent_units: units_of(locator),
+            apart: false,
             progress: WriteProgress {
                 len_units: units,
                 ..WriteProgress::default()
@@ -743,7 +752,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(crate) fn next_extent(&mut self, set: WriteSet, locator: ExtentLocator) {
         if let Some(record) = self.writes.get_mut(set.slot, set.generation) {
             record.start_unit = locator.start_unit();
-            record.extent_units = locator.len_units();
+            record.extent_units = units_of(locator);
         }
     }
 
@@ -909,7 +918,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if let Some(refusal) = record.flush_refusal.refusal() {
             return Err((buffer, refusal));
         }
-        if joins(write_join, pages_out, record.progress.len_units) {
+        let units = match record.writes_one_extent_object() {
+            true => u32::from(record.extent_units),
+            false => record.progress.len_units,
+        };
+        if joins(write_join, pages_out, units) {
             let len = cut.segment(record, offset_units);
             // Between ticks, `observe_unwound` counts a volume loss if a tick, `close`, `flush_writes` or `write_at` unwound while armed.
             self.observe_unwound();
@@ -1102,11 +1115,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let runs = &self.runs;
         let capacity = buffer.capacity();
+        let alone = self.page_wait_us > 0;
         let joined = self.open_runs.iter().copied().find(|&index| {
             let run = &runs[index as usize];
             let total = (run.len + len) as usize;
             let held = run.buffer.as_ref().map_or(0, |held| held.capacity());
             run.state == RunState::Open
+                && !(alone && run.page.is_some())
                 && run.token == record.authority
                 && run.members.len() < members
                 && run.len + len <= bound(run)
@@ -1173,6 +1188,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             let bound = bound(run);
             let head = bound.saturating_sub(run.len);
             if run.state == RunState::Open
+                && !(alone && run.page.is_some())
                 && run.token == record.authority
                 && run.start + u64::from(run.len) == range.start()
                 && (1..len).contains(&head)
@@ -1213,6 +1229,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             len: member.units * IO_UNIT as u32,
             small,
             members: std::mem::take(&mut run.members),
+            page: None,
         };
         run.members.push(member);
         self.open_runs.push_back(index);
@@ -1270,7 +1287,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     fn owed_runs(&self) -> u32 {
         let waiting = self.waiting_runs();
         if !self.by_place() {
-            return waiting;
+            return waiting - u32::from(self.held_page().is_some());
         }
         let sealed = (self.open_runs.iter())
             .filter(|&&index| self.runs[index as usize].state == RunState::Sealed)
@@ -1286,15 +1303,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// The newest run stays open if its state is `RunState::Open`, it holds fewer bytes than its JOIN-CLASS bound, and the row's threshold holds. With `hold_full`, the device must have at least one outstanding write, `adjoining` must be true, and either [`write_room`](Self::write_room) returns zero or the owner turn's time is less than [`HOLD_WAIT_US`] past `run_opened_us`, the owner turn's time when the newest run opened (JOIN-WAIT). With `pages_out` set, more than `pages_out` run records must be in use.
-    fn held_run(&self) -> Option<u32> {
-        let &index = self.open_runs.back()?;
+    fn held_run(&self, page: Option<u32>) -> Option<u32> {
+        let mut newest = self.open_runs.iter().copied().rev();
+        let index = newest.find(|&index| page != Some(index))?;
         let run = &self.runs[index as usize];
         let waits = matches!(
             (self.turn_us, self.run_opened_us),
             (Some(now), Some(opened)) if now.saturating_sub(opened) < HOLD_WAIT_US
         );
         let stands = match self.pages_out {
-            Some(out) => self.runs.len() - self.idle_runs.len() > out as usize,
+            Some(out) => {
+                let used = self.runs.len() - self.idle_runs.len();
+                used - usize::from(page.is_some()) > out as usize
+            }
             None => self.adjoining && self.at_device() >= 1 && (waits || self.write_room() == 0),
         };
         let join = self.class_join(run.small);
@@ -1334,10 +1355,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             let room = whole.min(self.class_join(!mixes)).saturating_sub(run.len);
             let (token, end) = (run.token, run.start + u64::from(run.len));
             let continues = |after: &Run<'_>| {
-                after.state == RunState::Open && after.token == token && after.start == end
+                after.state == RunState::Open
+                    && after.page.is_none()
+                    && after.token == token
+                    && after.start == end
             };
             if room == 0
                 || run.state != RunState::Open
+                || run.page.is_some()
                 || !continues(&self.runs[next as usize])
                 || !self.cut_refused(next)
                 || !continues(&self.runs[next as usize])
@@ -1416,8 +1441,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     fn flush_open_runs(&mut self, hold: bool) -> (u32, bool) {
         let mut submitted = 0;
         let by_place = hold && self.by_place();
+        let page = if hold { self.page_stands_last() } else { None };
         let held = if hold && !by_place {
-            self.held_run()
+            self.held_run(page)
         } else {
             None
         };
@@ -1425,7 +1451,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             self.sort_by_place();
         } else {
             for &index in &self.open_runs {
-                if held != Some(index) {
+                if held != Some(index) && page != Some(index) {
                     self.runs[index as usize].state = RunState::Sealed;
                 }
             }
@@ -1451,6 +1477,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 at += 1;
                 continue;
             }
+            if page == Some(index) {
+                return (submitted, false);
+            }
             // The owner turn's allowance is spent: this run waits, sealed, for the next turn.
             if self.turn_writes == Some(0) {
                 self.runs[index as usize].state = RunState::Sealed;
@@ -1468,13 +1497,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 return (submitted, false);
             }
             let run = &mut self.runs[index as usize];
-            let Some(buffer) = run.buffer.take() else {
+            let Some(mut buffer) = run.buffer.take() else {
                 unreachable!("an open run holds its members' bytes")
             };
             let Ok(range) = super::super::device::DeviceRange::new(run.start, run.len) else {
                 unreachable!("a run is the union of adjacent member ranges")
             };
             run.state = RunState::Submitting;
+            self.seal_page(index, &mut buffer);
             let sent_end = range.end();
             self.open_runs.pop_front();
             self.unwound_writes += 1;
@@ -1537,7 +1567,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             })
         };
         let run = &self.runs[index as usize];
-        if !run.members.iter().any(refused) {
+        if !run.members.iter().any(refused) || self.carries_answered(index) {
             return true;
         }
         // The first byte of the first live member and the byte past the last.
@@ -1570,6 +1600,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             buffer.bytes_mut().copy_within(skip..skip + len as usize, 0);
         }
         (run.start, run.len) = (first, len);
+        self.cut_page(index);
         true
     }
 
@@ -1593,7 +1624,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.observe_unwound();
         self.armed.set(true);
         let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
-        self.flush_runs();
+        self.flush_open_runs(true);
         withdrawal.returned();
         self.armed.set(false);
     }
@@ -1641,7 +1672,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     pub(crate) fn refuse_open_runs(&mut self) {
-        while let Some(index) = self.open_runs.pop_front() {
+        for _ in 0..self.open_runs.len() {
+            let Some(index) = self.open_runs.pop_front() else {
+                return;
+            };
+            if self.carries_answered(index) {
+                self.open_runs.push_back(index);
+                continue;
+            }
             self.refuse_members(index, Refusal::Closed);
             self.end_run(index, Ending::Refused);
         }
@@ -1670,6 +1708,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `end_run` releases the write share and returns `index` to `idle_runs` even for a stale member. It returns `true` exactly when every `end_member` call returns `Some(true)`.
     fn end_run(&mut self, index: u32, ending: Ending) -> bool {
         let mut all = true;
+        let page = self.runs[index as usize].page.take();
         for at in 0..self.runs[index as usize].members.len() {
             let member = self.runs[index as usize].members[at];
             let identity = (member.set.generation, member.incarnation);
@@ -1684,6 +1723,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         self.write_held -= 1;
         self.idle(index);
+        if let Some(page) = page {
+            self.end_page(page, ending);
+        }
         all
     }
 
@@ -1746,10 +1788,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         } else {
             record.progress.failed = true;
         }
+        let apart = record.apart;
         if record.progress.outstanding_commands == 0
             && fill::ended(record.attempt.load(Ordering::Relaxed), record.serial)
         {
             self.writes.remove(slot);
+        }
+        if apart && written {
+            self.answer_row(WriteSet { slot, generation });
         }
         Some(written)
     }
@@ -1857,6 +1903,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     self.writes.remove(slot);
                 }
             }
+        }
+    }
+
+    pub(crate) fn stands_apart(&mut self, set: WriteSet) {
+        if let Some(record) = self.writes.get_mut(set.slot, set.generation) {
+            record.apart = true;
         }
     }
 

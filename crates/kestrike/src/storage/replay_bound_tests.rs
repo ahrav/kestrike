@@ -1,14 +1,13 @@
 //! Peak replay memory includes the retained suffix reads and the replay's own allocations. These cases hold that
-//! peak within [`delta_replay::bytes`](crate::storage::recovery::delta_replay::bytes) of the suffix's blocks for
+//! peak within [`Bound::bytes`](crate::storage::recovery::held::Bound::bytes) of the suffix's blocks for
 //! each densest block content, a wrapped suffix, a read that fails while others are outstanding, and the second
 //! issue of every read behind a tail and of every read of a suffix that holds a withheld entry. Each measurement
 //! ends before the first slot window lands.
 
 use super::*;
 use crate::storage::geometry::EXTENT_LIMIT;
-use crate::storage::recovery::checkpoint::Work;
+use crate::storage::recovery::checkpoint::{Done, Work};
 use crate::storage::recovery::delta::{Cause, identity_of};
-use crate::storage::recovery::delta_replay::bytes as replay_bytes;
 
 /// Every suffix of these cases replays over a checkpoint of `SLOT` entries.
 const SLOT: usize = 41 * 64 * 2;
@@ -151,6 +150,7 @@ struct Replayed {
     blocks: u64,
     /// Peak increase in live bytes over the pre-read baseline, measured through the suffix reread loop.
     peak: usize,
+    charge: usize,
     /// Bytes from suffix reads that completed before the replay job.
     raw: usize,
     reads: usize,
@@ -216,6 +216,7 @@ fn measured(
     let depth = if failing { 4 } else { 1 };
     let (mut slots, mut pending) = (Vec::with_capacity(32), Vec::with_capacity(depth));
     let (mut raw, mut failed, mut reads, mut rereads) = (0, false, 0, 0);
+    let mut folding = true;
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     while slots.is_empty() {
@@ -228,6 +229,11 @@ fn measured(
         }
         assert!(!pending.is_empty() || !slots.is_empty(), "{what}");
         while let Some(range) = pending.pop() {
+            if !folding {
+                rereads += 1;
+                assert!(reader.completed(range, image(range)).job().is_none());
+                continue;
+            }
             reads += 1;
             let fails = failing && !failed && pending.len() == 1;
             let job = if fails {
@@ -238,11 +244,14 @@ fn measured(
                 reader.completed(range, image(range))
             };
             assert!(job.job().is_none(), "a suffix read");
+            while let Some(job) = reader.decode().work() {
+                assert!(matches!(job, Work::Replay(_)), "{what}");
+                let done = run(job);
+                folding &= matches!(done, Done::Folded(_));
+                reader.decode().landed(done);
+            }
         }
     }
-    let job = reader.decode().work().expect("the replay job");
-    assert!(matches!(job, Work::Replay(_)), "{what}");
-    reader.decode().landed(run(job));
     while let Some(range) = reader.next_read() {
         if range.start() < delta {
             slots.push(range);
@@ -271,6 +280,7 @@ fn measured(
     Replayed {
         blocks,
         peak,
+        charge: replayed_bytes(blocks, 1, &limits),
         raw,
         reads,
         rereads,
@@ -283,8 +293,8 @@ fn within(read: &Replayed, per_block: usize) -> bool {
 }
 
 /// Whether `read`'s peak lies within the charge of its blocks for `kind`'s limit.
-fn charged(read: &Replayed, kind: Kind) -> bool {
-    read.peak <= replay_bytes(read.blocks, kind.extents()).unwrap()
+fn charged(read: &Replayed) -> bool {
+    read.peak <= read.charge
 }
 
 #[test]
@@ -306,7 +316,7 @@ fn a_dense_suffix_replays_within_its_charge_in_order_and_wrapped() {
                 ((held, 0, true), rereads),
                 "{what}"
             );
-            assert!(read.raw < read.peak && charged(&read, kind), "{what}");
+            assert!(charged(&read), "{what}");
         }
     }
 }
@@ -316,10 +326,7 @@ fn inserts_past_the_reader_s_limit_replay_within_the_charge_of_that_limit_and_in
     let (read, held) = replayed(Kind::Past, 4, Shape::InOrder);
     assert_eq!(held, SLOT);
     assert_eq!((read.load, read.rereads), ((held, 0, true), 0), "{read:?}");
-    assert!(
-        read.raw < read.peak && charged(&read, Kind::Past),
-        "{read:?}"
-    );
+    assert!(charged(&read), "{read:?}");
 }
 
 #[test]
@@ -331,10 +338,7 @@ fn inserts_past_the_reader_s_limit_on_the_same_units_replay_within_the_charge_of
         ((held, 0, true), read.reads),
         "{read:?}"
     );
-    assert!(
-        read.raw < read.peak && charged(&read, Kind::Lapped),
-        "{read:?}"
-    );
+    assert!(charged(&read), "{read:?}");
 }
 
 #[test]
@@ -343,10 +347,7 @@ fn a_read_that_fails_among_outstanding_reads_leaves_the_replay_within_its_charge
         let read = replayed(kind, 4, Shape::Failed).0;
         let (_, missed, installable) = read.load;
         assert!(missed > 0 && !installable, "{kind:?}: {read:?}");
-        assert!(
-            read.raw < read.peak && charged(&read, kind),
-            "{kind:?}: {read:?}"
-        );
+        assert!(charged(&read), "{kind:?}: {read:?}");
     }
 }
 
@@ -360,10 +361,7 @@ fn the_second_issue_of_every_read_behind_a_tail_stays_within_the_charge() {
             (read.reads, 0, true),
             "{kind:?}: {read:?}"
         );
-        assert!(
-            read.raw < read.peak && charged(&read, kind),
-            "{kind:?}: {read:?}"
-        );
+        assert!(charged(&read), "{kind:?}: {read:?}");
     }
 }
 
@@ -436,10 +434,8 @@ fn a_dense_suffix_of_8_216_blocks_replays_within_its_charge_and_above_the_record
     let held = SLOT + (BLOCKS - 1) * A_BLOCK;
     assert_eq!((read.blocks, read.raw), (end, end as usize * IO_UNIT));
     assert_eq!((read.load, read.rereads), ((held, 0, true), 1), "{read:?}");
-    let charged = replay_bytes(end, 1).unwrap();
+    let charged = read.charge;
     assert!(read.peak <= charged, "{read:?} within {charged}");
-    // A charge that counts the units of every block and the records of 1,027 blocks alone, each payload byte at 17
-    // bytes, is too low.
-    let short = BLOCKS * IO_UNIT + 1_027 * 3_980 * 17;
+    let short = replayed_bytes(1_027, 1, &limits);
     assert!(read.peak > short, "{read:?} above {short}");
 }

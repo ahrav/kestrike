@@ -91,7 +91,7 @@ fn checkpointed(
 
 /// As in [`checkpointed`], the tenure on `storage` publishes `objects` and writes the checkpoint into a slot of
 /// `layout`.
-fn checkpointed_on(
+pub(super) fn checkpointed_on(
     storage: &Storage<TestPlatform>,
     layout: Layout,
     objects: impl IntoIterator<Item = (crate::index::Key, Vec<u8>)>,
@@ -166,7 +166,12 @@ fn checkpointed_on(
 }
 
 /// The shard record naming `named` at `cut` with `ancestry`, under the test shard at the fixture generation.
-fn manifest(named: NamedCheckpoint, cut: u64, ancestry: &[Suffix], generation: u64) -> ShardRecord {
+pub(super) fn manifest(
+    named: NamedCheckpoint,
+    cut: u64,
+    ancestry: &[Suffix],
+    generation: u64,
+) -> ShardRecord {
     ShardRecord {
         generation: crate::net::ownership::ShardGeneration::new(generation).unwrap(),
         checkpoint: Some(named),
@@ -189,7 +194,7 @@ fn relaunch_sourced<R>(
 }
 
 /// [`relaunch_sourced`] on `storage`.
-fn relaunch_sourced_on<R>(
+pub(super) fn relaunch_sourced_on<R>(
     storage: Storage<TestPlatform>,
     store: &Media,
     maintenance: u32,
@@ -332,7 +337,7 @@ fn raised(volume: &TestVolume<'_, '_>) -> Option<Vec<(u64, u64)>> {
 }
 
 /// Ticks `volume` through its warm read and install, at most 128 ticks.
-fn load(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
+pub(super) fn load(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
     for _ in 0..128 {
         if !volume.readiness().initializing() {
             return;
@@ -466,9 +471,9 @@ fn a_short_maintenance_buffer_shortens_the_reads_and_the_load_is_unchanged() {
     );
 }
 
-const WIDE: usize = 400;
+pub(super) const WIDE: usize = 400;
 
-const WIDE_LAYOUT: Layout = Layout {
+pub(super) const WIDE_LAYOUT: Layout = Layout {
     units: 64,
     slots: 3,
     slot_units: 12,
@@ -482,6 +487,12 @@ const WIDE_BLOCKS: u64 = 18;
 const WIDE_HASH: (u64, u64) = (0x5749_4445_5F4B_3030, 0x5749_4445_5F4B_3031);
 
 fn wide(limits: impl FnOnce(&mut super::super::helpers::RecoveryLimits)) -> Storage<TestPlatform> {
+    wide_with(|volume| limits(&mut volume.recovery))
+}
+
+pub(super) fn wide_with(
+    edit: impl FnOnce(&mut super::super::VolumeConfig),
+) -> Storage<TestPlatform> {
     use super::super::super::config::StorageConfig;
     use super::super::super::publish_tests::{PAGE, index_config, storage_config, storage_from};
     let (shards, fills) = ([WIDE], [2]);
@@ -497,7 +508,7 @@ fn wide(limits: impl FnOnce(&mut super::super::helpers::RecoveryLimits)) -> Stor
     super::super::super::owner_fixture::grow_prefix(&mut config.volume, WIDE_LAYOUT.units);
     let jobs = (super::super::super::checkpoint::WINDOWS + 1) as u32;
     (config.volume.recovery.jobs, config.volume.recovery.adopt) = (jobs, jobs);
-    limits(&mut config.volume.recovery);
+    edit(&mut config.volume);
     let mut storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
     let (k0, k1) = WIDE_HASH;
     storage.install_hasher(crate::index::KeyHasher::with_key_pair(k0, k1));
@@ -527,7 +538,7 @@ fn every_wide_storage_routes_each_wide_key_alike() {
     );
 }
 
-fn wide_key(n: u16) -> crate::index::Key {
+pub(super) fn wide_key(n: u16) -> crate::index::Key {
     let mut key = [0xA5; 32];
     key[..2].copy_from_slice(&n.to_le_bytes());
     key
@@ -1763,7 +1774,12 @@ fn block_start(layout: &Layout, lsn: u64) -> usize {
 }
 
 /// Writes `units` as the suffix blocks from LSN `first` of `layout`'s delta region into `store`.
-fn plant_suffix(store: &Media, layout: &Layout, first: u64, units: &[Box<[u8; UNIT_LEN]>]) {
+pub(super) fn plant_suffix(
+    store: &Media,
+    layout: &Layout,
+    first: u64,
+    units: &[Box<[u8; UNIT_LEN]>],
+) {
     for (lsn, unit) in (first..).zip(units) {
         let prefix = block_start(layout, lsn);
         store.borrow_mut()[prefix..prefix + IO_UNIT].copy_from_slice(&unit[..]);
@@ -1773,7 +1789,7 @@ fn plant_suffix(store: &Media, layout: &Layout, first: u64, units: &[Box<[u8; UN
 /// A maker of suffix inserts over a checkpoint of `entries`: its insert takes the caller's `key(n)`, the next slot
 /// no entry holds, at incarnation 1, and the next payload unit past the end of every entry's extents. For distinct
 /// `n` whose keys no entry holds, no entry and no other insert of the maker shares its key, slot or unit.
-fn inserting(entries: &[CaptureEntry]) -> impl FnMut(u8) -> Record + '_ {
+pub(super) fn inserting(entries: &[CaptureEntry]) -> impl FnMut(u8) -> Record + '_ {
     let taken = |bits: &u64| {
         let extent = super::ExtentLocator::from_bits(*bits);
         extent.start_unit() + u64::from(extent.len_units())
@@ -3027,6 +3043,7 @@ fn the_warm_envelope_holds_a_chunk_for_every_window_the_slot_touches_and_the_suf
         load,
         payload_units,
         (lanes, groups, index.geometry.inventory().geometry_bytes),
+        0,
     )
     .unwrap();
     assert!(
@@ -3124,6 +3141,7 @@ fn split_compact(
         (246, chunks, destinations),
         payload_units,
         (lanes, groups, shared),
+        0,
     );
     assert_eq!(
         Some(planned.envelope),
@@ -8655,7 +8673,7 @@ impl Written {
                     (
                         suffix.damage.len(),
                         suffix.tails.len(),
-                        suffix.dropped.len(),
+                        suffix.dropped as usize,
                         suffix.unread.len(),
                         suffix.missed,
                     ),

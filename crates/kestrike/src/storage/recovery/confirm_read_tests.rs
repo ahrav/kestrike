@@ -1032,20 +1032,19 @@ fn a_suffix_that_withholds_an_entry_is_read_once_more_and_holds_where_its_two_re
         .concat()
     };
     let (right, wrong) = (read_of(0, &remove(&a)), read_of(0, &remove(&bystander)));
-    let both = [identity_of(&a), identity_of(&b)];
     for certified in [0, 3] {
         let whole = issued(&units, (certified, 3), &[&right]);
         assert_eq!(
-            (&whole.suffix.withheld[..], &whole.suffix.excluded[..]),
-            (&[][..], &[identity_of(&a)][..]),
+            (whole.suffix.withheld, whole.suffix.excluded),
+            (0, 1),
             "certified {certified}, control: the removal excludes the first insert, and one read settles the load"
         );
         assert!(whole.installable(), "certified {certified}, control");
 
         let alike = issued(&units, (certified, 3), &[&wrong, &wrong]);
         assert_eq!(
-            (&alike.suffix.withheld[..], &alike.suffix.unread[..]),
-            (&both[..], &[][..]),
+            (alike.suffix.withheld, &alike.suffix.unread[..]),
+            (2, &[][..]),
             "certified {certified}: two equal reads with no removal between the inserts withhold both"
         );
         assert_eq!(alike.suffix.missed, 0, "certified {certified}");

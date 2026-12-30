@@ -1584,6 +1584,7 @@ pub(crate) fn checkpoint_entries(
         n_max: descriptor.slot_count,
         record_chunk_len: storage.record.chunk_len(),
         extents: crate::storage::geometry::EXTENT_LIMIT as usize,
+        tails: false,
     };
     let checkpoint = Checkpoint {
         shard,
