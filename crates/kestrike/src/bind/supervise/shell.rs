@@ -51,8 +51,9 @@
 //!   a line is that of an entry that is the status's own, by the host agent's rule (`Agent::own_entry` of
 //!   `host::agent`): the link's decoder holds an entry's fields to their tables and not to its status, so a
 //!   status can carry an entry of another volume, shard or tenure, whose label reaches no line and is no
-//!   label of the child's. Such a status is published as it came, and the agent that takes it refuses
-//!   its entry and counts it. A frame the reader
+//!   label of the child's. Such a status is published as it came, and the agent that takes it leaves
+//!   its entry out of each report it seals while the status is fresh and counts it there, at the seal and
+//!   not at the receipt (`entries_refused`). A frame the reader
 //!   refuses, and a status of another volume or incarnation, is dropped with a line on the error stream:
 //!   the pipe stays open, the next read takes the next frame, and the child is not ended for it. The first
 //!   frame of a child that is refused for its link version is told to the supervision's agent as well, by

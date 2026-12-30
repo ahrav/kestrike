@@ -34,8 +34,8 @@
 //! the closed-gates rule of `gates_closed_tests` holds each gate's constructors); it numbers
 //! no incarnation and decides no backoff, which are the core's (CORE-DECIDES of `shell`); it persists
 //! nothing but the two record files and the report file, beside what that acquisition does, and reads none
-//! of the three back into a start (`record`, `report`): of its record it reads the length alone, for its
-//! agent (EMPTYING-TOLD of `record`); it signals through a
+//! of the three back into a start (`record`, `report`): of its record it reads the last byte at its
+//! open and the length, the length also for its agent (EMPTYING-TOLD of `record`); it signals through a
 //! child's process descriptor alone and sends no `SIGKILL` (DESCRIPTOR-ONLY of `shell`).
 //!
 //! What the calling process owes the shell, and what it does behind an error that leaves a child, which is

@@ -75,17 +75,21 @@
 //! - EMPTYING-TOLD: the record keeps the length its own appends left its file at, the length at its open
 //!   and what each write took since, and [`Record::emptied`] reads the file's length through the append
 //!   descriptor and answers once where the file is shorter than that. The record has one writer
-//!   (ONE-SUPERVISOR), so a shorter file is one that another hand cut, and the one code of the tree that
-//!   does is a reset's emptying ([`emptied_in_place`]), behind the store's removals. The length is kept by
+//!   (ONE-SUPERVISOR), so a shorter file is one that another hand cut. The one code of the tree that
+//!   does is a reset's emptying ([`emptied_in_place`]), behind the store's removals; every other cut of
+//!   the file while its supervisor holds it answers the same, a rotation that copies and truncates among
+//!   them. The length is kept by
 //!   count and not read behind an append, so a line appended behind the emptying hides nothing: the file
 //!   then holds that line alone, short of the count by what was cut. A record that held no byte when it
-//!   was emptied tells nothing, and neither does one that was renamed away or removed under its
-//!   supervisor, which the reset finds under no name. The supervisor's agent asks ahead of each of its
+//!   was emptied tells nothing. One that was renamed away or replaced under its name is read no more:
+//!   the descriptor reads the old file, so the emptying of a new file under the name is missed. The
+//!   supervisor's agent asks ahead of each of its
 //!   turns (ERASED-ON-RESET of `agent`); nothing of the answer reaches a start.
 //!
 //! The record is written with no sync: it is what an operator and a starter read of a running supervisor,
-//! and nothing of it is read back into a start: the one thing the supervisor reads of its record is the
-//! file's length (EMPTYING-TOLD). Each `at_us` is a reading of the boot clock of the boot that
+//! and nothing of it is read back into a start: of its record the supervisor reads the last byte, once,
+//! at its open, to tell a line that was cut (`unterminated`), and the file's length, there and ahead of
+//! its agent's turns (EMPTYING-TOLD). Each `at_us` is a reading of the boot clock of the boot that
 //! wrote its line, and the core numbers a volume's incarnations within a boot. The file outlives a boot and
 //! holds no mark between two boots' lines, so the times and the incarnations of two lines compare only
 //! where both lines are of one boot. The record grows by its lines until a reset of the state directory
