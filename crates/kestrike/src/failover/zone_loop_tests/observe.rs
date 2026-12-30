@@ -2270,6 +2270,10 @@ impl Store for Short {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// Each tick has a 49-read budget: one census read and three reads per shard for up to 16 shards. When `silent`

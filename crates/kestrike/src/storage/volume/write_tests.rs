@@ -1059,7 +1059,8 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
             .map(|(slot, _)| Member {
                 identity: pool.gate_state(slot),
                 entry: (pool.capture_entry(&mut tables, slot))
-                    .expect("premise: a member's entry is copied"),
+                    .expect("premise: a member's entry is copied")
+                    .0,
             })
             .collect();
         access.release();
@@ -1815,7 +1816,7 @@ fn no_reservation_overlaps(hold: &Hold) {
 /// volume keeps the write set, and the service passes and those deliveries stand in the case's order. The
 /// command's terminal releases the right and frees the write set, service then returns the slot and leaves it
 /// free.
-fn held_until_its_terminal(run: &Run, sibling: Sibling) -> &Ended {
+fn released_by_its_terminal(run: &Run, sibling: Sibling) -> &Ended {
     let hold = &run.hold;
     assert_eq!(
         (hold.count, hold.sets),
@@ -1856,6 +1857,12 @@ fn held_until_its_terminal(run: &Run, sibling: Sibling) -> &Ended {
         FREED,
         "the service after the terminal returns the slot and nothing else"
     );
+    ended
+}
+
+fn held_until_its_terminal(run: &Run, sibling: Sibling) -> &Ended {
+    let ended = released_by_its_terminal(run, sibling);
+    let hold = &run.hold;
     let [before, after] = ended.ledger;
     let kept = RawPartition {
         free: before.0.free - hold.extent,
@@ -2071,6 +2078,29 @@ fn a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_
             "premise: the late terminal is the one terminal behind the fill's end, so the judges read one window, \
              and it records an attempt"
         );
+        terminals_move_their_own_bytes_alone(ended);
+    });
+}
+
+#[test]
+fn a_reservation_for_the_units_of_an_ended_fill_with_no_failed_write_is_refused_until_its_held_write_ends()
+ {
+    under_each_layout(|layout| {
+        let run = held_write(
+            layout,
+            Late::Written,
+            key(2),
+            Sibling::BeforeEnd,
+            Mode::Landing,
+        );
+        no_reservation_overlaps(&run.hold);
+        let ended = released_by_its_terminal(&run, Sibling::BeforeEnd);
+        assert_eq!(
+            (ended.ledger[1], ended.kept_units),
+            (ended.ledger[0], 0),
+            "the pool ledger's partitions equal their reading before the fill and no unit is kept"
+        );
+        recovery_reads_the_same(ended);
         terminals_move_their_own_bytes_alone(ended);
     });
 }
@@ -2322,9 +2352,6 @@ fn count_planted_to_zero(sibling: Sibling, order: &[Reading]) {
     no_reservation_overlaps(&run.hold);
 }
 
-/// The slot's count is set to zero while the held command is outstanding, the state a release at the sibling's
-/// failed terminal would leave: service returns the slot under the write, and a reservation receives units of the
-/// fill's extent.
 #[test]
 #[should_panic(expected = "a reservation received a unit of an extent under a held write")]
 fn negative_control_a_count_planted_to_zero_under_the_held_write_fails_the_no_overlap_judgment() {

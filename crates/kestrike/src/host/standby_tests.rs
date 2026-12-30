@@ -2172,6 +2172,10 @@ impl crate::storage::store::Store for Denying {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 fn write_back() -> [(bool, Key); 2] {

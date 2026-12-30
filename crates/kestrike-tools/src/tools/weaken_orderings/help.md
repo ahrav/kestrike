@@ -405,10 +405,18 @@ other token it stands inside an item, as in `const X: T = m!();`,
 `type A = m!();`, `impl Tr for m!() {}` and `impl Tr for ::m!() {}`,
 where the path `::m` stands behind the keyword `for`. An invocation inside a
 function body or another block of code is no item of the module, and a
-`macro_rules!` definition is no invocation: the lookup reads no
-definition. An item invocation is cleared where its own tokens hold no
+`macro_rules!` definition is no invocation: the lookup reads the
+definition of `test_module!` and no other. An item invocation is cleared
+where its own tokens hold no
 `mod` at any depth and its path, written out in full, is
-`::core::compile_error`, the one path of the lookup's list; every other
+`::core::compile_error`, the one path of the lookup's list. An admitted
+call of `test_module!`, in the form the scope rule below states, is
+cleared too and is the declaration it holds, where the crate's sources
+give the scope rule's verdict below on that macro's one definition. In
+every other tree each such call is opaque, in every file of the walk. The
+lookup looks for no call in `lib.rs`, and holds one there for
+opaque. A module that
+one scope declares both plain and in such a call has no model source. Every other
 item invocation is opaque, `thread_local!`, `include!` and a macro of
 the file among them. A module counted once is followed only where every
 item invocation of the module the walk stands in is cleared. A module
@@ -550,10 +558,14 @@ entry; a directory that cannot be searched, which is one that lists an
 entry whose name ends in `.rs` and refuses the lookup of that entry for
 want of permission; a listing that fails for another reason ends the
 check with exit 2;
+a `.rs` entry that is neither a link nor a regular file, as a FIFO is;
 a `.rs` file that cannot be read, that holds a carriage return with no
 line feed behind it or that the token reader refuses; a macro, its
 definition or an invocation, whose tokens hold `mod` or a path
-attribute, and the keyword `macro`; a `mod` keyword outside a macro's
+attribute, apart from the one definition of `test_module!` and its
+admitted calls; the name `test_module` elsewhere than at the head of
+those, as in the module's name or the visibility that a call holds; the keyword
+`macro`; a `mod` keyword outside a macro's
 tokens that starts no module declaration, as among an attribute's
 arguments; a module declaration whose name holds a character outside
 ASCII; an attribute whose tokens hold `path` and `=`, at any depth of
@@ -573,7 +585,31 @@ no attribute with `path` before `=`; and, in a file under
 `crates/kestrike/src/bin`, where Cargo builds a file as the root of a
 binary, a module declaration with no body, an attribute with `path`
 before `=` or an `include!`. The stop is coarse: one such construct anywhere
-under `crates/kestrike/src` ends every exclusion until it goes. Inside inline `mod` blocks both load from
+under `crates/kestrike/src` ends every exclusion until it goes.
+`test_module!` hands `mod name;` to the `unit_test!` in scope at its
+call. Its definition counts where `crates/kestrike/src` holds one, at
+the top of `mod.rs`, under `#[cfg(test)]` alone and with the tokens the
+rule holds. Beside it a call is admitted where it is an item under one
+attribute, `#[cfg(test)]` or
+`#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]`, and is
+written
+`test_module! { mod name; }` on one line, with at most a visibility
+ahead of `mod`: the rule reads it as that declaration written plain at
+its place. The rule holds the definition and the call's `cfg` by the
+joined text of their tokens, which passes over a doc comment on the
+definition, and the call by its bytes, which holds the layout and
+parses no visibility. The survey gives one verdict for the survey itself,
+for a module file and for the lookup: a call declares its file only where
+that definition counts, the macro's name stands nowhere but there and at
+the head of its calls, and no source is left unread that could define it
+again, as a link, a directory that does not list, another name for
+`include!`, a file that a path attribute or an `include!` loads from
+another place or under another suffix, or a file that cannot be read or gives no tokens and that holds
+the name or loads such a file.
+Without the verdict no call declares a file. While `mod.rs` holds the one
+form, and no other file holds a definition in it, such a call draws no
+refusal of its own there: the stop's line names the construct. Inside inline `mod` blocks a bare declaration and a path
+attribute both load from
 the declaring directory extended by the blocks' names. Such a
 declaration can stand in a module file of any directory above the
 included file's own: the module files that load from the file's
@@ -649,7 +685,8 @@ holds every path attribute of a declaration to the checkout but one with
 an escape. Among
 the tokens of a macro, the group behind a name and `!` or behind
 `macro_rules`, `!` and a name, a path attribute or a `mod` keyword loads
-nothing. A module name may be a raw identifier. A module file is refused
+nothing outside a call of `test_module!` that the module read takes for
+its declaration. A module name may be a raw identifier. A module file is refused
 where it declares a module whose name, or the name of an inline module
 around it, holds a character outside letters, numbers and `_`, or U+212A.
 
@@ -843,7 +880,8 @@ that directory, which `check` refuses with exit 2.
   a path attribute the scope rule cannot read, a module file declaring a
   module whose name or inline module holds a character outside letters,
   numbers and `_`, or U+212A, or a path attribute or a
-  `mod` keyword among a macro's tokens, a live path attribute of a
+  `mod` keyword among the tokens of a macro other than `test_module!` in
+  its one definition and in the calls that the module read takes, a live path attribute of a
   package source that the shared include scanner misses or a match of
   that scanner outside live code, an include path holding an escape, an
   include inside the package that is no Rust source the scan reads, the
@@ -1225,9 +1263,10 @@ pass, which outlasts the lane's own 30-second grace.
   `CARGO_BUILD_JOBS`, `CARGO_TARGET_*`, `CARGO_PROFILE_*`) cleared and
   every other inherited variable, `RUSTC_BOOTSTRAP` among them, passed on
   unless the lane sets it;
-  `RUSTFLAGS="--cfg loom"`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`, the
-  count the loom lane builds the library test target at
-  (`LIBRARY_TEST_UNITS` of `scripts/rust-lane.sh`), `CARGO_TARGET_DIR` and
+  `RUSTFLAGS="--cfg loom"`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` and
+  `CARGO_PROFILE_RELEASE_LTO=false`, the values the loom lane builds the
+  library test target at (`LIBRARY_TEST_UNITS` and `LIBRARY_TEST_LTO` of
+  `scripts/rust-lane.sh`), `CARGO_TARGET_DIR` and
   `CARGO_BUILD_BUILD_DIR` under `DIR`, plain Cargo status lines and a
   60-minute deadline.
   `killed`: the test failed and a panic in its output reports the location
@@ -1282,7 +1321,8 @@ between them; a planted row in progress holds no `agrees`. It is the
 record of a run that stops after its configuration checks. `report.json`
 holds `revision`, the copy's; `pins`, the toolchain pins with the `rustc`
 version, the host architecture, the CPU count, `CARGO_BUILD_JOBS`, the
-codegen units of the loom tests' release build (`release codegen units`), the
+codegen units and the LTO setting of the loom tests' release build
+(`release codegen units`, `release LTO`), the
 loom version the copy resolved (`loom resolved`) and the digest of the
 copy's root `Cargo.lock` as the `cargo tree` of that resolution leaves it: the one the
 revision tracks where it satisfies the manifests, else the one the resolution wrote (`Cargo.lock
@@ -1292,7 +1332,7 @@ under `rows`, the plant, `expected`, `results`, `seconds` and `agrees`, or
 for a skipped row `result` and `reason`; `mismatched`; `no verdict`, the
 rows with a test that no entry judged `killed` or `survived`; and the
 run's `seconds`, from the command's start to its last row. Each result
-holds the command (for a loom test with its `RUSTFLAGS` and unit count), `exit` (a GenMC
+holds the command (for a loom test with its `RUSTFLAGS`, unit count and LTO setting), `exit` (a GenMC
 case's own, an integer or null, with the lane's as `lane_exit`), its
 `seconds` (for a GenMC case, the whole lane run's), the output's path and
 sha256 digest, shared by the results of one run, and the result with its

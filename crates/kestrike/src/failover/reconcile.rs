@@ -197,16 +197,13 @@
 //!   A flip activates only a spare whose record names its shard, and names its shard on no spare
 //!   (NAME-UNDER-NAMED-SHARD), and a record keeps the shard it names.
 //!   If a flip activated a volume whose record names the step's shard, the flip belonged to that shard.
-//!   A shard's first volume can have its shard unset while the shard record names the volume active
-//!   (SHARD-FROM-RECORDS).
+//!   A record with its shard unset can belong to a volume that a shard record names active.
 //!   Such a record leaves open which shard record names the volume active.
 //!   A retirement step reads the record of its own shard alone.
 //!   The step therefore treats a record with its shard unset as a volume that another shard may serve.
 //!   The spare slot of the step's shard is weaker evidence than the name on the volume record.
 //!   [`Reconciler::add_spare`] writes the slot for a volume record that names the shard.
 //!   A writer of the shard record that skips the volume read can write the slot over another shard's first volume.
-//!   The caller of [`Reconciler::create_shard`] must supply a newly provisioned active volume
-//!   (ONE-TENURE-PER-VOLUME).
 //!   A spare slot needs no premise about its writer. Where a slot that a writer other than
 //!   [`Reconciler::add_spare`] wrote names another shard's first volume, the volume record's shard is unset:
 //!   `retire_spare` returns `ForeignVolume` for it, and a flip of the slot's shard returns `ForeignVolume` before
@@ -849,9 +846,15 @@ impl DeposedInstance<'_> {
     }
 }
 
-/// One complete control-plane attachment listing of the witnessed volume, with `at`, the caller's clock reading
-/// taken before the listing request is sent ([`Settle`]); `instances` holds every record the listing returned. A
-/// listing shows an instance absent only when every record it returned is a canonical instance ID other than that
+/// One complete control-plane attachment listing of the witnessed volume, with `at`, a reading of the caller's
+/// clock ([`Settle`]): the earlier of two listings carries the reading of the survey that follows it, and the later
+/// its own survey's, taken before its listing request is sent; `instances` holds every record the listing returned.
+/// The earlier listing's `at` so bounds its read from above and not from below. The reconciler checks the readings
+/// it is handed: the two [`Settle::settle`] apart, and the earlier that far behind [`Settle::requested`]. That the
+/// earlier listing's own survey stands that far behind the request is the caller's to hold: the zone loop keeps a
+/// first listing only at a survey that does, in its fence step (`ZoneLoop::fence`) and in its release step
+/// (`ZoneLoop::release`).
+/// A listing shows an instance absent only when every record it returned is a canonical instance ID other than that
 /// instance.
 #[derive(Debug, Clone, Copy)]
 pub struct Listing<'a> {
@@ -1441,7 +1444,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
 
     /// Creates the shard's `B` empty coverage pages and then its shard record, each by conditional create. The
     /// caller runs it under the shard-provisioning principal; the long-running reconciler principal is denied the
-    /// first page create. The caller names a newly provisioned volume active, whose record the provisioning
+    /// first page create. `first` identifies the newly provisioned active volume, whose record the provisioning
     /// principal cannot read. A call that finds the shard record returns it without a page write, so a retry after an
     /// unknown outcome makes only what the first call left absent.
     ///
@@ -1551,6 +1554,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
     }
 
+    /// `provision` creates a record for `volume` that names `shard`. With [`Reach::Shared`], a retry also names
+    /// `shard` on a stored record that names none and otherwise equals the new one.
+    ///
     /// # Errors
     ///
     /// The store client's errors; [`ReconcileError::Conflict`] for an existing record of another value.
@@ -2723,7 +2729,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// Records the entry `witness` names gone by one exact-version replace, once two settled listings show its
     /// instance detached (GONE-AFTER-CLEAN-LISTINGS): the host's latest entry is still that entry, ended with no
     /// recorded pair; `listings` holds exactly two listings, in either order, at least `timing.settle` apart; the
-    /// earlier listing falls at least `timing.settle` after `timing.requested`; and both listings show the instance
+    /// earlier listing stands at least `timing.settle` after `timing.requested` by the reading it carries
+    /// ([`Listing`]); and both listings show the instance
     /// absent ([`Listing`]). A retry that finds that entry gone and bound to the witnessed instance writes nothing.
     /// The gone mark writes the volume record alone.
     ///
@@ -4082,7 +4089,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// The shard read must equal the witness's target, active volume and spare and stand at the witness's shard
     /// version, which the flip's exact-version shard commit then expects. `flip_to` requires `fenced(&fence)` and a
     /// receipt at the witness's receipt version, on its first receipt read and on its last, matching
-    /// `witness.request`, `witness.attempt` and `Phase::Created(witness.spare.0)`. A receipt write behind the last
+    /// `witness.request`, `witness.attempt` and `Phase::Created(witness.spare.0)`. `fenced` holds the two listings
+    /// `fence.timing.settle` apart and the earlier that far behind `fence.timing.requested`, each by the reading it
+    /// carries ([`Listing`]). A receipt write behind the last
     /// read leaves the shard commit its condition. Between the spare's write and the shard commit the flip writes
     /// the displaced record with the mark (FLIP-MARK); the three writes commit one by one, so an error behind the
     /// first leaves the earlier ones committed.
@@ -4383,7 +4392,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if reading != PageZero::Unfenced {
             return Ok(reading);
         }
-        if tenure.value().spare != Some(spare) {
+        if tenure.value().spare != Some(spare) || tenure.value().standby.is_some() {
             return Err(ReconcileError::Conflict);
         }
         let receipt = self.unheld(shard, after.active)?;

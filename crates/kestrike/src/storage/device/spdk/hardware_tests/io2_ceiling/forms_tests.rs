@@ -1,4 +1,4 @@
-//! The module's functions and constants beside the ones they repeat: those of the kind `io2`'s driver, and those of the two forms of `cell_form.rs`.
+//! The module's functions, constants and macros beside the ones they repeat: those of the kind `io2`'s driver, and those of the two forms of `cell_form.rs`.
 
 use super::super::cell::exercise::OWNER_LOCK;
 use super::super::io2::tenure_tests::{block_commented, doubled, form_functions, signature_tokens};
@@ -10,8 +10,30 @@ const MEASURE: &str = include_str!("../io2/measure.rs");
 const KIND_START: &str = include_str!("../io2/cell_form.start.rs");
 const CELL: &str = include_str!("../cell/measure.rs");
 
-/// The calls that the kind's files make by another path than this module's, each with its form here.
-const CALLS: [(&str, &str); 4] = [
+/// The calls that the kind's files make by another path than this module's, each with its form here, and the rows that the kind's conversion makes from finished ones, which a table names itself.
+const CALLS: [(&str, &str); 13] = [
+    // A sum, an end and a collected run are read through functions, so that no other file makes one.
+    (
+        r#"let mut rates = json!({"bodies": sums.bodies, "blocks": sums.blocks});"#,
+        r#"let (bodies, blocks) = sums.both(); let mut rates = json!({"bodies": bodies, "blocks": blocks});"#,
+    ),
+    ("stopped.writer", "stopped.writer()"),
+    ("stopped.why.clone()", "stopped.why().to_owned()"),
+    ("&collected.lines", "collected.lines()"),
+    (
+        "raw.map(|raw| &raw.output_sha256)",
+        "raw.map(Collected::output_sha256)",
+    ),
+    (
+        "raw.map(|raw| &raw.receipt_sha256)",
+        "raw.map(Collected::receipt_sha256)",
+    ),
+    ("raw.map(|raw| &raw.lines)", "raw.map(Collected::lines)"),
+    ("Some(&admission.lock)", "Some(admission.lock())"),
+    (
+        "let twins = renamed(&lines, kind, (&CAPTURED[..], SUFFIX)); lines.extend(twins); Ok((lines, rates))",
+        "Ok((lines, rates))",
+    ),
     (
         "unresolved(state, error.kind())",
         "cell_form::misplaced(state, error.kind())",
@@ -22,11 +44,74 @@ const CALLS: [(&str, &str); 4] = [
 ];
 
 /// The places where the copy departs from the kind's driver to cure a fault of it, each with the kind's text and the text here. The kind's driver keeps them while its files are sealed.
-const CURED: [(&str, &str); 12] = [
+const CURED: [(&str, &str); 26] = [
+    // The run starts fio's program and the tools as root by their paths and writes in the state directory, so no other account may put another entry there.
+    (
+        "settled(&inputs.state, 0)?;",
+        r#"settled(&inputs.state, 0)?; held_alone("STATE", &inputs.state)?;"#,
+    ),
+    (
+        "fio_placed(state, &path)?;",
+        r#"fio_placed(state, &path)?; held_alone("FIO", &path)?;"#,
+    ),
+    (
+        r#"let first = var("KESTRIKE_CELL_WORKLOAD")"#,
+        r#"if let Some(tools) = var("KESTRIKE_CELL_TOOLS") { held_alone("TOOLS", Path::new(&tools))?; } let first = var("KESTRIKE_CELL_WORKLOAD")"#,
+    ),
+    // A caller that names no serial is refused ahead of the state directory.
+    (
+        "fio_named(var)?; let spans",
+        "fio_named(var)?; let named = serial.as_deref().ok_or(UNNAMED)?; let spans",
+    ),
+    // The name that the mark's removal takes is free ahead of the run.
+    (
+        "custody_begun(&self.held(), self.boot, true)",
+        "self.aside_free()?; custody_begun(&self.held(), self.boot, true)",
+    ),
+    // The removal of the mark by hand is offered at the state path, and a refusal under the mark is claimed for it, so only where that path is read to name the locked directory.
+    (
+        "match custody_ended(&self.held(), self.boot, true, Ok(((), stop)))",
+        "let ended = custody_ended(&self.held(), self.boot, true, Ok(((), stop))); let named = binding::state_held(self.sealing, &self.inputs.state).is_ok(); match ended",
+    ),
+    (
+        "match own { true => UNSTOPPED_NOTE, false => UNOWNED_NOTE, }",
+        "match (own, named) { (_, false) => MOVED_NOTE, (true, true) => UNSTOPPED_NOTE, (false, true) => UNOWNED_NOTE, }",
+    ),
+    (
+        r#"=> Ok(Some(format!("{what}: {UNWRITTEN_NOTE}"))),"#,
+        r#"=> { let path = if named { "" } else { UNNAMED_NOTE }; Ok(Some(format!("{what}: {UNWRITTEN_NOTE}{path}"))) }"#,
+    ),
+    // A time is held to the one form in which the raw judge prints it.
+    (
+        "false => rest.to_owned(),",
+        r#"false if one_time(rest) => rest.to_owned(), false => { return Err(format!("measure-judge printed {counterpart} in another form")); }"#,
+    ),
+    // `fio-run` can exit 0 with a process of fio still at work, so the mark leaves only behind a wait for each.
+    (
+        "let stated = Stated",
+        "let adopted = match adopting() { Ok(adopted) => adopted, Err(reason) => return usage(&reason), }; let stated = Stated",
+    ),
+    (
+        "node: &|| node_of(&admission.host, named, &node_opened),",
+        "node: &|| node_of(&admission.host, named, &node_opened), childless: &|clock| adopted.childless(clock),",
+    ),
+    (
+        "held(&mut *clock).map_err(Stopped::behind_exit_0)?; match (self.node)()",
+        "(self.childless)((&mut *clock, limit_us)).map_err(|why| { let writer = Writer::Exited; Stopped { why, writer } })?; held(&mut *clock).map_err(Stopped::behind_exit_0)?; match (self.node)()",
+    ),
+    // A print that standard output does not take holds no write of the mark, and holds the locks for no longer than its bound.
+    (
+        "match raw.run(&stated, &mut clock_us, &load)",
+        "let mut pause = || std::thread::sleep(MARK_PAUSE / 10); match raw.run(&stated, &mut clock_us, &load)",
+    ),
+    (
+        "Ok((ended, proven)) => { let exit = printed(&ended, &mut Printed); if !proven { raw.mark_held(&mut || std::thread::sleep(MARK_PAUSE)); } exit }",
+        "Ok((ended, proven)) => reported(ended, Printed, (&mut clock_us, &mut pause), || { if !proven { raw.mark_held(&mut || std::thread::sleep(MARK_PAUSE)); } }),",
+    ),
     // The volume is read by this module's probe, which reads the serial as the node's check does and holds the volume to the serial that the caller names, by the driver's one read of it. `PROBED` lists where it departs from the cell's.
     (
         r#"let read = unmarked(binder.host(), |lock| { device(serial.as_deref(), &inputs, &binder, lock) }); let device = read(&lock).map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))?; volume_admitted((device.step, device.size), inputs.bytes)?;"#,
-        "let named = serial.as_deref().map(OsStr::new); let device = probed(&inputs.base(), named, &binder, &lock)?;",
+        "let device = probed(&inputs.base(), OsStr::new(named), &binder, &lock)?;",
     ),
     // The root of an attribute is a directory, and the attribute is opened for data only behind a read of its type and its mount.
     (
@@ -50,13 +135,15 @@ const CURED: [(&str, &str); 12] = [
         r#""a path that the check reads to an entry other than the owner lock's file in the state directory""#,
         r#""a path that the check reads to an entry apart from the owner lock's file and from each entry of the state directory that the lock's acquisition can remove or move""#,
     ),
-    // The stop mark is opened for data, under both locks, only behind a read of its type.
+    // The stop mark's type is read by its name ahead of the cell's read of the mark for the start tree alone, whose cell opens the mark for data ahead of a read of its type. This tree's cell reads the type on a pin.
     (
         "marked(&binding::held_state(lock), &boot)?;",
         r#"let held = binding::held_state(lock);
-        let mark = std::fs::symlink_metadata(held.join("cell-unstopped"));
-        if mark.is_ok_and(|mark| !mark.is_file()) {
-            return Err("cell-unstopped: an entry that is no regular file".to_owned());
+        match std::fs::symlink_metadata(held.join("cell-unstopped")) {
+            Ok(mark) if mark.is_file() => {}
+            Ok(_) => return Err("cell-unstopped: an entry that is no regular file".to_owned()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("cell-unstopped: {:?}", error.kind())),
         }
         marked(&held, &boot)?;"#,
     ),
@@ -156,39 +243,64 @@ const PROBED: [(&str, &str); 6] = [
     ),
 ];
 
-/// The functions and the constant that the cures add, which the kind's driver has none of.
-const ADDED: [&str; 6] = [
+/// The items that the cures and the table add, and the functions that read an end, a run or the lock for another file: the kind's files have none of them.
+const ADDED: [&str; 30] = [
+    "KERNEL_OWNED",
+    "kernel_owned",
+    "level",
+    "held_alone",
+    "held_alone_by",
+    "alone",
+    "ALONE",
+    "UNNAMED",
+    "one_time",
+    "Raw <'_ >::aside_free",
+    "adopting",
+    "Adopting::childless",
+    "PRINT_WAIT_US",
+    "lines_written",
+    "reported",
+    "UNNAMED_NOTE",
+    "MOVED_NOTE",
+    "JUDGED",
+    "table_admitted",
+    "Stopped::why",
+    "Stopped::writer",
+    "Collected::lines",
+    "Collected::output_sha256",
+    "Collected::receipt_sha256",
+    "Admission::lock",
     "probed",
     "serial_admitted",
     "DISCARD",
-    "swept",
     "acquired_numbers",
     "regular_opened",
 ];
 
-/// The bind's own rule of the staged records that an acquisition of the owner lock sweeps, which `swept` states again.
-const SWEEP: &str = r"
-    const OWNER_RECORDS: [Family<'static>; 2] = [
-        Mappings::FAMILY,
-        Family {
-            names: &authority_record,
-            bound: crate::failover::record::RECORD_BYTES as u64,
-            whole: &whole_authority,
-        },
-    ];
-    fn authority_record(name: &[u8]) -> bool {
-        let digest = [super::REFUSAL_PREFIX, super::UNCONFIRMED_PREFIX]
-            .iter()
-            .find_map(|prefix| name.strip_prefix(prefix.as_bytes()));
-        name == super::AUTHORITY_NAME.as_bytes()
-            || digest.is_some_and(|hex| {
-                hex.len() == 64
-                    && hex
-                        .iter()
-                        .all(|&b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            })
-    }
-";
+/// The operator's texts that are written anew and compared with no text of the kind: the note names no case and no ids and states what the cures ask of the operator, and the three others say what lifts a mark by who wrote it and when its write failed.
+const ANEW: [&str; 4] = ["NOTE", "UNSTOPPED_NOTE", "UNOWNED_NOTE", "UNWRITTEN_NOTE"];
+
+/// What the caller's table adds to the functions that take it or hand it on, each with the kind's text in its place.
+const TABLED: [(&str, &str); 6] = [
+    (
+        "if let Err(reason) = table_admitted(table) { return usage(&reason); } let admission",
+        "let admission",
+    ),
+    ("table: Table, raw", "raw"),
+    (
+        "for &(measure, counterpart) in table",
+        "for (measure, counterpart) in RAW",
+    ),
+    ("table: Table, var", "var"),
+    (
+        "table, inputs: &admission.inputs",
+        "inputs: &admission.inputs",
+    ),
+    (
+        "=> under_targets(self.table, collected.lines(), self.kind, self.sums, self.install_run,),",
+        "=> { under_targets(collected.lines(), self.kind, self.sums, self.install_run) }",
+    ),
+];
 
 /// `text` with one spacing of its tokens and no comment.
 fn tokens(text: &str) -> String {
@@ -236,7 +348,7 @@ fn items(source: &str) -> Vec<(String, String)> {
     found
 }
 
-/// The names of `own`'s functions, constants and macros that no one item of `sealed` equals by name and tokens, but for [`CALLS`], [`CURED`], [`PROBED`] and [`ADDED`].
+/// The names of `own`'s functions, constants and macros that no one item of `sealed` equals by name and tokens, but for [`CALLS`], [`CURED`], [`PROBED`], [`TABLED`], [`ADDED`] and [`ANEW`].
 fn departures(own: &str, sealed: &[&str]) -> Vec<String> {
     let mut sealed: Vec<_> = sealed.iter().flat_map(|source| items(source)).collect();
     for (from, to) in CALLS.iter().chain(&CURED).chain(&PROBED) {
@@ -245,8 +357,13 @@ fn departures(own: &str, sealed: &[&str]) -> Vec<String> {
             *text = text.replace(&from, &to);
         }
     }
-    let own = items(own);
+    let mut own = items(own);
     assert!(!own.is_empty(), "premise: the file holds a function");
+    for (_, text) in &mut own {
+        for (from, to) in TABLED {
+            *text = text.replace(&tokens(from), &tokens(to));
+        }
+    }
     let departed = |(name, text): &(String, String)| {
         let named: Vec<_> = sealed.iter().filter(|(held, _)| held == name).collect();
         !matches!(named[..], [(_, held)] if held == text)
@@ -254,22 +371,30 @@ fn departures(own: &str, sealed: &[&str]) -> Vec<String> {
     own.into_iter()
         .filter(departed)
         .map(|(name, _)| name)
-        .filter(|name| !ADDED.contains(&name.as_str()))
+        .filter(|name| !ADDED.contains(&name.as_str()) && !ANEW.contains(&name.as_str()))
         .collect()
 }
 
-/// Each function, constant and macro of the driver's files equals, token for token, the one of the same name in the kind `io2`'s driver or its measure as this tree holds them, but for the listed calls and the listed cures: elsewhere the copy refuses what that driver refuses, in its order and its words. The read of an attribute equals the one of the kind's start form, and the probe equals the cell's but for its own listed differences. The files and the three beside them are all that the module's root declares, each by a plain `mod` line. Each listed difference stands in the text it departs from, so none outlives the text that it was written for. The one name that the copy imports where the measure states it, the lock's, has the measure's value. The rule on the supplier of a program and the discarded record's name are the cell's, the start form's read of the named serial has the body of the measure's but for the path of its refusal, and the bind's rule of the records that the owner lock's acquisition sweeps is the one that `swept` was written from. As controls, a parameter of another type, a function of another name, a changed comparison and an attribute's read over an unwritten record are each found.
+/// Each function, constant and macro of the driver's files equals, token for token, the one of the same name in the kind `io2`'s driver or its measure as this tree holds them, but for the listed calls, the listed cures, the caller's table and the operator's note: elsewhere the copy refuses what that driver refuses, in its order and its words. The read of an attribute equals the one of the kind's start form, and the probe equals the cell's but for its own listed differences. The files and the five beside them are all that the module's root declares, each by a plain `mod` line. Each listed difference stands in the text it departs from, so none outlives the text that it was written for. The one name that the copy imports where the measure states it, the lock's, has the measure's value. The rule on the supplier of a program and the discarded record's name are the cell's, and the start form's read of the named serial has the body of the measure's but for the path of its refusal. As controls, a parameter of another type, a function of another name, a changed comparison and an attribute's read over an unwritten record are each found.
 #[test]
 fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     let (admission, held) = (include_str!("admission.rs"), include_str!("held.rs"));
     let node = include_str!("node.rs");
     let files = [
         ("admission.rs", admission, &[DRIVER][..]),
+        ("alone.rs", include_str!("alone.rs"), &[]),
+        ("conversion.rs", include_str!("conversion.rs"), &[DRIVER]),
+        ("driver.rs", include_str!("driver.rs"), &[DRIVER]),
+        ("end.rs", include_str!("end.rs"), &[DRIVER]),
         ("fio.rs", include_str!("fio.rs"), &[DRIVER]),
         ("held.rs", held, &[DRIVER, MEASURE]),
+        ("left.rs", include_str!("left.rs"), &[]),
         ("node.rs", node, &[DRIVER, KIND_START]),
+        ("notes.rs", include_str!("notes.rs"), &[DRIVER]),
         ("pinned.rs", include_str!("pinned.rs"), &[]),
         ("probe.rs", include_str!("probe.rs"), &[CELL]),
+        ("raw.rs", include_str!("raw.rs"), &[DRIVER]),
+        ("receipt.rs", include_str!("receipt.rs"), &[DRIVER]),
         (
             "reserved.rs",
             include_str!("reserved.rs"),
@@ -289,7 +414,13 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
         })
         .collect();
     let mut held_files = files.map(|(file, ..)| file).to_vec();
-    held_files.extend(["admission_tests.rs", "cell_form.rs", "forms_tests.rs"]);
+    held_files.extend([
+        "admission_tests.rs",
+        "cell_form.rs",
+        "forms_tests.rs",
+        "run_tests.rs",
+        "stand_in.rs",
+    ]);
     held_files.sort_unstable();
     assert_eq!(declared, held_files, "the root's files");
     let kind: Vec<_> = ([DRIVER, MEASURE, KIND_START].iter())
@@ -300,6 +431,10 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     for ((from, _), texts) in rows.chain(PROBED.iter().map(|row| (row, &cell))) {
         let stands = |(_, text): &(String, String)| text.contains(&tokens(from));
         assert!(texts.iter().any(stands), "no text of its source: {from}");
+    }
+    for name in ADDED {
+        let stands = kind.iter().any(|(held, _)| held == name);
+        assert!(!stands, "{name} stands in the kind's files: compare it");
     }
     for (file, own, sealed) in files {
         assert_eq!(departures(own, sealed), Vec::<String>::new(), "{file}");
@@ -326,10 +461,6 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     assert_eq!(body(START), kind_s.replace(&from, &to), "serial_named");
     let reserved = include_str!("reserved.rs");
     assert_eq!(named(reserved, "DISCARD"), named(binding, "DISCARD"));
-    for (name, text) in items(SWEEP) {
-        let bind = include_str!("../../../../../bind/lock.rs");
-        assert_eq!(named(bind, &name).1, text, "{name}: `swept` states it");
-    }
     for (own, sealed, from, to, name) in [
         (
             held,
@@ -365,7 +496,7 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     }
 }
 
-/// The two forms hold the same functions with the same signatures. The start form names none of the five items that the start commit lacks. As controls, a start form with a function commented out or doubled differs from the compiled one.
+/// The two forms hold the same functions with the same signatures. The start form names none of the six items that the start commit lacks. As controls, a start form with a function commented out or doubled differs from the compiled one.
 #[test]
 fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signatures() {
     let forms = [COMPILED, START];
@@ -378,6 +509,7 @@ fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signa
         "path_of",
         "fitted",
         "supplied",
+        "swept",
         "serial_named",
     ];
     assert_eq!(names, held);
@@ -386,6 +518,7 @@ fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signa
         "Reader::misplaced",
         "measure::fitted",
         "tools::supplied",
+        "binding::swept",
         "measure::serial_named",
     ] {
         assert!(!START.contains(lacked), "the start form names {lacked}");

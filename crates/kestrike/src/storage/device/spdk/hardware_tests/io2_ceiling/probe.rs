@@ -11,14 +11,14 @@ use super::super::cell::record::Binding;
 use super::held::unmarked;
 use super::node::{serial_admitted, serial_shown, volume_admitted};
 
-/// The volume of `inputs`, read under the owner lock `lock` once the locked directory shows no stop mark that refuses the run. It has no binding on record and room for the span, and its serial is `named` where the caller names one.
+/// The volume of `inputs`, read under the owner lock `lock` once the locked directory shows no stop mark that refuses the run. It has no binding on record and room for the span, and its serial is `named`, the one that the caller names.
 ///
 /// # Errors
 ///
 /// The refusal of the mark, of the probe or of the volume, behind its variable.
 pub(super) fn probed(
     inputs: &Base,
-    named: Option<&OsStr>,
+    named: &OsStr,
     kind: &dyn Reads,
     lock: &OwnerLock,
 ) -> Result<Device, String> {

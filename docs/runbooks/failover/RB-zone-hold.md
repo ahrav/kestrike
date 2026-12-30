@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 40 |
+| Revision | 42 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write and the mark of a lost disk that one host reaches while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -477,7 +477,7 @@ escalate to `{escalation_owner}` with the rows.
 - **Timeout:** one tick.
 - **Deviation:** a document that counts reads `refused` or `unread` under `directory_read.outcome`: the loop
   refused the file, or could not read it, and the two take different acts; leave
-  the unit running, since a restart admits the file on disk with no comparison, and
+  the unit running, since a restart stops on a file that fails a check, and
   follow the README's rule, and ahead of a restore that writes `false` make the read if this step's Rollback
   asks for it. Where the file that the loop refused is itself a restore that this step's Rollback orders, make
   no repair of it by that rule and follow that Rollback. A run cannot complete the search for its claim's
