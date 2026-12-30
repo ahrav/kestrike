@@ -17,9 +17,11 @@ use std::sync::Arc;
 
 use super::{
     Cause, DataplaneConfig, Held, Native, ReleaseReport, ReleaseStage, Slot, Stages, Start,
-    StartError, Unstopped, behind, in_time,
+    StartError, Unstopped, behind, in_time, shortage,
 };
-use crate::bind::{BootMark, BootMarkRefusal, HeldRanges, HeldStart, Mappings, OwnerLock};
+use crate::bind::{
+    BootMark, BootMarkRefusal, HeldRanges, HeldStart, Mappings, NodePages, OwnerLock,
+};
 use crate::host::owners::Ran;
 use crate::host::several::{self, Closed};
 use crate::host::several_start::{Given, Readied};
@@ -81,6 +83,27 @@ pub struct SeveralEnded<R, E> {
     pub unlifted: Option<BootMarkRefusal>,
     /// Why a directory of this start stays in the hugepage pool behind the proven stop of every device.
     pub unreturned: Option<io::Error>,
+}
+
+impl<R, E> SeveralEnded<R, E> {
+    pub fn short_pool(
+        &self,
+        config: &DataplaneConfig<'_>,
+        held: Option<&HeldRanges>,
+        free: &NodePages,
+    ) -> Option<String> {
+        let head = DataplaneConfig {
+            arena: BufferConfig {
+                pools: &HEAD,
+                ..config.arena
+            },
+            ..*config
+        };
+        let unported =
+            matches!(&self.release, Err(Stays::Stage(held)) if held.cause.unported());
+        let refused = (self.body.as_ref().err(), unported);
+        shortage(&head, refused, library(held).as_deref(), free)
+    }
 }
 
 pub(crate) fn library(held: Option<&HeldRanges>) -> Option<Arc<HeldStart>> {

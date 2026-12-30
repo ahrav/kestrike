@@ -57,10 +57,12 @@ impl Lines {
     pub(crate) fn over(
         out: impl Write + Send + 'static,
         err: impl Write + Send + 'static,
+        writers: usize,
     ) -> io::Result<Self> {
+        let lines = LINES.saturating_mul(writers);
         Ok(Self {
-            out: Handoff::over(out, "owner-open-lines", LINES, LINE_BYTES)?,
-            err: Handoff::over(err, "owner-lines", LINES, LINE_BYTES)?,
+            out: Handoff::over(out, "owner-open-lines", lines, LINE_BYTES)?,
+            err: Handoff::over(err, "owner-lines", lines, LINE_BYTES)?,
             drain: DRAIN,
         })
     }
@@ -74,10 +76,10 @@ impl Lines {
     /// # Errors
     ///
     /// The error of a descriptor that could not be duplicated, or of a drain thread that could not start.
-    pub(crate) fn standard() -> io::Result<Self> {
+    pub(crate) fn standard(writers: usize) -> io::Result<Self> {
         let out = io::stdout().as_fd().try_clone_to_owned()?;
         let err = io::stderr().as_fd().try_clone_to_owned()?;
-        Self::over(File::from(out), File::from(err))
+        Self::over(File::from(out), File::from(err), writers)
     }
 
     /// Offers `line` to the handoff in front of standard error as one of the run's own lines. A line the
