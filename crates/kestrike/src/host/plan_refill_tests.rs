@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -24,16 +25,24 @@ use crate::storage::{CacheVersion, CpuSet, WorkBudget};
 const SIZES: [usize; 4] = [8_076, 8_192, 15_743, 241_059];
 const KEYS: u64 = 150_000;
 const EACH: usize = 11;
+const LOOKS: u32 = 50_000;
 
 /// `Clock` holds a store or listing call on the lane's threads until the owner's simulated time passes the call's end.
+/// The owner advances simulated time only when the kernel reports that the lane's threads are asleep.
 #[derive(Default)]
 struct Clock {
     state: Mutex<(u64, Vec<u64>)>,
     turned: Condvar,
+    tasks: Mutex<BTreeSet<PathBuf>>,
 }
 
 impl Clock {
     fn pass(&self, length_us: u64) -> (u64, u64) {
+        let task = std::fs::read_link("/proc/thread-self").expect("the calling thread's entry");
+        self.tasks
+            .lock()
+            .unwrap()
+            .insert(Path::new("/proc").join(task));
         let mut state = self.state.lock().unwrap();
         let from = state.0;
         if from == 0 || from == u64::MAX {
@@ -57,6 +66,27 @@ impl Clock {
         (from, state.0)
     }
 
+    fn settle(&self) {
+        let tasks = self.tasks.lock().unwrap().clone();
+        let runs = |task: &PathBuf| {
+            let stat = std::fs::read_to_string(task.join("stat"));
+            stat.is_ok_and(|stat| !stat.rsplit_once(')').unwrap().1.starts_with(" S"))
+        };
+        let mut asleep = 0;
+        for _ in 0..LOOKS {
+            if tasks.iter().any(runs) {
+                asleep = 0;
+                std::thread::sleep(Duration::from_micros(20));
+                continue;
+            }
+            asleep += 1;
+            if asleep == 2 {
+                return;
+            }
+        }
+        panic!("a thread of the lane never slept in {LOOKS} looks at its state: {tasks:?}");
+    }
+
     fn set(&self, now: u64) {
         let mut state = self.state.lock().unwrap();
         state.0 = now;
@@ -68,7 +98,7 @@ impl Clock {
             state = self.turned.wait(state).unwrap();
         }
         drop(state);
-        std::thread::sleep(Duration::from_micros(50));
+        self.settle();
     }
 }
 
@@ -230,6 +260,7 @@ fn a_full_nvme_owner_refuses_none_of_its_22_refilled_places_beside_a_listing_of_
     let (mut bytes, mut least_free) = (0, u64::MAX);
     let mut refused = BTreeSet::new();
     let script = &mut |round: &mut Round<'_, '_>| {
+        clock.settle();
         round.control.clear_capture();
         if !std::mem::replace(&mut placed, true) {
             let work = || WorkBudget::new(1 << 16);
