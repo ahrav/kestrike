@@ -4759,10 +4759,15 @@ one page end it the same way, and
 [step 2](#step-2-read-the-owners-recovery-fields) reads an owner. [RB-store-degraded step 3](RB-store-degraded.md#step-3-verify-the-backlog-drains)
 states the write capacity and the read capacity a start asks of the table, and the act.
 
-The host exit parks a refusal of class `Placement` as well, and a report classes it as it classes a malformed
-page: for a restart over a record of shared reach, the check `coverage` with the next step `hold`, and for
-every other sequence by that sequence's own rule for a fence of the coverage pages that refused. No field of a
-report names the class or the page. The page number stands in the host's own refusal; where that is not at
+The host exit parks a refusal of class `Placement` as well. What such a park publishes follows its sequence
+(ONE-EXIT in `host/incarnation.rs`). A restart over a record of shared reach publishes no status for the
+refusal: the host's last status is the `Starting` one, the refusal's class, the check `coverage` with the next
+step `hold`, stands in the owner process's own recovery state alone, and no report carries an entry of the
+refusal. A standby's takeover that meets the page behind its write reruns as a restart and parks the same way.
+A restart over a record of single reach parks on a status whose entry reads the check `coverage`, which
+[the next section](#a-record-that-no-host-can-complete-on) reads. No field of a report names the class or the
+page. So read the refusal on the host and the pages in the store: the page number stands in the host's own
+refusal; where that is not at
 hand, read each page of the shard with `kestrike-record`, which prints `format: 1` for the page above its
 `saturated` and `entries` lines ([reading a store record](README.md#reading-a-store-record)). The page is
 stored in page format 1, which
@@ -4780,7 +4785,8 @@ A start over a shard that holds a format-1 page fences it only by a pass that re
 so a store table that answers fewer reads a pass than the shard has unfenced pages ends each start with a page
 unfenced, as the paragraph above states it for the other classes. The remedy is a new shard: no page is
 rewritten, no entry is placed again, and no setting of the host ends the refusal. Escalate to
-`{escalation_owner}` with the entry, the shard's page records and the record's page count.
+`{escalation_owner}` with the host's refusal where it is at hand, the shard's page records and the record's page
+count, and with the entry where a report holds one.
 
 ## A record that no host can complete on
 
