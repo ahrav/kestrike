@@ -6642,7 +6642,8 @@ What the model does not say of a boot's change:
 - A function that leaves its address takes its driver state with it, and
   the device that stands there afterwards is on its kernel driver with its
   override as found. The model takes this from the kernel's removal of the
-  function, and no run of this repository shows it.
+  function, and no run of this repository shows it; the row
+  LEFT-FUNCTION-STATE of `docs/storage-assumptions.md` states it.
 - A function leaves only while no call names its address, and once under one
   record of this boot that names the address. A function that leaves under
   a call meets the marks that the bind and the release compare ahead of
