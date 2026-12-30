@@ -907,31 +907,56 @@ fn a_completion_inside_another_pair_s_poll_turns_the_driver_gone_and_delivers_no
 
 #[test]
 fn a_proven_stop_frees_every_pair_and_ends_the_commands_of_each() {
-    let mut pages = vec![0u8; 4 * PAGE];
-    let mut disk = driver("scripted:pairs-stopped", limits_of(8, 10, 2), 2, &mut pages);
-    for token in 0..3 {
-        assert_eq!(submit(&mut disk, Kind::Read, token, &mut pages), Ok(()));
+    for nvme in [false, true] {
+        let mut pages = vec![0u8; 4 * PAGE];
+        let address = format!("scripted:pairs-stopped-{nvme}");
+        let mut disk = driver(&address, limits_of(8, 10, 2), 2, &mut pages);
+        if nvme {
+            disk = of_kind(disk, DeviceKind::Nvme);
+        }
+        for token in 0..3 {
+            assert_eq!(submit(&mut disk, Kind::Read, token, &mut pages), Ok(()));
+        }
+        let sent = if nvme { 0 } else { 3 };
+        assert_eq!(
+            count(Call::Submit),
+            sent,
+            "nvme {nvme}: on nvme each read waits for a pick, and this stop has none ahead of its proof"
+        );
+        assert_eq!(disk.witness().accepted, 3);
+        if !nvme {
+            assert_eq!(placed(), [0, 1, 0]);
+        }
+        let mark = calls().len();
+        assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+        let freed = named_from(Call::Free, mark);
+        assert!(freed.is_empty(), "no pair is freed ahead of the proof");
+        assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+        assert_eq!(named_from(Call::Free, mark), [0, 1]);
+        let aborted = SCRIPT.with_borrow(|script| script.origins.len());
+        assert_eq!(
+            aborted, sent,
+            "nvme {nvme}: the frees ran the callback of each command the native layer held, once"
+        );
+        assert_eq!(
+            disk.witness().accepted,
+            0,
+            "nvme {nvme}: the proven stop ends every command, a held read among them"
+        );
+        assert!(
+            pick(&mut disk, 8).is_empty(),
+            "a proven stop reports no command"
+        );
+        assert_eq!(
+            count(Call::Submit),
+            sent,
+            "nvme {nvme}: no read reaches a freed pair"
+        );
+        assert_eq!(
+            submit(&mut disk, Kind::Read, 3, &mut pages),
+            Err(RefusalReason::DeviceGone)
+        );
     }
-    assert_eq!(placed(), [0, 1, 0]);
-    let mark = calls().len();
-    assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
-    let freed = named_from(Call::Free, mark);
-    assert!(freed.is_empty(), "no pair is freed ahead of the proof");
-    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
-    assert_eq!(named_from(Call::Free, mark), [0, 1]);
-    let aborted = SCRIPT.with_borrow(|script| script.origins.len());
-    assert_eq!(
-        aborted, 3,
-        "the frees ran the callback of each command once"
-    );
-    assert!(
-        pick(&mut disk, 8).is_empty(),
-        "a proven stop reports no command"
-    );
-    assert_eq!(
-        submit(&mut disk, Kind::Read, 3, &mut pages),
-        Err(RefusalReason::DeviceGone)
-    );
 }
 
 #[test]
