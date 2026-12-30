@@ -550,7 +550,9 @@ an object it is:
   object to another page. After many removals a page can hold one object.
   So the room that the pages gain falls as the volume turns over. In counts on
   a simulated volume whose hits fall by popularity, the thirtieth turning kept
-  0.24 to 0.51 of the gain of a fresh volume.
+  0.42 to 0.51 of the gain of a fresh volume where pages leave full, and 0.24
+  to 0.35 where they leave with some four rows. Hits that fall evenly on the
+  objects kept 0.77 with full pages and about half with short ones.
   That object then takes no more units than it takes without the form. So a
   full volume whose every page holds one object of 4,096 bytes loses half of
   its units to such pages, holds as many objects as without the form, and
