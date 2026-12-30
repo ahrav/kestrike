@@ -2037,7 +2037,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         let most = parts_of(kind, facts.boundary, &most).map_or(0, |(_, records)| records);
         let requests = qopts.io_queue_requests.max(limits.io_queue_requests);
         qopts.io_queue_requests = requests.max(most);
-        // A submit writes its queue entry; the next completion poll rings the
+        // A submit writes its queue entry; the next ordinary completion poll rings the
         // submission doorbell once for all entries written since the last ring.
         qopts.__bindgen_anon_1.delay_cmd_submit = true;
         let entries = limits.io_queue_size;
