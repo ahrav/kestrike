@@ -3045,7 +3045,15 @@ fn addressed(output: &str, netdev: &str) -> Result<listing::Addressed, EniError>
 }
 
 /// The route types that name no device. `ip` lists a route of one by its
-/// type, and `ip -batch` from 6.10 on under every device as well.
+/// type. A listing by device can hold one: `ip` from 6.10 on passes a
+/// route with no device and no next hops through its own filter by
+/// device, and so prints each such route that the kernel sends it. A dump
+/// that is not strict, as under `-batch`, sends every route. The strict
+/// dump that `ip` asks for a command of its arguments, the form of each
+/// IPv4 listing here, is filtered by the kernel, which by its source
+/// (`fn_trie_dump_leaf`, Linux 5.14 to 6.12) sends no route of which no
+/// next hop uses the device. The capture passes such a route over
+/// wherever a listing holds it.
 const DEVICE_LESS: [&str; 6] = [
     "blackhole",
     "unreachable",
