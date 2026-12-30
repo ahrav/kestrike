@@ -67,11 +67,8 @@ pub static GONE_AHEAD_OF_THE_HELD_LISTING: LazyLock<Vec<String>> = LazyLock::new
     )
 });
 
-fn reclaim_safety() -> String {
-    format!(
-        "{RECLAIM_INIT}  val reclaimSafety = {}\n",
-        RECLAIM_INVARIANTS.join(" and ")
-    )
+fn rooted_safety() -> String {
+    format!("{RECLAIM_INIT}{}", reclaim_safety())
 }
 
 pub(super) fn held_cases() -> Result<Vec<Case>, Refusal> {
@@ -79,7 +76,7 @@ pub(super) fn held_cases() -> Result<Vec<Case>, Refusal> {
         "tenure-list-safety",
         "reclaimSafety",
         Vec::new(),
-        reclaim_safety(),
+        rooted_safety(),
     );
     let mut reach = forms::reach("tenure", LIST_WITNESS)?.fields().clone();
     reach.extra = format!("{RECLAIM_INIT}{}", reach.extra);
@@ -89,7 +86,7 @@ pub(super) fn held_cases() -> Result<Vec<Case>, Refusal> {
         Vec::new(),
         format!(
             "{}  val runSafety = reclaimSafety and (turn == 8 implies {LIST_WITNESS}) and (turn == {} implies ({GONE_BEHIND_BOTH}))\n",
-            reclaim_safety(),
+            rooted_safety(),
             GONE_WAITS.len()
         ),
     );

@@ -66,11 +66,8 @@ pub static GONE_AHEAD_OF_THE_REQUEST: LazyLock<Vec<String>> = LazyLock::new(|| {
     acts(&[&ASKED_AND_DETACHED[..], &landed].concat())
 });
 
-fn reclaim_safety() -> String {
-    format!(
-        "{RECLAIM_INIT}  val reclaimSafety = {}\n",
-        RECLAIM_INVARIANTS.join(" and ")
-    )
+fn rooted_safety() -> String {
+    format!("{RECLAIM_INIT}{}", reclaim_safety())
 }
 
 pub(super) fn asked_cases() -> Result<Vec<Case>, Refusal> {
@@ -78,7 +75,7 @@ pub(super) fn asked_cases() -> Result<Vec<Case>, Refusal> {
         "tenure-ask-safety",
         "reclaimSafety",
         Vec::new(),
-        reclaim_safety(),
+        rooted_safety(),
     );
     let mut reach = forms::reach("tenure", ASK_WITNESS)?.fields().clone();
     reach.extra = format!("{RECLAIM_INIT}{}", reach.extra);
@@ -88,7 +85,7 @@ pub(super) fn asked_cases() -> Result<Vec<Case>, Refusal> {
         Vec::new(),
         format!(
             "{}  val runSafety = reclaimSafety and (turn == 9 implies {ASK_WITNESS}) and (turn == {} implies ({GONE_BEHIND_THE_REQUEST}))\n",
-            reclaim_safety(),
+            rooted_safety(),
             GONE_WAITS_FOR_THE_REQUEST.len()
         ),
     );
