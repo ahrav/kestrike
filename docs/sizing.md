@@ -1528,8 +1528,10 @@ a call in up to 44 ms at the kind's rate. An owner on `nvme` keeps 8,068 slots
 and 134,766 units more for it than for the 80 ms it is told, 526 MiB of a
 drive. Beside a slower store a full owner runs out of free slots or units: its
 PUTs stand together, each up to 60 ms, and then end failed with none of their
-bytes sent. So does an owner whose reserve is one part in 16 of a smaller
-volume, sooner the smaller the volume is. An operator sees it in the host's
+bytes sent. At nine tenths of the kind's rate that wait carries a store of up
+to 69 ms a call, and beside a slower one a full owner refuses fills. So does
+an owner whose reserve is one part in 16 of a smaller volume, sooner the
+smaller the volume is. An operator sees it in the host's
 report, where the entry's `holdings.free_slots` or `holdings.free_units` falls
 toward zero, and at the clients, as uploads that take up to that wait or end
 `StoragePressure`. The recovery line's `slow-store-calls` counts calls above
