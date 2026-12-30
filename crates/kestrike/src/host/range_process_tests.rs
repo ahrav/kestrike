@@ -1,9 +1,14 @@
 use super::{Finished, Way};
 use crate::host::owners::Over;
-use crate::host::range_serves::tests::{DEADLINE, World, run};
+use crate::host::range_serves::tests::{DEADLINE, World, readying, run};
+use crate::host::several_start::Unreadied;
 use crate::native::{Cause, Held, ReleaseReport, ReleaseStage, SeveralEnded, Stage, Stays};
+use crate::storage::device::calls;
 
 type Ended = SeveralEnded<Over, &'static str>;
+
+const NO_ROOM: &str =
+    " bytes that its end kept mapped find no room in the host's table, and the process ends: ";
 
 fn ended(over: Over, stopped: bool) -> Ended {
     SeveralEnded {
@@ -122,5 +127,65 @@ fn a_drive_that_an_owner_reads_as_gone_ends_every_owner_and_the_process_on_a_fau
                 seen.said
             );
         }
+    });
+}
+
+#[test]
+fn owners_planned_below_one_root_are_refused_under_the_lock_of_another_ahead_of_every_native_call()
+{
+    let name = "owners_planned_below_one_root_are_refused_under_the_lock_of_another_ahead_of_every_native_call";
+    in_a_child(name, || {
+        let (own, same, other) = (World::new(8), World::new(8), World::new(9));
+        let permitted: Vec<u32> = (0..12).collect();
+        let below = own.root().join("owner.0").display().to_string();
+        let entry = "the mappings record another device entry under the owner lock";
+        for (root, named) in [(same.root(), below.as_str()), (other.root(), entry)] {
+            let Err(Unreadied::Failed(line)) = readying(&own, root, &permitted) else {
+                panic!("{named}: the owners' directories stand below another root");
+            };
+            assert!(line.contains(named), "{named}: {line}");
+            assert!(calls().is_empty(), "{named}: {:?}", calls());
+        }
+        for world in [&own, &same, &other] {
+            world.relocked();
+        }
+        assert!(
+            readying(&own, own.root(), &permitted).is_ok(),
+            "control: the owners' own root"
+        );
+    });
+}
+
+#[test]
+fn an_end_whose_kept_bytes_find_no_room_in_the_host_s_table_ends_the_process_and_names_the_sum() {
+    let name = "an_end_whose_kept_bytes_find_no_room_in_the_host_s_table_ends_the_process_and_names_the_sum";
+    in_a_child(name, || {
+        let mut world = World::new(10);
+        world.leaks = Some(0);
+        world.holds_two_budgets_alone();
+        let seen = run(&world, |now| {
+            if now.served(0) > 0 && now.served(1) > 0 {
+                now.stops(0);
+            }
+            false
+        });
+        let Finished::Proven { way, line } = &seen.finished else {
+            panic!("each device is shown stopped: {:?}", seen.finished);
+        };
+        assert_eq!(
+            (seen.over, &seen.held[..], *way),
+            (Over::Full, &[][..], Way::Spent),
+            "{line}: {:#?}",
+            seen.said
+        );
+        let kept = |line: &String| line.starts_with("owner 0: ") && line.contains("its end kept ");
+        assert!(seen.said.iter().any(kept), "{:#?}", seen.said);
+        let named = |line: &&String| line.starts_with("owner 0: the ") && line.contains(NO_ROOM);
+        let named: Vec<&String> = seen.said.iter().filter(named).collect();
+        assert!(
+            named.len() == 1 && named[0].contains("the host reports "),
+            "one line names the refused sum: {:#?}",
+            seen.said
+        );
     });
 }

@@ -29,7 +29,7 @@ use crate::host::range_process::{Finished, Pace, Process, Way, driven};
 use crate::host::several::{
     Frame, Frames, Ground, Lends, Road, Serves, Several, road, stays, unstarted,
 };
-use crate::host::several_start::{Site, readied};
+use crate::host::several_start::{Readied, Site, Unreadied, readied};
 use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms};
 use crate::host::time_namespace::Source;
 use crate::native::bringup_tests::PEERS;
@@ -105,6 +105,7 @@ impl<'e> Frames for Heap<'e> {
 
 struct Threaded<'w, S> {
     inner: S,
+    leaks: Option<usize>,
     media: &'w [Mutex<Sectors>],
     sector: usize,
 }
@@ -126,6 +127,9 @@ where
         let medium = &self.media[frame.owner];
         let held = || medium.lock().unwrap_or_else(PoisonError::into_inner);
         scripted_range(std::mem::take(&mut held()), self.sector);
+        if self.leaks == Some(frame.owner) {
+            std::mem::forget(frame.storage.register().expect("a reader of the storage"));
+        }
         let tenure = self.inner.serve(ports, frame);
         *held() = scripted_media();
         tenure
@@ -143,6 +147,7 @@ pub(crate) struct World {
     pub(crate) deaf: Option<usize>,
     pub(crate) fails: Option<Stage>,
     pub(crate) loses: Option<usize>,
+    pub(crate) leaks: Option<usize>,
 }
 
 fn made(dir: &Path) {
@@ -219,12 +224,23 @@ impl World {
             deaf: None,
             fails: None,
             loses: None,
+            leaks: None,
             setup,
         }
     }
 }
 
 impl World {
+    pub(crate) fn holds_two_budgets_alone(&self) {
+        let bytes = self.several.cost().unwrap().memory();
+        let text = format!("MemTotal: {} kB\n", bytes.div_ceil(1024));
+        std::fs::write(self.setup.host().proc.join("meminfo"), text).unwrap();
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.setup.state
+    }
+
     pub(crate) fn relocked(&self) {
         let free = OwnerLock::acquire(&self.setup.state);
         free.expect("the ended start gave the drive's lock back");
@@ -287,6 +303,10 @@ pub(crate) struct Now<'n> {
 }
 
 impl Now<'_> {
+    pub(crate) fn stops(&self, owner: usize) {
+        self.words[owner].store(true, Ordering::Release);
+    }
+
     pub(crate) fn served(&self, owner: usize) -> usize {
         let served = self.statuses[owner].iter().filter(|status| status.served());
         served.count()
@@ -297,6 +317,32 @@ impl Now<'_> {
         let starts = |line: &&String| line.starts_with(&own) && line.contains(" starts on range ");
         self.said.iter().filter(starts).count()
     }
+}
+
+pub(crate) fn readying(
+    world: &World,
+    root: &Path,
+    permitted: &[u32],
+) -> Result<Readied, Unreadied> {
+    let site = Site {
+        host: world.setup.host(),
+        root,
+        mapped: world.drive.nvme.as_ref().unwrap(),
+        locks: &world.locks,
+        seating: Seating {
+            permitted,
+            standing: 64,
+            controller: None,
+            arena: 0,
+            checks: 0,
+            bind: &|_| Ok(None),
+        },
+        pool: Path::new("/dev/hugepages"),
+        shown: Some((&*world.drive.instance, &*world.drive.boot)),
+        rings: Ok(()),
+        gate: Ok(()),
+    };
+    readied(&world.several, site, |_| Ok(()))
 }
 
 pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
@@ -313,25 +359,7 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
     };
     let bind = |_: u32| Ok(None);
     let permitted: Vec<u32> = (0..12).collect();
-    let site = Site {
-        host,
-        root: &world.setup.state,
-        mapped: world.drive.nvme.as_ref().unwrap(),
-        locks: &world.locks,
-        seating: Seating {
-            permitted: &permitted,
-            standing: 64,
-            controller: None,
-            arena: 0,
-            checks: 0,
-            bind: &bind,
-        },
-        pool: Path::new("/dev/hugepages"),
-        shown: Some((&*world.drive.instance, &*world.drive.boot)),
-        rings: Ok(()),
-        gate: Ok(()),
-    };
-    let ready = readied(several, site, |_| Ok(()));
+    let ready = readying(world, &world.setup.state, &permitted);
     let ready = ready.unwrap_or_else(|refused| panic!("the start is readied: {refused:?}"));
     let store = RangesStore::open(ready.lock(), OWNERS).unwrap();
     let first = &several.owners()[0].plan;
@@ -373,6 +401,7 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
             said: &said,
             pause: &std::thread::sleep,
         }),
+        leaks: world.leaks,
         media: &world.media,
         sector: world.sector,
     };
@@ -407,8 +436,8 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
         stop.fetch_or(asked, Ordering::AcqRel);
         std::thread::sleep(Duration::from_micros(200));
     };
-    let places = (host, ready.lock(), ready.drive());
-    let mut stage = HeldDrive::<Scripted>::new(places, first.spdk(), OWNERS, first.layout().units);
+    let units = first.layout().units;
+    let mut stage = HeldDrive::<Scripted>::of(host, &ready, first.spdk(), OWNERS, units);
     let raise = Raise {
         host,
         ready: &ready,
