@@ -79,24 +79,24 @@
 //!   `measure`, whose binary reaches both, and in no other build.
 
 #[cfg(test)]
-mod accepted_submit_tests;
+test_module! { mod accepted_submit_tests; }
 mod admin;
 #[cfg(test)]
 mod attach_tests;
 #[cfg(test)]
-mod authority_tests;
+test_module! { mod authority_tests; }
 mod certify;
 mod checks;
 #[cfg(test)]
-mod checks_tests;
+test_module! { mod checks_tests; }
 mod completion_ring;
 pub mod connect;
 #[cfg(test)]
 mod connect_tests;
 #[cfg(test)]
-mod ctratt_attach_tests;
+test_module! { mod ctratt_attach_tests; }
 #[cfg(test)]
-mod deposition_tests;
+test_module! { mod deposition_tests; }
 #[cfg(test)]
 mod device_request_tests;
 mod disk;
@@ -108,9 +108,9 @@ mod empty_ring_tests;
 mod hardware_tests;
 mod holder;
 #[cfg(test)]
-mod host_id_tests;
+test_module! { mod host_id_tests; }
 #[cfg(test)]
-mod inline_refusal_tests;
+test_module! { mod inline_refusal_tests; }
 mod limits;
 #[cfg(test)]
 mod limits_tests;
@@ -120,7 +120,7 @@ mod long_write_tests;
 mod marked_start;
 mod native;
 #[cfg(test)]
-mod notice_tests;
+test_module! { mod notice_tests; }
 #[cfg(test)]
 mod outstanding_tests;
 #[cfg(test)]
@@ -137,7 +137,7 @@ mod reach_tests;
 #[cfg(test)]
 mod record_tests;
 #[cfg(test)]
-mod report_share_tests;
+test_module! { mod report_share_tests; }
 #[cfg(test)]
 mod reservation_tests;
 #[cfg(test)]
@@ -149,11 +149,11 @@ mod staging;
 mod staging_tests;
 mod statistics;
 #[cfg(test)]
-mod statistics_picks_tests;
+test_module! { mod statistics_picks_tests; }
 #[cfg(test)]
 mod statistics_tests;
 #[cfg(test)]
-mod stop_register_tests;
+test_module! { mod stop_register_tests; }
 #[cfg(test)]
 mod stop_tests;
 #[cfg(any(test, kestrike_lab))]
