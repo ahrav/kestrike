@@ -791,7 +791,6 @@ fn a_named_processor_takes_the_turn_s_thread_and_leaves_its_permitted_set() {
 
 #[test]
 fn the_record_of_each_life_names_its_boot_its_build_its_commit_and_both_switches() {
-    let _memory = crate::host::plan::tests::holding_mib(790);
     let commit = "0123456789abcdef0123456789abcdef01234567";
     let pairs = [
         ("OWNER", "product".to_owned()),
@@ -812,8 +811,10 @@ fn the_record_of_each_life_names_its_boot_its_build_its_commit_and_both_switches
     assert_eq!(of("executable"), "test");
     assert_eq!(of("commit"), commit);
     assert_eq!(of("measure"), cfg!(feature = "measure"));
-    let program = std::fs::read("/proc/self/exe").expect("the executable reads");
-    let digest = <sha2::Sha256 as sha2::Digest>::digest(&program);
+    let mut program = <sha2::Sha256 as sha2::Digest>::new();
+    crate::exact_child::executable_blocks(|block| sha2::Digest::update(&mut program, block))
+        .expect("the executable reads");
+    let digest = sha2::Digest::finalize(program);
     let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     assert_eq!(of("program_sha256"), digest);
     assert_eq!((&record["exit"], build.len()), (&1.into(), 5), "{record}");
