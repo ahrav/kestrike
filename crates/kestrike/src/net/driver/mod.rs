@@ -169,14 +169,14 @@ impl Drop for Exposing {
     }
 }
 
-/// Starts a case's record of the fragments the gets' steps take from their engines on this thread.
+/// Arms both of this thread's recorders until the returned guard drops: the record of the fragments' bytes that the gets' steps take from their engines, which [`take_exposed`] reads, and, through [`mark`], the marks of the gets whose steps take a fragment, which [`take_handed`] reads.
 #[cfg(test)]
 pub(super) fn expose() -> Exposing {
     EXPOSED.set(Some(Vec::new()));
     mark()
 }
 
-/// Starts a case's marks of the gets whose steps take a fragment from their engines on this thread, with no record of the fragments' bytes.
+/// Arms one of this thread's recorders until the returned guard drops: the marks of the gets whose steps take a fragment from their engines, which [`take_handed`] reads. It arms no record of the fragments' bytes, the recorder [`take_exposed`] reads.
 #[cfg(test)]
 pub(super) fn mark() -> Exposing {
     HANDED.set(Some(Vec::new()));

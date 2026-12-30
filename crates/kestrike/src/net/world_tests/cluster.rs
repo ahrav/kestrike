@@ -38,7 +38,8 @@
 //! whole sectors, so the upload that wrote it ends unpublished and the GET
 //! that read it ends with no complete object. The phase ends as its last
 //! operation is issued, or, when the profile sustains its faults, once the
-//! outcome of every operation it issued was also collected. The healthy
+//! outcome of every GET and upload it issued was also collected; an
+//! invalidate it issued through a driver can end behind the heal. The healthy
 //! phase that follows turns the faults off, drains every outstanding
 //! operation, then probes every owner: client 0 publishes a fresh version
 //! of a key the owner holds and the other client must read exactly that
@@ -47,8 +48,10 @@
 //! must then end complete or with `Missing`. A
 //! client keeps an upload's source slot while a link holds a device
 //! reference to it, and its driver retires an ended request in a turn of
-//! its own. So once the owner's links hold none, and behind the wait of
-//! [`RETIRE_WAIT_US`] those turns get, no unretired request, source slot
+//! its own. So once the owner's links hold none, a source slot or an upload
+//! that stands with every request retired fails the judgment at once, and
+//! behind the wait of [`RETIRE_WAIT_US`] that an unretired request gets for
+//! those turns, no unretired request, source slot
 //! or upload may remain. A probe that fails three times, or a healed
 //! owner that keeps finished work's resources, ends the run unsuccessful.
 //!
@@ -114,9 +117,17 @@
 //! at each stopped boundary, while the checker carries the upload. An
 //! upload admitted
 //! before the INVALIDATE that publishes after it is such a binding. The
-//! driver sends each INVALIDATE once. When the links lose it or the
-//! owner's INVALIDATED, the invalidate ends unacknowledged, at its deadline
-//! or at its endpoint's next session, which
+//! driver sends each INVALIDATE at most once. Where its endpoint holds a
+//! session and a route, the turn right behind its submit sends it, unless
+//! the transport refuses the frame or a sent invalidate of its key and
+//! interval is pending, and it then waits for a later turn. Where its
+//! endpoint holds no session or no route at that offer, the invalidate
+//! ends there unsent, as `OwnerUnavailable`: the generator issues an
+//! invalidate whether or not client 0 holds a session with its owner.
+//! When the links lose a sent INVALIDATE or the
+//! owner's INVALIDATED, the invalidate ends unacknowledged, at its
+//! deadline, at its endpoint's next session or where a withdrawn route
+//! withholds its endpoint's session. Each of these endings
 //! raises no floor and covers nothing. A direct
 //! invalidation alone reports its removal, so the checks of that report
 //! against the owner's index, and the rule against reporting a removed
@@ -174,7 +185,11 @@ mod swarm;
 #[cfg(test)]
 mod tests;
 
-/// The generator version every cluster profile's record names.
+/// The generator version every cluster profile's record names. It names a
+/// root's draws and candidates, the layout of its record and the minima
+/// its profile's recorded runs were judged under, and rises where a change
+/// moves one of those; any other change of what the harness judges, or of
+/// what one turn's record holds at the same draws, leaves it.
 pub(crate) const GENERATOR: u8 = 5;
 
 /// The most owners a cluster profile admits.
@@ -402,9 +417,13 @@ pub(crate) struct Shape {
     /// Each owner's device faults during a fault phase.
     pub(crate) device: DeviceFaults,
     /// Whether a fault phase keeps its faults on, once its budget is
-    /// spent, until the outcome of every operation it issued was
+    /// spent, until the outcome of every GET and upload it issued was
     /// collected; `false` heals the faults as the last operation is
-    /// issued.
+    /// issued. The faults are held for no tracked invalidate: the turn
+    /// right behind its submit sends its INVALIDATE under the phase's
+    /// faults unless the driver defers it or ends it unsent, and the phase
+    /// can heal ahead of a deferred INVALIDATE and ahead of the
+    /// invalidate's end.
     pub(crate) sustained: bool,
     /// Transmit references return after a drawn delay during a fault
     /// phase.
@@ -2265,10 +2284,16 @@ impl<'s, 'm> Part<'s, 'm> {
     /// named while the checker carries its upload; an index read that
     /// fails is the run's failure. Under the unremoved plant it also
     /// records each one for the plant's own judgment. An invalidate that
-    /// ended in any other way, at its deadline or at its endpoint's next
-    /// session, is dropped: it raises no floor and covers nothing. The key
+    /// ended in any other way is dropped: one its endpoint refused unsent,
+    /// as an endpoint with no session or no route at the offer does, one
+    /// its deadline ended, and a sent one that its endpoint's next session
+    /// ended or whose endpoint's session a withdrawn route withheld. It
+    /// raises no floor and covers nothing. The key
     /// and version reported are the ones the invalidate was submitted
-    /// with.
+    /// with. Invalidates that one event ended reach the checker in the
+    /// order of their submits to this partition, and the cluster calls its
+    /// partitions in cell order, whatever order the INVALIDATED frames
+    /// arrived in.
     fn take_acknowledgments(&mut self, checker: &mut Checker, plant: Plant) {
         let mut at = 0;
         while at < self.invalidating.len() {
@@ -2380,9 +2405,12 @@ impl<'s, 'm> Part<'s, 'm> {
     /// clears what it lent where the get fails, though no step took a
     /// fragment. The owner that served the GET is the endpoint whose reply
     /// decided it, as the terminal names it; with none, the endpoint whose
-    /// engine handed it bytes; and with neither, a GET that reached no
-    /// reply and exposed no byte, this partition's owner, which the
-    /// drivers' key function names for its key.
+    /// engine handed it bytes; and with neither, a GET that no reply
+    /// decided and that exposed no byte, this partition's owner, which the
+    /// drivers' key function names for its key. Such a terminal says that
+    /// the driver observed no deciding reply, never that the owner sent
+    /// none: a reply can have arrived and lost to what ended the GET, its
+    /// deadline among them.
     fn read(&mut self, client: usize, at: usize, checker: &mut Checker, plant: Plant) -> u64 {
         let id = self.gets[client][at].id;
         let Some(decided) = self.clients.borrow_mut().collect(client, id) else {
@@ -3169,10 +3197,11 @@ struct Cluster<'c> {
     /// Nothing but those
     /// sessions sets it: while an owner never answers, its clients' drivers
     /// go on opening under their session policy, no operation is issued
-    /// and no progress is made, so the controller's `no_progress` limit
-    /// ends the run `Inconclusive(NoProgress)`, or its turn limit ends it
-    /// `Inconclusive(Total)` where that limit is the lower; either counts
-    /// as no pass.
+    /// and no progress is made, so one of the controller's limits ends the
+    /// run: its `no_progress` limit, `Inconclusive(NoProgress)`, or, where
+    /// the run reaches that one first, its turn limit,
+    /// `Inconclusive(Total)`, or its limit on the turns of one instant,
+    /// `Inconclusive(SameTime)`; each counts as no pass.
     opened: bool,
     /// The time of the latest clock move or turn.
     now: u64,
@@ -3542,8 +3571,8 @@ impl Cluster<'_> {
     }
 
     /// Moves the phase on once its condition holds: a fault phase whose
-    /// budget is spent heals, a sustained one once its operations'
-    /// outcomes were also collected, a healthy phase whose operations all decided
+    /// budget is spent heals, a sustained one once the outcomes of its GETs
+    /// and uploads were also collected, a healthy phase whose operations all decided
     /// and whose links hold no device reference probes its first owner, a
     /// decided probe upload is read or retried, a decided probe read passes
     /// to the next owner once its owner's requests are retired and its
@@ -3551,10 +3580,15 @@ impl Cluster<'_> {
     /// the next fault phase or to its end; a rest whose time came begins
     /// the next fault phase. A probe read whose owner kept work waits while
     /// the owner's links hold
-    /// a device reference. Behind the last returned reference it waits,
-    /// while a driver names a turn, at most [`RETIRE_WAIT_US`] of the run's
-    /// clock for that driver to retire the request, and a request that
-    /// stands unretired then ends the run unsuccessful; where no driver
+    /// a device reference. Behind the last returned reference an owner that
+    /// holds a source slot or an upload with every request retired ends the
+    /// run unsuccessful at once: no turn of a driver frees what no request
+    /// of its table holds. An owner with an unretired request waits,
+    /// while a driver names a turn, for that driver to retire the request.
+    /// Nothing schedules the wait's end, so the judgment falls at the first
+    /// event of the run at or behind [`RETIRE_WAIT_US`] of the run's clock
+    /// from that reference, and a request that stands unretired then ends
+    /// the run unsuccessful. Where no driver
     /// names a turn nothing can retire the request, and the run ends so at
     /// once. The span of that second wait is counted on the run's clock and
     /// in no count of turns, and a limit of the run that falls inside it
@@ -3621,7 +3655,8 @@ impl Cluster<'_> {
                     self.clients.runnable(now, &mut turns);
                     let turning = !turns.is_empty() || self.clients.next_due(now).is_some();
                     let owned = &mut self.cells[usize::from(owner)];
-                    let kept = !owned.retired() || !owned.reclaimed();
+                    let unretired = !owned.retired();
+                    let kept = unretired || !owned.reclaimed();
                     // A client keeps an upload's source slot while the
                     // device holds a reference to it, so the judgment
                     // waits for the links to return every reference.
@@ -3631,9 +3666,13 @@ impl Cluster<'_> {
                     }
                     // A driver retires an engine request in a turn of its
                     // own, so behind the last returned reference the
-                    // judgment waits `RETIRE_WAIT_US` for the turns a
-                    // driver names, and no longer.
-                    if kept && turning {
+                    // judgment of an unretired request waits
+                    // `RETIRE_WAIT_US` for the turns a driver names, and
+                    // no longer. A source slot or an upload that stands
+                    // with every request retired is held by no request of
+                    // a driver's table, so no turn frees it and it waits
+                    // for none.
+                    if unretired && turning {
                         let clear = *self.clear_at.get_or_insert(now);
                         if now - clear < RETIRE_WAIT_US {
                             return;

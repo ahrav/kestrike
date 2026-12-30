@@ -794,9 +794,11 @@ fn a_recorded_shortfall_names_the_minima_its_coverage_misses() {
 /// at settlement. Root 24 of the broad profile is a witness drawn under the
 /// cluster world's `GENERATOR` 5: the first root from 1 upward whose run
 /// ends complete with fewer exact reads than the profile requires, which
-/// the case asserts as its premise.
+/// the case asserts as its premise, by the bytes of that rule which the
+/// bundle keeps.
 #[test]
 fn a_recorded_run_short_of_its_minima_places_its_minimum_check_at_settlement() {
+    const RULE: &str = "fewer exact reads than the profile requires";
     let bytes = super::super::tests::recorded("cluster-broad", 24);
     let narrated = narrate(&unique("settled"), &bytes, &["--failure"], &here());
     assert_eq!(narrated.code, 0, "{}", narrated.err);
@@ -811,6 +813,11 @@ fn a_recorded_run_short_of_its_minima_places_its_minimum_check_at_settlement() {
             .split_once(' ')
             .is_some_and(|(_, at)| at.starts_with('#') && at.contains(" settle: event OBSERVED ")),
         "{lines:#?}"
+    );
+    let kept = &RULE[..crate::sim::trace::PAYLOAD - 3];
+    assert!(
+        lines[1].contains(&format!(" rule=\"{kept}\"")),
+        "the premise: the minimum root 24 ends short of is its exact reads: {lines:#?}"
     );
     assert!(lines[3].starts_with("minimum: short of "), "{lines:#?}");
 }
@@ -837,27 +844,31 @@ fn a_recorded_leak_names_its_probed_owner() {
 /// world's own collected-as-published rule among them; the passing upload
 /// run names its outcome and terminal alone. Every recorded identity here
 /// is a run site; `failures_name_the_record_boundary_that_raised_them` and
-/// the recorder's settled-identity test cover settlement. Root 1 is a
-/// witness drawn under the cluster world's `GENERATOR` 5: the first root
-/// from 1 upward at which the stale-read control's plant takes effect, so
-/// its recorded run ends in its violation, which the case asserts as its
-/// premise.
+/// the recorder's settled-identity test cover settlement. The stale-read
+/// control records at root 1, a witness drawn under the cluster world's
+/// `GENERATOR` 5: the first root from 1 upward at which its plant takes
+/// effect, so its recorded run ends in a violation of the freshness rule,
+/// which the case asserts as its premise. Every other profile records at
+/// root 3, and each failing row names the rule its plant ends under.
 #[test]
 fn recorded_failures_name_their_site_and_rule() {
     let clock = "raised: at the clock boundary after ";
-    for (profile, raised) in [
-        ("planted", Some(clock)),
-        ("corrupted", Some(clock)),
-        ("acked", Some(clock)),
-        ("settled-planted", Some(clock)),
-        ("cluster-stale-read", Some("raised: by turn ")),
-        ("upload", None),
+    let record = "a bound slot\\'s record fails its header or chunk checks";
+    let unanswered = "an upload collected as published without its result";
+    let stale = "a GET returned a version older than one collected or removed before it";
+    for (profile, root, raised) in [
+        ("planted", 3, Some((clock, record))),
+        ("corrupted", 3, Some((clock, record))),
+        ("acked", 3, Some((clock, unanswered))),
+        ("settled-planted", 3, Some((clock, record))),
+        ("cluster-stale-read", 1, Some(("raised: by turn ", stale))),
+        ("upload", 3, None),
     ] {
-        let bytes = super::super::tests::recorded(profile, 1);
+        let bytes = super::super::tests::recorded(profile, root);
         let narrated = narrate(&unique(profile), &bytes, &["--failure"], &here());
         let text = narrated.text.unwrap();
         let lines = section(&text);
-        let Some(raised) = raised else {
+        let Some((raised, rule)) = raised else {
             assert_eq!(lines[0], "failure: pass", "{profile}");
             assert!(
                 lines[1].starts_with("terminal: #") && lines.len() == 2,
@@ -867,20 +878,15 @@ fn recorded_failures_name_their_site_and_rule() {
         };
         assert_eq!(
             lines[0], "failure: violation",
-            "the premise: root 1 of {profile} ends in a violation: {lines:#?}"
+            "the premise: root {root} of {profile} ends in a violation: {lines:#?}"
         );
         assert!(lines[2].starts_with(raised), "{profile}: {lines:#?}");
         assert!(lines[3].contains(" site=run "), "{profile}: {lines:#?}");
-        assert!(
-            lines[4].starts_with("rule: known \""),
-            "{profile}: {lines:#?}"
+        assert_eq!(
+            lines[4],
+            format!("rule: known \"{rule}\""),
+            "the premise: root {root} of {profile} ends under its plant's rule: {lines:#?}"
         );
-        if profile == "acked" {
-            assert_eq!(
-                lines[4],
-                "rule: known \"an upload collected as published without its result\""
-            );
-        }
     }
 }
 
