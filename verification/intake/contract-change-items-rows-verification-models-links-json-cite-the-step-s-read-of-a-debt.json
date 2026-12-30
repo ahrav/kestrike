@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-items-rows-verification-models-links-json-cite-the-step-s-read-of-a-debt",
+  "kind": "contract-change",
+  "changed": "One item that a row of verification/models/links.json cites: ZoneLoop::created of crates/kestrike/src/failover/zone_loop/replace.rs (row Bare of tla/LossFence.tla). Its read of the replacement volume's attachments compared the read with the instance of the attacher in the volume record the step had just read and, where the read held that instance, started the pair of omitting listings of the volume's attachment debt again by the volume alone (Debts::sighted). It now hands the read and the survey's view to Debts::shown of crates/kestrike/src/failover/zone_loop/plan.rs, which starts the pair again only where the read holds the instance of the host the debt charges, as that view lists the host. The row records the item's digest again.",
+  "property_action": {
+    "action": "none",
+    "reason": "The row's note says where ZoneLoop::created returns behind a created spare with no barrier, and the model's Bare stands for each such return. The changed lines are the debt's bookkeeping behind the read of the attachments: the function returns where it returned, with the verdicts it gave, and makes the writes and the requests it made. tla/LossFence.tla models the loss fence and holds no attachment debt, so the pairing of the row with its item and the row's note stand, and no property of that model changes. The debt's rule is ATTACH-DEBT of failover::zone_loop::plan."
+  }
+}

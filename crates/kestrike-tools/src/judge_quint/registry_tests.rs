@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 310] = [
+const CITED: [(&str, &str, &str); 330] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -934,6 +934,11 @@ const CITED: [(&str, &str, &str); 310] = [
     (
         "tenure-no-epoch-reuse-model",
         "tenure-mutant-settle-adopts-record",
+        "violation NoEpochReuse",
+    ),
+    (
+        "tenure-no-epoch-reuse-model",
+        "tenure-run-againRefusesBesideAPausedTwin-goes-on-by-a-read",
         "violation NoEpochReuse",
     ),
     (
@@ -1345,6 +1350,41 @@ const CITED: [(&str, &str, &str); 310] = [
         "suffix-handoff-cut-model",
         "suffix-mutant-standing-leaves-pass",
         "violation TransferNamesOwnCheckpoint",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-moves-cut",
+        "violation HandoffCutIsExact",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-moves-cut-at-transfer",
+        "violation TransferKeepsRecord",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-drops-checkpoint",
+        "violation HandoffCutIsExact",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-drops-checkpoint-at-transfer",
+        "violation TransferKeepsRecord",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-lowers-standing-cut",
+        "violation TransferKeepsRecord",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-drops-chain",
+        "violation TransferKeepsRecord",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-certify-moves-sealed-cut",
+        "violation TransferKeepsRecord",
     ),
     (
         "suffix-closed-admission-model",
@@ -2018,6 +2058,61 @@ const CITED: [(&str, &str, &str); 310] = [
     ),
     (
         "tail-page-shared-by-many-objects-model",
+        "tail-control-replaced-owner-s-units-back-at-the-append",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-later-version-counted-on-the-earlier-one-s-page",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-two-versions-on-one-page-counted-once",
+        "violation PoolIsFree",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-version-that-a-later-one-supersedes-not-held",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-INVALIDATE-covers-the-installed-version-alone",
+        "violation CoveredIsNotServed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-bit-cleared-at-the-Publish-s-submit",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-pass-ahead-of-the-Publish-s-answer",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-pass-behind-a-Publish-that-keeps-an-earlier-suffix",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-bit-left-out-beside-an-installed-owner",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-bit-on-every-unit-behind-a-damaged-checkpoint-unit",
+        "violation PoolIsFree",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
+        "tail-control-bit-stays-on-a-page-that-came-back",
+        "violation PoolIsFree",
+    ),
+    (
+        "tail-page-shared-by-many-objects-model",
         "tail-control-unit-freed-at-the-first-member-s-removal",
         "violation HandedOutIsUnnamed",
     ),
@@ -2043,7 +2138,7 @@ const CITED: [(&str, &str, &str); 310] = [
     ),
     (
         "tail-page-shared-by-many-objects-model",
-        "tail-control-count-at-zero-behind-a-damaged-checkpoint-unit",
+        "tail-control-fill-ahead-of-the-Publish-behind-a-damaged-checkpoint-unit",
         "violation HandedOutIsUnnamed",
     ),
     (
@@ -2130,6 +2225,11 @@ const CITED: [(&str, &str, &str); 310] = [
         "tail-page-shared-by-many-objects-model",
         "tail-control-page-waits-for-a-second-fill",
         "violation progress",
+    ),
+    (
+        "b-shell-protocol-ends-every-request",
+        "shell-mutant-stop-skips-the-waiters",
+        "violation noWaiterAfterStop",
     ),
 ];
 

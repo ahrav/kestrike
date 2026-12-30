@@ -1348,3 +1348,45 @@ fn a_put_that_waits_for_a_slot_no_store_returns_ends_at_its_span_while_a_get_is_
         drop(pins);
     });
 }
+
+#[test]
+fn a_waiter_three_eighths_into_its_span_leaves_a_later_fill_its_free_hole() {
+    const SPAN_US: u64 = 4_000;
+    let config = OwnerConfig {
+        put: PutConfig {
+            run_wait_us: SPAN_US,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    run_wait_scene(fragmentable_storage(), config, |mut scene| {
+        let pins = pin_holes(scene.storage, 8);
+        settle(&mut scene);
+        let at = request(1, 1);
+        let first = scene.begin(1, at, 10);
+        let later = scene.begin(0, at, 11);
+        let began = scene.turn * 100;
+        let header = scene.frame(1, Kind::PutPrepare, at, 10, one_extent(first, UNITS));
+        scene.inject(1, &header);
+        scene.polls(2);
+        assert_eq!(
+            (answers(&mut scene, 1), scene.owner.put_report().run_waiters),
+            (vec![], 1),
+            "premise: the first fill waits for a run of {UNITS} units"
+        );
+        while scene.turn * 100 < began + SPAN_US * 3 / 8 {
+            scene.polls(1);
+        }
+        let header = scene.frame(0, Kind::PutPrepare, at, 11, one_extent(later, LATER));
+        scene.inject(0, &header);
+        scene.polls(4);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (answers(&mut scene, 0), report.run_waiters),
+            (vec![(Kind::PutReady, None)], 1),
+            "1,500 microseconds into the first waiter's span of 4,000 a later fill of {LATER} units claims \
+             one free hole: {report:?}"
+        );
+        drop(pins);
+    });
+}

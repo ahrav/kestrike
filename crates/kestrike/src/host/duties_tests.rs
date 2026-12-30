@@ -174,6 +174,23 @@ fn serve_turns<'w>(
     served.exit
 }
 
+/// One turn of `duties` at the turn's sample `now`, on a thread that pauses for `pause_us` between that sample and
+/// the turn's later steps: the turn clock reads `now + pause_us` at each reading behind the sample. Returns the
+/// turn's exit and the count of those readings.
+pub(crate) fn turn_behind_a_pause<'w, S: Store, L: WatermarkLog, D: Disk>(
+    duties: &mut Duties<'_, S, L, TestPlatform>,
+    owner: &mut TestOwner<'w, D>,
+    now: u64,
+    pause_us: u64,
+) -> (Option<Exit>, u32) {
+    let mut reads = 0;
+    let exit = duties.turn_reading(owner, now, &mut || {
+        reads += 1;
+        now + pause_us
+    });
+    (exit, reads)
+}
+
 pub(crate) fn rewrite<R: Record>(store: &Shared, key: Key, edit: impl FnOnce(R) -> R) {
     let item = store.0.borrow().current(&key).cloned().unwrap();
     let write = Write::Exact {

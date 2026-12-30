@@ -7496,7 +7496,7 @@ fn an_open_run_leaves_ahead_of_a_lent_record_s_command_and_a_run_that_waits_keep
         "premise: the small record stands in an open run"
     );
     let mut lent = reserve(&storage, &lent_key, 0, large.len()).unwrap();
-    dev.volume.begin_write_turn(0);
+    dev.volume.begin_write_turn(0, 0);
     let (packets, taken) = offered_whole(&mut dev, &buffers, &mut lent, &large);
     assert_eq!(taken, packets.len(), "every piece of the record is lent");
     let staged = lent.receive(&mut dev.volume, &[], &mut ample_io());
@@ -7513,7 +7513,7 @@ fn an_open_run_leaves_ahead_of_a_lent_record_s_command_and_a_run_that_waits_keep
         packets.iter().all(|packet| packet.device_held()),
         "the staged list keeps its references"
     );
-    dev.volume.begin_write_turn(2);
+    dev.volume.begin_write_turn(2, 0);
     assert_eq!(lent.receive(&mut dev.volume, &[], &mut ample_io()), Ok(0));
     let at = |fill: &WritableFill<'_, '_, TestPlatform>| {
         super::volume_fixture::device_byte(&storage, locator_of(&storage, fill)) as u64
@@ -7760,3 +7760,6 @@ fn the_largest_record_lends_from_a_pool_of_32_packets_and_returns_each_at_its_te
     drop(lease);
     retire_all(&storage, &[k]);
 }
+
+#[path = "writable_parts_tests.rs"]
+mod parts;

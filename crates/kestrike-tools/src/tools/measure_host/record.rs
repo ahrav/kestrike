@@ -1,7 +1,7 @@
 //! `text` sets the record's `exit` from the judgment alone, so a figure's record reads 0 even when `run` exits 3 on a failed write of the `HOST` lines.
 
 use super::command::Call;
-use super::figure::{Figures, Latency, Shared};
+use super::figure::{Burst, Figures, Latency, Requests, Shared};
 use super::unit::{Refusal, Unit, listed};
 use crate::measure::judge::Verdict;
 use crate::measure::samples::PhaseName;
@@ -18,7 +18,7 @@ macro_rules! members {
     };
 }
 
-fn or_null<T: ToString>(value: Option<T>) -> String {
+pub(super) fn or_null<T: ToString>(value: Option<T>) -> String {
     value.map_or("null".to_owned(), |value| value.to_string())
 }
 
@@ -37,11 +37,15 @@ fn owner((unit, verdict): &(Unit, Verdict)) -> String {
     let lines = verdict.text().replace("MEASURE ", "");
     let lines = lines.lines().map(str::to_owned);
     let notes = verdict.notes().iter().map(|note| quoted(note));
+    let queue = unit
+        .queue
+        .map(|[asked, held]| object(members! { "pairs_requested": asked, "pairs": held }));
     object(members! {
         "serial": unit.stated("serial"), "namespace": unit.stated("namespace"),
         "cpu": unit.cpu, "samples_sha256": unit.stated("samples_sha256"),
         "share_ppm": unit.generator_ppm, "measures": listed(lines), "notes": listed(notes),
         "clock": unit.stated("clock"), "shape_selected": unit.stated("shape_selected"),
+        "queue": or_null(queue),
     })
 }
 
@@ -59,9 +63,34 @@ fn phase(shared: &Shared, figures: &Figures) -> String {
         ("latency".to_owned(), object(split))
     });
     let ((begin_us, end_us), total) = (shared.window(), shared.total());
+    let settled = shared.settled().map(|settled| {
+        let (seconds, burst) = match settled.burst {
+            Burst::Seconds(seconds) => (Some(seconds), None),
+            Burst::Bytes(bytes) => (None, Some(bytes)),
+        };
+        let rate = |bytes: u128| bytes * 1_000_000 / u128::from(settled.us);
+        let owners = figures.owners.iter().zip(&settled.bytes);
+        let owners = owners.map(|((unit, _), bytes)| {
+            let (serial, rate) = (unit.stated("serial"), rate(*bytes));
+            object(members! { "serial": serial, "bytes": bytes, "bytes_per_s": rate })
+        });
+        let total = settled.bytes.iter().sum::<u128>();
+        object(members! {
+            "burst_s": or_null(seconds), "burst_bytes": or_null(burst),
+            "begin_us": settled.begin_us, "owners": listed(owners), "bytes": total,
+            "bytes_per_s": rate(total),
+        })
+    });
+    let Requests {
+        all,
+        refused,
+        failed,
+    } = shared.requests;
+    let requests = object(members! { "all": all, "refused": refused, "failed": failed });
     let own = members! {
         "phase": quoted(shared.name.word()), "begin_us": begin_us, "end_us": end_us,
         "owners": listed(owners), "bytes": total, "bytes_per_s": shared.rate(total),
+        "settled": or_null(settled), "requests": requests,
     };
     object(own.into_iter().chain(split))
 }
@@ -81,7 +110,8 @@ pub(super) fn text(call: &Call, judged: &Result<Figures, Refusal>) -> String {
     let phases = figures.into_iter();
     let phases = phases.flat_map(|figures| figures.phases.iter().map(|one| phase(one, figures)));
     let delivered = figures.map(|figures| {
-        object(members! { "requests": figures.delivered, "ppm": figures.delivered_ppm })
+        let ppm = or_null(figures.delivered_ppm);
+        object(members! { "requests": figures.delivered, "ppm": ppm })
     });
     let refusal = judged.as_ref().err().map(|refusal| {
         let serial = or_null(refusal.serial.as_deref().map(quoted));
@@ -96,6 +126,10 @@ pub(super) fn text(call: &Call, judged: &Result<Figures, Refusal>) -> String {
         "workload_sha256": quoted(workload.sha256()), "bound_ppm": asked.bound_ppm,
     };
     let outcome = members! {
+        "extent": or_null(figures.map(|figures| {
+            let (begin, end) = figures.extent;
+            object(members! { "begin_us": begin, "end_us": end })
+        })),
         "owners": listed(owners.map(owner)), "counted": quoted(COUNTED), "phases": listed(phases),
         "latency": or_null(figures.map(|figures| latency(&figures.latencies[0]))),
         "delivered": or_null(delivered), "condition": "null", "ceiling": "null", "share": "null",
@@ -127,7 +161,8 @@ pub(super) fn lines(workload: &Workload, figures: &Figures) -> String {
             }
         }
     }
-    let ppm = figures.delivered_ppm.to_string();
-    host("steady-delivered-ppm", [Some(ppm), None, None]);
+    if let Some(ppm) = figures.delivered_ppm {
+        host("steady-delivered-ppm", [Some(ppm.to_string()), None, None]);
+    }
     text
 }

@@ -16,6 +16,12 @@ pub const FRAGMENT_LEN: u32 = 8192;
 // own local header; the two-buffer bound holds within each extent.
 const _: () = assert!(crate::storage::EXTENT_PAYLOAD.is_multiple_of(FRAGMENT_LEN as u64));
 
+/// The planned owner's GET window admits one more fragment than fits in an extent payload.
+pub(crate) const GET_WINDOW: u32 = 32;
+
+const _: () =
+    assert!(GET_WINDOW as u64 == crate::storage::EXTENT_PAYLOAD / FRAGMENT_LEN as u64 + 1);
+
 /// The most backing buffers one fragment intersects, and so the whole response buffers a network read reserves while it holds one command; a read that reads ahead reserves one more per command ahead.
 pub const BUFFERS_PER_READ: u32 = 2;
 

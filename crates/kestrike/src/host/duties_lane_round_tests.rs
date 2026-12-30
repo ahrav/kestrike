@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use super::super::Periods;
-use super::super::cover_tests::{entry, key_on, pages};
+use super::super::cover_tests::{key_on, pages};
 use super::*;
 use crate::host::serve::loop_tests::ROUND_CAP;
 use crate::storage::gate_fixture::{bounds_of, limits};
@@ -13,6 +13,9 @@ const WORK: u64 = 30;
 const VIEW_PERIOD_US: u64 = 50_000;
 const BRISK_US: u64 = 4_000;
 const SECOND_US: u64 = 1_000_000;
+/// The keys of a page that the INVALIDATEs of `span` take in turn, each time under a wider interval. A page that took
+/// a new key each time would saturate, and a saturated page refuses every FILL of its keys.
+const REWRITTEN: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -236,7 +239,11 @@ fn span(lengths: Lengths) -> Seen {
                         let count = pages(owner);
                         let each = usize::from(count.get());
                         let page = u16::try_from(keys % each).unwrap();
-                        let (key, interval) = entry(key_on(page, count, keys / each));
+                        let (nth, high) = (keys / each % REWRITTEN, keys / each / REWRITTEN);
+                        let key = key_on(page, count, nth);
+                        let interval =
+                            Interval::new(CacheVersion(3), CacheVersion(5 + high as u64));
+                        let interval = interval.unwrap();
                         let mut budget = WorkBudget::new(1024);
                         if (owner.invalidate_interval(&key, interval, 2, &mut budget)).is_ok() {
                             keys += 1;

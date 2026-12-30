@@ -1,7 +1,9 @@
 //! Loom kernel for the kept handles: the list's join of finished threads
 //! against a keep and a thread's end, and an owner's drop of its worker set
 //! against the job's end, over every schedule of the list's lock, a
-//! worker's busy flag, its job channel and its thread's end.
+//! worker's busy flag, its job channel and its thread's end. One kernel
+//! hands its job by `offer` to a worker that `reserve` started; the others
+//! hand theirs by `run`.
 //!
 //! Properties at the end of every execution: no handle dropped unjoined,
 //! each thread's result reached exactly one join, each job ran once, an
@@ -179,6 +181,34 @@ fn an_owners_drop_does_not_wait_for_a_job_and_a_later_owner_joins_its_worker() {
         drop(release);
         later_owners_join_the_orphans();
         assert_eq!(dropped_unjoined(), 0, "a handle dropped unjoined");
+    });
+}
+
+/// The job is offered to a worker that a reserve started, and holds until
+/// the model lets it go, which it does only after the owner's drop has
+/// returned. An offer that left its worker reading idle would have the
+/// drop join that worker, which never returns, and Loom would report the
+/// deadlock.
+#[test]
+fn an_owners_drop_does_not_wait_for_a_job_offered_to_a_reserved_worker() {
+    loom::model(|| {
+        let ran = Arc::new(Count::new(0));
+        let runs = Arc::clone(&ran);
+        let (release, held) = mpsc::channel::<()>();
+        let set = Workers::new("worker", 1);
+        set.reserve().unwrap();
+        set.offer(move || {
+            runs.fetch_add(1, SeqCst);
+            let _ = held.recv();
+        })
+        .unwrap();
+        drop(set);
+        assert_eq!(dropped_unjoined(), 0, "a handle dropped unjoined");
+        assert_eq!(ORPHANS.held(), 1, "the drop did not keep the busy worker");
+        drop(release);
+        later_owners_join_the_orphans();
+        assert_eq!(dropped_unjoined(), 0, "a handle dropped unjoined");
+        assert_eq!(ran.load(SeqCst), 1, "the job ran no time, or twice");
     });
 }
 

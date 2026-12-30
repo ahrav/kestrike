@@ -84,10 +84,7 @@ fn a_lookups_timeout_covers_the_start_of_its_helper() {
         within(Duration::from_millis(200)),
     );
     assert_eq!(outcome(found), Err(io::ErrorKind::TimedOut));
-    let found = lookup.wait(
-        "prompt.invalid:80".to_owned(),
-        within(Duration::from_millis(200)),
-    );
+    let found = lookup.wait("prompt.invalid:80".to_owned(), within(WAIT));
     assert_eq!(outcome(found), Ok(vec![local()]));
 }
 
