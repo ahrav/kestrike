@@ -14457,7 +14457,7 @@ fn a_refused_submit_retried_in_its_own_turn_ends_the_lending_for_one_turn() {
         assert_eq!(
             (&trace[..3], failed),
             (
-                &[(3, 0, true, 0, 0, false), (4, 0, true, 0, 0, false), third][..],
+                &[(2, 0, true, 0, 1, false), (4, 0, true, 0, 0, false), third][..],
                 ended,
             ),
             "premise: in a turn that lent, with peer 0 below its share, the device refused peer 0's submit and the same turn retried it with no refused receive, so that peer 0 took a command or a receive ended its upload; ((peer 1's commands, peer 0's commands, the turn lent, device refusals, refused receives, copies inside a fragment) by poll, the receives that ended a PUT)"
@@ -14951,6 +14951,54 @@ fn a_submit_refused_inside_a_receive_after_a_command_ended_on_the_peers_other_up
     }
 }
 
+#[test]
+fn a_turn_that_lends_nothing_gives_both_commands_of_a_record_to_a_peer_whose_share_is_one() {
+    let storage = lending_storage(6, 2, 6);
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let at = request(1, 1);
+        let room = scene.owner.volume_write_room();
+        assert_eq!(
+            scene.owner.put_peer_share(),
+            1,
+            "premise: a share of one write"
+        );
+        assert!(room >= 2, "premise: two writes may stand out at once");
+        let large = payload((2 * room - 1) * FRAGMENT_LEN as usize, 41);
+        let pair = payload(3 * FRAGMENT_LEN as usize, 42);
+        let holder = ready_upload_from(&mut scene, 1, at, 5, &large);
+        let waiter = ready_upload_from(&mut scene, 0, at, 6, &pair);
+        Feeding::new(1, at, (holder, 5), &large).fill_to(&mut scene, room);
+        let own = written_by(&scene, holder);
+        assert_eq!(
+            own.len(),
+            room,
+            "premise: the other peer holds every write command"
+        );
+        for command in &own {
+            (scene.control).hold(crate::storage::CommandToken::from_raw(command.token));
+        }
+        for index in 0..3 {
+            let (header, body) = scene.fragment_from(0, at, waiter, 6, &pair, index);
+            scene.inject_edited(0, &header, &body, |_| {});
+        }
+        scene.polls(2);
+        assert_eq!(
+            written_by(&scene, waiter).len(),
+            0,
+            "premise: no command is free"
+        );
+        for command in &own {
+            (scene.control).release(crate::storage::CommandToken::from_raw(command.token));
+        }
+        scene.turns(1);
+        assert_eq!(
+            (scene.owner.put_lends(), written_by(&scene, waiter).len()),
+            (false, 2),
+            "the turn that sees the ends lends nothing, and the record's two commands leave in it"
+        );
+    });
+}
+
 /// The write-command rule of the PUT core's module documentation: in a turn
 /// that lends nothing a PUT takes a command while its peer holds fewer than
 /// its share, and such a peer waits for at most the terminals of the commands
@@ -14987,8 +15035,7 @@ fn a_turn_that_lends_nothing_gives_a_command_to_a_peer_whose_other_uploads_comma
             let share = scene.owner.put_peer_share();
             // With `2 * room - 1` fragments, the holder occupies every write command the idle volume admits.
             let large = payload((2 * room - 1) * FRAGMENT_LEN as usize, 41);
-            // With `2 * share + 1` fragments, the waiter has a segment more than its share.
-            let waiting = payload((2 * share + 1) * FRAGMENT_LEN as usize, 42);
+            let waiting = payload((2 * share + 2) * FRAGMENT_LEN as usize, 42);
             let small = payload(FRAGMENT_LEN as usize, 43);
             let (waiter, holder) = if holder_first {
                 let holder = ready_upload_from(&mut scene, 0, second, 7, &large);
@@ -15010,7 +15057,7 @@ fn a_turn_that_lends_nothing_gives_a_command_to_a_peer_whose_other_uploads_comma
                     .control
                     .hold(crate::storage::CommandToken::from_raw(command.token));
             }
-            for index in 0..2 * share as u32 + 1 {
+            for index in 0..2 * share as u32 + 2 {
                 let (header, body) = scene.fragment_from(0, at, waiter, 6, &waiting, index);
                 scene.inject_edited(0, &header, &body, |_| {});
             }
@@ -15046,8 +15093,8 @@ fn a_turn_that_lends_nothing_gives_a_command_to_a_peer_whose_other_uploads_comma
             );
             assert_eq!(
                 after,
-                (share + 1, true),
-                "holder first {holder_first}: the next turn lends, and the waiting upload takes its last segment's command"
+                (share + 2, true),
+                "holder first {holder_first}: the next turn lends, and the waiting upload's last two commands leave in it"
             );
         });
     }
@@ -15059,19 +15106,6 @@ fn a_turn_that_lends_nothing_gives_a_command_to_a_peer_whose_other_uploads_comma
 /// and its client keeps two fragments a turn arriving. Peer 0's upload of two
 /// extents holds none and has consumed all but the last fragment of its first
 /// extent.
-///
-/// In the held arm peer 1 holds all `room` commands when peer 0's fragment
-/// arrives, so the fragment stays held and its upload finds no command. In
-/// the staged arm peer 1 holds one fewer, so the fragment is consumed with one
-/// command: the extent's last segment is submitted, the submit of its header
-/// segment is refused for the receive's one command and stays staged, and in
-/// the next turn the upload, holding one command of its share of two, finds
-/// the volume admits none.
-///
-/// The module documentation's write-command rule makes the turn after such a
-/// turn lend nothing. The disk then completes one command of peer 1, which
-/// still holds more than its share, so the freed command goes to peer 0's
-/// upload in both arms.
 #[test]
 fn a_staged_segment_that_finds_no_command_makes_the_next_turn_lend_nothing() {
     let at = request(1, 1);
@@ -15155,8 +15189,8 @@ fn a_staged_segment_that_finds_no_command_makes_the_next_turn_lend_nothing() {
             if staged {
                 assert_eq!(
                     commands(&scene, serial),
-                    (15, 1),
-                    "premise: peer 0's upload submitted its extent's last segment with the one command the volume admitted: {trace:?}"
+                    (14, 0),
+                    "premise: one command is free and peer 0's upload has two to send: {trace:?}"
                 );
                 feed(&mut scene, 31);
                 poll(&mut scene);
@@ -15164,17 +15198,17 @@ fn a_staged_segment_that_finds_no_command_makes_the_next_turn_lend_nothing() {
             let before = (commands(&scene, serial), commands(&scene, earlier));
             assert_eq!(
                 (before.0.1 < share, before.0.1 + before.1.1),
-                (true, room),
-                "premise: peer 0's upload, below its share of {share}, ended the turn with a segment to submit and no command, because the volume admits none: {trace:?}"
+                (true, borrowed),
+                "premise: peer 0's upload, below its share of {share}, ended the turn with two segments to submit and fewer commands free, which peer 1's took none of: {trace:?}"
             );
-            scene.control.tick(1);
+            scene.control.tick(if staged { 1 } else { 2 });
             feed(&mut scene, 31);
             poll(&mut scene);
             let after = (commands(&scene, serial), commands(&scene, earlier));
             assert_eq!(
                 (after.0.0 - before.0.0, after.1.0 - before.1.0),
-                (1, 0),
-                "the command the disk freed goes to peer 0's upload, below its share, and not to peer 1's, beyond its own; staged {staged}; (peer 0's written and outstanding commands, peer 1's, the turn lent) by poll: {trace:?}"
+                (2, 0),
+                "both commands go to peer 0's upload, below its share, and none to peer 1's, beyond its own; staged {staged}; (peer 0's written and outstanding commands, peer 1's, the turn lent) by poll: {trace:?}"
             );
         });
     }

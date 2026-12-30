@@ -864,6 +864,22 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const SHORT_BLOCKS: u64 = 1;
+
+    pub(crate) const fn second_pair_at(kind: DeviceKind) -> u32 {
+        match kind {
+            DeviceKind::Nvme => 72,
+            DeviceKind::Ebs | DeviceKind::Hdd => 0,
+        }
+    }
+
+    pub(crate) const fn shared_writes(kind: DeviceKind, owners: u8) -> Option<u32> {
+        match Self::splits(kind) && owners > 1 {
+            true => Some(8),
+            false => None,
+        }
+    }
+
     pub(crate) const fn pages_out_of(kind: DeviceKind, owners: u8) -> u32 {
         const AT_THE_DRIVE: u32 = 4;
         let Some(most) = Self::facts(kind).pages_out else {
@@ -877,6 +893,7 @@ impl AttachShape {
         }
     }
 
+    /// `bytes` gives the configured volume throughput in bytes per second.
     pub(crate) const fn body_checkers(kind: DeviceKind, bytes: Option<u64>) -> usize {
         const CARRIED_ALONE: u64 = 2_980_000_000;
         match (kind, bytes) {
@@ -1815,6 +1832,21 @@ mod tests {
             );
             assert_eq!(row, (pairs, entries), "{kind}");
         }
+    }
+
+    #[test]
+    fn an_nvme_owner_opens_its_second_pair_at_72_commands_and_no_other_kind_waits() {
+        let kinds = [DeviceKind::Nvme, DeviceKind::Ebs, DeviceKind::Hdd];
+        assert_eq!(kinds.map(AttachShape::second_pair_at), [72, 0, 0]);
+    }
+
+    #[test]
+    fn an_owner_that_shares_a_drive_lets_eight_writes_out_and_no_other_owner_is_bound() {
+        let owners = [1, 2, 8];
+        let writes = |kind| owners.map(|owners| AttachShape::shared_writes(kind, owners));
+        assert_eq!(writes(DeviceKind::Nvme), [None, Some(8), Some(8)]);
+        assert_eq!(writes(DeviceKind::Ebs), [None; 3]);
+        assert_eq!(writes(DeviceKind::Hdd), [None; 3]);
     }
 
     #[test]

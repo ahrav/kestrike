@@ -4121,6 +4121,7 @@ impl<'m> PutCore<'m> {
             let peer = put.peer;
             let most = self.whole_bound();
             let due = fill.parts_due(volume).min(most);
+            let pair = fill.writes_a_pair(volume);
             let behind = self.behind_whole(requests, (table.slot(), peer));
             let open = self
                 .free_commands(volume)
@@ -4129,6 +4130,10 @@ impl<'m> PutCore<'m> {
                 _ if behind => 0,
                 Some(commands) if commands >= due => commands,
                 _ => self.commands_observed(requests, volume, peer),
+            };
+            let commands = match commands {
+                1 if pair => (open as usize).min(2),
+                commands => commands,
             };
             let Some(put) = requests.put_mut(table) else {
                 return;
@@ -4150,6 +4155,9 @@ impl<'m> PutCore<'m> {
                     || put.staged
                     || (put.consumed == put.count() && (!moved || fill.holds_staged(volume)))
                 {
+                    if put.consumed + put.held == put.count() {
+                        fill.hold_places(volume);
+                    }
                     let peer = put.peer;
                     if due > 1 && !behind {
                         put.whole = true;

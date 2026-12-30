@@ -668,8 +668,8 @@ pub use requests::{
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use serve::header as frame_header;
 pub use serve::{
-    Chunk, ChunkInput, GetOutcome, GetRow, Manifest, Out, PressureRefusals, ReadEnd, Retained,
-    Serve, ServeConfig, ServeCore, ServeReport,
+    Chunk, ChunkInput, Fragment, Frames, GetOutcome, GetRow, Manifest, Out, PressureRefusals,
+    ReadEnd, Retained, Serve, ServeConfig, ServeCore, ServeReport,
 };
 pub use served::{Outcome as OwnerOutcome, Request as OwnerRequest, Requests as OwnerRequests};
 pub use session::{

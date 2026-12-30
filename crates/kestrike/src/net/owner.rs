@@ -69,10 +69,10 @@ use super::datagram::{
     DatagramError, Datagrams, HEADER_LEN, MAX_PACKED_GETS, Outgoing, Payload, PeerId, Received,
 };
 use super::frame::{
-    AUTHENTICATED_LEN, DATA_DIGEST_LEN, Direction, FLAGS_AT, Foreign, Frame, Header, KIND_AT, Kind,
-    MAX_SLOT_CAP, MAX_WINDOW, MacInput, PUT_AHEAD, Status, accepted_put_data, canonical_put_data,
-    encode, encode_with_body_crc, parse, principal_and_key_epoch, put_data_header,
-    raw_count_and_flags, raw_sequence, seal,
+    AUTHENTICATED_LEN, DATA_DIGEST_LEN, Direction, FLAGS_AT, Foreign, Frame, Header, InRun,
+    KIND_AT, Kind, Leader, MAX_SLOT_CAP, MAX_WINDOW, MacInput, PUT_AHEAD, Status,
+    accepted_put_data, canonical_put_data, encode, encode_with_body_crc, parse,
+    principal_and_key_epoch, put_data_header, raw_count_and_flags, raw_sequence, seal,
 };
 use super::geometry::{
     BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs, gets_backed,
@@ -87,8 +87,8 @@ use super::permit::PutPermits;
 use super::put::{Claim, Departed, Place, Put, PutConfig, PutCore, PutLimits, next_set};
 use super::requests::{RequestId, RequestTable};
 use super::serve::{
-    Asker, ChunkInput, GetOutcome, Manifest, Out, READ_ANSWER_US, ReadEnd, ServeConfig, ServeCore,
-    header,
+    Asker, ChunkInput, Frames, GetOutcome, Manifest, Out, READ_ANSWER_US, ReadEnd, ServeConfig,
+    ServeCore, header,
 };
 use super::served::{Request, Requests};
 use super::session::{
@@ -197,6 +197,10 @@ mod reply_round_tests;
 #[cfg(test)]
 #[path = "owner_round_tag_tests.rs"]
 mod round_tag_tests;
+
+#[cfg(test)]
+#[path = "owner_body_run_tests.rs"]
+mod body_run_tests;
 
 #[cfg(kani)]
 mod verification {
@@ -1577,6 +1581,7 @@ mod authority_tests {
 
     #[test]
     fn sender_round_rechecks_the_window_after_batch_preparation() {
+        use crate::net::owner_tests::Whole;
         use std::{cell::Cell, rc::Rc};
         struct Clock(Rc<Cell<u64>>, Rc<Cell<usize>>);
         impl crate::storage::ServingClock for Clock {
@@ -1633,7 +1638,7 @@ mod authority_tests {
             };
             let before = sender.report.sent;
             assert_eq!(
-                sender.round::<SMALL_ROUND>(&mut std::iter::once(frame)),
+                sender.round::<SMALL_ROUND>(&mut Whole(std::iter::once(frame))),
                 (1, true)
             );
             assert_eq!(
@@ -1642,7 +1647,7 @@ mod authority_tests {
                 "the control frame reached the transport"
             );
             let taken = readings.get();
-            let mut moved = std::iter::once(frame).inspect(|_| time.set(u64::MAX));
+            let mut moved = Whole(std::iter::once(frame).inspect(|_| time.set(u64::MAX)));
             assert_eq!(
                 sender.round::<SMALL_ROUND>(&mut moved),
                 (1, true),
@@ -1654,20 +1659,20 @@ mod authority_tests {
                 "the round staged on the latest deadline sample, read the window ahead of its call, and sent nothing"
             );
             assert_eq!(
-                sender.round::<SMALL_ROUND>(&mut std::iter::once(frame)),
+                sender.round::<SMALL_ROUND>(&mut Whole(std::iter::once(frame))),
                 (1, true)
             );
             assert_eq!(sender.report.sent, before + 1, "ResponseInIncarnation");
             sender.sessions.set_send(PeerId(0), u64::MAX - 1);
             let held = SMALL_ROUND.min(sender.headers.len());
-            let mut batch = std::iter::repeat_n(frame, held + 1);
+            let mut batch = Whole(std::iter::repeat_n(frame, held + 1));
             assert_eq!(
                 sender.round::<SMALL_ROUND>(&mut batch),
                 (held, true),
                 "a round denied behind the window's end counts the frames one round holds"
             );
             assert_eq!(
-                batch.count(),
+                batch.0.count(),
                 1,
                 "the frame past the round stays with the caller"
             );
@@ -1781,7 +1786,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// As [`start`](Self::start).
     pub(crate) fn start_with_nonce(
         config: OwnerConfig,
-        bundle: Bundle<'s, 'a, P, D>,
+        mut bundle: Bundle<'s, 'a, P, D>,
         keys: Keys<'_>,
         transport: T,
         receive: &'m PacketPool<'a>,
@@ -2063,6 +2068,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             Err(error) => return refuse(OwnerError::Budget(error), bundle, transport),
         };
         *budget = staged;
+        let pays = config.put.commands >= 2 && config.put.command_bytes >= 2 * segment_len;
+        bundle.volume.turns_pay_a_pair(pays);
         let Bundle {
             cache,
             registration,
@@ -6051,7 +6058,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             denied: None,
         };
         #[cfg(test)]
-        let staged = &mut self.staged_digests;
+        let marks = &mut self.staged_digests;
         let mut offered = false;
         let budget = budget.saturating_sub(self.answered);
         let taken = self
@@ -6059,15 +6066,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .poll(&mut self.requests, now_us, budget, |frames| {
                 offered = true;
                 #[cfg(test)]
-                let frames = &mut frames.inspect(|frame| {
-                    let index = frame.header.offset / u64::from(super::geometry::FRAGMENT_LEN);
-                    if frame.header.kind == Kind::Data && index < u64::from(u64::BITS) {
-                        match frame.digest {
-                            Some(_) => staged.0 |= 1 << index,
-                            None => staged.1 |= 1 << index,
-                        }
-                    }
-                });
+                let frames = &mut super::owner_tests::Watched { frames, marks };
                 sender.send(frames)
             });
         self.data_waits = control_took && offered && taken == 0;
@@ -8272,7 +8271,7 @@ struct Sender<'o, 's, 'a, P: Platform, D: Disk, T> {
 impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
     /// Returns the count of leading frames the transfer core settles as sent.
     #[inline(always)]
-    fn send(&mut self, frames: &mut dyn Iterator<Item = Out<'_, 'a>>) -> usize {
+    fn send<'c>(&mut self, frames: &mut (impl Frames<'c, 'a> + ?Sized)) -> usize {
         let mut consumed = 0;
         loop {
             // When a positive `size_hint` upper bound fits a smaller round, the round fills fewer array slots and sends the same frames per transport call as a `SEND_ROUND` round.
@@ -8295,9 +8294,9 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
 
     /// Returns the count of frames treated as sent and whether the batch ends. A round the serving window denies, at its grant or ahead of a transport call, returns the count of frames it pulled, ends the batch and sets `denied`.
     #[inline(always)]
-    fn round<const N: usize>(
+    fn round<'c, const N: usize>(
         &mut self,
-        frames: &mut dyn Iterator<Item = Out<'_, 'a>>,
+        frames: &mut (impl Frames<'c, 'a> + ?Sized),
     ) -> (usize, bool) {
         const { assert!(N <= u64::BITS as usize) };
         let Self {
@@ -8324,17 +8323,25 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
         };
         let tenure = super::owner_view::tenure_of(admitted);
         let lost = lost_at_grant(volume);
-        // Per header of the round, the frame encoded into it.
-        let mut staged: [Option<Staged<'_, 'a>>; N] = [None; N];
+        let room = N.min(headers.len());
+        // The round's frames by their place among the frames it pulled. `headers[at]` holds the frame encoded and `outgoing[at]` what the transport reads of it, whose header is set behind its tag.
+        let mut outgoing = [EMPTY; N];
+        let mut round = Round {
+            staged: 0,
+            peers: [PeerId(0); N],
+            digests: [None; N],
+            resends: [0; N],
+        };
         let mut marks = Marks { held: 0, spent: 0 };
         let (mut pulled, mut more) = (0, true);
-        for (encoded, slot) in headers.iter_mut().zip(staged.iter_mut()) {
+        while pulled < room {
             // The frame is read where `next` returned it. Moving it out of the `Option` would copy the whole frame, its header included, to a second slot with loads wider than the stores that just wrote it.
             let mut next = frames.next();
             let Some(frame) = next.as_mut() else {
                 more = false;
                 break;
             };
+            let at = pulled;
             pulled += 1;
             let withheld = lost & !refusal(frame.header.kind as u8);
             if withheld | (sessions.tenure(frame.peer) != Some(tenure)) {
@@ -8344,39 +8351,59 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 continue;
             }
             let header = &frame.header;
+            let payload = [frame.payload[0].bytes(), frame.payload[1].bytes()];
             // `under_session` sets `header.sequence` to `u64::MAX` when `Sessions::take_sequence` returns `SessionReject::Exhausted`.
             if header.sequence == u64::MAX {
-                let entry = Staged {
-                    peer: frame.peer,
-                    payload: frame.payload,
-                    digest: frame.digest,
-                    resend: frame.resend,
-                };
-                let to = (encoded, slot, pulled - 1);
-                stage_unsequenced((crc, frame.body_crc), header, entry, to, &mut marks);
-                continue;
-            }
-            let payload = [frame.payload[0].bytes(), frame.payload[1].bytes()];
-            if encode_with_body_crc(crc, header, payload, frame.body_crc, encoded).is_err() {
+                let encoded = &mut headers[at];
+                encode_unsequenced((crc, frame.body_crc), header, payload, encoded);
+                marks.spent |= 1 << at;
+                marks.held |= 1 << at;
+            } else if encode_with_body_crc(crc, header, payload, frame.body_crc, &mut headers[at])
+                .is_err()
+            {
                 sessions.give_back(frame.peer, header.sequence);
                 report.failed += 1;
                 continue;
             }
-            *slot = Some(Staged {
-                peer: frame.peer,
-                payload: frame.payload,
-                digest: frame.digest,
-                resend: frame.resend,
-            });
+            outgoing[at].peer = frame.peer;
+            outgoing[at].payload = frame.payload;
+            round.stage(at, frame.peer, frame.digest);
+            round.resends[at] = frame.resend;
+            if header.kind != Kind::Data || header.count < 2 || header.sequence == u64::MAX {
+                continue;
+            }
+            // The frames behind it in its body's run share its peer, its session and its tenure.
+            let Some(cursor) = sessions.send_cursor(frame.peer) else {
+                continue;
+            };
+            let (leaders, behind) = headers.split_at_mut(pulled);
+            let leader = Leader::of(&leaders[at]);
+            for encoded in &mut behind[..room - pulled] {
+                if *cursor == u64::MAX {
+                    break;
+                }
+                let Some(fragment) = frames.follow(&mut outgoing[pulled].payload) else {
+                    break;
+                };
+                let own = InRun {
+                    sequence: *cursor,
+                    index: fragment.index,
+                    offset: fragment.offset,
+                    datagram_len: fragment.len,
+                    body_crc: fragment.body_crc,
+                };
+                leader.encode_behind(crc, &own, encoded);
+                *cursor += 1;
+                outgoing[pulled].peer = frame.peer;
+                round.stage(pulled, frame.peer, fragment.digest);
+                pulled += 1;
+            }
         }
         if pulled == 0 {
             return (0, true);
         }
         // Bit `at` is set while `headers[at]` holds a staged frame without its tag.
-        let mut untagged = 0_u64;
-        for (at, slot) in staged.iter().enumerate() {
-            untagged |= u64::from(slot.is_some()) << at;
-        }
+        let mut untagged = round.staged;
         let mut left = untagged;
         while left.count_ones() >= 4 {
             let mut group = [0; 4];
@@ -8384,14 +8411,14 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 *at = left.trailing_zeros() as usize;
                 left &= left - 1;
             }
-            if seal_four(ring, endpoint, &staged, headers, group) {
+            if seal_four(ring, endpoint, (&outgoing, &round.digests), headers, group) {
                 for at in group {
                     untagged &= !(1 << at);
                 }
             }
         }
         let mut waiting: Option<usize> = None;
-        for at in 0..N.min(headers.len()) {
+        for at in 0..room {
             if untagged >> at & 1 == 0 {
                 continue;
             }
@@ -8401,17 +8428,27 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
             };
             let (front, back) = headers.split_at_mut(at);
             let (a, b) = (&mut front[first], &mut back[0]);
-            // Both entries are read in the round's array, not copied out of it.
-            let (Some(sa), Some(sb)) = (staged[first].as_ref(), staged[at].as_ref()) else {
-                continue;
-            };
             let (mut da, mut db) = ([0; DATA_DIGEST_LEN], [0; DATA_DIGEST_LEN]);
             let outbound = (endpoint, Direction::OwnerToClient);
             let tags = match (
-                sa.mac_input(ring, a, outbound, &mut da),
-                sb.mac_input(ring, b, outbound, &mut db),
+                mac_input(
+                    ring,
+                    a,
+                    (&outgoing[first], &round.digests[first]),
+                    outbound,
+                    &mut da,
+                ),
+                mac_input(
+                    ring,
+                    b,
+                    (&outgoing[at], &round.digests[at]),
+                    outbound,
+                    &mut db,
+                ),
             ) {
-                (Some(ia), Some(ib)) => ring.tag_pair([sa.peer, sb.peer], [&ia, &ib]),
+                (Some(ia), Some(ib)) => {
+                    ring.tag_pair([round.peers[first], round.peers[at]], [&ia, &ib])
+                }
                 _ => None,
             };
             match tags {
@@ -8420,56 +8457,45 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                     seal(b, tb);
                 }
                 None => {
-                    for (encoded, slot) in [(a, first), (b, at)] {
-                        if !seal_tag(ring, endpoint, staged[slot].as_ref(), encoded) {
-                            hold_untagged(&mut marks, slot, report);
+                    for (encoded, at) in [(a, first), (b, at)] {
+                        if !seal_tag(ring, endpoint, (&outgoing[at], &round.digests[at]), encoded) {
+                            hold_untagged(&mut marks, at, report);
                         }
                     }
                 }
             }
         }
         if let Some(at) = waiting
-            && !seal_tag(ring, endpoint, staged[at].as_ref(), &mut headers[at])
+            && !seal_tag(
+                ring,
+                endpoint,
+                (&outgoing[at], &round.digests[at]),
+                &mut headers[at],
+            )
         {
             hold_untagged(&mut marks, at, report);
         }
         let mut restaged = lost;
         let mut accepted = 0;
         loop {
-            let mut outgoing = [EMPTY; N];
-            // Each outgoing frame's position among the frames pulled this round.
+            // Each outgoing frame's place among the frames pulled this round.
             let mut position = [0; N];
-            let mut sendable = 0;
-            let mut resent = false;
-            for (at, (encoded, slot)) in headers.iter().zip(staged.iter()).enumerate() {
-                let Some(frame) = slot else {
-                    continue;
-                };
-                outgoing[sendable] = Outgoing {
-                    peer: frame.peer,
-                    header: encoded,
-                    payload: frame.payload,
-                };
-                resent |= frame.resend != 0;
-                position[sendable] = at;
-                sendable += 1;
-            }
-            if marks.held != 0 {
-                sendable = without_held(&mut outgoing, &mut position, sendable, marks.held);
-            }
+            let offers = round.staged & !marks.held;
+            let mut sendable = offer(&mut outgoing, &mut position, headers, offers);
+            let resent = round.resends[..pulled].iter().any(|resend| *resend != 0);
             // A call fails only when it took nothing; the owner charges the failure to the leading datagram and sends the rest in a further call, and a closed transport fails them all.
             let mut withdrawn = false;
             while accepted < sendable {
                 // The serving window can expire during staging, so the round rechecks admission and loss immediately before each `transport.send`. A window that ended settles the frames through the last datagram a failed call was charged to, and none behind it: none ahead of the first call, whose staged sequences go back to their sessions. A frame the round withheld behind that datagram was never offered and stays with its caller; one withheld ahead of it lies inside the prefix and is settled with it, as on a short take. Each frame a call offered keeps its sequence.
                 if volume.admit_authority(reply, *token).is_err() {
                     let settled = if accepted == 0 {
-                        restore(sessions, headers, &staged, marks.spent);
+                        round.restore(sessions, headers, !marks.spent);
                         0
                     } else {
                         position[accepted - 1] + 1
                     };
                     if marks.spent != 0 {
-                        settle(sessions, exhausted, &staged, marks.spent, settled);
+                        round.settle(sessions, exhausted, marks.spent, settled);
                     }
                     *denied = Some(settled);
                     return (pulled, true);
@@ -8488,7 +8514,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 let taken = if resent {
                     let mut resends = [0u8; N];
                     for (resend, at) in resends.iter_mut().zip(&position[accepted..sendable]) {
-                        *resend = staged[*at].as_ref().map_or(0, |frame| frame.resend);
+                        *resend = round.resends[*at];
                     }
                     transport.send_counted(offered, &resends[..offered.len()])
                 } else {
@@ -8512,23 +8538,27 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                     Err(DatagramError::RecoveryDue) => {
                         if accepted == 0 {
                             let from = position[0];
-                            let spent = marks.spent >> from;
-                            restore(sessions, &headers[from..], &staged[from..], spent);
+                            round.restore(sessions, headers, !marks.spent & (!0 << from));
                         }
                         break;
                     }
                 }
             }
             if withdrawn {
-                restore(sessions, headers, &staged, marks.spent);
-                marks.spent = restage(
+                round.restore(sessions, headers, !marks.spent);
+                marks.spent = round.restage(
                     (crc, ring, endpoint),
                     sessions,
-                    (headers, &mut staged[..pulled]),
+                    headers,
                     marks.held & !marks.spent,
                     report,
                 );
                 (marks.held, restaged) = (marks.spent, true);
+                // A refusal, the one kind that `restage` keeps, has no payload.
+                outgoing = [EMPTY; N];
+                for (frame, peer) in outgoing.iter_mut().zip(round.peers) {
+                    frame.peer = peer;
+                }
                 continue;
             }
             let (consumed, last) = if accepted < sendable {
@@ -8537,7 +8567,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 (pulled, !more)
             };
             if marks.spent != 0 {
-                settle(sessions, exhausted, &staged, marks.spent, consumed);
+                round.settle(sessions, exhausted, marks.spent, consumed);
             }
             return (consumed, last);
         }
@@ -8554,25 +8584,20 @@ struct Marks {
     spent: u64,
 }
 
+/// Encodes a frame whose session has no send sequence left. A refusal is encoded whole, so that a loss can send it under a sequence given back; any other kind, and a refusal the encoder refuses, leaves its kind alone in a zeroed header.
 #[cold]
 #[inline(never)]
-fn stage_unsequenced<'c, 'a>(
+fn encode_unsequenced(
     (crc, body_crc): (crate::storage::Crc32c, u32),
     header: &Header,
-    entry: Staged<'c, 'a>,
-    (encoded, slot, at): (&mut [u8; HEADER_LEN], &mut Option<Staged<'c, 'a>>, usize),
-    marks: &mut Marks,
+    payload: [&[u8]; 2],
+    encoded: &mut [u8; HEADER_LEN],
 ) {
-    marks.spent |= 1 << at;
-    marks.held |= 1 << at;
     let kind = header.kind as u8;
-    if !refusal(kind)
-        || encode_with_body_crc(crc, header, entry.payload(), body_crc, encoded).is_err()
-    {
+    if !refusal(kind) || encode_with_body_crc(crc, header, payload, body_crc, encoded).is_err() {
         encoded.fill(0);
         encoded[KIND_AT] = kind;
     }
-    *slot = Some(entry);
 }
 
 #[cold]
@@ -8584,109 +8609,126 @@ fn hold_untagged(marks: &mut Marks, at: usize, report: &mut OwnerReport) {
     }
 }
 
-#[cold]
-#[inline(never)]
-fn without_held(
-    outgoing: &mut [Outgoing<'_, '_>],
+/// Moves the frames at the set bits of `offers` to the front of `outgoing` in their order, each with its header and its place in `position`, and returns their count.
+#[inline(always)]
+fn offer<'b>(
+    outgoing: &mut [Outgoing<'b, '_>],
     position: &mut [usize],
-    sendable: usize,
-    held: u64,
+    headers: &'b [[u8; HEADER_LEN]],
+    offers: u64,
 ) -> usize {
-    let mut kept = 0;
-    for at in 0..sendable {
-        if held >> position[at] & 1 == 0 {
-            outgoing[kept] = outgoing[at];
-            position[kept] = position[at];
-            kept += 1;
+    let (mut sendable, mut left) = (0, offers);
+    while left != 0 {
+        let at = left.trailing_zeros() as usize;
+        left &= left - 1;
+        if at != sendable {
+            outgoing[sendable] = outgoing[at];
         }
+        outgoing[sendable].header = &headers[at];
+        position[sendable] = at;
+        sendable += 1;
     }
-    kept
+    sendable
 }
 
-#[cold]
-#[inline(never)]
-fn restore(
-    sessions: &mut Sessions,
-    headers: &[[u8; HEADER_LEN]],
-    staged: &[Option<Staged<'_, '_>>],
-    spent: u64,
-) {
-    // `Sessions::give_back` takes back only the newest sequence of a session, so the walk runs from the last slot to the first.
-    for (at, (encoded, slot)) in headers.iter().zip(staged).enumerate().rev() {
-        if spent >> at & 1 == 0
-            && let (Some(frame), Some(sequence)) = (slot, raw_sequence(encoded))
-        {
-            sessions.give_back(frame.peer, sequence);
-        }
-    }
+/// What the owner keeps of a send round's frames beside their headers and what the transport reads, by their place in the round.
+struct Round<const N: usize> {
+    /// Bit `at` is set while the round holds a frame at `at` for a later offer.
+    staged: u64,
+    peers: [PeerId; N],
+    /// The DATA body digest the transfer core cached at the chunk's delivery, when it has one.
+    digests: [Option<[u8; DATA_DIGEST_LEN]>; N],
+    resends: [u8; N],
 }
 
-#[cold]
-#[inline(never)]
-fn restage(
-    (crc, ring, endpoint): (crate::storage::Crc32c, &KeyRing, u32),
-    sessions: &mut Sessions,
-    (headers, staged): (&mut [[u8; HEADER_LEN]], &mut [Option<Staged<'_, '_>>]),
-    failed: u64,
-    report: &mut OwnerReport,
-) -> u64 {
-    let mut spent = 0;
-    for (at, (encoded, slot)) in headers.iter_mut().zip(staged.iter_mut()).enumerate() {
-        let Some(frame) = *slot else {
-            continue;
-        };
-        let refused = failed >> at & 1 == 0 && refusal(encoded[KIND_AT]);
-        let kept = refused
-            && match sessions.take_sequence(frame.peer) {
-                Ok(sequence) => {
-                    let sealed = parse(crc, &encoded[..], false)
-                        .ok()
-                        .map(|parsed| Header {
-                            sequence,
-                            ..parsed.header()
-                        })
-                        .is_some_and(|header| {
-                            let payload = frame.payload();
-                            seal_into(crc, ring, endpoint, frame.peer, &header, payload, encoded)
-                        });
-                    if !sealed {
-                        sessions.give_back(frame.peer, sequence);
-                        report.failed += 1;
+impl<const N: usize> Round<N> {
+    #[inline(always)]
+    fn stage(&mut self, at: usize, peer: PeerId, digest: Option<[u8; DATA_DIGEST_LEN]>) {
+        self.staged |= 1 << at;
+        self.peers[at] = peer;
+        self.digests[at] = digest;
+    }
+
+    /// Gives the sequences of the staged frames at the set bits of `places` back to their sessions.
+    #[cold]
+    #[inline(never)]
+    fn restore(&self, sessions: &mut Sessions, headers: &[[u8; HEADER_LEN]], places: u64) {
+        let mut left = self.staged & places;
+        // `Sessions::give_back` takes back only the newest sequence of a session, so the walk runs from the last frame to the first.
+        while left != 0 {
+            let at = left.ilog2() as usize;
+            left &= !(1 << at);
+            if let Some(sequence) = raw_sequence(&headers[at]) {
+                sessions.give_back(self.peers[at], sequence);
+            }
+        }
+    }
+
+    /// Leaves the round its refusals alone, each under a new sequence and tag or, where its session has none left, marked in the returned bits. `failed` marks the frames that had no tag.
+    #[cold]
+    #[inline(never)]
+    fn restage(
+        &mut self,
+        (crc, ring, endpoint): (crate::storage::Crc32c, &KeyRing, u32),
+        sessions: &mut Sessions,
+        headers: &mut [[u8; HEADER_LEN]],
+        failed: u64,
+        report: &mut OwnerReport,
+    ) -> u64 {
+        let (mut spent, mut left) = (0, self.staged);
+        while left != 0 {
+            let at = left.trailing_zeros() as usize;
+            left &= left - 1;
+            let (peer, encoded) = (self.peers[at], &mut headers[at]);
+            let refused = failed >> at & 1 == 0 && refusal(encoded[KIND_AT]);
+            let kept = refused
+                && match sessions.take_sequence(peer) {
+                    Ok(sequence) => {
+                        let sealed = parse(crc, &encoded[..], false)
+                            .ok()
+                            .map(|parsed| Header {
+                                sequence,
+                                ..parsed.header()
+                            })
+                            .is_some_and(|header| {
+                                seal_into(crc, ring, endpoint, peer, &header, [&[]; 2], encoded)
+                            });
+                        if !sealed {
+                            sessions.give_back(peer, sequence);
+                            report.failed += 1;
+                        }
+                        sealed
                     }
-                    sealed
-                }
-                Err(SessionReject::Exhausted) => {
-                    spent |= 1 << at;
-                    true
-                }
-                Err(_) => false,
-            };
-        if !kept {
-            *slot = None;
-            encoded.fill(0);
+                    Err(SessionReject::Exhausted) => {
+                        spent |= 1 << at;
+                        true
+                    }
+                    Err(_) => false,
+                };
+            if !kept {
+                self.staged &= !(1 << at);
+                encoded.fill(0);
+            }
         }
+        spent
     }
-    spent
-}
 
-#[cold]
-#[inline(never)]
-fn settle(
-    sessions: &mut Sessions,
-    exhausted: &mut Vec<PeerId>,
-    staged: &[Option<Staged<'_, '_>>],
-    spent: u64,
-    consumed: usize,
-) {
-    let mut bits = spent;
-    while bits != 0 {
-        let at = bits.trailing_zeros() as usize;
-        bits &= bits - 1;
-        if at < consumed
-            && let Some(frame) = &staged[at]
-            && sessions.end_spent(frame.peer)
-        {
-            exhausted.push(frame.peer);
+    #[cold]
+    #[inline(never)]
+    fn settle(
+        &self,
+        sessions: &mut Sessions,
+        exhausted: &mut Vec<PeerId>,
+        spent: u64,
+        consumed: usize,
+    ) {
+        let mut bits = spent & self.staged;
+        while bits != 0 {
+            let at = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            if at < consumed && sessions.end_spent(self.peers[at]) {
+                exhausted.push(self.peers[at]);
+            }
         }
     }
 }
@@ -8713,76 +8755,67 @@ fn keep_refusals(
     kept
 }
 
-/// A frame of a send round encoded into its header buffer and awaiting its tag or its send.
-#[derive(Clone, Copy)]
-struct Staged<'c, 'a> {
-    peer: PeerId,
-    payload: [Payload<'c, 'a>; 2],
-    /// The DATA body digest the transfer core cached at the chunk's delivery, when it has one.
-    digest: Option<[u8; DATA_DIGEST_LEN]>,
-    resend: u8,
-}
-
-impl Staged<'_, '_> {
-    /// The payload's bytes, which [`KeyRing::mac_input`] covers, digests or skips by the frame's kind.
-    #[inline]
-    fn payload(&self) -> [&[u8]; 2] {
-        [self.payload[0].bytes(), self.payload[1].bytes()]
-    }
-
-    /// The MAC input of the frame encoded in `encoded`: with a cached digest, [`KeyRing::mac_input_digested`] over it, otherwise [`KeyRing::mac_input`], which writes the digest it computes to `scratch`.
-    #[inline(always)]
-    fn mac_input<'s>(
-        &'s self,
-        ring: &KeyRing,
-        encoded: &'s [u8; HEADER_LEN],
-        outbound: (u32, Direction),
-        scratch: &'s mut [u8; DATA_DIGEST_LEN],
-    ) -> Option<MacInput<'s>> {
-        let payload = self.payload();
-        match &self.digest {
-            Some(digest) => ring.mac_input_digested(
-                encoded,
-                payload[0].len() + payload[1].len(),
-                outbound,
-                digest,
-            ),
-            None => ring.mac_input(self.peer, encoded, payload, outbound, scratch),
-        }
+/// The MAC input of `frame`, encoded in `encoded`: with a cached digest, [`KeyRing::mac_input_digested`] over it, otherwise [`KeyRing::mac_input`], which covers, digests or skips the payload by the frame's kind and writes the digest it computes to `scratch`.
+#[inline(always)]
+fn mac_input<'s>(
+    ring: &KeyRing,
+    encoded: &'s [u8; HEADER_LEN],
+    (frame, digest): Tagged<'s, '_, '_>,
+    outbound: (u32, Direction),
+    scratch: &'s mut [u8; DATA_DIGEST_LEN],
+) -> Option<MacInput<'s>> {
+    let payload = [frame.payload[0].bytes(), frame.payload[1].bytes()];
+    match digest {
+        Some(digest) => ring.mac_input_digested(
+            encoded,
+            payload[0].len() + payload[1].len(),
+            outbound,
+            digest,
+        ),
+        None => ring.mac_input(frame.peer, encoded, payload, outbound, scratch),
     }
 }
+
+/// A frame of a send round, whose header its tag has yet to seal, and its cached body digest.
+type Tagged<'s, 'c, 'a> = (&'s Outgoing<'c, 'a>, &'s Option<[u8; DATA_DIGEST_LEN]>);
 
 /// Tags the encoded headers at `group` through the group path's four chains and seals them. A `false` result leaves all four indices in `untagged` for the caller's fallback pass.
 #[inline(always)]
 fn seal_four(
     ring: &KeyRing,
     endpoint: u32,
-    staged: &[Option<Staged<'_, '_>>],
+    (outgoing, digests): (&[Outgoing<'_, '_>], &[Option<[u8; DATA_DIGEST_LEN]>]),
     headers: &mut [[u8; HEADER_LEN]],
     group: [usize; 4],
 ) -> bool {
-    let [Some(sa), Some(sb), Some(sc), Some(sd)] = group.map(|at| staged[at].as_ref()) else {
-        return false;
-    };
+    let [at_a, at_b, at_c, at_d] = group;
+    let (sa, sb) = (
+        (&outgoing[at_a], &digests[at_a]),
+        (&outgoing[at_b], &digests[at_b]),
+    );
+    let (sc, sd) = (
+        (&outgoing[at_c], &digests[at_c]),
+        (&outgoing[at_d], &digests[at_d]),
+    );
     let Ok([a, b, c, d]) = headers.get_disjoint_mut(group) else {
         return false;
     };
-    let mut digests = [[0; DATA_DIGEST_LEN]; 4];
-    let [da, db, dc, dd] = &mut digests;
+    let mut scratch = [[0; DATA_DIGEST_LEN]; 4];
+    let [da, db, dc, dd] = &mut scratch;
     let outbound = (endpoint, Direction::OwnerToClient);
     let (Some(ia), Some(ib), Some(ic), Some(id)) = (
-        sa.mac_input(ring, a, outbound, da),
-        sb.mac_input(ring, b, outbound, db),
-        sc.mac_input(ring, c, outbound, dc),
-        sd.mac_input(ring, d, outbound, dd),
+        mac_input(ring, a, sa, outbound, da),
+        mac_input(ring, b, sb, outbound, db),
+        mac_input(ring, c, sc, outbound, dc),
+        mac_input(ring, d, sd, outbound, dd),
     ) else {
         return false;
     };
     let inputs = [
-        (sa.peer, &ia),
-        (sb.peer, &ib),
-        (sc.peer, &ic),
-        (sd.peer, &id),
+        (sa.0.peer, &ia),
+        (sb.0.peer, &ib),
+        (sc.0.peer, &ic),
+        (sd.0.peer, &id),
     ];
     let Some([ta, tb, tc, td]) = ring.tag_group(inputs) else {
         return false;
@@ -8794,27 +8827,23 @@ fn seal_four(
     true
 }
 
-/// Tags the encoded header of `staged` alone and seals it; false when the frame has no staged entry or no tag.
+/// Tags the encoded header of `frame` alone and seals it; false when the frame has no tag.
 #[inline]
 fn seal_tag(
     ring: &KeyRing,
     endpoint: u32,
-    staged: Option<&Staged<'_, '_>>,
+    frame: Tagged<'_, '_, '_>,
     encoded: &mut [u8; HEADER_LEN],
 ) -> bool {
-    let Some(staged) = staged else {
-        return false;
-    };
     let mut digest = [0; DATA_DIGEST_LEN];
-    let Some(tag) = staged
-        .mac_input(
-            ring,
-            encoded,
-            (endpoint, Direction::OwnerToClient),
-            &mut digest,
-        )
-        .and_then(|input| ring.tag(staged.peer, &input))
-    else {
+    let Some(tag) = mac_input(
+        ring,
+        encoded,
+        frame,
+        (endpoint, Direction::OwnerToClient),
+        &mut digest,
+    )
+    .and_then(|input| ring.tag(frame.0.peer, &input)) else {
         return false;
     };
     seal(encoded, tag);

@@ -29,6 +29,7 @@ use super::super::super::disk::{CommandToken, CompletionSink, Disk, LossWord, Qu
 use super::super::super::geometry::DeviceRange;
 use super::super::super::identify::AttachFacts;
 use super::super::super::pool::Buffer;
+use super::super::super::shape::AttachShape;
 use super::super::super::status::{Classification, ControllerEvent};
 use super::super::certify;
 use super::super::holder::{Holder, SeatPhase};
@@ -543,13 +544,17 @@ impl<'l, N: Native> Drive<'l, N> {
             return Err((LendRefusal::Head, Box::new(disk)));
         };
         let limits = disk.limits.over(config.queue_depth, per as u32);
-        let ranges: Box<[Range]> = (ranges.into_iter().zip(own))
-            .map(|((name, slice), own)| Range {
-                name,
-                slice,
-                own,
-                slots: Slots::over(limits.depth, per as u32, limits.commands),
-                since: None,
+        let ranges: Box<[Range]> = (ranges.into_iter().zip(own).enumerate())
+            .map(|(index, ((name, slice), own))| {
+                let first = index * (per + 1) % 2;
+                let turn = (first, AttachShape::second_pair_at(entry.kind));
+                Range {
+                    name,
+                    slice,
+                    own,
+                    slots: Slots::preferring(limits.depth, per as u32, limits.commands, turn),
+                    since: None,
+                }
             })
             .collect();
         if let Some(io_us) = config.timeout_io_us {

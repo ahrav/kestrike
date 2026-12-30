@@ -797,13 +797,53 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// On table refusal, `Closed`, or an invalid command range (`OutOfCapacity`), the call returns the buffer and preserves the set, token map, and slot count.
     /// A segment of a set whose run a flush ended unwritten returns the buffer with the refusal that flush saved on the set, ahead of a join, a flush or a submit.
+    #[cfg(test)]
     pub(crate) fn write_at(
         &mut self,
         set: WriteSet,
         buffer: Buffer<'a>,
         offset_units: u32,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
-        self.write_segment(set, buffer, offset_units, true, None)
+        self.write_placed(set, buffer, offset_units, 1)
+    }
+
+    pub(crate) fn write_placed(
+        &mut self,
+        set: WriteSet,
+        buffer: Buffer<'a>,
+        offset_units: u32,
+        places: u32,
+    ) -> Result<(), (Buffer<'a>, Refusal)> {
+        self.write_segment(set, buffer, offset_units, (true, places), None)
+    }
+
+    pub(crate) fn pairs_writes(&self) -> bool {
+        self.pair_paid && self.write_commands.min(self.open_writes) >= 2
+    }
+
+    pub(crate) fn turns_pay_a_pair(&mut self, pays: bool) {
+        self.pair_paid = pays;
+    }
+
+    pub(super) fn holding(&self) -> Option<WriteSet> {
+        self.pair_waits.filter(|set| {
+            (self.writes.get(set.slot, set.generation)).is_some_and(|record| {
+                !fill::ended(record.attempt.load(Ordering::Relaxed), record.serial)
+            })
+        })
+    }
+
+    pub(crate) fn hold_places(&mut self, set: WriteSet) {
+        if self.pairs_writes() && self.holding().is_none() {
+            self.pair_waits = Some(set);
+        }
+    }
+
+    fn room_of(&self, set: WriteSet) -> u32 {
+        match self.holding() {
+            Some(holder) if holder != set => self.write_room().saturating_sub(2),
+            _ => self.write_room(),
+        }
     }
 
     /// A full run returns `Err(piece)` with `piece` unchanged, even when `pad` is true. When the run has room and `pad` is true, `lend` returns `Err(piece)` if [`NicHold::pad_back`] fails.
@@ -913,12 +953,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         buffer: Buffer<'a>,
         offset_units: u32,
         (run, head, tail): (usize, u32, std::ops::Range<u32>),
+        places: u32,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
         let Some(pair) = self.lending.pair(set) else {
             return Err((buffer, Refusal::Unaligned));
         };
         let listed = (pair, run, head, tail);
-        self.write_segment(set, buffer, offset_units, true, Some(listed))
+        self.write_segment(set, buffer, offset_units, (true, places), Some(listed))
     }
 
     pub(crate) fn write_empty_record(
@@ -926,7 +967,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         set: WriteSet,
         buffer: Buffer<'a>,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
-        self.write_segment(set, buffer, 0, false, None)
+        self.write_segment(set, buffer, 0, (false, 1), None)
     }
 
     fn write_segment(
@@ -934,12 +975,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         set: WriteSet,
         buffer: Buffer<'a>,
         offset_units: u32,
-        ordered: bool,
+        (ordered, places): (bool, u32),
         listed: Option<(usize, usize, u32, std::ops::Range<u32>)>,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
+        let places = if self.pairs_writes() { places } else { 1 };
         let (write_join, pages_out) = (self.write_join, self.pages_out);
         let mut room = if write_join == 0 || pages_out.is_some() {
-            self.write_room()
+            self.room_of(set)
         } else {
             0
         };
@@ -1012,13 +1054,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 return Err((buffer, refusal));
             }
             // The flush and the checks end runs and change counts, so the room is read and the set looked up again behind them.
-            room = self.write_room();
+            room = self.room_of(set);
             record = match self.writes.get_mut(set.slot, set.generation) {
                 Some(record) => record,
                 None => return Err((buffer, Refusal::Closed)),
             };
         }
-        if room == 0 {
+        if room < places {
             self.fill_waits = true;
             return Err((
                 buffer,
@@ -1088,6 +1130,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.report.write_members += 1;
                 self.report.write_lists += u64::from(listed);
                 self.fill_waits = false;
+                if self.pair_waits == Some(set) {
+                    self.pair_waits = None;
+                }
                 self.order.sent(&self.report);
                 self.recovery.submitted_write(&self.storage.readiness);
                 self.count_turn_write();
@@ -1134,7 +1179,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if self.lost || self.table.recorded_loss() {
             return Err((buffer, Refusal::DeviceLost));
         }
-        let room = self.write_room();
+        let room = self.room_of(set);
         let (small_join, cut) = (self.class_join(true), self.cut());
         let Some(record) = self.writes.get_mut(set.slot, set.generation) else {
             return Err((buffer, Refusal::Closed));

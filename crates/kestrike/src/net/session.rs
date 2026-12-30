@@ -885,6 +885,13 @@ impl Sessions {
         Ok(sequence)
     }
 
+    /// The send cursor of `peer`'s active session, for a caller that hands out several of its sequences one behind the other. Each is the cursor's value where that is below `u64::MAX`, and taking it raises the cursor by one, as [`take_sequence`](Self::take_sequence) does.
+    #[inline]
+    pub(super) fn send_cursor(&mut self, peer: PeerId) -> Option<&mut u64> {
+        let active = self.peer_mut(peer).ok()?.active.as_mut()?;
+        Some(&mut active.send)
+    }
+
     /// Ends `peer`'s active session when its send cursor is `u64::MAX` and counts it in `exhausted_sessions`. Returns whether it ended a session.
     #[inline]
     pub(super) fn end_spent(&mut self, peer: PeerId) -> bool {

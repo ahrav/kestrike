@@ -1358,11 +1358,24 @@ number and half to those of even number, and an owner's two pairs are one of
 each, so each owner reaches the whole drive. In one reading of five owners with
 one pair each, the three on queues of one parity completed 283,000 to 284,400
 of the 295,919 operations of 4,096 bytes a second asked of each, and the two on
-the other parity all of them; with two pairs each, all five did alike. It holds
+the other parity all of them; with two pairs each, all five did alike. An owner
+alone on its drive starts each read and each fill over the pair with fewer
+commands out, so it uses both halves from the first command. An owner of one
+range does the same, but for a read of at most 4,096 bytes, which a hit of up to
+4,096 bytes asks while the owner keeps the record's last bytes in memory: it goes
+over the first of the two pairs, and over the other only while 72 commands stand
+out on the first. The first pairs of a drive's ranges are odd and even by turns,
+and a read or a fill that finds both pairs alike takes the first, so owners that
+each have few commands out share both halves of the drive. A busy owner of
+small objects beside idle ones pays for that, since the other half stands idle
+until 72 commands are out: in one reading of an owner alone under this rule, its
+hits of one page came 4 to 6 in 100 later than over both pairs. It holds
 168 gets and 23 puts, 191 request slots, gives each of two clients 53 slots of
 its own, 11 of them for its puts, and a session 137 with the 84 common gets. At
 most 24 writes stand open at the device at once: the
-23 write slots and the metadata slot. Its arena holds 288 read buffers and 64
+23 write slots and the metadata slot. An owner of one range of a drive holds as
+many puts and lets 8 of their writes stand open at once, so past 8 a put waits at
+the owner for the end of another. Its arena holds 288 read buffers and 64
 write buffers of 131,072 bytes, 16 maintenance buffers and 2,048 receive
 buffers: 85,983,232 bytes, 41 pages of 2 MiB. On `nvme` the owner takes 32
 datagrams in a poll and sends as many.

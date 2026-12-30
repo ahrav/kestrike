@@ -25,8 +25,10 @@ use std::ptr::NonNull;
 use spdk_sys as sys;
 
 use super::super::parts::{PartEnd, Parts};
+use super::super::shape::AttachShape;
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::certify::{self, Record};
+use crate::storage::IO_UNIT;
 
 const NO_READ: (u64, u64) = (u64::MAX, u64::MAX);
 
@@ -61,6 +63,8 @@ pub(crate) struct Staging {
     out: Box<[u32]>,
     ranges: Box<[(u64, u64)]>,
     commands: u32,
+    first: usize,
+    second_at: u32,
     pieces: Box<[(*mut c_void, u32)]>,
     listed: Box<[u8]>,
     cursors: Box<[(u8, u32)]>,
@@ -108,6 +112,15 @@ impl Slots {
     /// Staging for `depth` accepted commands over `pairs` qpairs that hold `commands` each, with `depth` at most
     /// `pairs * commands`.
     pub(crate) fn over(depth: u32, pairs: u32, commands: u32) -> Self {
+        Self::preferring(depth, pairs, commands, (0, 0))
+    }
+
+    pub(crate) fn preferring(
+        depth: u32,
+        pairs: u32,
+        commands: u32,
+        (first, second_at): (usize, u32),
+    ) -> Self {
         debug_assert!(u64::from(depth) <= u64::from(pairs) * u64::from(commands));
         let staging = Staging {
             records: vec![Record::Free; depth as usize].into_boxed_slice(),
@@ -120,6 +133,8 @@ impl Slots {
             out: vec![0; pairs as usize].into_boxed_slice(),
             ranges: vec![NO_READ; depth as usize].into_boxed_slice(),
             commands,
+            first,
+            second_at: second_at.min(commands),
             pieces: vec![(std::ptr::null_mut(), 0); depth as usize * LIST_PIECES]
                 .into_boxed_slice(),
             listed: vec![0; depth as usize].into_boxed_slice(),
@@ -205,8 +220,8 @@ impl Staging {
 
     /// Takes a free record for `token`, or `None` when every record is accepted.
     pub(crate) fn accept(&mut self, token: u64) -> Option<u32> {
-        let pair = match self.out[0] < self.commands {
-            true => 0,
+        let pair = match self.out[self.first] < self.commands {
+            true => self.first,
             false => self.least(),
         };
         self.accept_on(token, pair)
@@ -235,8 +250,16 @@ impl Staging {
         let joins = |&(began, ended): &(u64, u64)| ended == start || began == end;
         let beside = (self.ranges.iter().zip(&self.placed))
             .find(|&(range, &pair)| joins(range) && self.out[pair as usize] < self.commands);
-        let pair = beside.map_or_else(|| self.least(), |(_, &pair)| pair as usize);
+        let pair = beside.map_or_else(|| self.open(end - start), |(_, &pair)| pair as usize);
         self.accept_on(token, pair)
+    }
+
+    fn open(&self, bytes: u64) -> usize {
+        let short = bytes <= AttachShape::SHORT_BLOCKS * IO_UNIT as u64;
+        match short && self.out[self.first] < self.second_at {
+            true => self.first,
+            false => self.least(),
+        }
     }
 
     pub(crate) fn keep_read(&mut self, index: u32, range: (u64, u64)) {
@@ -280,11 +303,9 @@ impl Staging {
         Some((address.wrapping_byte_add(within as usize), len - within))
     }
 
-    /// The qpair with the fewest commands out, the lowest index among equals. While a record is free, fewer than
-    /// `pairs * commands` commands are out, so this qpair holds fewer than `commands`.
     fn least(&self) -> usize {
-        let mut least = 0;
-        for pair in 1..self.out.len() {
+        let mut least = self.first;
+        for pair in 0..self.out.len() {
             if self.out[pair] < self.out[least] {
                 least = pair;
             }

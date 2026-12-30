@@ -975,6 +975,26 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         Some(ReceiveError::of_submit(refusal, volume.is_lost()))
     }
 
+    fn pair_due<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> Option<WriteSet> {
+        let staging = (self.staging.as_ref()).filter(|_| volume.serves(self.storage))?;
+        let progress = volume.write_progress(staging.set)?;
+        let left = u64::from(progress.len_units - progress.submitted_units) * IO_UNIT as u64;
+        let cut = Cut::of(volume, &self.extent.layout);
+        let segment = cut.bound(0);
+        let pair = volume.pairs_writes() && left > segment && left <= 2 * segment && !cut.gathers;
+        pair.then_some(staging.set)
+    }
+
+    pub(crate) fn writes_a_pair<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> bool {
+        self.pair_due(volume).is_some()
+    }
+
+    pub(crate) fn hold_places<D: Disk>(&self, volume: &mut Volume<'s, 'a, P, D>) {
+        if let Some(set) = self.pair_due(volume) {
+            volume.hold_places(set);
+        }
+    }
+
     pub(crate) fn tag_writes<D: Disk>(&self, volume: &mut Volume<'s, 'a, P, D>, tag: u32) -> bool {
         let staging = (self.staging.as_ref()).filter(|_| volume.serves(self.storage));
         let tagged = staging.zip(u16::try_from(tag).ok());
@@ -1326,7 +1346,8 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         let place = (staging.set, staging.locator);
         let segment = (buffer, &mut staging.lent[1], 1);
         let reservation = &mut self.reservation;
-        match submit_segment(place, reservation, volume, &layout, segment, 1, budget) {
+        volume.hold_places(staging.set);
+        match submit_segment(place, reservation, volume, &layout, segment, (1, 2), budget) {
             Ok(()) => {
                 let _ = volume.ring();
             }
@@ -2030,13 +2051,22 @@ fn submit_segment<'s, 'a, P: Platform, D: Disk>(
     volume: &mut Volume<'s, 'a, P, D>,
     layout: &RecordLayout,
     (mut buffer, lent, kind): (Buffer<'a>, &mut Run, usize),
-    index: u64,
+    (index, places): (u64, u32),
     budget: &mut WorkBudget,
 ) -> Result<(), (Buffer<'a>, ReceiveError)> {
     let unit = IO_UNIT as u64;
     let cut = Cut::of(volume, layout);
     let start = cut.start(index);
     let end = cut.bound(index).min(u64::from(locator.len_units()) * unit);
+    if places > 1 && volume.pairs_writes() {
+        let mut both = *budget;
+        let first = cut.bound(0) as usize;
+        let paid = (both.debit_command(WorkKind::Update, 0, (end - start) as usize))
+            .and_then(|()| both.debit_command(WorkKind::Update, 0, first));
+        if let Err(short) = paid {
+            return Err((buffer, ReceiveError::Budget(short)));
+        }
+    }
     if let Err(short) = budget.debit_command(WorkKind::Update, 0, (end - start) as usize) {
         return Err((buffer, ReceiveError::Budget(short)));
     }
@@ -2050,20 +2080,20 @@ fn submit_segment<'s, 'a, P: Platform, D: Disk>(
     let submitted = if layout.payload_len() == 0 {
         volume.write_empty_record(set, buffer)
     } else if lent.len == 0 {
-        volume.write_at(set, buffer, offset)
+        volume.write_placed(set, buffer, offset, places)
     } else {
         let len = (end - start) as u32;
         let tail = if behind < len { behind..len } else { 0..0 };
         // When a lent run starts inside an I/O unit, the copy combines the buffered header with the first piece.
         let listed = match lent.at.is_multiple_of(unit as u32) {
-            true => volume.write_list(set, buffer, offset, (kind, lent.at, tail)),
+            true => volume.write_list(set, buffer, offset, (kind, lent.at, tail), places),
             false => Err((buffer, super::device::Refusal::Unaligned)),
         };
         match listed {
             Err((mut buffer, refusal)) if unlisted(refusal) => {
                 volume.unlend(set, kind, &mut buffer, lent.at as usize);
                 lent.len = 0;
-                volume.write_at(set, buffer, offset)
+                volume.write_placed(set, buffer, offset, places)
             }
             submitted => submitted,
         }
@@ -2098,7 +2128,7 @@ fn submit_gathered<'s, 'a, P: Platform, D: Disk>(
             volume,
             layout,
             segment,
-            run as u64,
+            (run as u64, 1),
             budget,
         ) {
             *gathered = Some(buffer);
@@ -2277,6 +2307,14 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
     }
     let segments = layout.record_len().div_ceil(cut.segment) as usize;
     let place = (staging.set, staging.locator);
+    let both = later
+        && !cut.gathers
+        && staging.current.is_some()
+        && complete
+        && !matches!(staging.first, First::Submitted);
+    if both {
+        volume.hold_places(staging.set);
+    }
     let mut sent = false;
     // SIDE-BY-SIDE: the parts that are left at the payload's last byte leave in one call or, where the budget or the volume has fewer than `whole` commands for them, not at all.
     if cut.gathers && complete {
@@ -2298,7 +2336,7 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
             volume,
             layout,
             segment,
-            staging.index,
+            (staging.index, 1 + u32::from(both)),
             budget,
         ) {
             staging.current = Some(current);
@@ -2361,7 +2399,7 @@ fn submit_header<'s, 'a, P: Platform, D: Disk>(
     };
     let place = (staging.set, staging.locator);
     let segment = (first, &mut staging.lent[0], 0);
-    let submitted = submit_segment(place, reservation, volume, layout, segment, 0, budget);
+    let submitted = submit_segment(place, reservation, volume, layout, segment, (0, 1), budget);
     if let Err((first, refusal)) = submitted {
         staging.first = First::Sealed(first);
         return Err(refusal);

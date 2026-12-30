@@ -22,6 +22,7 @@
 //! - A cached terminal answers duplicates with a matching session and fingerprint while `now_us < max(deadline_us, end_us) + linger_us`, with the expiry addition saturating. Within that time it answers an ACK of its session too, with at most one reply for one ACK: the final ACK of a completed request's manifest and key counts as a replay alone, and a cached ERROR answers an ACK under its key, whichever manifest, base and grant the ACK names, since an error row holds the GET's fingerprint and neither a manifest nor a receipt base; so a reader that holds the manifest and resends ACKs alone learns of a terminal the network lost. While the ended request's own ERROR is still due, or its peer's ring still queues an ERROR of that request, that ERROR alone answers the ACK. Every other ACK that names no live request counts as stale and draws no reply. Fresh admission clears the row and advances the watermark; session retirement clears both.
 //! - Bounded idle work: every request with a frame to send has its ready bit set; each unended request's due time is at most its deadline and, while it waits on receipt, its retry time, an ended request's due time is `u64::MAX`, and `tick_due_us` is at most every due time; a slot's ended bit is set exactly while it holds an ended request; a reply round runs only while a ring entry is queued, and a peer's busy bit is set exactly while its ring queues an entry, so a round jumps from an empty ring to the next peer whose ring queues one. A poll with no ready bit set reads only the ready count, a poll whose ready requests have nothing to send clears each of their bits once, and a data round visits a request whose peer is out of pacing tokens at most once per poll; a tick before its bound returns at once, and otherwise visits only requests whose due time has passed, which includes every request whose deadline or retry is due; a drain release visits only ended requests whose holding bit is clear, since an ended request keeps a chunk exactly while its holding bit is set; a reap visits only requests whose holding bit is set, which every request keeping a passed or ended chunk a device reads has, and a reap with no holding bit set reads only the holder count.
 
+use std::marker::PhantomData;
 use std::ops::Range;
 
 use crate::storage::page_coverage::Entry as CoverageEntry;
@@ -232,6 +233,28 @@ pub struct Out<'c, 'a> {
     pub resend: u8,
 }
 
+/// The frames of one poll's batch in staging order.
+pub trait Frames<'c, 'a>: Iterator<Item = Out<'c, 'a>> {
+    /// The frame behind the last one handed over, where the two are one body's run: consecutive new fragments of one request. Their headers differ in their sequence and in what [`Fragment`] holds. Its payload goes to `payload`, which the caller hands over empty. `None` hands nothing over and leaves the frame to [`next`](Iterator::next).
+    fn follow<'b>(
+        &mut self,
+        payload: &mut [Payload<'b, 'a>; MAX_PAYLOAD_SLICES],
+    ) -> Option<Fragment>
+    where
+        'c: 'b;
+}
+
+/// What a frame inside a run has apart from the frames of the run ahead of it, its sequence left out.
+#[derive(Debug, Clone, Copy)]
+pub struct Fragment {
+    pub index: u32,
+    pub offset: u64,
+    pub len: u32,
+    /// As in [`Out`], and so is the digest.
+    pub body_crc: u32,
+    pub digest: Option<[u8; DATA_DIGEST_LEN]>,
+}
+
 /// A verified read delivery binds a chunk's payload range to its window checksums.
 pub struct ChunkInput<'w, C> {
     pub range: Range<u64>,
@@ -394,6 +417,32 @@ struct Held<C> {
     range: Range<u64>,
     chunk: C,
     row: u32,
+}
+
+impl<C> Held<C> {
+    /// Whether every payload byte of `range` lies in the chunk.
+    #[inline]
+    fn holds(&self, range: &Range<u64>) -> bool {
+        self.range.start <= range.start && range.end <= self.range.end
+    }
+
+    /// The place of payload bytes `range`, which the chunk [`holds`](Self::holds), among the chunk's own.
+    #[inline]
+    fn within(&self, range: &Range<u64>) -> Range<usize> {
+        (range.start - self.range.start) as usize..(range.end - self.range.start) as usize
+    }
+
+    /// The chunk's bytes `within` as a transmit source where the chunk can be one.
+    #[inline]
+    fn payload<'c, 'a>(&'c self, within: Range<usize>) -> Payload<'c, 'a>
+    where
+        C: Retained<'a>,
+    {
+        match self.chunk.source(within.clone()) {
+            Some(source) => Payload::Retained(source),
+            None => Payload::Inline(&self.chunk.as_ref()[within]),
+        }
+    }
 }
 
 /// One chunk's fate under a reap.
@@ -2611,7 +2660,7 @@ impl ServeCore {
         requests: &mut Requests<C, F>,
         now_us: u64,
         budget: usize,
-        send: impl FnOnce(&mut dyn Iterator<Item = Out<'_, 'a>>) -> usize,
+        send: impl FnOnce(&mut Handed<'_, 'a, C, F>) -> usize,
     ) -> usize
     where
         C: Retained<'a>,
@@ -2638,12 +2687,14 @@ impl ServeCore {
             return 0;
         }
         let taken = {
-            let reader: &Requests<C, F> = requests;
-            let replies = &self.replies;
-            let mut frames = self
-                .staged
-                .iter()
-                .map(|staged| frame(reader, replies, staged));
+            let mut frames = Handed {
+                requests,
+                replies: &self.replies,
+                staged: &self.staged,
+                at: 0,
+                chunk: None,
+                arena: PhantomData,
+            };
             send(&mut frames).min(self.staged.len())
         };
         self.settle(requests, taken, now_us);
@@ -2656,7 +2707,7 @@ impl ServeCore {
         requests: &mut Requests<C, F>,
         now_us: u64,
         budget: usize,
-        send: impl FnOnce(&mut dyn Iterator<Item = Out<'_, 'a>>) -> usize,
+        send: impl FnOnce(&mut Handed<'_, 'a, C, F>) -> usize,
     ) -> usize
     where
         C: Retained<'a>,
@@ -2671,12 +2722,14 @@ impl ServeCore {
             return 0;
         }
         let taken = {
-            let reader: &Requests<C, F> = requests;
-            let replies = &self.replies;
-            let mut frames = self
-                .staged
-                .iter()
-                .map(|staged| frame(reader, replies, staged));
+            let mut frames = Handed {
+                requests,
+                replies: &self.replies,
+                staged: &self.staged,
+                at: 0,
+                chunk: None,
+                arena: PhantomData,
+            };
             send(&mut frames).min(self.staged.len())
         };
         self.settle(requests, taken, now_us);
@@ -2837,6 +2890,15 @@ impl ServeCore {
             let long = self.long[slot as usize / 64] & (1 << (slot % 64)) != 0;
             let mut burst = resumed;
             while usize::from(burst) < DATA_BURST && self.staged.len() < budget {
+                if long && !pass {
+                    let room = (DATA_BURST - usize::from(burst)).min(budget - self.staged.len());
+                    let ran = self.stage_run(requests, slot, (burst, room), now_us);
+                    if ran > 0 {
+                        burst += ran;
+                        self.ahead.1 = SHORT_AHEAD;
+                        continue;
+                    }
+                }
                 match self.stage_one(requests, slot, burst, now_us) {
                     step @ (Step::Sent | Step::Last) => {
                         burst += 1;
@@ -2899,7 +2961,13 @@ impl ServeCore {
     /// Restoring unaccepted frames newest first restores each request's state before its earliest unaccepted frame. This order leaves `reply_cursor` at the earliest unaccepted reply, `cursor` at the earliest unaccepted frame of the data round, and `ahead.0` at the earliest unaccepted frame of the short-request pass, where the next poll starts.
     fn settle<C: Chunk, F>(&mut self, requests: &mut Requests<C, F>, taken: usize, now_us: u64) {
         let staged = std::mem::take(&mut self.staged);
+        let mut ahead = None;
         for frame in &staged[..taken] {
+            let behind = ahead;
+            ahead = match frame.source {
+                Source::Data { id, .. } => Some(id),
+                _ => None,
+            };
             match frame.source {
                 Source::Empty(id) => {
                     if let Some(serve) = requests.serve_mut(id)
@@ -2929,14 +2997,15 @@ impl ServeCore {
                     self.report.errors_by_status[status as usize - 1] += 1;
                 }
                 Source::Data { hole: true, .. } => self.report.hole_resends += 1,
-                // A fragment's first send opens a wait where every earlier fragment is acknowledged: the fragment's index was the request's `next` ahead of its staging, and that `next` is the base. A fragment sent beside an unacknowledged frame joins the wait that runs, and one sent again opens none.
+                // A fragment's first send opens a wait where every earlier fragment is acknowledged: the fragment's index was the request's `next` ahead of its staging, and that `next` is the base. A fragment sent beside an unacknowledged frame joins the wait that runs, as each does right behind another frame of its request in the batch, and one sent again opens none.
                 Source::Data {
                     id,
                     index,
                     prior_next,
                     ..
                 } => {
-                    if let Some(serve) = requests.serve_mut(id)
+                    if behind != Some(id)
+                        && let Some(serve) = requests.serve_mut(id)
                         && index == prior_next
                         && prior_next == serve.base
                     {
@@ -3193,6 +3262,111 @@ impl ServeCore {
             ahead: false,
         });
         if last { Step::Last } else { Step::Sent }
+    }
+
+    /// Stages new fragments of the request in table slot `slot` that lie whole in the retained chunk of its next one, at most `room` of them, and returns their count. Each leaves the pacer, the shaper and the request as a call of [`stage_one`](Self::stage_one) for it would.
+    /// A retained chunk stands behind its record's header and its own compare, so each of these fragments has its bytes whatever a later command of the read still owes. A request that owes an ERROR, a hole or a repeat has no run, and a run ends ahead of a fragment that lies in two chunks, that waits for the read's end, that the grant leaves out or that the pacer or the shaper refuses: `stage_one` decides that fragment.
+    #[inline]
+    fn stage_run<C: Chunk, F>(
+        &mut self,
+        requests: &mut Requests<C, F>,
+        slot: u32,
+        (burst, room): (u8, usize),
+        now_us: u64,
+    ) -> u8 {
+        let Some((id, serve)) = requests.live_serve(slot) else {
+            return 0;
+        };
+        let first = serve.next;
+        let owes = serve.error_due.is_some() || serve.holes != 0 || serve.resend < first;
+        let Some(manifest) = serve.manifest.filter(|_| !serve.ended && !owes) else {
+            return 0;
+        };
+        // The last fragment waits for the end of the read.
+        let open = u32::from(!serve.read_complete);
+        let end = (manifest.count().saturating_sub(open)).min(serve.granted);
+        if first >= end {
+            return 0;
+        }
+        let total = manifest.total();
+        let next = FragmentGeometry::fragment(first, total);
+        let retained = serve.chunks[..usize::from(serve.held).min(HELD_CHUNKS)].iter();
+        let Some(held) = retained.flatten().find(|held| held.holds(&next)) else {
+            return 0;
+        };
+        let (peer, epoch) = (serve.peer, serve.epoch);
+        let last = match held.range.end >= total {
+            true => manifest.count(),
+            false => (held.range.end / u64::from(FRAGMENT_LEN)) as u32,
+        };
+        let pacer = &mut self.pacers[usize::from(peer.0)];
+        let room = (room as u64).min(pacer.credit(now_us)) as u32;
+        let most = end.min(last).min(first.saturating_add(room)) - first;
+        let part = |index: u32| {
+            let range = FragmentGeometry::fragment(index, total);
+            (range.start, (range.end - range.start) as u32)
+        };
+        let (mut count, mut unsent) = (0, 0);
+        while count < most {
+            let bytes = wire_bytes(u64::from(part(first + count).1));
+            if !self.shaper.take(now_us, bytes) {
+                break;
+            }
+            unsent += bytes;
+            count += 1;
+        }
+        if count == 0 {
+            return 0;
+        }
+        pacer.spend_all(count);
+        self.turns[usize::from(peer.0)] = 0;
+        self.unsent = self.unsent.saturating_sub(unsent);
+        // The rows of the chunk's fragments, from the one that holds its first byte on.
+        let row = held.row as usize * self.fragments;
+        let handed = usize::from(self.body_crcs_held[held.row as usize]);
+        let (crcs, digests) = (
+            &self.body_crcs[row..][..handed],
+            &self.digests[row..][..self.fragments],
+        );
+        let valid = self.digest_valid[held.row as usize];
+        let windows = &self.window_crcs[held.row as usize * self.windows..][..self.windows];
+        let lead = (held.range.start / u64::from(FRAGMENT_LEN)) as u32;
+        let (crc, runs, resend) = (self.crc, &mut serve.runs, serve.resend);
+        self.staged.extend((0..count).map(|at| {
+            let index = first + at;
+            let (offset, len) = part(index);
+            let place = (index - lead) as usize;
+            let body_crc = match crcs.get(place) {
+                Some(body_crc) => *body_crc,
+                None => {
+                    let within = held.within(&(offset..offset + u64::from(len)));
+                    held.chunk.crc(crc, runs, windows, within)
+                }
+            };
+            let digest = (digests.get(place)).filter(|_| valid >> place & 1 != 0);
+            Staged {
+                peer,
+                epoch,
+                source: Source::Data {
+                    id,
+                    index,
+                    offset,
+                    len,
+                    prior_next: index,
+                    prior_resend: if at == 0 { resend } else { index },
+                    hole: false,
+                    rounds: 0,
+                    body_crc,
+                    digest: digest.copied(),
+                },
+                bytes: wire_bytes(u64::from(len)),
+                burst: burst + at as u8,
+                ahead: false,
+            }
+        }));
+        serve.next = first + count;
+        serve.resend = serve.next;
+        count as u8
     }
 }
 
@@ -3727,6 +3901,93 @@ enum Step {
     Passed,
 }
 
+/// A poll's staged batch on its way to the caller's `send`: [`next`](Iterator::next) builds the whole frame of any source, and [`follow`](Frames::follow) what a run's next frame has of its own.
+pub struct Handed<'c, 'a, C, F> {
+    requests: &'c Requests<C, F>,
+    replies: &'c [Option<Reply>],
+    staged: &'c [Staged],
+    /// The entry of `staged` that leaves next.
+    at: usize,
+    /// The retained chunk that held the whole of the fragment `follow` last handed over, of the request whose run goes on.
+    chunk: Option<&'c Held<C>>,
+    arena: PhantomData<&'a ()>,
+}
+
+impl<'c, 'a, C: Retained<'a>, F> Iterator for Handed<'c, 'a, C, F> {
+    type Item = Out<'c, 'a>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let staged = self.staged.get(self.at)?;
+        self.at += 1;
+        self.chunk = None;
+        Some(frame(self.requests, self.replies, staged))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.staged.len() - self.at;
+        (left, Some(left))
+    }
+}
+
+impl<'c, 'a, C: Retained<'a>, F> Frames<'c, 'a> for Handed<'c, 'a, C, F> {
+    #[inline(always)]
+    fn follow<'b>(
+        &mut self,
+        payload: &mut [Payload<'b, 'a>; MAX_PAYLOAD_SLICES],
+    ) -> Option<Fragment>
+    where
+        'c: 'b,
+    {
+        let [ahead, staged] = self.staged.get(self.at.checked_sub(1)?..=self.at)? else {
+            return None;
+        };
+        // Zero rounds mark a fragment's first send, in both entries.
+        let Source::Data {
+            id: leader,
+            index: last,
+            rounds: 0,
+            ..
+        } = &ahead.source
+        else {
+            return None;
+        };
+        let Source::Data {
+            id,
+            index,
+            offset,
+            len,
+            rounds: 0,
+            body_crc,
+            digest,
+            ..
+        } = &staged.source
+        else {
+            return None;
+        };
+        if leader != id || last + 1 != *index {
+            return None;
+        }
+        let range = *offset..*offset + u64::from(*len);
+        if self.chunk.is_none_or(|held| !held.holds(&range)) {
+            let chunks = self.requests.serve(*id)?.held_chunks();
+            self.chunk = chunks.iter().flatten().find(|held| held.holds(&range));
+        }
+        match self.chunk {
+            Some(held) => payload[0] = held.payload(held.within(&range)),
+            None => *payload = pieces(self.requests.serve(*id)?.held_chunks(), &range)?,
+        }
+        self.at += 1;
+        Some(Fragment {
+            index: *index,
+            offset: *offset,
+            len: *len,
+            body_crc: *body_crc,
+            digest: *digest,
+        })
+    }
+}
+
 /// `frame` builds the header from `staged.source` and borrows DATA payloads from the request's retained chunks. Missing chunks produce an empty payload, which encoding rejects; a source whose request left the table yields a header of its kind with a zero request and key.
 /// Always inlined, so the hand-over iterator's `next` builds each `Out` without a further call and copy.
 #[inline(always)]
@@ -4037,10 +4298,7 @@ fn pieces<'c, 'a, C: Retained<'a>>(
         .iter_mut()
         .zip(cover(chunks, range)?.into_iter().flatten())
     {
-        *piece = match held.chunk.source(within.clone()) {
-            Some(source) => Payload::Retained(source),
-            None => Payload::Inline(&held.chunk.as_ref()[within]),
-        };
+        *piece = held.payload(within);
     }
     Some(out)
 }

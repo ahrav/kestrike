@@ -21,9 +21,9 @@ use super::device::sim::Captured;
 use super::device::{IO_UNIT, Operation};
 use super::publish_tests::{TRIES, budget, key, refs};
 use super::test_platform::TestPlatform;
-use super::volume_fixture::{BUFFER, Device, ample_io, arena, settle};
+use super::volume_fixture::{BUFFER, Device, ample_io, arena, arena_with, settle};
 use super::writable_tests::{bytes, reserve, wide};
-use super::{ReceiveError, TableReport, WritableFill};
+use super::{BufferArena, ReceiveError, Storage, TableReport, WritableFill};
 
 /// Bytes of one segment: the write command length of the fixture's volume, checked as a premise.
 const SEGMENT: usize = BUFFER as usize;
@@ -257,7 +257,7 @@ fn refused(scene: Scene, dimension: BudgetDimension) {
     let (taken, received, primed_by, funded) = match scene {
         Scene::Later => (2 * SEGMENT - seen.header, 2 * SEGMENT - seen.header, 0, 0),
         Scene::Header => (SHORT, SHORT, 0, 0),
-        Scene::LongHeader => (1, LONG, 1, 1),
+        Scene::LongHeader => (1, LONG, 1, 0),
     };
     if scene == Scene::LongHeader {
         assert_eq!(
@@ -384,9 +384,8 @@ fn a_short_budget_leaves_the_header_segment_staged_and_the_next_receive_retries_
     refused(Scene::Header, BudgetDimension::Bytes);
 }
 
-/// The refusal for the header segment that follows a funded later segment in the same call.
 #[test]
-fn a_budget_spent_on_the_last_later_segment_leaves_the_header_segment_staged() {
+fn a_budget_that_pays_the_last_later_segment_alone_leaves_it_staged_beside_the_header_segment() {
     refused(Scene::LongHeader, BudgetDimension::Operations);
     refused(Scene::LongHeader, BudgetDimension::Bytes);
 }
@@ -397,4 +396,154 @@ fn funded_receives_submit_every_segment_and_stage_nothing() {
     funded(Scene::Later);
     funded(Scene::Header);
     funded(Scene::LongHeader);
+}
+
+const PAIR: usize = SEGMENT + 1000;
+
+fn bounded<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a BufferArena<TestPlatform>,
+    most: u32,
+) -> Device<'s, 'a> {
+    let mut dev = Device::new(storage, buffers);
+    dev.volume.bound_open_writes(most);
+    assert_eq!(
+        dev.volume.write_room(),
+        most,
+        "premise: {most} writes may stand out"
+    );
+    dev
+}
+
+fn taken<'s, 'a>(
+    dev: &mut Device<'s, 'a>,
+    storage: &'s Storage<TestPlatform>,
+    (name, len): (u8, usize),
+) -> WritableFill<'s, 'a, TestPlatform> {
+    let mut fill = reserve(storage, &key(name), 0, len).unwrap();
+    let payload = bytes(len, u64::from(name));
+    assert_eq!(
+        fill.receive(&mut dev.volume, &payload, &mut ample_io()),
+        Ok(len)
+    );
+    fill
+}
+
+fn again<'s, 'a>(
+    dev: &mut Device<'s, 'a>,
+    fill: &mut WritableFill<'s, 'a, TestPlatform>,
+) -> Result<usize, ReceiveError> {
+    fill.receive(&mut dev.volume, &[], &mut ample_io())
+}
+
+fn ends_one(dev: &mut Device<'_, '_>) {
+    let room = dev.volume.write_room();
+    dev.control.tick(1);
+    let _ = dev.volume.poll_storage(0, &mut Vec::with_capacity(16));
+    assert_eq!(
+        dev.volume.write_room(),
+        room + 1,
+        "premise: one write ended"
+    );
+}
+
+#[test]
+fn a_record_of_two_commands_sends_none_into_one_place_and_both_into_two_its_later_part_first() {
+    let (storage, buffers) = (wide(8, 8), arena_with(4, 12));
+    let mut dev = bounded(&storage, &buffers, 2);
+    let small = taken(&mut dev, &storage, (1, SHORT));
+    assert!(!small.submit_refused());
+    let skip = dev.control.capture().events.len();
+    let mut pair = taken(&mut dev, &storage, (2, PAIR));
+    assert_eq!(
+        pair.progress(&dev.volume).len_units as usize,
+        SEGMENT / IO_UNIT + 1
+    );
+    assert_eq!(
+        (pair.submit_refused(), writes(&dev, skip)),
+        (true, vec![]),
+        "one place is free: neither command leaves"
+    );
+    assert_eq!(again(&mut dev, &mut pair), Err(ReceiveError::TableFull));
+    assert_eq!(writes(&dev, skip), []);
+    ends_one(&mut dev);
+    assert_eq!(again(&mut dev, &mut pair), Ok(0));
+    let sent = writes(&dev, skip);
+    let base = sent[1].0;
+    let sent: Vec<(u64, u64)> = sent
+        .iter()
+        .map(|&(start, len)| (start - base, len))
+        .collect();
+    assert_eq!(sent, [(SEGMENT as u64, TAIL as u64), (0, SEGMENT as u64)]);
+    settle(&mut dev.volume, &dev.control);
+    let lease = pair
+        .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+        .unwrap();
+    assert!(dev.read(&lease) == bytes(PAIR, 2));
+}
+
+#[test]
+fn small_fills_that_ask_ahead_of_a_waiting_record_of_two_commands_leave_it_the_first_two_places() {
+    let (storage, buffers) = (wide(8, 8), arena_with(4, 12));
+    let mut dev = bounded(&storage, &buffers, 3);
+    let out = [1, 2, 3].map(|name| taken(&mut dev, &storage, (name, SHORT)));
+    assert!(out.iter().all(|fill| !fill.submit_refused()));
+    let mut pair = taken(&mut dev, &storage, (4, PAIR));
+    let mut small = [5, 6, 7].map(|name| taken(&mut dev, &storage, (name, SHORT)));
+    let mut ended = 0;
+    loop {
+        for fill in &mut small {
+            assert_eq!(
+                again(&mut dev, fill),
+                Err(ReceiveError::TableFull),
+                "{ended} ended"
+            );
+        }
+        match again(&mut dev, &mut pair) {
+            Ok(0) => break,
+            other => assert_eq!(other, Err(ReceiveError::TableFull), "{ended} ended"),
+        }
+        ends_one(&mut dev);
+        ended += 1;
+    }
+    assert_eq!(
+        ended, 2,
+        "the record leaves at the second end of the three writes it found"
+    );
+    ends_one(&mut dev);
+    assert_eq!(
+        again(&mut dev, &mut small[0]),
+        Ok(0),
+        "the place behind it is a small fill's"
+    );
+}
+
+#[test]
+fn a_waiting_record_of_two_commands_that_ends_gives_its_places_back_and_one_refused_at_a_close_reads_it()
+ {
+    let (storage, buffers) = (wide(8, 8), arena_with(4, 12));
+    let mut dev = bounded(&storage, &buffers, 2);
+    let _out = taken(&mut dev, &storage, (1, SHORT));
+    let pair = taken(&mut dev, &storage, (2, PAIR));
+    let mut small = taken(&mut dev, &storage, (3, SHORT));
+    assert_eq!(again(&mut dev, &mut small), Err(ReceiveError::TableFull));
+    drop(pair);
+    assert_eq!(again(&mut dev, &mut small), Ok(0), "the one free place");
+
+    settle(&mut dev.volume, &dev.control);
+    let _out = taken(&mut dev, &storage, (4, SHORT));
+    let mut pair = taken(&mut dev, &storage, (5, PAIR));
+    storage.close();
+    assert_eq!(again(&mut dev, &mut pair), Err(ReceiveError::Closed));
+}
+
+#[test]
+fn a_volume_whose_writes_leave_one_at_a_time_sends_a_record_of_two_commands_in_two_places_of_one() {
+    let (storage, buffers) = (wide(8, 8), arena_with(4, 12));
+    let mut dev = bounded(&storage, &buffers, 1);
+    let mut pair = taken(&mut dev, &storage, (1, PAIR));
+    assert_eq!(writes(&dev, 0).len(), 1);
+    ends_one(&mut dev);
+    assert_eq!(again(&mut dev, &mut pair), Ok(0));
+    assert_eq!(writes(&dev, 0).len(), 2);
 }
