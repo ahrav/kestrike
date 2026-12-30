@@ -153,6 +153,7 @@ thread_local! {
     pub(crate) static MAINTENANCE_COUNT: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
     /// A nonzero `LONG_WRITE` is the long-write limit in bytes of each device `attach_granted` builds.
     pub(crate) static LONG_WRITE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    pub(crate) static TABLE: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
     pub(crate) static RECOVERY_ROOM: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
 }
 
@@ -721,7 +722,11 @@ pub(crate) fn attach_granted<'s, 'a>(
     (authority, clock): (crate::storage::ServingAuthority, Box<dyn PhysicalClock>),
     granted: u32,
 ) -> Result<(TestVolume<'s, 'a>, SimControl), super::volume::AttachError> {
-    let config = config(7, granted);
+    let depth = TABLE.get().unwrap_or(DEPTH);
+    let config = SimConfig {
+        queue_depth: u32::from(depth),
+        ..config(7, granted)
+    };
     let (disk, control) = sim_attached(config, std::rc::Rc::clone(store), facts(granted));
     if LONG_WRITE.get() > 0 {
         control.set_long_write(LONG_WRITE.get());
@@ -732,7 +737,7 @@ pub(crate) fn attach_granted<'s, 'a>(
         disk,
         clock,
         authority,
-        DEPTH,
+        depth,
         TICK,
         &mut EngineBudget::new(1 << 25),
     )
