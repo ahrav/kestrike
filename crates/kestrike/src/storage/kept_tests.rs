@@ -312,14 +312,14 @@ fn a_hit_whose_chunk_the_checking_thread_sums_answers_over_its_kept_bytes_and_re
         .check_hits_apart(1, &mut EngineBudget::new(1 << 24))
         .unwrap()
         .remove(0);
-    let payload = bytes(8_192, 31);
+    let payload = bytes(4_096, 31);
     let lease = published(&storage, &mut dev, &key(1), 0, &payload);
     let (status, answered, lens, jobs) = hit_apart(&mut dev, &mut taker, &lease);
     assert_eq!(status, ReadStatus::Complete);
     assert_eq!(
         (answered == payload, lens, jobs),
-        (true, vec![2 * UNIT], 2),
-        "two units from the device, and the sums of its two chunks from the checking thread"
+        (true, vec![UNIT], 1),
+        "one unit from the device, and the chunk's one sum from the checking thread"
     );
     let slot = lease.id().slot_index();
     let kept = storage.live_pool().unwrap().kept();
@@ -328,8 +328,8 @@ fn a_hit_whose_chunk_the_checking_thread_sums_answers_over_its_kept_bytes_and_re
     assert_eq!(status, ReadStatus::Complete);
     assert_eq!(
         (answered == payload, lens, jobs),
-        (true, vec![2 * UNIT, 2 * UNIT + 512], 4),
-        "the units ahead, then every unit once, each command's two chunks summed apart"
+        (true, vec![UNIT, UNIT + 512], 2),
+        "the unit ahead, then every unit once, each command's chunk summed apart"
     );
     let report = dev.volume.report();
     let counted = (report.kept_refused, report.chunk_mismatch, report.complete);

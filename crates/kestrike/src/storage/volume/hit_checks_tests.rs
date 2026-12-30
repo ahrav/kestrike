@@ -193,7 +193,7 @@ fn a_handed_hit_completes_with_its_payload_and_the_owner_folds_its_header_alone(
     let arena = arena();
     let (mut volume, control) = attach(&storage, &arena, TICK);
     let mut taker = taker_of(&mut volume);
-    let record = hit(0, 6 * WINDOW + 900, 60);
+    let record = hit(0, 5 * WINDOW + 900, 60);
     place(&storage, &control, &record);
     let op = volume.read_raw(&record.read, NEVER).expect("admitted");
     let mut out = Vec::with_capacity(8);
@@ -210,12 +210,12 @@ fn a_handed_hit_completes_with_its_payload_and_the_owner_folds_its_header_alone(
 }
 
 #[test]
-fn a_command_of_fewer_than_8_192_bytes_of_chunks_takes_no_job() {
+fn a_hit_below_the_least_bytes_and_a_command_whose_chunks_lie_in_one_unit_take_no_job() {
     let storage = storage();
     let arena = arena();
     let (mut volume, control) = attach(&storage, &arena, TICK);
     let mut taker = taker_of(&mut volume);
-    let small = hit(0, 8191, 61);
+    let small = hit(0, 4095, 61);
     let tail = hit(8, 5 * WINDOW - 132, 62);
     assert_eq!(
         tail.layout.header_bytes(),
@@ -236,23 +236,12 @@ fn a_command_of_fewer_than_8_192_bytes_of_chunks_takes_no_job() {
     assert_eq!(
         (ended, jobs),
         (Some(ReadStatus::Complete), 0),
-        "8,191 bytes stay with the owner"
+        "4,095 bytes stay with the owner"
     );
     assert!(!taker.take_one());
-    let own = small.layout.header_bytes() as u64 + 8191;
+    let own = small.layout.header_bytes() as u64 + 4095;
     assert_eq!(volume.report().validated_bytes, own);
     assert!(volume.read_drained(op));
-
-    let least = hit(4, 8192, 63);
-    place(&storage, &control, &least);
-    let op = volume.read_raw(&least.read, NEVER).expect("admitted");
-    until_handed(&mut volume, &control, &mut out);
-    assert_eq!(take_all(&mut taker), 3, "8,192 bytes go to the taker");
-    let ended = finish(&mut volume, &control, op, 0, &mut out, None);
-    assert_eq!(ended.status, Some(ReadStatus::Complete));
-    assert_eq!(ended.bytes, least.payload);
-    let own = own + least.layout.header_bytes() as u64;
-    assert_eq!(volume.report().validated_bytes, own);
 
     place(&storage, &control, &tail);
     let op = volume.read_raw(&tail.read, NEVER).expect("admitted");

@@ -286,14 +286,14 @@ fn a_hit_beside_an_upload_whose_verdicts_wait_goes_to_the_thread_that_owes_no_by
         }
         check_on(&mut scene, 2);
         scene.owner.track_put_validation();
-        let object = payload(8_192, 4402);
+        let object = payload(8_000, 4402);
         let (upload, count) = started(&mut scene, 1, &object);
         send_checked(&mut scene, upload, &object, 0..count);
         until(&mut scene, "the object publishes", |scene| {
             scene.owner.put_report().published == 1
         });
         assert_eq!(scene.fetch(NAME), object);
-        assert_eq!(scene.owner.hits_hashed_by_thread(), [8_192, 0]);
+        assert_eq!(scene.owner.hits_hashed_by_thread(), [8_000, 0]);
 
         scene.replies(PEER);
         let other = payload(45_000, 4403);
@@ -302,7 +302,7 @@ fn a_hit_beside_an_upload_whose_verdicts_wait_goes_to_the_thread_that_owes_no_by
         send(&mut scene, upload, &other, 0);
         scene.turns(8);
         assert_eq!(scene.fetch(NAME), object);
-        assert_eq!(scene.owner.hits_hashed_by_thread(), [8_192, 8_192]);
+        assert_eq!(scene.owner.hits_hashed_by_thread(), [8_000, 8_000]);
         drop(held);
     });
 }

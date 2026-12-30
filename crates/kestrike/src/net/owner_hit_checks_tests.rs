@@ -660,9 +660,9 @@ fn unauthenticated(scene: &Scene<'_, '_>) -> u64 {
 }
 
 #[test]
-fn a_fill_of_8_192_and_of_253_888_bytes_checked_on_a_named_cpu_s_thread_publishes_and_its_hit_through_that_thread_returns_its_bytes()
+fn a_fill_of_4_096_and_of_253_888_bytes_checked_on_a_named_cpu_s_thread_publishes_and_its_hit_through_that_thread_returns_its_bytes()
  {
-    for len in [8_192, 253_888] {
+    for len in [4_096, 253_888] {
         for ahead in [true, false] {
             fills_cross_on_the_checking_thread(len, ahead, false);
         }
@@ -672,7 +672,7 @@ fn a_fill_of_8_192_and_of_253_888_bytes_checked_on_a_named_cpu_s_thread_publishe
 #[test]
 fn a_wrong_tag_in_the_middle_fragment_of_a_fill_checked_on_the_thread_publishes_nothing_serves_no_hit_and_frees_its_place()
  {
-    for len in [8_192, 253_888] {
+    for len in [4_096, 253_888] {
         for ahead in [true, false] {
             fills_cross_on_the_checking_thread(len, ahead, true);
         }
