@@ -5167,6 +5167,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(
         "21 days of a media cache at 1,464 requests a second and nine days of a photo store.",
     );
+    page.states("one start can fill an instance type that passes 625,000,000 bytes a second to its volumes,");
     let unheld: Vec<u64> = numbers(&page.raw)
         .filter(|number| *number >= 100 && !page.held.contains(number))
         .collect();
