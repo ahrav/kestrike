@@ -359,7 +359,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OPublish",
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn publish<'s, 'a, C, P: Platform, D: Disk>(", "digest": "7b1a0a76b5d86440061cbfa4143a6f995c36bfa0a86b945e85e6cd6f41da8e27"},
-        {"path": "crates/kestrike/src/storage/publication.rs", "quote": "pub fn publish_keeping<D: Disk>(", "digest": "0c0b1ea177af3cd2fdda184474cf872db9667c7fe5e389f57fb60b3aca0ca383"},
+        {"path": "crates/kestrike/src/storage/publication.rs", "quote": "pub fn publish_keeping<D: Disk>(", "digest": "395d67b73493c57171c5b3f7499f08ac44ce9af642cf3f75c7c1b78f01593509"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "pub(super) fn check<P: Platform>(", "digest": "1ca164c032293b21f6d37ad36c86f94738a256d4eb613df53b958cf5126ab4b8"},
         {"path": "crates/kestrike/src/storage/publication.rs", "quote": "fn install<'s, P: Platform>(", "digest": "507266e475dff858357218468f2a2be05e175940d94cd71bb5b2c1ee7903a901"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn queue_reply(&mut self, reply: Reply)", "digest": "5077bad155795cfc03210ffc9af1363ed4f40347b97086a05c33a818cc4e84dd"},
@@ -445,7 +445,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "SPublish",
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "Some(Stage::Filling(Filling::Ready, fill)) if put.consumed == put.count() =>", "digest": "fd7ea6a9933db9044b7a47c54c7964cdb676130c281eee72ff860e7086d50afd"},
-        {"path": "crates/kestrike/src/storage/publication.rs", "quote": "pub fn publish_keeping<D: Disk>(", "digest": "0c0b1ea177af3cd2fdda184474cf872db9667c7fe5e389f57fb60b3aca0ca383"},
+        {"path": "crates/kestrike/src/storage/publication.rs", "quote": "pub fn publish_keeping<D: Disk>(", "digest": "395d67b73493c57171c5b3f7499f08ac44ce9af642cf3f75c7c1b78f01593509"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "pub(super) fn check<P: Platform>(", "digest": "1ca164c032293b21f6d37ad36c86f94738a256d4eb613df53b958cf5126ab4b8"},
         {"path": "crates/kestrike/src/storage/publication.rs", "quote": "fn install<'s, P: Platform>(", "digest": "507266e475dff858357218468f2a2be05e175940d94cd71bb5b2c1ee7903a901"}
       ],
@@ -859,7 +859,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Publication => \"root-or-admission-publication\","},
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Successor => \"first-successor-visibility\","},
-        {"path": "crates/kestrike/src/storage/publication.rs", "quote": "pub fn publish_keeping<D: Disk>(", "digest": "0c0b1ea177af3cd2fdda184474cf872db9667c7fe5e389f57fb60b3aca0ca383"},
+        {"path": "crates/kestrike/src/storage/publication.rs", "quote": "pub fn publish_keeping<D: Disk>(", "digest": "395d67b73493c57171c5b3f7499f08ac44ce9af642cf3f75c7c1b78f01593509"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "pub fn is_ready<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> bool", "digest": "30d64660d8954c403e57ff8259e40674296f943f39bc554f9601437dc8f59d87"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub fn is_ready(&self) -> bool", "digest": "9ee46ac73eab0e14b04ceb418128774793beaeb28a1f72e1035c89507ca941db"},
         {"path": "crates/kestrike/src/storage/publication.rs", "quote": "fn install<'s, P: Platform>(", "digest": "507266e475dff858357218468f2a2be05e175940d94cd71bb5b2c1ee7903a901"}
