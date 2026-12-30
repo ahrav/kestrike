@@ -7,7 +7,7 @@ use super::datagram::HEADER_LEN;
 use super::frame::{FLAGS_AT, Header, Kind, PUT_AHEAD, Status};
 use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::owner::{
-    DrainStage, DropReason, HAND_OVER_AT, HOLD_VERDICTS, MAINTAIN_PASS_PREPARES,
+    DrainStage, DropReason, HAND_OVER_AT, HOLD_VERDICTS, MAINTAIN_BODY_US, MAINTAIN_PASS_PREPARES,
     MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US, MAINTAIN_REST_US, OPENED_RUNS, OwnerConfig, Step,
     TURN_STEPS, VERDICTS_A_TURN,
 };
@@ -4222,4 +4222,340 @@ fn a_turn_behind_a_copied_fragment_s_verdict_leaves_the_verdicts_of_a_stream_aga
             "no copied fragment's verdict is out, so each turn that takes a fragment of the stream leaves the verdicts"
         );
     });
+}
+
+/// An owner of `config` with `threads` checking threads, on a volume whose retired allowance holds twice as many of the
+/// largest objects, of `fragments` fragments, as the owner admits PUTs.
+fn scene_granting(
+    config: OwnerConfig,
+    (fragments, threads): (usize, usize),
+    body: impl FnOnce(Scene<'_, '_>),
+) {
+    let shape = Shape {
+        units: 960,
+        slots: 16,
+    };
+    let largest = (fragments + 1) * FRAGMENT_LEN as usize;
+    let puts = config.put.puts;
+    let retiring = (u64::from(2 * puts), 1);
+    let fills = puts as usize + 2;
+    let storage = sequence_storage_retiring(largest, shape, (6, puts, fills), retiring);
+    scene_roomy_capped(storage, config, None, &PRINCIPALS, |mut scene| {
+        scene.owner.lend_ahead(true);
+        check_on(&mut scene, threads);
+        body(scene);
+    });
+}
+
+/// [`scene_granting`] whose window holds every fragment of the largest body.
+fn scene_of_whole_grants(threads: usize, body: impl FnOnce(Scene<'_, '_>)) {
+    scene_granting(THIRTY_TWO, (32, threads), body);
+}
+
+/// Runs a turn that reaches the maintenance stage, and one a microsecond later that answers the PREPARE of an upload
+/// of `object` with its PUT READY. Returns the upload and the time of that turn.
+fn readied_at(
+    scene: &mut Scene<'_, '_>,
+    (peer, at, name): (usize, u64, u8),
+    object: &[u8],
+) -> (Upload, u64) {
+    let serial = scene.begin(peer, at, name);
+    let called = scene.turn * 100 + DUE_US;
+    turn_at(scene, called);
+    assert_eq!(scene.owner.maintain_passed(), 0, "premise: a call");
+    let first = ready_turn(scene, (peer, at, name, serial), object.len(), called + 1);
+    let upload = Upload {
+        peer,
+        at,
+        serial,
+        name,
+        first,
+    };
+    (upload, called + 1)
+}
+
+/// One turn at `now_us` that answers the PREPARE of a longer body with a PUT READY. Returns the length of its first
+/// fragment.
+fn ready_turn(
+    scene: &mut Scene<'_, '_>,
+    (peer, at, name, serial): (usize, u64, u8, u64),
+    len: usize,
+    now_us: u64,
+) -> usize {
+    let shape = prepare(serial, len as u32, 60_000);
+    let header = scene.frame(peer, Kind::PutPrepare, at, name, shape);
+    scene.inject(peer, &header);
+    turn_at(scene, now_us);
+    let ready = scene.replies(peer).pop().expect("a reply");
+    assert_eq!(ready.kind, Kind::PutReady, "premise");
+    assert!(ready.count > 2, "premise: a longer body");
+    8192 - ready.offset as usize
+}
+
+/// The microseconds behind `from` at which a turn reached the maintenance stage, over turns of one microsecond up to
+/// `until`, each behind what `arrives` sends.
+fn stages(
+    scene: &mut Scene<'_, '_>,
+    (from, until): (u64, u64),
+    mut arrives: impl FnMut(&mut Scene<'_, '_>, u64),
+) -> Vec<u64> {
+    let mut reached = Vec::new();
+    for us in 1..=until {
+        arrives(scene, us);
+        turn_at(scene, from + us);
+        if scene.owner.maintain_passed() == 0 {
+            reached.push(us);
+        }
+    }
+    reached
+}
+
+/// The stage waits for a longer body until 32 us behind its own last turn, whether no fragment came or half of them,
+/// and every later turn reaches it. That turn is one microsecond ahead of the PUT READY. A form that waits for as long as
+/// the body does reaches it only every 32 us. Every turn reaches it on an owner with no checking thread, and beside a body
+/// of more than one window, which pauses for its acknowledgments.
+#[test]
+fn a_longer_body_that_stops_defers_the_maintenance_stage_for_32_us_from_its_ready() {
+    for (config, threads, sent, first) in [
+        (THIRTY_TWO, 1, 0, 31),
+        (THIRTY_TWO, 1, 16, 31),
+        (THIRTY_TWO, 0, 0, 1),
+        (SIXTEEN, 1, 0, 1),
+    ] {
+        let window = config.put.window;
+        scene_granting(config, (32, threads), |mut scene| {
+            let object = payload(253_888, 4601);
+            let (upload, from) = readied_at(&mut scene, (OTHER, request(1, 1), 5), &object);
+            inject(&mut scene, upload, &object, 0..sent);
+            let reached = stages(&mut scene, (from, 40), |_, _| {});
+            let late: Vec<u64> = (first..=40).collect();
+            assert_eq!(
+                reached, late,
+                "{threads} threads, a window of {window}, {sent} fragments came"
+            );
+        });
+    }
+}
+
+/// Four fragments a turn: the stage waits until the turn that sends the body's last write command, which is the
+/// eighth. A form with the bound of four turns alone reaches it in the fourth.
+#[test]
+fn a_longer_body_defers_the_maintenance_stage_to_the_turn_of_its_last_write_command() {
+    scene_of_whole_grants(1, |mut scene| {
+        let object = payload(253_888, 4602);
+        let (upload, from) = readied_at(&mut scene, (OTHER, request(1, 1), 5), &object);
+        let mut writes = vec![written(&scene)];
+        let mut last = 0;
+        let reached = stages(&mut scene, (from, 10), |scene, us| {
+            writes.push(written(scene));
+            let next = 4 * us as u32;
+            if next <= 32 {
+                inject(scene, upload, &object, next - 4..next);
+            }
+        });
+        for turn in 1..writes.len() - 1 {
+            if writes[turn + 1] > writes[turn] {
+                last = turn;
+            }
+        }
+        assert_eq!(last, 8, "premise: {writes:?}");
+        assert_eq!(reached, [8, 9, 10]);
+    });
+}
+
+/// Longer bodies that follow one another with no pause defer the stage to 32 us behind its last turn, and so does the
+/// newest one again. A form that counts from the newest PUT READY alone reaches it first at 72 us.
+#[test]
+fn longer_bodies_with_no_pause_between_them_defer_the_maintenance_stage_for_32_us_each_time() {
+    scene_of_whole_grants(1, |mut scene| {
+        let object = payload(20_000, 4603);
+        let later = [(OTHER, request(0, 1), 6), (PEER, request(1, 1), 7)]
+            .map(|(peer, at, name)| (peer, at, name, scene.begin(peer, at, name)));
+        let (_, from) = readied_at(&mut scene, (OTHER, request(1, 1), 5), &object);
+        let mut reached = Vec::new();
+        for us in 1..=80 {
+            match us {
+                20 => drop(ready_turn(&mut scene, later[0], object.len(), from + us)),
+                40 => drop(ready_turn(&mut scene, later[1], object.len(), from + us)),
+                _ => turn_at(&mut scene, from + us),
+            }
+            if scene.owner.maintain_passed() == 0 {
+                reached.push(us);
+            }
+        }
+        // The stage's last turn is one microsecond ahead of `from`.
+        assert_eq!(reached[..2], [31, 63], "{reached:?}");
+    });
+}
+
+/// Beside a longer body that waits for its fragments, the turn whose PREPARE claims a second largest record reaches
+/// the maintenance stage, and so does the turn whose PREPARE is the eighth behind the last call. A form without the
+/// two limits reaches it at 32 us.
+#[test]
+fn a_second_largest_record_or_an_eighth_prepare_ends_the_deferral_of_a_longer_body_in_its_turn() {
+    for (second, reached_at) in [(253_888, 5), (900, 7)] {
+        scene_of_whole_grants(1, |mut scene| {
+            let object = payload(253_888, 4604);
+            let at = request(1, 1);
+            let serial = scene.begin(PEER, at, 6);
+            let (_, from) = readied_at(&mut scene, (OTHER, request(1, 1), 5), &object);
+            let reached = stages(&mut scene, (from, 10), |scene, us| {
+                if second == 900 || us == 5 {
+                    let shape = prepare(serial, second, 60_000);
+                    let header = scene.frame(PEER, Kind::PutPrepare, at, 6, shape);
+                    scene.inject(PEER, &header);
+                }
+            });
+            assert_eq!(reached.first(), Some(&reached_at), "{second}: {reached:?}");
+        });
+    }
+}
+
+/// A largest body whose first two fragments came with its PREPARE, ahead of the grant, defers the stage as one that a
+/// PUT READY asked for its fragments does. A form that follows only the second reaches the stage in every turn.
+#[test]
+fn a_longer_body_with_fragments_ahead_of_its_grant_defers_the_maintenance_stage_for_32_us() {
+    let config = OwnerConfig {
+        put: PutConfig {
+            ahead: 1,
+            ahead_large: 2,
+            ..THIRTY_TWO.put
+        },
+        ..THIRTY_TWO
+    };
+    scene_granting(config, (32, 1), |mut scene| {
+        let (object, at) = (payload(253_888, 4605), request(1, 1));
+        let from = scene.turn * 100 + DUE_US;
+        turn_at(&mut scene, from - 1);
+        assert_eq!(scene.owner.maintain_passed(), 0, "premise: a call");
+        let upload = Upload {
+            peer: OTHER,
+            at,
+            serial: 0,
+            name: 5,
+            first: 7_956,
+        };
+        let begin = scene.frame(OTHER, Kind::PutBegin, at, 5, |_| {});
+        let lengths = scene.frame(OTHER, Kind::PutPrepare, at, 5, |header| {
+            prepare(0, object.len() as u32, 60_000)(header);
+            (header.flags, header.grant) = (PUT_AHEAD, 2);
+            (header.count, header.offset) = (32, 8_192 - upload.first as u64);
+        });
+        scene.inject(OTHER, &begin);
+        scene.inject(OTHER, &lengths);
+        for index in 0..2 {
+            let (data, body) = piece(&mut scene, upload, &object, index);
+            let flags = PUT_AHEAD;
+            scene.inject_edited(OTHER, &Header { flags, ..data }, &body, |_| {});
+        }
+        turn_at(&mut scene, from);
+        let ready = scene.replies(OTHER)[0];
+        assert_eq!((ready.kind, ready.flags), (Kind::PutReady, PUT_AHEAD));
+        let reached = stages(&mut scene, (from, 40), |_, _| {});
+        assert_eq!(reached, Vec::from_iter(31..=40));
+    });
+}
+
+/// Two clients send BEGINs, PREPAREs of four lengths, fragments, CANCELs and GETs at random, in turns of one microsecond.
+/// No two turns that reach the maintenance stage lie more than 32 us apart. A form that counts from a body's PUT READY
+/// alone lets them lie further apart.
+#[test]
+fn whatever_two_clients_send_the_maintenance_stage_is_reached_every_32_us() {
+    #[derive(Clone, Copy)]
+    enum At {
+        Vacant,
+        Begun,
+        Asked(u64),
+        Ready(Upload, u32, u32),
+    }
+    let lens = [900, 12_000, 20_000, 253_888];
+    let bodies = lens.map(|len| payload(len, 4606));
+    let mut longest = 0;
+    for seed in 0..12 {
+        scene_of_whole_grants(1, |mut scene| {
+            let mut draw = SplitMix64::new(seed);
+            let mut slots = [(OTHER, 0), (OTHER, 1), (PEER, 0), (PEER, 1)]
+                .map(|(peer, slot)| (peer, slot, 1_u64, At::Vacant, 0));
+            let mut now = scene.turn * 100 + DUE_US;
+            turn_at(&mut scene, now);
+            let mut reached = now;
+            for _ in 0..3_000 {
+                for (index, (peer, slot, generation, at, body)) in slots.iter_mut().enumerate() {
+                    let (named, name) = (request(*slot, *generation), 20 + index as u8);
+                    let chance = draw.next_u64() % 16;
+                    match *at {
+                        At::Vacant if chance < 2 => {
+                            *body = (draw.next_u64() % 4) as usize;
+                            let begin = scene.frame(*peer, Kind::PutBegin, named, name, |_| {});
+                            scene.inject(*peer, &begin);
+                            *at = At::Begun;
+                        }
+                        At::Asked(serial) if chance < 4 => {
+                            let shape = prepare(serial, lens[*body] as u32, 60_000);
+                            let asked = scene.frame(*peer, Kind::PutPrepare, named, name, shape);
+                            scene.inject(*peer, &asked);
+                        }
+                        At::Ready(upload, count, sent) => {
+                            let more = (sent + (draw.next_u64() % 4) as u32).min(count);
+                            inject(&mut scene, upload, &bodies[*body], sent..more);
+                            *at = At::Ready(upload, count, more);
+                            if draw.next_u64().is_multiple_of(64) {
+                                let end = cancel(upload.serial);
+                                let end = scene.frame(*peer, Kind::PutCancel, named, name, end);
+                                scene.inject(*peer, &end);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if draw.next_u64().is_multiple_of(4) {
+                    let get = scene.get(PEER, request(2, now), 9);
+                    scene.inject(PEER, &get);
+                }
+                now += 1;
+                turn_at(&mut scene, now);
+                checked(&scene);
+                if scene.owner.maintain_passed() == 0 {
+                    longest = longest.max(now - reached);
+                    reached = now;
+                }
+                for peer in [OTHER, PEER] {
+                    for reply in scene.replies(peer) {
+                        let of = slots.iter_mut().enumerate().find(
+                            |(_, (at_peer, slot, generation, ..))| {
+                                *at_peer == peer && reply.request == request(*slot, *generation)
+                            },
+                        );
+                        let Some((index, (_, slot, generation, at, _))) = of else {
+                            continue;
+                        };
+                        match reply.kind {
+                            Kind::PutAuthority => *at = At::Asked(reply.allocation),
+                            Kind::PutReady if !matches!(at, At::Ready(..)) => {
+                                let upload = Upload {
+                                    peer,
+                                    at: request(*slot, *generation),
+                                    serial: reply.allocation,
+                                    name: 20 + index as u8,
+                                    first: 8_192 - reply.offset as usize,
+                                };
+                                *at = At::Ready(upload, reply.count, 0);
+                            }
+                            Kind::PutResult | Kind::PutError => {
+                                *generation += 1;
+                                *at = At::Vacant;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            assert!(
+                scene.owner.put_report().published > 20,
+                "premise, seed {seed}"
+            );
+        });
+    }
+    assert!(longest > MAINTAIN_PASS_US, "premise: {longest} us at most");
+    assert!(longest <= MAINTAIN_BODY_US, "{longest} us");
 }

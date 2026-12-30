@@ -596,17 +596,20 @@ pub struct RetainedCensus {
     pub packets: u32,
 }
 
-/// Microseconds of turn time the maintenance stage rests after the storage reported no more work. Ahead of that time a released PUT, a PUT admitted as a run waiter under the cap, a wake pass in which a parked GET leaves, a successful publication or invalidation the owner forwards, a replay that reaches `Live` and a resume that reopens admission end the rest. Changes the owner does not forward wait out the rest: an expiry, a fill attempt dropped outside the owner, a mark a lease drop parked, a reservation that leaves the volume short, and a placement that splits a free run into fewer whole charges each meet the next call by at most the rest, a deferral of [`MAINTAIN_PASS_TURNS`] turns or, on a full volume, of [`MAINTAIN_PASS_US`] microseconds, and the calls its stage needs to reach it. Lookups refuse an object from its deadline on. An expired object keeps its slot, its units and its index entry until a call's sweep reads the volume short or owes the index a pass.
+/// Microseconds of turn time the maintenance stage rests after the storage reported no more work. Ahead of that time a released PUT, a PUT admitted as a run waiter under the cap, a wake pass in which a parked GET leaves, a successful publication or invalidation the owner forwards, a replay that reaches `Live` and a resume that reopens admission end the rest. Changes the owner does not forward wait out the rest: an expiry, a fill attempt dropped outside the owner, a mark a lease drop parked, a reservation that leaves the volume short, and a placement that splits a free run into fewer whole charges each meet the next call by at most the rest, a deferral of [`MAINTAIN_PASS_TURNS`] turns, on a full volume of [`MAINTAIN_PASS_US`] microseconds or beside a longer body of [`MAINTAIN_BODY_US`], and the calls its stage needs to reach it. Lookups refuse an object from its deadline on. An expired object keeps its slot, its units and its index entry until a call's sweep reads the volume short or owes the index a pass.
 pub(crate) const MAINTAIN_REST_US: u64 = 1_000;
 
 /// An ended fill's publication, a PUT BEGIN or a fragment of a longer body can defer maintenance for at most this many consecutive turns, and such a fragment the checking threads' verdicts for at most as many.
 pub(crate) const MAINTAIN_PASS_TURNS: u32 = 4;
 
 /// A claimed fragment defers maintenance and the checking threads' verdicts only when its body has more than `SHORT_FRAGMENTS` fragments.
-const SHORT_FRAGMENTS: u32 = 2;
+pub(super) const SHORT_FRAGMENTS: u32 = 2;
 
 /// An ended fill's publication, a PUT BEGIN or a volume at its marks can defer maintenance only if fewer than this many microseconds of turn time have elapsed since the last turn that reached the stage.
 pub(crate) const MAINTAIN_PASS_US: u64 = 15;
+
+/// A longer body defers maintenance from its PUT READY to its last write command, for at most this many microseconds, and never this many behind the stage's last turn: one for each fragment of the largest body.
+pub(crate) const MAINTAIN_BODY_US: u64 = 32;
 
 /// A volume at its marks defers maintenance only while fewer than this many PUT PREPAREs came since the last turn that reached the stage. A full volume lacks one slot and its units behind each fill, so without the deferral every turn calls for the one victim.
 pub(crate) const MAINTAIN_PASS_PREPARES: u32 = 8;
@@ -3821,10 +3824,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         waits
     }
 
+    fn body_unsent(&mut self) -> Option<u64> {
+        self.put.body_unsent(&self.requests, &self.volume)
+    }
+
     fn maintenance_waits(&mut self, now_us: u64) -> bool {
-        // A turn that took nothing over a volume that is not full asks no further term.
+        // A turn that took nothing over a volume that is not full, beside no longer body, asks no further term.
         let took = self.turn_ended || self.turn_begun || self.turn_fragment;
-        let waits = (took || self.maintain_full) && self.passes_maintenance(now_us);
+        let waits = (took || self.maintain_full || self.put.follows_body())
+            && self.passes_maintenance(now_us);
         if waits {
             self.maintain_passed += 1;
         } else {
@@ -3846,7 +3854,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let behind = self.units_short.saturating_add(self.put.taken_units());
         let fragment = self.leaves_for_fragments() && behind <= self.largest_units;
         let few = (ends || fragment) && self.maintain_passed < MAINTAIN_PASS_TURNS;
-        (few || (self.full_passes() && recent)) && !self.put.waits_for_run()
+        let body = self.checks.threads() > 0
+            && behind <= self.largest_units
+            && self.maintain_prepares < MAINTAIN_PASS_PREPARES
+            && now_us.saturating_sub(self.maintained_us) < MAINTAIN_BODY_US
+            && (self.body_unsent())
+                .is_some_and(|ready_us| now_us.saturating_sub(ready_us) < MAINTAIN_BODY_US);
+        (few || body || (self.full_passes() && recent)) && !self.put.waits_for_run()
     }
 
     /// Whether the volume of `domain` holds free what its uploads can claim before the next maintenance call, and as much of the retired allowance (`FloorTerms::claimed_in_passes`). A slot mark as small as its floor does not.
@@ -3864,7 +3878,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     /// Whether a full volume lets this turn pass: it has no room above its marks ([`Self::room`]) and stands above their line ([`OwnerConfig::need`]), its last call left it nothing else to work for ([`MaintainReport::lets_turns_pass`](crate::storage::MaintainReport::lets_turns_pass)), and fewer than [`MAINTAIN_PASS_PREPARES`] PREPAREs came behind that call. The marks hold the volume's room meanwhile.
     ///
-    /// The next look is [`maintenance_waits`](Self::maintenance_waits) itself, which every turn makes: the turn of the last of those PREPAREs calls, and so does the first turn [`MAINTAIN_PASS_US`] past the last call, whatever it holds. An INVALIDATE, a local publication, a parked GET that left its fill, an upload that ended unpublished, a drain, a withdrawal and a reopened admission each end the passes in their own turn.
+    /// The next look is [`maintenance_waits`](Self::maintenance_waits) itself, which every turn makes: the turn of the last of those PREPAREs calls, and so does the first turn [`MAINTAIN_PASS_US`] past the last call, unless a longer body defers it ([`MAINTAIN_BODY_US`]). An INVALIDATE, a local publication, a parked GET that left its fill, an upload that ended unpublished, a drain, a withdrawal and a reopened admission each end the passes in their own turn.
     fn full_passes(&self) -> bool {
         self.maintain_full && self.maintain_prepares < MAINTAIN_PASS_PREPARES
     }
