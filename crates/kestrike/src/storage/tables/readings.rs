@@ -29,14 +29,14 @@ pub(crate) const PARTS: usize = SAMPLED + 1;
 pub(crate) struct ByReading {
     /// The sampled readings, ascending: part `k` holds the readings above the `k - 1`th up to the `k`th.
     bounds: [u64; SAMPLED],
-    sampled: usize,
+    sampled: u32,
     /// The insertion clock ahead of the load's first install, and the members that the load installs.
     before: u64,
     members: u64,
     /// The newest member linked in each part, or [`POLICY_NONE`].
     newest: [u32; PARTS],
     /// The parts, from the oldest on, that [`Tables::order_parts`](super::Tables::order_parts) ordered.
-    placed: usize,
+    placed: u32,
 }
 
 impl ByReading {
@@ -66,17 +66,17 @@ impl ByReading {
             *bound = reading;
             self.sampled += 1;
         }
-        self.bounds[..self.sampled].sort_unstable();
+        self.bounds[..self.sampled as usize].sort_unstable();
     }
 
     pub(super) fn parts(&self) -> usize {
-        self.sampled + 1
+        self.sampled as usize + 1
     }
 
     /// The part of `reading`, the oldest at zero.
     #[inline(always)]
     pub(super) fn part(&self, reading: u64) -> usize {
-        self.bounds[..self.sampled].partition_point(|&bound| bound < reading)
+        self.bounds[..self.sampled as usize].partition_point(|&bound| bound < reading)
     }
 
     /// The insertion step of the members of `part`, in `before + 1..=before + members`.
@@ -101,9 +101,10 @@ impl ByReading {
         let span = (run as u64 * parts as u64 / self.members.max(1)) as usize;
         let span = span.max(1).next_multiple_of(beside);
         let mut taken = Vec::new();
-        while taken.is_empty() && self.placed < parts {
-            let end = parts.min(self.placed + span);
-            for number in self.placed..end {
+        while taken.is_empty() && (self.placed as usize) < parts {
+            let from = self.placed as usize;
+            let end = parts.min(from + span);
+            for number in from..end {
                 if self.newest[number] != POLICY_NONE {
                     taken.push(Part {
                         number,
@@ -112,14 +113,14 @@ impl ByReading {
                     });
                 }
             }
-            self.placed = end;
+            self.placed = end as u32;
         }
         taken
     }
 
     /// Whether every part that holds a member was taken.
     pub(super) fn placed(&self) -> bool {
-        newest_of(&self.newest[self.placed..]) == POLICY_NONE
+        newest_of(&self.newest[self.placed as usize..]) == POLICY_NONE
     }
 
     /// `newest` leads `part` from here on.
