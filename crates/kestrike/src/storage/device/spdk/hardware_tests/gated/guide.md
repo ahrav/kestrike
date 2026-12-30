@@ -650,12 +650,14 @@ The line is the signal for a power cut, so the command syncs the state directory
 prints only behind a sync that succeeded: the owner takes its pending mark away and then syncs the directory,
 and a cut between the two could bring the mark back. The line says that a confirmed record of the held write
 stands on stable storage and that the owner had not ended when the command looked: the `start` reads its unit
-as active in the units' listing, and the `fill` looks once at the end of its own connection to the owner,
+as active in the units' listing and then reads, in the environment of the unit of that name, the state
+directory the start locks, and the `fill` looks once at the end of its own connection to the owner,
 ahead of its line. The line says nothing of the owner behind that look, so it does not say that the owner
 lives when the line is read. The owner parks behind its own sync, so the line can come shortly ahead of the
 park.
 Under `activation-write` and `root-slot-write` the start of the cycle's first tenure prints it, with no open
-record, beside a row of the units' listing that shows its unit as active: `start` sends that unit no stop,
+record, beside a row of the units' listing that shows its unit as active and that unit's environment
+stating the state directory the start locks: `start` sends that unit no stop,
 releases nothing of the device, drops the lifecycle lock and exits 3. Exit 0 is an open that stands, which
 this is not. That start need not be the first of the cycle: it is the start that finds no writes record and
 no start that entered a tenure, by the tenure records and the records that an owner alone writes, so it can

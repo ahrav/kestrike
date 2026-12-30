@@ -3901,7 +3901,7 @@ fn the_units_of_systemd_read_a_unit_s_launch_from_the_environment_systemctl_show
 /// count of the clock's readings.
 fn held_wait(
     at: (&Path, &super::inputs::Base),
-    units: &mut Fake,
+    units: &mut dyn Units,
     held: Result<Hold<&'static str>, String>,
     readings: &[u64],
 ) -> (Result<Awaited<&'static str>, String>, usize) {
@@ -4008,6 +4008,88 @@ fn the_start_wait_takes_a_standing_hold_only_beside_a_row_that_names_its_unit_an
         "the hold's error"
     );
     assert_eq!(units.listings, 0, "the hold is read ahead of the listing");
+}
+
+#[test]
+fn the_start_wait_takes_a_standing_hold_only_beside_a_unit_launched_over_its_own_state_directory() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let unlaunched = base(dir);
+    let launch = super::inputs::Launch {
+        id: "0123456789abcdef0123456789abcdef".to_owned(),
+        state: STATE,
+    };
+    let launched = super::inputs::Base {
+        launch: Some(launch),
+        ..unlaunched.clone()
+    };
+    let own = unit_name(&launched, 1);
+    let word = "activation-write";
+    let standing = || Ok(Hold::Standing(word));
+    let late = || Err("the open record did not stand inside the limit".to_owned());
+    let (here, elsewhere) = (launched_at(STATE), launched_at((64_768, 78)));
+    let (list, read) = ("list".to_owned(), format!("read {own}"));
+    let at = (dir, &launched);
+
+    let mut units = Scripted::of(&[&[&own]], &[(&own, here.as_str())]);
+    let taken = held_wait(at, &mut units, standing(), &[8]);
+    assert_eq!(
+        taken,
+        (Ok(Awaited::Hold(word)), 1),
+        "a unit launched over the start's state directory"
+    );
+    assert_eq!(
+        *units.log.borrow(),
+        [list.clone(), read],
+        "one read of the environment, behind the listing"
+    );
+
+    let twice = [(&own, elsewhere.as_str()), (&own, elsewhere.as_str())];
+    let mut units = Scripted::of(&[&[&own], &[&own]], &twice);
+    let polled = held_wait(at, &mut units, standing(), &[1, 2, 3, 9]);
+    assert_eq!(
+        polled,
+        (late(), 4),
+        "a unit of the start's name launched over another state directory"
+    );
+    assert!(units.launches.is_empty(), "one read at each poll");
+
+    let prefix = super::units::prefix(&launched);
+    let malformed = live_units(&format!("{own}.service weird active"), &prefix);
+    let active =
+        |row: &&Live| row.named && row.unit == own && row.state.as_deref() == Some("active");
+    assert_eq!(
+        (malformed.iter().filter(active).count(), malformed.len()),
+        (1, 1),
+        "premise: a row with an unknown load word reads as the start's unit in state active"
+    );
+    let mut units = Scripted::of(&[], &twice);
+    units.listings = [Ok(malformed.clone()), Ok(malformed)].into();
+    let polled = held_wait(at, &mut units, standing(), &[1, 2, 3, 9]);
+    assert_eq!(
+        polled,
+        (late(), 4),
+        "a row with an unknown load word beside an environment that states another state directory"
+    );
+
+    let first_fails = [(&own, UNSTATED), (&own, here.as_str())];
+    let mut units = Scripted::of(&[&[&own], &[&own]], &first_fails);
+    let taken = held_wait(at, &mut units, standing(), &[1, 2, 8]);
+    assert_eq!(
+        taken,
+        (Ok(Awaited::Hold(word)), 3),
+        "a read that fails keeps the wait polling, and the next poll reads again"
+    );
+    assert!(units.launches.is_empty(), "both reads were asked");
+
+    let mut units = Scripted::of(&[&[&own]], &[]);
+    let taken = held_wait((dir, &unlaunched), &mut units, standing(), &[8]);
+    assert_eq!(taken, (Ok(Awaited::Hold(word)), 1), "a base with no launch");
+    assert_eq!(
+        *units.log.borrow(),
+        [list],
+        "a base with no launch asks no read"
+    );
 }
 
 /// Under an armed hold an accepted open is a miss. Beside its ready record the wait fails at once; with none beside

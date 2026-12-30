@@ -19410,9 +19410,8 @@ impl super::units::Runner for Parked<'_> {
     }
 }
 
-/// A start whose owner stands parked at the hold its words armed exits 3 with its unit left as it is: `launched`
-/// sends no stop, asks for no proof of the unit and releases nothing, holds the lifecycle lock at each call of
-/// its units, and has dropped it when it returns, so the next command of the cycle takes it.
+/// When the owner stands at its hold, `launched` exits with status 3 and leaves the unit unchanged.
+/// `launched` holds the lifecycle lock during every recorded unit call and releases the lock before returning.
 #[test]
 fn a_launch_whose_owner_stands_at_its_hold_exits_3_with_no_stop_and_no_release_and_frees_the_lifecycle_lock()
  {
@@ -19459,7 +19458,7 @@ fn a_launch_whose_owner_stands_at_its_hold_exits_3_with_no_stop_and_no_release_a
     assert_eq!(units.ran.len(), 1, "one submission");
     assert_eq!(units.stopped, Vec::<String>::new(), "no stop");
     let calls: Vec<&str> = units.held.iter().map(|(call, _)| *call).collect();
-    assert!(!calls.contains(&"shows"), "no proof of the unit: {calls:?}");
+    assert!(!calls.contains(&"shows"), "no `shows` call: {calls:?}");
     assert!(
         calls.contains(&"active") && calls.contains(&"run"),
         "{calls:?}"

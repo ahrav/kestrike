@@ -914,7 +914,7 @@ pub(crate) enum Awaited<W> {
     /// The start's open record and its line, or `None` where the unit ended and left no open record.
     Open(Option<(Opening, String)>),
     /// The confirmed record of the hold of this word stood with no open record, and the listing showed the
-    /// start's unit as active.
+    /// start's unit as active. That unit's environment stated the state directory of the start's launch.
     Hold(W),
 }
 
@@ -950,6 +950,13 @@ pub(crate) fn awaited(
 /// show that the owner still runs behind it. A record that a poll read
 /// counts only where the clock reading behind it is below `limit_us`.
 ///
+/// When the listing names the start's active unit and the hold is standing, `awaited_by` reads the unit's
+/// environment with [`Units::launched_over`] under `limit_us`. It takes the hold only if the environment states
+/// the device and inode of the launch's state directory. If the read fails, or the environment states another
+/// directory, `awaited_by` continues polling. `launched` in `cell/commands.rs` sets `launch: Some(launch)` in
+/// every start's base. Only a test constructs a base with `launch: None`; `awaited_by` takes the standing hold
+/// directly for that base.
+///
 /// # Errors
 ///
 /// `awaited_by` returns the error of `hold`, a record or listing error before it reads the clock. Where `hold`
@@ -984,7 +991,13 @@ pub(crate) fn awaited_by<W>(
             };
             let parked = live.iter().any(parks);
             match held {
-                Hold::Standing(word) if parked && opening(dir, ordinal, base)?.is_none() => {
+                Hold::Standing(word)
+                    if parked
+                        && opening(dir, ordinal, base)?.is_none()
+                        && (base.launch.as_ref()).is_none_or(|launch| {
+                            units.launched_over(&unit, launch.state, limit_us).is_ok()
+                        }) =>
+                {
                     Some(Awaited::Hold(word))
                 }
                 _ if live.iter().any(|live| live.may_be(&unit)) => None,
