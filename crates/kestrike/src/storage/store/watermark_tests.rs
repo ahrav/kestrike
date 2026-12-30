@@ -1410,7 +1410,8 @@ fn a_rename_over_the_path_behind_an_in_place_raise_s_sync_refuses_the_raise() {
 /// An in-place raise reads its open file's length ahead of its slot write and again behind its sync, each time
 /// behind its look at the path, and the first time behind its count of the file's hard links. A file of another
 /// length ahead of the raise is refused with nothing written, and the `WRITTEN` hook changes the length behind
-/// the slot write. Both answer a bare `InvalidData`; a file renamed aside as well answers `NotFound`, and one
+/// the slot write. Both answer `InvalidData` and carry which of the two looks met the length; a file renamed aside
+/// as well answers `NotFound`, and one
 /// with a second hard link ahead of the raise answers that link's refusal. The read behind the sync refuses a
 /// raise that brings a new mark as it refuses a raise of a mark the file holds. A file cut to nothing is
 /// refused at both reads; at that length it equals the image of either version, and its row reads the first.
@@ -1419,7 +1420,7 @@ fn a_rename_over_the_path_behind_an_in_place_raise_s_sync_refuses_the_raise() {
 fn a_change_of_the_file_s_length_ahead_of_an_in_place_raise_or_behind_its_sync_refuses_the_raise() {
     use std::io::ErrorKind::{InvalidData, NotFound};
 
-    use super::watermark::WRITTEN;
+    use super::watermark::{Resized, WRITTEN};
 
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-raise-length", 0o700);
     let (path, aside) = (directory.join("mark"), directory.join("aside"));
@@ -1429,23 +1430,24 @@ fn a_change_of_the_file_s_length_ahead_of_an_in_place_raise_or_behind_its_sync_r
         image.resize(length, 0);
         image
     };
-    let invalid = || Err((InvalidData, "invalid data".to_owned()));
-    let linked = || Err((InvalidData, LINKED.to_owned()));
+    let ahead = || Err((InvalidData, Ok(Resized::Ahead)));
+    let behind = || Err((InvalidData, Ok(Resized::Behind)));
+    let linked = || Err((InvalidData, Err(LINKED.to_owned())));
     let lost = || {
         let text = "No such file or directory (os error 2)";
-        Err((NotFound, text.to_owned()))
+        Err((NotFound, Err(text.to_owned())))
     };
     let rows = [
-        ("ahead", 8_319, invalid(), Some(1)),
-        ("ahead", 8_321, invalid(), Some(1)),
-        ("ahead", 0, invalid(), Some(1)),
+        ("ahead", 8_319, ahead(), Some(1)),
+        ("ahead", 8_321, ahead(), Some(1)),
+        ("ahead", 0, ahead(), Some(1)),
         ("ahead, linked", 8_319, linked(), Some(1)),
         ("ahead, renamed", 8_319, lost(), Some(1)),
-        ("behind", 8_319, invalid(), Some(2)),
-        ("behind", 8_321, invalid(), Some(2)),
-        ("behind", 8_448, invalid(), Some(2)),
-        ("behind", 0, invalid(), Some(1)),
-        ("behind, a new mark", 8_319, invalid(), Some(2)),
+        ("behind", 8_319, behind(), Some(2)),
+        ("behind", 8_321, behind(), Some(2)),
+        ("behind", 8_448, behind(), Some(2)),
+        ("behind", 0, behind(), Some(1)),
+        ("behind, a new mark", 8_319, behind(), Some(2)),
         ("behind, renamed", 8_319, lost(), Some(2)),
     ];
     let mut seen = Vec::new();
@@ -1481,7 +1483,11 @@ fn a_change_of_the_file_s_length_ahead_of_an_in_place_raise_or_behind_its_sync_r
             WRITTEN.take().is_none(),
             "{case}, {length}: premise: the raise reached its sync"
         );
-        let raise = raise.map_err(|error| (error.kind(), error.to_string()));
+        let raise = raise.map_err(|error| {
+            let look = error.get_ref().and_then(|cause| cause.downcast_ref());
+            let look = look.copied().ok_or_else(|| error.to_string());
+            (error.kind(), look)
+        });
         let left = if case.ends_with("renamed") {
             &aside
         } else {
@@ -1507,7 +1513,8 @@ fn a_change_of_the_file_s_length_ahead_of_an_in_place_raise_or_behind_its_sync_r
     std::fs::remove_dir_all(&directory).unwrap();
     assert_eq!(
         seen, rows,
-        "each case and length: the raise with its error's text, and the mark's version in the file the raise left, \
+        "each case and length: the raise with its error's kind and its look at the length, or another error's text, \
+         and the mark's version in the file the raise left, \
          1 for a file cut to nothing, `None` where its length or another byte differs"
     );
 }

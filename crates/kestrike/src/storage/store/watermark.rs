@@ -1371,7 +1371,8 @@ impl FileLog {
     /// file, as after another writer removed it, renamed it aside or renamed a file over it, whether or not the
     /// written file keeps a link under another name: a later load of the path reads none of this write.
     /// `InvalidData`, with the slots written, when the path names the written file and the file's length behind the
-    /// sync is not its table's. Each read of the length is one look at the length alone: a file cut and lengthened
+    /// sync is not its table's. A refusal of the length carries [`Resized`], which tells the two reads apart. Each
+    /// read of the length is one look at the length alone: a file cut and lengthened
     /// back to it, by another writer or by the write of the table's last slot, passes, and a later load refuses a
     /// slot left as zeros on its digest.
     fn write_slots(&mut self, mark: &Watermark, entries: &BTreeSet<Entry>) -> io::Result<bool> {
@@ -1397,7 +1398,7 @@ impl FileLog {
         unshared(&self.dir, &self.name, &table.file)?;
         let length = (WRITTEN_SLOT * (1 + table.capacity)) as u64;
         if table.file.metadata().map_err(unstated)?.len() != length {
-            return Err(io::ErrorKind::InvalidData.into());
+            return Err(io::Error::new(io::ErrorKind::InvalidData, Resized::Ahead));
         }
         for &(entry, index, held) in &slots {
             let offset = WRITTEN_SLOT * (1 + index);
@@ -1415,7 +1416,7 @@ impl FileLog {
             return Err(io::ErrorKind::NotFound.into());
         }
         if table.file.metadata().map_err(unstated)?.len() != length {
-            return Err(io::ErrorKind::InvalidData.into());
+            return Err(io::Error::new(io::ErrorKind::InvalidData, Resized::Behind));
         }
         table
             .slots
@@ -1866,6 +1867,32 @@ impl std::fmt::Display for Linked {
 }
 
 impl std::error::Error for Linked {}
+
+/// The cause of the `InvalidData` that an in-place raise returns for a file at another length than its table's:
+/// which look met it. The text opens with the kind's own, `invalid data`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Resized {
+    /// The look ahead of the first slot. The raise wrote nothing.
+    Ahead,
+    /// The look behind the sync.
+    Behind,
+}
+
+impl std::fmt::Display for Resized {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = io::ErrorKind::InvalidData;
+        let look = match self {
+            Self::Ahead => "ahead of the write",
+            Self::Behind => "behind the sync",
+        };
+        write!(
+            f,
+            "{kind}: the watermark file has another length than its table {look}"
+        )
+    }
+}
+
+impl std::error::Error for Resized {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shared;
