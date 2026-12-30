@@ -1390,9 +1390,9 @@ const SHOW: &str = "systemctl show --property=ActiveState --value kestrike-owner
 const BIND: &str = "/usr/local/bin/kestrike-bind";
 /// The entry of a stand-in's states at which the service manager refuses the look.
 const UNSEEN: &str = "a look that fails";
-/// The most waits a word takes over a stand-in: above the 360 looks of `stop`, so a word that would wait
+/// The most waits a word takes over a stand-in: above the 1240 looks of `stop`, so a word that would wait
 /// on fails its case in place of holding it.
-const WAITS: usize = 1000;
+const WAITS: usize = 2000;
 
 /// Runs the exercise word of the command line `line` over `stand`, with `units` as the unit's
 /// configuration directory and `record` as the supervisor's record that the waits append to.
@@ -1499,16 +1499,16 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
         "  1  the word ended short behind a configuration it accepted; a kill that ends so sent no signal, and a start whose report of the bind was refused ends so with the unit not asked for, whatever the bind's status was\n",
         "  2  the command line or the configuration is refused, and nothing was run\n",
         "  3  start: the bind command's status was not 0, and the unit was not asked for\n",
-        "  4  stop: the unit reads failed, or did not read inactive in 360 looks a quarter of a second apart\n",
+        "  4  stop: the unit reads failed, or did not read inactive in 1240 looks a quarter of a second apart\n",
         "  5  kill: the signal was sent, and the kill file's write was not confirmed or standard output refused the note\n",
     );
     assert!(usage.ends_with(statuses), "{usage}");
     let read = format!(" --config {}/%i.conf\n", exercise::UNITS);
     assert_eq!(UNIT.matches(&read).count(), 1, "{read}");
-    assert_eq!(UNIT.matches("\nTimeoutStopSec=40\n").count(), 1);
+    assert_eq!(UNIT.matches("\nTimeoutStopSec=150\n").count(), 1);
     let looks = format!(" in {} looks a quarter", exercise::STOP_LOOKS);
     assert_eq!(usage.matches(&looks).count(), 1, "{looks}");
-    assert_eq!(u64::from(exercise::STOP_LOOKS) * 250, (2 * 40 + 10) * 1000);
+    assert_eq!(u64::from(exercise::STOP_LOOKS) * 250, (2 * 150 + 10) * 1000);
     let spaced = files.join("owner 1.conf");
     std::fs::copy(config, &spaced).expect("a second name of the configuration");
     let (backup, bare) = (files.join("owner.bak"), files.join("owner"));
@@ -1895,7 +1895,7 @@ fn start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_whe
 
 /// `stop` asks the unit to stop with no wait of the request's own, looks at the unit's state a quarter of
 /// a second apart, and ends with status 0 at the look that reads `inactive`. A unit that reads
-/// `deactivating` at each of the 360 looks ends the word with status 4 and the state it read last, and one
+/// `deactivating` at each of the 1240 looks ends the word with status 4 and the state it read last, and one
 /// that reads `failed` ends it with status 4 at that look; a stop the service manager refuses, a look that
 /// fails behind a stop it took, which a word that read it as a unit not yet inactive would wait behind
 /// to its bound, and a
@@ -1950,7 +1950,7 @@ fn stop_asks_with_no_wait_and_ends_at_0_once_its_unit_reads_inactive_and_at_4_at
         ),
         (Some(4), "", reads("deactivating").as_str())
     );
-    assert_eq!((unstopped.ran.len(), unstopped.waits), (361, 360));
+    assert_eq!((unstopped.ran.len(), unstopped.waits), (1241, 1240));
     let failed = run(&Stand {
         states: &["deactivating", "failed"],
         ..BOUND
