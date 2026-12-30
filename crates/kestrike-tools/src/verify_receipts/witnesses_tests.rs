@@ -465,6 +465,54 @@ fn a_listing_s_refused_gate_names_the_sibling_file_that_holds_its_declaration() 
     );
 }
 
+/// The lane's root and each module file its walk opens are held to the checkout the root is
+/// read in. A root that is a link to a file outside the checkout is a fault of the root's
+/// read with its path. Below a root inside it, a module file that resolves outside, by a
+/// `#[path]` attribute or by a link at its default place, is a fault of the lookup with
+/// the file's path, on each architecture; a module file of the checkout compiles its test.
+#[test]
+fn a_lane_s_root_and_its_module_files_are_held_to_the_checkout() {
+    use std::os::unix::fs::symlink;
+
+    let scratch = Scratch::new("witness-outside-checkout");
+    let top = &scratch.0.join("checkout");
+    let test: &[u8] = b"#[test]\nfn t() {}\n";
+    let declared =
+        b"#[path = \"../../../../outside/leaf.rs\"]\nmod leaf;\nmod linked;\nmod plain;\n";
+    written(
+        &scratch.0,
+        &[
+            ("outside/leaf.rs", test),
+            ("checkout/crates/k/Cargo.toml", b"[package]\nname = \"k\"\n"),
+            ("checkout/crates/k/src/lib.rs", declared),
+            ("checkout/crates/k/src/plain.rs", test),
+            ("checkout/crates/r/Cargo.toml", b"[package]\nname = \"r\"\n"),
+            ("checkout/crates/r/src/other.rs", b""),
+        ],
+    );
+    let outside = scratch.0.join("outside/leaf.rs");
+    symlink(&outside, top.join("crates/k/src/linked.rs")).unwrap();
+    symlink(&outside, top.join("crates/r/src/lib.rs")).unwrap();
+    let refused = |fault: &Fault, file: &str| {
+        let (_, reason) = told(fault);
+        reason.contains("the file resolves outside the checkout") && reason.contains(file)
+    };
+    let fault = libtest_root(top, "r", "r").err().unwrap();
+    assert!(refused(&fault, "crates/r/src/lib.rs"), "{fault}");
+    let root = libtest_root(top, "k", "k").unwrap();
+    let lane = root.lane();
+    for arch in Arch::LANE {
+        for (test, file) in [
+            ("leaf::t", "outside/leaf.rs"),
+            ("linked::t", "src/linked.rs"),
+        ] {
+            let fault = lane.lane_compiles(test, arch, false).unwrap_err();
+            assert!(refused(&fault, file), "{test}: {fault}");
+        }
+        assert_eq!(lane.lane_compiles("plain::t", arch, false), Ok(true));
+    }
+}
+
 /// The listing reader opens the sibling of an include inside an inline module for the
 /// architecture whose build compiles the module. A sibling with a carriage return alone,
 /// included by a module of one architecture, is no fault of the root's read and none of the
