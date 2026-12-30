@@ -5335,6 +5335,9 @@ mod ended_first;
 #[path = "plan_put_flows_tests.rs"]
 mod put_flows;
 
+#[path = "plan_full_table_tests.rs"]
+mod full_table;
+
 #[path = "plan_places_tests.rs"]
 mod places;
 
