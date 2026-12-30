@@ -2,7 +2,7 @@
 //!
 //! # Membership words
 //!
-//! Each slot's nonzero step records `insert_step` at insertion; `0` marks an ineligible slot. A capture includes members with `step <= t0`. `eligible` counts nonzero steps. Publication returns `Closed` when `insert_step == u64::MAX`, before calling `capture_insert`.
+//! Each slot's nonzero step records `insert_step` at insertion, where a warm load gives its members the steps it reserves by the ranks of their readings; `0` marks an ineligible slot. A capture includes members with `step <= t0`. `eligible` counts nonzero steps. Publication returns `Closed` when `insert_step == u64::MAX`, before calling `capture_insert`.
 //!
 //! # Locks
 //!

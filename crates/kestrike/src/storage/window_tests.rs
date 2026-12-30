@@ -2156,10 +2156,12 @@ fn loaded(from: &Storage<TestPlatform>, into: &Storage<TestPlatform>, n: usize) 
     let capture = live.capture_lock().unwrap();
     let writer = 1 << 32 | 4;
     let slots = live.records().len();
-    let mut lane = tables.lanes(live, &capture, slots, &[1]).next().unwrap();
+    let mut lanes = tables.lanes(live, &capture, slots, &[1], None);
+    let mut lane = lanes.next().unwrap();
     lane.install(&restored, writer).unwrap();
     let folds = vec![lane.done()];
-    tables.fold_lanes(live, &capture, folds, Some(writer));
+    drop(lanes);
+    tables.fold_lanes(live, &capture, folds, None);
 }
 
 #[test]

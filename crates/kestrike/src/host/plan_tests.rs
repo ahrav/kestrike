@@ -2734,6 +2734,9 @@ impl Round<'_, '_> {
     }
 }
 
+/// The readings that the clock of one tenure runs through, 1 ms apart.
+const CLOCK_MS: u64 = 2_000;
+
 /// A tenure must end before `turn` reaches `live + ROUNDS`.
 const ROUNDS: u64 = 3_200_000;
 
@@ -3428,6 +3431,9 @@ thread_local! {
     static OWNERS: Cell<Option<u16>> = const { Cell::new(None) };
     /// The least time from a tenure's open to its planned roll, where a case sets it in place of the plan's.
     static ROLL_LEAST: Cell<Option<u64>> = const { Cell::new(None) };
+    /// The first reading of the next tenure's clock, in milliseconds, where a case has its clock run. The tenure
+    /// behind it starts [`CLOCK_MS`] later.
+    static CLOCK: Cell<Option<u64>> = const { Cell::new(None) };
     /// The reservation limits the cases' driver states, where a case sets them in place of the fixture's.
     static LIMITS: Cell<Option<ReservationLimits>> = const { Cell::new(None) };
     /// The PUTs the tenure's owner counted published: at its latest turn, and in its shutdown's report once it
@@ -3576,7 +3582,13 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     };
     let attachment = Attachment {
         storage,
-        clock: ScriptedClock::trusted(),
+        clock: match CLOCK.get() {
+            None => ScriptedClock::trusted(),
+            Some(from) => {
+                CLOCK.set(Some(from + CLOCK_MS));
+                ScriptedClock::running(from, CLOCK_MS)
+            }
+        },
         depth: plan.depth(),
         grant: crate::storage::HostGrant {
             owners: OWNERS.get().unwrap_or(plan.grant().owners),
@@ -12044,6 +12056,19 @@ fn a_put_at_the_cap_as_the_first_request_behind_a_restart_is_published_and_read_
 
 /// `seed` selects the key set for the same pool and fill workload.
 fn fills_behind_the_pool(bodies: &[usize], seed: u64) -> (usize, Vec<u64>, u32, Vec<bool>, u64) {
+    let (behind, _) = pool_behind_its_fills(bodies, seed, false);
+    behind
+}
+
+/// [`fills_behind_the_pool`], and where `whole` is set, whether each object of the pool is found behind the fills, in
+/// the order in which the pool was written.
+fn pool_behind_its_fills(
+    bodies: &[usize],
+    seed: u64,
+    whole: bool,
+) -> ((usize, Vec<u64>, u32, Vec<bool>, u64), Vec<bool>) {
+    // A clock that stands gives every object of a tenure one reading, which a load takes for one age.
+    CLOCK.set(Some(0));
     let seeded = |index: u32| {
         let mut key = turning_key(index);
         key[8..16].copy_from_slice(&seed.to_le_bytes());
@@ -12137,13 +12162,17 @@ fn fills_behind_the_pool(bodies: &[usize], seed: u64) -> (usize, Vec<u64>, u32, 
                 if rounds < at + 3_000 {
                     return;
                 }
-                if found.len() == bodies.len() {
+                let pool = if whole { next as usize } else { 0 };
+                if found.len() == bodies.len() + pool {
                     round.control.cut(7);
                     cut = Some(volume.copied());
                     round.stop.store(true, Ordering::Relaxed);
                     return;
                 }
-                let key = seeded(1 << 20 | (found.len() as u32 + 1));
+                let key = match found.len().checked_sub(bodies.len()) {
+                    None => seeded(1 << 20 | (found.len() as u32 + 1)),
+                    Some(written) => seeded(written as u32),
+                };
                 match get(&mut round.clients[0], &mut fetch, key, round.now) {
                     None => {}
                     Some((Fetched::Complete, _)) => found.push(true),
@@ -12184,8 +12213,32 @@ fn fills_behind_the_pool(bodies: &[usize], seed: u64) -> (usize, Vec<u64>, u32, 
             break;
         }
     }
+    CLOCK.set(None);
     let each = taken.windows(2).map(|pair| pair[1] - pair[0]).collect();
-    (pool, each, refusals, found, shortest)
+    let stands = found.split_off(bodies.len());
+    ((pool, each, refusals, found, shortest), stands)
+}
+
+/// Tenures that start warm one behind the other write a pool of one-unit objects that no GET reads, and the last takes
+/// 400 more. Each PUT gives up the oldest object, as it would have with no restart.
+#[test]
+fn behind_warm_restarts_the_objects_that_leave_for_400_puts_are_the_oldest_of_the_pool() {
+    let bodies = [1024; 400];
+    let ((pool, _, refusals, found, _), stands) = pool_behind_its_fills(&bodies, 0, true);
+    assert!(
+        pool >= 7_176 && refusals == 0 && found.iter().all(|found| *found),
+        "premise: 400 PUTs behind a restart over a pool of {pool} objects are found: {refusals} refusals"
+    );
+    let gone: Vec<_> = (0..stands.len()).filter(|&at| !stands[at]).collect();
+    assert!(gone.len() >= 300, "premise: {} objects left", gone.len());
+    let newest = gone.last().copied();
+    assert!(
+        newest < Some(gone.len() + pool / 100),
+        "{} objects of the {} written left, and the newest of them was the {newest:?}th written. A load that links its \
+         members by slot gives up objects of every age",
+        gone.len(),
+        stands.len()
+    );
 }
 
 #[test]
@@ -12708,9 +12761,10 @@ fn a_fill_of_five_units_behind_a_warm_load_takes_five_residents_on_each_of_ten_s
             ahead = ahead.max(spent);
         }
         assert!(
-            (gone, spent <= 0, ahead <= 63 - 5) == (0, true, true),
+            (gone, ahead <= 63 - 5) == (0, true),
             "set {seed}: {gone} of the 100 fills gone, {spent} residents beyond five a fill at the end and {ahead} \
-             at the most on the way, where one kept run of 63 units made ahead is 58: {:?}",
+             at the most on the way, where one kept run of 63 units made ahead is 58. The mark takes the oldest \
+             objects, and a run may stand made ahead at the last fill: {:?}",
             &each[17..]
         );
         costs.push(dearer != 0);

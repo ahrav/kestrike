@@ -111,6 +111,18 @@ impl ScriptedClock {
         script.trusted(TEST_EARLIEST, TEST_EARLIEST + TEST_WIDTH);
         clock
     }
+
+    /// A boxed provider whose `count` readings, trusted, stand 1 ms apart from `from_ms` behind [`TEST_EARLIEST`] on.
+    /// Each read past the last returns the last.
+    #[cfg(test)]
+    pub(crate) fn running(from_ms: u64, count: u64) -> Box<dyn PhysicalClock> {
+        let (clock, script) = Self::with_script();
+        for at in from_ms..from_ms + count {
+            let earliest = TEST_EARLIEST + at * 1_000_000;
+            script.trusted(earliest, earliest + TEST_WIDTH);
+        }
+        clock
+    }
 }
 
 #[cfg(any(test, feature = "measure"))]

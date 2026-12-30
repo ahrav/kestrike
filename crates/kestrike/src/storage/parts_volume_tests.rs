@@ -180,14 +180,14 @@ fn warm_load(
     let capture = live.capture_lock().expect("the capture lock");
     let reserve = [restored.len() as u64];
     let mut lane = tables
-        .lanes(live, &capture, SLOTS, &reserve)
+        .lanes(live, &capture, SLOTS, &reserve, None)
         .next()
         .expect("one lane");
     for binding in &restored {
         lane.install(binding, WRITER).expect("premise: the install");
     }
     let folds = vec![lane.done()];
-    if tables.fold_lanes(live, &capture, folds, Some(WRITER)) {
+    if tables.fold_lanes(live, &capture, folds, None) {
         live.publish_deadline_bound(tables.state.earliest_deadline);
     }
     drop(capture);
