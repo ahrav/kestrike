@@ -95,7 +95,7 @@ fn catches(pid: u32, signal: libc::c_int) -> bool {
 
 /// `reopened` returns true when at least two descriptor links for `pid` have the same target as
 /// `/proc/{pid}/fd/{stream}`.
-fn reopened(pid: u32, stream: u32) -> bool {
+pub(crate) fn reopened(pid: u32, stream: u32) -> bool {
     let Ok(pipe) = fs::read_link(format!("/proc/{pid}/fd/{stream}")) else {
         return false;
     };
@@ -212,6 +212,26 @@ pub(crate) fn asleep(pid: u32, given: libc::c_int) -> std::io::Result<Option<Asl
         let second = (waits(polled), waits(given)) == (Some(false), Some(true));
         (same && second).then_some(Asleep::OnSecond)
     }))
+}
+
+/// Holds the process `pid`, whose descriptor `given` names a full pipe that nobody reads, to its wait
+/// for room: a `poll` on a second open of that pipe, which a pipe that another writer fills behind the
+/// `poll` does not hold in a `write`. A host that refuses the look at the process is passed over
+/// behind one line.
+pub(crate) fn waits_on_a_second_open(pid: u32, given: libc::c_int) {
+    if let Err(reason) = watchable(pid) {
+        eprintln!("the look at the tool's system call is passed over: {reason}");
+        return;
+    }
+    let mut seen = Ok(None);
+    let held = waited(|| {
+        seen = asleep(pid, given);
+        matches!(seen, Ok(Some(Asleep::OnSecond)))
+    });
+    assert!(
+        held,
+        "the tool polls a second open of its pipe that does not block: {seen:?}"
+    );
 }
 
 /// `watchable` returns an error reason when `POLLS` is `None` or `polling` returns `PermissionDenied`.

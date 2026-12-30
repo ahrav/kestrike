@@ -38,7 +38,8 @@ use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 use kestrike_tools::tools::suite_with_selection::refused;
 
-use crate::chaos_receipt_replay::streams::{Asleep, asleep, status_flags};
+use crate::chaos_receipt_replay::streams::{Asleep, asleep, reopened, status_flags};
+use crate::pre_push_checks::push::filled;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const ARCH: &str = "aarch64";
@@ -949,8 +950,9 @@ impl Case {
         command.stdout(out).stderr(Stdio::piped());
         // SAFETY: `setup` is `ignore_sigchld`, `ignore_sigint` or `limit_file_size` of this file, each of
         // which makes async-signal-safe system calls alone and touches no memory the parent shares, or
-        // `refuse_one_byte_reads_at_a_place`, which makes two system calls and allocates nothing where
-        // the kernel takes its filter; where the kernel refuses it, its panic aborts the started process.
+        // `refuse_one_byte_reads_at_a_place` or `refuse_polls`, each of which makes two system calls and
+        // allocates nothing where the kernel takes its filter; where the kernel refuses it, its panic
+        // aborts the started process.
         unsafe { command.pre_exec(setup) };
         Tool(command.spawn().expect("the tool starts"))
     }
@@ -4144,6 +4146,38 @@ fn a_stop_signal_ends_the_tool_while_another_writer_keeps_its_output_pipe_full()
     assert_eq!(sorted_steps(&case.checked()), ended_in_streams("TERM"));
 }
 
+/// The same end where the pipe is full behind the `poll` whatever the host's timing. The kernel refuses
+/// each `poll` of the tool, behind which the tool writes at once, as it does behind a `poll` that
+/// reported room which another writer took, and the case has filled the pipe ahead of the tool's start.
+/// Once the tool has opened that pipe again, for its first write, SIGTERM ends it 143. A write on the
+/// descriptor that the case gave the tool sleeps there, whatever the tool polls.
+#[test]
+fn a_stop_signal_ends_the_tool_where_its_output_pipe_is_full_behind_the_poll() {
+    let case = Case::new();
+    let (output, write) = pipe();
+    let filled = filled(&second_open(&write));
+    let mut planned = passing();
+    planned.held(&case.dir);
+    planned.quiet_build();
+    let mut started = case.start_after(&planned, Stdio::from(write), refuse_polls);
+    let (streams, _) = case.stream_calls();
+    until(
+        || reopened(started.id(), 1).then_some(()),
+        "the tool did not open its output pipe again",
+    );
+    assert!(signal(started.id(), libc::SIGTERM));
+    let code = ends(
+        &mut started,
+        "TERM behind a poll that another writer outran",
+    );
+    assert!(streams.into_iter().all(gone));
+    let err = rest(started.stderr.take().expect("standard error is a pipe"));
+    // The line of a stop is written where a `poll` reports room, and here none does.
+    assert_eq!((code, err.as_str()), (128 + libc::SIGTERM, ""));
+    assert_eq!(unread(&output), filled, "the pipe holds the case's bytes");
+    assert_eq!(sorted_steps(&case.checked()), ended_in_streams("TERM"));
+}
+
 /// A write to a stream that the caller has closed fails, and the tool then ends each call it runs before
 /// it ends itself: it sends each SIGTERM once, waits for each, removes its files and ends 1 behind the
 /// error's line. This case reads the tool's text up to the first stream's first line, closes its end of
@@ -4682,6 +4716,12 @@ fn default_sigpipe() -> io::Result<()> {
 /// more bytes passes, as the loader's are.
 fn refuse_one_byte_reads_at_a_place() -> io::Result<()> {
     crate::process_support::argument_answered(libc::SYS_pread64, 2, 1, libc::EIO);
+    Ok(())
+}
+
+/// Has the kernel refuse each `poll` of the process that calls it, and of what it starts, with `EINVAL`.
+fn refuse_polls() -> io::Result<()> {
+    crate::process_support::call_answered(crate::process_support::POLL, libc::EINVAL);
     Ok(())
 }
 

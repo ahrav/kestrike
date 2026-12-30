@@ -1472,7 +1472,8 @@ fn leg(name: &str, legs: &[&str]) -> Option<String> {
     None
 }
 
-fn value(val: i64) -> libc::seccomp_notif_resp {
+/// The reported call returns `val`, and the kernel does not run it.
+pub(crate) fn value(val: i64) -> libc::seccomp_notif_resp {
     libc::seccomp_notif_resp {
         id: 0,
         val,
@@ -1576,6 +1577,12 @@ pub(crate) fn argument_answered(call: libc::c_long, place: u32, word: u32, errno
     let installed = installed(&mut filter, 0);
     assert_eq!(installed, 0, "premise: {}", io::Error::last_os_error());
 }
+
+/// The system call that the C library's `poll` makes.
+#[cfg(any(target_arch = "x86_64", target_arch = "x86", target_arch = "arm"))]
+pub(crate) const POLL: libc::c_long = libc::SYS_poll;
+#[cfg(not(any(target_arch = "x86_64", target_arch = "x86", target_arch = "arm")))]
+pub(crate) const POLL: libc::c_long = libc::SYS_ppoll;
 
 /// `STATUS_AT` identifies the syscall that reads file metadata by path relative to a directory
 /// descriptor.

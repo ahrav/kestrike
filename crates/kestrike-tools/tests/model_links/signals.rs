@@ -4,9 +4,12 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::{BINARY, PASS, REFUSED, refusing, text};
-use crate::chaos_receipt_replay::streams::{polling, sleeps_and_wakes, watchable};
+use crate::chaos_receipt_replay::streams::{
+    polling, reopened, sleeps_and_wakes, status_flags, waits_on_a_second_open, watchable,
+};
 use crate::links::support::Tree;
 use crate::pre_push_checks::push::{Tool, finished, waited};
+use crate::process_support::{POLL, call_answered};
 
 /// What the check of an arm's tree gives: a pass, or the refusal of each row in `REFUSED`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,13 +140,16 @@ fn drained(reader: &mut io::PipeReader) -> Vec<u8> {
 
 /// The tool's standard error is a pipe that the case filled, so the first refusal waits. When
 /// `watchable(id)` succeeds, the test waits for a one-descriptor poll, which is the tool's wait for
-/// room in the pipe. If `watchable(id)` returns `Err`, the test waits for `sleeps_and_wakes(id)`. A
+/// room in the pipe, and holds it to a second open of the pipe that does not block. If `watchable(id)` returns `Err`, the test waits for `sleeps_and_wakes(id)`. A
 /// SIGTERM then ends the tool with exit 143 and the pipe holds the filler alone. In the control the
-/// case reads the filler, and the tool writes both refusals and exits 2.
+/// case reads the filler, and the tool writes both refusals and exits 2. In both the descriptor that
+/// the case gave the tool keeps its file status flags.
 #[test]
 fn a_sigterm_while_a_line_waits_for_a_full_pipe_exits_143_with_the_line_unwritten() {
     for signalled in [true, false] {
         let (mut reader, writer, size) = one_page();
+        let kept = writer.try_clone().expect("the write end is duplicated");
+        let flags = status_flags(&kept);
         let tree = tree(Verdict::Refuses);
         let child = Command::new("/usr/bin/env")
             .arg("--default-signal=INT,HUP,TERM")
@@ -161,10 +167,13 @@ fn a_sigterm_while_a_line_waits_for_a_full_pipe_exits_143_with_the_line_unwritte
         let pin = tool.pinned();
         let id = tool.id();
         match watchable(id) {
-            Ok(polls) => assert!(
-                waited(|| polling(id, polls).expect("the tool's system call reads")),
-                "{signalled}: the tool polls one descriptor, as its wait for room in the pipe does"
-            ),
+            Ok(polls) => {
+                assert!(
+                    waited(|| polling(id, polls).expect("the tool's system call reads")),
+                    "{signalled}: the tool polls one descriptor, as its wait for room in the pipe does"
+                );
+                waits_on_a_second_open(id, 2);
+            }
             Err(reason) => {
                 eprintln!("the look at the tool's system call is passed over: {reason}");
                 assert!(
@@ -173,6 +182,8 @@ fn a_sigterm_while_a_line_waits_for_a_full_pipe_exits_143_with_the_line_unwritte
                 );
             }
         }
+        assert_eq!(status_flags(&kept), flags, "{signalled}");
+        drop(kept);
         assert_eq!(
             (pin.ended(), queued(&reader)),
             (false, size),
@@ -201,6 +212,48 @@ fn a_sigterm_while_a_line_waits_for_a_full_pipe_exits_143_with_the_line_unwritte
         );
         assert_eq!(run.stdout, "", "{signalled}");
     }
+}
+
+/// The first refusal's pipe fills behind the `poll`, and no write of it sleeps there. The kernel refuses
+/// each `poll` of the tool, behind which the tool writes at once, as behind a `poll` that reported room
+/// which another writer took, and the tool's standard error is a full pipe that nobody reads. Once the
+/// tool has opened that pipe again, a SIGTERM ends it with exit 143. A write on the descriptor that the
+/// tool was given, which blocks, sleeps there whatever the tool polls.
+#[test]
+fn a_sigterm_behind_a_poll_that_another_writer_outran_exits_143_with_the_line_unwritten() {
+    use std::os::unix::process::CommandExt;
+    let (reader, writer, size) = one_page();
+    let tree = tree(Verdict::Refuses);
+    let mut command = Command::new("/usr/bin/env");
+    command
+        .arg("--default-signal=INT,HUP,TERM")
+        .arg(BINARY)
+        .arg(&tree.scratch.0)
+        .args(["model-links", "check", "--root"])
+        .arg(&tree.root)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(writer));
+    // SAFETY: `call_answered` makes two system calls and allocates nothing where the kernel takes the
+    // filter; where the kernel refuses it, its panic aborts the started process.
+    unsafe {
+        command.pre_exec(|| {
+            call_answered(POLL, libc::EINVAL);
+            Ok(())
+        })
+    };
+    let tool = Tool::from(command.spawn().expect("env starts"));
+    drop(command);
+    let (pin, id) = (tool.pinned(), tool.id());
+    assert!(
+        waited(|| reopened(id, 2)),
+        "the tool opens its full pipe again"
+    );
+    assert_eq!(pin.signal(libc::SIGTERM).ok(), Some(true));
+    assert!(waited(|| pin.ended()), "the signal ends the tool");
+    assert_eq!(finished(tool).code, Some(128 + libc::SIGTERM));
+    assert_eq!(queued(&reader), size, "the pipe holds the filler alone");
 }
 
 /// The tool performs the check entirely in its own process, so the default and ignored SIGCHLD

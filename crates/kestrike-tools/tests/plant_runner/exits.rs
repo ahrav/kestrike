@@ -1235,6 +1235,8 @@ fn a_progress_line_that_waits_on_a_full_pipe_ends_on_a_signal_after_the_cleanup(
     std::fs::write(&gate, "").expect("the gate opens");
     let pid = child.id();
     marked(&mut child, &checked, &|| childless(pid));
+    // The line waits on a second open of the pipe, while the descriptor that the case gave blocks.
+    crate::chaos_receipt_replay::streams::waits_on_a_second_open(pid, 2);
     let tree = fx.work.join("plants/p-stale/tree");
     assert!(
         tree.exists(),

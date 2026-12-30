@@ -316,12 +316,23 @@ impl Pipe {
         line: &str,
         interrupt: &crate::process::Interrupt,
     ) -> Option<Result<(), Halt>> {
+        self.said_behind(line, interrupt, || {})
+    }
+
+    /// `said_behind` is [`Pipe::said`] with `ahead` run on the line's thread ahead of the line.
+    fn said_behind(
+        &mut self,
+        line: &str,
+        interrupt: &crate::process::Interrupt,
+        ahead: fn(),
+    ) -> Option<Result<(), Halt>> {
         let (sent, received) = std::sync::mpsc::channel();
         let line = crate::text::Text::from(line);
         let stream = &mut self.stream;
         let held = &mut self.held;
         std::thread::scope(|scope| {
             scope.spawn(move || {
+                ahead();
                 let _ = sent.send(progress(stream, &line, interrupt));
             });
             let said = received
@@ -364,6 +375,25 @@ fn a_progress_line_waits_for_room_until_a_signal_is_recorded() {
         vec![b'x'; fill],
         "the pipe holds the fill alone"
     );
+}
+
+/// A progress line whose stream fills behind the `poll` waits again and reads the signal record: no
+/// write of it sleeps on the full pipe. The kernel refuses each `poll` of the line's thread, behind
+/// which the line is written at once, as behind a `poll` that reported room which another writer took.
+/// The pipe is full, nobody reads it and a signal is recorded: the line ends on the signal, with no byte
+/// of it written. A line that is written on the stream's own descriptor, which blocks, sleeps there.
+#[test]
+fn a_progress_line_whose_pipe_fills_behind_the_poll_ends_on_a_recorded_signal() {
+    let scratch = crate::paths::tests::Scratch::new("progress-raced");
+    let (mut pipe, path) = Pipe::at(&scratch, libc::O_WRONLY);
+    let fill = Pipe::filled(&path);
+    let interrupt = crate::process::Interrupt::new();
+    interrupt.record(libc::SIGTERM);
+    let said = pipe.said_behind("p-first: missed", &interrupt, || {
+        crate::process_support::call_answered(crate::process_support::POLL, libc::EINVAL);
+    });
+    assert_eq!(said, Some(Err(Halt::Interrupted(libc::SIGTERM))));
+    assert_eq!(pipe.drained(), vec![b'x'; fill]);
 }
 
 /// A progress line whose stream is the read end of a pipe, which reports no room however long it is

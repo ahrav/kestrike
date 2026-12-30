@@ -141,6 +141,7 @@ use crate::hook::{Failure, Plan, argument, short};
 use crate::research_artifacts;
 use crate::stream::{SLICE, Unbuffered, block_file_size_signal, catch_file_size_signal, writable};
 use crate::text::Text;
+use crate::tla_check::second_open;
 use crate::tools::scan_weakened_tests::scan_range;
 
 pub const NAME: &str = "pre-push-checks";
@@ -206,14 +207,19 @@ fn uncaught(error: &io::Error) -> u8 {
 /// `say` writes `line` and a line feed to standard error; a failed write is exit 120. It writes the line
 /// in slices of at most [`SLICE`] bytes, each cut at a character's edge, and before each slice it waits
 /// until standard error can take a write, reading the signal record while it waits, so a recorded signal
-/// ends the wait with its exit code and the rest of the line is not written. A stream that another writer
-/// fills between the poll and the write can still hold a slice's write until its reader drains it.
+/// ends the wait with its exit code and the rest of the line is not written. Where [`said`] holds no
+/// second open of the stream, a write behind the poll can wait until the stream's reader takes data, and
+/// a signal recorded during it is read when it returns.
 fn say(line: &str) -> Result<(), Exit> {
     said(io::stderr().as_fd(), &format!("{line}\n"))
 }
 
-/// `said` is [`say`] on `stream`, writing `text` as it stands.
+/// `said` is [`say`] on `stream`, writing `text` as it stands. It writes a pipe through a
+/// [`second_open`] of it that does not block: where another writer fills the pipe between the poll and
+/// the write, the write returns, and `said` waits for room again behind a look at the signal record.
 fn said(stream: BorrowedFd<'_>, text: &str) -> Result<(), Exit> {
+    let second = second_open(stream);
+    let stream = second.as_ref().map_or(stream, AsFd::as_fd);
     let mut rest = text;
     while !rest.is_empty() {
         let mut end = rest.len().min(SLICE);

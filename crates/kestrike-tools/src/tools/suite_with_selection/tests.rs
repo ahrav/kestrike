@@ -18,18 +18,22 @@
 use std::ffi::{CString, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::Command;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use super::linux::{End, Markers, ended, parent_by, pieces, read_of, run_tool, send};
 use super::runner::{appended, appended_within, ends_line, entered, leaf_refusal};
 use crate::paths::tests::Scratch;
 use crate::process::tests::sole_waiter;
+use crate::process_support::{POLL, answering, value};
 use crate::selector;
+use crate::tla_check::second_open;
 use crate::verify_receipts::{on_procfs, open_at};
 
 /// The count of the descriptors under which [`apart`] has the leader hold the decoy: more than the
@@ -452,6 +456,46 @@ fn an_entry_that_cannot_ignore_sigpipe_returns_its_status_and_writes_no_line() {
     let mut said = String::new();
     reader.read_to_string(&mut said).expect("the pipe is read");
     assert_eq!((status, said.as_str()), (2, ""));
+}
+
+/// The one line that a run writes on its way to a refusal waits for no reader of a full pipe, also
+/// where a `poll` has reported room that another writer took by the write. The case answers each `poll`
+/// of its thread with a report of room, the answer that such a race leaves the tool with, and gives the
+/// process a full pipe that nobody reads as its standard error, on a descriptor that blocks. A run
+/// whose `TMPDIR` resolves to nothing has its line to write: it returns 1 and the pipe holds the bytes
+/// that filled it alone. A run that writes on the descriptor it was given sleeps in that write.
+#[test]
+fn a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll() {
+    if !alone("a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll") {
+        return;
+    }
+    let (mut reader, writer) = io::pipe().expect("a pipe is made");
+    let mut filler = second_open(writer.as_fd()).expect("the pipe opens a second time");
+    let mut held = 0;
+    while let Ok(count) = filler.write(&[b'.'; libc::PIPE_BUF]) {
+        held += count;
+    }
+    drop(filler);
+    // SAFETY: `dup2` takes two descriptor numbers. The process runs this one case, whose panics
+    // libtest captures, so nothing else of it writes to descriptor 2.
+    let turned = unsafe { libc::dup2(writer.as_raw_fd(), 2) };
+    assert_eq!(turned, 2, "{}", io::Error::last_os_error());
+    let absent = Scratch::new("suite-no-reader").0.join("absent");
+    let (done, ended) = mpsc::channel();
+    std::thread::spawn(move || {
+        let polls = answering(POLL, |_| value(1));
+        let status = run_tool(Path::new("."), &[], Some(absent.as_os_str()));
+        let _ = done.send((status, polls.recv().is_ok()));
+    });
+    let ended = ended.recv_timeout(Duration::from_secs(20));
+    assert_eq!(
+        ended,
+        Ok((1, true)),
+        "the run polls, and ends with no byte read"
+    );
+    let mut left = vec![0; held + 1];
+    let read = reader.read(&mut left).expect("the pipe is read");
+    assert!(left[..read] == vec![b'.'; held], "{read} of {held} bytes");
 }
 
 /// The entry takes its file's last line as ended at each line break of the judge's reader, whole:

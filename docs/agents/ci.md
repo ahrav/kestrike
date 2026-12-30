@@ -1495,10 +1495,16 @@ stop signal or that SIGTERM, the
 tool makes that send no second time and waits for the command as before. It
 tries one line for the refused send, which names the signal, the command and
 the error: the line goes to standard error in pieces, each once a `poll`
-that does not wait reports that the stream takes data. The write that
-follows can wait all the same: where the stream is a pipe that another
-writer fills between the two, the write waits until the pipe's reader drains
-it, and while it waits the tool looks at no command and reads no stop
+that does not wait reports that the stream takes data. The tool writes each of
+its two streams, where the stream is a pipe, through a second open of that
+pipe that does not block, so neither this line nor a piece of the run's output
+waits in a write where another writer takes the room between the `poll` and
+the write, and the caller's descriptor keeps its file status flags. It makes no
+second open of a stream that is no pipe, where its descriptors have no entry
+under `/proc`, and where the open is refused, as of a pipe that another user
+made: there it writes on the caller's descriptor, a write behind the `poll`
+can wait until the stream's reader takes data, and while it waits the tool
+looks at no command and reads no stop
 signal. Where the stream takes no data, or a write moves no
 byte or fails, the line or its rest is dropped; a write that `EINTR`
 interrupts is no such failure and is tried again, where the stream then
@@ -7245,8 +7251,11 @@ row's `cargo`, with a pause of at most 20 ms between two polls, and hands
 the bytes to a thread of its
 own, which writes them to the hook's standard output as they stand. The
 thread writes in slices of at most 512 bytes and, before each slice, waits
-while standard output cannot take a write, by the rule the tool holds for
-its lines to standard error; a recorded signal ends that wait. The
+while standard output cannot take a write; a recorded signal ends that wait.
+It writes on the standard output that the hook was given and makes no second
+open of it: another writer that takes the room between that wait and the write
+can hold the thread in the write, and holds no stop back, since the hook waits
+at most one second for the thread behind a recorded signal, as below. The
 hook queues at most sixteen reads of 64 KiB for that thread and holds one
 more. With the queue full and that read in hand it reads the pipe no
 further, so a row whose output standard output does not take waits on its
@@ -7861,9 +7870,12 @@ with an add ended by SIGKILL at each of those points and with an entry of
 `locked` and an empty `gitdir`). A line to
 standard error is written in slices of at most 512 bytes, and before each
 slice the tool waits while the stream cannot take a write; a recorded signal
-ends that wait with `128 + n`. Another writer that fills the stream between
-the poll and the write can still hold a slice's write until the stream's
-reader drains it.
+ends that wait with `128 + n`. Where the stream is a pipe, the tool writes it
+through a second open that does not block, so another writer that takes the
+room between the poll and the write holds no slice's write: the tool waits
+again. Where no second open is made, as of a stream that is no pipe or a pipe
+that another user made, such a write can wait until the stream's
+reader takes data.
 A removal that Git refuses prints the same line, the worktree stays
 registered, and the checks' results decide the exit. A check, or `git worktree add` and what it starts, that
 reads the terminal or changes its modes stops by SIGTTIN or SIGTTOU in its
