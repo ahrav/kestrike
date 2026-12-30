@@ -1,13 +1,15 @@
 //! This module formats initial directory listings and changes between checked directories.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use kestrike::failover::records::{Host, Layout};
 use kestrike::failover::zone_loop::directory::{
-    Directory, DirectoryState, DiskEntry, HostEntry, MAX_HOSTS, ReconcilerProjection,
+    Directory, DirectoryState, DiskEntry, HostEntry, MAX_HOSTS, ReconcilerProjection, ShardEntry,
 };
+use kestrike::net::ownership::Shard;
 
-use crate::directory::{Keys, Rows};
+use crate::directory::{Keys, Named, Rows};
 
 /// A directory with the keys of the file it was read from.
 pub type Keyed = (Directory<ReconcilerProjection>, Keys);
@@ -236,6 +238,10 @@ pub enum Unkept {
     /// `Changed` lists field differences from the repaired row with the fewest differences for the host, plus
     /// any report or request key mismatches.
     Changed(Host, Vec<&'static str>),
+    ShardLeft(Shard),
+    ShardAdded(Shard),
+    ShardChanged(Shard, Vec<&'static str>),
+    Value(&'static str),
 }
 
 impl fmt::Display for Unkept {
@@ -247,6 +253,13 @@ impl fmt::Display for Unkept {
                 let fields = fields.join(", ");
                 write!(f, "it changes the {fields} of host {}", host.get())
             }
+            Self::ShardLeft(shard) => write!(f, "it leaves out shard {}", shard.get()),
+            Self::ShardAdded(shard) => write!(f, "it adds shard {}", shard.get()),
+            Self::ShardChanged(shard, fields) => {
+                let fields = fields.join(", ");
+                write!(f, "it changes the {fields} of shard {}", shard.get())
+            }
+            Self::Value(name) => write!(f, "it changes {name}"),
         }
     }
 }
@@ -264,11 +277,46 @@ fn differing(next: &HostEntry, held: &HostEntry) -> Vec<&'static str> {
     differs.map(|(name, _)| *name).collect()
 }
 
-/// `unkept` reports differences between `next` and `rows`. A host of `rows` that `next` omits is `Left`, and a
+pub(crate) fn unkept(next: &Keyed, rows: &Rows, named: Option<Named>) -> Vec<Unkept> {
+    let host = match named {
+        Some(Named::Host(host)) => Some(host),
+        _ => None,
+    };
+    let mut out = unkept_hosts(next, rows, host);
+    let (next, _) = next;
+    let held: BTreeSet<Shard> = rows.shards.iter().map(|entry| entry.shard).collect();
+    let listed: BTreeSet<Shard> = next.shards().iter().map(|entry| entry.shard).collect();
+    let left = held.difference(&listed);
+    out.extend(left.map(|shard| Unkept::ShardLeft(*shard)));
+    let kept = (next.shards().iter()).filter(|entry| named != Some(Named::Shard(entry.shard)));
+    for entry in kept {
+        let rows = rows.shards.iter().filter(|row| row.shard == entry.shard);
+        let differing = |row: &ShardEntry| -> Vec<&'static str> {
+            let pairs = fields(entry.layout).into_iter().zip(fields(row.layout));
+            let differing = pairs.filter(|((_, to), (_, from))| to != from);
+            differing.map(|((name, _), _)| name).collect()
+        };
+        let fields = rows.map(differing).min_by_key(Vec::len).unwrap_or_default();
+        if !fields.is_empty() {
+            out.push(Unkept::ShardChanged(entry.shard, fields));
+        }
+    }
+    let added = listed.difference(&held);
+    out.extend(added.map(|shard| Unkept::ShardAdded(*shard)));
+    if next.zone_hold() != rows.zone_hold {
+        out.push(Unkept::Value("zone_hold"));
+    }
+    if next.host_roles_max().get() != rows.host_roles_max && named != Some(Named::RolesMax) {
+        out.push(Unkept::Value("host_roles_max"));
+    }
+    out
+}
+
+/// `unkept_hosts` reports differences between `next` and `rows`. A host of `rows` that `next` omits is `Left`, and a
 /// host of `next` outside `rows` other than `named` is `Added`. A host other than `named` is `Changed` when its
 /// row in `next` differs from every `rows` entry for that host, or `rows` holds report or request digests for
 /// the host and the candidate fails to match any digest of the corresponding kind.
-pub(crate) fn unkept(next: &Keyed, rows: &Rows, named: Option<Host>) -> Vec<Unkept> {
+fn unkept_hosts(next: &Keyed, rows: &Rows, named: Option<Host>) -> Vec<Unkept> {
     let (next, keys) = next;
     let mut listed: Vec<Host> = rows.hosts.iter().map(|entry| entry.host).collect();
     listed.sort_unstable();

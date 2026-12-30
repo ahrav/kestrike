@@ -3,9 +3,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
 
 use super::authority::FreshRecords;
-use super::authority_tests::{Setup, WRITE, marker_path, owner_records, owner_setup};
+use super::authority_tests::{Setup, WRITE, marker_path, owner_records, owner_setup, unwritten};
 use super::record_step::{Reached, RecordStep, Scripted, scripted_run};
-use crate::failover::admission::AdmissionError;
+use crate::failover::admission::{AdmissionError, LocalEntry, LocalStep};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT, Registrant};
 use crate::failover::fresh::resume::Hold;
@@ -453,7 +453,7 @@ impl LocalRecords for Desk<'_> {
         key: ReservationKey,
     ) -> Result<LocalRecord, AdmissionError> {
         if !self.life.effect("local record") {
-            return Err(AdmissionError::DurableWrite);
+            return Err(AdmissionError::UNWRITTEN);
         }
         let persisted = self.inner.persist(holder, attempt, key);
         if persisted.is_err() {
@@ -468,7 +468,7 @@ impl LocalRecords for Desk<'_> {
             resume_unwind(Box::new(Exited));
         }
         if !self.life.effect("local retention") {
-            return Err(AdmissionError::DurableWrite);
+            return Err(AdmissionError::UNWRITTEN);
         }
         let retained = self.inner.retain_refusal(record);
         if self.marker == Marker::ExitBehind && retained.is_ok() {
@@ -2052,7 +2052,7 @@ fn a_failed_retention_of_a_named_refusal_outside_the_layout_is_followed_by_a_par
         (
             Check::Retention {
                 original: Box::new(Check::Named),
-                error: AdmissionError::DurableWrite,
+                error: unwritten(LocalEntry::Authority, LocalStep::Removal, libc::EIO),
             },
             Some(own)
         )
