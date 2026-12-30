@@ -405,7 +405,7 @@ impl<'l, N: Native> Drive<'l, N> {
             .map(|((name, slice), rings)| Range {
                 name,
                 slice,
-                slots: Slots::over(limits.depth, rings.into(), limits.commands),
+                slots: Slots::over(limits.depth, rings, limits.commands),
                 since: None,
             })
             .collect();
@@ -690,6 +690,7 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
             ctrlr: seat.ctrlr,
             ns: seat.ns,
             segments,
+            reaps: super::completion_cap(seat.limits.io_queue_size),
             pairs: seat.pairs,
             ring_memory: Vec::new(),
             turn: 0,
