@@ -286,7 +286,7 @@ fn arm_of(arm: Arm) -> Vec<Lost> {
 /// judge finds a fill 7.9 ms old at 1.0 ms a write.
 #[test]
 fn no_cut_loses_a_change_older_than_the_interval_and_two_writes_at_16_blocks() {
-    let _memory = holding_mib(740);
+    let _memory = holding_mib(770);
     let mut oldest = Vec::new();
     for write_us in [400, 1_000] {
         for beside in [Beside::Load, Beside::Pass, Beside::Stall, Beside::Wrap] {
@@ -535,6 +535,7 @@ struct Behind {
 /// write of its units and half for their read-back. The power is cut at the fraction `at` of [`CUTS`] of the pass, and the
 /// owner restarts and reads each key.
 fn cut_beside_a_pass(write_us: u64, pass_us: u64, at: u64) -> Behind {
+    let _memory = holding_mib(70);
     use super::{get, put};
     use crate::net::{Outcome as Fetched, SessionState, UploadOutcome};
     let config = Config {

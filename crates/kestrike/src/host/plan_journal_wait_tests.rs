@@ -8,6 +8,7 @@ use super::{
 #[test]
 fn of_224_small_puts_in_flight_each_that_meets_a_full_journal_waits_for_the_pass_and_none_is_refused_for_it()
  {
+    let _memory = super::holding_mib(670);
     const LOAD_US: u64 = 3_500_000;
     let classed = classed(Classed::Ebs, CLASSED_KEYS);
     let each = classed.2.owner.put.peer_small_puts as usize;
