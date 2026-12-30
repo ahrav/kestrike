@@ -2113,3 +2113,25 @@ fn a_failed_walk_of_the_prefix_ahead_of_an_unwalkable_component_is_refused_with_
         assert_eq!(whole, text!(lead, "embedded null byte"));
     });
 }
+
+/// A file of 65,536 bytes read by the adapters under a limit below it: the read's marked fault
+/// passes the renaming to the path as given as it came, records no digest, and names no file. With
+/// room the same file is read whole.
+#[test]
+fn a_read_whose_bytes_find_no_room_is_the_marked_fault_with_no_name() {
+    let bench = Bench::new();
+    put(&bench.at("big.bin"), &vec![b' '; 65_536]);
+    let path = bench.text("big.bin");
+    let mut adapters = bench.adapters();
+    let marked = crate::heap::limited(4096, || adapters.read(&path, "a file"))
+        .expect_err("the file's bytes find no room");
+    assert!(marked.is_unfit(), "{marked:?}");
+    assert!(
+        adapters.seen().is_empty(),
+        "a failed read records no digest"
+    );
+    let read = adapters
+        .read(&path, "a file")
+        .expect("the file reads with room");
+    assert_eq!(read.len(), 65_536);
+}

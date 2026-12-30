@@ -290,12 +290,10 @@ fn placed<'a>(id: &Text, role: &Role<'a>) -> Result<Placed<'a>, Refusal> {
     })
 }
 
-const ENTRIES: &str = "the entries of a listed peer";
-
 /// `listing` writes the entries of `peer` between its commas as a bracketed list. It trims each entry
 /// with [`Text::strip`], writes it with [`Text::repr`] and puts `, ` between two entries. It reserves
 /// each entry's bytes through [`grow`] before it writes them, the closing bracket's with the last
-/// entry's, and returns the fault of a reservation that fails.
+/// entry's, and returns the [`Refusal::unfit`] of a reservation that fails.
 fn listing(peer: &Text) -> Result<String, Refusal> {
     let mut written = Vec::new();
     let mut start = 0;
@@ -307,11 +305,7 @@ fn listing(peer: &Text) -> Result<String, Refusal> {
         let entry = entry.strip().repr();
         let lead = if written.is_empty() { "[" } else { ", " };
         let close = if pieces.peek().is_some() { "" } else { "]" };
-        grow(
-            &mut written,
-            lead.len() + entry.len() + close.len(),
-            ENTRIES,
-        )?;
+        grow(&mut written, lead.len() + entry.len() + close.len())?;
         for part in [lead, &entry, close] {
             written.extend_from_slice(part.as_bytes());
         }

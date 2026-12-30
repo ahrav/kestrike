@@ -277,7 +277,7 @@ fn pooled(slots: &Positions, position_hits: u64) -> Result<Option<Block>, Refusa
     let mut out = Vec::with_capacity(4);
     for (((_, arm), group), count) in slots.iter().zip(counts) {
         let mut values = Vec::new();
-        room(&mut values, count, "a block position's hit latencies")?;
+        room(&mut values, count)?;
         for run in group {
             values.extend(hit_latencies(routed(run)));
         }
@@ -365,8 +365,8 @@ fn comparisons(runs: &[Run], protocol: &Object) -> Result<Vec<Comparison>, Refus
 /// A fault that names the value where `protocol` lacks `position_hits`, `null_blocks`, `blocks`,
 /// `tolerance_ms` or a quantile's tolerance, or holds one of another kind, and where a tolerance has no
 /// double. With a `position_hits` of 0, which a checked qualification excludes, a complete block that
-/// holds a position with no routed hit is a fault. A fault where the allocator grants no space for a
-/// block position's hit latencies.
+/// holds a position with no routed hit is a fault. A [`Refusal::unfit`] where the reservation for a
+/// block position's hit latencies fails.
 pub fn compare(runs: &[Run], protocol: &Object) -> Result<Object, Refusal> {
     Ok(written(&comparisons(runs, protocol)?))
 }
@@ -494,8 +494,8 @@ fn ceilings(inputs: &Inputs, hits: &[u64], reasons: &mut Vec<String>) -> Result<
 ///
 /// A fault that names the input: a value of `q` the judgment reads that is missing or of another kind,
 /// a run with no sample, a tolerance with no double and a breached ceiling with no double. Each fault
-/// of [`arm_stats`](super::arm_stats) for either arm, the faults for the arm's lists the allocator
-/// refuses among them, and each fault of [`compare`]. With a `min_hits` of 0, which a checked
+/// of [`arm_stats`](super::arm_stats) for either arm, the [`Refusal::unfit`] for an arm's list whose
+/// reservation fails among them, and each fault of [`compare`]. With a `min_hits` of 0, which a checked
 /// qualification excludes, a candidate arm that pools no hit is a fault.
 pub fn judge_cell(q: &Value, workload: &Text, runs: &[Run]) -> Result<Value, Refusal> {
     let inputs = inputs(q, workload)?;

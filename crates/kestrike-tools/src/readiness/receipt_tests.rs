@@ -3160,6 +3160,31 @@ fn a_read_that_finds_no_room_inside_a_judge_is_worded_fault_with_an_empty_senten
     assert_eq!(Ok(value), read(usize::MAX));
 }
 
+/// A judge whose read of a file of 65,536 bytes has just failed for want of room under a limit of
+/// 4,096 bytes returns the marked fault: the evidence reads `refused: Fault: ` with nothing behind
+/// it and names no file.
+#[test]
+fn a_file_whose_bytes_find_no_room_inside_a_judge_is_worded_fault_with_an_empty_sentence() {
+    let scratch = crate::hit_gate::test_support::plain_scratch("readiness-judge-read");
+    let path = scratch.0.join("record.json");
+    fs::write(&path, vec![b' '; 65_536]).expect("the file is written");
+    let what = Text::from("the game-day judge's record");
+    let read = |limit: usize| {
+        crate::heap::limited(limit, || {
+            crate::hit_gate::read_file(&path, crate::hit_gate::Form::Text, &what, None)
+                .map(|bytes| Value::String(Text::from(bytes.len().to_string())))
+        })
+    };
+    let mut judges = StandIn::new(Object::new());
+    let missing = called(&mut judges, |_| read(4096));
+    assert_eq!(
+        json::line(&missing),
+        r#"{"missing": "refused: Fault: ", "read": {}}"#
+    );
+    let value = called(&mut judges, |_| read(usize::MAX));
+    assert_eq!(value, Value::String(Text::from("65536")));
+}
+
 /// The recorded row lifts the `runbooks` gate over a pinned catalog whose one paging row names
 /// `RB-hold-device`, a `VERIFIED` entry at the game-day rung, and leaves `operator-procedures`
 /// unresolved. Each judgment here sets the kind `rehearsal` and the source `runbooks` on

@@ -18,7 +18,8 @@
 //!
 //! The opened file is closed once on every path, and a failed close stands in place of every outcome
 //! after the open, a refusal included. Each sentence names the file as `<what> <path>`, with the path
-//! written in the [`Form`] the caller names.
+//! written in the [`Form`] the caller names. A read whose bytes find no room returns
+//! [`Refusal::unfit`], which holds no sentence and names no file.
 //!
 //! A [`Watch`] records the reads reported to [`noted`] for places below its directory: the path
 //! below the directory with Git's blob ID of the returned bytes, or with no ID for a read that
@@ -139,8 +140,9 @@ pub fn open_file(path: &Path, form: Form, what: &Text) -> Result<File, Refusal> 
 ///
 /// In order: a [`Refusal::fault`] when the status cannot be read; a [`Refusal::refused`]
 /// `<what> <path> is not a regular file`, then `<what> <path> exceeds <limit> bytes` when the size passes
-/// `limit`, neither reading a byte; a fault when the file reports a block size from 2³¹ to 2³² − 1, when
-/// the read fails or when its bytes do not fit in memory; and
+/// `limit`, neither reading a byte; a fault when the file reports a block size from 2³¹ to 2³² − 1 or
+/// when the read fails; a [`Refusal::unfit`] when a reservation for the file's bytes fails, by the
+/// allocator's refusal or for a count past what a vector holds; and
 /// `<what> <path> grew while it was read` when the read returns more bytes than the size. A fault for a
 /// failed close replaces each of these.
 pub fn read_open(
@@ -200,8 +202,8 @@ fn read_at_most(source: impl Read, most: u64, block: usize) -> io::Result<Vec<u8
     read_in_blocks(source, most, block, &zeroed)
 }
 
-/// `zeroed` returns a buffer of exactly `length` zero bytes, or an error of kind
-/// [`io::ErrorKind::OutOfMemory`] when reserving `length` bytes fails.
+/// `zeroed` returns a buffer of exactly `length` zero bytes, or the error of [`no_room`] when reserving
+/// `length` bytes fails.
 fn zeroed(length: usize) -> io::Result<Vec<u8>> {
     let mut buffer = Vec::new();
     buffer.try_reserve_exact(length).map_err(no_room)?;
@@ -209,8 +211,11 @@ fn zeroed(length: usize) -> io::Result<Vec<u8>> {
     Ok(buffer)
 }
 
+/// `no_room` is the error of a reservation that failed: of kind [`io::ErrorKind::OutOfMemory`], with
+/// no text and no code of the system, so that making it asks nothing of the allocator that has just
+/// refused. [`found_no_room`] holds for it.
 fn no_room(_: TryReserveError) -> io::Error {
-    io::Error::new(io::ErrorKind::OutOfMemory, "the bytes do not fit in memory")
+    io::ErrorKind::OutOfMemory.into()
 }
 
 /// `found_no_room` holds for the error of a reservation that the allocator refused: an error of kind
@@ -329,7 +334,9 @@ fn no_length(size: i64) -> io::Error {
 }
 
 /// `read_open_with` reports a close failure even when `read_sized` also fails, and passes the
-/// bytes it returns to [`noted`] under the place that [`placed`] gave ahead of the close.
+/// bytes it returns to [`noted`] under the place that [`placed`] gave ahead of the close. It asks
+/// for the place only where the read gave bytes: behind a failed read it copies and resolves no
+/// path, so a [`Refusal::unfit`] of the read reaches the close with nothing asked of the allocator.
 fn read_open_with(
     file: File,
     path: &Path,
@@ -340,7 +347,10 @@ fn read_open_with(
 ) -> Result<Vec<u8>, Refusal> {
     let name = || named(path, form, what);
     let outcome = read_sized(&file, &name, limit.unwrap_or(READ_LIMIT), steps);
-    let place = placed(&spelled(path, form), Some(&file));
+    let place = match &outcome {
+        Ok(_) => placed(&spelled(path, form), Some(&file)),
+        Err(_) => None,
+    };
     (steps.close)(file)
         .map_err(|error| Refusal::fault(text!(name(), " cannot be closed: ", strerror(&error))))?;
     let data = outcome?;
@@ -435,7 +445,9 @@ pub(crate) fn noted(place: Option<&Path>, data: Option<&[u8]>) {
 }
 
 /// The bytes `steps` read for the open file when it is a regular file of at most `limit` bytes that
-/// reads no longer than its size.
+/// reads no longer than its size. A read step's error for which [`found_no_room`] holds is
+/// [`Refusal::unfit`], returned ahead of any sentence; every other error of the step is the fault
+/// `<name> cannot be read: <reason>`, a system call's `ENOMEM` among them.
 fn read_sized(
     file: &File,
     name: &dyn Fn() -> Text,
@@ -459,7 +471,12 @@ fn read_sized(
     }
     let data = block_of(status.block)
         .and_then(|block| (steps.read)(file, size.saturating_add(1), block))
-        .map_err(|error| Refusal::fault(text!(name(), " cannot be read: ", strerror(&error))))?;
+        .map_err(|error| {
+            if found_no_room(&error) {
+                return Refusal::unfit();
+            }
+            Refusal::fault(text!(name(), " cannot be read: ", strerror(&error)))
+        })?;
     if u64::try_from(data.len()).expect("a length fits a u64") > size {
         return Err(Refusal::refused(text!(name(), " grew while it was read")));
     }

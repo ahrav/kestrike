@@ -852,20 +852,18 @@ fn a_weight_that_is_no_integer_or_weights_that_sum_to_zero_are_a_fault() {
     let outcome = |grants: usize| {
         let (result, _) = granting(grants, || arranged(&setup));
         let fault = result.expect_err("float weights");
-        (fault.kind(), fault.sentence().to_string())
+        (fault.kind(), fault.is_unfit(), fault.sentence().to_string())
     };
     assert_eq!(
         outcome(1),
-        (
-            Kind::Fault,
-            "the run's workload's weights do not fit in memory".to_owned()
-        ),
+        (Kind::Fault, true, String::new()),
         "the weights' reservation comes ahead of their conversion"
     );
     assert_eq!(
         outcome(2),
         (
             Kind::Fault,
+            false,
             "the run's workload's weight 0 is no integer from 0 to 18446744073709551615: 1.0"
                 .to_owned()
         )
@@ -1076,19 +1074,11 @@ fn a_rejected_reservation_for_the_samples_is_a_fault() {
     let (result, _) = granting(0, || arranged(&SETUP));
     let fault = result.expect_err("no reservation is granted");
     assert_eq!(fault.kind(), Kind::Fault);
-    assert_eq!(
-        fault.sentence().to_string(),
-        "the samples of a run do not fit in memory"
-    );
+    assert!(fault.is_unfit(), "the samples' reservation: {fault:?}");
     let (result, _) = granting(1, || arranged(&SETUP));
     let fault = result.expect_err("the samples' reservation alone is granted");
-    assert_eq!(
-        (fault.kind(), fault.sentence().to_string()),
-        (
-            Kind::Fault,
-            "the run's workload's weights do not fit in memory".to_owned()
-        )
-    );
+    assert_eq!(fault.kind(), Kind::Fault);
+    assert!(fault.is_unfit(), "the weights' reservation: {fault:?}");
     assert!(
         granting(2, || arranged(&SETUP)).0.is_ok(),
         "two granted reservations hold the samples and the weights"
@@ -2087,7 +2077,8 @@ fn a_later_line_that_is_no_json_comes_ahead_of_a_held_refusal_or_fault() {
     let zero = |q: &mut Value| as_object_mut(q).insert("offered_rate", integer_value(0));
     let floats = workload_edit("weights", parsed("[1.0, 1.0, 1.0, 1.0]"));
     let no_length = workload_edit("records", integer_value(5));
-    let unfit = "the run's workload's weights do not fit in memory";
+    // The marked fault of the weights' refused reservation holds no sentence.
+    let unfit = "";
     let rows: [(&str, QEdit<'_>, Samples<'_>, &str, &str); 5] = [
         (
             "the schedule",
@@ -2138,20 +2129,18 @@ fn a_later_line_that_is_no_json_comes_ahead_of_a_held_refusal_or_fault() {
             "{name}"
         );
         let (result, _) = granting(1, || arranged(&alone));
+        let fault = result.expect_err(name);
         assert_eq!(
-            result.expect_err(name).sentence().to_string(),
-            one_grant,
+            (fault.is_unfit(), fault.sentence().to_string().as_str()),
+            (one_grant == unfit, one_grant),
             "{name}: the samples' reservation alone is granted"
         );
         let (result, _) = granting(0, || arranged(&alone));
         let fault = result.expect_err(name);
-        assert_eq!(
-            (fault.kind(), fault.sentence().to_string()),
-            (
-                Kind::Fault,
-                "the samples of a run do not fit in memory".to_owned()
-            ),
-            "{name}"
+        assert_eq!(fault.kind(), Kind::Fault, "{name}");
+        assert!(
+            fault.is_unfit(),
+            "{name}: the samples' reservation is refused: {fault:?}"
         );
         let garbled = |run: &Arranged| replaced(&samples(run), 5, "not json");
         let (result, scratch) = arranged(&Setup {

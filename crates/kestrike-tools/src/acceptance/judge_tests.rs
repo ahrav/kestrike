@@ -2175,9 +2175,37 @@ fn an_accepted_power_with_a_null_value_adds_no_quantitative_reason() {
 #[path = "judge_calls_tests.rs"]
 mod calls;
 
+/// The evidence of package `CR-1` in the receipt of the row `judge/package-fault`, whose one
+/// judge's fault is `fault` where the caller gives one and the row's own otherwise.
+fn package_evidence(fault: Option<&Refusal>) -> String {
+    let row = row("judge/package-fault");
+    let (record, ctx) = world_of(row);
+    let mut fake = Fake::of(row);
+    let faults = fake.results.iter_mut().filter(|held| held.1.is_err());
+    let mut replaced = 0;
+    for held in faults {
+        held.1 = Err(fault
+            .cloned()
+            .unwrap_or_else(|| held.1.clone().unwrap_err()));
+        replaced += 1;
+    }
+    assert_eq!(replaced, 1, "the row holds one judge's fault");
+    let receipt = judge(
+        &record,
+        held(row, "inputs"),
+        &ctx,
+        &mut fake,
+        &ones(),
+        &twos(),
+        &recorded_digest(),
+    )
+    .expect("the judgment goes on");
+    let receipt = Value::Object(receipt);
+    word(read(&receipt, &["evidence", "packages", "CR-1"])).to_owned()
+}
+
 #[test]
 fn a_judges_read_that_finds_no_room_is_written_as_a_fault_and_the_judgment_goes_on() {
-    let row = row("judge/package-fault");
     let campaign = padded(r#"{"campaign": "c"}"#, "campaign");
     let what = Text::from("campaign");
     let parsed =
@@ -2188,31 +2216,29 @@ fn a_judges_read_that_finds_no_room_is_written_as_a_fault_and_the_judgment_goes_
     );
     let unfit = parsed(UNFIT_LIMIT).expect_err("the campaign's value finds no room");
     assert!(unfit.is_unfit());
-    let package = |fault: Option<&Refusal>| {
-        let (record, ctx) = world_of(row);
-        let mut fake = Fake::of(row);
-        let faults = fake.results.iter_mut().filter(|held| held.1.is_err());
-        let mut replaced = 0;
-        for held in faults {
-            held.1 = Err(fault
-                .cloned()
-                .unwrap_or_else(|| held.1.clone().unwrap_err()));
-            replaced += 1;
-        }
-        assert_eq!(replaced, 1, "the row holds one judge's fault");
-        let receipt = judge(
-            &record,
-            held(row, "inputs"),
-            &ctx,
-            &mut fake,
-            &ones(),
-            &twos(),
-            &recorded_digest(),
-        )
-        .expect("the judgment goes on");
-        let receipt = Value::Object(receipt);
-        word(read(&receipt, &["evidence", "packages", "CR-1"])).to_owned()
+    assert_eq!(package_evidence(Some(&unfit)), "refused: Fault: ");
+    assert_eq!(package_evidence(None), "refused: Fault: no campaign");
+}
+
+/// A judge whose read of a file of 65,536 bytes has just failed for want of room under a limit of
+/// 4,096 bytes returns the marked fault: its evidence reads `refused: Fault: ` with nothing behind
+/// it, no file named, and the judgment goes on.
+#[test]
+fn a_judges_file_whose_bytes_find_no_room_is_written_as_a_fault_and_the_judgment_goes_on() {
+    let scratch = crate::hit_gate::test_support::plain_scratch("acceptance-judge-read");
+    let path = scratch.0.join("campaign.json");
+    std::fs::write(&path, vec![b' '; 65_536]).expect("the file is written");
+    let what = Text::from("campaign");
+    let read = |limit: usize| {
+        limited(limit, || {
+            crate::hit_gate::read_file(&path, crate::hit_gate::Form::Text, &what, None)
+        })
     };
-    assert_eq!(package(Some(&unfit)), "refused: Fault: ");
-    assert_eq!(package(None), "refused: Fault: no campaign");
+    assert!(
+        read(usize::MAX).is_ok(),
+        "the file reads with the limit lifted"
+    );
+    let unfit = read(4096).expect_err("the file's bytes find no room");
+    assert!(unfit.is_unfit(), "{unfit:?}");
+    assert_eq!(package_evidence(Some(&unfit)), "refused: Fault: ");
 }

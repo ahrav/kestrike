@@ -169,8 +169,8 @@
 //! [`catch_file_size_signal`](crate::stream::catch_file_size_signal), as the tool's root does ahead
 //! of `run`, a write to a standard stream past the soft file size limit returns `EFBIG` and the
 //! command exits 120; the `--output` write compares its text with that limit before its first byte
-//! and refuses a longer text. The command refuses the read if it cannot reserve the file buffer.
-//! If the parser cannot reserve memory for the inputs file, the worksheet or the comparison
+//! and refuses a longer text. If the command cannot reserve the buffer of a file it reads, the
+//! parser cannot reserve memory for the inputs file, the worksheet or the comparison
 //! receipt, the decode of a measured value's cell key cannot reserve memory, or the output writer
 //! cannot reserve memory for the output text, the command prints
 //! `sizing-worksheet: refused: ` on standard error and exits 2. An allocation that fails in a copy

@@ -2299,7 +2299,8 @@ fn judged_granting(runs: &[Value], grants: Option<usize>) -> Value {
 
 /// The first repeat's raw standard error holds 100,000 short and empty lines ahead of its four lines.
 /// Its admission calls `room` for the two decoded artifacts and their joined text ahead of the four
-/// details, so three to six grants reject one detail each, and seven grants admit the repeat as the
+/// details, so three to six grants reject one detail each, whose marked fault is the repeat's
+/// `missing`, `MemoryError: `, and seven grants admit the repeat as the
 /// control does.
 #[test]
 fn a_rejected_reservation_of_a_lines_detail_makes_its_repeat_missing_and_the_next_is_admitted() {
@@ -2332,12 +2333,7 @@ fn a_rejected_reservation_of_a_lines_detail_makes_its_repeat_missing_and_the_nex
         let first = object([
             ("repeat", whole(1)),
             ("run", string(&id)),
-            (
-                "missing",
-                string(&format!(
-                    "the detail bytes of the raw stderr artifact's {name} line do not fit in memory"
-                )),
-            ),
+            ("missing", string("MemoryError: ")),
         ]);
         assert_eq!(*at(&receipt, "repeats.0"), first);
         assert!(has(&receipt, unheld), "{name}: {:?}", reasons(&receipt));

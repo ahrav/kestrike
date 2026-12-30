@@ -20,10 +20,11 @@ use std::time::Duration;
 
 use super::{
     Form, ReadStep, Status, Steps, Watch, block_of, found_no_room, read_at_most, read_file,
-    read_in_blocks, read_open, read_open_with, status_of,
+    read_in_blocks, read_open, read_open_with, status_of, zeroed,
 };
 use crate::fixtures::close;
 use crate::genmc::case::tests::socket_at;
+use crate::heap::{asked, limited, refusals};
 use crate::hit_gate::run_support::as_object;
 use crate::hit_gate::test_support::plain_scratch;
 use crate::hit_gate::{Kind, READ_LIMIT, Refusal};
@@ -628,15 +629,91 @@ fn a_failed_close_replaces_every_outcome_after_the_open() {
     }
 }
 
-/// A reservation of room for more bytes than the address space holds fails as an error of its own kind,
-/// which the read gives as a fault that names the file.
+/// A reservation of room for more bytes than a vector holds fails with no request of the allocator:
+/// the read returns the marked fault, which holds no sentence and names no file.
 #[test]
-fn a_read_whose_bytes_do_not_fit_in_memory_is_a_fault() {
-    let (scratch, path) = sixty_four();
+fn a_read_whose_bytes_exceed_what_a_vec_holds_is_the_marked_fault() {
+    let (_scratch, path) = sixty_four();
     let opened = File::open(&path).expect("the file opens");
     let error = read_at_most(&opened, u64::MAX, 4096).expect_err("no room is reserved");
     assert_eq!(error.kind(), std::io::ErrorKind::OutOfMemory);
+    assert!(found_no_room(&error));
     let whole = |opened: &File, _: u64, block: usize| read_at_most(opened, u64::MAX, block);
+    let opened = File::open(&path).expect("the file opens");
+    let (outcome, turned_back) = refusals(|| {
+        read_open_with(
+            opened,
+            &path,
+            Form::Text,
+            &file(),
+            None,
+            &steps(&whole, &close),
+        )
+    });
+    let refusal = outcome.expect_err("the read is a fault");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert!(refusal.is_unfit(), "{refusal:?}");
+    assert_eq!(refusal.to_string(), "");
+    assert_eq!(turned_back, 0, "requests a limit refused");
+}
+
+/// A file of 65,536 bytes read under a limit below its size, with a watch over its directory: the
+/// one request is the result's room of the size and one byte, the limit refuses it, and the read
+/// returns the marked fault with nothing more asked, neither a sentence nor the watched place.
+/// Under a limit of 0 the same holds, so no request stands ahead of the refused one or behind it.
+#[test]
+fn a_read_whose_room_the_allocator_refuses_is_the_marked_fault_and_asks_no_more() {
+    const SIZE: usize = 65_536;
+    let scratch = plain_scratch("hit-gate-read-room");
+    let path = scratch.0.join("f");
+    fs::write(&path, vec![b'x'; SIZE]).expect("the file is written");
+    let top = scratch.0.canonicalize().expect("the scratch resolves");
+    let watch = Watch::over(&top);
+    let what = file();
+    for limit in [4096, 0] {
+        let opened = File::open(&path).expect("the file opens");
+        let ((outcome, turned_back), bytes) = limited(limit, || {
+            asked(|| refusals(|| read_open(opened, &path, Form::Text, &what, None)))
+        });
+        let refusal = outcome.expect_err("the bytes find no room");
+        assert!(refusal.is_unfit(), "{limit}: {refusal:?}");
+        assert_eq!(turned_back, 1, "{limit}: requests the limit refused");
+        assert_eq!(bytes, SIZE + 1, "{limit}: bytes asked");
+    }
+    assert_eq!(watch.seen(), [], "a failed read records no place");
+    let opened = File::open(&path).expect("the file opens");
+    let read = read_open(opened, &path, Form::Text, &what, None).expect("the file reads with room");
+    assert_eq!(read.len(), SIZE);
+    assert_eq!(
+        watch.seen().len(),
+        1,
+        "a read that gives bytes records its place"
+    );
+}
+
+/// The final buffer's reservation, refused by a limit, is the error of a refused reservation and
+/// asks for the buffer alone.
+#[test]
+fn a_final_buffer_the_allocator_refuses_is_the_error_of_a_refused_reservation() {
+    for limit in [4096, 0] {
+        let ((outcome, turned_back), bytes) =
+            limited(limit, || asked(|| refusals(|| zeroed(8192))));
+        let error = outcome.expect_err("the buffer finds no room");
+        assert_eq!(error.kind(), io::ErrorKind::OutOfMemory, "{limit}");
+        assert_eq!(error.raw_os_error(), None, "{limit}");
+        assert!(found_no_room(&error), "{limit}");
+        assert_eq!(turned_back, 1, "{limit}: requests the limit refused");
+        assert_eq!(bytes, 8192, "{limit}: bytes asked");
+    }
+    assert_eq!(zeroed(8192).expect("room"), vec![0; 8192]);
+}
+
+/// A read step that fails with the system's `ENOMEM` is a failed system call, not a refused
+/// reservation: the fault keeps its sentence and carries no mark.
+#[test]
+fn a_system_call_that_fails_for_want_of_memory_keeps_its_sentence() {
+    let (scratch, path) = sixty_four();
+    let starved = |_: &File, _: u64, _: usize| Err(io::Error::from_raw_os_error(libc::ENOMEM));
     let opened = File::open(&path).expect("the file opens");
     let refusal = read_open_with(
         opened,
@@ -644,14 +721,53 @@ fn a_read_whose_bytes_do_not_fit_in_memory_is_a_fault() {
         Form::Text,
         &file(),
         None,
-        &steps(&whole, &close),
+        &steps(&starved, &close),
     )
     .expect_err("the read is a fault");
     assert_eq!(refusal.kind(), Kind::Fault);
+    assert!(!refusal.is_unfit());
     assert_eq!(
         refusal.to_string(),
         format!(
-            "file '{}/f' cannot be read: the bytes do not fit in memory",
+            "file '{}/f' cannot be read: Cannot allocate memory",
+            scratch.0.display()
+        )
+    );
+}
+
+/// A failed close stands in place of a marked read as it stands in place of every outcome: its
+/// fault holds the close's sentence and carries no mark.
+#[test]
+fn a_failed_close_behind_a_marked_read_is_the_closes_fault() {
+    let (scratch, path) = sixty_four();
+    let roomless = |_: &File, _: u64, _: usize| zeroed(usize::MAX);
+    let opened = File::open(&path).expect("the file opens");
+    let marked = read_open_with(
+        opened,
+        &path,
+        Form::Text,
+        &file(),
+        None,
+        &steps(&roomless, &close),
+    )
+    .expect_err("the read finds no room");
+    assert!(marked.is_unfit(), "{marked:?}");
+    let opened = File::open(&path).expect("the file opens");
+    let refusal = read_open_with(
+        opened,
+        &path,
+        Form::Text,
+        &file(),
+        None,
+        &steps(&roomless, &fail_close),
+    )
+    .expect_err("a failed close is a fault");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert!(!refusal.is_unfit());
+    assert_eq!(
+        refusal.to_string(),
+        format!(
+            "file '{}/f' cannot be closed: Input/output error",
             scratch.0.display()
         )
     );

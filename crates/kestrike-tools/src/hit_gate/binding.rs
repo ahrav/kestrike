@@ -129,9 +129,10 @@ pub(crate) fn read_named(path: &Value, what: &str) -> Result<Vec<u8>, Refusal> {
 /// count of more digits than [`crate::json::MAX_INTEGER_DIGITS`]. The checks of a sample take the
 /// records' length, divide by the header's rate and convert the weights, each when a sample first
 /// reaches it. Records with no length, a header rate of 0, and weights that are no list of integers
-/// from 0 to 2⁶⁴ − 1, that sum to 0 or whose reservation fails are faults then, so a file of no
+/// from 0 to 2⁶⁴ − 1 or that sum to 0 are faults then, and weights whose reservation fails are a
+/// [`Refusal::unfit`] then, so a file of no
 /// sample returns none of them. Where every sample line parses, a failed reservation for the samples
-/// is a fault ahead of each check of a sample. `bound_samples` decodes the printed
+/// is a [`Refusal::unfit`] ahead of each check of a sample. `bound_samples` decodes the printed
 /// count before checking that `qualification.protocol.requests` is an integer, so a count that
 /// fails to decode is the fault where both fail.
 pub fn bound_samples(
@@ -467,7 +468,7 @@ fn weight_list(weights: &Value) -> Result<Vec<u64>, Refusal> {
         )));
     };
     let mut list = Vec::new();
-    room(&mut list, items.len(), "the run's workload's weights")?;
+    room(&mut list, items.len())?;
     for (at, weight) in items.iter().enumerate() {
         list.push(whole(weight).ok_or_else(|| {
             fault(format!(
@@ -493,7 +494,7 @@ fn checked_samples(
 ) -> Result<Vec<Sample>, Refusal> {
     let what = Text::from("a sample");
     let mut samples = Vec::new();
-    let mut held = room(&mut samples, count, "the samples of a run").err();
+    let mut held = room(&mut samples, count).err();
     let mut weights = None;
     let mut length = None;
     let mut checked = |i: usize,

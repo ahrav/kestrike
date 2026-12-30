@@ -259,8 +259,8 @@ fn unjudged(reasons: Vec<Value>) -> Object {
 }
 
 /// For [`Kind::Refused`], the receipt uses `Refusal: ` followed by the sentence. It uses
-/// `MemoryError: ` for [`Refusal::unfit`], and the sentence alone for every other fault, a fault of
-/// `room` or `grow` among them.
+/// `MemoryError: ` for [`Refusal::unfit`], which a failed reservation returns, one of `room` or
+/// `grow` and one of a file's read among them, and the sentence alone for every other fault.
 pub(crate) fn reason(refusal: &Refusal) -> Value {
     Value::String(match refusal.kind() {
         Kind::Refused => text!("Refusal: ", refusal.sentence()),
@@ -402,7 +402,7 @@ struct Tally {
 impl Tally {
     fn verdict(&mut self, verdict: Value) -> Result<(), Refusal> {
         if self.verdicts.len() == self.verdicts.capacity() {
-            grow(&mut self.verdicts, 1, "the campaign's verdicts")?;
+            grow(&mut self.verdicts, 1)?;
         }
         self.verdicts.push(verdict);
         Ok(())
@@ -410,7 +410,7 @@ impl Tally {
 
     fn inconclusive(&mut self, reasons: Vec<Value>) -> Result<(), Refusal> {
         if self.reasons.capacity() - self.reasons.len() < reasons.len() {
-            grow(&mut self.reasons, reasons.len(), "the campaign's reasons")?;
+            grow(&mut self.reasons, reasons.len())?;
         }
         self.reasons.extend(reasons);
         self.verdict(word("inconclusive"))
@@ -440,7 +440,7 @@ fn grouped<'r>(
         index: HashMap::new(),
     };
     let mut seen: HashSet<Text> = HashSet::new();
-    let unfit = |_| fault("the campaign's run ids do not fit in memory".to_owned());
+    let unfit = |_| Refusal::unfit();
     seen.try_reserve(campaign.runs.len()).map_err(unfit)?;
     let mut formatted = None;
     for (at, run) in campaign.runs.iter().enumerate() {
@@ -475,7 +475,7 @@ fn grouped<'r>(
             Some(&slot) => slot,
             None => {
                 groups.index.try_reserve(1).map_err(unfit)?;
-                grow(&mut groups.cells, 1, "the campaign's cells")?;
+                grow(&mut groups.cells, 1)?;
                 groups.index.insert(probe, groups.cells.len());
                 let cell = (place.workload.clone(), place.phase.clone(), place.permille);
                 groups.cells.push((cell, Vec::new()));
@@ -483,7 +483,7 @@ fn grouped<'r>(
             }
         };
         let runs = &mut groups.cells[slot].1;
-        grow(runs, 1, "the runs of a cell")?;
+        grow(runs, 1)?;
         runs.push(placed);
     }
     Ok(groups)
@@ -521,7 +521,7 @@ fn identities_reason(cells: &Object) -> Result<Option<Value>, Refusal> {
         match &first {
             None => first = Some((name, written)),
             Some((_, seen)) if *seen != written => {
-                grow(&mut others, 1, "the cells on another identity")?;
+                grow(&mut others, 1)?;
                 others.push(Value::String(name.clone()));
             }
             Some(_) => {}
@@ -793,7 +793,7 @@ fn judge_runs(
         return Ok(unscheduled());
     }
     let mut spots: Vec<(Spot, usize)> = Vec::new();
-    room(&mut spots, runs.len(), "the runs of a cell")?;
+    room(&mut spots, runs.len())?;
     spots.extend(runs.iter().enumerate().map(|(at, run)| (run.spot, at)));
     spots.sort_unstable();
     if spots
@@ -803,7 +803,7 @@ fn judge_runs(
         return Ok(unscheduled());
     }
     let mut order: Vec<(&Position, &Placed<'_>)> = Vec::new();
-    room(&mut order, expected.len(), "the runs of a cell")?;
+    room(&mut order, expected.len())?;
     for position in &expected {
         match spots.binary_search_by_key(&spot(position), |&(stored, _)| stored) {
             Ok(at) => order.push((position, &runs[spots[at].1])),
@@ -948,7 +948,7 @@ fn admitted(
         ..
     } = *judging;
     let mut taken: Vec<Taken<'_>> = Vec::new();
-    room(&mut taken, order.len(), "the admitted runs of a cell")?;
+    room(&mut taken, order.len())?;
     let mut previous = word("none");
     let mut interface_roles = None;
     for &(position, run) in order {
@@ -993,7 +993,7 @@ fn admitted(
         });
     }
     let mut evidence = Vec::new();
-    room(&mut evidence, taken.len(), "the evidence of a cell")?;
+    room(&mut evidence, taken.len())?;
     for run in &taken {
         let mut entry = Object::new();
         entry.insert("id", Value::String(run.id.clone()));
@@ -1002,7 +1002,7 @@ fn admitted(
     }
     let identity = held_alike(&taken, pair)?;
     let mut runs = Vec::new();
-    room(&mut runs, taken.len(), "the admitted runs of a cell")?;
+    room(&mut runs, taken.len())?;
     for run in taken {
         let source = run.entry.source();
         runs.push(Run {
@@ -1032,10 +1032,7 @@ fn single<T: PartialEq>(mut values: impl Iterator<Item = T>) -> Option<T> {
 }
 
 fn held_alike(taken: &[Taken<'_>], pair: &Revisions<'_>) -> Result<Object, Refusal> {
-    let mut lines = gathered(
-        || taken.iter().map(|run| run.entry.lines()),
-        "the sample lines of a cell",
-    )?;
+    let mut lines = gathered(|| taken.iter().map(|run| run.entry.lines()))?;
     lines.sort_unstable();
     lines.dedup();
     if lines.len() != taken.len() {

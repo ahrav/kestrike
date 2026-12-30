@@ -1452,3 +1452,32 @@ fn the_rows_replay_under_a_scratch_root_that_needs_quoting() {
         }
     }
 }
+
+/// A lane receipt of 65,536 bytes read under a limit below it: the read's marked fault passes the
+/// renaming to the path object as it came, so the lane's refusal is marked and names no path. With
+/// room the same receipt is read and refused by its parse.
+#[test]
+fn a_lane_receipt_whose_bytes_find_no_room_is_the_marked_fault_with_no_path() {
+    let root = Scratch::new("readiness-adapters");
+    let tree = root.0.join("lane");
+    folder(&tree);
+    fs::write(tree.join("receipt.json"), vec![b' '; 65_536]).expect("the receipt is written");
+    let ctx = committed(&root.0, None, None);
+    let owning = owning();
+    let (command, environ): (Vec<OsString>, Environ) = (Vec::new(), Vec::new());
+    let accepted = RefCell::new(Vec::new());
+    let adapters = Adapters::new(
+        &ctx, &unlaned, &owning, HIT_GATE, &command, &root.0, &environ,
+    );
+    let mut judges = OwningJudges::new(adapters, ACCEPTANCE, |_, _| idle(&accepted), &admits);
+    let evidence = Text::from_os(tree.as_os_str());
+    let (job, revision) = (Text::from("workspace"), Text::from("c".repeat(40)));
+    let marked = crate::heap::limited(4096, || judges.lane(&job, None, &evidence, &revision))
+        .expect_err("the receipt's bytes find no room");
+    assert!(marked.is_unfit(), "{marked:?}");
+    let parsed = judges
+        .lane(&job, None, &evidence, &revision)
+        .expect_err("a receipt of spaces is no JSON");
+    assert_eq!(parsed.kind(), Kind::Refused, "{parsed:?}");
+    assert!(!parsed.is_unfit());
+}

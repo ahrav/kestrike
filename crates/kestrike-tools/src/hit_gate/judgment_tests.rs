@@ -3,8 +3,11 @@ use std::fs;
 use std::path::Path;
 use std::sync::LazyLock;
 
-use super::{Cell, Placed, Revisions, judge, judge_runs, judged, parse, render, shaped};
-use crate::heap::limited;
+use super::{
+    Campaign, Cell, Placed, Revisions, Tally, grouped, judge, judge_runs, judged, parse, render,
+    shaped,
+};
+use crate::heap::{limited, refusals};
 use crate::hit_gate::campaign::tests::numbers;
 use crate::hit_gate::run_support::{
     Arranged, IDS, JUDGE, Replace, address, as_object, as_object_mut, as_text, assert_refusal, at,
@@ -1706,8 +1709,11 @@ fn granted_in_idle(arranged: &Arranged, campaign: &Value, grants: usize) -> (Val
     (receipt, used.get())
 }
 
+/// With one reservation fewer granted than the idle cell's judgment makes, the last of them, a block
+/// position's hit latencies, is refused: the marked fault is the cell's one reason, `MemoryError: `,
+/// the cell is inconclusive with its bound and no identity, and the judgment goes on.
 #[test]
-fn a_rejected_reservation_in_the_cells_judgment_is_the_cells_one_fault() {
+fn a_rejected_reservation_in_the_cells_judgment_is_the_cells_one_reason() {
     let arranged = Arranged::new();
     let campaign = campaign(&arranged);
     let (control, granted) = granted_in_idle(&arranged, &campaign, usize::MAX);
@@ -1717,12 +1723,39 @@ fn a_rejected_reservation_in_the_cells_judgment_is_the_cells_one_fault() {
     let (receipt, _) = granted_in_idle(&arranged, &campaign, granted - 1);
     let idle = cell(&receipt, IDLE);
     assert_eq!(as_text(at(idle, "verdict")), "inconclusive", "{idle:?}");
-    assert_eq!(
-        texts(at(idle, "reasons")),
-        ["a block position's hit latencies do not fit in memory"]
-    );
+    assert_eq!(texts(at(idle, "reasons")), ["MemoryError: "]);
     assert_eq!(texts(at(idle, "bound")), ["i-client", "i-owner", "vol-1"]);
     assert!(as_object(idle).get("identity").is_none(), "{idle:?}");
+}
+
+/// A campaign of 512 runs grouped under a limit below the room of its run ids: the one request is
+/// the set's room for 512 ids, the limit refuses it, and the grouping returns the marked fault with
+/// nothing more asked. The room is what a set of ids asks for 512 members with no limit. Under a
+/// limit of 0 the same holds, so no request stands ahead of the refused one or behind it.
+#[test]
+fn a_campaign_whose_run_ids_find_no_room_is_the_marked_fault_and_asks_no_more() {
+    const RUNS: usize = 512;
+    let runs = vec![Value::Null; RUNS];
+    let (object, id) = (Object::new(), Text::from("c"));
+    let campaign = Campaign {
+        object: &object,
+        id: &id,
+        runs: &runs,
+    };
+    let q = Object::new();
+    let (reserved, room) =
+        crate::heap::asked(|| std::collections::HashSet::<Text>::new().try_reserve(RUNS));
+    assert!(reserved.is_ok() && room > 4096, "{room} bytes");
+    for limit in [4096, 0] {
+        let mut tally = Tally::default();
+        let ((grouped, turned_back), bytes) = limited(limit, || {
+            crate::heap::asked(|| refusals(|| grouped(&q, &campaign, &mut tally).map(drop)))
+        });
+        let refusal = grouped.expect_err("the run ids find no room");
+        assert!(refusal.is_unfit(), "{limit}: {refusal:?}");
+        assert_eq!(turned_back, 1, "{limit}: requests the limit refused");
+        assert_eq!(bytes, room, "{limit}: bytes asked");
+    }
 }
 
 fn renamed(campaign: &mut Value) {

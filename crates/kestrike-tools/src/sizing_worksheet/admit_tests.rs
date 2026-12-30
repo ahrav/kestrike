@@ -754,6 +754,53 @@ fn a_read_that_faults_names_the_input_and_faults_again_in_the_same_context() {
     }
 }
 
+/// An evidence file of twice the limit is read under the limit: the read's reservation fails, and
+/// `admit` returns the marked fault as it came, with no sentence and so no name of the input. With
+/// room the same file is read and is not the file its SHA-256 names, which is a missing value and
+/// no fault.
+#[test]
+fn an_evidence_file_whose_bytes_find_no_room_is_the_marked_fault_with_no_name() {
+    let mut documents = Documents::of(row("measured"));
+    let scratch = crate::hit_gate::test_support::plain_scratch("sizing-admit-evidence");
+    let file = scratch.0.join("evidence.json");
+    crate::hit_gate::test_support::sparse(
+        &std::fs::File::create(&file).expect("the evidence file is made"),
+        2 * UNFIT_LIMIT as u64,
+    );
+    let path = json::parse(r#"["values", "detection", 0, "evidence", "path"]"#).expect("a path");
+    let named = Text::from(file.to_str().expect("the scratch path is UTF-8"));
+    documents.put(array(&path), Value::String(named));
+    let name = Text::from("detection");
+    let entry = object(&documents.inputs)
+        .get("detection")
+        .expect("the worksheet holds detection");
+    let admitted = |limit: usize| {
+        let mut context = Context::new(
+            &documents.frame,
+            object(&documents.inputs),
+            &documents.values,
+            Ok(object(&documents.receipt)),
+            None,
+        );
+        limited(limit, || {
+            admit(&name, entry, &documents.scenario, &mut context)
+        })
+    };
+    let refusal = match admitted(UNFIT_LIMIT) {
+        Err(refusal) => refusal,
+        Ok(_) => panic!("an outcome where the evidence finds no room"),
+    };
+    assert!(refusal.is_unfit(), "{refusal:?}");
+    assert!(
+        refusal == Refusal::unfit(),
+        "the refusal is the marked fault with no sentence"
+    );
+    assert!(
+        admitted(usize::MAX).is_ok(),
+        "with room the evidence is read and is another file than its SHA-256 names"
+    );
+}
+
 /// The decode of a measured value's cell key that finds no room is the marked refusal of `admit`,
 /// with no sentence and so no name of the input, where an empty map in its place would give a
 /// missing value. The recorded value is admitted under the limit, so the limit alone refuses

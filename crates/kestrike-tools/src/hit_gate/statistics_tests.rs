@@ -9,7 +9,7 @@ use super::{
     microseconds, ms, quantile, room, wait_us,
 };
 use crate::decimal::Decimal;
-use crate::heap::asked;
+use crate::heap::{asked, limited, refusals};
 use crate::hit_gate::{Kind, QUANTILES};
 use crate::json::{self, Integer, Value};
 use crate::python;
@@ -673,31 +673,62 @@ fn a_stratum_is_named_by_its_text() {
     assert_eq!(Stratum::named("Hit"), None);
 }
 
-/// A reservation no allocator grants is a fault that names what did not fit, from the exact
-/// reservation and from the growing one, and leaves the list as it was. The same reservation of four
-/// members succeeds on a list of its own for each.
+/// A reservation past what a vector holds is the marked fault, which holds no sentence and names no
+/// list, from the exact reservation and from the growing one, with no request of the allocator
+/// refused, and leaves the list as it was. The same reservation of four members succeeds on a list
+/// of its own for each.
 #[test]
-fn a_reservation_the_allocator_refuses_is_a_fault_that_names_the_list() {
+fn a_reservation_past_what_a_vec_holds_is_the_marked_fault_and_keeps_the_list() {
     for (name, reserve) in [
-        ("exact", room as fn(&mut Vec<u64>, usize, &str) -> _),
+        ("exact", room as fn(&mut Vec<u64>, usize) -> _),
         ("growing", grow),
     ] {
         let mut values: Vec<u64> = vec![7];
         values.shrink_to_fit();
         assert_eq!(values.capacity(), 1, "{name}");
-        let refusal = reserve(&mut values, usize::MAX / 2, "an arm's lags").expect_err(name);
+        let (refused, turned_back) = refusals(|| reserve(&mut values, usize::MAX / 2));
+        let refusal = refused.expect_err(name);
         assert_eq!(refusal.kind(), Kind::Fault, "{name}");
-        assert_eq!(
-            refusal.sentence().to_str(),
-            Some("an arm's lags do not fit in memory"),
-            "{name}"
-        );
+        assert!(refusal.is_unfit(), "{name}: {refusal:?}");
+        assert_eq!(refusal.sentence().to_str(), Some(""), "{name}");
+        assert_eq!(turned_back, 0, "{name}: requests a limit refused");
         assert_eq!(values, [7], "{name}");
         assert!(
-            reserve(&mut values, 4, "an arm's lags").is_ok(),
+            reserve(&mut values, 4).is_ok(),
             "{name}: room for four more members is granted"
         );
         assert!(values.capacity() >= 5, "{name}");
+    }
+}
+
+/// A list of one member asked for 1,024 more under a limit below that room: the one request is the
+/// list's new room of 1,025 members, the limit refuses it, and the exact and the growing reservation
+/// each return the marked fault with nothing more asked. Under a limit of 0 the same holds.
+#[test]
+fn a_reservation_the_allocator_refuses_is_the_marked_fault_and_asks_no_more() {
+    for (name, reserve) in [
+        ("exact", room as fn(&mut Vec<u64>, usize) -> _),
+        ("growing", grow),
+    ] {
+        for limit in [4096, 0] {
+            let mut values: Vec<u64> = vec![7];
+            values.shrink_to_fit();
+            assert_eq!(values.capacity(), 1, "{name}");
+            let ((refused, turned_back), bytes) =
+                limited(limit, || asked(|| refusals(|| reserve(&mut values, 1024))));
+            let refusal = refused.expect_err(name);
+            assert!(refusal.is_unfit(), "{name} under {limit}: {refusal:?}");
+            assert_eq!(
+                turned_back, 1,
+                "{name} under {limit}: requests the limit refused"
+            );
+            assert_eq!(
+                bytes,
+                1025 * size_of::<u64>(),
+                "{name} under {limit}: bytes asked"
+            );
+            assert_eq!(values, [7], "{name} under {limit}");
+        }
     }
 }
 
@@ -897,11 +928,11 @@ pub(crate) fn granting<R>(grants: usize, call: impl FnOnce() -> R) -> R {
     call()
 }
 
-/// Each sample-sized list of an arm's statistics that the allocator refuses ends the pooling in a fault
-/// that names that list, in the order the pooling reserves them; with every reservation granted the
-/// same runs give the gate's statistics.
+/// Each sample-sized list of an arm's statistics whose reservation is refused ends the pooling in the
+/// marked fault, which names no list, at each of the nine reservations in the order the pooling makes
+/// them; with every reservation granted the same runs give the gate's statistics.
 #[test]
-fn a_refused_reservation_of_an_arms_statistics_is_a_fault_that_names_the_list() {
+fn a_refused_reservation_of_an_arms_statistics_is_the_marked_fault_at_each_list() {
     let other = Shape { source: 1, ..HIT };
     let mut values = samples(8, 100);
     values.extend(shaped(4, spread(9_000), other));
@@ -922,11 +953,7 @@ fn a_refused_reservation_of_an_arms_statistics_is_a_fault_that_names_the_list() 
         let refusal =
             granting(grants, || arm_stats(&members, &sizes())).expect_err("a refused reservation");
         assert_eq!(refusal.kind(), Kind::Fault, "{what}");
-        assert_eq!(
-            refusal.sentence().to_str(),
-            Some(&*format!("{what} do not fit in memory")),
-            "{grants}"
-        );
+        assert!(refusal.is_unfit(), "{grants}, {what}: {refusal:?}");
     }
     let (stats, _) = self::stats(&runs, &sizes());
     let control =
@@ -937,7 +964,7 @@ fn a_refused_reservation_of_an_arms_statistics_is_a_fault_that_names_the_list() 
 /// Two routed hits of record 0. The first hit writes the record's size and reserves for the list of
 /// each record's bucket, for the buckets of the sizes and for its own latency, the seventh to ninth
 /// reservations of the pooling. The second hit finds the record's bucket by its index and reserves
-/// for its latency alone: refused, that tenth reservation is the fault of a size's hit latencies, and
+/// for its latency alone: refused, that tenth reservation is the marked fault, and
 /// granted, it is the last the pooling makes.
 #[test]
 fn a_later_hit_of_a_record_reserves_for_its_own_latency() {
@@ -949,10 +976,7 @@ fn a_later_hit_of_a_record_reserves_for_its_own_latency() {
     let members: Vec<&Run> = runs.iter().collect();
     let refusal = granting(9, || arm_stats(&members, &sizes())).expect_err("the tenth is refused");
     assert_eq!(refusal.kind(), Kind::Fault);
-    assert_eq!(
-        refusal.sentence().to_str(),
-        Some("a size's hit latencies do not fit in memory")
-    );
+    assert!(refusal.is_unfit(), "{refusal:?}");
     let (_, hits) = granting(10, || arm_stats(&members, &sizes())).expect("ten reservations");
     assert_eq!(hits, [200, 300]);
 }
@@ -961,7 +985,7 @@ fn a_later_hit_of_a_record_reserves_for_its_own_latency() {
 /// latencies, the routed samples, the hit latencies, the lags and the waits. Six grants suffice for
 /// four routed misses. The arm returns an empty `sizes` object even when another source contributes a
 /// residual hit. The same arm with one routed hit asks a seventh, for the list of each record's
-/// bucket, and returns that list's fault.
+/// bucket, and returns the marked fault of that refused reservation.
 #[test]
 fn an_arm_of_routed_misses_reserves_no_list_of_the_records_buckets() {
     let miss = Shape {
@@ -994,10 +1018,9 @@ fn an_arm_of_routed_misses_reserves_no_list_of_the_records_buckets() {
     );
     let refusal = pooled(&arm(Some(0))).expect_err("a seventh is refused");
     assert_eq!(refusal.kind(), Kind::Fault);
-    assert_eq!(
-        refusal.sentence().to_str(),
-        Some("a workload's records do not fit in memory"),
-        "one routed hit makes the list of the records' buckets the seventh reservation"
+    assert!(
+        refusal.is_unfit(),
+        "one routed hit makes the list of the records' buckets the seventh reservation: {refusal:?}"
     );
 }
 
@@ -1045,19 +1068,25 @@ fn a_first_hit_past_the_records_is_a_fault_before_the_records_buckets_are_reserv
         (
             &forward,
             0,
-            "a sample's record 0 lies past the workload's 0 records",
+            Some("a sample's record 0 lies past the workload's 0 records"),
         ),
         (
             &backward,
             2,
-            "a sample's record 3 lies past the workload's 2 records",
+            Some("a sample's record 3 lies past the workload's 2 records"),
         ),
-        (&forward, 2, "a workload's records do not fit in memory"),
+        (&forward, 2, None),
     ] {
         let members: Vec<&Run> = runs.iter().collect();
-        let refusal = granting(6, || arm_stats(&members, &sizes()[..records])).expect_err(expected);
+        let refusal = granting(6, || arm_stats(&members, &sizes()[..records]))
+            .expect_err("a fault of the record or of the reservation");
         assert_eq!(refusal.kind(), Kind::Fault, "{records}");
-        assert_eq!(refusal.sentence().to_str(), Some(expected), "{records}");
+        assert_eq!(refusal.is_unfit(), expected.is_none(), "{records}");
+        assert_eq!(
+            refusal.sentence().to_str(),
+            Some(expected.unwrap_or("")),
+            "{records}"
+        );
     }
 }
 
@@ -1104,7 +1133,7 @@ fn later_hits_of_a_record_pool_under_its_size_behind_a_newer_size() {
 fn granting_restores_the_count_it_found_when_its_call_ends() {
     struct Unwound;
     let mut values: Vec<u64> = Vec::new();
-    let mut reserve = || room(&mut values, 1, "a list").is_ok();
+    let mut reserve = || room(&mut values, 1).is_ok();
     granting(2, || {
         granting(0, || assert!(!reserve(), "the inner call grants none"));
         assert!(reserve(), "the outer call's first grant stands behind it");

@@ -314,45 +314,39 @@ fn granted() -> bool {
     true
 }
 
-fn reserved(granted: bool, what: &str) -> Result<(), Refusal> {
+fn reserved(granted: bool) -> Result<(), Refusal> {
     if granted {
         Ok(())
     } else {
-        Err(fault(format!("{what} do not fit in memory")))
+        Err(Refusal::unfit())
     }
 }
 
 /// `room` reserves space in `values` for exactly `count` more members, and `grow` for at least that
-/// many. Where the allocator refuses the reservation, each returns a fault that names the list
-/// `what`.
-pub(crate) fn room<T>(values: &mut Vec<T>, count: usize, what: &str) -> Result<(), Refusal> {
-    reserved(granted() && values.try_reserve_exact(count).is_ok(), what)
+/// many. Where the reservation fails, by the allocator's refusal or for a count past what a vector
+/// holds, each returns [`Refusal::unfit`], which holds no sentence and names no list.
+pub(crate) fn room<T>(values: &mut Vec<T>, count: usize) -> Result<(), Refusal> {
+    reserved(granted() && values.try_reserve_exact(count).is_ok())
 }
 
-pub(crate) fn grow<T>(values: &mut Vec<T>, count: usize, what: &str) -> Result<(), Refusal> {
-    reserved(granted() && values.try_reserve(count).is_ok(), what)
+pub(crate) fn grow<T>(values: &mut Vec<T>, count: usize) -> Result<(), Refusal> {
+    reserved(granted() && values.try_reserve(count).is_ok())
 }
 
 /// `gathered` collects what `items` yields into space reserved for exactly that many, counted by a
 /// first pass. Both calls of `items` yield the same items; the second pass takes at most the count of
 /// the first, so the reserved space holds every member.
-pub(crate) fn gathered<T, I: Iterator<Item = T>>(
-    items: impl Fn() -> I,
-    what: &str,
-) -> Result<Vec<T>, Refusal> {
+pub(crate) fn gathered<T, I: Iterator<Item = T>>(items: impl Fn() -> I) -> Result<Vec<T>, Refusal> {
     let count = items().count();
     let mut out = Vec::new();
-    room(&mut out, count, what)?;
+    room(&mut out, count)?;
     out.extend(items().take(count));
     debug_assert_eq!(out.len(), count, "both passes yield the same items");
     Ok(out)
 }
 
-pub(crate) fn sorted<I: Iterator<Item = u64>>(
-    items: impl Fn() -> I,
-    what: &str,
-) -> Result<Vec<u64>, Refusal> {
-    let mut out = gathered(items, what)?;
+pub(crate) fn sorted<I: Iterator<Item = u64>>(items: impl Fn() -> I) -> Result<Vec<u64>, Refusal> {
+    let mut out = gathered(items)?;
     out.sort_unstable();
     Ok(out)
 }
@@ -386,7 +380,7 @@ fn by_size(serving: &[&Sample], records: &[Value]) -> Result<Object, Refusal> {
                 ))
             })?;
         if bucket_of.is_empty() {
-            room(&mut bucket_of, records.len(), "a workload's records")?;
+            room(&mut bucket_of, records.len())?;
             bucket_of.resize(records.len(), None);
         }
         let bucket = match bucket_of[at] {
@@ -396,14 +390,14 @@ fn by_size(serving: &[&Sample], records: &[Value]) -> Result<Object, Refusal> {
                 let fresh = buckets.len();
                 let bucket = *keys.entry(key).or_insert(fresh);
                 if bucket == fresh {
-                    grow(&mut buckets, 1, "an arm's sizes")?;
+                    grow(&mut buckets, 1)?;
                     buckets.push(Vec::new());
                 }
                 bucket_of[at] = Some(bucket);
                 bucket
             }
         };
-        grow(&mut buckets[bucket], 1, "a size's hit latencies")?;
+        grow(&mut buckets[bucket], 1)?;
         buckets[bucket].push(latency_us(sample));
     }
     let mut out = Object::new();
@@ -425,40 +419,22 @@ pub(crate) fn pool(runs: &[&Run], records: &[Value]) -> Result<Pooled, Refusal> 
     runs.iter()
         .try_fold(0_usize, |total, run| total.checked_add(run.samples.len()))
         .ok_or_else(|| fault("an arm's samples do not fit in memory".to_owned()))?;
-    let residual = gathered(
-        || {
-            runs.iter().flat_map(|run| {
-                run.samples
-                    .iter()
-                    .filter(move |sample| sample.source != run.source)
-            })
-        },
-        "an arm's residual samples",
-    )?;
+    let residual = gathered(|| {
+        runs.iter().flat_map(|run| {
+            run.samples
+                .iter()
+                .filter(move |sample| sample.source != run.source)
+        })
+    })?;
     let residual_strata = strata(&residual);
-    let residual_hits = sorted(
-        || hit_latencies(residual.iter().copied()),
-        "an arm's residual hit latencies",
-    )?;
+    let residual_hits = sorted(|| hit_latencies(residual.iter().copied()))?;
     drop(residual);
     let residual_p99 = written(quantile(&residual_hits, rank("p99")));
     drop(residual_hits);
-    let serving = gathered(
-        || runs.iter().flat_map(|run| routed(run)),
-        "an arm's routed samples",
-    )?;
-    let hits = sorted(
-        || hit_latencies(serving.iter().copied()),
-        "an arm's hit latencies",
-    )?;
-    let (lag_p99, lag_max) = tail(&sorted(
-        || serving.iter().map(|sample| lag_us(sample)),
-        "an arm's lags",
-    )?);
-    let (wait_p99, wait_max) = tail(&sorted(
-        || serving.iter().map(|sample| wait_us(sample)),
-        "an arm's waits",
-    )?);
+    let serving = gathered(|| runs.iter().flat_map(|run| routed(run)))?;
+    let hits = sorted(|| hit_latencies(serving.iter().copied()))?;
+    let (lag_p99, lag_max) = tail(&sorted(|| serving.iter().map(|sample| lag_us(sample)))?);
+    let (wait_p99, wait_max) = tail(&sorted(|| serving.iter().map(|sample| wait_us(sample)))?);
     let mut stats = Object::new();
     stats.insert("hits", tally(hits.len()));
     stats.insert("samples", tally(serving.len()));
@@ -501,8 +477,9 @@ pub(crate) fn pool(runs: &[&Run], records: &[Value]) -> Result<Pooled, Refusal> 
 ///
 /// A fault where a routed hit names a record that lies past `records`, or one that is no list holding
 /// at least its size. Where several routed hits name such records, the fault names the first hit's.
-/// A fault, `<what> do not fit in memory`, where the runs' sample counts sum past a `usize`, and for
-/// each list the allocator refuses. The sample-sized lists are the residual and the routed samples,
+/// A fault, `an arm's samples do not fit in memory`, where the runs' sample counts sum past a
+/// `usize`, and [`Refusal::unfit`], which names no list, for each list whose reservation fails. The
+/// sample-sized lists are the residual and the routed samples,
 /// the residual hit latencies, the hit latencies, the lags, the waits and the hits of a size. Two
 /// lists are at most as long as `records`: each record's bucket, and the buckets of the sizes. The
 /// arm reserves the record-to-bucket list after validating its first routed hit's record index. It

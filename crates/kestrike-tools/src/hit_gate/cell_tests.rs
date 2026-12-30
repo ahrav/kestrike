@@ -2045,59 +2045,53 @@ fn a_block_count_of_null_is_a_fault() {
 }
 
 /// Small runs of four samples under a `position_hits` of 1, so every block is complete. Each
-/// reservation the allocator refuses, counted from the first, ends the judgment in a fault that names
-/// a list: first the arms' lists, then a block position's hit latencies. With every reservation
-/// granted the same runs are judged as with no count at all.
+/// reservation that is refused, counted from the first, ends the judgment in the marked fault,
+/// which names no list: first the arms' lists, then the comparison's, one for each position of
+/// four blocks. With every reservation granted the same runs are judged as with no count at all.
 #[test]
-fn a_refused_reservation_ends_the_judgment_in_a_fault_that_names_the_list() {
+fn a_refused_reservation_ends_the_judgment_in_the_marked_fault() {
     let runs = campaign_runs(200, 200, 4, TEMPLATES);
     let mut q = qualification();
     protocol(&mut q).insert("position_hits", integer(1));
     let workload = Text::from("request-weighted");
-    let mut sentences = Vec::new();
+    let mut marks = 0;
     let judged =
         (0..1_000).find_map(
             |grants| match granting(grants, || judge_cell(&q, &workload, &runs)) {
                 Ok(result) => Some(result),
                 Err(refusal) => {
                     assert_eq!(refusal.kind(), Kind::Fault, "{grants}");
-                    let sentence = refusal.sentence().to_str().expect("UTF-8").to_owned();
-                    assert!(sentence.ends_with(" do not fit in memory"), "{sentence}");
-                    sentences.push(sentence);
+                    assert!(refusal.is_unfit(), "{grants}: {refusal:?}");
+                    marks += 1;
                     None
                 }
             },
         );
     let judged = judged.expect("a count of grants that admits every reservation");
+    let protocol = object(member(&q, "protocol"));
+    let positions = (0..1_000)
+        .find(|&grants| granting(grants, || compare(&runs, protocol)).is_ok())
+        .expect("a count of grants that admits the comparison");
     assert_eq!(
-        sentences[0],
-        "an arm's residual samples do not fit in memory"
-    );
-    let position = "a block position's hit latencies do not fit in memory";
-    assert_eq!(
-        sentences.last().map(String::as_str),
-        Some(position),
-        "the comparison reserves last"
-    );
-    assert_eq!(
-        sentences
-            .iter()
-            .filter(|sentence| *sentence == position)
-            .count(),
-        16,
+        positions, 16,
         "one reservation for each position of four blocks"
     );
+    assert!(
+        marks > positions,
+        "the arms' lists are reserved ahead of the comparison's {positions}: {marks} in all"
+    );
     assert_eq!(judged, judge_in(&q, "request-weighted", &runs));
-    let protocol = object(member(&q, "protocol"));
-    let refusal = granting(0, || compare(&runs, protocol)).expect_err("no grant");
-    assert_eq!(refusal.sentence().to_str(), Some(position));
+    for grants in 0..positions {
+        let refusal = granting(grants, || compare(&runs, protocol)).expect_err("a grant short");
+        assert!(refusal.is_unfit(), "{grants}: {refusal:?}");
+    }
 }
 
 /// Sixteen runs of two hits a position under a `position_hits` of 2, with twelve reservations granted:
 /// one for each position of three complete blocks. Where candidate block 3 holds a position one hit
 /// short, or three positions, the comparison reserves nothing for it, reports it missing and reads the
-/// other three blocks. With block 3 complete the same twelve grants run out and the comparison is a
-/// fault.
+/// other three blocks. With block 3 complete the same twelve grants run out and the comparison is the
+/// marked fault.
 #[test]
 fn a_missing_block_reserves_no_space_for_its_latencies() {
     let protocol = declared_protocol(|protocol| protocol.insert("position_hits", integer(2)));
@@ -2120,9 +2114,7 @@ fn a_missing_block_reserves_no_space_for_its_latencies() {
         }
     }
     let refusal = granting(12, || compare(&complete, &protocol)).expect_err("sixteen positions");
-    assert_eq!(
-        refusal.sentence().to_str(),
-        Some("a block position's hit latencies do not fit in memory")
-    );
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert!(refusal.is_unfit(), "{refusal:?}");
     assert!(granting(16, || compare(&complete, &protocol)).is_ok());
 }
