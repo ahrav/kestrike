@@ -1694,8 +1694,8 @@
     After exit 3, keep the unit stopped if any of the three fails. Escalate that reading to `{escalation_owner}`.
     A backup that is still wanted is taken again as a copy
     (`sudo cp -p {state_dir}/watermark <name>`), which is a file of its own. A name inside another service's state
-    directory, a name whose use you cannot establish, a listing that shows fewer names than the count, or a count
-    that stays above 1: keep the unit stopped and escalate to `{escalation_owner}` with the count and the listing.
+    directory, a name whose use you cannot establish, a listing that shows fewer or more names than the count, or
+    a count that stays above 1: keep the unit stopped and escalate to `{escalation_owner}` with the count and the listing.
   - 4 with `the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)`: a
     mount covers the entry `{state_dir}/watermark`, as a bind mount of another file at that name does. The
     line's two numbers are the mount IDs of the file and of its directory, in that order, as the service read
