@@ -177,17 +177,13 @@ pub(super) struct Script {
     pub(super) fanout: bool,
     /// Commands the device has finished by each of the next completion polls that run callbacks, oldest first; an empty queue finishes every queued command.
     pub(super) finished: VecDeque<usize>,
-<<<<<<< settled
     /// How many of the commands it reaps, oldest first, each of the next completion polls that reaps a queued command retries in place of running its callback; an empty queue retries none.
     pub(super) retries: VecDeque<usize>,
     /// Commands a poll wrote again for a retry that no `Call::Poll` has rung since, oldest first. The end of a command's queue pair and a successful detach end it as they end a queued one.
     pub(super) unrung: Vec<usize>,
     /// For each `Call::Poll`, in order, the retried commands its ring released.
     pub(super) rings: Vec<usize>,
-||||||| base
-=======
     pub(super) posts: bool,
->>>>>>> ground
     /// Answers for the next failure-flag reads; an empty queue answers false.
     pub(super) failed: VecDeque<bool>,
     /// Each removal-flag read on this thread returns `requested`, which defaults to `false`.
@@ -1353,145 +1349,11 @@ unsafe impl Native for Scripted {
     }
 
     unsafe fn process_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {
-<<<<<<< settled
         completion_poll(Call::Poll, qpair, limit)
     }
 
     unsafe fn reap_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {
         completion_poll(Call::Reap, qpair, limit)
-||||||| base
-        record(Call::Poll, qpair.addr());
-        if SCRIPT.with_borrow_mut(|script| std::mem::take(&mut script.poll_unwinds)) {
-            panic!("the scripted completion poll unwinds");
-        }
-        SCRIPT.with_borrow_mut(|script| script.poll_limits.push(limit));
-        let replay: Vec<_> = SCRIPT.with_borrow_mut(|script| script.replay.drain(..).collect());
-        for (submission, status) in replay {
-            run_io(submission, status);
-        }
-        let budget = limit.min(qpair_cap());
-        let polled = qpair.addr();
-        let (scripted, ready, children, room): (Option<i32>, Vec<usize>, u32, u32) = SCRIPT
-            .with_borrow_mut(|script| {
-                let (rc, runs) = script
-                    .poll
-                    .pop_front()
-                    .map_or((None, true), |(rc, runs)| (Some(rc), runs));
-                let children = if runs { script.children.min(budget) } else { 0 };
-                script.children -= children;
-                let room = match children {
-                    0 => limit,
-                    _ => budget - children,
-                };
-                script.held_back.retain_mut(|(submission, polls)| {
-                    *polls -= usize::from(script.submits[*submission].qpair == polled);
-                    *polls > 0
-                });
-                let held = |at| script.held_back.iter().any(|&(back, _)| back == at);
-                let mine: Vec<usize> = (script.queued.iter().copied())
-                    .filter(|&at| script.submits[at].qpair == polled && !held(at))
-                    .collect();
-                let count = if runs {
-                    let finished = script.finished.pop_front().unwrap_or(usize::MAX);
-                    let reaped = if script.fanout {
-                        usize::MAX
-                    } else {
-                        room as usize
-                    };
-                    mine.len().min(reaped).min(finished)
-                } else {
-                    0
-                };
-                let ready = mine[..count].to_vec();
-                script
-                    .queued
-                    .retain(|submission| !ready.contains(submission));
-                (rc, ready, children, room)
-            });
-        let reaped = ready.len().min(room as usize);
-        for (position, &submission) in ready.iter().enumerate() {
-            let raw = if position < reaped {
-                SCRIPT.with_borrow_mut(|script| script.status.pop_front().unwrap_or(0))
-            } else {
-                ABORTED_BY_REQUEST
-            };
-            run_io(submission, Some(raw));
-        }
-        let rc = scripted.unwrap_or(i32::try_from(children).unwrap() + reaped as i32);
-        within_the_cap(limit, rc);
-        SCRIPT.with_borrow_mut(|script| script.poll_returns.push(rc));
-        answered(rc, Answer::Rc(rc))
-=======
-        record(Call::Poll, qpair.addr());
-        if SCRIPT.with_borrow_mut(|script| std::mem::take(&mut script.poll_unwinds)) {
-            panic!("the scripted completion poll unwinds");
-        }
-        SCRIPT.with_borrow_mut(|script| script.poll_limits.push(limit));
-        let replay: Vec<_> = SCRIPT.with_borrow_mut(|script| script.replay.drain(..).collect());
-        for (submission, status) in replay {
-            run_io(submission, status);
-        }
-        let budget = limit.min(qpair_cap());
-        let polled = qpair.addr();
-        let (scripted, ready, children, room): (Option<i32>, Vec<usize>, u32, u32) = SCRIPT
-            .with_borrow_mut(|script| {
-                let (rc, runs) = script
-                    .poll
-                    .pop_front()
-                    .map_or((None, true), |(rc, runs)| (Some(rc), runs));
-                let children = if runs { script.children.min(budget) } else { 0 };
-                script.children -= children;
-                let room = match children {
-                    0 => limit,
-                    _ => budget - children,
-                };
-                script.held_back.retain_mut(|(submission, polls)| {
-                    *polls -= usize::from(script.submits[*submission].qpair == polled);
-                    *polls > 0
-                });
-                let held = |at| script.held_back.iter().any(|&(back, _)| back == at);
-                let mine: Vec<usize> = (script.queued.iter().copied())
-                    .filter(|&at| script.submits[at].qpair == polled && !held(at))
-                    .collect();
-                let count = if runs {
-                    let finished = script.finished.pop_front().unwrap_or(usize::MAX);
-                    let reaped = if script.fanout {
-                        usize::MAX
-                    } else {
-                        room as usize
-                    };
-                    let count = mine.len().min(reaped).min(finished);
-                    match script.posts {
-                        true => take_posted(polled, count),
-                        false => count,
-                    }
-                } else {
-                    0
-                };
-                let ready = mine[..count].to_vec();
-                script
-                    .queued
-                    .retain(|submission| !ready.contains(submission));
-                (rc, ready, children, room)
-            });
-        let reaped = ready.len().min(room as usize);
-        for (position, &submission) in ready.iter().enumerate() {
-            let raw = if position < reaped {
-                SCRIPT.with_borrow_mut(|script| script.status.pop_front().unwrap_or(0))
-            } else {
-                ABORTED_BY_REQUEST
-            };
-            run_io(submission, Some(raw));
-        }
-        let rc = scripted.unwrap_or(i32::try_from(children).unwrap() + reaped as i32);
-        within_the_cap(limit, rc);
-        SCRIPT.with_borrow_mut(|script| script.poll_returns.push(rc));
-        if rc > 0 && !SCRIPT.with_borrow(|script| script.posts) {
-            post(polled, rc.unsigned_abs());
-            take_posted(polled, rc.unsigned_abs() as usize);
-        }
-        answered(rc, Answer::Rc(rc))
->>>>>>> ground
     }
 
     unsafe fn is_failed(ctrlr: *mut sys::spdk_nvme_ctrlr) -> bool {
@@ -1799,6 +1661,9 @@ unsafe impl Native for Scripted {
 /// commands, runs no callback for them and writes each command again, unrung, as the library does for a status it
 /// retries; each counts in the poll's result. A [`Call::Poll`] then rings: it returns every unrung command to
 /// the queued ones, for a later poll to finish, and notes how many it released. A [`Call::Reap`] rings nothing.
+/// Either poll keeps the pair's scripted completion ring in step with what it returns: with `posts` set it reaps
+/// no more commands than the ring holds posted entries and takes one entry for each, and with `posts` unset it
+/// posts and takes as many entries as it returns.
 fn completion_poll(call: Call, qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {
     record(call, qpair.addr());
     if SCRIPT.with_borrow_mut(|script| std::mem::take(&mut script.poll_unwinds)) {
@@ -1838,7 +1703,11 @@ fn completion_poll(call: Call, qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> 
                 } else {
                     room as usize
                 };
-                mine.len().min(reaped).min(finished)
+                let count = mine.len().min(reaped).min(finished);
+                match script.posts {
+                    true => take_posted(polled, count),
+                    false => count,
+                }
             } else {
                 0
             };
@@ -1875,6 +1744,10 @@ fn completion_poll(call: Call, qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> 
     let rc = scripted.unwrap_or(i32::try_from(children).unwrap() + reaped as i32);
     within_the_cap(limit, rc);
     SCRIPT.with_borrow_mut(|script| script.poll_returns.push(rc));
+    if rc > 0 && !SCRIPT.with_borrow(|script| script.posts) {
+        post(polled, rc.unsigned_abs());
+        take_posted(polled, rc.unsigned_abs() as usize);
+    }
     answered(rc, Answer::Rc(rc))
 }
 
