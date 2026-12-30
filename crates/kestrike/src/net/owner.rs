@@ -3289,9 +3289,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     ) -> Option<crate::failover::report::VolumeEntry> {
         use crate::failover::records::MAX_ATTACHED;
         use crate::failover::report::{
-            Backlog, Coverage, Exceeded, ExitTracker, Gauge, Hold, Holdings, Metadata, Pressure,
-            PutRefusals, Recovery, RecoveryIo, RecoveryTimes, Refusal, Registrants, StoreOutcomes,
-            VolumeEntry, Watermark, Withdrawal,
+            Backlog, Coverage, Exceeded, ExitTracker, Gauge, GetRefusals, Hold, Holdings, Metadata,
+            Pressure, PutRefusals, Recovery, RecoveryIo, RecoveryTimes, Refusal, Registrants,
+            StoreOutcomes, VolumeEntry, Watermark, Withdrawal,
         };
         let recorded = self.ownership_view.recorded()?;
         let recovery = self.volume.recovery_record();
@@ -3426,7 +3426,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             exceeded: device.statistics.as_ref().map(Exceeded::of),
             grown_bytes: device.notes.grown.map(|grown| grown.now),
             unanswered: None,
-            get_refusals: crate::failover::report::GetRefusals::UNAVAILABLE,
+            get_refusals: GetRefusals::of(&self.serve.report(), &self.parked.report()),
         })
     }
 
