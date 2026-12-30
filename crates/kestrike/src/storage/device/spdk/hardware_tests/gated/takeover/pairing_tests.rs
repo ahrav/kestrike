@@ -459,6 +459,12 @@ impl Rows {
         all.boundary["last_acknowledged"]["key"] = last.key.into();
         let gone = (self.acts[..inside].iter()).filter(|act| act.op == Op::Invalidate);
         all.boundary["invalidated"] = gone.map(|act| json!([act.key, act.version])).collect();
+        self.answers(all, inside, missed);
+        (all.ledger, all.seed) = (self.ledger(whole), self.seed);
+    }
+
+    /// `answers` has the second host answer each key as the first `inside` acts leave it, but for the `missed` ones.
+    fn answers(&self, all: &mut Carried, inside: usize, missed: &[u64]) {
         for (key, answer) in (0..).zip(&mut all.answers) {
             let act = self.filled(inside, key);
             let hit = |act: Act| Replied::Hit {
@@ -470,7 +476,6 @@ impl Rows {
             let act = act.filter(|_| !missed.contains(&key));
             answer.replied = act.map_or(Replied::Miss, hit);
         }
-        (all.ledger, all.seed) = (self.ledger(whole), self.seed);
     }
 }
 
@@ -715,8 +720,9 @@ fn mark_takes_no_start_that_began_behind_its_wait() {
 }
 
 /// A row behind the reading that `pending` stated counts as behind the boundary, also where it stands ahead of `mark`,
-/// and `probe` closes the ledger with it: a copy taken ahead of `probe` does not fit the record. The row fails the cycle as `check:6` also where the second host
-/// left no readback: that reason withholds a pass and hides no acknowledgment of the former.
+/// and `probe` closes the ledger with it: a copy taken ahead of `probe` does not fit the record. The row fails the cycle
+/// as `check:6` also where the second host left no readback: that reason withholds a pass and hides no acknowledgment of
+/// the former.
 #[test]
 fn a_row_of_the_former_behind_the_pending_answer_fails_the_cycle_and_an_early_copy_does_not_fit() {
     let crossing = Crossing::unmarked(Form::Foreign, Plant::Aborts);
@@ -751,6 +757,43 @@ fn a_row_of_the_former_behind_the_pending_answer_fails_the_cycle_and_an_early_co
     assert_eq!(told(&unread), "check:6", "with no readback");
     let refused = unread.2["refused"].as_str().unwrap();
     assert!(refused.contains("cell-readback.1"), "{refused}");
+}
+
+/// `mark` lists the invalidations inside the reading of `pending` and none behind it. A record that listed a later one
+/// would name one that the ledger does not hold inside the boundary, and the check would exit 2 over it in the place of the
+/// finding. The late invalidation took a filled key from the second host, whose miss alone would read as a lost fill: the
+/// check tells the acknowledgment.
+#[test]
+fn an_invalidation_behind_the_pending_answer_is_in_no_list_and_is_told_ahead_of_its_miss() {
+    let crossing = Crossing::unmarked(Form::Foreign, Plant::Aborts);
+    let dir = crossing.former().dir();
+    let lines = crossing.rows().lines;
+    let behind = lines.iter().rposition(|line| line.op == Op::Invalidate);
+    let behind = behind.expect("an invalidation");
+    let ledger = std::fs::read(dir.join(LEDGER)).unwrap();
+    let rows = ledger.split_inclusive(|byte| *byte == b'\n');
+    let read = rows.take(1 + behind).collect::<Vec<_>>().concat();
+    let shorter = |text: &str| {
+        let changed = changing(text, |record| {
+            record["ledger"] = json!({"bytes": read.len(), "sha256": sha256_of(&read)});
+        })?;
+        let record: Pending = serde_json::from_str(&changed).unwrap();
+        Some(line(&record))
+    };
+    without(dir, ("pending", 1), &shorter, || {
+        assert_eq!((crossing.marks().0, crossing.probes().0), (0, 0));
+        let record = crossing.boundary().unwrap();
+        let inside = lines[..behind].iter();
+        let gone = inside.filter(|line| line.op == Op::Invalidate);
+        let gone: Value = gone.map(|line| json!([line.key, line.version])).collect();
+        let stated = (&record["last_seq"], &record["invalidated"]);
+        assert_eq!(stated, (&json!(behind - 1), &gone));
+        let rows = crossing.seeded(crossing.former().exercise.seed);
+        for missed in [vec![], vec![lines[behind].key]] {
+            let judged = crossing.checks(|all| rows.answers(all, behind, &missed));
+            assert_eq!(told(&judged), "check:6", "{missed:?}");
+        }
+    });
 }
 
 /// The former is judged by what it said behind the boundary. An acknowledged fill, a hit or a mismatched get is
@@ -1195,6 +1238,12 @@ fn a_filled_key_of_the_former_that_misses_fails_the_cycle_and_no_key_of_the_boun
             crossing.checks(|all| misses(all, key))
         });
         assert_eq!(told(&unread), "check:missed-fill", "{key}");
+        let late = crossing.checks(|all| {
+            misses(all, key);
+            all.boundary.as_object_mut().unwrap().remove("silent");
+            all.boundary["replies"] = json!([["fill", "acked"], ["get", "miss"]]);
+        });
+        assert_eq!(told(&late), "check:6", "{key}, beside a late reply");
         let uncarried = crossing.checks(|all| {
             misses(all, key);
             all.pending = Value::Null;

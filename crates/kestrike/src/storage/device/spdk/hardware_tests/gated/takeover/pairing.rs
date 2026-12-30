@@ -22,6 +22,7 @@ use super::super::super::cell::commands::{peer, told};
 use super::super::super::cell::exercise::{Exercise, opening, record_name};
 use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::ledger::{BOUNDS, LEDGER, Ledger, streamed};
+use super::super::super::cell::ops::{Op, Outcome};
 use super::super::super::cell::rules::{Arm, Event};
 use super::super::super::cell::state;
 use super::super::check::failed_as;
@@ -36,6 +37,8 @@ use super::records::{Of, Pending, Reread};
 /// The rule that a boundary of another start than the pair's former fails by.
 const FORMER: &str = "check:former";
 const MISSED_FILL: &str = "check:missed-fill";
+/// The standing rule on an acknowledgment of the former behind the boundary.
+const LATE: &str = "check:6";
 
 /// The former's records as they stand on this host. `pending` stands beside its open record.
 struct Carried {
@@ -105,6 +108,17 @@ impl Carried {
         let mut inside = self.ledger.clone();
         (inside.lines).retain(|line| last.is_some_and(|last| line.seq <= last.seq));
         inside
+    }
+
+    /// `late` is whether the former acknowledged an act behind the boundary: by a row of its ledger, or by a reply to `probe`.
+    fn late(&self) -> bool {
+        let acknowledged = |(_, outcome): &(Op, Outcome)| {
+            matches!(
+                outcome,
+                Outcome::Acked | Outcome::Hit | Outcome::Mismatched
+            )
+        };
+        self.inside() != self.ledger || self.boundary.replies.iter().any(acknowledged)
     }
 
     /// `rests` is whether the boundary rests on `key`: it is the key of the last row inside it, or the one that `probe`
@@ -205,8 +219,9 @@ impl Pairing {
 
     /// `judged` puts the former's rules into `result`, the standing verdict behind a fence that [`fenced`](Self::fenced)
     /// takes, with the word on the stream as its member `at_preempt`. A miss of a filled key reads `check:missed-fill` in
-    /// the place of the standing rule on it, and a boundary of another start fails a verdict that holds as `check:former`.
-    /// Every other standing failure stays.
+    /// the place of the standing rule on it, or `check:6` where the former acknowledged an act behind the boundary: a late
+    /// invalidation of that key gives both, and the miss alone would hide it. A boundary of another start fails a verdict
+    /// that holds as `check:former`. Every other standing failure stays.
     pub(super) fn judged(&self, result: &mut Value) {
         let Ok(carried) = &self.carried else {
             return;
@@ -217,7 +232,7 @@ impl Pairing {
             told(format_args!(
                 "key {key}, whose last row inside the boundary is a fill, did not answer a hit"
             ));
-            failed_as(result, MISSED_FILL);
+            failed_as(result, if carried.late() { LATE } else { MISSED_FILL });
         } else if let Some(why) = self.other_start(carried).filter(|_| holds) {
             told(format_args!("{why}"));
             failed_as(result, FORMER);
