@@ -15,9 +15,26 @@
 //! delay inside their ranges, and draws each of the stale replay,
 //! truncation, would-block and failing call rates of its links and the
 //! write and read error rates of its devices as zero with probability one
-//! half, so a member runs a subset of those six faults. After every other
-//! field it draws the torn-write and partial-read rates of its devices the
-//! same way, so no earlier field depends on them.
+//! half, so a member runs a subset of those six faults. After every field
+//! but the lengths it draws the torn-write and partial-read rates of its
+//! devices the same way, so no earlier field depends on them.
+//!
+//! The lengths draw last. An earlier draw gives the phase count a bound in
+//! 1 to [`PHASES`] and the operations a phase a bound in 1 to
+//! [`PHASE_OPS`], each count of the range as likely as another, and a
+//! member's count is drawn in 1 to its bound, then its window in 1 to its
+//! phase count. Of `n` counts the count `k` has the odds
+//! `(H(n) - H(k - 1)) / n`, where `H(k)` is `1 + 1/2 + ... + 1/k`, and the
+//! mean count is `(n + 3) / 4`: 8.75 phases of 24.75 operations. The
+//! longest count keeps the odds `1 / n^2`, so no length of the envelope is
+//! excluded, and a long run is drawn less often than a short one. A root
+//! is one try at a failing check, and a run's time grows with its length
+//! whether or not it meets one, so the family draws a short try more often
+//! than a long one, as a restart schedule runs its short cutoffs more often
+//! than its long ones (Luby, Sinclair and Zuckerman, *Optimal Speedup of
+//! Las Vegas Algorithms*, Information Processing Letters 47, 1993); counts
+//! as likely as one another give the longest members most of the roots'
+//! time.
 //!
 //! Every member keeps the cluster world's checks and probes. Its minima
 //! require each of its phases to heal, which every owner's probe decides.
@@ -227,15 +244,23 @@ pub(super) fn drawn(index: u64) -> Shape {
         uploads: Some(ENVELOPE.upload_attempts()),
         attach: None,
     };
-    // The torn-write and partial-read rates draw after every other field,
-    // so their draws leave the value of each field drawn before them as it
-    // is.
+    // The torn-write and partial-read rates draw after every field but the
+    // lengths, so their draws leave the value of each field drawn before
+    // them as it is.
     let mut later = |most: u64| match (quiet, below(2)) {
         (false, 1) => 1 + below(most),
         _ => 0,
     };
     shape.device.write_torn = later(DEVICE_RATE);
     shape.device.read_partial = later(DEVICE_RATE);
+    // The lengths draw last, each under the count drawn above as its bound, and the window
+    // under the phases that leaves, so every field but these three and the healed minimum
+    // keeps the value its earlier draw gave it.
+    let mut under = |bound: u32| 1 + below(u64::from(bound)) as u32;
+    shape.phases = under(shape.phases);
+    shape.phase_ops = under(shape.phase_ops);
+    shape.window = under(shape.phases);
+    shape.minima.healthy = u64::from(shape.phases);
     shape
 }
 
@@ -411,8 +436,9 @@ mod tests {
     }
 
     /// Every field of `shape` but `attach`, `None` in every member, and the
-    /// two drawn rates that follow the generator's earlier draws,
-    /// `write_torn` and `read_partial`.
+    /// fields that follow the generator's earlier draws: the two drawn rates
+    /// `write_torn` and `read_partial`, the two lengths, the window and the
+    /// healed minimum.
     fn earlier_fields(shape: &Shape) -> String {
         let Shape {
             name,
@@ -421,8 +447,8 @@ mod tests {
             sizes,
             hot,
             concurrency,
-            phases,
-            phase_ops,
+            phases: _,
+            phase_ops: _,
             faults,
             device:
                 DeviceFaults {
@@ -439,38 +465,46 @@ mod tests {
             plant_after,
             minima,
             gap_us,
-            window,
+            window: _,
             first_version,
             compact,
             uploads,
             attach: _,
         } = *shape;
+        let Minima {
+            published,
+            hits,
+            cross,
+            faults: faulted,
+            healthy: _,
+            reused,
+        } = minima;
         format!(
-            "{name} {owners:?} {keys:?} {sizes:?} {hot} {concurrency} {phases} {phase_ops} {faults:?} {write_error} {read_error} {sustained} {delayed_returns} {invalidate} {versioned} {cancel} {plant:?} {plant_after} {minima:?} {gap_us} {window} {first_version} {compact} {uploads:?}"
+            "{name} {owners:?} {keys:?} {sizes:?} {hot} {concurrency} {faults:?} {write_error} {read_error} {sustained} {delayed_returns} {invalidate} {versioned} {cancel} {plant:?} {plant_after} {published} {hits} {cross} {faulted} {reused} {gap_us} {first_version} {compact} {uploads:?}"
         )
     }
 
     /// Members 0, 4, 5 and 6 hold these values for every field drawn
-    /// before the torn-write and partial-read rates. Member 6 is quiet;
-    /// members 4 and 5 draw both earlier device rates positive.
+    /// before the torn-write and partial-read rates and the lengths. Member
+    /// 6 is quiet; members 4 and 5 draw both earlier device rates positive.
     #[test]
-    fn members_keep_the_fields_drawn_before_the_torn_and_partial_rates() {
+    fn members_keep_the_fields_drawn_before_the_late_draws() {
         const EARLIER: [(u64, &str); 4] = [
             (
                 0,
-                "cluster-swarm (4, 4) (5, 5) [4096] 4 2 16 43 Faults { loss: 4, duplicate: 24, reorder: 15, delay: 0, stale: 1, truncate: 7, would_block: 2, error: 8, burst: 0, resend_loss: 0 } 3 0 false true true false false None 0 Minima { published: 0, hits: 0, cross: 0, faults: 0, healthy: 16, reused: 0 } 60000000 3 0 true Some(3456)",
+                "cluster-swarm (4, 4) (5, 5) [4096] 4 2 Faults { loss: 4, duplicate: 24, reorder: 15, delay: 0, stale: 1, truncate: 7, would_block: 2, error: 8, burst: 0, resend_loss: 0 } 3 0 false true true false false None 0 0 0 0 0 0 60000000 0 true Some(3456)",
             ),
             (
                 4,
-                "cluster-swarm (3, 3) (3, 3) [16384, 24476] 3 1 32 82 Faults { loss: 7, duplicate: 28, reorder: 25, delay: 1, stale: 10, truncate: 0, would_block: 5, error: 0, burst: 0, resend_loss: 0 } 6 7 false true false true true None 0 Minima { published: 0, hits: 0, cross: 0, faults: 0, healthy: 32, reused: 0 } 1000000 27 0 true Some(3456)",
+                "cluster-swarm (3, 3) (3, 3) [16384, 24476] 3 1 Faults { loss: 7, duplicate: 28, reorder: 25, delay: 1, stale: 10, truncate: 0, would_block: 5, error: 0, burst: 0, resend_loss: 0 } 6 7 false true false true true None 0 0 0 0 0 0 1000000 0 true Some(3456)",
             ),
             (
                 5,
-                "cluster-swarm (3, 3) (3, 3) [4096, 8191, 8192, 8193, 16384, 24476] 1 2 8 12 Faults { loss: 22, duplicate: 29, reorder: 19, delay: 0, stale: 0, truncate: 2, would_block: 0, error: 8, burst: 0, resend_loss: 0 } 7 2 false true true true false None 0 Minima { published: 0, hits: 0, cross: 0, faults: 0, healthy: 8, reused: 0 } 86400000000 8 0 false Some(3456)",
+                "cluster-swarm (3, 3) (3, 3) [4096, 8191, 8192, 8193, 16384, 24476] 1 2 Faults { loss: 22, duplicate: 29, reorder: 19, delay: 0, stale: 0, truncate: 2, would_block: 0, error: 8, burst: 0, resend_loss: 0 } 7 2 false true true true false None 0 0 0 0 0 0 86400000000 0 false Some(3456)",
             ),
             (
                 6,
-                "cluster-swarm (1, 1) (2, 2) [8191, 8192, 8193] 2 1 7 26 Faults { loss: 0, duplicate: 0, reorder: 0, delay: 0, stale: 0, truncate: 0, would_block: 0, error: 0, burst: 0, resend_loss: 0 } 0 0 true false true false false None 0 Minima { published: 0, hits: 0, cross: 0, faults: 0, healthy: 7, reused: 0 } 60000000 5 0 false Some(3456)",
+                "cluster-swarm (1, 1) (2, 2) [8191, 8192, 8193] 2 1 Faults { loss: 0, duplicate: 0, reorder: 0, delay: 0, stale: 0, truncate: 0, would_block: 0, error: 0, burst: 0, resend_loss: 0 } 0 0 true false true false false None 0 0 0 0 0 0 60000000 0 false Some(3456)",
             ),
         ];
         for (index, earlier) in EARLIER {
@@ -478,6 +512,64 @@ mod tests {
         }
         let quiet = drawn(6).device;
         assert_eq!((quiet.write_torn, quiet.read_partial), (0, 0));
+    }
+
+    /// Members 0, 4, 5 and 6 run these phases, operations a phase and
+    /// windows, each length drawn under the bound the member's earlier draw
+    /// gave it: 16 and 43, 32 and 82, 8 and 12, 7 and 26.
+    ///
+    /// A draw that reaches no further than the bounds fails each row, and one
+    /// that takes the window from the bound of the phases fails member 4,
+    /// whose window would be 30.
+    #[test]
+    fn members_draw_their_lengths_under_their_earlier_bounds() {
+        const LENGTHS: [(u64, [u32; 3]); 4] = [
+            (0, [4, 26, 2]),
+            (4, [30, 36, 18]),
+            (5, [8, 2, 7]),
+            (6, [7, 6, 3]),
+        ];
+        for (index, lengths) in LENGTHS {
+            let member = drawn(index);
+            assert_eq!(
+                [member.phases, member.phase_ops, member.window],
+                lengths,
+                "member {index}"
+            );
+        }
+    }
+
+    /// A count drawn in 1 to a bound that is level over 1 to `n` has the
+    /// mean `(n + 3) / 4`: 8.75 phases and 24.75 operations a phase. Of the
+    /// 4,096 members the count 1 takes the share `H(32) / 32`, about 519,
+    /// and every phase count of the envelope is drawn. The members' means
+    /// stand within a twentieth of the law's and the one-phase members
+    /// within a tenth.
+    ///
+    /// A level draw of the lengths fails each bound: its means are 16.5 and
+    /// 48.5 and its one-phase members about 128.
+    #[test]
+    fn members_draw_short_lengths_more_often_than_long_ones() {
+        let members: Vec<Shape> = (0..MEMBERS).map(drawn).collect();
+        let mean = |of: fn(&Shape) -> u32| {
+            members
+                .iter()
+                .map(|member| u64::from(of(member)))
+                .sum::<u64>() as f64
+                / MEMBERS as f64
+        };
+        let phases = mean(|member| member.phases);
+        let phase_ops = mean(|member| member.phase_ops);
+        assert!((8.3125..9.1875).contains(&phases), "{phases}");
+        assert!((23.5125..25.9875).contains(&phase_ops), "{phase_ops}");
+        let single = members.iter().filter(|member| member.phases == 1).count();
+        assert!((468..571).contains(&single), "{single}");
+        for count in 1..=PHASES {
+            assert!(
+                members.iter().any(|member| member.phases == count),
+                "no member runs {count} phases"
+            );
+        }
     }
 
     /// One root selects one member on every call.
