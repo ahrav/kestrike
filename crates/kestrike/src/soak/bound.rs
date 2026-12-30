@@ -11,9 +11,9 @@ use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened, Prepared, SoakClient, VolumeLabel};
 use super::{Closed, Ended, Receipt, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    CROSSING, ESCALATE, HeldStart, Host, InstanceMark, MAPPINGS_NAME, Mappings, MappingsError,
-    NOT_THE_WRITER, NodePages, NvmeBinding, OwnerLock, Trusted, VfioPosture, escaped_path,
-    held_authority_directory, mappings_path, shell_word,
+    CROSSING, DeviceKind, ESCALATE, HeldStart, Host, InstanceMark, MAPPINGS_NAME, Mappings,
+    MappingsError, NOT_THE_WRITER, NodePages, NvmeBinding, OwnerLock, Trusted, VfioPosture,
+    escaped_path, held_authority_directory, mappings_path, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
@@ -548,6 +548,7 @@ const _: () = assert!(
 pub(super) fn arena_with<P: Platform>(
     platform: P,
     reservations: Option<ReservationLimits>,
+    kind: DeviceKind,
     shape: &AttachShape,
     files: Option<&HeldStart>,
 ) -> Result<BufferArena<P>, String> {
@@ -564,8 +565,8 @@ pub(super) fn arena_with<P: Platform>(
         },
         PoolSpec {
             kind: PoolKind::Maintenance,
-            count: 1,
-            buffer_len: 16384,
+            count: shape.maintenance(),
+            buffer_len: AttachShape::maintenance_bytes(kind, shape.buffer_bytes),
         },
     ];
     pools.extend(reservations.map(reservation_pool));
@@ -811,7 +812,6 @@ pub(super) fn storage_indexed<P: Platform>(
 /// Before `storage.register()`, `shape_admitted` checks the attach with `AttachShape::admit_granted`.
 /// The first attach shape uses a table depth of 24 and 131,072-byte buffers for `nvme`, or a table depth of 16 and 262,144-byte buffers for `ebs` and `hdd`.
 /// `arena_with` maps 2 MiB hugepages on NUMA node 0.
-/// The [`AttachShape::EBS`] pools occupy 6,316,032 bytes, which rounds up to four 2 MiB hugepages.
 ///
 /// ```compile_fail,E0308
 /// use kestrike::soak::{SMOKE, SMOKE_BOUND, soak_bound};
@@ -1150,7 +1150,13 @@ impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
     ) -> Result<(Storage<LinuxPlatform>, BufferArena<LinuxPlatform>), String> {
         let (config, bound, recovery) = self.built;
         let mut storage = storage(config, bound, recovery, shape)?;
-        match arena_with(LinuxPlatform, self.limits, shape, self.files) {
+        match arena_with(
+            LinuxPlatform,
+            self.limits,
+            self.nvme.kind,
+            shape,
+            self.files,
+        ) {
             Ok(arena) => Ok((storage, arena)),
             Err(error) => Err(early_exit(error, &mut storage, None)),
         }
