@@ -1728,7 +1728,9 @@ pub(super) fn neighbor_entry(address: &str, mac: Option<&str>, state: &'static s
 /// The command lines of the route read a restore of the fixture's ENI runs
 /// between its addresses and its routes, in the order it runs them: the
 /// ENI's routes by its interface index and every IPv4 route of the host,
-/// from one process, and the host's links, from a second. The last two
+/// which the fake kernel answers as one read, one entry of its count of
+/// processes, where the system kernel starts a process for each, and the
+/// host's links, from a further process. The last two
 /// name no device.
 #[cfg(test)]
 pub(super) const ROUTE_READ: [&str; 3] = [

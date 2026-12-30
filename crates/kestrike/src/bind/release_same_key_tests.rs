@@ -319,9 +319,12 @@ fn a_recorded_route_absent_under_another_device_s_key_is_appended_and_never_repl
 /// each recorded route on the ENI already, the release has no route to
 /// write: it runs the read of the tool's version, the link listing, the
 /// batch of the MTU, the link state
-/// and the address, and the two processes of the route read, and starts no
+/// and the address, and the route read, and starts no
 /// `ip` process behind
-/// the read. The kernel refuses a replace and an append of either route in
+/// the read. The route read is two entries of the fake kernel's count of
+/// processes: its two route listings, which the fake answers as one read
+/// where the system kernel starts a process for each, and its link
+/// listing. The kernel refuses a replace and an append of either route in
 /// that state, since each stands behind another route of its key, and the
 /// fake kernel refuses the four commands. The ENI's listing shows its
 /// routes with the state flags a down link gives them, which a record
@@ -754,10 +757,10 @@ fn a_rerun_behind_a_committed_append_and_a_refused_route_reads_again_and_appends
     );
 }
 
-/// The route read's process prints the two route listings alone, which fit
-/// the bound of one tool run in a bind's capture, and the link listing
-/// behind them runs in a process of its own: no run of a release asks for
-/// a bound of its own.
+/// Each of the route read's two route listings has a process and the
+/// bound of a tool run to itself, and the link listing behind them runs
+/// in a process of its own: no run of a release asks for a bound wider
+/// than a tool run's.
 #[test]
 fn every_run_of_a_release_keeps_the_one_bound_of_a_tool_run() {
     let seen = released_beside(
