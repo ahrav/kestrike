@@ -1173,6 +1173,7 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
     taken.sort();
     let driver = "storage/device/spdk/disk.rs".to_owned();
     let connect = "storage/device/spdk/connect.rs".to_owned();
+    let lent = "storage/device/spdk/drive.rs".to_owned();
     assert_eq!(
         taken,
         [
@@ -1183,12 +1184,13 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
             (driver.clone(), "connect_admitted".to_owned()),
             (driver.clone(), "install".to_owned()),
             (driver.clone(), "set_authority".to_owned()),
-            (driver, "single_authority".to_owned())
+            (driver, "single_authority".to_owned()),
+            (lent, "installed".to_owned())
         ],
         "the functions and the struct outside tests that take an authority by value or give one: the fresh \
          admission and its opening, the connects under one, the \
          install on a withheld attachment, which compiles for tests and under the lab cfg alone, the test \
-         build's setter and the single-reach fresh path's second read"
+         build's setter, the single-reach fresh path's second read and the install on a leased range"
     );
     let withheld = fs::read_to_string(root.join("storage/device/spdk/disk.rs")).unwrap();
     let (ahead, _) = withheld
@@ -1218,6 +1220,7 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
         (fencer, "{ConnectError,FreshAdmission,SingleConnected}"),
         (spdk, "FreshAdmission{authority,config}"),
         (spdk, "FreshAdmission{authority,config}"),
+        (spdk, "Result<FreshAdmission,SpdkAttachError>"),
         (spdk, "Result<FreshAdmission,SpdkAttachError>"),
         (spdk, "Result<FreshAdmission,SpdkAttachError>"),
         (spdk, "Result<FreshAdmission,SpdkAttachError>"),

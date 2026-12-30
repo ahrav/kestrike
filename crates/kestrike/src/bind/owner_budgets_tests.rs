@@ -1602,7 +1602,7 @@ fn three_owners_poll_and_check_on_twelve_processors_of_fifteen_under_one_set_and
 fn a_process_of_several_owners_leaves_out_the_processors_that_a_running_owner_s_check_file_names() {
     let (fixture, locks) = host("MemTotal: 8 kB\n");
     let host = &fixture.host;
-    pages(host, 0, "11");
+    pages(host, 0, "12");
     let fifteen: Vec<u32> = (0..15).collect();
     let a = asking(host, &locks, A, (&fifteen, AWAY), 3).expect("a running owner");
     assert_eq!(seats(&a), (14, vec![11, 12, 13], (0..11).collect()));
