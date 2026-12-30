@@ -36,18 +36,22 @@
 //! - NOTHING-OF-THE-OWNER: the word reads no status, record or report of the shard's owner and no evidence
 //!   that a host is gone. It reads the store's records and the standby's own record alone.
 //! - PREMISE-AHEAD: the word writes the premise of a lab takeover, what it is no evidence for and the two
-//!   limits of a lab pair's standby ([`PREMISE`]) to standard error on each run, ahead of the nomination's
-//!   first write. Its usage text holds the same words.
+//!   limits of a lab pair's standby ([`PREMISE`]) to standard error on each run that reaches the
+//!   nomination, ahead of the nomination's first write. A run that ends ahead of it writes none of the
+//!   three lines: at status 2, on an assignment that cannot be read or is not this host's, and on a
+//!   table that does not open. Its usage text holds the same
+//!   words.
 //! - LIMIT-AHEAD: the word writes the limit of a lab nomination's fence ([`LIMIT`]) and what starts the
-//!   takeover ([`STARTED`]) beside the premise, on
-//!   each run, and its usage text holds the same words. The three lines go to standard error in one write
-//!   that the stream took whole and then flushed: where the stream refuses either, the word ends at status
-//!   1 with no nomination started and nothing written. That shows that the stream accepted the lines, and
-//!   not that a record or a reader holds them. The
-//!   nomination ends by name with nothing written where the shard's record holds another active volume
-//!   than this host's, where its owner is not the other owner host the configuration lists, or where the
-//!   volume's record holds an entry of a third host that no fence closed, or where this host's attach
-//!   entry enrolls under another incarnation than its assignment signs.
+//!   takeover ([`STARTED`]) beside the premise, and its usage text holds the same words. The three lines
+//!   go to standard error in one write that the stream took whole and then flushed: where the stream
+//!   refuses either, the word ends at status 1 with no nomination started and nothing written. That shows
+//!   that the stream accepted the lines, and not that a record or a reader holds them.
+//! - REFUSAL-WRITES-A-LOG: a nomination that started records its own watermark log empty in the state
+//!   directory (`host::nominate::session`) and then reads the records. It ends by name, with that log as
+//!   its one write, no record of the table written and no witness, where the shard's record holds another
+//!   active volume than this host's, where its owner is not the other owner host the configuration lists,
+//!   where the volume's record holds an entry of a third host that no fence closed, or where this host's
+//!   attach entry enrolls under another incarnation than its assignment signs.
 //! - WAITS-HAVE-NO-BOUND: the word waits for the pair the standby's owner enrolls and for a child that
 //!   serves with no bound of its own, at looks a quarter of a second apart. Beside a host on which no
 //!   supervised owner waits, it waits until its caller's deadline ends it.
@@ -56,8 +60,8 @@
 //!
 //! The statuses are the three of the words `supervise` and `status`: 0 for a nomination that ran to a
 //! serving child, 1 for a word that ended short behind a configuration it accepted, the nomination's
-//! refusal among its causes, and 2 for a command line or a configuration that is refused, with nothing
-//! read of the state directory and no table opened.
+//! refusal among its causes, and 2 for a command line or a configuration that is refused, with no table
+//! opened and nothing written.
 
 use std::cell::Cell;
 use std::ffi::OsString;
@@ -121,8 +125,10 @@ reads of the lock's own read, which is sound because the assignment's tag verifi
 read beside it and init alone writes the two files, each only where absent. It holds that assignment to \
 the host it runs on, or ends at status 1 by name with no table opened: the running host's instance, \
 the state directory's mappings of that instance from the running boot and the volume they map are \
-the assignment's. It then opens the configuration's \
-table and reads the shard's record and the volume's. It ends at status 1 by name, with nothing written, \
+the assignment's. It then opens the configuration's table, writes the three lines below to standard \
+error, records its own watermark log, the file `nominate-watermark` of the state directory, empty, and \
+reads the shard's record and the volume's. It ends at status 1 by name, with that log recorded and with \
+no record of the table and no witness written, \
 where the shard's record holds another active volume than this host's, where its owner is not the other \
 owner host the configuration lists, where the volume's record holds an entry of a third host that no \
 fence closed, a live attach or an end with no mark, \
@@ -149,15 +155,16 @@ entry, or whose write ends unknown, ends the cycle: the store is reset ahead of 
 owner. The store's records are copied nowhere, no zone loop and no run that reads a control plane's \
 listing opens a store that held such a mark, and the volume holds a lab's own data and is wiped ahead of \
 any use outside the lab.
-The premise of every run, which the word prints on standard error ahead of its first write: ";
+The premise of every run that reaches the nomination, which the word writes to standard error ahead of \
+the nomination's first write: ";
 
 /// The words between the premise and the limit.
 const FENCE: &str = ".
-The limit of the fence of every run, which the word prints beside the premise: ";
+The limit of the fence of every such run, which the word writes beside the premise: ";
 
 /// The words between the limit and what starts the takeover.
 const START: &str = ".
-What starts the takeover of every run, which the word prints beside them: ";
+What starts the takeover of every such run, which the word writes beside them: ";
 
 /// The statuses, behind what starts the takeover.
 const STATUSES: &str = ".
@@ -166,7 +173,7 @@ flushes it, and ends at status 1 with no nomination started where that stream re
 statuses:
   0  the nomination ran, and the supervisor's record shows a child that serves
   1  the word ended short behind a configuration it accepted
-  2  the command line or the configuration is refused, and nothing was read or opened";
+  2  the command line or the configuration is refused: no table was opened and nothing was written";
 
 /// The usage text: the form, what the word does, the premise, the limit, what starts the takeover and the
 /// statuses.

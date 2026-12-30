@@ -2128,7 +2128,8 @@ fn nominate_refuses_another_command_line_and_a_refused_configuration_at_status_2
     let usage = format!("{}\n", crate::nominate::usage());
     let statuses = "\nstatuses:\n  0  the nomination ran, and the supervisor's record shows a child that \
                     serves\n  1  the word ended short behind a configuration it accepted\n  2  the \
-                    command line or the configuration is refused, and nothing was read or opened\n";
+                    command line or the configuration is refused: no table was opened and nothing was \
+                    written\n";
     assert!(
         usage.starts_with("usage: kestrike-owner nominate --config FILE\n"),
         "{usage}"
@@ -2164,9 +2165,12 @@ fn nominate_refuses_another_command_line_and_a_refused_configuration_at_status_2
 /// `nominate` reads the host's assignment beside a held owner lock and reads the shard's record through
 /// the table it opened: on the host a seed named owner, the word ends at status 1 with the nomination's
 /// refusal of an owner that is not the pair's other host, by name, behind one open of the table and no
-/// write, and it prints no report. On a host that `init` has not run on, it ends at status 1 with the
-/// assignment's refusal and opens no table. A word that took the owner lock ends on the held lock with
-/// another line, and one that opened the table ahead of the assignment opens it on the unprovisioned host.
+/// write to it, and it prints no report. Of the two directories, that run changes one entry: it records the
+/// nomination's own watermark log in the state directory, and writes no witness. On a host that `init`
+/// has not run on, it ends at status 1 with the assignment's refusal and opens no table. A word that took
+/// the owner lock ends on the held lock with another line, one that opened the table ahead of the
+/// assignment opens it on the unprovisioned host, and one whose refusal left a witness, or another entry,
+/// fails the look at the two directories.
 #[test]
 fn nominate_reads_the_assignment_beside_a_held_lock_and_ends_with_the_nomination_s_refusal_by_name()
 {
@@ -2198,9 +2202,16 @@ fn nominate_reads_the_assignment_beside_a_held_lock_and_ends_with_the_nomination
          {STARTED}\nkestrike-owner: nominate: the shard's record names host 7 owner, which is \
          not the other owner host the configuration lists\n"
     );
+    let before = snapshot([&files, &state]);
     assert_eq!(nominate(&words), failed(&owned));
+    let after = snapshot([&files, &state]);
     drop(held);
     assert_eq!((table.opens(), table.calls().1), (opens + 1, writes));
+    let stood = |entries: &[(PathBuf, u32, Vec<u8>)], entry| entries.contains(entry);
+    let new = after.iter().filter(|&entry| !stood(&before, entry));
+    let new: Vec<&Path> = new.map(|(path, ..)| path.as_path()).collect();
+    assert_eq!(new, [state.join("nominate-watermark")]);
+    assert!(before.iter().all(|entry| stood(&after, entry)));
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
