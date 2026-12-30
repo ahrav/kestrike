@@ -57,7 +57,7 @@ pub enum Outcome {
     Contained = 13,
 }
 
-const PIECE: u64 = 8;
+pub(crate) const PIECE: u64 = 8;
 
 /// What an operation asks of the owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
