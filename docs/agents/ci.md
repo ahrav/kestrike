@@ -21,7 +21,7 @@ Pull requests and pushes to `main` run, in dependency order:
    preflight starts independently
    on the build runners, so a busy fast runner does not leave them idle.
 3. The workspace after native preflight, on a build runner whose service
-   has a memory maximum of 18 GiB, as
+   has a memory maximum of 20 GiB, as
    [Runner capacity and isolation](#runner-capacity-and-isolation) states.
    The workflow that holds the lane's job, `agent-checks`, is switched off
    in the repository's settings, so no runner runs the lane today and
@@ -84,7 +84,7 @@ Pull requests and pushes to `main` run, in dependency order:
    write in a subshell, or through `declare` or `unset`, leaves the lane
    running where the script handles its failure.
    The two bounds sum to
-   12288 MiB, 6144 MiB less than the 18432 MiB at which the service of this
+   12288 MiB, 8192 MiB less than the 20480 MiB at which the service of this
    lane's runner ends a step. The bounds read two figures of one test
    binary and the maximum counts every process of the step, so that
    difference is no measured reserve. The tree's figure also holds each
@@ -277,7 +277,7 @@ Pull requests and pushes to `main` run, in dependency order:
    SPDK hardware tests, `batch`, `cell` and `gated`,
    each of whose `mod.rs` defines the tree's `unit_test!`. Nine modules of
    those trees define their own and hand their tests to
-   `command_unit_test!`: they hold the 43 ignored commands a cell starts
+   `command_unit_test!`: they hold the 52 ignored commands a cell starts
    by name, `cell::commands::*`, `cell::measure::*`, `cell::merge::merge`,
    `cell::binding::kinds::*`, `cell::plan_tests::composed::measure::measure`,
    `gated::commands::*`, `gated::crash::*`,
@@ -376,7 +376,7 @@ Pull requests and pushes to `main` run, in dependency order:
    own step. On two Cargo
    workers, the workflow's
    count, the lane fails a step whose figure is above `COMPILER_PEAK_MIB`
-   in `scripts/rust-lane.sh` (17408 MiB) or whose record holds no row, at
+   in `scripts/rust-lane.sh` (19456 MiB) or whose record holds no row, at
    that step and ahead of the next one, and the line of a figure above
    the bound names the remedy; on
    another count it states the figure and goes on. A build step whose
@@ -504,7 +504,7 @@ Pull requests and pushes to `main` run, in dependency order:
    MiB in a cgroup of that size, which the kernel then killed, and 13,066
    MiB outside one. One such check read 7,278 MiB on 2026-12-19 and 10,674
    MiB on 2026-12-28, in the records below, so two at once would pass the
-   18,432 MiB that this lane's runner has. A check
+   20,480 MiB that this lane's runner has. A check
    generates no code, so one job costs the step the seconds of checking
    units in turn. Each listing
    still compiles the workspace's doctests: rustdoc builds them every
@@ -2267,14 +2267,15 @@ when the step's test selection or the nightly pin changes.
   each (an m7i.8xlarge) both met the former 360-minute deadline with no
   failed case and 34 and 11 cases left, which are about 3 minutes and
   1 minute of work there by the seconds of the first host.
-  The registry of 3,672 cases comes to 38,452 case-seconds in shard 0, with
-  1,828 cases, and to 34,860 in shard 1, with 1,844, at eight workers on
-  32-vCPU Graviton4 hosts beside other runs. 2,685 of the cases ran there. The
-  other 987 are reckoned, at 12,858 seconds in all, by the medians of 6.8
-  seconds a case and 32.6 seconds a million distinct states. The 3,053 cases of
+  The registry of 3,717 cases comes to 39,729 case-seconds in shard 0, with
+  1,855 cases, and to 35,853 in shard 1, with 1,862, at eight workers on
+  32-vCPU Graviton4 hosts beside other runs. 2,728 of the cases ran there, and
+  two cases and the longer `siblings-safety` in a run of their own. The other
+  987 are reckoned, at 12,858 seconds in all, by the medians of 6.8 seconds a
+  case and 32.6 seconds a million distinct states. The 3,053 cases of
   `b047608e677d` came to 27,239 and 24,877 by the seconds of an earlier registry
   of 3,463 cases, so a minute there stands for 0.83 on the 16-core host, and the
-  shards come to about 535 and 485 minutes on it. The longer one ends at 89
+  shards come to about 553 and 498 minutes on it. The longer one ends at 92
   percent of the deadline. No shard of this registry has run on that host.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
@@ -2426,6 +2427,9 @@ when the step's test selection or the nightly pin changes.
   took 1,181 case-seconds at eight workers one case at a time on that host
   under the same versions, `loss-succession-safety-flights` 350 seconds for
   29,502,120 distinct states,
+  the 12 cases of `quint/overtaken.qnt` that the loss family lists, which
+  took 47 case-seconds at eight workers one case at a time on a host of that
+  kind under the same versions,
   the 234 TLC and typecheck cases of the suffix family over the model that holds a
   closed end to what each load took, a refused load to the record it read and a
   journal command to two blocks, which took 8,681 case-seconds at eight
@@ -2458,11 +2462,12 @@ when the step's test selection or the nightly pin changes.
   share of a Graviton4 host under the same versions,
   `rewrite-broad-third-tenure-safety` 465 seconds for 26,869,142 distinct states
   and `rewrite-broad-both-keys-safety` 220 for 13,295,532,
-  the 75 tail cases, which took 1,898 case-seconds at eight workers on eight CPUs,
+  the 118 tail cases, which took 4,116 case-seconds at eight workers on eight CPUs,
   one case at a time beside three such runs on the other CPUs of a 32-vCPU share
   of a Graviton4 host under the same versions,
-  `tail-broad-any-role-two-fills-safety` 285 seconds for 6,566,507 distinct states
-  and `tail-broad-later-version-third-tenure-safety` 270 for 6,780,217,
+  `tail-broad-any-role-two-fills-safety` 429 seconds for 8,304,519 distinct states
+  and `tail-broad-answered-first-later-version-third-tenure-safety`
+  379 for 7,555,557,
   the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
   runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
   8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of
@@ -2960,6 +2965,15 @@ the cases that ThreadSanitizer's runtime ended, failed or reported on, under
   seconds at the end of its case for the soak's output threads and joins
   the finished ones.
 
+One case reads nothing in the step for a reason that is none of the four:
+the runtime's allocator stands in the C library's place, so `mallinfo2`
+counts none of a thread's blocks. Under `cfg(kestrike_tsan)` the case
+`a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle`
+of `storage::device::spdk::connect_tests`, which compares two readings of
+`mallinfo2`, prints `not run` and returns ahead of its child. The test
+harness keeps the output of a passing case, so the step's `run.txt` shows
+the case as `ok` with no line of its skip.
+
 A clean run judges only the schedules that ran. The sanitizer derives no edge
 from a fence and sees no access made by inline assembly, by the uninstrumented
 native library, by a device, or by the kernel outside an intercepted call. It
@@ -3158,6 +3172,14 @@ campaign file's fields and the schedule, statistics, pacing, recovery and
 campaign safety rules. `bash scripts/tool.sh hit-gate check` lists what keeps
 the committed protocol from passing. A campaign on an unsupported row is
 research evidence and credits no obligation.
+
+A row of the product's own owner on one device is measured by hand, with the
+binary `kestrike-measure` under `KESTRIKE_CELL_OWNER=product`.
+[The cell's guide](../../crates/kestrike/src/storage/device/spdk/hardware_tests/cell/shipped-guide.md)
+states the build, the two steps, the words, what a failed phase says and what
+the record leaves out. The build carries the feature `measure` and the lab cfg
+together, and no lane or script makes it. The run's record credits no
+obligation.
 
 The manifest's `packages` object defines the controller-reset package (CR-1)
 and the process-kill control of the reboot package (PK-1) over the
@@ -3546,7 +3568,11 @@ starts `judge-genmc` from the shared binary
 under `target/tools`, which no fresh build binds. The plain form below serves a look at
 the record.
 
-`bash scripts/tool.sh readiness judge --inputs F [--output F]` runs `check`,
+`bash scripts/tool.sh readiness judge --inputs F [--output F]` runs in a full
+checkout of the revision it judges. It refuses a tracked file that differs from
+that commit, or that an index flag hides from Git's comparison, by name. The
+files that a sparse clone leaves out it refuses by their count, with no name.
+It runs `check`,
 then re-derives each supplied receipt through its owning judge, read-only:
 the acceptance inputs through the acceptance judge of
 `crates/kestrike-tools/src/acceptance/` (recovery package
@@ -4997,7 +5023,8 @@ attempt's count of runs in `fuzz.json` nor its `exit.txt`; that attempt's
 other fuzz logs stay. The lane's start empties `seeds/` and `artifacts/` of
 the evidence, so a second run there loads the tracked seeds alone and counts
 no crash input of the first. Where a mount stands at or below a directory that
-a fuzz lane or the ThreadSanitizer lane removes from the evidence, the lane
+a fuzz lane or the ThreadSanitizer lane removes from the evidence, or the mount
+list does not read, the lane
 fails ahead of the removal. A fuzz lane's receipt binds no digest of
 `doctests.txt`, and the step credits no obligation record. The step's
 6-minute deadline holds four times its longest cold run on an aarch64 host,
@@ -5313,7 +5340,10 @@ install: `bash scripts/rust-lane.sh toolchains` where the host lacks a
 pinned toolchain, `bash scripts/rust-lane.sh workspace` with
 `CARGO_BUILD_JOBS=2`, `bash scripts/rust-lane.sh summary workspace`, and
 `bash scripts/tool.sh verify-receipts credit --job workspace --evidence <that directory>`,
-which saves the receipt there. Make no edit,
+which saves the receipt there. The install stands under a prefix that no
+other program of the host writes to: the build watches that prefix whole, so
+a file rewritten there makes the lane's test listing compile again and pass
+its deadline. Make no edit,
 commit or checkout between the lane's start and the `credit` step. Each
 `workspace` row of a ledger is then judged with `EVIDENCE` naming that
 directory, so those rows cost one lane run.
@@ -6121,8 +6151,8 @@ require:
   The row is the pushing
   checkout's tool on the tip's tree: it starts the image the hook runs with the
   tip's worktree as the checkout. The registry, the models and the cited code
-  come from the tip; the TLC case catalog and parser and the readers of a cited
-  Rust file, `code_text` and `masked_literals` of
+  come from the tip; the TLC case catalog and parser, the Quint families with the
+  reader of a model's `step`, and the readers of a cited Rust file, `code_text` and `masked_literals` of
   `crates/kestrike-tools/src/rust_text.rs`, come from the pushing
   checkout's binary, which starts no other program for the check. At a tip cut
   before the tool, the row's command names a tool that tree lacks, and a person
@@ -8806,10 +8836,11 @@ refuses every other mount configuration and umask.
 
 Each Linux VM has eight vCPUs, 32 GiB RAM, and a 256 GiB disk. Each of its two
 runner services uses a separate non-admin account and work directory and a
-four-CPU quota, with autostart enabled. A VM of that size holds one service
-with a memory maximum of 18 GiB beside one with 12 GiB. The workspace lane
-requires the service of 18 GiB. No label and no check of the lane holds
-that requirement today: the
+four-CPU quota, with autostart enabled. The workspace lane requires a service
+with a memory maximum of 20 GiB; the other lanes' services have 12 GiB. The two
+maximums together are the whole memory of such a VM, so the machine that runs
+the workspace lane has more than 32 GiB or holds no second service. No label
+and no check of the lane holds that requirement today: the
 workflow's `runs-on` names a VM's label, which both registrations of a VM
 carry, and the lane reads no memory maximum of the cgroup it runs in.
 The lane's service needs `LimitNOFILE=65535` in its unit. A unit that sets
@@ -8867,7 +8898,7 @@ the library test target's for 148 of its 247 seconds, and the two held at most
 did not raise the build's peak there.
 
 No workspace build has been measured on an x64 registration, so no figure
-here says whether a compile fits the 18 GiB maximum of the lane's runner
+here says whether a compile fits the 20 GiB maximum of the lane's runner
 service there.
 
 The memory maximum bounds the compilers a job runs at once. The largest
@@ -8878,8 +8909,8 @@ stands the compiler of the tools crate's library test target, which holds
 that crate's unit tests. The workspace lane builds the seven
 one at a time, each in
 a build step of its own, and on two Cargo workers it holds each step's
-largest process to `COMPILER_PEAK_MIB` of `scripts/rust-lane.sh`, 17 GiB
-(17,408 MiB), 1,024 MiB less than the 18 GiB maximum of the lane's runner
+largest process to `COMPILER_PEAK_MIB` of `scripts/rust-lane.sh`, 19 GiB
+(19,456 MiB), 1,024 MiB less than the 20 GiB maximum of the lane's runner
 service. The bound reads one process behind the step's end, and the
 service's maximum counts every process of the step together, so the
 difference is no measured reserve: the kernel can end a step's compiler
@@ -9013,6 +9044,17 @@ MiB, `net_unit` 14,495, the library's test target 14,478, `cell_unit` 12,991,
 `storage_unit` 12,243 and the tools library's 12,180. In that frame the least
 room under the bound is `failover_unit`'s, 2,485 MiB; under the bound of
 15,360 MiB it was 437.
+On 2026-12-29 the frame grew again, to the service of 20 GiB and the bound of
+19,456 MiB. A whole run of the lane on the tree of the commit `7dd9431b75`, on
+such a host with other work beside it, in a cgroup with a four-CPU quota, a
+20 GiB memory maximum and no swap, read 9,728 MiB for the worker's target,
+15,558 MiB for `net_unit`, 16,332 MiB for `failover_unit`, 13,195 MiB for
+`storage_unit`, 13,693 MiB for `cell_unit`, 15,341 MiB for the library's test
+target, 12,390 MiB for the tools library's and 5,327 MiB for `build`. At
+`main`'s commit `6c26223fb7`, in such a cgroup and from an empty target
+directory, `failover_unit` alone read 16,411 MiB, 997 MiB under the bound of
+17,408 MiB, and the cgroup's own peak was 17,348 MiB with no kill. The least
+room under the new bound is that target's, 3,045 MiB.
 
 The frame of these figures holds the SPDK install under a prefix that holds
 the install alone, as `/opt/spdk-v25.05.1-x86-64-v2` is on an x64
@@ -9058,7 +9100,9 @@ day. At that growth its 2,164 MiB of room under the bound of 15,360 MiB last
 `failover_unit` grew faster behind it: from 12,613 MiB at `582758ce2a` to
 14,923 MiB at `aee053b037`, 2.8 days apart by their commit times, 816 MiB a
 day. At that growth its 2,485 MiB of room under the bound of 17,408 MiB last
-three days.
+three days. It then read 16,411 MiB at `6c26223fb7`, one day behind
+`aee053b037` by their commit times, 1,476 MiB in that day. At that growth its
+3,045 MiB of room under the bound of 19,456 MiB last two days.
 
 The sanitized compilers of the `asan` lane read higher: in three runs of
 26 December 2026 on x86-64 hosts of 8 CPUs with 31 GiB and no memory
@@ -9153,7 +9197,7 @@ before a registration takes jobs; the first job that reads it fails otherwise.
 Before activating routing, verify that all four Linux registrations are online, native preflight succeeds on the new runners,
 and concurrent short, build, and nightly work respects the resource and network
 limits. Verify as well that the `workspace` job lands on a registration whose
-service has the 18 GiB maximum: the workflow's `runs-on` names a VM's label,
+service has the 20 GiB maximum: the workflow's `runs-on` names a VM's label,
 which both registrations of that VM carry. Verify actual GitHub runner assignment and the required workflow result
 before claiming the migration complete.
 

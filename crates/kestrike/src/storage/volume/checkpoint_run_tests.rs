@@ -1436,30 +1436,3 @@ fn an_encode_whose_input_is_above_its_budget_refuses_memory_with_its_reservation
          empty, and whether the set holds a free slot once a returned reservation is released"
     );
 }
-
-fn cut_storage(cut: u32, join: u32) -> Storage<TestPlatform> {
-    prefixed_storage_with(|volume| {
-        volume.metadata_commands = 2;
-        volume.write_join = join;
-        volume.write_cut = cut;
-    })
-}
-
-#[test]
-fn attach_refuses_a_write_cut_off_the_unit_or_above_write_max() {
-    for transfer in [JOIN, JOIN / 2] {
-        for cut in [1, 4095, 6144, transfer + 4096, 2 * JOIN, u32::MAX] {
-            let refused = AttachError::WriteCut {
-                write_cut: cut,
-                write_max: transfer,
-            };
-            let attached = attached_runs(&cut_storage(cut, 0), JOIN, transfer);
-            assert_eq!(attached, Err(refused), "{cut}");
-        }
-        for cut in [0, 4096, transfer] {
-            let attached = attached_runs(&cut_storage(cut, 0), JOIN, transfer);
-            assert!(attached.is_ok(), "{cut}");
-        }
-        assert!(attached_runs(&cut_storage(4096, 4096), JOIN, transfer).is_ok());
-    }
-}

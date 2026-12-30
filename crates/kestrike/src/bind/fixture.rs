@@ -457,7 +457,7 @@ pub(super) fn written_by_a_child(
 ///
 /// As [`written_by_a_child`] does.
 #[cfg(test)]
-pub(super) fn executable_beside(path: &Path, text: &str, beside: impl FnOnce()) {
+pub(crate) fn executable_beside(path: &Path, text: &str, beside: impl FnOnce()) {
     written_by_a_child(path, text, |writer| {
         beside();
         output_quiet(writer)
@@ -1176,7 +1176,7 @@ impl Fixture {
 /// The fixture host whose tree lies under `root`, as [`Fixture::new`] lays
 /// it out.
 #[cfg(test)]
-pub(super) fn host_at(root: &Path) -> Host {
+pub(crate) fn host_at(root: &Path) -> Host {
     Host {
         root: root.to_owned(),
         sys: root.join("sys"),

@@ -1198,7 +1198,8 @@ fn the_share_is_the_one_the_host_s_plan_states() {
         .unwrap()
         .split_whitespace()
         .collect();
-    assert_eq!(stated, "bytes:share,interval:1_000_000,owners:1,");
+    let of_owners = "bytes:share.saturating_mul(u64::from(owners)),interval:1_000_000,owners:u32::from(owners),";
+    assert_eq!(stated, of_owners);
     for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
         let (paced, _) = crate::storage::AttachShape::pass_share(kind);
         assert_eq!(paced, SHARE.bytes, "{kind}");

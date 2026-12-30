@@ -211,6 +211,9 @@ mod dataplane_tests;
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 mod device_file;
 mod dma;
+mod egress;
+#[cfg(test)]
+mod egress_tests;
 mod ena;
 mod ena_reset;
 #[cfg(test)]
@@ -240,6 +243,8 @@ mod mempool_forget_tests;
 mod mempool_tests;
 #[cfg(test)]
 pub(crate) mod mock;
+#[cfg(test)]
+mod owner_ports_tests;
 mod pci;
 #[cfg(test)]
 pub(crate) mod pci_tests;
@@ -263,12 +268,15 @@ pub(crate) mod wire_fuzz_tests;
 #[cfg(test)]
 mod wire_tests;
 
+pub use bringup::several::{DriveStage, LentDrive, SeveralEnded, Stays, bring_up_several};
 pub use bringup::{
     CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, MarkKeeper, Release,
     ReleaseReport, ReleaseStage, Returned, Stage, StartError, bring_up, short_pool,
 };
 #[cfg(test)]
 pub(crate) use bringup::{Native, Stages, run};
+#[cfg(test)]
+pub(crate) use burst::port_offset;
 pub use burst::{
     Burst, BurstError, BurstRefusal, BurstReport, Health, Link, Port, PortCounts, Prepared,
     TxBurst, Unproven,
@@ -276,8 +284,8 @@ pub use burst::{
 pub use containment::{ControllerSupervisor, EndpointError, FRAME};
 pub(crate) use dataplane::pci_address;
 pub use dataplane::{
-    DataplaneError, PATCHES, SOURCE_PORTS, StartupReport, allowed_devices, attach_port, marked_eni,
-    start_port, stations, stop_port,
+    DataplaneError, PATCHES, SOURCE_PORTS, StartupReport, allowed_devices, attach_port,
+    attach_port_in, marked_eni, owner_pools, owners_devices, start_port, stations, stop_port,
 };
 #[cfg(test)]
 pub(crate) use dataplane::{StopFailure, watched};
@@ -285,18 +293,21 @@ pub(crate) use dataplane::{StopFailure, watched};
 pub(crate) use device_file::{DeviceFile, Unopened};
 pub(crate) use dma::NativeDma;
 pub use dma::{DmaMode, DmaObserved, DmaPolicy, DmaReport, IovaMode, OpenRoad, OpenRoads};
+pub use egress::{EgressRead, EgressReader};
 pub use ena::{
     ALLOWANCES, EnaConfig, EnaPort, LEFT, Llq, MTU, PortError, PortReading, PortReport, Unclosed,
 };
 #[cfg(test)]
 pub(crate) use ena::{CAUSE_TURNS, rx_ring_for};
 #[cfg(any(test, kestrike_lab))]
-pub(crate) use ena_reset::{At, DEV_CTL, DeviceRegisters, Register, reset_shown};
+pub(crate) use ena_reset::{At, DEV_CTL, DeviceRegisters, Register, reset_awaited, reset_shown};
 #[cfg(test)]
 pub(crate) use ena_reset::{DEV_RESET, QUEUE_ADDRESSES, RESET_IN_PROGRESS};
 #[cfg(test)]
 pub(crate) use env::init_tests::held_start;
-pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Registrations, Unfinished};
+pub use env::{
+    Contained, EnvConfig, EnvError, Environment, Lcore, PciAddress, Registrations, Unfinished,
+};
 #[cfg(test)]
 pub(crate) use env_latch_tests::refused_pre_init;
 pub(crate) use handoff::write_signals_blocked;
@@ -314,8 +325,8 @@ pub(crate) use pci::{Command, nothing_pending, quiet_command};
 pub use pin::{PinError, PinStep};
 pub use recovery::{RecoveryEpisode, RecoveryStage, RecoveryWatch};
 pub use registration::{
-    ArenaRegistration, Capacity, DeviceLease, DeviceStopped, Memlock, RegistrationError,
-    RegistrationStep, Retained, Unregistered,
+    ArenaRegistration, Capacity, DeviceLease, DeviceStopped, Memlock, RangeTenure,
+    RegistrationError, RegistrationStep, Retained, Unregistered,
 };
 pub(crate) use registration::{Kept, Readiness, RegistrationId};
 pub(crate) use watchdog::{Disarm, Reserved};

@@ -1818,9 +1818,10 @@ impl Host {
         // The address listing is a plain listing run, read once.
         // The three finishes follow one another, so the three
         // end within the latest program's deadline, one cleanup bound for
-        // each of the three, the start of a further run and the readings
-        // of the census, which run on this thread under no bound of the
-        // runs'. The IPv6
+        // each of the three, the starts of their further runs, the last
+        // pass of each run's capture (`capture` in `tool.rs`) and the
+        // readings of the census, which run on this thread under no bound
+        // of the runs'. The IPv6
         // run's failure is judged where its listing is read: behind the
         // judgment of the address listing, of a line behind the first IPv4
         // rule that no index leads and of each route line of the IPv4 listing,
@@ -2307,7 +2308,8 @@ impl Host {
 /// way to a refusal. The runs of a read that takes a MAC therefore have
 /// 90 seconds together, and those of one that refuses 120 seconds and the
 /// 5 seconds that a run it stops is awaited. The read's wait, the start
-/// of each run, the readings of the device's index and of the count of
+/// of each run, the last pass of each run's capture (`capture` in
+/// `tool.rs`), the readings of the device's index and of the count of
 /// uevents, and the reading of the listings stand outside those sums: no
 /// deadline holds the read as a whole.
 ///

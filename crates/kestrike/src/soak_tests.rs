@@ -32,6 +32,7 @@ fn soak<'s, 'a>(
     arena: &'a BufferArena<TestPlatform>,
     config: SoakConfig,
 ) -> (SimSoak<'s, 'a>, SimControl) {
+    let _run = crate::storage::device::sim::Run::hold(config.seed);
     let Device { volume, control } = Device::new(storage, arena);
     let reader = storage.register().unwrap();
     let mut soak = Soak::new(storage, volume, reader, config, Vec::new());

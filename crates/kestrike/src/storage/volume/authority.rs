@@ -37,16 +37,23 @@ pub trait ServingClock {
     }
 }
 
+/// The boot time in nanoseconds for which a reading of both clocks serves the readings behind it ([`BootClock`]).
+const BOTH_WITHIN_NS: u64 = 50_000;
+
 /// Linux boot time includes suspended time; cooldown uses its separate clock.
 ///
 /// The offset of boot time over monotonic time is signed: a time namespace may set boot time behind monotonic time.
 ///
-/// While the recorded offset bound lies within 1 µs of the latest reading's lower bound, a reading takes only boot time and then monotonic time. Zero stands in for the monotonic read before boot time; its upper bound, boot time itself, is looser than the recorded one, so the recorded bound stays, and every suspend longer than 1 µs plus the gap between the two reads is detected.
+/// While the recorded offset bound lies within 1 µs of the lower bound of the last reading that took both clocks, a reading takes boot time first. It takes monotonic time behind it unless boot time stands less than [`BOTH_WITHIN_NS`] past the boot time of that last reading. Boot time counts a suspend, so a suspend behind that reading that boot time alone does not show is shorter than [`BOTH_WITHIN_NS`]. The first reading behind a suspend of that length or more therefore takes both clocks and detects it. A shorter suspend, where it is longer than 1 µs plus the gap between the two reads, is detected by the next reading that takes both.
+///
+/// Zero stands in for the monotonic read before boot time; its upper bound, boot time itself, is looser than the recorded one, so the recorded bound stays.
 #[derive(Default)]
 pub struct BootClock {
     offset_upper: std::cell::Cell<Option<i128>>,
     suspended: std::cell::Cell<bool>,
     tight: std::cell::Cell<bool>,
+    /// Boot time in nanoseconds of the last reading that took both clocks.
+    both_at: std::cell::Cell<u64>,
 }
 impl ServingClock for BootClock {
     fn now_us(&self) -> Option<u64> {
@@ -69,6 +76,13 @@ impl BootClock {
             ticks(libc::CLOCK_MONOTONIC)?
         };
         let boot = ticks(libc::CLOCK_BOOTTIME)?;
+        let since = boot.checked_sub(self.both_at.get());
+        if self.tight.get()
+            && !self.suspended.get()
+            && since.is_some_and(|since| since < BOTH_WITHIN_NS)
+        {
+            return Some(boot / 1_000);
+        }
         let after = ticks(libc::CLOCK_MONOTONIC)?;
         self.observe(monotonic, boot, after)
     }
@@ -86,6 +100,7 @@ impl BootClock {
             previous.map_or(upper, |previous| previous.min(upper))
         };
         self.offset_upper.set(Some(bound));
+        self.both_at.set(boot);
         self.tight.set(bound.saturating_sub(lower) < 1_000);
         (!self.suspended.get()).then_some(boot / 1_000)
     }
@@ -910,6 +925,8 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         operation: Operation,
         token: Option<Token>,
     ) -> Result<Token, serving::Denial> {
+        #[cfg(test)]
+        SAMPLE_ASKS.set(SAMPLE_ASKS.get() + 1);
         self.authority.admit_at_sample(operation, token)
     }
 
@@ -2054,6 +2071,7 @@ mod clock_tests {
         }
         assert_eq!(host.reads, 3 + 200, "each later reading reads twice");
         host.offset += 2_000;
+        host.monotonic += 50_000;
         assert_eq!(host.read(&clock), None, "a 2 µs suspend");
         let reads = host.reads;
         assert_eq!(host.read(&clock), None, "the suspend stays reported");
@@ -2062,6 +2080,7 @@ mod clock_tests {
         assert!(host.read(&clock).is_some());
         assert!(host.read(&clock).is_some());
         host.offset += 2_000;
+        host.monotonic += 50_000;
         assert_eq!(host.read(&clock), None, "a second suspend");
     }
 
@@ -2105,6 +2124,11 @@ mod clock_tests {
             assert!(host.read(&clock).is_some(), "readings within one tick");
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SAMPLE_ASKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

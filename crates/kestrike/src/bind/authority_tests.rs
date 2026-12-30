@@ -101,7 +101,7 @@ pub(crate) fn states(owner: u32) -> PathBuf {
     super::prepare_state_dir(&states, owner).unwrap();
     states
 }
-fn private(path: &Path, bytes: &[u8]) {
+pub(crate) fn private(path: &Path, bytes: &[u8]) {
     let mut f = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1212,6 +1212,8 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
         (fencer, "{ConnectError,FreshAdmission,SingleConnected}"),
         (spdk, "FreshAdmission{authority,config}"),
         (spdk, "FreshAdmission{authority,config}"),
+        (spdk, "FreshAdmission{authority,config}"),
+        (spdk, "Result<FreshAdmission,SpdkAttachError>"),
         (spdk, "Result<FreshAdmission,SpdkAttachError>"),
         (spdk, "admitted:FreshAdmission,"),
         (spdk, "implFreshAdmission{"),
@@ -1224,7 +1226,8 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
     assert_eq!(
         admissions, holders,
         "the fresh admission outside tests: the fencer's kept value, its admission's return and the connector's \
-         argument, and in the connect module the type, the admission that builds it and the connect that opens it"
+         argument, and in the connect module the type, the admissions of a whole volume and of \
+         a lent range that build it and the connect that opens it"
     );
     named.sort();
     let files: Vec<String> = holders.iter().map(|(file, _)| file.clone()).collect();
@@ -7632,7 +7635,8 @@ impl Drop for Aside {
     }
 }
 
-fn names_in(directory: &Path) -> Vec<String> {
+/// The names of the entries of `directory`, in name order.
+pub(crate) fn names_in(directory: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(directory)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -8071,6 +8075,45 @@ fn the_public_reads_read_the_assignment_once_for_each_admitted_binding() {
         );
         assert_eq!(ASSIGNMENT_READS.get() - before, 1, "{}", signed.attachment);
     }
+}
+
+/// The keyed read returns the bytes of `host.key` beside the assignment that verified under them, from one read
+/// of the `host.key` file and one of the `assignment` file, and with no write step. Behind another key in
+/// `host.key` the stored assignment does not verify and the read returns no key; behind an assignment signed
+/// under that key, the pair is that key with that assignment. A read that verified the assignment in one pass
+/// and took the key from a second read through the lock's reader, or that returned a key it had kept, fails
+/// here.
+#[test]
+fn the_keyed_read_returns_the_host_key_its_assignment_verified_under_from_one_read() {
+    use super::authority::{ASSIGNMENT_READS, KEY_READS};
+    use crate::failover::assignment::AssignmentError;
+    const OTHER_KEY: [u8; 32] = [0x24; 32];
+    let setup = Setup::new();
+    let before = (snapshot(&setup), entry_names(&setup));
+    let reads = (KEY_READS.get(), ASSIGNMENT_READS.get());
+    let steps = reached(|| {
+        assert_eq!(setup.lock.keyed_assignment(), Ok((HOST_KEY, assignment())));
+    });
+    assert!(steps.is_empty(), "{steps:?}");
+    assert_eq!(
+        (KEY_READS.get() - reads.0, ASSIGNMENT_READS.get() - reads.1),
+        (1, 1)
+    );
+    assert_eq!((snapshot(&setup), entry_names(&setup)), before);
+    fs::remove_file(setup.state.join("host.key")).unwrap();
+    private(&setup.state.join("host.key"), &OTHER_KEY);
+    assert_eq!(
+        setup.lock.keyed_assignment(),
+        Err(AdmissionError::Assignment(AssignmentError::Tag))
+    );
+    fs::remove_file(setup.state.join("assignment")).unwrap();
+    private(
+        &setup.state.join("assignment"),
+        &sample().sign(&OTHER_KEY).unwrap(),
+    );
+    let (key, read) = setup.lock.keyed_assignment().unwrap();
+    assert_eq!(key, OTHER_KEY);
+    assert_eq!(read.fields(), &sample());
 }
 
 /// A forged assignment names another volume under the tag the issuer gave the sample; an unsigned one carries a
