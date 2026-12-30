@@ -138,6 +138,8 @@ pub mod lab;
 pub mod lane;
 pub mod link;
 #[cfg(any(test, kestrike_lab))]
+pub(crate) mod nominate;
+#[cfg(any(test, kestrike_lab))]
 pub(crate) mod owner_store;
 pub mod panic_note;
 pub mod plan;

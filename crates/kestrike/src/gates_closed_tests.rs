@@ -79,12 +79,14 @@
 //!    the lab clock's private provider and the value the provision returns) and no other, each under its own
 //!    name, so an item that reaches the binary through it is
 //!    one the clause reads. In the tree as it stands the door is the one path to an item of a crate-private
-//!    module: the client, the store session's three functions, the stop guard, the lab clock, the provision
+//!    module: the client, the store session's three functions, the nomination, the stop guard, the lab clock,
+//!    the provision
 //!    and the withheld attach with its three
 //!    types. The clause reads spelled names and
 //!    the door's contents, and it does not hold that: a public glob re-export of `soak::store`, of
 //!    `net::serving`, of the fixture's module or of the door itself, which spells no item's name, and a wider
-//!    visibility of `soak::store`, of `net::serving`, of the store session's module or of the withheld
+//!    visibility of `soak::store`, of `net::serving`, of the store session's module, of the nomination's
+//!    module or of the withheld
 //!    attach's module, each give an item a
 //!    second public path and pass. The
 //!    listing stands in the public module `host::config`, where a lab build
@@ -385,7 +387,7 @@ const METHODS: [(&str, &str, &[&str]); 2] = [
 /// The Rust sources that may hold the lab cfg's name: library files of `crates/kestrike` and sources of the owner
 /// binary. This file and the reach guard's cases hold the name as text. A test [`TEXT_CASES`] lists holds it
 /// as well and is clause 4's.
-const LAB_SOURCES: [&str; 23] = [
+const LAB_SOURCES: [&str; 24] = [
     "crates/kestrike-aws/src/bin/kestrike-owner/main.rs",
     BIND_MOD,
     "crates/kestrike/src/bind/binder.rs",
@@ -396,6 +398,7 @@ const LAB_SOURCES: [&str; 23] = [
     CONFIG,
     GATE,
     HOST_MOD,
+    NOMINATE,
     OWNER_STORE,
     PROVISION,
     SERVING,
@@ -416,6 +419,7 @@ const RULE: &str = "crates/kestrike/src/gates_closed_tests.rs";
 const BIND_MOD: &str = "crates/kestrike/src/bind/mod.rs";
 const CONFIG: &str = "crates/kestrike/src/host/config.rs";
 const HOST_MOD: &str = "crates/kestrike/src/host/mod.rs";
+const NOMINATE: &str = "crates/kestrike/src/host/nominate.rs";
 const OWNER_STORE: &str = "crates/kestrike/src/host/owner_store.rs";
 const PROVISION: &str = "crates/kestrike/src/host/provision.rs";
 const SERVING: &str = "crates/kestrike/src/net/serving.rs";
@@ -433,6 +437,7 @@ const DISK: &str = "crates/kestrike/src/storage/device/spdk/disk.rs";
 /// The lab items the owner binary reaches beside the gates' lab constructors, each by its name and the library
 /// file that declares it under the lab cfg: the file store's client, the three functions of the owner's store
 /// session, its open over the store the caller built, its seed and its read of a volume's layout, the
+/// nomination of a standby, the
 /// configured listing, the provision with the value it admits, whose methods are the provision's writes and
 /// the reset of a cycle's start, the guard of the process's SIGTERM, the lab
 /// clock with its provider, and the withheld attach of the storage controller with the handle it returns, what
@@ -442,11 +447,12 @@ const DISK: &str = "crates/kestrike/src/storage/device/spdk/disk.rs";
 /// and the provision ahead of the value it returns for the same reason, so an opened `lab_clock` or
 /// `lab_provision` is reported as itself and the planted rows keep one finding each; the withheld attach stands
 /// ahead of its handle for the same reason.
-const LAB_ITEMS: [(&str, &str); 14] = [
+const LAB_ITEMS: [(&str, &str); 15] = [
     ("lab_client", STORE),
     ("lab_store", OWNER_STORE),
     ("lab_seed", OWNER_STORE),
     ("lab_layout", OWNER_STORE),
+    ("lab_nominate", NOMINATE),
     ("LabListing", CONFIG),
     ("lab_provision", PROVISION),
     ("LabProvision", PROVISION),
@@ -476,11 +482,12 @@ const UNEXPORTED: [&str; 2] = [PROVIDER, "LabProvision"];
 /// The withheld attach's three types are
 /// aliases of types its module compiles for tests as well, so they take a row each as a `type` and no `impl`
 /// is theirs alone.
-const LAB_DECLARED: [(&str, &str, &str); 19] = [
+const LAB_DECLARED: [(&str, &str, &str); 20] = [
     (STORE, "fn", "lab_client"),
     (OWNER_STORE, "fn", "lab_store"),
     (OWNER_STORE, "fn", "lab_seed"),
     (OWNER_STORE, "fn", "lab_layout"),
+    (NOMINATE, "fn", "lab_nominate"),
     (CONFIG, "struct", "LabListing"),
     (CONFIG, "fn", "listing"),
     (CONFIG, "impl", "LabListing"),
@@ -3075,7 +3082,7 @@ fn each_planted_opening_fails_its_own_clause() {
     let build_key = format!(
         "form M4: {AWS}:{added}: a `build` key in another form than a bare key with a one-line string under `[package]`"
     );
-    let plants: [(&str, &str, &str, &str); 170] = [
+    let plants: [(&str, &str, &str, &str); 171] = [
         (
             OWNER_STORE,
             "#[cfg(kestrike_lab)]\npub fn lab_store<'l, S: Store + Send>(",
@@ -3093,6 +3100,12 @@ fn each_planted_opening_fails_its_own_clause() {
             "#[cfg(kestrike_lab)]\npub fn lab_layout<S: Store>(",
             "pub fn lab_layout<S: Store>(",
             "clause 7: crates/kestrike/src/host/owner_store.rs: a build without kestrike_lab compiles lab_layout",
+        ),
+        (
+            NOMINATE,
+            "#[cfg(kestrike_lab)]\npub fn lab_nominate<S: Store>(",
+            "#[cfg(any(test, kestrike_lab))]\npub fn lab_nominate<S: Store>(",
+            "clause 7: crates/kestrike/src/host/nominate.rs: a build without kestrike_lab compiles lab_nominate",
         ),
         (
             WITHHELD,

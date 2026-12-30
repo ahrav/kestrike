@@ -17,6 +17,11 @@
 //!   records the empty watermark and creates the volume's record and the shard's, with the host number it
 //!   is given as the shard's owner. `lab_layout` sends the store one read of the volume's record and returns
 //!   its layout, with no client, no watermark and no lock, for a plan ahead of the lock.
+//! - [`lab_nominate`]: the nomination of a standby on a lab pair's second owner host, beside that host's
+//!   waiting owner: the reconciler's three standby writes through the reconciler's own functions, under the
+//!   standby gate its caller passes, over the store its caller built and hands in, and the witness of the
+//!   nomination as a file of the standby's state directory. It takes no owner lock and works under a
+//!   watermark log of its own, which it records empty at its start.
 //! - [`LabListing`]: the configured listing, which names the configuration's own attachment in place of a
 //!   control plane's listing; `Config::listing` is its one constructor.
 //! - [`LabStop`]: the guard of the process's SIGTERM and the flag its handler sets, which an incarnation reads
@@ -64,7 +69,7 @@
 //!   value by inference and reads its cause through `Display`.
 //!
 //! In the tree as it stands the door is the one path to the client, the store session's three functions, the
-//! stop guard, the lab clock and the withheld attach with its three types, whose
+//! nomination, the stop guard, the lab clock and the withheld attach with its three types, whose
 //! modules are private to the crate. The closed-gates rule reads the items' names and this file's contents, so
 //! it holds the door's re-exports and not that no other path exists: a public glob re-export of one of those
 //! modules or of this one, and a wider visibility of `soak::store`, of `net::serving` or of the withheld
@@ -122,6 +127,7 @@
 //! ```
 
 pub use super::config::LabListing;
+pub use super::nominate::lab_nominate;
 pub use super::owner_store::lab_layout;
 pub use super::owner_store::lab_seed;
 pub use super::owner_store::lab_store;

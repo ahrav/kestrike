@@ -43,6 +43,12 @@ use crate::host::link::{self, Inbound, Inbox, Message, NOMINATE_LEN};
 /// The name of the witness file in the state directory.
 pub const WITNESS_NAME: &str = "witness";
 
+/// The life of a lab witness, in microseconds of the standby host's boot clock: a nomination sets a witness's
+/// expiry this far behind its reading of that clock, and the standby's owner tells its wait the same span as
+/// the window of the witnesses it takes, so the wait looks for a witness twice in a witness's life at the
+/// least.
+pub const WITNESS_US: u64 = 4_000_000;
+
 /// Replaces the witness file of the state directory `state` with `witness`, as the link codec's `Nominate`
 /// bytes (CODEC-BYTES, WHOLE-OR-EARLIER). It takes no lock and reads nothing of the directory's owner.
 ///

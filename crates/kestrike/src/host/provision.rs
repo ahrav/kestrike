@@ -129,7 +129,7 @@ use sha2::{Digest, Sha256};
 use super::config::{Config, user};
 use super::keys::{KeysError, PrincipalKeys};
 use crate::bind::supervise::{
-    KILL_NAME, OPEN_NAME, RECORD_NAME, REGISTRANT_NAME, emptied_in_place, reset_files,
+    KILL_NAME, OPEN_NAME, RECORD_NAME, REGISTRANT_NAME, WITNESS_NAME, emptied_in_place, reset_files,
 };
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, Family, HOST_KEY_NAME, HeldDirectory, Host,
@@ -274,11 +274,14 @@ impl fmt::Display for Unplaced {
 
 /// Whether `name` is an entry the owner uses in its state directory, in any ASCII case: the owner lock's file,
 /// the host key, the assignment, the authority record, the mappings, the store directory, the supervisor's
-/// record, the open file, the registrant file, the kill file, an entry of the store session's watermark log
-/// ([`log_entry`](super::owner_store::log_entry)), or by its prefix a retained record, the mark of the boot
+/// record, the open file, the registrant file, the kill file, the witness file of a lab nomination, an entry
+/// of the store session's watermark log
+/// ([`log_entry`](super::owner_store::log_entry)) or of a nomination's
+/// ([`log_entry`](super::nominate::log_entry)), or by its prefix a retained record, the mark of the boot
 /// or an entry that a removal of the mark set aside. The three record files of the supervisor stand under the
 /// names the supervisor's shell gives them (`bind::supervise`), and a reset empties them in place; the kill
-/// file stands under the name the lab exercise's kill replaces it by, and a reset leaves it. A record's
+/// file stands under the name the lab exercise's kill replaces it by, and a reset leaves it, as it leaves
+/// the witness file and a nomination's log, which the next nomination replaces. A record's
 /// staging name is refused ahead of this, wherever its file stands.
 fn entry(name: &OsStr) -> bool {
     let name = name.as_bytes();
@@ -293,6 +296,7 @@ fn entry(name: &OsStr) -> bool {
         OPEN_NAME,
         REGISTRANT_NAME,
         KILL_NAME,
+        WITNESS_NAME,
     ];
     let opens = |prefix: &&str| {
         (name.get(..prefix.len())).is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
@@ -300,6 +304,7 @@ fn entry(name: &OsStr) -> bool {
     own.iter()
         .any(|entry| name.eq_ignore_ascii_case(entry.as_bytes()))
         || super::owner_store::log_entry(name)
+        || super::nominate::log_entry(name)
         || [REFUSAL_PREFIX, UNCONFIRMED_PREFIX, BOOT_MARK_NAME]
             .iter()
             .any(opens)
