@@ -1555,7 +1555,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "for first_hit_ms, the first counted hit carries a reading no earlier than check's reading ahead of its request and no later than check's reading at its receipt",
         "for refill_s, check read its clock at the last counted hit and every key whose last ledger line is a fill answers a counted hit",
         "that deadline bounds the admission of a step, and a step admitted ahead of it may complete behind it",
-        "the last start's end record's contents are unreadable or malformed; behind a warm or cold open with a pattern record, the last start's owner has ended",
+        "the last start's end record's contents are unreadable or malformed; behind a warm or cold open that check takes, with a pattern record or with none, the last start's owner has ended",
         "behind a refused open, an end record that claims a clean stop stands, the socket's probe fails or an owner listens and the connect fails",
         "no owner answers within the limit, the channel ends or a wait reaches the limit",
         "acknowledges a read or answers a refill with anything but an acknowledgment",

@@ -1135,7 +1135,8 @@ second road reads the unit of that entry alone: an entry put at the name between
 first road's report standing, or a report of the second road that states the entry as not the one the
 first road found. An entry that did not read on the first road owes no second road. A report
 whose record did not replay states none and owes no second road: the first road's refusal stands, whatever
-record stands by then, and `check` reads `check:reading` behind a status of 0 of the cell's check. On either
+record stands by then, and `check` reads `check:reading` where the cell's check ended with 0 and `ok` true;
+a result that the cell failed keeps the cell's code. On either
 road the report states the digest of the start record that was read once, ahead of the reads: by the start
 at its bind step, and by the owner when it finds the reading owed. Nothing reads the record again at the
 publish, so a start record put at the ordinal behind that is not the one the report names, and `check` holds
@@ -1355,8 +1356,9 @@ command to the device and hands on no completion, so that owner opened nothing a
 proof the cell's check takes the ledger only where it is absent or holds its matching header alone: a
 standing ledger is read once, under the lock the check then keeps through its judgment, and an absent one is
 created as every check creates it. Behind the
-ledger's read it reads the pattern record's absence once more: a record that a `fill` wrote since the first
-read exits 2. It then judges
+ledger's read it reads the pattern record's absence once more, in the directory it holds: a record that a
+`fill` published there since the first read exits 2. A plain `fill` holds its directory by its path alone,
+so that read says nothing of a `fill` that published in another directory under that path. It then judges
 as in every other cycle with one rule changed: no version was issued, so a hit is resolved against none and
 rule 1 credits no version, the pattern's first act among them, so a hit of any key reads `check:1`. And
 rule 3 asks more of the second open. That start was held at a write of its open, behind its acknowledged

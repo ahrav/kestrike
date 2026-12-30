@@ -661,7 +661,8 @@ scan, stop reads the listed open records up to the first it refuses, including o
 check exits 0 where it printed both RESULT and CLOCK, whether RESULT's ok reads true or false: a rule that
 fails stands in RESULT's reason_code and leaves the exit at 0. Behind inputs it took, check exits 1, with no RESULT
 unless standard output took RESULT and refused CLOCK: the last start's end record's contents are unreadable or
-malformed; behind a warm or cold open with a pattern record, the last start's owner has ended; behind a refused
+malformed; behind a warm or cold open that check takes, with a pattern record or with none, the last start's
+owner has ended; behind a refused
 open, an end record that claims a clean stop stands, the socket's
 probe fails or an owner listens and the connect fails; no owner
 answers within the limit, the channel ends or a wait reaches the limit; the owner answers another run or cycle,

@@ -3757,8 +3757,9 @@ pub(crate) fn check_report(
 /// where the seam's proof answers that the cycle sent no act ([`Unsent`]), `checked` takes the cycle where
 /// the ledger is absent or holds its header alone ([`Book::unwritten`]): a standing ledger is read there,
 /// once and under the lock the check then keeps, and an absent one is created as every check creates it.
-/// Behind that read it reads the pattern record once more and refuses, exit 2, a record that a `fill` wrote
-/// since its first read. It then judges as in every other cycle, except that no version was issued: a hit is
+/// Behind that read it reads the pattern record once more and refuses, exit 2, a record that a `fill`
+/// published in that directory since its first read. It then judges as in every other cycle, except that
+/// no version was issued: a hit is
 /// resolved against none and rule 1 credits none, so a hit of any key reads `check:1`; and that a second open
 /// coded `opened fresh` or under the first attempt's epoch reads `check:3`, as does a warm one where the first
 /// start's gated record, as the proof read it, names no checkpoint ([`cut_ruled`]). The note is the proof's
@@ -3806,9 +3807,11 @@ pub(crate) fn checked<'p, C: Call>(
                 ));
             };
             // `fill` publishes the pattern record under the ledger's lock, so behind a standing ledger's lock
-            // this second read settles the record's absence: a fill that ran between the two reads and ended
-            // ahead of its first row left the record beside a header alone. Where no ledger stands, a fill
-            // that follows takes the ledger's name, which the creation refuses.
+            // this second read settles the record's absence in the directory this check holds: a fill that
+            // published there between the two reads and ended ahead of its first row left the record beside a
+            // header alone. Where no ledger stands, a fill that follows there takes the ledger's name, which the
+            // creation refuses. A plain fill holds its directory by its path alone, so this read says nothing
+            // of a fill that published in another directory under that path.
             if patterned(exercise, &workload)?.1 {
                 return Err(PATTERN_WRITTEN.to_owned());
             }

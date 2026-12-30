@@ -27,10 +27,11 @@
 //!   the writes record of start 1, the trip record of its hold, that start's gated record as its owner
 //!   writes it ahead of the open, no open of that start, and no record of it that states a serve. The proof
 //!   reads the gated record once, and its answer is that record's checkpoint note, by which the cell's check
-//!   rules the second open. The proof
-//!   reads those records through the directory the cell's check holds; the case's judgment reads them again
-//!   through its own descriptor (ONE-DIRECTORY), and [`Witness`] and [`tied`] hold the two to one directory
-//!   and start. Behind the proof the cell's check credits no version of any key, so a hit fails the cycle,
+//!   rules the second open. The proof reads those records through the directory the cell's check holds. The
+//!   case's judgment reads the writes record, the trip record and the start and tenure records again through
+//!   its own descriptor (ONE-DIRECTORY), and [`Witness`] and [`tied`] hold the two to one directory and
+//!   start; the gated record, the status and the names the proof held empty are read by the proof alone.
+//!   Behind the proof the cell's check credits no version of any key, so a hit fails the cycle,
 //!   and the reading is judged as in every other cycle. Where the proof fails the cell's refusal stands,
 //!   exit 2, and the case prints no line.
 

@@ -56,9 +56,10 @@ pub(crate) fn last(dir: &Path, base: &Base, ordinal: u64) -> Result<(Status, boo
 /// `unserved` is whether the status record of start `ordinal` shows no serve, as the proof of a start that was
 /// held ahead of its open asks it, by one read of the record. It is true where no entry stands at the record's
 /// name. It is true as well where the record reads, states no entry of the volume, in its own member and in
-/// the status it holds, and counts no answered request. A record that does not read shows nothing, so it is
-/// false there, as for every other record. It reads no phase: a first start that loaded a checkpoint and was
-/// held at the root of its first Publish states `Serving` with no open record.
+/// the status it holds, and counts no answered request. It is false for a record that does not read, which
+/// shows nothing, and for one that states an entry or counts an answered request. It reads no phase: a first
+/// start that loaded a checkpoint and was held at the root of its first Publish states `Serving` with no open
+/// record.
 pub(crate) fn unserved(dir: &Path, base: &Base, ordinal: u64) -> bool {
     let kept: Result<Option<Kept>, String> = recorded(dir, STATUS, ordinal, base);
     match kept {
