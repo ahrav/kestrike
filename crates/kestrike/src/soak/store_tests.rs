@@ -6803,30 +6803,44 @@ fn a_reset_empties_the_volume_s_records_keeps_the_host_s_identity_and_seeds_noth
     // record of a cleared checkpoint and its staging entry among them, each with its sync; and a sync ahead
     // of the last entry's removal and one behind it.
     assert_eq!(syncs_and_removals(&reached), "susuusususususussus");
-    // The entry of each removal, in the order the removals ran: the watermark and the page of the store
-    // directory; the authority record and its staging entry; behind them what was retained for that record,
-    // with the record of a cleared checkpoint and its staging entry; and the shard record last. Inside each
-    // of the two groups of local records the order is the listing's, so each group is compared sorted.
+    // The entry of each removal, in the order the removals ran, in two parts: ahead of the reset's look at
+    // the authority record's name the watermark and the page of the store directory, then the authority
+    // record and its staging entry; behind that look what was retained for the record, with the record of a
+    // cleared checkpoint and its staging entry, and the shard record last. The look is the one name read
+    // between two removals. Inside each of the two groups of local records the order is the listing's, so
+    // each group is compared sorted.
     let stood = stood.take();
-    let mut removals: Vec<&String> = (stood.windows(2))
-        .filter(|pair| pair[0].0 == RecordStep::Unlink)
-        .flat_map(|pair| pair[0].1.iter().filter(|name| !pair[1].1.contains(name)))
-        .collect();
-    assert_eq!(removals.len(), 9, "{removals:?}");
-    removals[2..4].sort();
-    removals[4..8].sort();
-    let in_order = [
-        "watermark",
-        "page-1-0",
-        "authority",
-        "authority.tmp",
+    let (mut looks, mut removals) = (0, Vec::new());
+    for pair in stood.windows(2) {
+        let gone = pair[0].1.iter().filter(|name| !pair[1].1.contains(name));
+        match pair[0].0 {
+            RecordStep::Probe => looks += 1,
+            RecordStep::Unlink => removals.extend(gone.map(|name| (looks, name.as_str()))),
+            _ => {}
+        }
+    }
+    let first = removals.first().map(|(looks, _)| *looks);
+    let part = |ahead: bool| -> Vec<&str> {
+        let of_part = |(looks, _): &&(usize, &str)| (Some(*looks) == first) == ahead;
+        removals
+            .iter()
+            .filter(of_part)
+            .map(|(_, name)| *name)
+            .collect()
+    };
+    let (mut ahead, mut behind) = (part(true), part(false));
+    assert_eq!((ahead.len(), behind.len()), (4, 5), "{removals:?}");
+    ahead[2..].sort_unstable();
+    behind[..4].sort_unstable();
+    let records = ["watermark", "page-1-0", "authority", "authority.tmp"];
+    let retained = [
         "authority-refused-0a1b",
         "authority-unconfirmed-0a1b",
         "checkpoint-drop",
         "checkpoint-drop.tmp",
         "shard-1",
     ];
-    assert_eq!(removals, in_order);
+    assert_eq!((ahead, behind), (records.to_vec(), retained.to_vec()));
     assert_eq!(names(&store), [""; 0]);
     let mut stands: Vec<&str> = kept.to_vec();
     stands.extend(["bind.lock", STORE_DIR]);
