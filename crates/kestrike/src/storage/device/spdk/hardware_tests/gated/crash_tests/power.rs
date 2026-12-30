@@ -315,10 +315,9 @@ fn a_fill_whose_hold_does_not_stand_inside_its_limit_prints_no_instant_line_and_
                 let session = opening.session.ok_or("the open record names no session")?;
                 Ok(Counting(&sent, session))
             };
-            let word = [("INSTANT", name)];
-            let var = words(&exercise.base.state, &word);
             let fill = (exercise, own_euid());
-            let exit = held_fill_at(&var, fill, counting, &mut out, &passing()).map_err(drop);
+            let exit =
+                held_fill_at(Some(state), fill, counting, &mut out, &passing()).map_err(drop);
             kill.store(true, Ordering::Release);
             (exit, String::from_utf8(out).unwrap(), sent.get())
         });
@@ -342,10 +341,9 @@ fn a_fill_behind_an_arming_that_ended_unheld_sends_every_act_and_exits_1_with_no
     let exercise = &cycle.exercise;
     let (_, (exit, out), parks) = held(&cycle, &mut rig, (state, true), |kill, _| {
         let mut out = Vec::new();
-        let word = [("INSTANT", "segment-write")];
-        let var = words(&exercise.base.state, &word);
         let fill = (exercise, own_euid());
-        let exit = held_fill_at(&var, fill, commands::remote, &mut out, &passing()).map_err(drop);
+        let relayed = held_fill_at(Some(state), fill, commands::remote, &mut out, &passing());
+        let exit = relayed.map_err(drop);
         kill.store(true, Ordering::Release);
         (exit, String::from_utf8(out).unwrap())
     });
@@ -531,7 +529,7 @@ fn planted_to(
         let exit = match now {
             None => commands::filled_on(&var, fill, connect, out),
             Some(now) => {
-                let relayed = held_fill_at(&var, fill, connect, out, now);
+                let relayed = held_fill_at(Some(state), fill, connect, out, now);
                 relayed.map_err(drop).expect("the relay's fill")
             }
         };
@@ -773,7 +771,7 @@ impl Write for Hearing<'_> {
 #[test]
 fn a_fill_whose_call_failed_closes_its_look_s_copy_of_the_connection_ahead_of_its_join_of_the_watcher()
  {
-    let (state, name) = FILLS[0];
+    let (state, _) = FILLS[0];
     let cycle = Cycle::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
@@ -803,10 +801,8 @@ fn a_fill_whose_call_failed_closes_its_look_s_copy_of_the_connection_ahead_of_it
                 plant: Some(plant),
             })
         };
-        let word = [("INSTANT", name)];
-        let var = words(&exercise.base.state, &word);
         let fill = (exercise, own_euid());
-        let exit = held_fill_at(&var, fill, connect, &mut out, &clock_us).map_err(drop);
+        let exit = held_fill_at(Some(state), fill, connect, &mut out, &clock_us).map_err(drop);
         kill.store(true, Ordering::Release);
         (exit, String::from_utf8(out.text).unwrap(), out.ended)
     });
@@ -1441,6 +1437,56 @@ fn a_plain_fill_refuses_at_its_connection_where_the_armed_open_came_to_stand_beh
     let exit = commands::filled_on(&var, (exercise, own_euid()), connect, &mut out);
     assert!(reads.get() >= 2, "the plain fill read the word");
     assert_eq!((exit, asked.get(), out.len()), (1, 0, 0), "the second look");
+}
+
+/// `held_fill` reads `KESTRIKE_CELL_INSTANT` once; the returned callback checks whether the last start armed the
+/// state named by that read.
+#[test]
+fn a_plain_fill_s_second_look_takes_the_state_that_the_first_look_read() {
+    let state = State::SegmentWrite;
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let _ = held(&cycle, &mut rig, (state, true), |kill, _| {
+        kill.store(true, Ordering::Release);
+    });
+    let (dir, exercise) = (cycle.dir(), &cycle.exercise);
+    let name = record_name("open", 1);
+    let open = state::read(dir, &name).unwrap().unwrap();
+    let opening = Opening::parse(&open).unwrap();
+    let armed = "start 1 armed segment-write behind this fill's first look: the fill sent no act";
+    for later in [Some("header-write"), Some(""), None] {
+        std::fs::remove_file(dir.join(&name)).unwrap();
+        let (asked, reads) = (Cell::new(0), Cell::new(0));
+        let connect = |_: &Exercise, _: &Acts, _: &Opening| {
+            asked.set(asked.get() + 1);
+            Err::<Counting<'_>, _>("no owner".to_owned())
+        };
+        let given = words(dir, &[]);
+        let var = |variable: &str| {
+            if variable != "KESTRIKE_CELL_INSTANT" {
+                return given(variable);
+            }
+            reads.set(reads.get() + 1);
+            match reads.get() {
+                1 => Some(OsString::from("segment-write")),
+                _ => later.map(OsString::from),
+            }
+        };
+        let mut out = Vec::new();
+        let handed = held_fill(&var, (exercise, own_euid()), connect, &mut out);
+        let Err(connect) = handed else {
+            panic!("{later:?}: with no open record the plain fill is due");
+        };
+        state::publish(dir, &name, open.as_bytes()).unwrap();
+        let why = connect(exercise, &cycle.acts, &opening).err().unwrap();
+        assert_eq!(
+            (asked.get(), why.as_str(), reads.get()),
+            (0, armed, 1),
+            "a later word of {later:?}: the connections made, the second look's answer and the reads of the \
+             instant's variable"
+        );
+    }
 }
 
 /// The relay is the fill's only for a state of a fill that the last start armed as a state: behind a start

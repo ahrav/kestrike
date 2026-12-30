@@ -1007,10 +1007,10 @@ fn filled_state(var: Var<'_>) -> Option<State> {
 ///
 /// # Errors
 ///
-/// The reason, where the last start of `exercise`'s state directory armed the state that `var` names, and as
-/// [`powered`].
-fn plain(var: Var<'_>, exercise: &Exercise) -> Result<(), String> {
-    let Some(state) = filled_state(var) else {
+/// `plain` returns an error if the last start armed `state`, if `last_start` fails, or if [`powered`] returns an
+/// error.
+fn plain(state: Option<State>, exercise: &Exercise) -> Result<(), String> {
+    let Some(state) = state else {
         return Ok(());
     };
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
@@ -1035,6 +1035,7 @@ fn plain(var: Var<'_>, exercise: &Exercise) -> Result<(), String> {
 /// line either: the fill tells the look's words and exits 1. Where the last start armed
 /// another state or none, it sends nothing and hands a connection back: the caller's fill is
 /// the plain one, and that connection asks once more as the plain fill makes it ([`plain`]).
+/// `held_fill` reads the words of `var` once, so both looks judge the same state.
 ///
 /// A fill that printed its `INSTANT` line exits 0 where every act was acknowledged, whichever of `FILLED` and
 /// `INSTANT` came first, and where a call ended with no reply or at its limit; it exits 1 for another error of a
@@ -1050,18 +1051,19 @@ fn plain(var: Var<'_>, exercise: &Exercise) -> Result<(), String> {
 ///
 /// `connect`, unused and behind that second look, where the fill's words and the last start's records select no
 /// hold of a state.
-pub(crate) fn held_fill<'v, C: Call, F, W: Write + Send>(
-    var: Var<'v>,
+pub(crate) fn held_fill<C: Call, F, W: Write + Send>(
+    var: Var<'_>,
     fill: (&Exercise, u32),
     connect: F,
     out: &mut W,
-) -> Result<i32, impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String> + use<'v, C, F, W>>
+) -> Result<i32, impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String> + use<C, F, W>>
 where
     F: FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 {
-    held_fill_at(var, fill, connect, out, &clock_us).map_err(|connect| {
+    let state = filled_state(var);
+    held_fill_at(state, fill, connect, out, &clock_us).map_err(|connect| {
         move |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
-            plain(var, exercise)?;
+            plain(state, exercise)?;
             connect(exercise, pattern, opening)
         }
     })
@@ -1069,11 +1071,12 @@ where
 
 /// `held_fill_at` is [`held_fill`] on the clock `now` for the fill's wait for its relay. It hands `connect` back as
 /// it is.
+/// The caller supplies the [`filled_state`] result for the fill's words as `state`.
 ///
 /// A state directory that the fill cannot hold or list hands `connect` back as well: the plain fill makes the same
 /// two looks and refuses.
 pub(super) fn held_fill_at<C: Call, F>(
-    var: Var<'_>,
+    state: Option<State>,
     (exercise, owner): (&Exercise, u32),
     connect: F,
     out: &mut (impl Write + Send),
@@ -1082,7 +1085,7 @@ pub(super) fn held_fill_at<C: Call, F>(
 where
     F: FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 {
-    let Some(state) = filled_state(var) else {
+    let Some(state) = state else {
         return Err(connect);
     };
     let Ok((hold, pinned)) = held_state(exercise, owner) else {
