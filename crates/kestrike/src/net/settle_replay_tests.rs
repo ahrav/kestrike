@@ -18,6 +18,8 @@
 //!   and requires `EndedReplaced`.
 //! - `unbind` is `Namespace::unbind`, `release` is [`Namespace::release`], which must free, `replace` is
 //!   [`Namespace::retire`] and `route` is [`Namespace::route`], which must return the model's route.
+//! - `supersede` is `Namespace::supersede` with the fresh generation, which must return the handle of the
+//!   request that held the binding.
 //!
 //! After every action the slot's watermark, bound request, row and refused generation equal the model's, each live
 //! model record is live and draining exactly when the model's has ended, each released one is gone from the table,
@@ -25,9 +27,10 @@
 //! a second admission of one generation under one session epoch.
 //!
 //! The traces take `init`, every choice of the model's `step` (`admit`, `refuse`, `settle`, `end`, `unbind`,
-//! `release`, `replace`, `route`) and every outcome those actions record, among them a lower generation settled
-//! after a higher one while a request holds the binding, and an unbind and a release that each raise the watermark
-//! to a refused generation.
+//! `release`, `replace`, `route`, `supersede`) and every outcome those actions record, among them a lower
+//! generation settled after a higher one while a request holds the binding, an unbind, a release and a supersede
+//! that each raise the watermark to a refused generation, and a supersede of a request that a replaced session
+//! admitted.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -54,11 +57,12 @@ macro_rules! fixtures {
     };
 }
 
-const TRACES: [(&str, &str); 8] = fixtures![
+const TRACES: [(&str, &str); 9] = fixtures![
     "refused_order",
     "free_slot",
     "pressure",
     "replaced",
+    "superseded",
     "step_5e771e",
     "step_a11ce",
     "step_ddba11",
@@ -66,12 +70,21 @@ const TRACES: [(&str, &str); 8] = fixtures![
 ];
 
 /// `init` and the choices of the model's `step`.
-const ACTIONS: [&str; 9] = [
-    "init", "admit", "refuse", "settle", "end", "unbind", "release", "replace", "route",
+const ACTIONS: [&str; 10] = [
+    "init",
+    "admit",
+    "refuse",
+    "settle",
+    "end",
+    "unbind",
+    "release",
+    "replace",
+    "route",
+    "supersede",
 ];
 
 /// Every outcome a model action records.
-const OUTCOMES: [&str; 18] = [
+const OUTCOMES: [&str; 20] = [
     "Admitted",
     "Busy",
     "Stale",
@@ -90,6 +103,8 @@ const OUTCOMES: [&str; 18] = [
     "Older",
     "Fresh",
     "Same",
+    "Superseded",
+    "SupersededRaised",
 ];
 
 /// A GET record or row.
@@ -168,7 +183,7 @@ fn recorded(ev: &Value) -> Result<String, String> {
     Ok(match text(&ev["act"])? {
         "admit" => format!("admit({g}, {handle})"),
         "settle" => format!("settle({g}, {})", ev["keep"] == true),
-        act @ ("refuse" | "route") => format!("{act}({g})"),
+        act @ ("refuse" | "route" | "supersede") => format!("{act}({g})"),
         "release" => format!("release({handle})"),
         act => act.to_owned(),
     })
@@ -301,6 +316,11 @@ fn replay(trace: &str, settling: Settling) -> Result<Vec<(String, String)>, Stri
             "replace" => {
                 names.retire(PEER);
                 epoch += 1;
+            }
+            "supersede" => {
+                if names.supersede(PEER, wire(g)) != Some(live(&handles)?) {
+                    return Err(format!("supersede at {i}"));
+                }
             }
             "route" => {
                 let route = match names.route(PEER, wire(g), Operation::Get) {
