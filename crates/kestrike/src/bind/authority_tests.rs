@@ -1142,6 +1142,8 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
                 "{ConnectError,Connected,FreshAdmission,",
                 "Option<FreshAdmission>",
                 "Admission(FreshAdmission)",
+                "Fresh(FreshAdmission)",
+                "Fresh(FreshAdmission{authority,..})",
                 "{ConnectError,FreshAdmission,SingleConnected}",
             ] {
                 for _ in flat.matches(pattern) {
@@ -1218,6 +1220,8 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
         (fencer, "Option<FreshAdmission>"),
         (fencer, "Result<FreshAdmission,SpdkAttachError>"),
         (fencer, "{ConnectError,FreshAdmission,SingleConnected}"),
+        (spdk, "Fresh(FreshAdmission)"),
+        (spdk, "Fresh(FreshAdmission{authority,..})"),
         (spdk, "FreshAdmission{authority,config}"),
         (spdk, "FreshAdmission{authority,config}"),
         (spdk, "Result<FreshAdmission,SpdkAttachError>"),
@@ -1239,7 +1243,7 @@ fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
         admissions, holders,
         "the fresh admission outside tests: the fencer's kept value, its admission's return and the connector's \
          argument, in the connect module the type, the admissions of a whole volume and of a lent range that build it \
-         and the connect that takes it, and the admission and the install of a withheld attachment"
+         and the connects that take it, and the admission and the install of a withheld attachment"
     );
     named.sort();
     let files: Vec<String> = holders.iter().map(|(file, _)| file.clone()).collect();
