@@ -799,7 +799,8 @@ fn an_admission_that_cannot_list_its_directory_refuses_ahead_of_its_look_at_the_
 
 /// REFUSED-BY-BOOT on the directory's mount, for the causes that take no mount: a mount that does not read,
 /// by the whole comparison, by the entry's read alone and by the directory's read alone, and a mount ID the
-/// kernel does not give. An entry is judged only as the held directory's own entry
+/// kernel does not give, by every answer and by an unsupported read of the entry alone and of the directory
+/// alone. An entry is judged only as the held directory's own entry
 /// on that directory's mount, so each cause refuses the start at the read, in the entry's name and by the
 /// cause's own words, at the mark's name, at this process's aside name and at another process's, over another
 /// boot's id and over the running boot's alike: the bytes are not what refuses. No step of a removal is
@@ -812,12 +813,17 @@ fn an_admission_that_cannot_list_its_directory_refuses_ahead_of_its_look_at_the_
 /// scripted at two seams that stand in the held directory: the thread's next comparison of an entry's mount
 /// with its directory's fails with an input/output error, and every `statx` answer on the thread lacks its
 /// mount ID. Neither fails one descriptor's read alone: the first stands in for the whole comparison, and
-/// the second fails the directory's read first. The other two causes are scripted at the read itself: the
-/// thread's next read of a place fails with an input/output error, for a descriptor that is no directory,
-/// the entry's, or for one that is, the directory's, and the other descriptor's read runs. An admission
+/// the second fails the directory's read first. The other four causes are scripted at the read itself: the
+/// thread's next read of a place fails for a descriptor that is no directory,
+/// the entry's, or for one that is, the directory's, and the other descriptor's read runs. Two of them fail
+/// it with an input/output error, and the admission refuses by the words of a mount that does not read. Two
+/// fail it with the error of a call the kernel does not have, whose kind is the one of a missing mount ID,
+/// and the admission refuses by the words of a mount ID the kernel does not give: they script the read's
+/// error and no `statx` answer that lacks its mount ID. An admission
 /// whose look takes the other descriptor's mount ID where one read fails passes each row of the first two
-/// causes and fails each row with an entry of the other two: its look passes, and it reopens the entry and
-/// spends the failure scripted behind the reopen. An admission that opens an entry with no comparison of its mount
+/// causes and fails each row with an entry of the other four: its look passes, and it reopens the entry and
+/// spends the failure scripted behind the reopen. So does one that takes the other descriptor's mount ID
+/// only where a read is unsupported, in the rows of the last two. An admission that opens an entry with no comparison of its mount
 /// with the directory's fails every row
 /// with an entry: over another boot's id it admits at an aside name and removes the entry at the mark's
 /// name, and over the running boot's id it refuses by the bytes. So does one that takes an unread or unnamed
@@ -826,12 +832,13 @@ fn an_admission_that_cannot_list_its_directory_refuses_ahead_of_its_look_at_the_
 /// over either id, the read ahead of the lock fails with an error of invalid data that holds the cause's
 /// words in the entry's name, and the read under the lock finds no mark of the boot. Neither reopens the
 /// entry: the failure scripted behind a reopen is left unspent, within the limit stated above for that seam.
-/// Under the mount that does not read, by each of its three causes, each reader spends the scripted
+/// Under the mount that does not read, by each of its three causes, and under one descriptor's unsupported
+/// read, each reader spends the scripted
 /// failure of that read. The missing
 /// mount ID is a mask that stands until the row ends it, and the rows record no use of it, so there they
 /// tell a reader by its answers and by the reopen alone. A reader that opens the name with no comparison of
 /// its mount with the directory's fails every row: it reopens the entry and spends the failure scripted
-/// behind the reopen, and under the other three causes it leaves the scripted failure of the mount's read
+/// behind the reopen, and under the other five causes it leaves the scripted failure of the mount's read
 /// unspent.
 /// So does one that reads the entry and then gives the placement's refusal, and one that hands the refusal
 /// on under another kind of error.
@@ -846,7 +853,11 @@ fn an_entry_whose_mount_does_not_read_or_has_no_id_refuses_the_start_in_the_entr
         let error = std::io::Error::from_raw_os_error(libc::EIO);
         format!("the mount of the file {name} or of its directory could not be read: {error}")
     }
-    let causes: [Cause; 4] = [
+    /// The words of a mount ID the kernel does not give, for an entry's name.
+    fn unnamed(name: &str) -> String {
+        format!("the kernel reports no mount ID for the file {name} or for its directory")
+    }
+    let causes: [Cause; 6] = [
         (
             "a mount that does not read",
             || UNREAD.set(Some(libc::EIO)),
@@ -857,9 +868,7 @@ fn an_entry_whose_mount_does_not_read_or_has_no_id_refuses_the_start_in_the_entr
             "a mount ID the kernel does not give",
             || UNREPORTED.set(libc::STATX_MNT_ID),
             false,
-            |name| {
-                format!("the kernel reports no mount ID for the file {name} or for its directory")
-            },
+            unnamed,
         ),
         (
             "the entry's mount alone does not read",
@@ -872,6 +881,18 @@ fn an_entry_whose_mount_does_not_read_or_has_no_id_refuses_the_start_in_the_entr
             || UNPLACED.set(Some((true, libc::EIO))),
             true,
             unread,
+        ),
+        (
+            "the entry's read alone is unsupported",
+            || UNPLACED.set(Some((false, libc::ENOSYS))),
+            true,
+            unnamed,
+        ),
+        (
+            "the directory's read alone is unsupported",
+            || UNPLACED.set(Some((true, libc::ENOSYS))),
+            true,
+            unnamed,
         ),
     ];
     /// Ends the seams, and answers whether a scripted failure of a mount's read was left unspent, and
@@ -1393,7 +1414,11 @@ fn said_with_kind<T>(answer: Result<T, BootMarkRefusal>) -> String {
 /// place fails with an input/output error for the entry's descriptor alone, or for the directory's alone,
 /// and the lay refuses and cleans up as under the first cause. A look that takes the other descriptor's
 /// mount ID where one read fails passes the first two rows and fails these two: it answers that the mark
-/// stands. A look by device and inode alone fails every row: it reads no mount, answers that
+/// stands. Two more fail one descriptor's read alone with the error of a call the kernel does not have,
+/// whose kind is the one of a missing mount ID: the lay refuses by the words of a mount ID the kernel does
+/// not give, the scripted failure is spent at its look, and its cleanup, whose looks then read both mounts,
+/// removes the mark. A look that takes the other descriptor's mount ID only where a read is unsupported
+/// fails these two. A look by device and inode alone fails every row: it reads no mount, answers that
 /// the mark stands and leaves the scripted failure unspent. A look that takes two missing mount IDs for one
 /// mount fails the second. A lay that hands the refusal on under another kind of error fails each, and so
 /// does a lay that refuses and leaves its mark behind one read that failed. A cleanup that looks by
@@ -1454,11 +1479,13 @@ fn a_lay_answers_only_where_its_file_stands_at_the_name_behind_the_directory_s_s
     // mask stands through the cleanup.
     let unread =
         format!("the mount of the file {MARK} or of its directory could not be read: {unread}");
-    let unheld: [(fn(), String, bool); 4] = [
+    let unnamed =
+        format!("the kernel reports no mount ID for the file {MARK} or for its directory");
+    let unheld: [(fn(), String, bool); 6] = [
         (|| UNREAD.set(Some(libc::EIO)), unread.clone(), true),
         (
             || UNREPORTED.set(libc::STATX_MNT_ID),
-            format!("the kernel reports no mount ID for the file {MARK} or for its directory"),
+            unnamed.clone(),
             false,
         ),
         (
@@ -1467,6 +1494,12 @@ fn a_lay_answers_only_where_its_file_stands_at_the_name_behind_the_directory_s_s
             true,
         ),
         (|| UNPLACED.set(Some((true, libc::EIO))), unread, true),
+        (
+            || UNPLACED.set(Some((false, libc::ENOSYS))),
+            unnamed.clone(),
+            true,
+        ),
+        (|| UNPLACED.set(Some((true, libc::ENOSYS))), unnamed, true),
     ];
     for (arm, why, cleaned) in unheld {
         let state = State::new();
