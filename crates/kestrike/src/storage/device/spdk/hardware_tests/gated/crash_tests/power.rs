@@ -1761,7 +1761,10 @@ impl Opens {
     }
 }
 
-/// `powered` uses one open of `WRITES` so the header and arming line come from the same file.
+/// One look at what the last start armed opens the writes record as often as one low-level read of the file
+/// does, so its header and its arming line come from one file. The figure comes from a read that passes through
+/// neither `standing` nor `standing_armed`, which the look calls too: a reader that opened the record once for
+/// the header and once more for the arming line would double the look's count and not the figure.
 #[test]
 fn a_look_at_what_the_last_start_armed_opens_the_writes_record_once() {
     let state = State::SegmentWrite;
@@ -1773,15 +1776,65 @@ fn a_look_at_what_the_last_start_armed_opens_the_writes_record_once() {
     });
     let (dir, base) = (cycle.dir(), cycle.base());
     let opens = Opens::watching(&dir.join(WRITES));
-    let header = hold::standing(dir).unwrap();
-    assert!(header.is_some(), "premise: the writes record stands");
+    let read = state::read_bounded(dir, WRITES, 0).unwrap();
+    assert!(read.is_some(), "premise: the writes record stands");
     let one = opens.taken();
     assert!(one >= 1, "premise: the watch counts a read of the record");
     assert_eq!(powered(state, (dir, base, 1)), Ok(true), "the look");
     assert_eq!(
         opens.taken(),
         one,
-        "the look's opens of the writes record, against those of one read of its header"
+        "the look's opens of the writes record, against those of one read of the file"
+    );
+}
+
+/// The plain fill's second look reads the last start's open record once: it opens the record as often as one
+/// low-level read of the file does, so the session it holds to the fill's admission and the owner's kind that
+/// selects the arming are one reading's. A look that read the record once for the session and again for the kind
+/// opens it twice as often, and an open record that left its name between the two reads would let the fill
+/// connect to an armed owner with no watcher.
+#[test]
+fn a_plain_fill_s_second_look_opens_the_last_start_s_open_record_once() {
+    let state = State::SegmentWrite;
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let _ = held(&cycle, &mut rig, (state, true), |kill, _| {
+        kill.store(true, Ordering::Release);
+    });
+    let (dir, exercise) = (cycle.dir(), &cycle.exercise);
+    let name = record_name("open", 1);
+    let open = state::read(dir, &name).unwrap().unwrap();
+    let opening = Opening::parse(&open).unwrap();
+    std::fs::remove_file(dir.join(&name)).unwrap();
+    let asked = Cell::new(0);
+    let connect = |_: &Exercise, _: &Acts, _: &Opening| {
+        asked.set(asked.get() + 1);
+        Err::<Counting<'_>, _>("no owner".to_owned())
+    };
+    let set = [("INSTANT", "segment-write")];
+    let (var, mut out) = (words(dir, &set), Vec::new());
+    let handed = held_fill(&var, (exercise, own_euid()), connect, &mut out);
+    let Err(connect) = handed else {
+        panic!("with no open record the plain fill is due");
+    };
+    state::publish(dir, &name, open.as_bytes()).unwrap();
+    let opens = Opens::watching(&dir.join(&name));
+    let read = state::read(dir, &name).unwrap();
+    assert!(read.is_some(), "premise: the open record stands");
+    let one = opens.taken();
+    assert!(one >= 1, "premise: the watch counts a read of the record");
+    let why = connect(exercise, &cycle.acts, &opening).err().unwrap();
+    let armed = "start 1 armed segment-write behind this fill's first look: the fill sent no act";
+    assert_eq!(
+        (asked.get(), why.as_str()),
+        (0, armed),
+        "the connections made and the second look's answer"
+    );
+    assert_eq!(
+        opens.taken(),
+        one,
+        "the second look's opens of the open record, against those of one read of the file"
     );
 }
 

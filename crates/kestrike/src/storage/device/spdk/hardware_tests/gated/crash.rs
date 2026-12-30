@@ -1023,9 +1023,24 @@ pub(super) fn powered(state: State, (dir, base, last): At<'_>) -> Result<bool, S
         launch: None,
         ..base.clone()
     };
-    let gated =
-        |(open, _): (Opening, String)| matches!(open.composition, Composition::Cache { .. });
-    if !opened(dir, last, &any_launch)?.is_some_and(gated) {
+    let open = opened(dir, last, &any_launch)?.map(|(open, _)| open);
+    armed_behind(state, (dir, base, last), open.as_ref())
+}
+
+/// `armed_behind` is [`powered`] behind its read of the last start's open record: `open` is that record as one
+/// reading gave it, and `None` where none stood. [`plain`] hands it the opening that it held to the session its
+/// fill admitted, so that session and the owner's kind come from one reading of the record.
+///
+/// # Errors
+///
+/// As [`powered`], but for the open record's own.
+fn armed_behind(
+    state: State,
+    (dir, base, last): At<'_>,
+    open: Option<&Opening>,
+) -> Result<bool, String> {
+    let gated = |open: &Opening| matches!(open.composition, Composition::Cache { .. });
+    if !open.is_some_and(gated) {
         return Ok(false);
     }
     let Some((header, armed)) = super::hold::standing_armed(dir)? else {
@@ -1067,7 +1082,10 @@ fn filled_state(var: Var<'_>) -> Option<State> {
 /// ends with exit 1, also for records that leave open what the last start armed, which end the first look with
 /// exit 2.
 /// When `state` is `Some`, `plain` requires the last start's open record to name `admitted.session`.
-/// The session check ties the arming result from `powered` to the session the fill uses for `connect`.
+/// It reads that record once, holds it to the session and hands the same opening to the part of [`powered`]
+/// behind the open record's read ([`armed_behind`]): the session the fill uses for `connect` and the owner's kind
+/// that selects the arming come from one reading, so no open that leaves its name between two reads lets the
+/// fill connect to an armed owner.
 ///
 /// # Errors
 ///
@@ -1086,13 +1104,13 @@ fn plain(state: Option<State>, exercise: &Exercise, admitted: &Opening) -> Resul
         launch: None,
         ..base.clone()
     };
-    let stands = opened(dir, last, &any_launch)?.map(|(open, _)| open.session);
-    if stands != Some(admitted.session) {
+    let open = opened(dir, last, &any_launch)?.map(|(open, _)| open);
+    if open.as_ref().map(|open| open.session) != Some(admitted.session) {
         return Err(format!(
             "start {last} holds no open record, or another than this fill admitted: the fill sent no act"
         ));
     }
-    match powered(state, (dir, base, last))? {
+    match armed_behind(state, (dir, base, last), open.as_ref())? {
         false => Ok(()),
         true => Err(format!(
             "start {last} armed {} behind this fill's first look: the fill sent no act",
