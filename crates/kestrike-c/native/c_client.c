@@ -7,7 +7,9 @@
  *   c_client serve <the words of `kestrike-client serve`>
  *   c_client stop --state <dir> -- <the service manager's stop of the unit>
  *
- * Beside the hosted program's words `serve` takes a second `--peer`. The
+ * `serve` takes the hosted program's words for one owner and, beside them, a
+ * second `--peer` under its one `--endpoint`, where the hosted program takes
+ * an `--endpoint` for each `--peer`. The
  * first peer is the owner of the words' one slot and a second its standby:
  * the record holds the peers in the words' order, a client for each, and the
  * slot's endpoints as those clients' indexes. Each client's record asks fetch
