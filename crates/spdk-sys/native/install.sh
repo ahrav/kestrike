@@ -48,7 +48,7 @@
 # the pinned SPDK's python/Makefile runs `$(setup_cmd)`. The install's
 # metadata names the tree it was built in, a directory `mktemp -d` makes
 # under TMPDIR, among SPDK's libraries, and the crate's build reads that
-# answer in the form of native/answer.rs: build under a TMPDIR of plain ASCII
+# answer in the reader's form (crates/kestrike-tools/src/tools/native_install/reader.rs): build under a TMPDIR of plain ASCII
 # that holds no space and none of the characters crates/spdk-sys/src/lib.rs
 # lists for a prefix. `build` itself ends ahead of its clone where that
 # directory's path, as spelled or as resolved, holds a byte outside LISTED,
@@ -98,9 +98,9 @@
 # measurement must equal the one build.txt holds. `record` asks `pkg-config`
 # nothing itself: the word `answer` of the tool `native-install` starts each
 # query over the install's metadata and prints the words of its answer one a
-# line, as the crate's build takes them (native/answer.rs), and `record`
+# line, as the crate's build takes them (the reader of that word), and `record`
 # stops with the word's exit code at a query that failed and at an answer
-# outside that file's table. The install's prefix is the `prefix` variable
+# outside the reader's table. The install's prefix is the `prefix` variable
 # of its libdpdk metadata, and the record's is its include root without the
 # final `/include`; where the install's include root is another path than its
 # prefix and `/include`, or the record's does not end in `/include`, the
@@ -166,7 +166,12 @@
 #       reads and writes the checkout it was started in.
 #   S5  BASH_ENV itself, which stays set. Each start of the tool
 #       `native-install` runs without it.
-#   S6  Everything else: a function or an alias under a name the script
+#   S6  IFS. Any value: `record` and `normalize` join the words of a
+#       target line and part a line into words under a local IFS of a
+#       space, a tab and a line feed, so the join is by single spaces, as
+#       the crate's build joins an install's flags (select.rs, flags_line),
+#       and the parting at blanks.
+#   S7  Everything else: a function or an alias under a name the script
 #       calls, a trap, another option, another variable of the shell, a name
 #       a function declares `local` under the option `localvar_inherit`, and
 #       an attribute on a name of the caller's that the script reads or
@@ -354,6 +359,8 @@ measure() (
 
 normalize_include_root() {
   local token tokens out=() replaced=
+  # Row S6. The `read` parts the line at the bytes of IFS, and the join below is by its first byte.
+  local IFS=$' \t\n'
   read -r -a tokens <<<"$1"
   for token in "${tokens[@]}"; do
     if [ -z "$replaced" ] && [[ $token == -I* && $token != -Inative ]]; then
@@ -374,6 +381,8 @@ record() (
   local root resolved snapshot
   local digest=(native/header-digest.sh)
   local build=$prefix/share/spdk-sys/build.txt
+  # Row S6. `line` below joins the install's flags by the first byte of IFS.
+  local IFS=$' \t\n'
   # When `held` is nonempty, `record` requires `prefix` to name the directory the build installed into before
   # reading `build` and again before writing `install`.
   [ -z "$held" ] || [ "$("${TOOL[@]}" identity "$prefix")" = "$held" ] \
@@ -436,7 +445,11 @@ record() (
   "${TOOL[@]}" named-output "$scratch/read" > /dev/null \
     || die "$install is no install record, so it stays as it is; run regenerate.sh against this install, then install.sh record $prefix"
   line="Target: $target.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cflags[*]} -Inative"
-  recorded=$(grep -a -m1 '^Target: ' "$scratch/read")
+  # The record's target line, as the word `target-line` of the tool reads it from the copy's stored bytes. The word
+  # refuses a line that is other than words of the answers' bytes parted by single spaces, the form in which the
+  # crate's build reads a record (select.rs, spaced): `normalize_include_root` parts a line at every blank.
+  recorded=$("${TOOL[@]}" target-line "$scratch/read") \
+    || die "$install holds a target line that the crate's build does not read, so it stays as it is"
   [ "$(normalize_include_root "$recorded")" = "$(normalize_include_root "$line")" ] \
     || die "$install records \`$recorded\`, not this install's \`$line\`"
   # The word `digest-prefixes` of the tool `native-install` holds the prefix rule, as select.rs (prefixes) holds it
@@ -450,9 +463,15 @@ record() (
   headers=$("${TOOL[@]}" cleared -- "${digest[@]}" "$includedir" "${cflags[@]}")
   [[ $headers =~ ^[0123456789abcdef]{64}$ ]] \
     || die "native/header-digest.sh answered \`$headers\`, which is no SHA-256 digest"
-  recorded=$(sed -n 's/^Header digest: //p' "$scratch/read" | head -n 1)
+  # The record's header digest, as the word `header-digest` of the tool reads it from the copy's stored bytes:
+  # the value of the first line that opens with `Header digest: `, as the crate's build takes it (select.rs,
+  # recorded), held to 64 lowercase hexadecimal digits. A command substitution over the line's own text drops a
+  # NUL byte among the digits and keeps the carriage return of a line that a carriage return and a line feed
+  # end, so it compares other bytes than the build reads.
+  recorded=$("${TOOL[@]}" header-digest "$scratch/read") \
+    || die "$install holds no header digest that the crate's build reads, so it stays as it is"
   [ "$recorded" = "$headers" ] \
-    || die "$install records headers with digest ${recorded:-none}, and this install's headers digest $headers; run regenerate.sh against this install, then install.sh record $prefix"
+    || die "$install records headers with digest $recorded, and this install's headers digest $headers; run regenerate.sh against this install, then install.sh record $prefix"
   measure "$prefix/lib" "$includedir" "$scratch" > "$scratch/measured"
   measured=$(cat "$scratch/measured" && echo .) || die "reading the measurement of $prefix"
   measured=${measured%.}
