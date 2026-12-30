@@ -16,12 +16,17 @@
 //! contained. The two peers' case reads from the stand-in what the start of
 //! a line with a second `--peer` was given, and the peers' fact's case asks
 //! a `serve` over the stand-in its `status` and reads the rows the
-//! stand-in's script gives. A step of a request passes against a started
-//! runtime alone, and so run the service's threads, on the lab's host pair:
-//! over the stand-in the one `miss` of the peers' fact's case fails and
-//! leaves its fact.
+//! stand-in's script gives. The exercise's case and the refusals' case run
+//! the request steps over the stand-in's scripted owner, which keeps what a
+//! put published and takes an owner change between two lines, and the
+//! exercise's case has the hosted program's `check requests` read the
+//! service, in a child of this executable. The scripted owner is no
+//! runtime: a step of a request passes against a started
+//! runtime alone, and so run the service's threads, on the lab's host pair.
+//! Over the stand-in with no scripted owner the one `miss` of the peers'
+//! fact's case fails and leaves its fact.
 //!
-//! The cases need `cc`, `readelf`, `/bin/sh` with `flock`, `kill` and `sleep`
+//! The cases need `cc`, `readelf`, `sha256sum`, `/bin/sh` with `flock`, `kill` and `sleep`
 //! on its default path, a procfs at `/proc`, and the native install, and a
 //! target directory on a file system of the rule of owner's list that no
 //! other user can write, with the directories above it, under a mask that
@@ -40,6 +45,8 @@
 mod shipped;
 
 use std::collections::BTreeSet;
+use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, BufRead, BufReader, ErrorKind, PipeReader, Read, Write};
 use std::os::fd::AsRawFd;
@@ -88,6 +95,37 @@ fn client() -> &'static Path {
 fn reload() -> &'static Path {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
     BUILT.get_or_init(|| built("c_reload", &["-ldl"]))
+}
+
+/// The variable under which this test executable is started as the hosted
+/// client's `check requests`, a process apart: its value is that step's
+/// words behind its two names, a line feed apart. [`asked`] starts such a
+/// child for a line that opens with `?`, as the one case [`CHECKER`] alone,
+/// and that case's body is the check where the variable stands. The check
+/// is the cache crate's own, `run_client`, which the program
+/// `kestrike-client` calls and nothing else: the function the exercise runs
+/// against this service, at no build of that program.
+const CHECKING: &str = "KESTRIKE_C_CLIENT_CHECKS";
+
+/// The case whose body is the hosted check in a child of [`CHECKING`].
+const CHECKER: &str = "program::the_exercise_s_steps_put_again_behind_a_restart_and_a_takeover_and_status_states_both";
+
+/// The words of the hosted program's `check requests` behind its state
+/// directory, for the exercise's case: the case's seed and cycle and the
+/// shape of its threaded step.
+const CHECK: &str = "--seed 7 --cycle 2 --threads 4 --gets 8";
+
+/// Runs the hosted program's `check requests` with the words of
+/// [`CHECKING`] and ends the process with its status, where the variable
+/// stands; returns where it does not.
+fn checked() {
+    let Some(words) = env::var_os(CHECKING) else {
+        return;
+    };
+    let words = words.into_string().expect("the words are text");
+    let step = ["check", "requests"].into_iter().chain(words.lines());
+    let status = kestrike::native::hosted::run_client(step.map(OsString::from), None);
+    process::exit(status.into());
 }
 
 /// What `program` did with `words`, started with an empty environment, so
@@ -387,7 +425,17 @@ fn held(scene: &Scene, service: &Path) -> Vec<String> {
 /// `scripts` as [`unit`] starts it and, once the service manager is told
 /// ready, sends it each line of `lines` on a connection of its own to the
 /// state directory's socket, reached through the open directory as the
-/// service binds it. It then stops the service and waits for its end, which
+/// service binds it. A line that opens with `!` is no line of the service:
+/// it is an act of the stand-in's scripted owner, whose word this call
+/// writes into [`Scene::acts`], where the stand-in reads it at the next
+/// request, and its reply is the empty line. A line that opens with `?` is
+/// the hosted program's `check requests` of the state directory, a process
+/// apart that asks the service its `status`: a child of this executable
+/// under [`CHECKING`], with [`CHECK`] and the words behind the mark, as an
+/// arm. Its reply is the `RESULT` line that process printed, where it
+/// printed one and ended at 0, and else everything it printed.
+/// It then stops the service and
+/// waits for its end, which
 /// is an exit of its own and no signal's, whatever its status.
 /// Returns each line's reply without its line feed, and the service's error
 /// stream.
@@ -426,6 +474,25 @@ fn asked(
     let state = fs::File::open(&scene.state).expect("the state directory");
     let socket = format!("/proc/self/fd/{}/requests", state.as_raw_fd());
     let reply = |line: &&str| {
+        if let Some(act) = line.strip_prefix('!') {
+            return fs::write(scene.acts(), act).map(|()| "\n".to_owned());
+        }
+        if let Some(arm) = line.strip_prefix('?') {
+            let state = scene.state.to_str().expect("the path is text");
+            let words = ["--state", state].into_iter().chain(CHECK.split(' '));
+            let words: Vec<&str> = words.chain(arm.split_whitespace()).collect();
+            let mut check = Command::new(env::current_exe()?);
+            check.args(["--exact", CHECKER, "--test-threads=1", "--nocapture"]);
+            let run = check.env(CHECKING, words.join("\n")).output()?;
+            let printed = String::from_utf8_lossy(&run.stdout);
+            // The harness prints the case's name ahead of its body, on the line the check prints.
+            let result = printed.find("RESULT ").map(|at| &printed[at..]);
+            let result = result.and_then(|result| result.lines().next());
+            return Ok(match result.filter(|_| run.status.success()) {
+                Some(result) => format!("{result}\n"),
+                None => format!("{printed}{}\n", String::from_utf8_lossy(&run.stderr)),
+            });
+        }
         let mut asker = UnixStream::connect(&socket)?;
         asker.set_read_timeout(Some(LIMIT))?;
         asker.write_all(format!("{line}\n").as_bytes())?;
@@ -491,6 +558,12 @@ impl Scene {
         WORDS.split(' ').map(named).collect()
     }
 
+    /// The acts' file of the stand-in's scripted owner, which a run names
+    /// to the stand-in as the word of `KESTRIKE_SCRIPT_OWNER`.
+    fn acts(&self) -> PathBuf {
+        self.own.join("acts")
+    }
+
     /// Leaves an `end` record of bytes of the case's own in the state
     /// directory, for a step that is to change nothing there.
     fn seeded(&self) {
@@ -526,6 +599,47 @@ fn valued(line: &[String], word: &str, value: &str) -> Vec<String> {
     let at = line.iter().position(|held| held == word);
     line[at.expect("the line holds the word") + 1] = value.to_owned();
     line
+}
+
+/// The fact of a get that returned the bytes of the object
+/// `number`.`generation`, whose body holds `body` bytes: the object's name,
+/// `Complete` and the SHA-256 over the metadata's length, 48, as four
+/// big-endian bytes and then the object's bytes, which are the content
+/// generator's behind the 32 of its key. The bytes are the cache crate's
+/// generator's and the digest is `sha256sum`'s over a file in `own`, so
+/// neither is the C program's.
+fn complete(own: &Path, number: u8, generation: u32, body: usize) -> String {
+    let mut read = vec![0, 0, 0, 48];
+    read.extend(kestrike::soak::content(number, generation, 32 + 48 + body).split_off(32));
+    let file = own.join("read");
+    fs::write(&file, read).expect("the bytes are written");
+    let digest = shipped::output(Command::new("sha256sum").arg(&file));
+    format!("{number}.{generation}:Complete:{}", &digest[..64])
+}
+
+/// The fill set's four gets of seed 7, each complete, as [`complete`]
+/// forms them from the fill set's body lengths.
+fn filled(own: &Path) -> String {
+    let bodies = [8_192, 15_743, 200_000, 241_011];
+    let read = |(number, body): (u8, usize)| complete(own, number, 7, body);
+    (1..).zip(bodies).map(read).collect::<Vec<_>>().join(",")
+}
+
+/// The owner boot nonce the stand-in's scripted owner gives the session of
+/// `endpoint` at its boot `boot`, as 32 hexadecimal digits: a zero byte, a
+/// byte below 16, two above 127, ten zero bytes, the endpoint and the boot.
+fn nonce(endpoint: u8, boot: u8) -> String {
+    format!("000180ff{}{endpoint:02x}{boot:02x}", "00".repeat(10))
+}
+
+/// A row of the fact `peers` for a peer of the scripted owner whose client
+/// holds a session: `activations` activating READYs, admitted under slot 0
+/// with no fault, an active session of shard 1 at the tenure
+/// `generation`.`epoch` under the nonce of `boot`, and the host identifier
+/// the stand-in gives `endpoint`.
+fn serving(endpoint: u8, activations: u64, boot: u8, generation: u64, epoch: u32) -> String {
+    let (nonce, host) = (nonce(endpoint, boot), u32::from(endpoint) + 1);
+    format!("{activations}:{generation}:0:2:1:0:3:2:1:{epoch}:{nonce}:{host:032x}")
 }
 
 /// The values the programs state again in C, one a line: a Rust source
@@ -589,6 +703,7 @@ native/hosted/words.rs :: const ABSENT: u8 = 255; :: c_client.c :: #define ABSEN
 native/hosted/words.rs :: const TTL_MS: u32 = 3_600_000; :: c_client.c :: #define TTL_MS 3600000
 native/hosted/words.rs :: const VERSION: u64 = 1; :: c_client.c :: #define VERSION 1
 native/hosted/words.rs :: const AGAIN: Duration = Duration::from_millis(1); :: c_client.c :: #define AGAIN_US 1000
+native/hosted/words.rs :: const REST: Duration = Duration::from_millis(5); :: c_client.c :: #define REST_US 5000
 native/hosted/words.rs :: pub(crate) const SOCKET: &str = \"requests\"; :: c_client.c :: #define SOCKET \"requests\"
 native/containment.rs :: pub const FRAME: usize = 4096; :: c_client.c :: #define FRAME 4096
 native/hosted.rs :: const TOLD: Duration = Duration::from_secs(2); :: c_client.c :: #define TOLD_MS 2000
@@ -657,8 +772,8 @@ mod program {
 
     use super::{
         HELD, HOLDS, OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS, asked,
-        bound, client, entries, held, keyed, probed, ran, reload, scripted, served, shipped,
-        symlink, valued,
+        bound, checked, client, complete, entries, filled, held, keyed, nonce, probed, ran, reload,
+        scripted, served, serving, shipped, symlink, valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
@@ -1213,6 +1328,299 @@ mod program {
             let failed = answered(Some(script), &["status"]);
             assert_eq!(failed, "failed code=check:peers", "under {script}");
         }
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// The exercise's request steps, in its order, over the stand-in's
+    /// scripted owner: a fill, a put, a get, a miss and the threaded gets,
+    /// then an owner restart and a takeover by the second peer, each with a
+    /// put and a get behind it, and a `status` behind each of the three
+    /// parts. The service is a `serve` of two peers. Every reply is written
+    /// here by hand: the objects' digests are `sha256sum`'s over the cache
+    /// crate's generator, the nonces and the rows are the ones the stand-in's
+    /// head states, and each time follows from the owner's clock, which
+    /// moves 1,000 microseconds at each request that is submitted.
+    ///
+    /// Behind each change the put's first attempt meets the owner that is
+    /// gone and ends unknown, and the step puts again and publishes:
+    /// `attempts=2`. The fact `session` then names the last two puts, the
+    /// later one last, each with its deciding endpoint, its owner boot nonce
+    /// as 32 digits and its tenure: behind the restart endpoint 0 under the
+    /// next boot at 1.9 over 1.8, behind the takeover endpoint 1 at 2.1
+    /// over 1.9. The restarted owner kept its objects, so the get behind it
+    /// reads each object whole and `first_hit_us` is 3,000: the put's two
+    /// attempts and the first get. The owner that took over holds nothing
+    /// but the put behind the change, so the get passes six misses and
+    /// reads that put whole, the seventh get, and `first_hit_us` is 9,000.
+    /// The facts stand by their keys in byte order and `peers` behind them.
+    ///
+    /// Behind each `status` the hosted program's own `check requests` reads
+    /// the service, a process apart as in the exercise, and its `RESULT`
+    /// line is held whole. It is true as a control ahead of the changes,
+    /// with `open` warm; under the arm `restart` behind the restart, warm
+    /// with a first hit of 3 ms; and under `takeover` behind the takeover,
+    /// cold with a first hit of 9 ms. Each other arm behind a change reads
+    /// `check:session`: the control and `takeover` behind the restart, and
+    /// `restart` behind the takeover. So the status this service writes is
+    /// one that the check takes under the arm of the change it went
+    /// through, and under no other.
+    ///
+    /// The case rejects a put that submits once, one that counts no
+    /// attempt, a `session` that holds one put or the earlier one last,
+    /// a nonce printed without its leading zeros, a tenure printed epoch
+    /// first, a session read behind the completion alone where its row
+    /// moved, a get that fails a cold owner's miss of an earlier put, a
+    /// time to the first hit counted from the put's end or from the get's
+    /// start, a status that leaves `first_hit_us` out or puts a fact
+    /// out of its order, and a form of a pair that the hosted check does
+    /// not read.
+    #[test]
+    fn the_exercise_s_steps_put_again_behind_a_restart_and_a_takeover_and_status_states_both() {
+        // In a child of `CHECKING` the body is the hosted check, which ends the process.
+        checked();
+        let scene = Scene::made();
+        let service = scripted(&scene.own);
+        let one = scene.words(&scene.key);
+        let second = ["--peer", "10.0.2.8:9000", "--endpoint", "2"].map(str::to_owned);
+        let words = [&one[..], &second[..]].concat();
+        let acts = scene.acts();
+        let script = [("KESTRIKE_SCRIPT_OWNER", acts.to_str().expect("a text"))];
+        let put = |place: u32| format!("put --seed 7 --cycle 2 --place {place} --limit-ms 1000");
+        let puts = [put(0), put(1), put(2)];
+        let line = |step: &str| format!("{step} --seed 7 --limit-ms 1000");
+        let (filling, get, miss) = (line("fill"), line("get"), line("miss"));
+        let lines: [&str; 20] = [
+            &filling,
+            &puts[0],
+            &get,
+            &miss,
+            "concurrent-gets --seed 7 --threads 4 --gets 8 --limit-ms 1000",
+            "status",
+            "?",
+            "!restart",
+            &puts[1],
+            &get,
+            "status",
+            "?--arm restart",
+            "?",
+            "?--arm takeover",
+            "!takeover",
+            &puts[2],
+            &get,
+            "status",
+            "?--arm takeover",
+            "?--arm restart",
+        ];
+        let (replies, err) = asked(&scene, &words, &service, &script, &lines);
+        assert_eq!(err, "", "the error stream");
+
+        let fill = filled(&scene.own);
+        let read = |place: u8| complete(&scene.own, 100 + place, 9, 30_000);
+        let us = |count: usize| vec!["1000"; count].join(",");
+        let stored = "1.7:Published,2.7:Published,3.7:Published,4.7:Published";
+        let twice = |read: &str| format!("{read}:2");
+        let tally = fill.split(',').map(twice).collect::<Vec<_>>().join(",");
+        let (idle, zero) = ("0:0:0:1:1:0:1:1:0:0", "0".repeat(32));
+        let first = format!("{fill},{}", read(0));
+        let warm = format!("{first},{}", read(1));
+        let missed = "1.7:Missing:-,2.7:Missing:-,3.7:Missing:-,4.7:Missing:-";
+        let cold = format!("{missed},100.9:Missing:-,101.9:Missing:-,{}", read(2));
+        let kept = format!("concurrent=4/8;{tally} fill={stored}");
+        let (was, restarted, took) = (nonce(0, 1), nonce(0, 2), nonce(1, 1));
+        let result = |reason: Option<&str>, open: &str, hit: Option<u32>| {
+            let ok = reason.is_none();
+            let reason = reason.map_or("null".to_owned(), |code| format!("\"{code}\""));
+            let hit = hit.map_or("null".to_owned(), |ms| ms.to_string());
+            format!(
+                "RESULT {{\"ok\": {ok}, \"open\": \"{open}\", \"reason_code\": {reason}, \"format_version\": null, \"first_hit_ms\": {hit}, \"refill_s\": null}}"
+            )
+        };
+        let other = Some("check:session");
+        let expected = [
+            format!("ok fill={stored} us={}", us(4)),
+            "ok put=100.9:Published us=1000 attempts=1".to_owned(),
+            format!("ok get={first} us={}", us(5)),
+            "ok miss=255.7:Missing us=1000".to_owned(),
+            format!("ok concurrent=4/8;{tally} us="),
+            format!(
+                "ok {kept} get={first} miss=255.7:Missing put=100.9:Published session=100.9:0:{was}:1.8 peers={},{idle}:{zero}:{zero}",
+                serving(0, 1, 1, 1, 8)
+            ),
+            result(None, "warm", None),
+            String::new(),
+            "ok put=101.9:Published us=1000 attempts=2".to_owned(),
+            format!("ok get={warm} us={}", us(6)),
+            format!(
+                "ok {kept} first_hit_us=3000 get={warm} miss=255.7:Missing put=100.9:Published,101.9:Published session=100.9:0:{was}:1.8,101.9:0:{restarted}:1.9 peers={},{idle}:{zero}:{zero}",
+                serving(0, 2, 2, 1, 9)
+            ),
+            result(None, "warm", Some(3)),
+            result(other, "warm", None),
+            result(other, "warm", Some(3)),
+            String::new(),
+            "ok put=102.9:Published us=1000 attempts=2".to_owned(),
+            format!("ok get={cold} us={}", us(7)),
+            format!(
+                "ok {kept} first_hit_us=9000 get={cold} miss=255.7:Missing put=100.9:Published,101.9:Published,102.9:Published session=101.9:0:{restarted}:1.9,102.9:1:{took}:2.1 peers=2:0:0:2:1:0:4:1:0:0:{zero}:{zero},{}",
+                serving(1, 1, 1, 2, 1)
+            ),
+            result(None, "cold", Some(9)),
+            result(other, "cold", Some(9)),
+        ];
+        for (at, (reply, expected)) in replies.iter().zip(&expected).enumerate() {
+            // The threaded step's time is the host's own, behind its fact.
+            let reply = match lines[at].starts_with("concurrent-gets") {
+                true => reply.trim_end_matches(|digit: char| digit.is_ascii_digit()),
+                false => reply,
+            };
+            assert_eq!(reply, expected, "the reply of `{}`", lines[at]);
+        }
+        assert_eq!(replies.len(), expected.len());
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// What the request steps refuse over the stand-in's scripted owner, in
+    /// one `serve` of two peers, each reply written by hand as in the
+    /// exercise's case.
+    ///
+    /// A put whose endpoint's row holds another session behind its
+    /// completion than ahead of its submit states its endpoint and no
+    /// session, `100.9:0:-:-`: the stand-in's act `moved` activates a
+    /// session between the two reads. The put behind it states its session,
+    /// and the two show no change, since the earlier owner was not read
+    /// whole: the get behind them leaves no `first_hit_us`. So the get
+    /// behind a takeover that no put met fails on its
+    /// first miss: a start that saw no change passes none. The takeover's
+    /// first request, a `miss`, meets the owner that is gone and fails. A
+    /// put by the owner that took over then shows the change, the get
+    /// behind it passes the six misses of what was put ahead of it, and the
+    /// status states `first_hit_us`: 8,000, the put and the seven gets. A
+    /// second takeover leaves the new owner with nothing, and the get then
+    /// fails on the miss of the put that stands behind the change the start
+    /// saw. Under the act `puts:failed,unknown` the owner fails the next put
+    /// with status 25 and each put behind it ends unknown: a put of 20 ms
+    /// rests 5 ms between two attempts and ends at its
+    /// limit with `attempts=15`, the fifteenth ending 15 ms into the step,
+    /// where a rest leaves no time. Its reply holds the last attempt's
+    /// `Unknown` and `refused=25`, the status of the latest attempt that
+    /// ended failed, which is the first. A put that ends stopped, and one
+    /// that ends contained, ends the step at its one attempt, as a put that
+    /// is published does. The put fact holds the three endings, and the
+    /// status behind them holds no `first_hit_us`.
+    ///
+    /// The case rejects a session read behind the completion alone, a
+    /// change read from an owner that was not read, a get that passes a
+    /// miss with no change seen or the miss of a put from the change on, a
+    /// put that goes on past its limit or ends at its first failure, a put
+    /// again behind an attempt that ended stopped or contained, a reply
+    /// that states the owner's status of its last attempt alone, and a
+    /// `first_hit_us` that the next put leaves standing.
+    #[test]
+    fn a_put_states_no_session_it_did_not_read_twice_and_a_get_passes_no_miss_from_the_change_on() {
+        let scene = Scene::made();
+        let service = scripted(&scene.own);
+        let one = scene.words(&scene.key);
+        let second = ["--peer", "10.0.2.8:9000", "--endpoint", "2"].map(str::to_owned);
+        let words = [&one[..], &second[..]].concat();
+        let acts = scene.acts();
+        let script = [("KESTRIKE_SCRIPT_OWNER", acts.to_str().expect("a text"))];
+        let put = |place: u32, limit: u32| {
+            format!("put --seed 7 --cycle 2 --place {place} --limit-ms {limit}")
+        };
+        let puts = [0, 1, 2, 4, 5].map(|place| put(place, 1000));
+        let short = put(3, 20);
+        let (get, miss) = (
+            "get --seed 7 --limit-ms 1000",
+            "miss --seed 7 --limit-ms 1000",
+        );
+        let lines: [&str; 23] = [
+            "fill --seed 7 --limit-ms 1000",
+            "!moved",
+            &puts[0],
+            "status",
+            &puts[1],
+            get,
+            "status",
+            "!takeover",
+            miss,
+            get,
+            &puts[2],
+            get,
+            "status",
+            "!takeover",
+            miss,
+            get,
+            "!puts:failed,unknown",
+            &short,
+            "!puts:stopped",
+            &puts[3],
+            "!puts:contained",
+            &puts[4],
+            "status",
+        ];
+        let (replies, err) = asked(&scene, &words, &service, &script, &lines);
+        assert_eq!(err, "", "the error stream");
+
+        let us = |count: usize| vec!["1000"; count].join(",");
+        let zero = "0".repeat(32);
+        let idle = format!("0:0:0:1:1:0:1:1:0:0:{zero}:{zero}");
+        let former = |activations: u32| format!("{activations}:0:0:2:1:0:4:1:0:0:{zero}:{zero}");
+        let missed = "1.7:Missing:-,2.7:Missing:-,3.7:Missing:-,4.7:Missing:-,100.9:Missing:-,101.9:Missing:-";
+        let cold = format!("{missed},{}", complete(&scene.own, 102, 9, 30_000));
+        let gone = "failed code=check:miss miss=255.7:Failed us=1000";
+        let (moved, took) = (nonce(0, 2), nonce(1, 1));
+        let unread = "session=100.9:0:-:-";
+        let changed = format!("session=101.9:0:{moved}:1.9,102.9:1:{took}:2.1");
+        let three = "put=100.9:Published,101.9:Published,102.9:Published";
+        let read = |place: u8| complete(&scene.own, 100 + place, 9, 30_000);
+        let warm = format!("{},{},{}", filled(&scene.own), read(0), read(1));
+        let stored = "fill=1.7:Published,2.7:Published,3.7:Published,4.7:Published";
+        let expected = [
+            format!("ok {stored} us={}", us(4)),
+            String::new(),
+            "ok put=100.9:Published us=1000 attempts=1".to_owned(),
+            format!(
+                "ok {stored} put=100.9:Published {unread} peers={},{idle}",
+                serving(0, 2, 2, 1, 9)
+            ),
+            "ok put=101.9:Published us=1000 attempts=1".to_owned(),
+            format!("ok get={warm} us={}", us(6)),
+            format!(
+                "ok {stored} get={warm} put=100.9:Published,101.9:Published {unread},101.9:0:{moved}:1.9 peers={},{idle}",
+                serving(0, 2, 2, 1, 9)
+            ),
+            String::new(),
+            gone.to_owned(),
+            format!("failed code=check:get get={missed} us={}", us(6)),
+            "ok put=102.9:Published us=1000 attempts=1".to_owned(),
+            format!("ok get={cold} us={}", us(7)),
+            format!(
+                "ok {stored} first_hit_us=8000 get={cold} miss=255.7:Failed {three} {changed} peers={},{}",
+                former(2),
+                serving(1, 1, 1, 2, 1)
+            ),
+            String::new(),
+            gone.to_owned(),
+            format!(
+                "failed code=check:get get={missed},102.9:Missing:- us={}",
+                us(7)
+            ),
+            String::new(),
+            "failed code=check:put put=103.9:Unknown us=1000 attempts=15 refused=25".to_owned(),
+            String::new(),
+            "failed code=check:put put=104.9:Stopped us=1000 attempts=1".to_owned(),
+            String::new(),
+            "failed code=check:put put=105.9:Contained us=1000 attempts=1".to_owned(),
+            format!(
+                "ok {stored} get={missed},102.9:Missing:- miss=255.7:Failed {three},103.9:Unknown,104.9:Stopped,105.9:Contained {changed} peers={},{}",
+                serving(0, 3, 1, 3, 1),
+                former(1)
+            ),
+        ];
+        for (at, (reply, expected)) in replies.iter().zip(&expected).enumerate() {
+            assert_eq!(reply, expected, "the reply of `{}`", lines[at]);
+        }
+        assert_eq!(replies.len(), expected.len());
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 
