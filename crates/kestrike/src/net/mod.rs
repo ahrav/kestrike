@@ -469,6 +469,8 @@ mod serve_logical_end_tests;
 #[cfg(test)]
 mod serve_search_tests;
 #[cfg(test)]
+mod serve_shared_table_tests;
+#[cfg(test)]
 mod serve_unsent_fragment_tests;
 mod served;
 pub(crate) mod serving;

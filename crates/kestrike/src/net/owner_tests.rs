@@ -4829,9 +4829,20 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
             &receive,
             OwnerError::Caps,
         ),
+        // Two shares of five pass the table of four, and one share alone passes it.
+        (
+            OwnerConfig {
+                peer_requests: 5,
+                ..OWNER
+            },
+            &receive,
+            OwnerError::Requests,
+        ),
+        // Two shares of three pass the table of four, and the two peers' PUT reserves of two and GET reserves of one together pass it.
         (
             OwnerConfig {
                 peer_requests: 3,
+                peer_put_reserve: 2,
                 ..OWNER
             },
             &receive,

@@ -36,7 +36,7 @@ impl<C: Retaining> Core<C> {
     ) -> Result<Self, EngineBudgetExceeded> {
         assert_eq!(table.peers(), peers);
         let requests = Requests::new(table, config.slots, budget)?;
-        let reads = (windows, 0, requests.table().slots(), u32::MAX);
+        let reads = (windows, 0, requests.table().slots(), u32::MAX, false);
         let serve = ServeCore::new(config, &requests, batch, now_us, reads, budget)?;
         Ok(Self { serve, requests })
     }
@@ -51,7 +51,7 @@ impl<C: Retaining> Core<C> {
             &requests,
             128,
             0,
-            (4, ahead, 4, u32::MAX),
+            (4, ahead, 4, u32::MAX, false),
             &mut budget,
         )
         .expect("the budget holds the core");
@@ -2624,8 +2624,15 @@ fn a_debug_build_stops_a_sent_reply_that_names_an_active_put() {
     let mut budget = EngineBudget::new(1 << 20);
     let table = RequestTable::<Request<Chunk, ()>>::new(4, 2, 2);
     let mut requests = Requests::new(table, CONFIG.slots, &mut budget).unwrap();
-    let mut serve =
-        ServeCore::new(CONFIG, &requests, 128, 0, (4, 0, 4, u32::MAX), &mut budget).unwrap();
+    let mut serve = ServeCore::new(
+        CONFIG,
+        &requests,
+        128,
+        0,
+        (4, 0, 4, u32::MAX, false),
+        &mut budget,
+    )
+    .unwrap();
     let (peer, wire) = (PeerId(0), RequestId::from_wire(1 << 48 | 1));
     let id = requests.admit(peer, wire, || Request::Put(())).unwrap();
     let error = PutReply {

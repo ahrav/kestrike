@@ -109,7 +109,7 @@ pub struct OwnerConfig {
     pub lookup_work: usize,
     /// Table slots shared by the owner's operation records.
     pub request_slots: u32,
-    /// Live records one peer may hold across operations, active and draining together.
+    /// Live records one peer may hold across operations, active and draining together. Where the peers' shares together pass `request_slots`, the peers share the table: a peer's GETs beyond its even part of the GET places hold only places the other peers leave free.
     pub peer_requests: u32,
     /// Live PUTs, active and draining, leave at least `get_reserve` request slots available to GETs: `put.puts` must be at most `request_slots - get_reserve`. `get_reserve` must be positive and at most `request_slots`. Each retired request slot reduces this headroom by one.
     pub get_reserve: u32,
@@ -289,7 +289,7 @@ pub enum OwnerError {
     NoMaintainer,
     /// The batch is below two, which bootstrap replies and the transfer core share, or the batch and the transport's posted receive ring together exceed the receive pool's control reserve.
     Batch,
-    /// The peers number zero or more than `u16::MAX`, the request slots are zero or above the table's maximum, the per-peer share is zero, the peers' shares exceed the slots, the serve slots fall below the caps' slot count, or `config.serve.replies` is zero, above `2^31`, or above `u32::MAX` entries over the peers, the bounds of the reply rings' arithmetic.
+    /// The peers number zero or more than `u16::MAX`, the request slots are zero or above the table's maximum, the per-peer share is zero, the peers' shares exceed the slots where one share exceeds them too or the peers' PUT reserves and GET reserves together do, the serve slots fall below the caps' slot count, or `config.serve.replies` is zero, above `2^31`, or above `u32::MAX` entries over the peers, the bounds of the reply rings' arithmetic.
     Requests,
     /// `config.serve.replies` specifies fewer than the required `floor` reply-ring entries.
     ReplyRing {
@@ -1774,11 +1774,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let peers = u16::try_from(keys.principals.len()).unwrap_or(0);
         let (slots, share) = (config.request_slots, config.peer_requests);
         let shares = u64::from(peers) * u64::from(share);
+        // Shares that together pass the table share it: a peer's GETs beyond its even part take the places the other peers leave free (`ServeCore::peer_room`), and the table still holds every peer's PUT reserve and GET reserve at once.
+        let reserves = u64::from(peers)
+            * (u64::from(config.peer_put_reserve) + u64::from(config.peer_get_reserve));
+        let shared_past =
+            shares > u64::from(slots) && (share > slots || reserves > u64::from(slots));
         if peers == 0
             || slots == 0
             || slots > super::requests::MAX_REQUEST_SLOTS
             || share == 0
-            || shares > u64::from(slots)
+            || shared_past
             || config.serve.slots < config.caps.slots
             || config.serve.replies == 0
             || !ServeCore::replies_fit(config.serve.replies, peers)
@@ -1998,6 +2003,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     shape.read_ahead,
                     read_backed,
                     get_places,
+                    shares > u64::from(slots),
                 ),
                 &mut staged,
             )?;

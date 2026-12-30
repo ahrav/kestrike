@@ -17,6 +17,7 @@
 //! - GET, ACK and CANCEL name a peer's wire ID, which the namespace resolves. [`GetOutcome::Read`] returns the namespace's table handle for subsequent read events and drain checks.
 //! - GET bound: `gets` equals the namespace's live GET records, active and draining, since [`ServeCore::get`] admits each one and [`ServeCore::release_drained`] releases each one. A fresh GET is admitted only while `gets` stands below the read-backed count the core was created with, and each live GET record is charged against that count until its release. At that count a GET the namespace has room for waits as the next item states or is refused `RequestPressure` under [`PressureRefusals::reads`], settled as every pressure refusal is; a GET the namespace itself refuses keeps the namespace's refusal and its cause.
 //! - When [`ServeCore::release_drained`] releases a draining GET record, the admission conditions in effect at release govern whether a waiting GET can proceed. If the client repeats the GET while it waits, the owner refuses the repeat with `RequestPressure`.
+//! - Shared table: on a table that the core's caller shares, as the owner does where the peers' shares together pass the table's slots, the peers share its GET places, which are the table's slots less every peer's PUT reserve and at most the read-backed count, and a peer's even part is those places divided by the peers. A peer below its even part is admitted while a place is free. A peer at or above its even part is admitted only while it holds fewer GET records than the table has free places, so the peers that take every place they are given leave as many free as each of them holds, and with every peer at its even part none passes it. A GET that finds no room waits in its wire slot's cell while a GET record is live, and the release of any peer's record admits one waiting GET: the releasing peer's where that peer has room, else that of the first peer behind it that has. A repeat of a waiting GET is refused as on every table.
 //! - Unsent sum: each unended request contributes its admitted wire-byte bound to `unsent` until manifest binding. Binding replaces the bound with the DATA wire bytes awaiting first send from `next`. Before binding, `unsent_short` includes the contribution when the bound is at most `FULL_FRAME`. After binding, `unsent_short` includes the contribution if the manifest counts at most one fragment. A request admitted with a two-fragment bound therefore enters `unsent_short` at binding if its manifest counts one fragment. Staging a first send deducts its wire bytes from the applicable sums; settling an unsent frame restores them. Ending a request removes its remaining contribution. For shaped egress, [`ServeCore::admit_bytes`] requires the new bound and the backlog ahead of it to drain by the deadline. For bounds at or below `FULL_FRAME`, admission counts `unsent_short` plus, of the longer-read backlog, at most one `FULL_FRAME` and one more for each [`SHORT_AHEAD`] short requests with a fragment awaiting its first send, because one longer frame stages ahead of the short-request pass and one behind each [`SHORT_AHEAD`] frames of it. For larger bounds, admission counts all of `unsent`. While DATA awaits a client grant, its wire bytes count toward the applicable sums, so a request whose client grants no fragment keeps its share of them until the request ends, at the latest at its deadline. Admission counts expired requests until [`ServeCore::tick`] ends them.
 //! - A PARKED answer identifies only its frame's wire request, key and session in the peer's reply ring. [`ServeCore::queue_parked`] queues one when its caller took a GET frame for a request it holds parked, unless the peer's ring still queues that request's answer, which then answers the frame too: a ring queues one answer at most for a request. [`ServeCore::answer_read`] queues one for a request that waits on its read. The core starts none on a timer. It stages under its peer's pacer and the egress shaper, and binds no manifest: sending it, dropping it at a full ring with the count, or emptying it at a matching CANCEL, at the request's end or wake, at the chunk or read end that ends its wait on its read, or at the session's retirement changes no request.
 //! - A cached terminal answers duplicates with a matching session and fingerprint while `now_us < max(deadline_us, end_us) + linger_us`, with the expiry addition saturating. Within that time it answers an ACK of its session too, with at most one reply for one ACK: the final ACK of a completed request's manifest and key counts as a replay alone, and a cached ERROR answers an ACK under its key, whichever manifest, base and grant the ACK names, since an error row holds the GET's fingerprint and neither a manifest nor a receipt base; so a reader that holds the manifest and resends ACKs alone learns of a terminal the network lost. While the ended request's own ERROR is still due, or its peer's ring still queues an ERROR of that request, that ERROR alone answers the ACK. Every other ACK that names no live request counts as stale and draws no reply. Fresh admission clears the row and advances the watermark; session retirement clears both.
@@ -617,7 +618,7 @@ pub struct ServeReport {
     pub refused_pressure: PressureRefusals,
     /// `refused_draining` counts the `RequestPressure` refusals of a GET that arrived while an ended request still drained.
     pub refused_draining: u64,
-    /// `waited` counts GETs that wait behind a draining GET record of their peer; `woken` counts the subset that [`ServeCore::release_drained`] admits.
+    /// `waited` counts GETs that wait behind a draining GET record of their peer or, on a shared table, behind any live GET record; `woken` counts the subset that [`ServeCore::release_drained`] admits.
     pub waited: u64,
     pub woken: u64,
     /// `refused_deadline` counts one refusal per call to [`ServeCore::admit_bytes`] when the shaped backlog, including the proposed read, would drain after the read's deadline.
@@ -747,7 +748,9 @@ pub struct ServeCore {
     peer_gets: Box<[u32]>,
     /// To reserve slots for a peer's PUTs, GET admission requires that the peer hold fewer than `get_places` GET records.
     get_places: u32,
-    /// One cell a wire slot of a peer, peer `p`'s at `p * config.slots`: the fresh GET that waits for a place behind a draining GET record of its peer, as the module's invariant on a waiting GET states.
+    /// On a shared table, the GET places the peers share, which are the table's slots less every peer's PUT reserve and at most `read_backed`, and one peer's even part of them; `None` on every other table.
+    shared: Option<(u32, u32)>,
+    /// One cell a wire slot of a peer, peer `p`'s at `p * config.slots`: the fresh GET that waits for a place behind a draining GET record of its peer or, on a shared table, behind any live GET record, as the module's invariants on a waiting GET and on a shared table state.
     waiting: Box<[Option<Ask>]>,
     /// The occupied cells of `waiting`.
     waiters: u32,
@@ -860,6 +863,7 @@ impl ServeCore {
     /// Construction charges [`charge`](Self::charge) bytes beyond the namespace.
     /// A request holds at most `read_ahead` read commands beyond its current one.
     /// At most `read_backed` GET records are live at once, the count the caller's read records and response buffers back; a count of the table's slots or more leaves admission to the namespace alone.
+    /// A peer holds at most `get_places` GET records. With `shared` set, the peers share the table's GET places as the module's invariant on a shared table states; the caller sets it for a table whose peers' shares together pass its slots.
     /// The core alone admits and releases the GET records of its namespace, and its count of live GET records holds only under that.
     ///
     /// # Errors
@@ -872,7 +876,7 @@ impl ServeCore {
         requests: &Requests<C, F>,
         batch: u32,
         now_us: u64,
-        (windows, read_ahead, read_backed, get_places): (u32, u8, u32, u32),
+        (windows, read_ahead, read_backed, get_places, shared): (u32, u8, u32, u32, bool),
         budget: &mut EngineBudget,
     ) -> Result<Self, EngineBudgetExceeded> {
         let (request_slots, peers) = (requests.table().slots(), requests.table().peers());
@@ -896,6 +900,14 @@ impl ServeCore {
         let rows = request_slots as usize * slot_rows;
         let window_crcs = vec![0; rows * windows as usize].into_boxed_slice();
         let fragments = Self::digest_row(windows);
+        let table = requests.table();
+        let shared = shared.then(|| {
+            let reserve = table.peer_cap().saturating_sub(get_places);
+            let places = request_slots
+                .saturating_sub(u32::from(peers).saturating_mul(reserve))
+                .min(read_backed);
+            (places, places / u32::from(peers).max(1))
+        });
         Ok(Self {
             config,
             ended_since_scan: false,
@@ -930,6 +942,7 @@ impl ServeCore {
             read_backed,
             peer_gets: vec![0; usize::from(peers)].into_boxed_slice(),
             get_places,
+            shared,
             waiting: vec![None; config.slots as usize * usize::from(peers)].into_boxed_slice(),
             waiters: 0,
             woken: vec![0; words].into_boxed_slice(),
@@ -1212,8 +1225,8 @@ impl ServeCore {
         let serve = || Request::Get(Serve::admitted(&ask, now_us));
         // The bound stands behind the namespace's own checks: at the bound the namespace is asked first, and its refusal answers where it has one, so a table whose every slot a read backs is refused as it is without the bound.
         let peer = usize::from(session.peer.0);
-        let places = (self.peer_gets.get(peer)).is_some_and(|held| *held < self.get_places);
-        let admitted = if self.gets < self.read_backed && places {
+        let places = self.peer_room(peer);
+        let admitted = if self.place_free() && places {
             requests.admit(session.peer, id, serve).map(Some)
         } else {
             requests.admissible(session.peer, id).map(|()| None)
@@ -1318,23 +1331,30 @@ impl ServeCore {
                 return false;
             }
         }
-        let width = self.config.slots as usize;
-        let row = at - usize::from(wire.slot());
-        let waiting = self.waiting[row..row + width]
-            .iter()
-            .flatten()
-            .filter(|kept| kept.deadline_us > now_us)
-            .count();
-        let mut draining = 0;
-        let mut from = 0;
-        while let Some(slot) = next_set(&self.ended, from) {
-            from = slot + 1;
-            let id = requests.table().live_id(slot);
-            let of_peer = id.and_then(|id| requests.serve(id));
-            draining += usize::from(of_peer.is_some_and(|serve| serve.peer == peer));
-        }
-        if waiting >= draining {
-            return false;
+        // On a shared table the release of any peer's record may admit a waiting GET, so the GET waits while a GET record is live.
+        if self.shared.is_some() {
+            if self.gets == 0 {
+                return false;
+            }
+        } else {
+            let width = self.config.slots as usize;
+            let row = at - usize::from(wire.slot());
+            let waiting = self.waiting[row..row + width]
+                .iter()
+                .flatten()
+                .filter(|kept| kept.deadline_us > now_us)
+                .count();
+            let mut draining = 0;
+            let mut from = 0;
+            while let Some(slot) = next_set(&self.ended, from) {
+                from = slot + 1;
+                let id = requests.table().live_id(slot);
+                let of_peer = id.and_then(|id| requests.serve(id));
+                draining += usize::from(of_peer.is_some_and(|serve| serve.peer == peer));
+            }
+            if waiting >= draining {
+                return false;
+            }
         }
         self.waiting[at] = Some(*ask);
         self.waiters += 1;
@@ -1342,24 +1362,42 @@ impl ServeCore {
         true
     }
 
+    /// Whether the table holds a GET place for one more record: `gets` stands below the read-backed count and, on a shared table, below the places the peers share.
+    fn place_free(&self) -> bool {
+        self.gets < self.read_backed && self.shared.is_none_or(|(places, _)| self.gets < places)
+    }
+
+    /// Whether `peer` may hold one more GET record: it holds fewer than `get_places`, and on a shared table a peer at or above its even part also holds fewer than the free places of the table.
+    ///
+    /// The second bound is the dynamic threshold of a shared-memory packet switch (Choudhury and Hahne, *Dynamic Queue Length Thresholds for Shared-Memory Packet Switches*, IEEE/ACM Transactions on Networking 6(2), 1998) with a factor of one: `k` peers that take every place they are given hold `1 / (k + 1)` of the places the others leave each and leave as much free, and with every peer at its even part no place is free and no peer passes its part.
+    fn peer_room(&self, peer: usize) -> bool {
+        let Some(&held) = self.peer_gets.get(peer) else {
+            return false;
+        };
+        held < self.get_places
+            && self
+                .shared
+                .is_none_or(|(places, even)| held < even || held < places.saturating_sub(self.gets))
+    }
+
+    /// Admits the waiting GET of `peer` with the earliest deadline where the peer and the table have room for it, and returns whether it admitted one. Waiting GETs whose deadline passed leave their cells unadmitted.
     fn admit_waiting<C: Chunk, F>(
         &mut self,
         requests: &mut Requests<C, F>,
         peer: PeerId,
         now_us: u64,
-    ) {
+    ) -> bool {
         let Some(row) = self.cell(peer, 0) else {
-            return;
+            return false;
         };
         let cells = row..row + self.config.slots as usize;
         while let Some((_, at, ask)) = (cells.clone())
             .filter_map(|at| self.waiting[at].map(|ask| (ask.deadline_us, at, ask)))
             .min_by_key(|&(deadline_us, at, _)| (deadline_us, at))
         {
-            let places = self.gets < self.read_backed
-                && self.peer_gets[usize::from(peer.0)] < self.get_places;
+            let places = self.place_free() && self.peer_room(usize::from(peer.0));
             if ask.deadline_us > now_us && !places {
-                return;
+                return false;
             }
             let wire = RequestId::from_wire(ask.request);
             let admitted = if ask.deadline_us > now_us {
@@ -1368,7 +1406,7 @@ impl ServeCore {
                 Err(Refusal::Stale)
             };
             if matches!(admitted, Err(Refusal::Pressure(_))) {
-                return;
+                return false;
             }
             self.waiting[at] = None;
             self.waiters -= 1;
@@ -1377,9 +1415,10 @@ impl ServeCore {
                 self.count_admitted(table, &ask, now_us);
                 let slot = usize::from(table.slot());
                 self.woken[slot / 64] |= 1 << (slot % 64);
-                return;
+                return true;
             }
         }
+        false
     }
 
     pub(super) fn waiting(&self) -> u32 {
@@ -2429,8 +2468,18 @@ impl ServeCore {
                 self.ended[at / 64] &= !(1 << (at % 64));
                 self.long[at / 64] &= !(1 << (at % 64));
                 released += 1;
-                if self.waiters != 0 {
-                    self.admit_waiting(requests, peer, now_us);
+                if self.waiters != 0
+                    && !self.admit_waiting(requests, peer, now_us)
+                    && self.shared.is_some()
+                {
+                    // The place this release freed goes to the first other peer, in the order of the peers behind this one, that has room for a waiting GET.
+                    let peers = self.peer_gets.len();
+                    let behind = usize::from(peer.0) + 1;
+                    for other in (behind..behind + peers - 1).map(|at| at % peers) {
+                        if self.admit_waiting(requests, PeerId(other as u16), now_us) {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -3143,6 +3192,7 @@ impl Clone for ServeCore {
             read_backed,
             peer_gets,
             get_places,
+            shared,
             waiting,
             waiters,
             woken,
@@ -3196,6 +3246,7 @@ impl Clone for ServeCore {
             read_backed: *read_backed,
             peer_gets: peer_gets.clone(),
             get_places: *get_places,
+            shared: *shared,
             waiting: waiting.clone(),
             waiters: *waiters,
             woken: woken.clone(),
@@ -3249,6 +3300,7 @@ impl std::fmt::Debug for ServeCore {
             read_backed,
             peer_gets,
             get_places,
+            shared,
             waiting,
             waiters,
             woken,
@@ -3300,6 +3352,7 @@ impl std::fmt::Debug for ServeCore {
             .field("read_backed", read_backed)
             .field("peer_gets", peer_gets)
             .field("get_places", get_places)
+            .field("shared", shared)
             .field("waiting", waiting)
             .field("waiters", waiters)
             .field("woken", woken)
