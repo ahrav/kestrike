@@ -1,5 +1,9 @@
 //! [`Gate`] admits planned restarts and transfers per `(host, shard)` and moves its zone between [`State`]s.
 //!
+//! - CAPS: every admission leaves the charged hosts and the transfers of the flight within both caps of [`Bounds`].
+//!   A host in flight for its own roll alone is uncharged ([`Flight::rolls`]), inside the roll's longest time
+//!   ([`Observation::roll_us`]). An exit in progress that no row of the gate admitted charges its host and one
+//!   transfer. A move outside the gate is admitted only while every host in flight, charged or not, leaves it a place.
 //! - APART: for each shard in the view, admission keeps at most one of the record's owner and standby hosts in
 //!   flight, and keeps the target of an unreleased transfer from standing by for another owner in flight. For a
 //!   shard the view omits, the gate refuses a restart or transfer whose host or transfer target holds a volume of
@@ -504,7 +508,8 @@ pub enum State {
     /// A halt input latched; the state stays until `Resume` or a `Rollback` the gate installs.
     /// The gate returns `Accepted` and preserves the halt when a `Rollback` names an earlier color of the installed release.
     Halted,
-    /// Every host of the installed color holds full evidence for each shard it owns.
+    /// The tick that settled the installed color read full evidence on every host of it for each shard it owned. A later
+    /// tick reads `Done` from that settle and the store hold alone, whatever its own view holds.
     Done,
 }
 
@@ -555,12 +560,13 @@ pub enum Reason {
     /// An earlier color of the release lacks full evidence, or the release is installed and that color awaits
     /// the tick that publishes `Done` for it.
     Order,
-    /// Another release has actions in flight, or the host has an unverified action or reports an exit or roll in
-    /// progress, or the host of a wave action, a retry or a delivery, or the target of its transfer, stands under a
+    /// Another release has actions in flight, or the host has an unverified action or reports an exit in progress, or
+    /// a roll that the action does not pass ([`Gate::returns`]), or the host of a wave action, a retry or a delivery, or the target of its transfer, stands under a
     /// move outside the gate. Beside [`State::Held`] it is the refusal of a retry whose host, or whose transfer's
     /// target, another unreleased action of the gate holds ([`Gate::retry`]).
     Busy,
-    /// The flight's host count meets or exceeds the host cap, or the gate holds [`MAX_HOSTS`] unreleased actions.
+    /// The charged hosts of the flight (CAPS) meet or exceed the host cap, or the gate holds [`MAX_HOSTS`] unreleased
+    /// actions.
     HostCap,
     /// The flight holds as many transfers as the handoff cap, or more.
     HandoffCap,
@@ -1004,6 +1010,7 @@ pub struct Inputs {
 #[derive(Debug, Clone)]
 pub struct Observation<'a> {
     pub now_us: u64,
+    /// The longest roll of the host's plan and one report period.
     pub roll_us: u64,
     pub zone: Zone,
     /// The revision of the fleet directory that lists the view's hosts and shards.
@@ -1069,6 +1076,7 @@ impl<'a> Observation<'a> {
 pub struct Flight {
     pub hosts: Vec<Host>,
     pub transfers: usize,
+    /// The hosts of `hosts` that are in flight for their own roll alone.
     pub rolls: Vec<Host>,
 }
 
@@ -1739,6 +1747,7 @@ pub struct Gate {
     thinned: BTreeSet<Shard>,
     restored: BTreeSet<[u8; 32]>,
     last_read: BTreeMap<Shard, Host>,
+    /// For each roll that the reports show, by shard and tenure, the time past which it has outlasted its bound.
     rolls: BTreeMap<(Shard, Option<(ShardGeneration, ActivatedEpoch)>), u64>,
     /// `changed` marks a takeover detected by [`Gate::note`] during a halt for another reason. After `Resume`,
     /// [`Gate::latch`] raises `Takeover` and clears `changed`. A `Rollback` that installs clears `changed`.
@@ -2846,7 +2855,12 @@ impl Gate {
         let until_us = observation.now_us.saturating_add(observation.roll_us);
         let reports = observation.hosts.iter().filter_map(|fact| fact.report);
         let entries: Vec<&VolumeEntry> = (reports.flat_map(|report| &report.entries))
-            .filter(|entry| entry.role != Some(RecordedRole::Standby))
+            .filter(|entry| {
+                !matches!(
+                    entry.role,
+                    Some(RecordedRole::Standby | RecordedRole::Unrecorded)
+                )
+            })
             .collect();
         let shown: BTreeSet<Shard> = entries.iter().map(|entry| entry.shard).collect();
         let mut earlier = std::mem::take(&mut self.rolls);
@@ -5490,17 +5504,13 @@ impl Gate {
                 let past = self.outlasted(entry, observation.now_us) && self.way_back().is_none();
                 running(entry).is_some() || rolling(entry) && (past || !own)
             };
-            let unread = |entry: &VolumeEntry| {
-                entry.roll_active.is_none() && entry.role != Some(RecordedRole::Standby)
-            };
             let up = |record: &ShardRecord| {
                 let entry = owner_entry(report, record);
-                entry.is_some_and(|entry| usable(entry) || rolling(entry))
+                entry.is_some_and(|entry| {
+                    rolling(entry) || usable(entry) && entry.roll_active == Some(false)
+                })
             };
-            let unread = || {
-                report.entries.iter().any(unread)
-                    || (observation.owned(fact.host)).any(|record| !up(record))
-            };
+            let unread = || (observation.owned(fact.host)).any(|record| !up(record));
             let rolls = report.entries.iter().any(rolling);
             if report.entries.iter().any(asked) || rolls && unread() {
                 hosts.push(fact.host);
