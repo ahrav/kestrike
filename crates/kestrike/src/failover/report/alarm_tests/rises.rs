@@ -5,14 +5,19 @@ use serde_json::{Value, json};
 
 use super::{AGAIN, catalog, controls, firing_times, part, row, row_at, validate};
 use crate::failover::loss::Health;
-use crate::failover::report::status::{RECEIPTS, ReceiptCount, ZonePart, health_at};
+use crate::failover::report::status::{
+    RECEIPTS, ReceiptCount, STANDBYS, Standby, ZonePart, health_at,
+};
 use crate::failover::zone_loop::status::Blocker;
 
 type Set = fn(&mut ZonePart, u32);
 
 /// Each setter writes the `ZonePart` count that its catalog row reads.
-const RISING: [(&str, Set); 6] = [
+const RISING: [(&str, Set); 8] = [
     ("moved-unserved", |part, count| part.moved_unserved = count),
+    ("no-standby-past-target", |part, count| {
+        part.standby[controls::slot(STANDBYS, Standby::Past)] = count
+    }),
     ("quorum-unreachable", |part, count| {
         part.blockers[Blocker::QuorumUnreachable.position()] = count
     }),
@@ -25,6 +30,9 @@ const RISING: [(&str, Set); 6] = [
     ("stale-serving", |part, count| {
         part.stale_serving = count;
         part.stale_oldest_us = (count > 0).then_some(1);
+    }),
+    ("standby-silent", |part, count| {
+        part.blockers[Blocker::StandbySilent.position()] = count
     }),
     ("volume-lost", |part, count| {
         part.volumes[health_at(Some(Health::Lost))] = count
@@ -97,7 +105,14 @@ fn the_rows_that_hear_a_rise_of_a_standing_count_are_the_listed_ones() {
 
 #[test]
 fn a_standing_count_fires_at_its_start_and_on_each_rise_above_the_last_one_read() {
-    let whole: [(&[Read], &[usize]); 6] = [
+    const FIRST: usize = 4;
+    const SECOND: usize = 364;
+    let counted = |at: usize| u32::from(at >= FIRST) + u32::from(at >= SECOND);
+    let hour: Vec<Read> = (0..500).map(|at| Whole(counted(at))).collect();
+    let fall: Vec<Read> = (0..500)
+        .map(|at| Whole(2 - u32::from(at >= SECOND)))
+        .collect();
+    let whole: [(&[Read], &[usize]); 8] = [
         (&[Whole(1), Whole(1), Whole(1), Whole(1)], &[0]),
         (
             &[Whole(0), Whole(1), Whole(2), Whole(2), Whole(4)],
@@ -107,8 +122,16 @@ fn a_standing_count_fires_at_its_start_and_on_each_rise_above_the_last_one_read(
         (&[Whole(2), Whole(1), Whole(2)], &[0, 2]),
         (&[Whole(2), Whole(0), Whole(1)], &[0, 2]),
         (&[Whole(2), Whole(2)], &[0]),
+        (&hour, &[FIRST, SECOND]),
+        (&fall, &[0]),
     ];
     assert_eq!(fires_at(|_| true, &whole), RISING.map(|(id, _)| id));
+    let catalog = catalog();
+    for (id, set) in RISING {
+        let mut standing = row(&catalog, id);
+        standing.as_object_mut().unwrap().remove(AGAIN);
+        assert_eq!(fires(&standing, set, &hour), [FIRST], "{id}");
+    }
 }
 
 #[test]
@@ -128,9 +151,11 @@ fn a_partial_record_leaves_the_last_count_unless_its_own_count_proves_a_rise() {
     assert_eq!(
         held,
         [
+            "no-standby-past-target",
             "quorum-unreachable",
             "replacement-exhausted",
-            "replacement-held"
+            "replacement-held",
+            "standby-silent"
         ]
     );
 }
