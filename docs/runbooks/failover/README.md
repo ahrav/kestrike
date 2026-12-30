@@ -1919,7 +1919,8 @@ counts, each of the lines with one fixed opening. Where `mktemp` gives no such f
 - `unknown command` 1: the executable holds no command of that name, so it read no file and put nothing in place.
   Record the exit status and the counts, remove `$refusal` unread, and escalate.
 - `expected` 1: the executable refused the words of the command line ahead of every read, for a word that is missing,
-  misspelled or out of its order, or a digest that is not 64 lowercase hexadecimal digits. Read the counted line with
+  misspelled or out of its order, a word that holds a control character, as the carriage return of a pasted line,
+  or a digest that is not 64 lowercase hexadecimal digits. Read the counted line with
   `grep -m 1 '^kestrike-reconciler: expected ' -- "$refusal"`, record it and remove the file. The line ends, behind
   `where`, with the place of the first word that does not fit: its count among the words behind `check` or `install`
   and the program's own words, and no word of the command line. Where part 5 reads so of word 6, behind `--sha256`,

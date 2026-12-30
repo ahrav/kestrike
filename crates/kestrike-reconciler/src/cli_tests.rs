@@ -275,36 +275,51 @@ fn an_argument_that_holds_a_control_character_is_refused_and_not_printed() {
     let forged = "/etc/kestrike\ntick=1 zone=1 /config.json";
     let digest = "ab".repeat(32);
     let lines = [
-        vec!["run", "--config", forged],
-        vec!["init", "--config", "/etc/kestrike\u{1b}[2K/config.json"],
-        vec!["check", "--config", "/etc/c.json", "--candidate", forged],
-        vec![
-            "check",
-            "--config",
-            "/etc/c.json",
-            "--candidate",
-            "/etc/d.json",
-            "--prior",
-            forged,
-        ],
-        vec![
-            "install",
-            "--config",
-            "/etc/c.json",
-            "--candidate",
-            "/etc/d.json",
-            "--sha256",
-            digest.as_str(),
-            "--lock",
-            forged,
-            "--directory",
-            "/etc/directory.json",
-        ],
+        (vec!["run", "--config", forged], "word 2 behind the command"),
+        (
+            vec!["init", "--config", "/etc/kestrike\u{1b}[2K/config.json"],
+            "word 2 behind the command",
+        ),
+        (
+            vec!["check", "--config", "/etc/c.json", "--candidate", forged],
+            "word 4 behind the command",
+        ),
+        (
+            vec![
+                "check",
+                "--config",
+                "/etc/c.json",
+                "--candidate",
+                "/etc/d.json",
+                "--prior",
+                forged,
+            ],
+            "word 6 behind the command",
+        ),
+        (
+            vec![
+                "install",
+                "--config",
+                "/etc/c.json",
+                "--candidate",
+                "/etc/d.json",
+                "--sha256",
+                digest.as_str(),
+                "--lock",
+                forged,
+                "--directory",
+                "/etc/directory.json",
+            ],
+            "word 8 behind the command",
+        ),
+        (vec!["check\r", "--config", "/etc/c.json\r"], "the command"),
     ];
-    for line in lines {
+    for (line, place) in lines {
         let args: Vec<String> = line.iter().map(|word| (*word).to_owned()).collect();
         let refused = parse(&args).expect_err("the command line is refused");
-        assert_eq!(refused, "an argument holds a control character", "{line:?}");
+        let expected =
+            format!("expected no control character in the command line, where {place} holds one");
+        assert_eq!(refused, expected, "{line:?}");
     }
 }
 

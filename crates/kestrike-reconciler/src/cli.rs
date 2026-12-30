@@ -319,11 +319,21 @@ fn sealed(args: &[String]) -> Result<Command, String> {
 /// `--config <file>`. For `check` and `install` it reports the expected words and the
 /// place of the first word that does not fit ([`head`]). For `sealed` it reports the expected words or a `--field`
 /// name that names no field, and for `report` the expected `--config <file> <report file>`.
-/// If any argument contains a control character, `parse` returns the fixed error
-/// `an argument holds a control character`.
+/// If any argument contains a control character, `parse` returns the place of the first such argument, the
+/// command or a word by its count behind the command, and prints no argument. The error opens `expected`, as
+/// every refusal of a command line's words does.
 pub fn parse(args: &[String]) -> Result<Command, String> {
-    if args.iter().any(|arg| arg.chars().any(char::is_control)) {
-        return Err("an argument holds a control character".to_owned());
+    if let Some(at) = args
+        .iter()
+        .position(|arg| arg.chars().any(char::is_control))
+    {
+        let place = match at {
+            0 => "the command".to_owned(),
+            at => format!("word {at} behind the command"),
+        };
+        return Err(format!(
+            "expected no control character in the command line, where {place} holds one"
+        ));
     }
     let Some(command) = args.first() else {
         return Err("expected `--config <file>` after the command".to_owned());

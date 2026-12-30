@@ -814,7 +814,10 @@ name that holds a control character, such as a line feed, or that takes the
 text past 4,096 bytes, is not printed: the line reads
 `an unknown field at line L column C`. The command line is held to the
 same rule: an argument that holds a control character is refused with exit
-2 and `an argument holds a control character`, so no `--config`,
+2 and a line that prints no argument and names the first such one by its
+place, as
+`expected no control character in the command line, where word 2 behind the command holds one`,
+so no `--config`,
 `--candidate` or `--prior` path splits a line. A
 line that an earlier build wrote prints the parser's message, which can
 quote a value, as `invalid type: string "...", expected u64`, and a journal
