@@ -425,6 +425,8 @@ MOUNT_CASE=(
   store::publish_tests::a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it
   campaign::seeds::fuzz::tests::a_start_makes_and_removes_no_run_directory_behind_a_mount
   bind::boot_mark_tests::a_file_mounted_over_an_entry_refuses_the_start_as_an_entry_on_another_mount
+  bind::boot_mark_tests::a_lay_whose_file_is_bound_over_its_replaced_name_is_refused_at_its_look
+  bind::boot_mark_tests::a_removal_unlinks_no_entry_under_a_mount_from_another_mount_namespace
   bind::equated_names_tests::a_path_write_unlinks_an_empty_stage_only_where_the_listing_shows_its_exact_name
   rust_lane_checkers::kani::batches::a_kani_lane_ends_ahead_of_the_removal_of_a_directory_that_holds_a_mount
   rust_lane_fuzz::a_fuzz_lane_ends_ahead_of_the_removal_of_a_directory_that_holds_a_mount
