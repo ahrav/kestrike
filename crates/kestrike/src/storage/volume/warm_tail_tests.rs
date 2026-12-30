@@ -118,7 +118,7 @@ fn open_tail(storage: &Storage<TestPlatform>) -> Result<TailPlace, ReserveError>
     storage.open_tail_unit(1, &mut None, &mut WorkBudget::new(1 << 16))
 }
 
-fn open_log(storage: &Storage<TestPlatform>, volume: &mut TestVolume<'_, '_>) {
+pub(super) fn open_log(storage: &Storage<TestPlatform>, volume: &mut TestVolume<'_, '_>) {
     let own = Suffix {
         session: volume.authority.session().get(),
         start: 0,

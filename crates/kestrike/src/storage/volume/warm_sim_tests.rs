@@ -243,6 +243,7 @@ pub(crate) fn storage_changed(
 
 /// `storage` as over a volume whose named checkpoint is of the form that states places.
 pub(crate) fn formed(storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
+    storage.pool().tail_units().permit();
     storage.pool().tail_units().formed();
     storage
 }

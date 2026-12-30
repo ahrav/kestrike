@@ -815,7 +815,8 @@ impl<P: Platform> Storage<P> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         let mut capture = pool.capture_lock_counted()?;
         capture.check_counter(counter)?;
-        Ok(capture.take_saved()?.stating_places(self.tail_payload()))
+        let places = (self.tail_payload(), pool.tail_units().writes());
+        Ok(capture.take_saved()?.stating_places(places))
     }
     /// Runs `submit` for pass `counter` while holding the `capture` mutex, so a membership change attempted during `submit` fails its nonblocking try and the unit's contents stay consistent with the pass.
     ///

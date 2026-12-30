@@ -765,7 +765,7 @@ fn placed_cut(stated: &Stated<'_>, place: impl Fn(&CaptureEntry) -> Option<TailP
     if stated.hand {
         cut.state_marks();
     }
-    cut.save(SideList::default().stating_places(Some(LIMITS.payload_end)));
+    cut.save(SideList::default().stating_places((Some(LIMITS.payload_end), true)));
     cut
 }
 
