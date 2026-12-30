@@ -1239,7 +1239,11 @@ later record that closed either. With no such record, or where one of the reads 
   another shard or none, or the record of the active volume names another shard, the shard record is not flipped
   and no repeat changes that; stop and escalate with both volume records. The flip committed and the retire failed or its outcome is unknown:
   reread the shard and volume records and run the retire alone, under the shard the displaced volume's record
-  names ([RB-volume-unnamed step 3](RB-volume-unnamed.md#step-3-retire-the-stranded-volume) reads the same act).
+  names. It is this step's own act, under its own two approvals, whatever EC2 lists the volume as: the shard record
+  names the spare active, the displaced volume's record names that shard and reads short of retired, and no shard
+  record names it active or spare. The scope and the steps of
+  [RB-volume-unnamed](RB-volume-unnamed.md#step-3-retire-the-stranded-volume) are not asked for it; its step 3 reads
+  the act's answers.
 - **Retry or reconcile:** before every repeat, reread both records, list the spare's attachments again
   (LISTED-SPARE) and have `{approver}` check the listing: `flip_for` reads no listing, and the spare can detach or
   gain an attachment while the shard record still names it. The Target proof's reads of the receipt and, for a
