@@ -25,7 +25,7 @@
 //! a prefix of the table.
 //! [`FileLog`] raises a set of marks by rewriting their slots in place, then one data sync, and replaces the file
 //! whole on a record, on a raise that brings two or more new marks, and when a new mark finds no free slot.
-//! Outside a failed writeback, either the path names the file the reload read and those bytes
+//! Outside a failed writeback, either the path names the file the log last published and that file's bytes
 //! differ at most in the slots of the one raise whose sync did not return, or the path names the previous file of a
 //! record whose directory sync was unconfirmed; either way the file loads a watermark whose every mark is its value
 //! before or after that raise or record. A slot at a
@@ -296,7 +296,7 @@ pub trait WatermarkLog {
     /// a later successful reload for the log's repair.
     ///
     /// The default loads the watermark and records it whole. A log that wraps a [`FileLog`] forwards this call to
-    /// it: a load and a record make none of [`FileLog::reload`]'s link and path checks, and they lay the marks of
+    /// it: a load and a record make none of [`FileLog::reload`]'s link, path and length checks, and they lay the marks of
     /// a file of the other format the build reads out in a table of twice their number, which the marks of a table
     /// filled past half do not fit.
     ///
@@ -992,7 +992,7 @@ fn observation(entry: Entry, bytes: &[u8]) -> Result<Option<Seen>, CodecError> {
 /// file it read: the writer exchanges its new file with the entry at the path in one call, looks at the entry the
 /// exchange displaced, unlinks it only where it is the file the reload read, and otherwise swaps the two names
 /// back and refuses, so a file another writer put at the path is not replaced; it refuses when the path then
-/// names another file than the one it wrote,
+/// names another file than the one it wrote, or when that file has another length than its table's,
 /// and keeps the writer's handle. [`WatermarkLog::raise`] rewrites the raised marks' slots in that file and syncs
 /// its data once, and at most one new mark takes the next free slot, so a crash during the raise leaves each
 /// slot's previous or new bytes and the marks still fill a prefix of the slots. A raise replaces the file whole
@@ -1020,8 +1020,8 @@ pub struct FileLog {
 }
 
 /// The file a [`FileLog`] last recorded or reloaded, open for writing, and the slot of each mark it holds. The file
-/// is in the format this build writes, which the in-place raise's slot offsets rest on: a reload keeps a file of
-/// that format alone and replaces any other. The marks fill a prefix of the slots, so a new mark's slot is the
+/// is in the format this build writes, which the in-place raise's slot offsets rest on: a record and a reload each
+/// keep the new file they wrote. The marks fill a prefix of the slots, so a new mark's slot is the
 /// number of marks.
 struct Table {
     file: File,
@@ -1143,8 +1143,9 @@ impl FileLog {
     /// log's bytes back and syncs them ahead of the unlink. Otherwise, the sweep retains
     /// the staged watermark. The sweep drops the staged-file buffer before reading the log.
     /// After the write-back, the log's name must still link the written-back file on the directory's mount, and
-    /// the file must then hold as many bytes as the sweep wrote back, before the sweep unlinks the stage: a log
-    /// that another writer lengthened behind the sweep's read does not load, and the sweep retains the stage.
+    /// the file must then hold as many bytes as the sweep wrote back, before the sweep unlinks the stage. Where
+    /// either differs, as after another writer lengthened the log behind the sweep's read, the sweep retains the
+    /// stage.
     /// For a stage with marks, `beside` refuses a log file that has more than one hard link, and the sweep retains the stage.
     /// `swept` returns `(removed, kept)`: `removed` lists the staging entries the sweep unlinked, and `kept`
     /// includes the staging entries the sweep retains.
@@ -1499,10 +1500,11 @@ impl WatermarkLog for FileLog {
     /// Returns `InvalidData` for a file it opens for reading and writing that [`load`](Self::load) refuses on its
     /// metadata or decoding, for one whose read returns fewer bytes than the length looked at ahead of it, as a
     /// load refuses it, and for a file with more than one hard link, before any write. Returns `NotFound`
-    /// when the path no longer names the file it read once the directory is
+    /// when the path no longer names the file it read ahead of the exchange, or the file it published once the
+    /// directory is
     /// synced, as after another writer renamed a file over it: a later load of the path reads another watermark. A path it cannot open for reading and writing, such as a directory or a file without
-    /// owner write permission, returns the open error, and later I/O errors propagate. Writing the bytes back before the sync
-    /// sends them to the device even when the page cache holds them clean after a failed writeback.
+    /// owner write permission, returns the open error, and later I/O errors propagate. The reload writes a new file, so its sync
+    /// sends the marks to the device even when the page cache holds the read file's bytes clean after a failed writeback.
     ///
     /// Over a format 2 file the reload makes each of those refusals before any write, then records the marks whole
     /// in format 3, each presence not observed, in a table of the source's slot count: a crash leaves the format 2
@@ -1520,12 +1522,15 @@ impl WatermarkLog for FileLog {
     ///   file, and the reload converts the format 2 file.
     ///
     /// Over a file of either format the reload holds the file it keeps, the one it wrote, to its table's length
-    /// behind its last look at the path. It returns `InvalidData` that carries [`Resized`] on another length, as
-    /// after another writer lengthened that file: a later load of the path refuses it. Behind each error the log
+    /// behind its last look at the path. It returns `InvalidData` that carries `Resized` on another length, as
+    /// after another writer lengthened or cut that file. A later load refuses a file whose length its header does
+    /// not state; it can load a whole watermark of another slot count that another writer put into the file, which
+    /// the reload refuses as well. Behind each error the log
     /// holds no open file. The file the reload read refuses nothing where its bytes or its length change behind the
-    /// read: the reload replaces that file with the bytes it read.
+    /// read: the reload replaces a format 3 file with a copy of the bytes it read, and a format 2 file with the
+    /// marks it read.
     ///
-    /// `NotFound` reports a missing or replaced log. `InvalidData` reports a placement failure when it carries `Misplaced`, and the kept file's length when it carries [`Resized`]; its other causes describe failures to load the log.
+    /// `NotFound` reports a missing or replaced log. `InvalidData` reports a placement failure when it carries `Misplaced`, a second hard link when it carries `Linked`, and the kept file's length when it carries `Resized`; its other causes describe failures to load the log.
     ///
     /// LOG-MOUNT: `reload` returns `InvalidData` carrying `Misplaced` when the opened file's mount ID differs
     /// from its parent directory's. That check precedes the read and every write.
@@ -1553,7 +1558,7 @@ impl FileLog {
         let owner = owner()?;
         let file = (self.dir.regular_placed(&self.name, true))
             .map_err(|error| Unloaded::read(error, false))?;
-        // The read is the load's, made on the descriptor the reload writes through.
+        // The read is the load's, made on the descriptor by which the reload tells the file it replaces.
         let bytes = own_bytes(&file, owner, sized)?;
         let (mark, slots, capacity, version) =
             Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
@@ -1712,7 +1717,6 @@ fn written(
 /// path names the entry the exchange displaced, another file than the one read: the writer's refusal carries
 /// `Displaced` under its text, which names where the second entry stands, and returns as it is, kind
 /// `NotFound`.
-/// `NotFound` reports a missing or replaced log. `InvalidData` reports a placement failure when it carries `Misplaced`; its other causes describe failures to load the log.
 fn unconverted(error: io::Error) -> io::Error {
     use crate::bind::Unconfirmed;
     let kind = match (Unconfirmed::under(&error), error.kind()) {
@@ -1827,7 +1831,6 @@ thread_local! {
 ///
 /// The lookup's error. A load's and a reload's `NotFound` and `InvalidData` state the log's own contents, so a
 /// lookup that fails with either kind returns as kind `Other` with the lookup's error as its cause.
-/// `NotFound` reports a missing or replaced log. `InvalidData` reports a placement failure when it carries `Misplaced`; its other causes describe failures to load the log.
 fn owner() -> io::Result<u32> {
     #[cfg(test)]
     if let Some(errno) = OWNER_ERRNO.take() {
@@ -1858,15 +1861,16 @@ pub(crate) fn unshared(
 
 /// Holds the log's open `file` to `length` bytes, behind the caller's look at the log's name. Every check of the
 /// log's file against an exact length is this one. The link count and the length come from one sample of the
-/// file's metadata. It is one look at the length alone: bytes changed at that length pass it, and a change behind
-/// it is met by the next look or the next load.
+/// file's metadata. It is one look at the length alone: bytes changed at that length pass it, and the next look or
+/// the next load judges the file as a change behind this one leaves it.
 ///
 /// # Errors
 ///
 /// `NotFound` where the file has no name left. `InvalidData` that carries [`Linked`] where `look` stands ahead of a
 /// write and the file has a second name, whose bytes the write would change; behind a write a second name passes,
 /// and the next in-place raise or reload refuses it. `InvalidData` that carries `look` where the length differs. The
-/// metadata read's error.
+/// metadata read's error, which returns as kind `Other` with that error as its cause where its own kind is
+/// `NotFound` or `InvalidData`.
 pub(super) fn exact(file: &File, length: usize, look: Resized) -> io::Result<()> {
     let meta = file.metadata().map_err(unstated)?;
     match (meta.nlink(), look) {
@@ -1994,7 +1998,8 @@ fn undecoded(bytes: &[u8]) -> io::Error {
     }
 }
 
-/// A load or reload reports `Unloaded` as the cause of `InvalidData` for file kind, length, or decoding failures.
+/// A load or reload reports `Unloaded` as the cause of `InvalidData` for the kind, the length or the decoding of the
+/// file it reads. A reload that refuses the file it wrote at another length reports another cause.
 /// `Unloaded` displays the same text as `InvalidData`, so the error's text is the
 /// kind's own with or without the cause, and a caller that names the condition reads it through
 /// [`Unloaded::of`].
