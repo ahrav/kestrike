@@ -681,6 +681,27 @@ fn product() -> [(&'static str, String); 2] {
 }
 
 #[test]
+fn a_run_that_names_its_turn_is_refused_a_processor_of_another_node_by_its_number() {
+    let node = |cpu: u32| Some(u32::from(cpu >= 96));
+    let turned = |pairs: &[(&'static str, String)]| {
+        let pairs: Vec<_> = product().into_iter().chain(pairs.to_vec()).collect();
+        let turned = asked(&words(&pairs)).expect("the words read");
+        turned.expect("the product's owner is named")
+    };
+    let cpus = |cpus: &[usize]| CpuSet::from_cpus(cpus).unwrap();
+    let named = turned(&[("TURN_CPU", "97".to_owned())]);
+    let whole: Vec<usize> = (108..115).collect();
+    assert_eq!(named.on_one_node(cpus(&whole), &node), Ok(()));
+    let mut crossed = whole.clone();
+    crossed.extend([8, 95]);
+    let refused = "KESTRIKE_CELL_TURN_CPU: 97: each processor of the run on its node, 1: 2 lie off it, 8 the first";
+    let read = named.on_one_node(cpus(&crossed), &node);
+    assert_eq!(read, Err(refused.to_owned()));
+    let unnamed = turned(&[]);
+    assert_eq!(unnamed.on_one_node(cpus(&crossed), &node), Ok(()));
+}
+
+#[test]
 fn a_named_processor_takes_the_turn_s_thread_and_leaves_its_permitted_set() {
     let permitted = CpuSet::current().expect("the thread's affinity reads");
     let turn = |word: &str| stand(&words(&[("TURN_CPU", word.to_owned())]));
@@ -862,6 +883,26 @@ fn a_word_that_the_product_s_plan_refuses_ends_the_check_ahead_of_the_state_dire
         assert_eq!(refusal(&whole, &[]).as_deref(), Some(refused));
     }
     std::fs::write(path, &sized).unwrap();
+    assert_eq!(refusal(&whole, &[("PREPARES", "begin")]), None);
+    for word in ["window", "whole"] {
+        let unheld = refusal(&whole, &[("PREPARES", word)]).expect("the plan states no window");
+        let why = "the plan of nvme takes no window ahead of its READY";
+        assert!(unheld.ends_with(why), "{word}: {unheld}");
+    }
+    let worded = refusal(&whole, &[("PREPARES", "soon")]);
+    let rule = "KESTRIKE_CELL_PREPARES: soon: authority, begin, window or whole";
+    assert_eq!(worded.as_deref(), Some(rule));
+    std::fs::write(path, sized.replace("nvme", "hdd")).unwrap();
+    assert_eq!(refusal(&whole, &[]), None, "premise: the words pass on hdd");
+    let unheld = refusal(&whole, &[("PREPARES", "begin")]).expect("hdd takes no fragment ahead");
+    let why = "the plan of hdd takes no fragment ahead of its READY";
+    assert!(unheld.ends_with(why), "{unheld}");
+    for word in ["window", "whole"] {
+        let unheld = refusal(&whole, &[("PREPARES", word)]).expect("hdd takes no window ahead");
+        let why = "the plan of hdd takes no window ahead of its READY";
+        assert!(unheld.ends_with(why), "{word}: {unheld}");
+    }
+    std::fs::write(path, &sized).unwrap();
     let laid = refusal(&whole, &[("YOUNG_KEYS", "9")]);
     let rule = "KESTRIKE_CELL_YOUNG_KEYS: 9: at most the 8 keys that the workload lays";
     assert_eq!(laid.as_deref(), Some(rule));
@@ -893,6 +934,42 @@ fn a_word_that_the_product_s_plan_refuses_ends_the_check_ahead_of_the_state_dire
     let small = refusal(&whole, &[("ENGINE_BYTES", "4096")]).expect("4096 bytes");
     let names = "KESTRIKE_CELL_ENGINE_BYTES, KESTRIKE_CELL_WORKLOAD: ";
     assert!(small.starts_with(names), "{small}");
+    assert!(!scratch.path().join("state").exists());
+}
+
+/// At these rates the command's arena takes 47 pages and the owner's 60, each by its own plan.
+#[test]
+fn a_share_of_huge_pages_holds_the_owner_s_arena_beside_the_command_s() {
+    let scratch = Scratch::new();
+    let whole = given(
+        &admitted(&scratch),
+        &[
+            ("OWNER", "product"),
+            ("SINCE_TRIM_BYTES", "0"),
+            ("CLASS", "characterization"),
+            ("ADMITTED_SERIAL", "vol0123456789abcdef0"),
+            ("CAPACITY_BYTES", "274877906944"),
+            ("ATTACHED_HOSTS", "1"),
+            ("VOLUME_IOPS", "64000"),
+            ("VOLUME_BYTES_PER_SEC", "4194304000"),
+        ],
+    );
+    let path = whole.get("KESTRIKE_CELL_WORKLOAD").unwrap();
+    let made = std::fs::read_to_string(path).unwrap();
+    let kinded = made.replace("\"kind\":\"made\"", "\"kind\":\"ebs\"");
+    std::fs::write(path, kinded.replace("1048576", "253888")).unwrap();
+    assert_eq!(refusal(&whole, &[]), None, "a run that states no share");
+    let above = |share: u64| {
+        format!(
+            "hugepages: the command's arena and its owners' take 107 pages of 2 MiB, above the share of {share}"
+        )
+    };
+    for share in [47, 60, 106] {
+        let refused = refusal(&whole, &[("HUGEPAGES", &share.to_string())]);
+        assert_eq!(refused, Some(above(share)));
+    }
+    let held = refusal(&whole, &[("HUGEPAGES", "107")]);
+    assert!(held.is_none_or(|why| !why.contains("above the share")));
     assert!(!scratch.path().join("state").exists());
 }
 
@@ -1082,7 +1159,7 @@ const STEPS: [&str; 23] = [
 ];
 
 /// Each reach of a file of the counted command into the product's owner, with its reason.
-const REACHES: [(&str, &str, &str); 43] = [
+const REACHES: [(&str, &str, &str); 42] = [
     (
         "shipped.rs",
         "owner.volume_disk",
@@ -1208,11 +1285,6 @@ const REACHES: [(&str, &str, &str); 43] = [
         "shipped.rs",
         "owner.serving_window",
         "reads the window's start",
-    ),
-    (
-        "shipped.rs",
-        "owner.service_disk",
-        "runs the driver's housekeeping while it owes a statistics page: the product's turn has no such call, so this is work of the reading alone, and each such turn counts as work",
     ),
     ("shipped.rs", "owner.storage", "reads the journal's log"),
     ("shipped.rs", "owner.volume_report", "reads counters"),

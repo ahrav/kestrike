@@ -103,7 +103,8 @@
 //!   once a start whose bring-up returns ([`Custody`]).
 //! - One start per process: a start reserves the process's one environment
 //!   through the environment's own latch ahead of the arena's stage, so a
-//!   start in a process whose latch is set, by an earlier start's
+//!   start that passed the inventory's check, the value check and its
+//!   caller's claim in a process whose latch is set, by an earlier start's
 //!   environment or by a start that holds its reservation at that moment,
 //!   returns [`StartError::Second`] and reaches no stage. The environment's
 //!   stage spends the reservation once its configuration checks pass. A
@@ -134,6 +135,14 @@
 //!   with no role, so this check is what keeps an owner's controller off a
 //!   client's list and out of the probe. A stage that brings its device is
 //!   held to no such rule.
+//! - After the inventory's check and the role's, the coordinator calls
+//!   [`DataplaneConfig::check_values`] before the caller's claim and the
+//!   reservation: a start whose reserve, payload descriptor count or batch
+//!   the check refuses returns [`StartError::Value`] with nothing acquired.
+//!   When the coordinator takes the reservation itself, it calls the check
+//!   before reading the process's latch, so the start returns `Value` in a
+//!   process whose latch is set as well. A caller that already holds the
+//!   reservation handles a second start before invoking the coordinator.
 //! - The start's DMA policy is held to the host's posture ahead of the
 //!   arena. Behind the inventory's check, the caller's claim, the
 //!   reservation, the core's read and the arena configuration's
@@ -199,6 +208,7 @@
 //! process's SPDK and DPDK calls; a test binds a script, so every branch of
 //! the one coordinator runs without native environment state.
 
+use std::ffi::{CStr, CString};
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::net::Ipv4Addr;
@@ -210,17 +220,17 @@ use spdk_sys as sys;
 
 use super::burst::{Burst, BurstError, BurstRefusal, Port, Unproven};
 use super::dataplane::{
-    Claimed, DataplaneError, POOLS, StartupReport, Unstopped, allowed_devices, attach_port, claim,
-    current, owners_devices, start_port, stations, stop_allowed, stop_port,
+    Claimed, DataplaneError, POOLS, StartupReport, Unstopped, allowed_devices, attach_port_in,
+    claim, current, owner_pools, owners_devices, start_port, stations, stop_allowed, stop_port,
 };
-use super::dma::{DmaObserved, DmaPolicy, DmaReport, NativeDma};
+use super::dma::{DmaObserved, DmaPolicy, DmaReport};
 use super::ena::{
     EnaPort, PortError, PortReading, Unclosed, identified, registers_at, unkept, unmarked,
     unported, unreset, unstopped,
 };
 use super::env::{
-    EnvConfig, EnvError, Environment, PciAddress, Reservation, Unfinished, echo, probe_words,
-    probed,
+    EnvConfig, EnvError, Environment, Lcore, PciAddress, Registrations, Reservation, Unfinished,
+    echo, probe_words, probed,
 };
 use super::handoff::Handoff;
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
@@ -232,7 +242,7 @@ use super::registration::{
     Unregistered,
 };
 use super::watchdog::{Supervisor, Watchdog};
-use super::wire::{Station, Wire, WireError, stations_charge};
+use super::wire::{Station, Wire, WireError};
 use crate::bind::{BootMark, HeldStart, Host, Mappings, NodePages, OwnerLock};
 use crate::net::{PacketPool, PacketPoolError};
 use crate::storage::{
@@ -241,9 +251,18 @@ use crate::storage::{
     ValidatedBufferConfig,
 };
 
+mod owner_ports;
+mod port;
+
+pub use owner_ports::{OwnerPorts, PortOf, PortRefused, PortUp, Why};
+#[cfg(test)]
+pub(crate) use owner_ports::{Raised, Shared};
+
 /// What one start is configured with, beside its arguments. The value is
 /// plain: [`BufferConfig::validate`] checks the arena's part, and every other
 /// field reaches the stage that uses it as given.
+/// [`check_values`](Self::check_values) rejects an invalid configuration
+/// value before the first stage begins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DataplaneConfig<'a> {
     /// The arena's pools with their page size and nodes: the packet kinds,
@@ -277,6 +296,41 @@ pub struct DataplaneConfig<'a> {
     pub teardown: Duration,
     /// Each peer's address and base UDP port, in [`PeerId`](crate::net::PeerId) order.
     pub peers: &'a [(Ipv4Addr, u16)],
+}
+
+/// Each variant identifies the field that failed [`DataplaneConfig::check_values`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueError {
+    /// The reserve is at or above the positive count of the arena's packet receive pool, which the view's stage would refuse.
+    Reserve,
+    /// The payload pool is given no descriptor, which its stage would refuse.
+    Descriptors,
+    /// The batch is zero, which the burst's stage would refuse.
+    Batch,
+}
+
+impl DataplaneConfig<'_> {
+    /// The view requires `reserve` below the count of the arena's `PacketReceive` pool, the payload pool requires `descriptors > 0`, and the burst stage requires `batch > 0`.
+    /// When the first `PacketReceive` pool has count zero or the arena has no `PacketReceive` pool, `check_values` proceeds to `descriptors` regardless of `reserve`.
+    ///
+    /// # Errors
+    ///
+    /// If multiple fields fail, `check_values` reports the first in this order: `reserve`, `descriptors`, `batch`.
+    pub fn check_values(&self) -> Result<(), ValueError> {
+        let mut pools = self.arena.pools.iter();
+        let receive = pools.find(|pool| pool.kind == PoolKind::PacketReceive);
+        let receive = receive.map_or(0, |pool| pool.count);
+        if receive != 0 && self.reserve >= receive {
+            return Err(ValueError::Reserve);
+        }
+        if self.descriptors == 0 {
+            return Err(ValueError::Descriptors);
+        }
+        if self.batch == 0 {
+            return Err(ValueError::Batch);
+        }
+        Ok(())
+    }
 }
 
 /// An acquisition stage, in the order a start runs them.
@@ -366,6 +420,13 @@ pub enum StartError<E> {
     /// The caller's stage refused its claim of its device, as where the PCI pair at the recorded address is not
     /// the recorded one; no stage ran, this start reserved nothing and the environment was given no address.
     CallerClaim(E),
+    /// A value [`DataplaneConfig::check_values`] refuses: a reserve at or above the positive count of the arena's
+    /// receive pool, zero payload
+    /// descriptors or a batch of zero. The check runs behind the inventory's and the role's and ahead of the caller's
+    /// claim; no stage ran. On value failure, the start returns before reading the process's reservation and drops any
+    /// caller-supplied reservation unspent. A corrected retry returns [`Second`](Self::Second) if another start
+    /// holds or has spent the process's reservation.
+    Value(ValueError),
     /// Another start of the process holds or spent its one environment; no stage ran.
     Second,
     /// The calling thread's core is unreadable; no stage ran.
@@ -453,17 +514,18 @@ pub enum StartError<E> {
 }
 
 impl<E> StartError<E> {
-    /// The stage the error belongs to: `None` for a stale inventory, an
-    /// inventory the caller's role refuses, a
-    /// refused claim of the caller's stage, a second start, an unreadable
-    /// core and a DMA policy that admits no address mode, which belong to
-    /// none. An invalid arena configuration belongs to the arena's stage,
-    /// though it is refused ahead of that stage's call.
+    /// `stage()` returns `None` for a stale inventory, an inventory the
+    /// caller's role refuses, a refused value, a refused claim of the
+    /// caller's stage, a second start, an unreadable core, or a DMA policy
+    /// that admits no address mode. An
+    /// invalid arena configuration belongs to the arena's stage, though it
+    /// is refused ahead of that stage's call.
     /// `stage()` returns `None` for [`StartError::BootMark`] because boot-mark refusal precedes the arena stage.
     pub fn stage(&self) -> Option<Stage> {
         Some(match self {
             Self::Inventory(_)
             | Self::Role(_)
+            | Self::Value(_)
             | Self::CallerClaim(_)
             | Self::Second
             | Self::Core
@@ -580,7 +642,7 @@ pub struct Held<E> {
 /// A release that ran to its end: its stages, in order, the arena's unmap
 /// last where an arena was mapped. Empty for a start that acquired nothing:
 /// a stale inventory, an inventory the caller's role refuses, a refused
-/// claim of the caller's stage, a second
+/// value, a refused claim of the caller's stage, a second
 /// start, an unreadable core, an invalid configuration, a DMA policy that
 /// admits no address mode, and an arena stage that failed with its rollback
 /// complete.
@@ -641,6 +703,8 @@ pub trait CallerStage<P: Platform> {
     /// The default claims nothing. A stage that claims nothing leaves the inventory's addresses on the
     /// environment's list as they are: a client's stage attaches no controller, and a stage that attaches one
     /// without this claim has its address given to the environment with no look at its pair ahead of it.
+    /// The coordinator calls `claim` after the inventory check and [`DataplaneConfig::check_values`] and before
+    /// the first acquisition.
     /// A start can end behind a claim that succeeded with neither the stage's stop nor its detach called: each
     /// refusal between the claim and the stage's attach returns with the claim as the stage holds it, so a
     /// stage that is given to a later start reuses what it claimed or drops it first.
@@ -824,6 +888,9 @@ pub(crate) trait Stages<P: Platform> {
     fn reserve(&mut self) -> Option<Reservation<'static>>;
     /// The calling thread's core, which owns the environment.
     fn core(&mut self) -> Option<u32>;
+    fn lcore<'e>(&mut self, shared: &'e Registrations) -> Result<Option<Lcore<'e>>, i32> {
+        shared.lcore().map(Some)
+    }
     /// The host's posture as it reads ahead of the environment: whether the
     /// kernel's IOMMU class lists a guest IOMMU unit, and whether VFIO runs
     /// in no-IOMMU mode, each `None` where unreadable, through the readers
@@ -854,7 +921,7 @@ pub(crate) trait Stages<P: Platform> {
     ) -> Result<ArenaRegistration<'a>, RegistrationError>;
     fn attach_port<'e>(
         &mut self,
-        env: &'e Environment,
+        environment: (&'e Registrations, &str),
         registration: &mut ArenaRegistration<'_>,
         mappings: &Mappings,
         receive: u32,
@@ -889,7 +956,7 @@ pub(crate) trait Stages<P: Platform> {
     ) -> Result<PacketMempool<'a>, MempoolError>;
     fn receive_pool<'a>(
         &mut self,
-        view: &'a PacketPool<'a>,
+        view: &PacketPool<'a>,
         registration: &ArenaRegistration<'a>,
         device: &DeviceLease,
         budget: &mut EngineBudget,
@@ -1131,9 +1198,26 @@ pub(crate) struct Native {
     custody: Custody,
     /// When `held` is `Some`, the arena maps its file in the start's directory and the native environment takes that directory as its hugepage directory.
     held: Option<Arc<HeldStart>>,
+    pools: Option<[CString; 3]>,
+    observed: Option<DmaObserved>,
 }
 
 impl Native {
+    pub(crate) fn of_owner(owner: u8) -> Self {
+        Self {
+            pools: Some(owner_pools(owner)),
+            ..Self::default()
+        }
+    }
+
+    fn name(&self, at: usize) -> &CStr {
+        self.pools.as_ref().map_or(POOLS[at], |pools| &pools[at])
+    }
+
+    fn posture(&self) -> DmaObserved {
+        self.observed.unwrap_or_else(DmaObserved::of_host)
+    }
+
     /// The native calls for a start that writes the environment's native
     /// log itself: its environment stage echoes none of that
     /// log, so the start's own rule for its lines decides where it stands. The
@@ -1199,7 +1283,7 @@ impl<P: Platform> Stages<P> for Native {
     }
 
     fn observed(&mut self) -> DmaObserved {
-        DmaObserved::read(&NativeDma)
+        self.posture()
     }
 
     fn arena(
@@ -1240,7 +1324,7 @@ impl<P: Platform> Stages<P> for Native {
 
     fn attach_port<'e>(
         &mut self,
-        env: &'e Environment,
+        (shared, probe): (&'e Registrations, &str),
         registration: &mut ArenaRegistration<'_>,
         mappings: &Mappings,
         receive: u32,
@@ -1248,8 +1332,9 @@ impl<P: Platform> Stages<P> for Native {
         read: &mut PortReading,
     ) -> Result<EnaPort<'e>, DataplaneError> {
         let host = Host::system();
-        let port = attach_port(
-            env,
+        let port = attach_port_in(
+            shared,
+            probe,
             registration,
             &host,
             mappings,
@@ -1296,7 +1381,7 @@ impl<P: Platform> Stages<P> for Native {
         device: &DeviceLease,
         budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError> {
-        PacketMempool::header(arena, registration, device, POOLS[0], budget)
+        PacketMempool::header(arena, registration, device, self.name(0), budget)
     }
 
     fn payload_pool<'a>(
@@ -1307,17 +1392,18 @@ impl<P: Platform> Stages<P> for Native {
         descriptors: u32,
         budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError> {
-        PacketMempool::payload(arena, registration, device, POOLS[1], descriptors, budget)
+        let name = self.name(1);
+        PacketMempool::payload(arena, registration, device, name, descriptors, budget)
     }
 
     fn receive_pool<'a>(
         &mut self,
-        view: &'a PacketPool<'a>,
+        view: &PacketPool<'a>,
         registration: &ArenaRegistration<'a>,
         device: &DeviceLease,
         budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError> {
-        PacketMempool::receive(view, registration, device, POOLS[2], budget)
+        PacketMempool::receive(view, registration, device, self.name(2), budget)
     }
 
     fn start_port(
@@ -1372,7 +1458,7 @@ impl<P: Platform> Stages<P> for Native {
     fn stop_allowed(&mut self, env: &Environment, mappings: &Mappings) -> Result<(), Unstopped> {
         let port = |bdf: &str| EnaPort::read(env, bdf);
         let host = Host::system();
-        let framed = DmaObserved::read(&NativeDma).frames() != Some(false);
+        let framed = self.posture().frames() != Some(false);
         let files = self.held.is_some();
         let probed = |bdf: &str| framed && probed(env.probe_log(), bdf);
         let stopped = stop_allowed(&host, mappings, port, Command::open, registers_at, probed);
@@ -1516,12 +1602,18 @@ impl<P: Platform> Stages<P> for Native {
 /// [`StartError::Inventory`] before anything else; a start whose `caller`
 /// brings no device beside the port, over an inventory that records a
 /// storage controller or no network interface, returns
-/// [`StartError::Role`] behind that check; a caller's stage whose
+/// [`StartError::Role`] behind that check; a start whose reserve,
+/// payload descriptor count or batch
+/// [`DataplaneConfig::check_values`] refuses returns
+/// [`StartError::Value`] behind both, with the caller's claim not
+/// asked; a caller's stage whose
 /// claim of its device refuses returns [`StartError::CallerClaim`] behind
 /// those checks and before any stage, so the environment is given no address;
 /// and a second start in
 /// the process, one that overlaps a start still under way included, returns
-/// [`StartError::Second`] before any stage. A start whose DMA policy admits
+/// [`StartError::Second`] behind the inventory's check, the role's, the
+/// value check and the caller's claim, and before any stage. A start whose
+/// DMA policy admits
 /// no address mode on the host's posture returns [`StartError::Dma`] behind
 /// those checks and before any stage, with its reservation of the process's
 /// one environment given back, so a later start in the process is no second
@@ -1592,6 +1684,7 @@ impl<P: Platform> Stages<P> for Native {
 )]
 pub fn bring_up<P, C, B, R>(
     config: &DataplaneConfig<'_>,
+    observed: DmaObserved,
     mappings: &Mappings,
     mark: MarkKeeper<'_>,
     held: Option<Arc<HeldStart>>,
@@ -1605,9 +1698,9 @@ pub fn bring_up<P, C, B, R>(
 where
     P: Platform,
     C: CallerStage<P>,
-    B: for<'b, 'e> FnOnce(Dataplane<'b, 'e, P>, &mut C) -> (Returned<'b, 'e>, R),
+    B: for<'b, 'e> FnOnce(Dataplane<'b, 'e, P>, &'b mut C) -> (Returned<'b, 'e>, R),
 {
-    if config.dma.allow_no_iommu && held.is_none() {
+    if observed.listed(config.dma) && held.is_none() {
         return Ended {
             body: Err(StartError::Unheld),
             release: Ok(ReleaseReport::default()),
@@ -1616,6 +1709,7 @@ where
     run(
         &mut Native {
             held,
+            observed: Some(observed),
             ..Native::default()
         },
         config,
@@ -1681,7 +1775,8 @@ pub fn short_pool<R, E>(
 /// answers a second start ahead of what it builds for itself; the
 /// bring-up then uses that reservation and takes none of its own. A
 /// reservation handed over is given back where the start ends ahead of its
-/// use: at a stale inventory, at the role's refusal or at a refused claim.
+/// use: at a stale inventory, at the role's refusal, at a refused value or
+/// at a refused claim.
 ///
 /// With [`MarkKeeper::Start`], `run` uses `mark` to write the boot mark before the arena stage maps device memory. With `None`, the caller manages the boot mark.
 ///
@@ -1712,7 +1807,7 @@ where
     P: Platform,
     S: Stages<P>,
     C: CallerStage<P>,
-    B: for<'b, 'e> FnOnce(Dataplane<'b, 'e, P>, &mut C) -> (Returned<'b, 'e>, R),
+    B: for<'b, 'e> FnOnce(Dataplane<'b, 'e, P>, &'b mut C) -> (Returned<'b, 'e>, R),
 {
     let unstarted = |error| Ended {
         body: Err(error),
@@ -1726,6 +1821,10 @@ where
         && let Err(lines) = client_inventory(mappings)
     {
         return unstarted(StartError::Role(lines));
+    }
+    // On value failure, this start drops any caller-supplied reservation unspent and returns before the caller's claim, the reservation read, and the first stage. A corrected retry returns `Second` if another start holds or has spent the process's reservation.
+    if let Err(error) = config.check_values() {
+        return unstarted(StartError::Value(error));
     }
     // The caller's claim stands ahead of the reservation, the arena and the environment, whose initialization is
     // given the inventory's addresses. What that initialization does to an allowed NVMe function is the pinned
@@ -1815,7 +1914,7 @@ where
         mappings,
         supervisor,
         lines,
-        contained: observed.frames() == Some(false),
+        contained: observed.contained(),
         ran: Vec::new(),
         platform: PhantomData,
     };
@@ -2030,7 +2129,7 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
     where
         's: 'e,
         C: CallerStage<P>,
-        B: for<'b> FnOnce(Dataplane<'b, 'e, P>, &mut C) -> (Returned<'b, 'e>, R),
+        B: for<'b> FnOnce(Dataplane<'b, 'e, P>, &'b mut C) -> (Returned<'b, 'e>, R),
     {
         let config = self.config;
         let mut registration = match self.stages.register(env, arena, config.dma) {
@@ -2046,20 +2145,18 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
             return (Err(StartError::CallerAttach(error)), release.map(Some));
         }
         caller.completed(Stage::CallerAttach);
-        let supervisor = Arc::clone(&self.supervisor);
         let mappings = self.mappings;
         // SHOWN CONTROL: read again ahead of the attach, by the reading the attach itself makes first, and then by the attach, whose own reading is recorded whatever the attach answers: an attach that reads its port and then refuses at a later step leaves what its reading shows. A reading the attach did not make stands as one that failed, and changes nothing.
         self.stages.shown(env);
-        let mut own = PortReading::Failed;
-        let attached = self.stages.attach_port(
-            env,
+        let attached = port::attached(
+            self.stages,
+            (env.registrations(), env.probe_log()),
             &mut registration,
             mappings,
             config.receive,
-            supervisor,
-            &mut own,
+            &self.supervisor,
+            self.lines,
         );
-        self.stages.attached(own);
         let mut port = match attached {
             Ok(port) => port,
             Err(error) => {
@@ -2068,95 +2165,57 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
                 return (Err(StartError::PortAttach(error)), release.map(Some));
             }
         };
-        // The port gets this bring-up's writer behind its attach and ahead of the port's own start, so each recovery it runs replays to that writer.
-        if let Some(lines) = self.lines {
-            port.replay_to(lines);
-        }
-        port.contained(self.contained);
         caller.completed(Stage::PortAttach);
         // The device the port's attach leased, kept here because a body may take the port's proof and its lease with it.
         let leased = port.device_lease().map(DeviceLease::device);
-        let (mut header, mut payload, mut receive) = (None, None, None);
-        let peers;
+        let mut pools = [None, None, None];
         let stages = &mut *self.stages;
         let started = 'up: {
             stage!('up, caller, Map, stages.map(&mut registration));
             stage!('up, caller, Verify, stages.verify(&mut registration));
             stage!('up, caller, CallerCheck, caller.check(&registration, arena));
-            let made = stages.view(arena, config.reserve);
-            let view = &*view.insert(stage!('up, caller, View, made));
-            // An attached port holds its lease until its stop proof is taken.
-            let Some(device) = port.device_lease() else {
-                break 'up Err(StartError::HeaderPool(MempoolError::Device));
-            };
-            let pool = stages.header_pool(arena, &registration, device, budget);
-            let header = &*header.insert(stage!('up, caller, HeaderPool, pool));
-            let pool =
-                stages.payload_pool(arena, &registration, device, config.descriptors, budget);
-            let payload = &*payload.insert(stage!('up, caller, PayloadPool, pool));
-            let pool = stages.receive_pool(view, &registration, device, budget);
-            let receive = &*receive.insert(stage!('up, caller, ReceivePool, pool));
-            let start = stages.start_port(&mut port, receive, &registration, mappings);
-            let startup = stage!('up, caller, PortStart, start);
-            let (local, table) = stage!(
-                'up,
-                caller,
-                Stations,
-                stages.stations(mappings, config.port, config.peers)
+            let mut told = |stage| caller.completed(stage);
+            let rigged = port::rigged(
+                stages,
+                config,
+                mappings,
+                arena,
+                &registration,
+                &mut port,
+                budget,
+                &mut told,
             );
-            // The wire stage commits the staged budget only after the wire's construction and the charge for the boxed table's byte size both succeed.
-            peers = table.into_boxed_slice();
-            let mut staged = *budget;
-            let wire = stages.wire(local, &peers, &mut staged).and_then(|wire| {
-                let table = stations_charge(peers.len());
-                staged.charge(table).map_err(WireError::Budget)?;
-                Ok(wire)
-            });
-            let wire = match wire {
-                Ok(wire) => wire,
-                Err(error) => {
-                    drop(peers);
-                    break 'up Err(StartError::Wire(error));
-                }
-            };
-            *budget = staged;
-            caller.completed(Stage::Wire);
-            Ok((view, [header, payload, receive], wire, startup))
+            rigged.map_err(|unrigged| {
+                (*view, pools) = (unrigged.view, unrigged.pools);
+                unrigged.error
+            })
         };
         // Every outcome behind the port's attach hands the port to the one release.
         let (outcome, port) = match started {
             Err(error) => (Err(error), port),
-            Ok((view, pools, wire, startup)) => {
-                let watch = RecoveryWatch::new(config.recovery, Arc::clone(&self.supervisor));
-                let batch = config.batch;
-                match stages.burst(port, wire, pools, &registration, watch, batch, budget) {
-                    Err(BurstRefusal { error, port, .. }) => (Err(StartError::Burst(error)), port),
-                    Ok(burst) => {
-                        caller.completed(Stage::Burst);
-                        let dataplane = Dataplane {
-                            transport: burst,
-                            view,
-                            arena,
-                            registration: &registration,
-                            pools,
-                            startup,
-                            budget,
-                        };
-                        let (returned, value) = body(dataplane, caller);
-                        let port = match returned {
-                            Returned::Transport(burst) => {
-                                let port = self.stages.port_back(burst);
-                                self.ran.push(ReleaseStage::PortBack);
-                                port
-                            }
-                            Returned::Port(port) => port,
-                        };
-                        (Ok(value), port)
-                    }
-                }
+            Ok(rig) => {
+                let over = port::Over {
+                    arena,
+                    registration: &registration,
+                    budget,
+                };
+                let (outcome, port) = port::lent(
+                    self.stages,
+                    config,
+                    &self.supervisor,
+                    &rig,
+                    port,
+                    over,
+                    &mut self.ran,
+                    caller,
+                    C::completed,
+                    body,
+                );
+                let (made, laid) = rig.into_parts();
+                (*view, pools) = (Some(made), laid);
+                (outcome, port)
             }
         };
-        let pools = [receive, header, payload];
         let port = Some((port, leased));
         let release = self.descend(env, caller, registration, true, port, pools);
         (outcome, release.map(Some))
@@ -2215,37 +2274,9 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
                 None
             }
             Some((mut port, _)) => {
-                // A stopped port gives the proof it holds: a repeated stop writes the function's configuration again, and a failed write would lose the proven stop. A stopped port that holds no proof, as where the body took it, is not stopped again either: the release holds here, with no proof to release the pools and the registration behind.
-                let mut stopped = match port.stop_proof() {
-                    Some(proof) => proof,
-                    None if port.is_stopped() => {
-                        return Err((ReleaseStage::PortStop, Cause::Unproven));
-                    }
-                    None => self
-                        .stages
-                        .stop_port(&mut port)
-                        .map_err(|Unproven| (ReleaseStage::PortStop, Cause::Unproven))?,
-                };
-                self.ran.push(ReleaseStage::PortStop);
-                let stages = [
-                    ReleaseStage::ReceivePool,
-                    ReleaseStage::HeaderPool,
-                    ReleaseStage::PayloadPool,
-                ];
-                for (stage, pool) in stages.into_iter().zip(pools) {
-                    let Some(pool) = pool else { continue };
-                    stopped = self
-                        .stages
-                        .release_pool(pool, stopped)
-                        .map_err(|(pool, _)| {
-                            let cause = Cause::Pool {
-                                report: pool.report(),
-                                outstanding: pool.ops().outstanding(),
-                            };
-                            (stage, cause)
-                        })?;
-                    self.ran.push(stage);
-                }
+                let stopped = port::stopped(self.stages, &mut port, &mut self.ran)?;
+                let (stopped, given) = port::given_back(self.stages, pools, stopped, &mut self.ran);
+                given?;
                 registration
                     .device_stopped(stopped)
                     .map_err(|error| (ReleaseStage::Undo, Cause::Registration(error)))?;

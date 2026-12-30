@@ -102,6 +102,8 @@ pub(crate) const RESIDENCY_CHUNK_PAGES: usize = 1024;
 pub enum InitPhase {
     Map,
     PagePolicy,
+    /// The advice that excludes the buffer arena's mapping from a fork.
+    ForkExclusion,
     Placement,
     Protect,
     Populate,
@@ -406,6 +408,7 @@ impl<P: Platform> Transaction<P> {
                     next_serial: NextFillSerial::new(),
                     cursor: AtomicUsize::new(0),
                     top: AtomicUsize::new(0),
+                    free: AtomicUsize::new(0),
                 });
                 table.custody.init(&self.root, |_| FillCustody {
                     record: AtomicUsize::new(NO_RECORD),
@@ -737,7 +740,7 @@ pub(crate) fn initialize<P: Platform>(
         read_ahead: config.volume().read_ahead,
         metadata_commands: config.volume().metadata_commands,
         write_join: config.volume().write_join,
-        write_cut: config.volume().write_cut,
+        pages_out: config.volume().pages_out,
         hold_full: config.volume().hold_full,
         metadata_retries: config.volume().metadata_retries,
         recovery: config.volume().recovery,
@@ -751,6 +754,7 @@ pub(crate) fn initialize<P: Platform>(
         close: super::closing::CloseCursor::start(),
         maintain: super::maintain::MaintainCursor::start(),
         rest: Default::default(),
+        unlent: Default::default(),
         returns: super::recovery::ReturnWords::default(),
         left: std::sync::Mutex::default(),
         finalize: super::finalize::FinalizeCursor::start(),

@@ -151,7 +151,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/sim.rs",
-   "sha256": "559e149f5140265887b5fc77dd462598eaaff307488b9d1466bce5cbbf78ee8e"
+   "sha256": "c9ad30dc7629fbd5522e1705630799d29ed5106573151e45237352966d6bf2d7"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md",
@@ -179,7 +179,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/units.rs",
-   "sha256": "46d00290e7188892fbe4adb35699031161f8a7506455d8e1aa6c137d7d6782e4"
+   "sha256": "70039e317d2a339753e2d281c8e9c85e7b6c7e0a69b3cae4f1953cfabba39e17"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/warmed.patch",

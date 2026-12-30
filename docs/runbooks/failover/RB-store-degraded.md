@@ -3,9 +3,9 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 83 |
+| Revision | 89 |
 | Status | DRAFT |
-| Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
+| Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would write a store record, delete or reset a watermark, start the reconciler over a watermark older than its last raise, start a host owner's client over a watermark log that was deleted, reset or replaced by an older copy, or bind `{store_table}` to another table while a process that opened it runs. |
@@ -13,14 +13,18 @@
 | Decision authority | `{oncall}` for the outage and for step H1; `{oncall}` and `{escalation_store}` for the restore; `{oncall}` and `{approver}` for steps R2 and W1; `{oncall}` for step L1, and `{oncall}` and `{escalation_store}` for step L2. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step R2, the stop of every owner and standby process that opened the table name, `TBD - BLOCKS EXECUTION`); IRREVERSIBLE, TWO-PERSON-REQUIRED (step W1, a watermark restore, `TBD - BLOCKS EXECUTION`); READ-ONLY for the outage; REVERSIBLE for the reconciler stop; the effect of step L2, the repair of a host's watermark log, reads `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes. |
-| Verification | Outage: `entries.invalidations` falls back below its limit, and `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` stop rising on every owner; `complete.store` reads true in `status.json`. The gauge counts the held INVALIDATEs and the acknowledged ones whose INVALIDATED waits for room in its asker's reply ring, so a gauge at its limit beside store counters that stand still can be answers that wait for ring space, and is then no store outage. Restore: every reconciler unit of step R1 stays stopped, or step R3's statement reads not shown closed and names the unit that could not be shown stopped; the escalation is acknowledged with step R3's statement, closed or not shown closed. An outage path that ends at an escalation or at an act marked `TBD - BLOCKS EXECUTION`: the documents and the unit's state read as before, and the escalation is acknowledged. A host owner's failed watermark log (steps L1 and L2): the entry reads `entries.watermark` `log`, and the shard record reads as step L1 read it, or, where step L1 could not read or decode it, the lines its read printed are recorded with the tenure marked not read; or the entry reads `clear` on a later report, and that entry's `entries.tenure` and the shard record's `ver` at that read, or the lines its read printed where the record is not read or decoded, are recorded with the escalation; or a later report holds no entry for the volume, and the last report that held it and the shard record's `ver` at that read, or the lines its read printed where the record is not read or decoded, are recorded with the escalation; or a later report's entry for the volume is a held restart's diagnostic entry (`entries.phase` held, `entries.ended` `held`), whose `entries.watermark` is unavailable: the watermark is unread, which shows no repair of the log, and that entry's `entries.recovery.check`, `entries.recovery.store` and `entries.tenure`, the last report that read `log` and the shard record's `ver` at that read, or the lines its read printed where the record is not read or decoded, are recorded with the escalation. A rerun's session comes from its own acknowledged write (`Rerun` in `host/exit.rs`), so under `clear` the record can read otherwise than step L1 first read it, and under a held entry whose `entries.recovery.store` reads `log` at check `bump` the store can hold that bump, so the record can stand one attempt above step L1's reading; neither is a failed verification. On each branch the escalation is acknowledged. |
+| Verification | Outage: `entries.invalidations` falls back below its limit, and `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` stop rising on every owner; `complete.store` reads true in `status.json`. The gauge counts the held INVALIDATEs and the acknowledged ones whose INVALIDATED waits for room in its asker's reply ring, so a gauge at its limit beside store counters that stand still can be answers that wait for ring space, and is then no store outage. Restore: where a `withdrawn-regression` page opened step R3 without step R1, step R3's statement reads not shown closed; otherwise every reconciler unit of step R1 stays stopped, or step R3's statement reads not shown closed and names the unit that could not be shown stopped; the escalation is acknowledged with step R3's statement, closed or not shown closed. An outage path that ends at an escalation or at an act marked `TBD - BLOCKS EXECUTION`: the documents and the unit's state read as before, and the escalation is acknowledged. A host owner's failed watermark log (steps L1 and L2): the entry reads `entries.watermark` `log`, and the shard record reads as step L1 read it, or, where step L1 could not read or decode it, the lines its read printed are recorded with the tenure marked not read; or the entry reads `clear` on a later report, and that entry's `entries.tenure` and the shard record's `ver` at that read, or the lines its read printed where the record is not read or decoded, are recorded with the escalation; or a later report holds no entry for the volume, and the last report that held it and the shard record's `ver` at that read, or the lines its read printed where the record is not read or decoded, are recorded with the escalation; or a later report's entry for the volume is a held restart's diagnostic entry (`entries.phase` held, `entries.ended` `held`), whose `entries.watermark` is unavailable: the watermark is unread, which shows no repair of the log, and that entry's `entries.recovery.check`, `entries.recovery.store` and `entries.tenure`, the last report that read `log` and the shard record's `ver` at that read, or the lines its read printed where the record is not read or decoded, are recorded with the escalation. A rerun's session comes from its own acknowledged write (`Rerun` in `host/exit.rs`), so under `clear` the record can read otherwise than step L1 first read it, and under a held entry whose `entries.recovery.store` reads `log` at check `bump` the store can hold that bump, so the record can stand one attempt above step L1's reading; neither is a failed verification. On each branch the escalation is acknowledged. |
 | Escalation | `{escalation_store}`; `{escalation_owner}` for an outage that outlasts `{store_wait}` (step 2), for a gauge that stays at its limit beside store counters that stand still (step 3), for a restore (steps R2 and R3), for a host clock that reads wrong (step H1), for a lookup that the unit's task limit or its busy helpers refused (step 1), for a start line whose host is another than `dynamodb.{region}.amazonaws.com` (step 1), and for a denial, an expired token, a refused signature or a failed credential read of the role the service signs as (step 1), and for one owner whose `entries.store.refused` or `entries.store.unavailable` rises while the reconciler reads the store and the provider's check passes (steps 1 and 3); `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (steps 1 and H1). |
-| Entry points | `store-unknown-rate`, `store-refused-rate`, `store-unavailable-rate`, `store-unknown-rate-reconciler`, `mutation-backlog-full` (ticket, this slug); `store-unread` for a failed read, `warm-up-unended` with the source `store` and `publication-stuck` with a rising store counter (ticket, each through its guide: the store guide `RB-route-store`, the control-plane guide `RB-route-control-plane` and the recovery guide `RB-route-recovery`); `replacement-refused` whose entry reads `entries.store.unknown` and `entries.store.refused` together at its `entries.captures.abandoned` or above it (page, through step P1 of the recovery guide `RB-route-recovery`); `shard-unserved` for an owner whose entry reads `entries.withheld` true (page, through step 2 of [RB-shard-unserved](RB-shard-unserved.md#step-2-open-the-runbook-of-the-cause)); a store restore planned or detected (`store-instance-change`, `store-instance-change-reconciler`, `store-regression`, `store-regression-reconciler`, read in the store guide `RB-route-store`); the line of a failed open of the store table at a start of the reconciler, which step 3 of RB-control-plane sends to step 1 (behind `status-absent`). A host owner's failed watermark log: `store-regression` with `entries.watermark` `log` (page, through the store guide). `shard-recovering` for a serving entry refused `admission` whose `entries.store.unavailable` rose (ticket, through [RB-blocker](RB-blocker.md#a-shard-that-stays-recovering)). `serving-window-closed` whose entry reads `entries.refusal` `admission` with an age of null (ticket, through the device guide `RB-route-device`). `hold-store` for a restart held on a store error of the class `unavailable` (page, through step S1 of [RB-blocker](RB-blocker.md#step-s1-check-the-store)). |
+| Entry points | `store-unknown-rate`, `store-refused-rate`, `store-unavailable-rate`, `store-unknown-rate-reconciler`, `mutation-backlog-full` (ticket, this slug); `store-unread` for a failed read, `warm-up-unended` with the source `store` and `publication-stuck` with a rising store counter (ticket, each through its guide: the store guide `RB-route-store`, the control-plane guide `RB-route-control-plane` and the recovery guide `RB-route-recovery`); `replacement-refused` whose entry reads `entries.store.unknown` and `entries.store.refused` together at its `entries.captures.abandoned` or above it (page, through step P1 of the recovery guide `RB-route-recovery`); `shard-unserved` for an owner whose entry reads `entries.withheld` true (page, through step 2 of [RB-shard-unserved](RB-shard-unserved.md#step-2-open-the-runbook-of-the-cause)); a store restore planned or detected (`store-instance-change`, `store-instance-change-reconciler`, `store-regression`, `store-regression-reconciler`, `withdrawn-regression`, read in the store guide `RB-route-store`); the line of a failed open of the store table at a start of the reconciler, which step 3 of RB-control-plane sends to step 1 (behind `status-absent`). A host owner's failed watermark log: `store-regression` with `entries.watermark` `log` (page, through the store guide). `shard-recovering` for a serving entry refused `admission` whose `entries.store.unavailable` rose (ticket, through [RB-blocker](RB-blocker.md#a-shard-that-stays-recovering)). `serving-window-closed` whose entry reads `entries.refusal` `admission` with an age of null (ticket, through the device guide `RB-route-device`). `hold-store` for a restart held on a store error of the class `unavailable` (page, through step S1 of [RB-blocker](RB-blocker.md#step-s1-check-the-store)). |
 | Evidence | Report entries and `status.json` documents across the outage, the unit's exit status, in `{evidence_store}`; for a host owner's failed watermark log, the entry's fields, the shard record's decode with its `ver`, or the lines its read printed where it could not be read or decoded (step L1), and the escalation record (step L2). |
 
 ## What the code does during an outage
 
-- Each store call has one deadline (1 s for DynamoDB, `crates/kestrike-aws/src/config.rs`) and makes no retry.
+- Each store call has one deadline (1 s for DynamoDB, `crates/kestrike-aws/src/config.rs`; for an owner the
+  `store_deadline_us` of its file where that is shorter) and makes no retry. A lower `store_deadline_us` ends more
+  calls of a slow store: at 0.6 s a call, a file of 500,000 microseconds loses every read and leaves every write
+  of unknown outcome, and one of 833,333 none. A serving tenure stands through that (a simulated one of single reach
+  through 60 s of it), and each start whose bump falls there pages `unknown-recovery-write`.
   The reconciler's tick sends a lost read once more, for at most 16 reads
   ([Store reads](../../agents/reconciler.md#store-reads)).
   A failed read returns `Unavailable`; a write that times out with a request byte possibly written is
@@ -100,7 +104,9 @@
   whose key and interval match no pair still held, is answered when the owner takes its frame, with no page write
   and no held pair (`Owner::hold_invalidation` in `net/owner.rs`). The owner reads that from the page value of
   its last acknowledged write, so it answers such a frame in a store outage as well, while a later write of the
-  page has no outcome. A full ring refuses
+  page has no outcome. Where the key is cached and the tenure's journal has not opened yet, the owner holds such
+  a frame instead: it removes the object once the journal opens, then writes the page and answers. A full ring
+  refuses
   the INVALIDATED and counts no drop (`queue_invalidated` in `net/serve.rs`), and the owner keeps the answer of an
   asker whose session is still its peer's active one: it offers the answer again on every turn, until the ring
   takes it or the asker's session ends (`Owner::cover_answers` and `offer_kept` in `net/owner.rs`). The kept answers
@@ -164,9 +170,9 @@
   first rule ([the order of a purge](../../agents/hosted-client.md#a-store-that-goes-back)).
 - **A table that throttles single writes: the owner sends the same write again before it takes the outcome for
   unknown.** It always did for a coverage page. For the shard record it does so inside the first request's deadline
-  (AGAIN-BEHIND-THROTTLE in `storage/store/client.rs`): a restart's bump and its closing write up to eight times
+  (`Client::again` in `storage/store/client.rs`): a restart's bump and its closing write up to eight times
   more, behind pauses of 1 ms to 100 ms, and a tenure's opening writes, its journal step and its checkpoint writes up
-  to three times more, behind pauses of a thirty-second to an eighth of the view period. In another session's simulated runs 0 of
+  to six times more, behind pauses of 10 ms at the most, then of twice the last, to an eighth of the view period. In another session's simulated runs 0 of
   30 restarts ended `held` where the store refused 22 and 33 in 100 of those writes. A restart still ends `held`
   where each of them was throttled, or where a later one got no answer. The page is
   `unknown-recovery-write`, and the owner's entry reads `entries.phase` `held`, `entries.recovery.store`
@@ -178,7 +184,7 @@
   can take the shard over meanwhile ([a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host)).
   An owner that serves beside such a table answers its GETs. In those runs it refused none of 330 PUTs a second at
   22 to 39 in 100, and at 735 PUTs a second at most 3 in 1,000. The caller sends a refused PUT again. A throttled
-  write of a tenure holds the owner's store lane in pauses for up to 7/32 of the view period, so its next view of the
+  write of a tenure holds the owner's store lane in pauses for up to 3/8 of the view period, so its next view of the
   record can come that much later.
 - Ownership writes wait: a restart bump that fails holds, a record read that fails ends the process
   `Rerun::Records`, and the next incarnation runs once the supervisor reruns it (`host/exit.rs`). Behind an outage that holds a third or later such start more than one restart grace behind the first, the shards of a host whose owner process kept restarting can move to their standbys once the store answers again: that is the host health rule and no second fault, and the new owner's entry at the record's tenure shows it by `entries.recovery.kind` `takeover` ([RB-activation step 1](RB-activation.md#step-1-the-supervisor-backs-off-and-keeps-retrying)). A bump whose
@@ -469,8 +475,8 @@
   answered when the owner takes its frame, with no page write, while the page value that the tenure's
   acknowledged write committed still blocks its entry: its coverage write, or the fence write by which it took
   the page over, so a successor answers the resend of a pair that its predecessor committed; behind a re-read
-  of that page the resend is held as a new pair, under the same limit, which
-  a page write acknowledges. The resend's bound is this
+  of that page, or where the key is cached and the tenure's journal has not opened yet, the resend is held as a
+  new pair, under the same limit, which a page write acknowledges. The resend's bound is this
   step's `{store_wait}`: counted from the Precondition (the store answering again), on the operator's clock at
   each report read, and not restarted by a resend; behind it, the Deviation's escalation stands. An INVALIDATE
   succeeds only on an acknowledged page write, the tenure's coverage write or its fence write. Read `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` across reports
@@ -643,7 +649,10 @@ them.
 ### Step R1: Stop the reconciler before the restore
 
 - **Effect:** REVERSIBLE
-- **Precondition:** a restore is planned, or step 1 found a withdrawn client.
+- **Precondition:** a restore is planned, or a read shows, as in step 1, that a client whose configuration names
+  `{store_table}` withdrew under `Regression`, `Checkpoint` or `Namespace`. A client that withdrew under `Log`
+  alone does not meet it. Where neither holds and a `withdrawn-regression` page opened this section, go to step
+  R3.
 - **Target proof:** every unit `kestrike-reconciler` whose configuration names `{store_table}`: the reconciler
   of each zone that shares the table, on its own `{reconciler_host}`, and such a unit on each host that a
   line of their hold files names as the host of a takeover, as the Action's last paragraph lists them.
@@ -1045,7 +1054,13 @@ them.
   change that ships the owner process and its supervisor names the command, the order of standbys and owners, the
   hold that keeps the supervisor from running a stopped incarnation again, and the wait after the last stop that
   covers a write still in flight, whose outcome is unknown (`Outcome::Unknown`, `storage/store/contract.rs`). For
-  a planned reuse, bind the name only after that wait.
+  a planned reuse, bind the name only after that wait. It is two minutes at the least. The kernel of
+  a stopped process goes on sending what the process had written to its connection, so a small write that a broken
+  path held back can arrive once the path is whole, and the restored table takes it where the record's version
+  still matches. With `net.ipv4.tcp_orphan_retries` at 0, its default, Linux 6.12 repeats such bytes for 102
+  seconds at the most (`tcp_write_timeout` in its `net/ipv4/tcp_timer.c`); a trial saw them arrive 55 seconds after
+  the SIGKILL of their writer. No figure here bounds the time between the store's receipt of a request and its
+  effect. A restore to a new table name needs no such wait.
 - **Expected invariant:** from the last stop on, no listed process runs. After a rebind, a process started later
   opens the restored table's `TableId` and withdraws under `Namespace` at its first shard-record read. After a
   table went back in place a later process opens the same `TableId`, so there the hold is the only closure. This
@@ -1066,7 +1081,8 @@ them.
 ### Step R3: State whether the fleet is closed, and escalate
 
 - **Effect:** READ-ONLY
-- **Precondition:** step R1.
+- **Precondition:** step R1, or a `withdrawn-regression` page from the store guide when step R1's precondition
+  is not met. The page licenses neither a stop nor a write.
 - **Target proof:** one of three, named in the escalation; each closed statement also needs step R1's evidence
   that every reconciler whose configuration names the table is stopped under a standing hold of that step,
   read back at its later read, with no case of that step's Deviation open for it:
@@ -1074,10 +1090,13 @@ them.
     shows the `TableId` it recorded;
   - closed, stopped: step R2's evidence that every listed process is stopped;
   - not shown closed: every other case, a step R2 that stopped at `TBD - BLOCKS EXECUTION` and one client's
-    `Regression` or `Checkpoint` with none of step R2's observations included. A `TableId` that step R1 read after
-    the event shows nothing about a rebind.
-- **Action:** escalate to `{escalation_store}` and `{escalation_owner}` with that statement, the alarms, step R1's
-  fields and the run start times. For "not shown closed", say that a process that opened the name reads and writes
+    `Regression` or `Checkpoint` with none of step R2's observations included. A `withdrawn-regression` page
+    alone is such a case: it shows a withdrawn tenure, but establishes neither a withdrawn client nor any of
+    step R2's observations. An `entries.watermark` that reads `unavailable` does not show whether the client
+    withdrew or stayed admitted. A `TableId` that step R1 read after the event shows nothing about a rebind.
+- **Action:** escalate to `{escalation_store}` and `{escalation_owner}` with that statement and the alarms. Send
+  step R1's fields and the run start times if step R1 ran, and the store guide's step G1 evidence for a
+  `withdrawn-regression` page. For "not shown closed", say that a process that opened the name reads and writes
   every record it holds no mark above, a takeover compare-and-swap included. Where the store changed before step
   R2's last stop, read each shard record's `ver` after that stop
   ([reading a store record](README.md#reading-a-store-record)) and send it with the escalation. Reopen the fleet on
@@ -1088,13 +1107,14 @@ them.
   it shows that no volume was attached since the restore.
 - **Expected invariant:** by the statement. Under either closed statement, no reconciler runs on the table and no
   process that opened `{store_table}` before the restore runs on the restored table, so no host takes a tenure on
-  it. Under "not shown closed", nothing is claimed of the fleet: the escalation names each reconciler and each
-  process that is not shown stopped.
+  it. Under "not shown closed", nothing is claimed of the fleet: the escalation holds that statement and the
+  alarms and, for a `withdrawn-regression` page, the store guide's step G1 evidence; if step R1 ran, it names
+  each reconciler and each process that is not shown stopped.
 - **Timeout:** none.
 - **Deviation:** none; an unclear case is "not shown closed".
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the escalation record, the table ids and the `ver` values read.
+- **Evidence:** the escalation record, the table ids read and the `ver` values read.
 
 ### A lost watermark file
 

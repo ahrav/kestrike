@@ -2,8 +2,8 @@
  "record": "alarm-catalog",
  "version": 1,
  "contracts": {
-  "report": {"path": "failover/report/contract.json", "schema": 14, "sha256": "401bb2fc1f8e642fc5b6448638e3b45336c55bc15bfac66d9b018f4eb7d2de83"},
-  "status": {"path": "failover/report/status_contract.json", "schema": 12, "sha256": "a7076abeec9ee04316d390e4b23eb5825cd95658637f53e4050b91e968788464"}
+  "report": {"path": "failover/report/contract.json", "schema": 14, "sha256": "43f1173bd8a5b42fa59edb806d44c0e65e47f177b610c9e7a72492398a07a05a"},
+  "status": {"path": "failover/report/status_contract.json", "schema": 13, "sha256": "74483b43e0c11a5058c652a5cf184c64d710fffcd1e20e4bf2c232dfbcdb5532"}
  },
  "routes": ["ownership", "recovery", "standby-capacity", "store", "device", "control-plane", "network", "telemetry", "deploy"],
  "rows": [
@@ -113,6 +113,7 @@
   {"id": "frames-other-version", "class": "protocol-event", "source": "report", "signal": "other_version_frames", "where": [], "condition": {"op": "delta", "at_least": 1}, "window": {"reports": 1}, "guard": [], "missing": "quiet", "severity": "ticket", "route": "deploy", "runbook": "RB-route-deploy", "basis": {"condition.at_least": "derived", "window.reports": "derived"}, "control": "frames_other_version", "clean": "frames_other_version.clean"},
   {"id": "statuses-other-version", "class": "protocol-event", "source": "report", "signal": "other_version_statuses", "where": [], "condition": {"op": "delta", "at_least": 1}, "window": {"reports": 1}, "guard": [], "missing": "quiet", "severity": "ticket", "route": "deploy", "runbook": "RB-route-deploy", "basis": {"condition.at_least": "derived", "window.reports": "derived"}, "control": "statuses_other_version", "clean": "statuses_other_version.clean"},
   {"id": "first-format-held", "class": "protocol-event", "source": "report", "signal": "entries.metadata", "where": [{"field": "entries.phase", "in": ["recovering", "withdrawn"]}], "condition": {"op": "in", "values": ["unformatted"]}, "window": {"reports": 1}, "guard": [], "missing": "quiet", "severity": "ticket", "route": "recovery", "runbook": "RB-blocker", "basis": {"window.reports": "derived"}, "control": "first_format_held", "clean": "first_format_held.clean"},
-  {"id": "record-uncompletable", "class": "protocol-event", "source": "report", "signal": "entries.recovery.check", "where": [{"field": "entries.phase", "in": ["parked"]}, {"field": "entries.recovery.kind", "in": ["restart"]}], "condition": {"op": "in", "values": ["named", "coverage"]}, "window": {"reports": 1}, "guard": [], "missing": "quiet", "severity": "page", "route": "recovery", "runbook": "RB-blocker", "basis": {"window.reports": "derived"}, "control": "record_uncompletable", "clean": "record_uncompletable.clean"}
+  {"id": "record-uncompletable", "class": "protocol-event", "source": "report", "signal": "entries.recovery.check", "where": [{"field": "entries.phase", "in": ["parked"]}, {"field": "entries.recovery.kind", "in": ["restart"]}], "condition": {"op": "in", "values": ["named", "coverage"]}, "window": {"reports": 1}, "guard": [], "missing": "quiet", "severity": "page", "route": "recovery", "runbook": "RB-blocker", "basis": {"window.reports": "derived"}, "control": "record_uncompletable", "clean": "record_uncompletable.clean"},
+  {"id": "withdrawn-regression", "class": "protocol-event", "source": "report", "signal": "entries.withdrawal", "where": [{"field": "entries.watermark", "in": ["unavailable", "clear"]}], "condition": {"op": "in", "values": ["regression"]}, "window": {"reports": 1}, "guard": [], "missing": "quiet", "severity": "page", "route": "store", "runbook": "RB-route-store", "basis": {"window.reports": "derived"}, "control": "withdrawn_regression", "clean": "withdrawn_regression.clean"}
  ]
 }

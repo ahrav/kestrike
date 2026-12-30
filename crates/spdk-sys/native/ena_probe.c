@@ -647,6 +647,7 @@ static const struct {
 	{"start-refused-deletes", 3, 0, true},
 	{"start-stop-close", 0, 0, false},
 	{"start-stop-reset-close", 0, 0, false},
+	{"start-stop-rings", 0, 0, false},
 };
 
 struct started {
@@ -728,6 +729,7 @@ static void report(const struct device *d, const struct started *started)
 
 int spdk_sys_eth_register_read(uint16_t port_id, uint64_t offset, uint32_t *value);
 int spdk_sys_eth_register_write(uint16_t port_id, uint64_t offset, uint32_t value);
+void *spdk_sys_eth_receive_completions(uint16_t port_id, size_t len);
 
 static int awaited(uint16_t port, uint32_t in_progress)
 {
@@ -769,6 +771,23 @@ static int kept_pages(void)
 	for (i = 0; i < 3; i++) {
 		printf("page-%u-kept: %d\n", i, (pages[i]->flags & RTE_MEMSEG_FLAG_DO_NOT_FREE) != 0);
 	}
+	return 0;
+}
+
+static int rings(const struct device *d, const struct started *started)
+{
+	unsigned receive = d->io_receive[0] ? 0 : 1;
+	const void *ring = spdk_sys_eth_receive_completions(started->port, 16 * IO_DEPTH);
+	const struct rte_memzone *given = zone_of(d->io_cq[receive]);
+
+	printf("start: %d\n", started->rc);
+	printf("receive-completions-found: %d\n", given != NULL && ring == given->addr);
+	printf("of-another-length: %d\n", spdk_sys_eth_receive_completions(started->port, 16) != NULL);
+	printf("of-another-port: %d\n",
+	       spdk_sys_eth_receive_completions(started->port + 1, 16 * IO_DEPTH) != NULL);
+	printf("stop: %d\n", rte_eth_dev_stop(started->port));
+	printf("behind-the-stop: %d\n",
+	       spdk_sys_eth_receive_completions(started->port, 16 * IO_DEPTH) != NULL);
 	return 0;
 }
 
@@ -960,7 +979,9 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	if (rc == 0 && strncmp(argv[1], "start-stop-", 11) == 0) {
-		rc = stopped(&device, &started, strcmp(argv[1], "start-stop-reset-close") == 0);
+		rc = strcmp(argv[1], "start-stop-rings") == 0
+			     ? rings(&device, &started)
+			     : stopped(&device, &started, strcmp(argv[1], "start-stop-reset-close") == 0);
 		fflush(stdout);
 		_exit(rc);
 	}

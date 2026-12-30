@@ -517,6 +517,7 @@ fn the_load_guard_gives_the_load_refusal() {
         n_max: 8,
         record_chunk_len: 8192,
         extents: 1,
+        tails: false,
     };
     let empty = LoadLimits {
         payload_end: 0,
@@ -881,6 +882,7 @@ mod survey {
                 store: true,
             },
             unnamed: Some(0),
+            unjudged: 0,
             gate: None,
             owed: 0,
             tick: 1,
@@ -1647,6 +1649,16 @@ fn a_failed_step_of_the_lineage_arm_gives_the_recorded_holder_row() {
 fn a_lapsed_deferral_gives_the_unverified_withdrawal_row() {
     let fault = Some(Withdrawal::from(serving::Cause::Unverified));
     assert_eq!(twin(fault, None), controls::withdrawn_unverified());
+}
+
+/// `withdrawn-regression`: the two causes for which a coverage page withdraws the serving machine read the row's label
+/// and the label of its clean twin.
+#[test]
+fn a_coverage_page_s_two_causes_give_the_withdrawn_regression_row() {
+    let fault = Some(Withdrawal::from(serving::Cause::Regression));
+    let newer = serving::Cause::NewerFence { page: 0, fence: 9 };
+    let clean = Some(Withdrawal::from(newer));
+    assert_eq!(twin(fault, clean), controls::withdrawn_regression());
 }
 
 /// `owner-attach-ended`, `fresh-held-zone-host`, `fresh-held-operator` and `warm-up-unended`: the status builder

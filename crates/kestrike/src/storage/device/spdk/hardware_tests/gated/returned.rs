@@ -248,12 +248,15 @@ impl<D: Disk> Barred<D> {
         }
     }
 
+    /// `handed` moves completions from `fresh` to `sink` in the driver's order. A completion leaves `fresh` behind its
+    /// push, so one whose `kept` unwinds stays for the next pick. `kept` then finds no entry for it and records nothing.
     fn handed(&mut self, sink: &mut CompletionSink<'_>) {
         while sink.remaining() > 0 && !self.fresh.is_empty() {
-            let completion = self.fresh.remove(0);
+            let completion = self.fresh[0];
             self.kept(completion);
             let pushed = sink.push(completion);
             debug_assert!(pushed.is_ok(), "a sink with room refused a completion");
+            self.fresh.remove(0);
         }
     }
 }

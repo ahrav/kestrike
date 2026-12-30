@@ -1118,7 +1118,7 @@ pub(crate) fn stop_exit_with(
         }
     }
     let mut opened = false;
-    for kind in ["ready"].into_iter().chain(DISK) {
+    for kind in ["ready", "hold"].into_iter().chain(DISK) {
         for ordinal in ordinals(dir, kind).map_err(unread)? {
             if opening(dir, ordinal, base)?.is_none() {
                 let name = record_name(kind, ordinal);

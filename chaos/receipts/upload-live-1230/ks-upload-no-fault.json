@@ -1,0 +1,37 @@
+{
+  "key": {
+    "command": [
+      "chaos-judge-validity",
+      "ks-upload-no-fault"
+    ],
+    "defect": "",
+    "detail": "valid: upload 2132801 pass of 64 required, 74 replays; 129956 control runs, 126112 caught",
+    "evidence": {
+      "findings.json": "b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d",
+      "history.jsonl": "a02f74d1db77d02fc56ca2d12c4c43c0a7c05abcdad035f2dcc4de4d4d71372c",
+      "run.json": "920bde7f5b49a7dff9296e5237ae41705a917e48c9e274ee0069afef439e5bb3",
+      "suspects.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sweep-status.json": "28b834ae5b67cc4f53cb38bc7c430123f674c2631dec2ce03a1f7a1e09be8192"
+    },
+    "harness": {
+      "chaos-run-scenario": "3843882639a54a0398eeb2b02cede6f610f427ac1efe6430a31db82b4c3c86e5"
+    },
+    "judge": {
+      "chaos-judge-validity": "3843882639a54a0398eeb2b02cede6f610f427ac1efe6430a31db82b4c3c86e5"
+    },
+    "mode": "live",
+    "outcome": "held",
+    "row": "ks-upload-no-fault",
+    "rows": {
+      "ks-upload-no-fault": "de4fe634d9f46228050cbfa427055297a40fde1905078945f5ceaa0b048b081c"
+    },
+    "scenario": "ks-upload-no-fault",
+    "system_build": "3ba46d1b9329e0b1ef314cea2db1350e3b7474f20a636140163dcf746f164167"
+  },
+  "run": {
+    "interpreter": "chaos-judge-validity 0.1.0",
+    "judged": "2026-12-29T23:24:59Z",
+    "run_id": "upload-live-1230",
+    "started": "2026-12-29T23:22:54Z"
+  }
+}

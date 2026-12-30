@@ -331,8 +331,6 @@ fn an_isolated_loss_provisions_after_a_run_of_complete_views() {
     );
 }
 
-/// Repeated complete views of `ListedVolumeState::Error` establish `Health::Lost` even when the status value is
-/// missing.
 #[test]
 fn a_volume_in_state_error_with_no_status_value_provisions_alone_and_holds_beside_a_second_one() {
     let mut fixture = roomy_fixture(6, 2);

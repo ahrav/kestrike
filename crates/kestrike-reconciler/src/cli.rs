@@ -121,9 +121,9 @@ pub enum Command {
     /// executable where the program is started by that executable's path, as
     /// `kestrike::failover::rollout::print::word` writes it. It reads no configuration and no file a configuration
     /// names, opens neither the state directory nor the store table, and sends no request. Once the program's
-    /// startup is done it ends [`EXIT_OK`] or [`EXIT_CONFIG`]; a startup that cannot set the core limit or the
-    /// file size signal's action writes that step's line to standard error ahead of the word and ends
-    /// [`EXIT_OPEN`] once that write returns, as for every command.
+    /// startup is done it ends [`EXIT_OK`] or [`EXIT_CONFIG`]; where the startup's step for the core limit or for
+    /// the file size signal's action fails, the program writes that step's line to standard error ahead of the
+    /// word and ends [`EXIT_OPEN`] once that write returns, as for every command.
     FormatSet,
     /// Prints the zone part of the sealed status in the configuration's state directory, or the one member
     /// `field` names. It reads `status.sealed` without the directory's lock and writes nothing.

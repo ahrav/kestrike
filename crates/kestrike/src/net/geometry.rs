@@ -6,10 +6,13 @@
 
 use std::ops::Range;
 
-use crate::storage::ReadSpan;
+use crate::storage::{AttachShape, ReadSpan};
 
 /// Bytes of every wire fragment except a transfer's last, which carries the exact remainder.
 pub const FRAGMENT_LEN: u32 = 8192;
+
+pub(crate) const CUT_SHIFT: u32 = 13;
+const CUT_FIXED: u16 = (1 << CUT_SHIFT) - 1;
 
 // Every extent before an object's last carries a whole number of
 // fragments, so each fragment lies in one extent, whose buffers start with its
@@ -22,8 +25,11 @@ pub(crate) const GET_WINDOW: u32 = 32;
 const _: () =
     assert!(GET_WINDOW as u64 == crate::storage::EXTENT_PAYLOAD / FRAGMENT_LEN as u64 + 1);
 
+/// Source ports per endpoint.
+pub(crate) const FLOWS: u32 = 8;
+
 /// The most backing buffers one fragment intersects, and so the whole response buffers a network read reserves while it holds one command; a read that reads ahead reserves one more per command ahead.
-pub const BUFFERS_PER_READ: u32 = 2;
+pub const BUFFERS_PER_READ: u32 = AttachShape::BUFFERS_PER_READ;
 
 /// The GET records a volume's reads back at once: the lesser of its read operation records and its response buffers over one read's, [`BUFFERS_PER_READ`] and one for each of the `read_ahead` commands the volume reads ahead.
 pub(crate) fn read_backed(read_ops: u32, response_buffers: u32, read_ahead: u8) -> u32 {
@@ -173,6 +179,15 @@ impl FragmentGeometry {
             Some(rest) if rest > 0 => 1 + Self::fragments(rest),
             _ => u64::from(total != 0),
         }
+    }
+
+    pub(crate) fn ahead_first(cut: u16, total: u64) -> Option<u32> {
+        if total > crate::storage::EXTENT_PAYLOAD {
+            return Some(FRAGMENT_LEN);
+        }
+        let (each, fixed) = (u64::from(cut >> CUT_SHIFT), u64::from(cut & CUT_FIXED));
+        let short = fixed + each * Self::fragments(total);
+        (short < u64::from(FRAGMENT_LEN)).then(|| FRAGMENT_LEN - short as u32)
     }
 
     /// Returns the payload byte range for fragment `index`. Callers must supply `index < cut_fragments(first, total)`.

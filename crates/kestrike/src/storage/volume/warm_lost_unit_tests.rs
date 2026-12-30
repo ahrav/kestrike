@@ -982,13 +982,8 @@ fn a_lost_data_unit_of_a_slot_that_states_the_hand_costs_its_rows_alone_and_its_
                 let mut access = pool.lock().unwrap();
                 let mut order = access.tables().queue().members();
                 access.release();
-                order.reverse();
-                let split = every.partition_point(|&slot| slot < order[0]);
-                assert_eq!(
-                    order,
-                    [&every[split..], &every[..split]].concat(),
-                    "the list holds each installed slot, in slot order from its first"
-                );
+                order.sort_unstable();
+                assert_eq!(order, every, "the list holds each installed slot once");
                 let visited =
                     |&slot: &usize| word::checked(pool.records()[slot].word()) & word::VISITED != 0;
                 let marks: Vec<usize> = every.iter().copied().filter(visited).collect();

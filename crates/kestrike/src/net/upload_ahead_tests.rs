@@ -1,5 +1,3 @@
-//! An upload of one fragment toward a session whose READY states `put_ahead` above zero stages BEGIN, PREPARE and fragment 0 in one send round.
-//!
 //! Each case inspects the headers `UploadCore::poll` and `UploadCore::data` stage for the client namespace.
 
 use crate::storage::owner_fixture::arena;
@@ -9,6 +7,7 @@ use super::client_namespace::ClientRequests;
 use super::datagram::PeerId;
 use super::fetch::Releases;
 use super::frame::{Header, Kind, PUT_AHEAD, Status};
+use super::geometry::FRAGMENT_LEN;
 use super::memory::sources;
 use super::owner_tests::{key, payload};
 use super::requests::{RequestId, RequestTable};
@@ -108,6 +107,18 @@ fn bench(put_ahead: u16, body: impl FnOnce(Bench<'_, '_>)) {
 }
 
 fn bench_over(slots: u32, put_ahead: u16, body: impl FnOnce(Bench<'_, '_>)) {
+    bench_stated(slots, (put_ahead, 0), body);
+}
+
+fn stated((put_ahead, cut_ahead): (u16, u16)) -> Header {
+    Header {
+        put_ahead,
+        cut_ahead,
+        ..header(Kind::Ready, 0, [0; 32])
+    }
+}
+
+fn bench_stated(slots: u32, words: (u16, u16), body: impl FnOnce(Bench<'_, '_>)) {
     let shared = arena(slots);
     let mut budget = EngineBudget::new(1 << 20);
     let slots = sources(&shared, slots, &mut budget).unwrap();
@@ -119,7 +130,7 @@ fn bench_over(slots: u32, put_ahead: u16, body: impl FnOnce(Bench<'_, '_>)) {
         attempts: 3,
     };
     let mut core = UploadCore::new(config, slots, &mut requests, &mut budget).unwrap();
-    core.owner_takes(SESSION.epoch, put_ahead);
+    core.owner_takes(SESSION, &stated(words));
     let id = core
         .put(
             &mut requests,
@@ -192,7 +203,11 @@ fn a_session_that_takes_none_and_an_object_of_two_fragments_wait_for_authority()
         assert_eq!(bench.round(0, 8), (vec![BEGIN], vec![]));
     });
     bench(1, |mut bench| {
-        bench.core.owner_takes(SESSION.epoch + 1, 0);
+        let later = Admitted {
+            epoch: SESSION.epoch + 1,
+            ..SESSION
+        };
+        bench.core.owner_takes(later, &stated((0, 0)));
         assert_eq!(bench.lengths(), Err(PrepareRefused::Phase));
     });
 }
@@ -360,4 +375,295 @@ fn a_result_behind_the_three_frames_publishes_and_one_ahead_of_the_fragment_is_d
         assert!(bench.reply(Kind::PutResult, 10, |_| {}));
         assert_eq!(bench.outcome(), Some(UploadOutcome::Published));
     });
+}
+
+const BOTH: u16 = 1 << 8 | 1;
+const TWO: u32 = 8192 + 1000;
+const PREPARE_TWO: Staged = (Kind::PutPrepare, PUT_AHEAD, 0, 0, 0, 2);
+
+#[test]
+fn a_body_of_two_fragments_sends_its_prepare_with_its_begin_and_no_fragment_ahead_of_the_ready() {
+    bench(BOTH, |mut bench| {
+        let (core, requests, id) = (&mut *bench.core, &mut *bench.requests, bench.id);
+        assert_eq!(core.prepare(requests, id, 0, TWO, TTL_MS), Ok(()));
+        let piece = payload(8192, 72);
+        assert_eq!(
+            core.supply(requests, id, 0, &piece),
+            Err(SupplyRefused::NotReady),
+            "the cut is the READY's to name"
+        );
+        assert_eq!(bench.round(0, 8), (vec![BEGIN, PREPARE_TWO], vec![]));
+        assert_eq!(bench.round(RETRY_US - 1, 8), (vec![], vec![]));
+        assert_eq!(
+            bench.round(RETRY_US, 8),
+            (vec![BEGIN, PREPARE_TWO], vec![]),
+            "a retry sends the two headers"
+        );
+        assert!(bench.reply(Kind::PutAuthority, RETRY_US + 10, |_| {}));
+        let named = (Kind::PutPrepare, 0, SERIAL, 0, 0, 2);
+        assert_eq!(
+            bench.round(2 * RETRY_US + 10, 8),
+            (vec![named], vec![]),
+            "behind the AUTHORITY the PREPARE goes again under the serial"
+        );
+    });
+}
+
+#[test]
+fn a_ready_ahead_of_the_authority_names_the_serial_and_a_lent_cut_for_a_body_of_two_fragments() {
+    const CUT: u64 = 120;
+    bench(BOTH, |mut bench| {
+        let (core, requests, id) = (&mut *bench.core, &mut *bench.requests, bench.id);
+        assert_eq!(core.prepare(requests, id, 0, TWO, TTL_MS), Ok(()));
+        bench.round(0, 8);
+        let taken = bench.reply(Kind::PutReady, 10, |header| {
+            header.body_len = TWO;
+            header.total = u64::from(TWO);
+            header.count = 2;
+            header.grant = 2;
+            header.offset = CUT;
+        });
+        assert!(taken, "no fragment went ahead, so the READY's cut stands");
+        let (core, requests, id) = (&mut *bench.core, &mut *bench.requests, bench.id);
+        let first = FRAGMENT_LEN - CUT as u32;
+        assert_eq!(core.first(requests, id), Some(first));
+        let object = payload(TWO as usize, 73);
+        let (head, rest) = object.split_at(first as usize);
+        assert_eq!(core.supply(requests, id, 0, head), Ok(head.len()));
+        assert_eq!(core.supply(requests, id, 1, rest), Ok(rest.len()));
+        let cut = CUT << 48;
+        let data = |start: u64| (Kind::PutData, 0, SERIAL, 0, cut | start, 2);
+        assert_eq!(
+            bench.round(10, 8),
+            (vec![], vec![data(0), data(u64::from(first))])
+        );
+        let named = (Kind::PutPrepare, 0, SERIAL, 0, 0, 2);
+        assert_eq!(
+            bench.round(10 + RETRY_US, 8),
+            (vec![named], vec![data(0), data(u64::from(first))]),
+            "a PREPARE with no fragment ahead names no cut"
+        );
+    });
+}
+
+#[test]
+fn a_body_of_two_fragments_waits_for_authority_where_the_ready_states_no_word_for_it() {
+    for stated in [1, 2, 1 << 8, 2 << 8] {
+        bench(stated, |mut bench| {
+            let (core, requests, id) = (&mut *bench.core, &mut *bench.requests, bench.id);
+            assert_eq!(
+                core.prepare(requests, id, 0, TWO, TTL_MS),
+                Err(PrepareRefused::Phase),
+                "stated {stated:#x}"
+            );
+            assert_eq!(bench.round(0, 8), (vec![BEGIN], vec![]));
+        });
+    }
+    for stated in [1 << 8, 2 << 8] {
+        bench(stated, |mut bench| {
+            assert_eq!(
+                bench.lengths(),
+                Err(PrepareRefused::Phase),
+                "stated {stated:#x}: a word of another form sends no fragment ahead"
+            );
+        });
+    }
+}
+
+const LENT: u16 = 4 << 13 | 112;
+const SIXTEEN: u16 = 16 << 8 | 1;
+const BODY: usize = 20_000;
+const FIRST: usize = 8_068;
+
+impl Bench<'_, '_> {
+    fn sized(&mut self, len: usize) -> Result<(), PrepareRefused> {
+        self.object = payload(len, 74);
+        self.core
+            .prepare(self.requests, self.id, 0, len as u32, TTL_MS)
+    }
+
+    fn supplied(&mut self, first: usize) -> usize {
+        let len = self.object.len();
+        let mut start = 0;
+        for index in 0.. {
+            let end = (first + index as usize * 8_192).min(len);
+            let piece = &self.object[start..end];
+            if start == len || (self.core.supply(self.requests, self.id, index, piece)).is_err() {
+                return index as usize;
+            }
+            start = end;
+        }
+        unreachable!("the body ends")
+    }
+
+    fn answers(&mut self, kind: Kind, now_us: u64, edit: impl FnOnce(&mut Header)) -> bool {
+        let len = self.object.len() as u64;
+        self.reply(kind, now_us, |header| {
+            if kind != Kind::PutAuthority {
+                (header.body_len, header.total) = (len as u32, len);
+            }
+            edit(header);
+        })
+    }
+}
+
+fn lengths_of(flags: u8, serial: u64, grant: u32, first: usize, count: u32) -> Staged {
+    let short = (8_192 - first) as u64;
+    (Kind::PutPrepare, flags, serial, grant, short, count)
+}
+
+fn data_of(flags: u8, serial: u64, first: usize, starts: &[u64], count: u32) -> Vec<Staged> {
+    let cut = (8_192 - first as u64) << 48;
+    let data = |start: &u64| (Kind::PutData, flags, serial, 0, cut | start, count);
+    starts.iter().map(data).collect()
+}
+
+#[test]
+fn a_larger_body_goes_ahead_as_far_as_the_ready_s_count_and_in_the_cut_that_the_ready_states() {
+    let whole = [0, 8_192, 16_384];
+    let lent = [0, 8_068, 16_260];
+    for (words, ahead, first, starts) in [
+        ((0, 0), None, 8_192, &whole[..0]),
+        ((1, 0), None, 8_192, &whole[..0]),
+        ((BOTH, 0), Some(0), 8_192, &whole[..0]),
+        ((BOTH, LENT), Some(0), 8_192, &whole[..0]),
+        ((2 << 8 | 1, 0), Some(2), 8_192, &whole[..2]),
+        ((2 << 8 | 1, LENT), Some(2), FIRST, &lent[..2]),
+        ((SIXTEEN, 0), Some(3), 8_192, &whole[..]),
+        ((SIXTEEN, LENT), Some(3), FIRST, &lent[..]),
+        ((16 << 8, LENT), None, 8_192, &whole[..0]),
+        ((16 << 8 | 2, LENT), Some(3), FIRST, &lent[..]),
+        ((SIXTEEN, 7 << 13 | 8_191), Some(0), 8_192, &whole[..0]),
+    ] {
+        bench_stated(8, words, |mut bench| {
+            let sent = bench.sized(BODY);
+            let Some(ahead) = ahead else {
+                assert_eq!(sent, Err(PrepareRefused::Phase), "{words:?}");
+                assert_eq!(bench.round(0, 8), (vec![BEGIN], vec![]), "{words:?}");
+                return;
+            };
+            assert_eq!(sent, Ok(()), "{words:?}");
+            let supplied = bench.supplied(first);
+            assert_eq!(supplied, if ahead == 0 { 0 } else { 3 }, "{words:?}");
+            assert_eq!(
+                bench.round(0, 8),
+                (
+                    vec![BEGIN, lengths_of(PUT_AHEAD, 0, ahead, first, 3)],
+                    data_of(PUT_AHEAD, 0, first, starts, 3)
+                ),
+                "{words:?}"
+            );
+            assert_eq!(bench.round(10, 8), (vec![], vec![]), "{words:?}");
+        });
+    }
+}
+
+#[test]
+fn an_unanswered_window_goes_again_whole_and_behind_the_authority_its_prepare_goes_alone() {
+    let ahead = lengths_of(PUT_AHEAD, 0, 3, FIRST, 3);
+    let data = data_of(PUT_AHEAD, 0, FIRST, &[0, 8_068, 16_260], 3);
+    bench_stated(8, (SIXTEEN, LENT), |mut bench| {
+        assert_eq!((bench.sized(BODY), bench.supplied(FIRST)), (Ok(()), 3));
+        assert_eq!(bench.round(0, 8), (vec![BEGIN, ahead], data.clone()));
+        assert_eq!(bench.round(RETRY_US - 1, 8), (vec![], vec![]));
+        assert_eq!(bench.round(RETRY_US, 8), (vec![BEGIN, ahead], data));
+        assert!(bench.answers(Kind::PutAuthority, RETRY_US + 10, |_| {}));
+        assert_eq!(bench.round(2 * RETRY_US - 1, 8), (vec![], vec![]));
+        let named = lengths_of(0, SERIAL, 3, FIRST, 3);
+        assert_eq!(bench.round(2 * RETRY_US, 8), (vec![named], vec![]));
+    });
+}
+
+#[test]
+fn a_ready_with_the_flag_keeps_a_window_and_one_without_it_sends_the_window_again_in_the_same_cut()
+{
+    let ready = |flags: u8, short: u64| {
+        move |header: &mut Header| {
+            (header.flags, header.count) = (flags, 3);
+            (header.grant, header.offset) = (3, short);
+        }
+    };
+    for (flags, again) in [(PUT_AHEAD, vec![]), (0, vec![0, 8_068, 16_260])] {
+        bench_stated(8, (SIXTEEN, LENT), |mut bench| {
+            assert_eq!((bench.sized(BODY), bench.supplied(FIRST)), (Ok(()), 3));
+            bench.round(0, 8);
+            assert!(!bench.answers(Kind::PutReady, 10, ready(flags, 0)));
+            assert!(!bench.answers(Kind::PutReady, 10, ready(flags, 125)));
+            assert_eq!(bench.round(10, 8), (vec![], vec![]), "another cut");
+            assert!(bench.answers(Kind::PutReady, 20, ready(flags, 124)));
+            assert_eq!(
+                bench.round(20, 8),
+                (vec![], data_of(0, SERIAL, FIRST, &again, 3))
+            );
+            assert!(bench.answers(Kind::PutAck, 30, |ack| {
+                (ack.index, ack.count, ack.grant) = (3, 3, 3);
+            }));
+            assert!(bench.answers(Kind::PutResult, 40, |_| {}));
+            assert_eq!(bench.outcome(), Some(UploadOutcome::Published));
+        });
+    }
+}
+
+#[test]
+fn a_window_ahead_stops_at_the_session_s_window_and_leaves_one_source_slot_free() {
+    const LARGE: usize = 5 * 8_192;
+    const HEAD: usize = 8_192 - 132;
+    let starts: Vec<u64> = (0..6)
+        .map(|at: u64| at.saturating_sub(1) * 8_192 + HEAD as u64 * u64::from(at > 0))
+        .collect();
+    for (slots, sent) in [(3, None), (4, Some(3)), (5, Some(4)), (8, Some(4))] {
+        bench_stated(slots, (SIXTEEN, LENT), |mut bench| {
+            assert_eq!(bench.sized(LARGE), Ok(()));
+            bench.supplied(HEAD);
+            let (control, data) = bench.round(0, 8);
+            let Some(sent) = sent else {
+                let alone = lengths_of(PUT_AHEAD, 0, 0, 8_192, 5);
+                assert_eq!((control, data), (vec![BEGIN, alone], vec![]));
+                return;
+            };
+            assert_eq!(
+                control,
+                [BEGIN, lengths_of(PUT_AHEAD, 0, 4, HEAD, 6)],
+                "{slots} slots: the session's window is 4"
+            );
+            assert_eq!(
+                data,
+                data_of(PUT_AHEAD, 0, HEAD, &starts[..sent], 6),
+                "{slots} slots"
+            );
+        });
+    }
+}
+
+#[test]
+fn each_activation_writes_the_owner_s_words_anew_under_an_epoch_that_it_repeats() {
+    let takes = |words: [(u16, u16); 2]| {
+        let mut sent = (Vec::new(), Vec::new());
+        bench_stated(8, words[0], |mut bench| {
+            bench.core.owner_takes(SESSION, &stated(words[1]));
+            if bench.sized(BODY).is_ok() {
+                bench.supplied(FIRST);
+            }
+            sent = bench.round(0, 8);
+        });
+        sent
+    };
+    let (none, window) = ((0, 0), (SIXTEEN, LENT));
+    assert_eq!(takes([window, none]), (vec![BEGIN], vec![]));
+    assert_eq!(takes([none, window]), takes([window, window]));
+    assert_eq!(takes([none, window]).1.len(), 3);
+}
+
+#[test]
+fn a_body_of_no_byte_waits_for_authority_under_every_word() {
+    for words in [(1, 0), (BOTH, 0), (SIXTEEN, 0), (SIXTEEN, LENT)] {
+        bench_stated(8, words, |mut bench| {
+            assert_eq!(bench.sized(0), Err(PrepareRefused::Phase), "{words:?}");
+            assert_eq!(bench.round(0, 8), (vec![BEGIN], vec![]));
+            assert!(bench.answers(Kind::PutAuthority, 10, |_| {}));
+            assert_eq!(bench.sized(0), Ok(()));
+            let named = (Kind::PutPrepare, 0, SERIAL, 0, 0, 0);
+            assert_eq!(bench.round(10, 8), (vec![named], vec![]), "{words:?}");
+        });
+    }
 }
