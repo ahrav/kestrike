@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 116 |
+| Revision | 117 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -1233,8 +1233,9 @@ runs, with no time of a device in it, and no run on a device has timed one.
 Each owner's registration, its undo and its port's start and stop hold one lock of the process, since they change the
 libraries' memory. A turn of the drive's holder waits 30 s for that lock (`PASSED_US` of `host/several_ranged.rs`) and
 then goes on without it: it closes and disables the drive and frees no queue pair, and its next turn under the lock
-frees them. The library itself frees up to two small buffers at the end of a disable (`nvme_ctrlr_disconnect_done`), in
-such a turn as well: a huge page that they alone held then goes back beside the owner that holds the lock.
+frees them. At the end of a disable the library frees one small element of its own from DPDK's heap, its map of queue
+numbers (`nvme_ctrlr_disconnect_done`), in such a turn as well. That heap holds a lock of its own around each call, and
+it gives pages back to the system only where everything of their allocation is free.
 
 ### What an ended owner leaves in the pool
 
