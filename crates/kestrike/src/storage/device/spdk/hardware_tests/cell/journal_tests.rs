@@ -765,6 +765,7 @@ fn a_journal_runs_under_the_bounds_and_the_pace_that_the_host_s_plan_holds_for_i
 
 #[test]
 fn a_run_that_publishes_no_pass_ends_where_the_region_of_its_journal_ends() {
+    let _memory = crate::host::plan::tests::holding_mib(360);
     for (keys, concurrency, blocks) in [(50_000, 64, 16_387), (64, 1, 259)] {
         let (acked, ended, (head, bound, start), region) = filled_to_the_end(keys, concurrency);
         assert_eq!(ended.as_deref(), Some("journal-full: capacity"), "{keys} keys");

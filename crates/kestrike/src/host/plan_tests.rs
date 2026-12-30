@@ -11169,14 +11169,15 @@ fn on_threads<T: Send, R: Send, const N: usize>(
     })
 }
 
-/// The memory that the cases of 400 MiB and more share. Three of four test threads can wait here or hold it, and the
-/// fourth runs a case under 500 MiB, so the test process stays under the 3,800 MiB of the workspace lane.
+/// The memory that the large cases of one test process share. In `failover_unit` three of four test threads can wait
+/// here or hold it, and the fourth runs a case under 500 MiB, so the process stays under the 3,800 MiB of the workspace
+/// lane. In `cell_unit`, on a thread for each processor, each case over 300 MiB takes its part.
 const SHARED_MIB: u32 = 2_800;
 
 /// Waits until `mib` of [`SHARED_MIB`] stand free and takes them until the returned value drops. A case names its own
 /// peak, read alone in a process and rounded up, and binds the value ahead of all it builds. The drop then finds the
 /// case's memory freed and has the allocator return it, which would otherwise keep up to a gigabyte for later cases.
-pub(in crate::host) fn holding_mib(mib: u32) -> SharedMemory {
+pub(crate) fn holding_mib(mib: u32) -> SharedMemory {
     static OUT: (Mutex<u32>, Condvar) = (Mutex::new(0), Condvar::new());
     assert!(mib <= SHARED_MIB, "{mib} MiB never stand free");
     let out = (OUT.0.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -11186,7 +11187,7 @@ pub(in crate::host) fn holding_mib(mib: u32) -> SharedMemory {
     SharedMemory { out: &OUT, mib }
 }
 
-pub(in crate::host) struct SharedMemory {
+pub(crate) struct SharedMemory {
     out: &'static (Mutex<u32>, Condvar),
     mib: u32,
 }
