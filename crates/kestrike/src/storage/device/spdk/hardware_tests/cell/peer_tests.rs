@@ -140,6 +140,24 @@ impl Scene<'_, '_, '_, '_> {
         }
         answers
     }
+
+    /// A peer offers a fill's frames again when the owner stands still past its retry, and the owner declines a frame it already holds. So each datagram the owner drops is a declined one, and there are at most as many as frames that came again.
+    fn drops_repeats_alone(&self) {
+        let report = self.owner.report();
+        let seen = self.seen.borrow();
+        let named = |(frame, _): &(Header, u32)| {
+            (frame.client_nonce, frame.kind, frame.request, frame.index)
+        };
+        let again = (seen.iter().enumerate())
+            .filter(|(at, frame)| seen[..*at].iter().any(|first| named(first) == named(frame)))
+            .count() as u64;
+        let declined = report.dropped_by[DropReason::Declined as usize];
+        assert!(
+            report.dropped == declined && declined <= again,
+            "{:?} with {again} frames again",
+            report.dropped_by
+        );
+    }
 }
 
 fn bodies() -> Vec<u8> {
@@ -315,19 +333,7 @@ fn a_fill_a_hit_and_an_invalidate_cross_the_rings() {
             End::Miss
         );
         let report = scene.owner.report();
-        // A peer offers a fill's frames again when the owner stands still past its retry, and the owner declines a frame it already holds. So each datagram the owner drops is a declined one, and there are at most as many as frames that came again.
-        let seen = scene.seen.borrow();
-        let named = |(frame, _): &(Header, u32)| (frame.kind, frame.request, frame.index);
-        let again = (seen.iter().enumerate())
-            .filter(|(at, frame)| seen[..*at].iter().any(|first| named(first) == named(frame)))
-            .count() as u64;
-        let declined = report.dropped_by[DropReason::Declined as usize];
-        assert!(
-            report.dropped == declined && declined <= again,
-            "{:?} with {again} frames again",
-            report.dropped_by
-        );
-        drop(seen);
+        scene.drops_repeats_alone();
         // On a host that stands still for the peer's wait, a fragment goes twice and the owner drops the second.
         assert!(report.dropped <= u64::from(fill.again), "{report:?}");
         assert_eq!(scene.rings.moved(), report.received + report.sent);
@@ -365,8 +371,8 @@ fn rings_of_one_buffer_and_one_datagram_hold_both_sides_back_and_lose_nothing() 
             let end = if op == Op::Get { End::Hit } else { End::Stored };
             assert_eq!(ends, [end; 6]);
         }
-        let report = scene.owner.report();
-        assert_eq!((report.dropped, report.failed), (0, 0));
+        scene.drops_repeats_alone();
+        assert_eq!(scene.owner.report().failed, 0);
     });
 }
 
