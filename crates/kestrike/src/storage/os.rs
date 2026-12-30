@@ -87,9 +87,16 @@ impl HugepageSize {
 /// [`map_hugepages`](Self::map_hugepages) result must meet the same
 /// requirements with alignment to the requested hugepage size. A
 /// [`map_held_hugepages`](Self::map_held_hugepages) result must be live,
-/// page-aligned, exactly `len` bytes long and disjoint from every other
-/// unreleased mapping this implementation handed out. It need not be private
-/// or zero-filled: a shared mapping of a file holds the file's bytes.
+/// page-aligned and disjoint from every other unreleased mapping this
+/// implementation handed out, and exactly `len` bytes long where the
+/// hugepage size of `file` is the `size` named. That is the caller's to hold,
+/// as `BufferArena::initialize_held` requires it of the held directory ahead
+/// of the call: `LinuxPlatform` holds `len` to `size` and reads no page size
+/// of `file`. Over a file of larger pages, for a `len` of no whole number of
+/// them, the kernel rounds the mapping up; that method then returns the code
+/// of the dump advice that the kernel refuses over `len`, with no base and
+/// the rounded mapping still mapped. The result need not be private or
+/// zero-filled: a shared mapping of a file holds the file's bytes.
 ///
 /// Those three methods are the permitted sources of a mapping. Where a
 /// method's safety section names a mapping from
@@ -918,10 +925,15 @@ unsafe fn mbind(
 // SAFETY: every method passes its arguments to the kernel unchanged and
 // reports the kernel's own result, but that `map_hugepages` and
 // `map_held_hugepages` refuse a `len` of no positive multiple of the hugepage
-// size ahead of any call; `mmap` yields a fresh page-aligned mapping of
-// exactly `len` bytes, private for `map_inaccessible` and `map_hugepages` and
-// shared with its file for `map_held_hugepages`, and `munmap` releases
-// exactly its range.
+// size named ahead of any call; `mmap` yields a fresh page-aligned mapping,
+// private for `map_inaccessible` and `map_hugepages` and shared with its file
+// for `map_held_hugepages`, and `munmap` releases exactly its range.
+// The mapping is exactly `len` bytes long for the two private ones, and for a
+// held file whose hugepage size is the size its caller names, which is the
+// caller's to hold. Over a held file of larger pages the kernel rounds a
+// `len` of no whole number of them up; it then refuses the dump advice and
+// the release over `len`, and the method returns the advice's code with no
+// base.
 // The dump advice behind `mmap` changes a flag of the mapping's area alone,
 // and a mapping whose advice the kernel refuses is returned to no caller,
 // released or, where the kernel refuses the release as well, still mapped.
