@@ -496,8 +496,9 @@ impl<'w> Outgoing<'w> {
         let ledger = (&mut self.held, &mut self.choices);
         (self.mutations).step(owner, self.storage, ledger, self.turns, plan);
         let refused = self.mutations.refusals.keys();
-        let room =
-            |label: &&String| !matches!(label.as_str(), "fill History" | "invalidate History");
+        let room = |label: &&String| {
+            !matches!(label.as_str(), "fill History(Room)" | "invalidate History")
+        };
         if let Some(label) = refused.into_iter().find(room) {
             return Err(format!("premise: the tenure refused a mutation: {label}"));
         }
