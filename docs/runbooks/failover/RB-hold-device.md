@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 109 |
+| Revision | 110 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -1107,9 +1107,10 @@ more in that process (`Ending::held` in `host/owners.rs`). Its function keeps bu
 owner's memory, which stays mapped and counted. The other owners of the drive serve on.
 
 - Leave the process running while the others serve. A restart ends every owner of the drive.
-- A line `owner <k> has not ended <n> s behind the stop of every owner: the process waits for its thread` has no end of
-  its own: the process waits without a bound, and only a kill ends it, by the unit's stop timeout or by hand. The next
-  start then proves each function quiet or asks for the reboot.
+- A line `owner <k> has not ended <n> s behind the stop of every owner: the process waits for its thread` sets no
+  bound: the process waits for that thread. Where the thread ends later the process joins it and goes on to its own end.
+  Where it never ends, a kill ends the process, by the unit's stop timeout or by hand, and the next start then proves
+  each function quiet or asks for the reboot.
 - Release nothing and bind nothing in the root or in any `owner.<k>` while the process runs. The process holds each
   function's VFIO group, and a release ends `VfioInUse`.
 - Ask for the reboot as [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) does. It takes every owner of
