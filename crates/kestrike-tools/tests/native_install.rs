@@ -691,7 +691,8 @@ fn target_line_prints_each_record_s_target_line_and_refuses_one_outside_the_buil
 /// feed. The build compares that value with a digest of 64 lowercase hexadecimal digits, so the
 /// word refuses every other value by the record's path and the value's bytes, with nothing
 /// printed: a NUL byte among the digits or in the place of one, which a shell's reading of the
-/// line would drop, a digit short, a capital, and a carriage return at the end of a record that
+/// line would drop, a digit short, a digit more, a capital, and a carriage return at the end of
+/// a record that
 /// ends short of a line feed. A record with no such line, a link and an absent file are refused
 /// by their paths.
 #[test]
@@ -741,6 +742,7 @@ fn header_digest_prints_a_record_s_header_digest_and_refuses_a_value_of_another_
             format!("{ahead}\\x00{}", &behind[1..]),
         ),
         ("short", digest[1..].to_owned(), digest[1..].to_owned()),
+        ("long", format!("{digest}0"), format!("{digest}0")),
         ("capital", digest.to_uppercase(), digest.to_uppercase()),
         ("empty", String::new(), String::new()),
     ];
