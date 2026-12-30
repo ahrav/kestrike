@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::super::allocation::AllocationId;
 use super::super::budget::WorkBudget;
+use super::super::claims_ahead::ClaimsAhead;
 use super::super::device::{
     AttachFacts, AttachShape, BorrowUntilDrop, Buffer, BufferArena, CommandTable, CommandToken,
     DeviceNotes, Disk, EbsCounters, IO_UNIT, PersistenceProfile, PoolKind, QuiesceProgress,
@@ -506,6 +507,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) open_runs: std::collections::VecDeque<u32>,
     pub(super) idle_runs: Vec<u32>,
     pub(super) tails: super::tail::Tails<'s, P>,
+    /// The claims of one page that wait for the owner's next uploads.
+    pub(super) claims_ahead: ClaimsAhead<'s, P>,
     /// Indexed by a token's table-slot bits; holds the full token, compared on every terminal.
     pub(super) tokens: Box<[Option<Mapped>]>,
     /// Terminals taken from the table and not yet applied, at most `terminal_burst`.
@@ -881,6 +884,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 .map(|_| super::write::Run::idle(runs.members))
                 .collect(),
             tails: super::tail::Tails::new(runs.pages),
+            claims_ahead: ClaimsAhead::new(),
             open_runs: std::collections::VecDeque::with_capacity(runs.records),
             idle_runs: (0..runs.records as u32).rev().collect(),
             tokens: vec![None; usize::from(depth)].into_boxed_slice(),
@@ -2425,6 +2429,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// A proven stop ends device access to host memory only: writes outstanding at the stop have unknown outcomes, and their sets fail when a tick applies their `Quiesced` terminals.
     /// A driver call of the quiesce that unwinds loses the volume, as one in a tick does.
     /// When only following reads remain outstanding, `close` returns `Draining` during the FOLLOW-CLOSE wait. When the wait ends, `close` quiesces the table.
+    /// The storage and the claims that wait for the owner's next uploads.
+    #[inline]
+    pub(crate) fn storage_and_claims(&mut self) -> (&'s Storage<P>, &mut ClaimsAhead<'s, P>) {
+        (self.storage, &mut self.claims_ahead)
+    }
+
     pub fn close(&mut self) -> QuiesceProgress {
         self.close_behind(false)
     }
@@ -2466,6 +2476,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if !self.closed {
             self.closed = true;
             self.wake_waiting();
+            self.claims_ahead.give_back();
         }
         self.fail_open_runs();
         let armed = self.close_wait_us > 0;

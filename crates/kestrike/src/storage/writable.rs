@@ -105,6 +105,7 @@ use super::allocation::{AllocationId, ExtentReservation};
 use super::attempt::{AttemptRecord, CacheVersion, FillAttempt, FillHold, depart_word};
 use super::budget::{BudgetExhausted, BudgetShort, WorkBudget, WorkKind};
 use super::builder::{Builder, PromiseError};
+use super::claims_ahead::ClaimsAhead;
 use super::completed::{CompleteError, Completed};
 use super::device::{Buffer, Disk, IO_UNIT, NicHold, RefusalReason, SubmitRefusal};
 use super::extent::ExtentLocator;
@@ -121,7 +122,7 @@ use super::record::{
     Crc32c, ExtentPosition, RecordIdentity, RecordLayout, RunningCrc, put_chunk_crc, seal_header,
     stored_chunk_crc,
 };
-use super::reserve::ReserveError;
+use super::reserve::{ReserveError, one_claim};
 use super::row::FillFailure;
 use super::tables::Naming;
 use super::tail_page::{ROW_BYTES, TailPromise};
@@ -505,6 +506,21 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
         tries: usize,
         budget: &mut WorkBudget,
     ) -> Result<WritableFill<'s, 'a, P>, (FillReserveError, Option<Self>)> {
+        self.reserve_from(None, admitted, metadata_len, body_len, tries, budget)
+    }
+
+    /// [`reserve_or_keep`](Self::reserve_or_keep) for an owner that keeps claims ahead: the extent comes from `ahead` where a claim that waits there fits, and with `true` beside it a claim that finds none there takes the next ones in its hold.
+    /// A claim refused for want of room gives the waiting claims back and asks once more.
+    #[inline(always)]
+    pub(crate) fn reserve_from<'a>(
+        self,
+        ahead: Option<(&mut ClaimsAhead<'s, P>, bool)>,
+        admitted: Admitted,
+        metadata_len: Option<usize>,
+        body_len: Option<usize>,
+        tries: usize,
+        budget: &mut WorkBudget,
+    ) -> Result<WritableFill<'s, 'a, P>, (FillReserveError, Option<Self>)> {
         if admitted.extents() > 1 {
             return self
                 .reserve_sequence(admitted, metadata_len, body_len, tries, budget)
@@ -516,6 +532,7 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
         let record = self.into_record();
         let claimed = claim(
             storage,
+            ahead,
             admitted,
             fingerprint,
             metadata_len,
@@ -523,8 +540,10 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
             budget,
         );
         // Held without a destructor, like the record, so no unwinding path drops it by address; a refusal disposes of it explicitly, and a panic in the revalidation leaves the extent charged and the record occupied.
-        let (reservation, promise) = match claimed {
-            Ok((reservation, promise)) => (ManuallyDrop::new(reservation), promise),
+        let (reservation, promise, readiness) = match claimed {
+            Ok((reservation, promise, readiness)) => {
+                (ManuallyDrop::new(reservation), promise, readiness)
+            }
             Err(
                 refusal @ (FillReserveError::PayloadFull
                 | FillReserveError::CleanReserve
@@ -544,7 +563,7 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
             storage,
             record,
             (reservation, promise),
-            ReadinessRead::Skipped,
+            readiness,
             tries,
             budget,
         )
@@ -2415,12 +2434,20 @@ type Checked<'s> = (
 #[inline(always)]
 fn claim<'s, P: Platform>(
     storage: &'s Storage<P>,
+    ahead: Option<(&mut ClaimsAhead<'s, P>, bool)>,
     admitted: Admitted,
     fingerprint: u64,
     metadata_len: Option<usize>,
     body_len: Option<usize>,
     budget: &mut WorkBudget,
-) -> Result<(ExtentReservation<'s, P>, Option<TailPromise<'s>>), FillReserveError> {
+) -> Result<
+    (
+        ExtentReservation<'s, P>,
+        Option<TailPromise<'s>>,
+        ReadinessRead,
+    ),
+    FillReserveError,
+> {
     let (live, root) = storage.live().ok_or(FillReserveError::TornDown)?;
     let layout = AllocationLayout::new(
         metadata_len,
@@ -2444,7 +2471,39 @@ fn claim<'s, P: Platform>(
         true => layout.sharing(&storage.record),
         false => layout,
     };
-    Ok(storage.reserve_layout(live, layout, Some(fingerprint), budget)?)
+    let claimed = |(reservation, promise)| (reservation, promise, ReadinessRead::Skipped);
+    let Some((ahead, more)) = ahead else {
+        return Ok(claimed(storage.reserve_layout(
+            live,
+            layout,
+            Some(fingerprint),
+            budget,
+        )?));
+    };
+    if let Some(reservation) = ahead.take(storage, layout) {
+        // The hold that took the claim read the readiness in an earlier call.
+        return Ok((reservation, None, ReadinessRead::Read));
+    }
+    let more = more.then_some(&mut *ahead);
+    match storage.reserve_layout_ahead(live, layout, Some(fingerprint), more, budget) {
+        Err(
+            ReserveError::PayloadFull
+            | ReserveError::CleanReserve
+            | ReserveError::RetiredPressure
+            | ReserveError::ObjectSlotsFull,
+        ) if !ahead.is_empty() => {
+            ahead.give_back();
+            // The refused claim spent its share of `budget`, which funds the shard hold behind this one.
+            let mut again = one_claim(live);
+            Ok(claimed(storage.reserve_layout(
+                live,
+                layout,
+                Some(fingerprint),
+                &mut again,
+            )?))
+        }
+        answer => Ok(claimed(answer?)),
+    }
 }
 
 /// Routes `record`'s fingerprint, takes its shard gate within `tries` and, under it, reads the cutoff and the record, then claims `id`'s index place and both credits, names the place in the record's place word, and marks the record's row upload-granted with `id` and the object's `lengths` word, so a follower may join from that hold on; a `Corrupt` refusal poisons the gate. Precondition: `storage` granted `record` and the attempt's borrow holds it live.

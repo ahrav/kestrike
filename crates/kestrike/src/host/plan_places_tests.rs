@@ -472,8 +472,8 @@ fn a_full_volume_under_48_puts_of_the_four_sizes_refuses_none_for_want_of_a_run(
 /// 48 PUTs of one-unit objects on a full volume of 98,304 slots are refused no slot. The storage holds an
 /// object of 3,000 bytes for each of its 98,240 keys, so its 64 spare slots and the 6,144 above them are free, the
 /// 6,208 of the mark. Each of two clients keeps 24 PUTs of 1,024 bytes in flight, each of a key of its own. Of the
-/// 3,000 PUTs that end behind the first eviction each is published, and every round behind it reads 6,160 free
-/// slots or more: the 48 PUTs in flight hold one slot each.
+/// 3,000 PUTs that end behind the first eviction each is published, and every round behind it reads 6,153 free
+/// slots or more: the 48 PUTs in flight hold one slot each, and seven claims wait for the next PUTs.
 ///
 /// A volume that kept its one slot in 1,024 alone, 96, reads 48 free at its least.
 #[test]
@@ -491,7 +491,7 @@ fn forty_eight_puts_of_one_unit_objects_on_a_full_volume_of_98_304_slots_are_ref
     );
     let seen = puts_on_a_full_volume(&config, &[1_024], Some(3_000), 3_000);
     assert_eq!((seen.published, seen.refused), (3_000, [0; 3]), "{seen:?}");
-    assert!(seen.least_free >= 6_208 - 48, "{seen:?}");
+    assert!(seen.least_free >= 6_208 - 48 - 7, "{seen:?}");
 }
 
 /// The layout of 98,240 keys of one extent under no stated rate: an entry for each key and each of the 64 spare

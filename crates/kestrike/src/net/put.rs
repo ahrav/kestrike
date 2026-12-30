@@ -2379,6 +2379,7 @@ impl<'m> PutCore<'m> {
             }
         }
         let attempt = begun.map_err(BeginRefusal::Fill)?;
+        attempt.hint_place();
         let deadline_us = now_us.saturating_add(self.wait_us(header));
         let put = || Put {
             peer: session.peer,
@@ -2579,7 +2580,10 @@ impl<'m> PutCore<'m> {
             || self.journal_waiters != 0
             || (1..self.config.run_waiters).contains(&self.report.run_waiters);
         let clocked = (room, &mut self.turn_ticks);
-        match reserve(put, volume, shape, (tries, work), (queued, asking), clocked) {
+        // While an upload waits for a run, no claim is taken ahead of it.
+        let more = self.report.run_waiters == 0;
+        let waits = (queued, asking, more);
+        match reserve(put, volume, shape, (tries, work), waits, clocked) {
             Ok(()) => {
                 if let Some(class) = put.class {
                     self.classed[class as usize] += 1;
@@ -2838,7 +2842,9 @@ impl<'m> PutCore<'m> {
             Some(shape.body_len as usize),
         );
         let mut budget = WorkBudget::new(work);
-        match attempt.reserve_or_keep(admitted, lengths.0, lengths.1, tries, &mut budget) {
+        let (_, ahead) = volume.storage_and_claims();
+        let ahead = Some((ahead, false));
+        match attempt.reserve_from(ahead, admitted, lengths.0, lengths.1, tries, &mut budget) {
             Err((refusal, Some(attempt))) => {
                 put.stage = Some(Stage::Claiming(attempt, admitted, refusal));
                 match (refusal, room_bound(refusal, units)) {
@@ -5372,13 +5378,13 @@ fn digests(config: &PutConfig, fragments: u32) -> usize {
 
 fn reserve<'s, 'a, P: Platform, D: Disk>(
     put: &mut Put<'s, 'a, P>,
-    volume: &Volume<'s, 'a, P, D>,
+    volume: &mut Volume<'s, 'a, P, D>,
     shape: Shape,
     (tries, work): (usize, usize),
-    (queued, asking): (bool, u32),
+    (queued, asking, more): (bool, u32, bool),
     (room, turn_ticks): (Option<[bool; 2]>, &mut Option<u64>),
 ) -> Result<(), ReserveRefusal> {
-    let storage = volume.storage();
+    let (storage, ahead) = volume.storage_and_claims();
     let lengths = (
         Some(shape.metadata_len as usize),
         Some(shape.body_len as usize),
@@ -5455,7 +5461,8 @@ fn reserve<'s, 'a, P: Platform, D: Disk>(
         let claimed = if queued || short.is_some() {
             Err((FillReserveError::PayloadFull, Some(attempt)))
         } else {
-            attempt.reserve_or_keep(admitted, lengths.0, lengths.1, tries, &mut budget)
+            let ahead = Some((ahead, more));
+            attempt.reserve_from(ahead, admitted, lengths.0, lengths.1, tries, &mut budget)
         };
         match claimed {
             Ok(fill) => put.stage = Some(Stage::Filling(Filling::Priming, fill)),
@@ -5473,6 +5480,8 @@ fn reserve<'s, 'a, P: Platform, D: Disk>(
         }
     } else {
         // The placement spans progress turns, each funded with one reservation work, so an object of any admitted size is placed under the per-call bound. The PREPARE places what the promise left it; a short remainder, as the shard hold after a completed placement, waits for a turn's fresh work, and a placement that finds no free run waits until a run forms or the deadline, or ends its PUT at PREPARE when the run-waiter cap is reached.
+        // A promise refused for room ends its attempt, so the claims that wait go back ahead of it.
+        ahead.give_back();
         let mut placing = attempt
             .promise_storage(admitted, lengths.0, lengths.1, &mut budget)
             .map_err(ReserveRefusal::Fill)?;

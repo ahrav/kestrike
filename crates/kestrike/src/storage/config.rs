@@ -47,6 +47,8 @@
 
 use std::alloc::Layout;
 
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+use super::claims_ahead::WAITING;
 use super::geometry::{EXTENT_CHARGE_LIMIT, LOCAL_HEADER_LIMIT, OBJECT_LIMIT};
 use super::layout::{AllocationLayout, IO_UNIT, LayoutError, ObjectGeometry};
 
@@ -835,7 +837,7 @@ impl FloorTerms {
 
     /// The slots and the units that an owner of `large` and `small` PUT caps can claim between two maintenance calls
     /// when `passed` PREPAREs come in the turns that pass without one: the uploads under way at the next call, which
-    /// the caps bound, and those of the `passed` that ended before it.
+    /// the caps bound, those of the `passed` that ended before it, and the claims kept ahead.
     pub(crate) fn claimed_in_passes(
         self,
         large: u32,
@@ -843,8 +845,9 @@ impl FloorTerms {
         passed: u32,
     ) -> Option<(u64, u64)> {
         let ended = u64::from(passed).checked_mul(self.record_units)?;
-        let slots = u64::from(large) + u64::from(small) + u64::from(passed);
-        Some((slots, self.promised(large, small)?.checked_add(ended)?))
+        let slots = u64::from(large) + u64::from(small) + u64::from(passed) + WAITING as u64;
+        let units = self.promised(large, small)?.checked_add(ended)?;
+        Some((slots, units.checked_add(WAITING as u64)?))
     }
 
     /// `floor_classed` implements [`ValidatedConfig::structural_floor_classed`].

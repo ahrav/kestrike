@@ -445,6 +445,8 @@ struct Kept {
     published: u64,
     refused: std::collections::BTreeMap<String, u64>,
     members: u64,
+    /// The most claims that waited behind one of the last thousand publications, where no PUT was under way.
+    waiting: usize,
     complete: u64,
     rolls: u32,
     region: u64,
@@ -489,6 +491,7 @@ fn kept_through_the_ring(payload: u64, keys: u64, total: u64, work: usize, recor
     let object = vec![0x5A_u8; 1024];
     let (mut upload, mut published) = (None, 0_u64);
     let mut refused = std::collections::BTreeMap::new();
+    let mut waiting = 0;
     let (mut fetch, mut members, mut next, mut complete) = (None, None::<u64>, 0_u64, 0_u64);
     let script = &mut |round: &mut Round<'_, '_>| {
         if published < total {
@@ -496,7 +499,13 @@ fn kept_through_the_ring(payload: u64, keys: u64, total: u64, work: usize, recor
             let named = (key(published), 0);
             let fill = (&object[..], 86_400_000);
             match put_for(client, &mut upload, named, fill, round.now).0 {
-                Some(UploadOutcome::Published) => published += 1,
+                Some(UploadOutcome::Published) => {
+                    published += 1;
+                    if published + 1_000 > total {
+                        let domain = round.storage.domain_report().expect("a live storage");
+                        waiting = domain.filling_slots.max(waiting);
+                    }
+                }
                 Some(other) => *refused.entry(format!("{other:?}")).or_insert(0_u64) += 1,
                 None => {}
             }
@@ -527,6 +536,7 @@ fn kept_through_the_ring(payload: u64, keys: u64, total: u64, work: usize, recor
         published,
         refused,
         members: members.unwrap_or_default(),
+        waiting,
         complete,
         rolls: roll_tests::starts(),
         region: delta_blocks(&plan.layout()),
@@ -552,12 +562,16 @@ fn an_owner_over_a_volume_record_of_16384_delta_blocks_evicts_through_four_of_it
     let (reserve, removals) = (32_768 / 16, 2 * 55 + 1);
     let low = 1 + 23 + removals + reserve;
     assert_eq!((reserve, low), (2_048, 2_183));
-    assert_eq!(
-        kept.members,
-        32_768 - low,
+    assert!(
+        (low..=low + 7).contains(&(32_768 - kept.members)),
         "premise: the pool is full above its low-unit mark. For objects of one unit the mark is one unit, one for \
          each of the 23 PUTs, two for each of the 55 REMOVE records of a log block and one more, and the reserve \
-         of one part in 16 of the payload for removals that wait for their certified end: {kept:?}"
+         of one part in 16 of the payload for removals that wait for their certified end. The claims that wait for \
+         the next PUTs hold seven units more at the most: {kept:?}"
+    );
+    assert_eq!(
+        kept.waiting, 7,
+        "one hold takes a PUT's claim and seven more: {kept:?}"
     );
     let refused: u64 = kept.refused.values().sum();
     // A publication that the suffix log refuses while the log is required and not yet open reads `Contended`. A
