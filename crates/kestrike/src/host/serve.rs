@@ -1319,8 +1319,8 @@ where
     }
 }
 
-/// A stopped tenure with pending journal records reports `{TAIL_LEFT} {left}`, where `left` is the pending
-/// record count at shutdown.
+/// A stopped tenure with pending journal records, or with answered fills that no record names, reports
+/// `{TAIL_LEFT} {left}`, where `left` is the count of both at shutdown.
 pub const TAIL_LEFT: &str = "journal: the next start can miss this stop's last changes, at most";
 
 /// A stopped tenure whose pending record count is unknown reports these words.
@@ -1579,7 +1579,7 @@ where
         drains = contain(|| {
             let pending = |log: &mut SuffixLog| log.pending_records();
             match owner.storage().with_suffix_counted(pending) {
-                Ok(records) => tail = Tail::Records(records),
+                Ok(records) => tail = Tail::Records(records + owner.unrecorded_fills()),
                 Err(CaptureError::Unavailable) => {
                     return now().saturating_sub(closed_at) <= left_us;
                 }

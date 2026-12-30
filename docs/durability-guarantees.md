@@ -625,18 +625,23 @@ returned a version that an acknowledged INVALIDATE covers. No device ran for the
 On an NVMe device whose volume shares tail pages, an upload whose last 1 to 128 bytes lie in such a page is answered
 ahead of that page's write (`Volume::answer_row` in `crates/kestrike/src/storage/volume/tail.rs`). No plan sets
 `shared_tails`, so no owner started from a plan answers an upload this way. The object then stands in memory alone
-until its INSERT is durable in the journal: at the most 112,250 microseconds, where each write ends within 4,000
-microseconds of the instant it is due and beside the owner's turns that read each end. That is 250 for the page's wait
+until its INSERT is durable in the journal: at the most 112,250 microseconds. That is 250 for the page's wait
 behind its first row, 4,000 for its write, 50,000 in which an INSERT that a busy mutex or the suffix refuses is tried
-again, 50,000 for the rest of the journal's open block and 8,000 for two journal writes. An INSERT still refused at
-the end of its 50,000 takes its object out of the index, so its next GET is a miss. In an ordinary turn the suffix
-takes the INSERT in the turn that reads the page's end, and the sum without the second trial is 62,250. A crash inside
-that time loses the object. A recorded version that it replaced got its REMOVE in the journal ahead of the answer, so
-that version stays out once the REMOVE's block is durable. A page whose write fails turns each answered object that it
+again, 50,000 for the rest of the journal's open block and 8,000 for two journal writes. The sum rests on four
+conditions. The page's write is submitted in the turn in which it is due, so it waits for no share of the drive's
+commands and no buffer. Each write ends within 4,000 microseconds of the instant it is due. The owner's turns read
+each end as it comes. The pool's mutex is free in one turn of the 50,000 microseconds. In an ordinary turn the suffix
+takes the INSERT in the turn that reads the page's end, and the sum without the second trial is 62,250. An INSERT
+still refused at the end of its 50,000 is given up for good. Its object leaves the index in the first turn behind
+that end in which the owner takes the capture's mutex. A GET hits the object until then, and misses it from then on.
+A crash ahead of the INSERT's durable block loses the object. A recorded version that it replaced got its REMOVE in
+the journal in the step of the answer, as with no shared page, so that version stays out once the REMOVE's block is
+durable. A page whose write fails turns each answered object that it
 holds into a miss: 40 objects for bodies of 4,096 bytes with no metadata, and 64 at the most for shorter rows. At the
 most 256 answered objects wait for their INSERT at one time. An INVALIDATE of one drops its INSERT for good and is
 acknowledged by the rule of every other object. A requested stop sends the open page and waits for these INSERTs
-inside the time it gives the journal's blocks.
+inside the time it gives the journal's blocks. An object with no INSERT at the owner's close leaves the index there.
+The next start misses it, and the stop's fault `TAIL_LEFT` counts it beside the records of the pending blocks.
 
 | Loss | What is lost | Recorded cause | Stating places |
 | --- | --- | --- | --- |

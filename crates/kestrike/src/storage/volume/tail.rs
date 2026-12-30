@@ -1,4 +1,5 @@
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use super::super::Storage;
 use super::super::allocation::AllocationId;
@@ -6,6 +7,7 @@ use super::super::budget::WorkBudget;
 use super::super::capture::PoisonOnUnwind;
 use super::super::device::{Buffer, DeviceRange, Disk, IO_UNIT, Refusal};
 use super::super::fill;
+use super::super::gate::Backoff;
 use super::super::kept::KeptTail;
 use super::super::lease::{ReadRight, release_right};
 use super::super::os::Platform;
@@ -23,6 +25,7 @@ use crate::failover::serving::Token;
 const ANSWERED_ROOM: usize = 4 * TAIL_ROWS as usize;
 pub(super) const RECORD_WAIT_US: u64 = 50_000;
 const LEAVE_WORK: usize = 1 << 12;
+const RELEASE_WAIT: Duration = Duration::from_micros(RECORD_WAIT_US);
 const UNIT: u32 = IO_UNIT as u32;
 
 pub(super) struct Page {
@@ -119,7 +122,11 @@ impl<P: Platform> Tails<'_, P> {
     }
 }
 
-fn leave_index<P: Platform>(storage: &Storage<P>, entry: &Answered<'_, P>) -> bool {
+fn leave_index<P: Platform>(
+    storage: &Storage<P>,
+    entry: &Answered<'_, P>,
+    dropped: &mut u64,
+) -> bool {
     let Some(Held {
         right, fingerprint, ..
     }) = &entry.held
@@ -131,6 +138,7 @@ fn leave_index<P: Platform>(storage: &Storage<P>, entry: &Answered<'_, P>) -> bo
     match storage.remove_exact(*fingerprint, right.id(), step, 1, &mut budget) {
         Ok(retirement) => {
             retirement.record();
+            *dropped += 1;
             true
         }
         Err(refused) => !matches!(
@@ -448,6 +456,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.tails.answered.iter().filter(published).count()
     }
 
+    pub(crate) fn unrecorded_fills(&self) -> u64 {
+        self.report.rows_dropped + self.answered() as u64
+    }
+
     pub(crate) fn pages_stand(&self) -> bool {
         self.tails.live > 0 || !self.tails.answered.is_empty()
     }
@@ -465,29 +477,33 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return;
         };
         let records = !self.closed && !self.lost;
+        let now_us = self.tails.now_us;
+        for entry in &mut self.tails.answered {
+            if let Fate::Landed { until_us } = entry.fate
+                && (!records || now_us >= until_us)
+            {
+                entry.fate = Fate::Lost;
+            }
+        }
         if records {
             self.record_landed(pool);
         }
         let (storage, places) = (self.storage, pool.tail_places());
+        let mut dropped = 0;
         let Tails {
-            answered,
-            ended,
-            now_us,
-            ..
+            answered, ended, ..
         } = &mut self.tails;
         answered.retain(|entry| {
-            let leaves = match entry.fate {
-                Fate::Open => false,
-                Fate::Landed { until_us } => !records || *now_us >= until_us,
-                Fate::Lost => true,
-            };
-            let left = leaves && leave_index(storage, entry);
+            let left = entry.fate == Fate::Lost && leave_index(storage, entry, &mut dropped);
             if left {
                 places.unlist(entry.id.slot_index());
                 *ended -= 1;
             }
             !left
         });
+        if !records {
+            self.report.rows_dropped += dropped;
+        }
     }
 
     fn record_landed(&mut self, pool: &Pool) {
@@ -554,7 +570,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     pub(super) fn settle_released(&mut self) {
+        let (mut backoff, mut slept) = (Backoff::new(), Duration::ZERO);
         self.settle_answered();
+        while self.tails.ended > 0 && slept < RELEASE_WAIT {
+            slept += backoff.pause();
+            self.settle_answered();
+        }
         self.settle_tails(true);
     }
 
