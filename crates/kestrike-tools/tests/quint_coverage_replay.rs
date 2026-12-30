@@ -35,7 +35,7 @@ fn check_recording(document: &str) {
             module_path: "quint/coverage_check.py",
             module_blob: "a4760b1f26944abfe4e5bc703864ff2301669a50",
             model_path: "quint/coverage.qnt",
-            model_blob: "f90fbfd7788ca8e79551497a756fe24f47878f87",
+            model_blob: "503d178ab60c27c8b89c0b5801b066e3048f00ab",
         },
         &[
             rejected("typecheck-error"),
