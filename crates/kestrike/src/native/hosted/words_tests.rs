@@ -595,7 +595,7 @@ fn a_put_whose_owner_was_replaced_ahead_of_the_second_read_of_its_row_states_no_
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
-/// The session is read ahead of the submit of the request that published and behind its completion, and that request can be a later submit than its attempt's first. The runtime starts beside an owner that takes no turn, so no session opens, and the case lends itself every entry of the table: the word's first submit is refused `Busy`, with no session standing. The owner then takes its turns, the client's session becomes active, and the case returns its entries: a later submit of the same attempt is sent under that session and published. The status states the session the put was published under, endpoint 0 with the boot nonce and the tenure of its row.
+/// The session is read ahead of the submit of the request that published and behind its completion, and that request can be a later submit than its attempt's first. The runtime starts beside an owner that takes no turn, so no session opens, and the case lends itself every entry of the table: the word's first submit is refused `Busy`, with no session standing. The owner then takes its turns, the client's session becomes active, and the case returns its entries once one more submit was refused behind that activation, so that each submit the table then takes read its rows with the session standing: a later submit of the same attempt is sent under that session and published. The status states the session the put was published under, endpoint 0 with the boot nonce and the tenure of its row.
 ///
 /// The case rejects a word that reads the rows once, ahead of the first submit alone: that reading holds no session, the reading behind the completion holds one, and the status then states `100.10:0:-:-` for a put whose owner the client can name. Behind a takeover an attempt begins so in the gap in which no endpoint of the slot admits a request.
 #[cfg_attr(
@@ -632,6 +632,11 @@ fn a_put_whose_attempt_began_with_no_session_states_the_session_it_published_und
         gate.silent.store(false, Ordering::SeqCst);
         while handle.peer().and_then(|row| row.session.active).is_none() {
             assert!(began.elapsed() < PROMPT, "the session becomes active");
+            thread::yield_now();
+        }
+        let refused = handle.counters().busy;
+        while handle.counters().busy == refused {
+            assert!(began.elapsed() < PROMPT, "a submit is refused again");
             thread::yield_now();
         }
         drop(lent);
