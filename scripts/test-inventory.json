@@ -5175,6 +5175,8 @@
             "host::incarnation::tests::drop_record::a_record_kept_ahead_of_a_clear_the_store_refused_is_reported_by_no_warm_load_behind_it",
             "host::incarnation::tests::drop_record::a_record_of_another_generation_of_another_owner_or_of_the_next_owner_s_own_attempt_is_reported_on_no_entry",
             "host::incarnation::tests::drop_record::a_record_that_does_not_read_gives_its_line_holds_no_start_back_and_reports_no_value",
+            "host::incarnation::tests::drop_record::a_restart_over_a_cold_tenure_that_took_no_checkpoint_halts_where_its_cold_open_reads_the_kept_refusal_again",
+            "host::incarnation::tests::drop_record::a_restart_over_a_cold_tenure_that_took_no_checkpoint_is_released_where_the_kept_record_is_removed_ahead_of_its_start",
             "host::incarnation::tests::drop_record::control_a_record_written_behind_its_clear_fails_the_rule_of_the_record_s_order",
             "host::incarnation::tests::each_kind_of_exit_ends_its_incarnation_once_and_only_a_parking_exit_waits_for_its_role_to_change",
             "host::incarnation::tests::each_open_writes_exactly_one_open_line",

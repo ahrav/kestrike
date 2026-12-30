@@ -1,7 +1,8 @@
 //! Two incarnations of an owner run through [`incarnate`]. The first incarnation attempts to clear the named
 //! checkpoint in `fall_back`. A case names the recovery status the second starts from: the status the first
 //! left in memory, the status of no attempt, or the status the state directory's owner lock, taken anew, reads
-//! from the record the first incarnation's writer kept.
+//! from the record the first incarnation's writer kept. Two cases run three incarnations, each from the status
+//! the owner lock, taken anew, reads of one state directory ([`thrice`]).
 
 use std::path::Path;
 
@@ -112,12 +113,22 @@ struct Hosting {
     sealed: Vec<Sealed>,
     zone: zone::World,
     gate: Gate,
-    restart: Action,
+    /// The restart the gate admitted, and `None` ahead of [`Hosting::admit`].
+    restart: Option<Action>,
     reads: Vec<Read>,
 }
 
 impl Hosting {
+    /// The owner's host under a gate that admitted the owner's restart over the shard record the store holds.
     fn over(world: &World, link: &'static Link) -> Self {
+        let mut hosting = Self::idle(world, link);
+        hosting.admit();
+        hosting
+    }
+
+    /// The owner's host under a gate that runs no wave: each report the agent seals ticks it, and it admits
+    /// nothing.
+    fn idle(world: &World, link: &'static Link) -> Self {
         let record = shard_now(&world.store);
         let own = record.owner;
         let agent = Agent::new(
@@ -154,18 +165,6 @@ impl Hosting {
         }
         around.put(zone::sixth(OTHER.0, OTHER.1));
         around.put(record);
-        let mut gate = zone::gate();
-        around.later(20);
-        let command = zone::start(zone::A, zone::release(1, zone::NEW));
-        let started = zone::tick(&mut gate, &mut around, vec![command]);
-        let [restart] = started.admitted[..] else {
-            panic!("the start admits one restart: {started:?}");
-        };
-        assert_eq!((restart.host, restart.shard.0), (own, record.shard));
-        assert_eq!(restart.shard.2, record.attempts);
-        let hosted = around.hosts.get_mut(&own).expect("the owner's host");
-        hosted.digest = Some(zone::NEW);
-        hosted.boot += 1;
         Self {
             agent,
             placement,
@@ -176,10 +175,33 @@ impl Hosting {
             took: Vec::new(),
             sealed: Vec::new(),
             zone: around,
-            gate,
-            restart,
+            gate: zone::gate(),
+            restart: None,
             reads: Vec::new(),
         }
+    }
+
+    /// Starts the wave at the gate, which admits the owner's restart over the shard record the store holds and
+    /// the owner's entry the zone holds: the fixture's serving entry ahead of the first sealed report, and
+    /// behind it the entry of the last sealed report. The owner's host reports the wave's target build and
+    /// another boot from here on.
+    fn admit(&mut self) {
+        let record = shard_now(&self.store);
+        self.zone.later(20);
+        let command = zone::start(zone::A, zone::release(1, zone::NEW));
+        let started = zone::tick(&mut self.gate, &mut self.zone, vec![command]);
+        let [restart] = started.admitted[..] else {
+            panic!("the start admits one restart: {started:?}");
+        };
+        assert_eq!(
+            (restart.host, restart.shard.0),
+            (record.owner, record.shard)
+        );
+        assert_eq!(restart.shard.2, record.attempts);
+        let hosted = (self.zone.hosts.get_mut(&record.owner)).expect("the owner's host");
+        hosted.digest = Some(zone::NEW);
+        hosted.boot += 1;
+        self.restart = Some(restart);
     }
 
     fn turn(&mut self, by_us: u64) -> Vec<Status> {
@@ -228,8 +250,10 @@ impl Hosting {
         }
         self.zone.later(20);
         let outcome = zone::tick(&mut self.gate, &mut self.zone, Vec::new());
-        let graded = grade(&self.restart, &self.zone.observation(), &zone::bounds());
-        let restart = self.restart.id;
+        let Some(restart) = self.restart else {
+            return;
+        };
+        let graded = grade(&restart, &self.zone.observation(), &zone::bounds());
         self.reads.push(Read {
             incarnation: sealed.incarnation,
             entry: sealed.entry.is_some_and(|entry| !short(&entry)),
@@ -237,7 +261,7 @@ impl Hosting {
             grade: graded,
             state: outcome.state,
             reason: outcome.reason,
-            unreleased: self.gate.unreleased().any(|action| action.id == restart),
+            unreleased: (self.gate.unreleased()).any(|action| action.id == restart.id),
         });
     }
 }
@@ -264,13 +288,16 @@ struct Across {
     started: (Option<FellBack>, Option<String>),
 }
 
+/// Turns the host by `by_us` and gives the supervisor's core each status the agent took.
+fn turned(hosting: &Rc<RefCell<Hosting>>, core: &Rc<RefCell<Core>>, by_us: u64) {
+    for status in hosting.borrow_mut().turn(by_us) {
+        let _ = core.borrow_mut().step(Supervised::status(&status));
+    }
+}
+
 fn watching(hosting: &Rc<RefCell<Hosting>>, core: &Rc<RefCell<Core>>) -> Reading<'static> {
     let (hosting, core) = (Rc::clone(hosting), Rc::clone(core));
-    Box::new(move |_, _, _| {
-        for status in hosting.borrow_mut().turn(100) {
-            let _ = core.borrow_mut().step(Supervised::status(&status));
-        }
-    })
+    Box::new(move |_, _, _| turned(&hosting, &core, 100))
 }
 
 fn policy() -> Policy {
@@ -298,6 +325,44 @@ fn started(
     };
     hosting.borrow_mut().running = incarnation.get();
     (incarnation, ended)
+}
+
+/// The supervisor's part behind an incarnation's end: the core takes the end under `label`, the final status
+/// the incarnation returned unpublished goes to the cell where the cell takes it, and the host turns until the
+/// core's wake. Gives the backoff, from the end to the wake.
+fn end_at_core(
+    hosting: &Rc<RefCell<Hosting>>,
+    core: &Rc<RefCell<Core>>,
+    keeper: &mut Unpublished,
+    (incarnation, label, unpublished): (Incarnation, Option<Label>, Option<Box<Status>>),
+) -> u64 {
+    let (ended_us, link) = (hosting.borrow().now, hosting.borrow().link);
+    let mut out = keeper.end(
+        &mut core.borrow_mut(),
+        incarnation,
+        ended_us,
+        label,
+        unpublished,
+    );
+    while let Some(Output::Publish { incarnation }) = out {
+        let accepted =
+            (keeper.status(incarnation)).is_some_and(|status| link.status.publish(*status));
+        out = core.borrow_mut().step(Supervised::Published {
+            incarnation,
+            accepted,
+        });
+    }
+    let Some(Output::Wake { at_us }) = out else {
+        panic!("the core answered an end with {out:?}");
+    };
+    loop {
+        let now = hosting.borrow().now;
+        if now >= at_us {
+            break;
+        }
+        turned(hosting, core, STEP_US.min(at_us - now));
+    }
+    at_us - ended_us
 }
 
 fn across(caller: Caller) -> Across {
@@ -392,36 +457,13 @@ fn crossed(crossing: Crossing) -> Across {
         lock.keep_drop(&record)
             .expect("the record, behind the clear");
     }
-    let ended_us = hosting.borrow().now;
-    let mut out = keeper.end(
-        &mut core.borrow_mut(),
-        incarnation,
-        ended_us,
-        label,
-        unpublished,
-    );
-    while let Some(Output::Publish { incarnation }) = out {
-        let accepted =
-            (keeper.status(incarnation)).is_some_and(|status| link.status.publish(*status));
-        out = core.borrow_mut().step(Supervised::Published {
-            incarnation,
-            accepted,
-        });
-    }
-    let Some(Output::Wake { at_us }) = out else {
-        panic!("the core answered an end with {out:?}");
-    };
     let after = shard_now(&world.store);
-    loop {
-        let now = hosting.borrow().now;
-        if now >= at_us {
-            break;
-        }
-        let statuses = hosting.borrow_mut().turn(STEP_US.min(at_us - now));
-        for status in statuses {
-            let _ = core.borrow_mut().step(Supervised::status(&status));
-        }
-    }
+    let backoff_us = end_at_core(
+        &hosting,
+        &core,
+        &mut keeper,
+        (incarnation, label, unpublished),
+    );
 
     let kept = std::fs::read(dir.join(DROP_RECORD_NAME)).ok();
     between(&dir, &world);
@@ -461,7 +503,7 @@ fn crossed(crossing: Crossing) -> Across {
         second,
         label: given,
         incarnations: [incarnation.get(), next.get()],
-        backoff_us: at_us - ended_us,
+        backoff_us,
         records: [before, after, last],
         took: std::mem::take(&mut hosting.took),
         sealed: std::mem::take(&mut hosting.sealed),
@@ -486,13 +528,6 @@ fn first_of(run: &Across) -> (Vec<Phase>, Vec<&Sealed>) {
         .filter(|sealed| sealed.incarnation == first)
         .collect();
     (phases, sealed)
-}
-
-fn second_of(run: &Across) -> Vec<&Sealed> {
-    let [_, second] = run.incarnations;
-    (run.sealed.iter())
-        .filter(|sealed| sealed.incarnation == second)
-        .collect()
 }
 
 fn cleared(run: &Across) {
@@ -564,10 +599,17 @@ fn cold_entries(run: &Across) -> Vec<(&Sealed, VolumeEntry)> {
     entries
 }
 
-/// The second incarnation's entries that report more than its phase and its label, each with the report that
-/// sealed it.
+/// The second incarnation's entries ([`entries_of`]).
 fn entries(run: &Across) -> Vec<(&Sealed, VolumeEntry)> {
-    let entries: Vec<_> = (second_of(run).into_iter())
+    let [_, second] = run.incarnations;
+    entries_of(&run.sealed, second)
+}
+
+/// The entries of `incarnation` among `sealed` that report more than its phase and its label, each with the
+/// report that sealed it.
+fn entries_of(sealed: &[Sealed], incarnation: u64) -> Vec<(&Sealed, VolumeEntry)> {
+    let entries: Vec<_> = (sealed.iter())
+        .filter(|sealed| sealed.incarnation == incarnation)
         .filter_map(|sealed| sealed.entry.map(|entry| (sealed, entry)))
         .filter(|(_, entry)| !short(entry))
         .collect();
@@ -660,10 +702,10 @@ const KEPT: [u8; 32] = [
     0xEF, 0x30, 0x78,
 ];
 
-/// The second incarnation's entries read the refusal and the cause of the cleared checkpoint, and the row
-/// `load-refused` fires once on each.
-fn reports_the_clear(run: &Across) {
-    for (sealed, entry) in cold_entries(run) {
+/// The entries read the refusal and the cause of the cleared checkpoint, and the row `load-refused` fires
+/// once on each.
+fn reports_the_clear(entries: Vec<(&Sealed, VolumeEntry)>) {
+    for (sealed, entry) in entries {
         assert_eq!(
             (entry.load_refusal, entry.load_cause),
             (Some(LoadRefusal::StaleWrite), Some(LoadCause::Saved))
@@ -758,7 +800,7 @@ fn a_cold_owner_reports_the_refusal_that_the_clearing_owner_s_process_kept_in_it
     );
     kept(&run);
     assert_eq!(run.started, (Some(FELL), None));
-    reports_the_clear(&run);
+    reports_the_clear(cold_entries(&run));
     halts_on_the_refusal(&run);
 
     let removed = crossed(Crossing {
@@ -810,7 +852,7 @@ fn a_clear_that_commits_unanswered_or_ahead_of_an_unwind_is_reported_by_the_next
         assert_eq!(run.label, Some(label));
         assert_eq!(run.started, (Some(FELL), None));
         opened_cold(&run);
-        reports_the_clear(&run);
+        reports_the_clear(cold_entries(&run));
     }
 }
 
@@ -1057,4 +1099,245 @@ fn a_record_that_does_not_read_gives_its_line_holds_no_start_back_and_reports_no
         reports_none(cold_entries(&run));
         halts_on_the_cold_open(&run);
     }
+}
+
+/// What three tenures of one owner over one state directory left ([`thrice`]).
+struct Thrice {
+    incarnations: Vec<u64>,
+    /// For each tenure the cold-fallback record of the status its start read from the owner lock, and behind
+    /// the tenure the shard record's `E` and whether that record names a checkpoint.
+    tenures: Vec<(Option<FellBack>, (u32, bool))>,
+    /// The record's bytes ahead of the third start, and ahead of the removal where the record is removed.
+    kept: Option<Vec<u8>>,
+    /// The cold-fallback record of the second tenure's status in memory: as the tenure left it, and behind the
+    /// acknowledgment of the tenure's sealed entry and the status's next start.
+    memory: [Option<FellBack>; 2],
+    /// The restart as the gate admitted it, and the gate's own checkpoint reading of it behind the third
+    /// tenure's last report.
+    restart: (Action, Option<bool>),
+    sealed: Vec<Sealed>,
+    reads: Vec<Read>,
+    /// The gate's read of the third tenure's last entry with one completed read in the place of its count.
+    served: Read,
+}
+
+/// Three tenures of one owner over one world and one state directory, each as a process of its own: the owner
+/// lock is taken anew, the incarnation starts from the status the lock reads of the directory and keeps its
+/// record through the lock, and its values are dropped at its end, the lock and the recovery status among
+/// them. The first refuses the damaged warm load and clears the checkpoint; the second and the third open cold
+/// and serve until the case's stop. The gate runs no wave until the agent has sealed the second tenure's last
+/// entry. It then admits the owner's restart over that tenure's record and that entry, ahead of the drop of
+/// the tenure's values; the fixture keeps a copy of that tenure's recovery status, which goes to no
+/// incarnation. With `removed` the record is removed ahead of the third start.
+///
+/// The incarnations take no client, so a cold tenure counts no completed read, and no entry of its own reaches
+/// the gate's basic evidence. Behind the third tenure's last report the gate reads that tenure's last entry
+/// once more with a count of one completed read in the place of its zero ([`Thrice::served`]). The count is
+/// the fixture's; every other field is the entry's own.
+fn thrice(removed: bool) -> Thrice {
+    let _live = crate::bind::fixture::Live::enter();
+    let world = World::warm(true);
+    rewrite(&world.store, |record| ShardRecord {
+        standby: Some(c_host()),
+        ..record
+    });
+    let link: &'static Link = Box::leak(Box::default());
+    let hosting = Rc::new(RefCell::new(Hosting::idle(&world, link)));
+    let core = Rc::new(RefCell::new(
+        Core::new(policy(), Incarnation::new(1), &Source::INITIAL).unwrap(),
+    ));
+    let mut keeper = Unpublished::new();
+    hosting.borrow_mut().turn(100);
+    let state = Scratch::new("drop-record");
+    let file = state.path(DROP_RECORD_NAME);
+    let (mut incarnations, mut tenures) = (Vec::new(), Vec::new());
+    let (mut kept, mut left) = (None, RecoveryStatus::NO_ATTEMPT);
+    for tenure in 0..3 {
+        if tenure == 2 {
+            kept = std::fs::read(&file).ok();
+            if removed {
+                std::fs::remove_file(&file).expect("the record's removal");
+            }
+        }
+        let (incarnation, ended) = started(&hosting, &core);
+        let lock = OwnerLock::acquire(&state.path("")).expect("the owner lock, taken anew");
+        let (recovery, _) = lock.kept_status();
+        let mut turns = 0;
+        let drive = Drive {
+            run: (PID, incarnation),
+            ended,
+            recovery,
+            keep_drop: Box::new(move |record| lock.keep_drop(record)),
+            entered: true,
+            hooked: Some(Box::new(move |_| {
+                turns += 1;
+                (turns > TURNS).then_some(Exit::Stopped)
+            })),
+            reading: watching(&hosting, &core),
+            ..Drive::plain()
+        };
+        let ran = super::incarnation(&world, link, drive);
+        let ending = ran.ending.as_ref().expect("a restart role runs");
+        let label = Some(Label::from(&ending.exit));
+        let end = (incarnation, label, ending.unpublished.clone());
+        let record = shard_now(&world.store);
+        let behind = (record.attempts, record.checkpoint.is_some());
+        incarnations.push(incarnation.get());
+        tenures.push((recovery.fallen_back(), behind));
+        if tenure == 1 {
+            left = ran.status;
+            turned(&hosting, &core, REPORT_US);
+            hosting.borrow_mut().admit();
+        }
+        drop(ran);
+        end_at_core(&hosting, &core, &mut keeper, end);
+    }
+    let mut hosting = hosting.borrow_mut();
+    let sealed = std::mem::take(&mut hosting.sealed);
+    let (_, reported) = entries_of(&sealed, incarnations[1])[0];
+    let mut memory = left;
+    for seal in carried(shard_now(&world.store).owner, &[reported]) {
+        memory.acknowledge(&seal);
+    }
+    memory.start(RecoveryKind::Restart, hosting.now);
+    let restart = hosting.restart.expect("the admitted restart");
+    let saved = (hosting.gate.unreleased())
+        .find(|action| action.id == restart.id)
+        .map(|action| action.saved);
+    let (last, entry) = *(entries_of(&sealed, incarnations[2]).last()).expect("the third's entry");
+    let once = VolumeEntry {
+        served: Some(1),
+        ..entry
+    };
+    hosting.read(&Sealed {
+        entry: Some(once),
+        ..last.clone()
+    });
+    let served = hosting.reads.pop().expect("the read of the completed read");
+    Thrice {
+        incarnations,
+        tenures,
+        kept,
+        memory: [left.fallen_back(), memory.fallen_back()],
+        restart: (restart, saved),
+        reads: std::mem::take(&mut hosting.reads),
+        sealed,
+        served,
+    }
+}
+
+/// The history of [`thrice`] up to the gate's reads, each value as it stands here. The first tenure starts
+/// from no record, bumps the warm volume's `E` = 4 to 5, clears the checkpoint and leaves the record of
+/// [`KEPT`]. The second starts at `E` = 6 from that record's refusal and cause, each of its entries reports
+/// them in a sealed report, and it leaves no checkpoint. One process's memory of the refusal ends behind the
+/// acknowledgment of such a report and the status's next start. The gate admits the restart over the record at
+/// `E` = 6 with its checkpoint reading not set, and no tick sets it. The third starts at `E` = 7 from
+/// `third`, and each of its entries reads a cold open that counts no read defect and no completed read.
+fn ran_thrice(run: &Thrice, third: Option<FellBack>) {
+    let tenures = [
+        (None, (5, false)),
+        (Some(FELL), (6, false)),
+        (third, (7, false)),
+    ];
+    assert_eq!(run.tenures, tenures);
+    assert_eq!(run.kept.as_deref(), Some(&KEPT[..]));
+    reports_the_clear(entries_of(&run.sealed, run.incarnations[1]));
+    assert_eq!(run.memory, [Some(FELL), None]);
+    let (restart, saved) = run.restart;
+    assert_eq!(
+        (restart.shard.2, restart.saved, saved),
+        (6, false, Some(false))
+    );
+    for (_, entry) in entries_of(&run.sealed, run.incarnations[2]) {
+        let cold = (entry.metadata, entry.retention);
+        assert_eq!(cold, (Some(Metadata::Open), None));
+        assert_eq!((entry.read_defects, entry.served), (Some(0), Some(0)));
+    }
+}
+
+/// Each read of the gate behind the admission holds the restart unreleased. A read of an entry of the third
+/// tenure reads `renewed`. Every read ahead of one grades inconclusive under a wave that verifies its canary,
+/// the reads of the second tenure's entry among them, which reports the refusal at the admitted `E`.
+fn reads_thrice(run: &Thrice, renewed: (Grade, Wave, Option<Reason>)) {
+    let [_, second, third] = run.incarnations[..] else {
+        panic!("three tenures: {:?}", run.incarnations);
+    };
+    for read in &run.reads {
+        let expected = match read.entry && read.incarnation == third {
+            true => renewed,
+            false => (Grade::Inconclusive, Wave::Verifying, Some(Reason::Canary)),
+        };
+        assert_eq!((read.grade, read.state, read.reason), expected, "{read:?}");
+        assert!(read.unreleased, "{read:?}");
+    }
+    let refused = (run.reads.iter())
+        .any(|read| read.incarnation == second && read.load_refusal == Some(FELL.refusal));
+    assert!(refused, "a read of the second tenure's entry");
+    let renewal = (run.reads.iter()).any(|read| read.entry && read.incarnation == third);
+    assert!(renewal, "a read of the third tenure's entry");
+}
+
+/// The kept refusal halts a later restart of its owner, also behind a tenure that reported it. The third
+/// tenure starts as a process of its own behind a cold tenure that reported the refusal in a sealed report and
+/// took no checkpoint, under a restart the gate admitted over that tenure's record, so with a checkpoint
+/// reading that is not set. The third's start reads the record of the first tenure's clear again, and each
+/// entry of its cold open reports the first load's refusal and cause. Each read of such an entry grades the
+/// restart unhealthy for load damage and halts the wave with the restart unreleased. So does the read of that
+/// entry with one completed read beside its count of zero read defects, the evidence the same restart is
+/// released on where the record is removed ([`thrice`]).
+///
+/// A gate that graded a load refusal as damage only under a set reading would grade these reads inconclusive
+/// and release the restart on the completed read. A reader that took its note from the memory of the process,
+/// which ends behind the acknowledged report, or that reported a kept record once, would start the third
+/// tenure from no refusal.
+#[test]
+fn a_restart_over_a_cold_tenure_that_took_no_checkpoint_halts_where_its_cold_open_reads_the_kept_refusal_again()
+ {
+    let run = thrice(false);
+    ran_thrice(&run, Some(FELL));
+    let third = run.incarnations[2];
+    reports_the_clear(entries_of(&run.sealed, third));
+    let halted = (
+        Grade::Unhealthy(Reason::LoadDamage),
+        Wave::Halted,
+        Some(Reason::LoadDamage),
+    );
+    reads_thrice(&run, halted);
+    let served = Read {
+        incarnation: third,
+        entry: true,
+        load_refusal: Some(LoadRefusal::StaleWrite),
+        grade: Grade::Unhealthy(Reason::LoadDamage),
+        state: Wave::Halted,
+        reason: Some(Reason::LoadDamage),
+        unreleased: true,
+    };
+    assert_eq!(run.served, served);
+}
+
+/// Control of the halt on the kept refusal: the same three tenures with the record removed ahead of the third
+/// start. The third's start reads no refusal, its entries report neither field, and no read halts the wave: a
+/// read of its own entry grades inconclusive, since the entry counts no completed read. The read of its last
+/// entry with one completed read releases the restart on basic evidence, and the wave goes on verifying its
+/// canary. That release rests on a completed read the fixture counts into the entry ([`thrice`]): no tenure
+/// of these cases completes a read of its own.
+#[test]
+fn a_restart_over_a_cold_tenure_that_took_no_checkpoint_is_released_where_the_kept_record_is_removed_ahead_of_its_start()
+ {
+    let run = thrice(true);
+    ran_thrice(&run, None);
+    let third = run.incarnations[2];
+    reports_none(entries_of(&run.sealed, third));
+    let verifying = (Grade::Inconclusive, Wave::Verifying, Some(Reason::Canary));
+    reads_thrice(&run, verifying);
+    let served = Read {
+        incarnation: third,
+        entry: true,
+        load_refusal: None,
+        grade: Grade::Healthy { full: false },
+        state: Wave::Verifying,
+        reason: Some(Reason::Canary),
+        unreleased: false,
+    };
+    assert_eq!(run.served, served);
 }
