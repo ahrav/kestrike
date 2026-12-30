@@ -1947,17 +1947,18 @@ tree take for each owner of one `nvme` drive:
 - **An unanswered command.** One owner's command that the drive leaves
   unanswered ends its neighbours' service too, 30 s behind that owner's end,
   since only the disable of the drive's controller ends the command.
-- **Room for its writing places.** An owner of a local drive lays new records at
-  eight places of its range by turns where the range holds 48 GiB of payload or
-  more, and at one place where it holds less (`part_count` in
-  `crates/kestrike/src/storage/extent/parts.rs`). The plan admits both. Give each
-  owner that fills hard the larger range: with three owners of 40 GiB on one
-  full drive of an i9g.24xlarge, at nine tenths of the fills that the drive
-  takes, the drive stood still 33 times in 80 s, for up to 9.6 ms each time, and
-  every owner's fills waited; with two owners of 60 GiB it stood still once.
-  Each is one run. At half of the drive's fills, three owners of 40 GiB on a new
-  drive of an i9g.48xlarge met 2 such waits of 1 to 2 ms in 50 s. A lower rate
-  was not read.
+- **Room for its writing places.** An owner of a local drive lays new records by
+  turns at eight places of its range where the range holds 48 GiB of payload or
+  more, at four from 24 GiB, at two from 12 GiB and at one below (`part_count` in
+  `crates/kestrike/src/storage/extent/parts.rs`). The plan admits each. Give each
+  owner that fills hard the larger range: on one full drive of an i9g.24xlarge,
+  at nine tenths of the fills that the drive takes, three owners of 40 GiB that
+  wrote at one place each had the drive stand still 33 times in 80 s, for up to
+  9.6 ms each time, and every owner's fills waited; with two owners of 60 GiB at
+  eight places each it stood still once. Each is one run. The same three owners
+  at the four places that they take now were not read. At half of the drive's
+  fills, three owners of 40 GiB at one place each on a new drive of an
+  i9g.48xlarge met 2 such waits of 1 to 2 ms in 50 s. A lower rate was not read.
 - **Reads of the store at a start.** A first start reads the volume record of
   every other layout of the drive, one behind the other: 34 for a range of two,
   28 for a range of eight and 35 for a whole drive whose name has 14 digits. A
