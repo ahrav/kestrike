@@ -13,7 +13,7 @@
 //! registered (`hold`), since a command the controller still owns may write its buffer.
 
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
@@ -736,10 +736,27 @@ pub(crate) fn hold(why: &str) -> ! {
 
 /// The park of the hosted client, whose contract with the program that embeds it states one attempt at its
 /// notice:
-/// it parks the calling thread for good behind one attempt at its notice and makes none later. [`parked`] states
+/// it parks the calling thread for good behind one attempt at its notice and makes none later, and its every
+/// wait is [`waited`], which asks for no thread handle. [`parked`] states
 /// what every park does.
 pub(crate) fn hold_once(why: &str) -> ! {
     parked(why, None)
+}
+
+/// The lock, the word and the condition of [`waited`]. The word is false but where a case of the connect module
+/// sets it to return one wait; no other code sets it or signals the condition.
+pub(super) static WAIT: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// Waits on the condition of [`WAIT`], under its lock, until the word is set, and sets the word false again as
+/// it returns, so one setting returns one wait. [`parked`] states why a park waits here and what the wait asks
+/// of its thread.
+fn waited() {
+    let (lock, condition) = &WAIT;
+    let mut word = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    while !*word {
+        word = condition.wait(word).unwrap_or_else(PoisonError::into_inner);
+    }
+    *word = false;
 }
 
 /// When `blocked` is true and `AHEAD_OF_A_PARK.try_lock()` succeeds, the thread takes any pending lines and
@@ -760,8 +777,19 @@ pub(crate) fn hold_once(why: &str) -> ! {
 ///
 /// Under a period the thread waits in [`crate::bind::idle`], on no path through the standard library's sleep,
 /// which panics on an error answer of its system call, as a host's system call policy can give one. Where that
-/// wait answers an error the thread waits in `std::thread::park`, as a park with no period does, so a refused
-/// wait is followed by no attempt until that park returns.
+/// wait answers an error the thread waits in [`waited`], as a park with no period does, so a refused
+/// wait is followed by no attempt until that wait returns. [`waited`] waits on the condition of [`WAIT`] under
+/// its lock until the word of [`WAIT`] is set, which no code outside the cases does. A wait on the condition
+/// that returns with the word unset is followed by another, so a host that refuses that wait's system call as
+/// well keeps the thread inside [`waited`], where a return to the park's loop would write notices with no wait
+/// between them. The thread waits there and not in `std::thread::park`, which asks for the
+/// calling thread's handle: a thread that the standard library did not spawn, and that asked for no handle
+/// before, has none, and the library then makes one out of the system allocator, where a refused allocation
+/// ends the process with the custody the park exists to keep. The lock and the condition belong to no thread
+/// and take, on Linux, no memory but the static's own, where the library waits on them, so the wait asks for no
+/// handle and allocates nothing, whichever runtime started the thread. It does not unwind either: a poisoned
+/// lock is taken as it stands, at the lock and behind each wait, and the library's wait states a panic only for
+/// a condition waited on under more than one lock, which this one never is.
 fn parked(why: &str, period: Option<Duration>) -> ! {
     #[cfg(test)]
     if let Some((ahead, open, wait)) = SCRIPTED_PARK.take() {
@@ -785,7 +813,7 @@ fn parked(why: &str, period: Option<Duration>) -> ! {
                 held(why);
             }
             if period.is_none_or(|period| crate::bind::idle(period).is_err()) {
-                std::thread::park();
+                waited();
             }
         },
     )
