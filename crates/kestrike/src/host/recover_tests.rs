@@ -33,9 +33,12 @@ use crate::failover::takeover::tests::{
 };
 use crate::net::ownership::session_of;
 use crate::storage::BufferArena;
+use crate::storage::PoolKind;
 use crate::storage::device::connect::Connected;
 use crate::storage::device::sim::SimControl;
-use crate::storage::gate_fixture::{Control, Reserving, ZeroClock, arena_with, foreign};
+use crate::storage::gate_fixture::{
+    Control, GEOMETRY_UNWINDS, LIMITS_UNWIND_BEHIND, Reserving, ZeroClock, arena_with, foreign,
+};
 use crate::storage::gate_fixture::{Ticking, limits};
 use crate::storage::page_coverage::{FenceRefused, FencingRefusal, Withdraw};
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Shared};
@@ -1355,6 +1358,78 @@ fn a_restart_whose_last_loss_query_unwinds_ends_unwound_with_no_tenure() {
     );
 }
 
+/// A driver that unwinds at a read the command table's build makes, behind the connect that attached it, stays
+/// the fencer's: the ready step reads the driver through a borrow for all that the build needs of it and moves
+/// it out for an assembly that calls nothing. The restart ends `Rerun(Unwound)` ahead of its bump with no
+/// refusal and no reservation command, and the fencer releases the driver, so the caller's stop still has the
+/// connect's controller to stop. Where the build reads a driver it took by value, the unwind drops the driver
+/// in the build's frame and the fencer releases as unconnected. Two plants reach the build. The geometry
+/// unwinds at its first read, which is the build's: the ready step reads no geometry ahead of it. The
+/// reservation limits answer six reads, the fixture's for the limits it builds the fencer with, the step's two
+/// and the build's first three, and unwind at the seventh, the build's last, which stands behind the charge
+/// and the acquisition of the reservation buffers: the unwound end with the count at zero shows that read was
+/// reached, the pool's high-water mark shows that the build had taken both reservation buffers, where the
+/// geometry's unwind took none, and the arena holds every reservation buffer again behind the unwind. Neither
+/// planted run reads the fencer's step clock, which the first reservation step reads ahead of its submit, so
+/// each unwind stood ahead of that step: an unwind one read of the limits later, in the first Report's submit,
+/// would have read it. The same recovery with no plant acquires its tenure.
+#[test]
+fn a_restart_whose_driver_unwinds_inside_the_table_s_build_ends_unwound_with_the_driver_released() {
+    let run = |geometry: bool, limits: Option<u32>| {
+        let store = store(shard_record(4), with_c());
+        let registry = own_holds();
+        let arena = arena_with(16, 9);
+        let clock = Ticking::default();
+        let (disk, _) = driver(&registry);
+        let reserve = |arena: &BufferArena<TestPlatform>| arena.report(PoolKind::Reservation);
+        let free = reserve(&arena).free;
+        GEOMETRY_UNWINDS.set(geometry);
+        LIMITS_UNWIND_BEHIND.set(limits);
+        let recovery = recovered(Role::Restart, &store, disk, &arena, &clock);
+        GEOMETRY_UNWINDS.set(false);
+        let reads_left = LIMITS_UNWIND_BEHIND.replace(None);
+        let ending = match &recovery {
+            Recovery::Tenure(_) => None,
+            Recovery::Ended(ended) => Some((
+                ended.exit.clone(),
+                matches!(ended.device, Release::Driver(_)),
+                class_of(ended.refusal),
+            )),
+            Recovery::Waits => panic!("the role waits"),
+        };
+        let pool = reserve(&arena);
+        let returned = (pool.held_high_water, pool.free == free);
+        let issued = commands(&registry);
+        (
+            ending,
+            issued,
+            shard_now(&store).attempts,
+            reads_left,
+            returned,
+            clock.0.get(),
+        )
+    };
+    let (acquired, issued, bumped, _, _, ticks) = run(false, None);
+    assert_eq!(
+        (acquired, issued.is_empty(), bumped, ticks > 0),
+        (None, false, 5, true),
+        "premise: with no plant the restart bumps, issues its commands behind a read of its step clock and \
+         acquires its tenure"
+    );
+    let unwound = Some((Exit::Rerun(Rerun::Unwound), true, None));
+    assert_eq!(
+        run(true, None),
+        (unwound.clone(), Vec::new(), 4, None, (0, true), 0),
+        "the geometry's unwind ends the recovery ahead of its bump, and the fencer releases the driver"
+    );
+    assert_eq!(
+        run(false, Some(6)),
+        (unwound, Vec::new(), 4, Some(0), (2, true), 0),
+        "the unwind of the build's last read of the limits ends the recovery the same way, with the buffers \
+         the build had taken back in the arena and the step clock unread"
+    );
+}
+
 /// The fresh arm's own unwind boundary: a fresh path whose clock unwinds after it submitted Register, with the
 /// Register outstanding, ends `Rerun(Unwound)` after its acknowledged bump with no refusal, and returns the fencer's
 /// table, which still owns the Register, for the proven stop. The same holds when dropping the unwind's payload
@@ -2634,9 +2709,11 @@ fn a_volume_whose_record_names_another_shard_reads_retired_for_every_host() {
 /// acquisition whose record read the store fails ends for a rerun with no request and reads the second row's
 /// control, `next` `stop`; one whose coverage fence refuses a malformed page behind its acknowledged bump parks with
 /// no request and reads the clean twin's, `next` `restart`. Each row fires once on the entry the report contract
-/// carries for its state, built here from those values, since no production code seals that entry: the request's
-/// park publishes its label with no entry, and a refusal that reruns hands its entry over in its final status
-/// (`fresh_rerun_status`), which no build takes into a host agent. The next
+/// carries for its state, built here from those values. The request's park publishes the parked status that
+/// carries the first row's entry (REQUEST-PARK), and a host agent that receives that status seals the entry. A
+/// refusal that reruns hands the second row's entry over in its final status (`fresh_rerun_status`), and the
+/// supervisor that hands such a status to a host agent ships on no tree. No shipped build of this tree runs a
+/// host agent beside an owner process, so neither row fires in a deployment. The next
 /// incarnation behind a parked one carries the label `retire` on its own entry. The acquisitions here run over
 /// stores of their own, so two of them stand in for that incarnation and none continues the parked one's records:
 /// with the recovery part of one that acquired its tenure, which requests nothing, and with that of one whose
@@ -3088,7 +3165,9 @@ fn a_refused_restart_keeps_its_class_and_cause_where_the_unused_clock_s_drop_unw
         (ended, status.recovery(STARTED_US + AGE_US))
     });
     let ((exit, cause, class), part) = quiet;
-    let withheld = super::cause::Cause::Restart(Check::FirstReport(Failed(None)));
+    // The Report passed its deadline, which the cause says behind the check.
+    let check = super::cause::Cause::Restart(Check::FirstReport(Failed(None)));
+    let withheld = super::cause::Cause::Late(Box::new(check));
     assert_eq!(cause, Some(withheld), "the quiet refusal's cause");
     assert!(class.is_some(), "the quiet refusal's class");
     assert_ne!(

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 97 |
+| Revision | 100 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it: the new host takes standby roles as shards need them and owns a shard only behind a takeover or a handoff. So the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). Of a host lost without notice, this runbook holds the retirement alone: once no shard record names it owner or standby, [step 4](#step-4-retire-the-old-host) retires it by its part on a host lost with no drain. |
@@ -428,8 +428,10 @@
   5 and no `--lost`: step 1 left the host `draining`, so the first line of part 4 reads
   `host <host> state draining -> retired`. Both parts refuse, by name, the retirement of a host that the file does
   not list `draining`. Behind that refusal stop: the edit and `--retire` carry another host's number, as that of a
-  host that serves, or the drain was set back. Read the number again from step 1's evidence, and give no `--lost`
-  to pass the refusal.
+  host that serves, or step 1's edit drained another host than the one its evidence names, or the drain was set
+  back. Read the number again from step 1's evidence, and give no `--lost`
+  to pass the refusal. Where step 1 drained another host, take step 1's rollback for that host and then step 1
+  for the right one.
   `install` keeps a copy of the
   former file at each edit and removes none: behind the edit, remove the kept copies of `{directory_file}`
   that are older than a quarter, a span this runbook assumes, but for each one whose digest a repair may still name, the copy of the
@@ -488,12 +490,12 @@
   takeover or, where the record names no standby or one the loop reads lost, a fresh host the loop has to enroll
   (`need-fresh`). For a shard whose record states single reach neither comes: the loop reads no need for it,
   the flip refuses it, and the retired row is no evidence of a lost disk, so that shard would have no owner that can act
-  for as long as the instance stands; do not retire the host. Once the host reads `retired`, the documents read such a
-  shard as they read it before the edit. Under the warm-up hold its row reads `Protected` with no blocker and its
-  `class` turns from `Silent` to `Fresh`; outside the hold its row reads `LossUnconfirmed` with the class `Blocked`,
-  which `shard-blocked` has counted since the hold ended. `part.needs.fresh` counts shards of shared reach alone,
-  and each row of the catalog reads a count or a blocker, so the record reads of the Target proof are the one proof
-  of this state, ahead of the edit and behind it. Where the stop was the supervisor's, undo it so that
+  for as long as the instance stands; do not retire the host. Once the host reads `retired`, the state of such a shard's row reads as it read before the edit, under the
+  warm-up hold and outside it, and the row carries the blocker `OwnerRetired`, unless an earlier rule names
+  another one ([RB-shard-unserved](RB-shard-unserved.md) step 2). `part.blockers["owner-retired"]` counts the
+  zone's rows with it, and no row of the catalog reads that count. `part.needs.fresh` counts shards of shared
+  reach alone. So the record reads of the Target proof are the proof ahead of the edit, and that count shows
+  behind it a shard that they missed. Where the stop was the supervisor's, undo it so that
   the host's processes start again, hand the shard off by step 2 and repeat
   this step; a shard that names the host standby over an ended entry or a mark of its owner lets the started
   host's takeover commit there as well, so hand that shard off by step 2 too. Where the stop was the instance's and
@@ -836,20 +838,22 @@ For the shard of each role, the named host:
    alone. It ends the debt, and charges the host nothing for it from then on, at the first of four: the second
    of two reports of the host from one boot, the second of a later sequence, each with a known
    `headroom.attachments` gauge and an entry of the volume; the second of two volume listings that both omit the
-   host's instance on the volume, read by two surveys of the loop whose times stand `detach_settle_us` or more
-   apart; a survey that reads the
+   host's instance on the volume, read by a survey whose time stands `detach_settle_us` or more behind the time
+   of the first survey that started after the first of the two was read; a survey that reads the
    shard's records with no pending receipt that names the volume; and `debt_max_us` after the debt started. The
-   loop takes a survey's time once, ahead of the survey's reads, so the two listings themselves can stand closer
-   than `detach_settle_us` where the first survey ran long before it listed the volumes. A
+   loop takes a survey's time once, ahead of the survey's reads, so the time the first listing counts from was
+   taken after that listing was read, and the two listings stand `detach_settle_us` or more apart: a debt ends
+   this way no earlier than `detach_settle_us` after the survey that followed its first such listing. A
    sighting of the instance on the volume between the two listings, in a whole listing or in the rows that a
-   failed listing read, starts that pair again. The replacement step starts it again for the volume, whichever
-   host the debt charges: where the step's own read of the volume's attachments shows the instance of the host
-   that the volume's record names in its attach event, and where the control plane does not refuse the step's
-   attach request, whether it accepts it,
-   answers it as already listed or leaves its outcome unknown. A failed listing counts as neither of the two
+   failed listing read, starts that pair again. The replacement step's own read of the volume's attachments
+   starts it again where it shows the instance of the host the debt charges, and not where it shows another
+   host's alone, the host of the record's attach event among them. The step's attach request starts it again
+   for the volume, whichever host the debt charges, where the control plane does not refuse it, whether it
+   accepts it, answers it as already listed or leaves its outcome unknown: that can hold a slot longer, up to
+   `debt_max_us`, and ends no debt early. A failed listing counts as neither of the two
    listings, and neither does a whole listing whose rows of the volume do not show the host's instance and
-   cannot be read as one set of attachments: rows of the volume that disagree, a row with an identifier that is
-   no instance's, or a row that reads in use with no attachment. The
+   cannot be read: a row with an identifier that is no instance's, or a row that reads in use with no
+   attachment. A listing in which the rows of one volume disagree is a failed listing to the loop. The
    loop keeps its
    debts in memory and no record or status field shows one. For `debt_max_us` from its first survey a new loop
    also makes the restart read of ATTACH-DEBT, and while that read is owed it charges every host every

@@ -73,6 +73,7 @@ pub(crate) const STORE_REQUEST: &str =
     "an untouched shard's records took a store request other than its own record views";
 pub(crate) const VIEW_WRITE: &str = "an untouched shard's serving duties wrote its records";
 pub(crate) const VIEW_READS: &str = "an untouched shard's reads were other than one volume-record and one shard-record read a view period and one shard-record read more behind each new version of the volume record";
+pub(crate) const DEPOSED_VIEWS: &str = "an untouched shard's deposed tenures made requests other than one record view each at most: one volume-record and one shard-record read, and one shard-record read more behind a version of the volume record new to the tenure";
 pub(crate) const TENURE_MOVED: &str = "an untouched shard changed its tenure";
 pub(crate) const STANDBY_READS: &str = "an untouched shard's standby made more than two record reads or a write in a view period of its wait";
 pub(crate) const NO_WAIT: &str =
@@ -665,7 +666,9 @@ impl Waits {
 /// entry of it, and nothing else changed. A drop counts whether it commits or loses its version to a later write.
 /// `faulted` counts the rounds of the interval in which a store outage or latency reaching the duties' actor, or in
 /// a run with hosts a store outage of the duties' holder host, or that window's first recovery window, was in
-/// force, and `splits` the windows that reached them: such a window holds the views back.
+/// force, and `splits` the windows that reached them: such a window holds the views back. `moved` counts the
+/// volume-record reads that returned a version above every version the tenure's host read or committed through its
+/// duties.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Views {
     pub(crate) volume: u64,
@@ -677,6 +680,26 @@ pub(crate) struct Views {
     pub(crate) rounds: u64,
     pub(crate) faulted: u64,
     pub(crate) splits: u64,
+    pub(crate) deposed: DeposedViews,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct DeposedViews {
+    pub(crate) tenures: u64,
+    pub(crate) volume: u64,
+    pub(crate) shard: u64,
+    pub(crate) other: u64,
+    pub(crate) writes: u64,
+    pub(crate) moved: u64,
+}
+
+impl DeposedViews {
+    pub(crate) fn exact(&self) -> bool {
+        self.writes == 0
+            && self.other == 0
+            && self.volume <= self.tenures
+            && self.shard.checked_sub(self.volume) == Some(self.moved)
+    }
 }
 
 impl Views {
@@ -737,6 +760,16 @@ pub(crate) fn untouched(
                 "shard {shard} reads volume {volume} shard {record} other {other} over {rounds} rounds"
             );
             return fail(VIEW_READS, at);
+        }
+        let deposed = views.deposed;
+        if !deposed.exact() {
+            let (shard, tenures) = (watch.shard.get(), deposed.tenures);
+            let (volume, record) = (deposed.volume, deposed.shard);
+            let (other, writes) = (deposed.other, deposed.writes);
+            let at = format!(
+                "shard {shard} deposed tenures {tenures} reads volume {volume} shard {record} other {other} writes {writes}"
+            );
+            return fail(DEPOSED_VIEWS, at);
         }
         if watch.moved {
             return fail(TENURE_MOVED, format!("shard {}", watch.shard.get()));

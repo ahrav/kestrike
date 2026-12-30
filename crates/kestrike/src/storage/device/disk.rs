@@ -332,6 +332,11 @@ pub unsafe trait Disk {
         })
     }
 
+    /// `long_write` returns the maximum write size in bytes that the driver accepts as one command.
+    fn long_write(&self) -> u32 {
+        self.geometry().max_transfer
+    }
+
     /// The driver returns the same reservation limits from driver-owned data throughout its lifetime, including after a stop.
     /// Returning `Some` requires an implementation of `submit_reservation` supporting those limits and of `check_reservation_report`.
     /// Outside test builds, the attach gate returns `Unfenced(Unsupported)` before issuing any medium command when `reservation_limits` and [`single_reach`](Self::single_reach) both return `None`.
