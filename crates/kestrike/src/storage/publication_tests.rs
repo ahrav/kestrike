@@ -13,7 +13,7 @@ use super::attempt_tests::{begin, departed, gate, invalidate, live, records, rev
 use super::budget::WorkBudget;
 use super::claim_exit_tests::{FREE, RETIRED, conserved_after_service, conserved_at};
 use super::fill::Record;
-use super::finalize::FinalizeError;
+use super::finalize::{Finalization, FinalizeError};
 use super::gate::GateError;
 use super::image::NO_RECORD;
 use super::join_tests::FOLLOWERS;
@@ -21,7 +21,7 @@ use super::lease::{Credit, CreditError, reserve_credit, reserve_shared_credits, 
 use super::lookup_tests::{lookup, samples, ticks};
 use super::owner::Storage;
 use super::probe::{self, Event};
-use super::publication::{CUT, Cut, INTERPOSE_BEFORE_INHIBITION, phase};
+use super::publication::{AFTER_BIND, CUT, Cut, INTERPOSE_BEFORE_INHIBITION, phase};
 use super::publish_tests::{
     PAGE, RETRIES, TRIES, budget, candidates, index_config, install_seam, key, one_chain, refs,
     report, storage_config, storage_from,
@@ -1115,6 +1115,37 @@ fn every_unwind_cut_leaves_a_known_owner_or_fixed_custody() {
             );
         }
     }
+}
+
+/// A panic behind the bind and ahead of the shard gate meets a fill that the publication has taken out of its drop's
+/// reach and no candidate that disposes of the block. The credits come back, and the bound block and the occupied record
+/// stay for finalization to block on, however often the fill is dropped.
+#[test]
+fn a_panic_between_the_bind_and_the_shard_gate_returns_the_credits_and_leaves_the_block_with_its_record()
+ {
+    let mut storage = ready_with(2, 16, 8);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let fill = filled(&storage, &mut dev, &key(1), &[1; 20]);
+    let (serial, id) = (fill.serial(), fill.id());
+    AFTER_BIND.with(|hook| *hook.borrow_mut() = Some(Box::new(|| panic!("behind the bind"))));
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+    }));
+    assert!(outcome.is_err());
+    drop(outcome);
+    assert_eq!(records(&storage)[0], live(serial));
+    assert_eq!((credits(&storage), refs(&storage, id)), (0, 0));
+    let state = storage.slot_state(SlotIndex(id.slot_index())).map(|s| s.0);
+    assert_eq!(state, Some(SlotState::Resident));
+    assert_eq!(gate(&storage).try_lock().err(), None);
+    service(&storage);
+    assert_eq!(records(&storage)[0], live(serial));
+    drop(dev);
+    assert!(matches!(
+        finalize(&mut storage),
+        Ok(Finalization::Blocked(blockers)) if blockers.fills == 1
+    ));
 }
 
 /// The control of [`every_unwind_cut_leaves_a_known_owner_or_fixed_custody`]: the same two publications
