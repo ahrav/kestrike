@@ -38,11 +38,19 @@
 //! that one range alone: it covers no other mapping of the file and no child
 //! forked ahead of it. The arena takes the held file as the owner's alone, as
 //! it takes the held directory, and holds nothing against the owner's user or
-//! root: either can shrink the file, a shrink takes the pages from every
-//! mapping of it, and a later access through a buffer ends with `SIGBUS`. The
-//! frame defect is the anonymous mapping's: with no IOMMU a device addresses
-//! each page by the frame the registration read once, and a write of the
-//! parent to a page a child shared could be served from another frame.
+//! root. Either can shrink the file: a shrink takes the pages from every
+//! mapping of it and returns their frames to the pool, so a later access
+//! through a buffer ends with `SIGBUS`, and with no IOMMU a device that
+//! registered the arena goes on addressing those frames, with no signal.
+//! Either can also write the file, through a second shared mapping of it or
+//! otherwise, or punch a hole in it, which changes the bytes under a buffer's
+//! live slice with the length unchanged; a part of the owning process can do
+//! the same with no fork and no second process. The premise must hold until
+//! each use of a buffer by the processor and by a device has ended.
+//! `initialize_held` is a safe function, and nothing enforces that premise.
+//! The frame defect is the anonymous mapping's: with no IOMMU a device
+//! addresses each page by the frame the registration read once, and a write
+//! of the parent to a page a child shared could be served from another frame.
 //! The advice guards that one defect and supports no fork of a process that
 //! holds an arena: what a forked copy does, and how it ends, stays outside
 //! what the arena promises.
@@ -404,7 +412,13 @@ impl<P: Platform> BufferArena<P> {
     /// The arena takes the held file as the owner's alone, as it takes the held directory, and holds nothing
     /// against the owner's user or root. The file is made with `O_EXCL` at mode 0600 and keeps its name for the
     /// arena's life, so a process of that user, or root, can shrink it. A shrink takes the pages from every
-    /// mapping of the file, and a later access through a buffer ends with `SIGBUS`.
+    /// mapping of the file and returns their frames to the pool: a later access through a buffer ends with
+    /// `SIGBUS`, and with no IOMMU a device that registered the arena goes on addressing those frames, with no
+    /// signal. Such a process can also write the file, through a second shared mapping of it or otherwise, or
+    /// punch a hole in it, and so change the bytes under a buffer's live slice with the length unchanged; a part
+    /// of the owning process can do the same with no fork and no second process. The premise must hold until
+    /// each use of a buffer by the processor and by a device has ended. This function is safe, and nothing
+    /// enforces the premise.
     pub fn initialize_held(
         config: &ValidatedBufferConfig,
         held: &HeldStart,
@@ -456,7 +470,7 @@ impl<P: Platform> BufferArena<P> {
             }
             return Err(ArenaFailure { error, retained });
         }
-        // SAFETY: the backing is live, populated and so zero-filled, writable, `base` carries its provenance, and nothing else reaches it yet. On a held start this rests on the held file being the owner's alone: a process of the owner's user, or root, that shrinks the file takes the pages from the mapping.
+        // SAFETY: the backing is live, populated and so zero-filled, writable, `base` carries its provenance, and nothing else reaches it yet. On a held start this rests on a premise that nothing enforces, though `initialize_held` is a safe function: the held file is the owner's alone, and stays so until each use of a buffer by the processor and by a device has ended, not only until this carve returns. A process of the owner's user, or root, that shrinks the file takes the pages from the mapping and returns their frames to the pool, which with no IOMMU a registered device goes on addressing with no signal, and one that writes the file, through a second shared mapping of it or otherwise, or punches a hole in it, changes the bytes under a live slice of a `Buffer` with the length unchanged; a part of the owning process can do the same with no fork and no second process.
         let whole = unsafe { DmaArea::new(base, 0, arena.mapping.len()) }.unwrap_or_else(|_| {
             unreachable!("the backing is a positive hugepage multiple at an aligned base")
         });
