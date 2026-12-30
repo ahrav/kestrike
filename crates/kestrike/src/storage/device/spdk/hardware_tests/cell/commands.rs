@@ -51,7 +51,7 @@ use super::tools::{
 use super::units::{
     LISTED_PAST, OWNER_CASE, POLICY_UNREAD, POLL, Runner, Systemd, Unended, Units, Unlaunched,
     awaited, beside_refused, cased_words, digest_formed, loaded_another, none_above, prefix,
-    quiesced, ready_name, ready_record, stop_exit, stop_timeout_ms, unit_name,
+    quiesced, ready_name, ready_record, stop_exit, stop_plan_ms, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -268,8 +268,9 @@ fn outlived(unit: &str, limit: &str, cause: &str) -> String {
 ///
 /// Where the stop request is unfinished at the limit, or a row still names the unit when the limit has passed,
 /// `ceased` says that the owner did not end and that start sent it no kill. A request that fails inside the limit
-/// and a listing that fails keep their own words, and a late reading that shows no row of the unit says that the
-/// unit was not seen ended inside the limit.
+/// and a listing that fails keep their own words. A late reading that shows no row of the unit and a row that
+/// names no unit says that the unit's end was not read inside the limit, and a late reading that shows no row at
+/// all says that the unit was not seen ended inside the limit.
 pub(crate) fn ceased(
     units: &mut dyn Units,
     base: &Base,
@@ -1107,16 +1108,16 @@ pub(crate) fn returned(
     last.is_ok()
 }
 
-/// The owner's parting ends this long ahead of the time the owner plans for its stop ([`stop_timeout_ms`]), for the
+/// The owner's parting ends this long ahead of the time the owner plans for its stop ([`stop_plan_ms`]), for the
 /// signal's way to the owner's first reading and the end record behind the parting: one sixteenth of the limit.
 const PARTING_RESERVE_US_PER_LIMIT_S: u64 = 62_500;
 
 /// `parting_end` is the reading at which a parting that follows a stop request read at `asked` ends: the time the
 /// owner plans for its stop behind `asked`, less the parting's reserve.
 pub(crate) fn parting_end(asked: Option<u64>, limit_s: u64) -> Option<u64> {
-    let timeout_us = stop_timeout_ms(limit_s).checked_mul(1_000)?;
+    let planned_us = stop_plan_ms(limit_s).checked_mul(1_000)?;
     let reserve_us = limit_s.checked_mul(PARTING_RESERVE_US_PER_LIMIT_S)?;
-    asked?.checked_add(timeout_us.checked_sub(reserve_us)?)
+    asked?.checked_add(planned_us.checked_sub(reserve_us)?)
 }
 
 pub(crate) struct Hand<'a> {
@@ -1262,7 +1263,7 @@ impl Hand<'_> {
         let unbegun = || {
             if let Some(kind) = unbegun.take() {
                 told(format_args!(
-                    "the asks to extend the unit's stop timeout did not start: {kind:?}"
+                    "the owner's asks to the service manager for more time did not start: {kind:?}"
                 ));
             }
         };
@@ -1276,7 +1277,7 @@ impl Hand<'_> {
         unbegun();
         if let Some((failed, kind)) = extending.and_then(Extending::ended) {
             told(format_args!(
-                "{failed} asks to extend the unit's stop timeout failed, the last with {kind:?}"
+                "{failed} of the owner's asks to the service manager for more time failed, the last with {kind:?}"
             ));
         }
         parted
@@ -1362,7 +1363,7 @@ impl Hand<'_> {
 /// owner plans for its stop. The unit has no stop timeout and takes no SIGKILL from the manager's stop, so the
 /// asks move nothing there: they are a second guard against a manager that holds a finite stop timeout.
 fn extending(limit_s: u64) -> std::io::Result<Extending> {
-    let timeout = Duration::from_millis(stop_timeout_ms(limit_s));
+    let timeout = Duration::from_millis(stop_plan_ms(limit_s));
     let socket = std::env::var_os(super::extend::NOTIFY_SOCKET);
     Extending::begin(socket.as_deref(), timeout)
 }
@@ -2978,9 +2979,11 @@ fn unclocked() -> Unended {
 }
 
 /// `kept_by_stop` words the failure of a stop's wait for its units. Where an owner of the state directory may
-/// still run, the words name each unit that was not seen ended and say that stop sent it no kill, and they say
-/// apart that a unit's end was not read, with each reading that left it unread; in both cases stop releases
-/// nothing. Every other failure keeps the wait's own line, [`Unended::why`].
+/// still run, the words name each unit that was not seen ended. For a unit whose stop request stood when the
+/// limit passed they say that the owner did not end and that stop sent it no kill; for every other such unit
+/// they give its reading and say that stop releases nothing while the unit may run. They say apart that a unit's
+/// end was not read, with each reading that left it unread; in each case stop releases nothing. Every other
+/// failure keeps the wait's own line, [`Unended::why`].
 ///
 /// "stop sent it no kill" is said of stop alone. For a unit whose read ahead of its stop request showed another
 /// stop policy than the launch's, or none ([`Alive::policy`]), the words add that policy and that the service

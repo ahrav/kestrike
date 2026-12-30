@@ -16,7 +16,7 @@ use super::owner_tests::Scratch;
 use super::state;
 use super::tools::Watched;
 use super::units::{
-    Elsewhere, Listing, Live, Policy, Stopped, Units, cased_words, stop_timeout_ms, unit_name,
+    Elsewhere, Listing, Live, Policy, Stopped, Units, cased_words, stop_plan_ms, unit_name,
 };
 
 const TICK: Duration = Duration::from_millis(5);
@@ -52,7 +52,7 @@ fn an_ask_names_the_stop_timeout_and_repeats_each_quarter_of_it_or_each_second()
         (160, 1_000, "EXTEND_TIMEOUT_USEC=80000000"),
         (604_800, 1_000, "EXTEND_TIMEOUT_USEC=302400000000"),
     ] {
-        let timeout = Duration::from_millis(stop_timeout_ms(limit_s));
+        let timeout = Duration::from_millis(stop_plan_ms(limit_s));
         let period = period(timeout);
         assert_eq!(period, Duration::from_millis(period_ms), "limit {limit_s}");
         assert_eq!(ask(timeout), asked, "limit {limit_s}");
@@ -637,7 +637,7 @@ fn held_through_a_stop_of_its_unit(by: By, launch: Launch) {
     let words: Vec<String> = match launch {
         Launch::Own => words,
         Launch::Finite => {
-            let finite = format!("--property=TimeoutStopSec={}ms", stop_timeout_ms(LIMIT_S));
+            let finite = format!("--property=TimeoutStopSec={}ms", stop_plan_ms(LIMIT_S));
             let timed = |word: String| match word.as_str() {
                 "--property=TimeoutStopSec=infinity" => finite.clone(),
                 _ => word,

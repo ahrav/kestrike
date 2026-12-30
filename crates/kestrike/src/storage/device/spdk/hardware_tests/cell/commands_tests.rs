@@ -14123,7 +14123,7 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
     };
     let unproven = concat!(
         "cell: the row's stop is unproven\n",
-        "cell: the asks to extend the unit's stop timeout did not start: NotFound\n",
+        "cell: the owner's asks to the service manager for more time did not start: NotFound\n",
     );
     let unread = "cell: release: the block node's read answered Short 512\n";
     let rows = [
@@ -22072,7 +22072,8 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
     const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_OWNER";
     const UNREADIED: &str = "the ready record: InputOutputError";
     const UNPROVEN: &str = "a driver's stop is unproven";
-    const UNASKED: &str = "the asks to extend the unit's stop timeout did not start: NotFound";
+    const UNASKED: &str =
+        "the owner's asks to the service manager for more time did not start: NotFound";
     const UNBOUND: &str = "the environment stayed up";
     const UNREAD_NODE: &str =
         "the volume's block node did not return by the end of the hand-back's limit";

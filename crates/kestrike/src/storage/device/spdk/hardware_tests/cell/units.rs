@@ -580,7 +580,7 @@ pub(crate) fn stop_words(unit: &str) -> Vec<String> {
 
 /// Half the command's limit, in milliseconds: the time inside which the owner plans its own stop. The owner's
 /// parting ends ahead of it, and the owner's asks to the service manager name it.
-pub(crate) fn stop_timeout_ms(limit_s: u64) -> u64 {
+pub(crate) fn stop_plan_ms(limit_s: u64) -> u64 {
     limit_s.saturating_mul(500)
 }
 
@@ -1077,19 +1077,22 @@ pub(crate) fn awaited_by(
 
 /// The reading of a unit that the listing still shows when the limit has passed.
 pub(crate) const LISTED_PAST: &str = "the unit stayed listed past the limit";
-/// The reading of a unit whose stop request returned and whose row was still listed when another request failed.
+/// The reading of a unit whose stop request returned and whose row was still listed when another request failed
+/// or a row of the listing named no unit.
 const UNSEEN: &str = "its end was not seen behind its stop request";
 /// The reading of a unit that a listing at or past the limit shows and for which no stop request of the wait
 /// stands: the wait had not read its launch, or its request was answered as not loaded.
 const UNASKED: &str =
     "the unit was listed at or past the limit, and no stop request of this stop stands for it";
 
-/// A unit that [`quiesced`] took as launched over its state directory and did not see ended.
+/// A unit that [`quiesced`] did not see ended: one that it asked to stop, or, at a reading at or past the limit,
+/// each named unit that the listing still shows and that was not set aside, whether or not its launch was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Alive {
     pub(crate) unit: String,
-    /// The reading that leaves the unit unended: the failure of its stop request, [`LISTED_PAST`], or the words of
-    /// a unit whose end was not seen behind its request.
+    /// The reading that leaves the unit unended: the failure of its stop request, [`LISTED_PAST`], the words of
+    /// a unit whose end was not seen behind its request, or those of a unit that a late listing shows with no
+    /// request of the wait.
     pub(crate) cause: String,
     /// Whether the limit had passed at that reading over a unit whose stop request stood: the owner outlived
     /// the stop. It is false for a unit that a late listing shows and that no request of the wait stands for.
@@ -1104,7 +1107,8 @@ pub(crate) struct Alive {
 pub(crate) struct Unended {
     /// The whole failure as one line: each reason, then each unit that was set aside.
     pub(crate) why: String,
-    /// Each unit of the caller's state directory that was not seen ended.
+    /// Each unit that was not seen ended and was not set aside. A unit that a listing at or past the limit first
+    /// shows stands here with no read of its launch, so it need not be a unit of the caller's state directory.
     pub(crate) alive: Vec<Alive>,
     /// Each reading that left the end of a unit of the cycle unread: a listing that failed, each row that names no
     /// unit, and each unit whose launch was not read ([`Elsewhere::Unread`]).

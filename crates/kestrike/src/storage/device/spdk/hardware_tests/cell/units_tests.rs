@@ -22,8 +22,8 @@ use super::units::{
     Systemd, TOOL_PATH, Units, Unlaunched, Waited, awaited, awaited_by, census, closed, ended,
     ended_by, jobs_words, launched, list_words, live_units, named, none_above, outlived,
     over_budget, own_unit, pending_ready_record, queued_units, ran, ready_digest, ready_record,
-    reaped, run_words, show_words, stated_over, stop_exit, stop_exit_by, stop_status,
-    stop_timeout_ms, stop_words, system_tool, unit_name, waited,
+    reaped, run_words, show_words, stated_over, stop_exit, stop_exit_by, stop_plan_ms, stop_status,
+    stop_words, system_tool, unit_name, waited,
 };
 
 const SNAPSHOT: &str = "abababababababababababababababababababababababababababababababab";
@@ -1564,15 +1564,12 @@ other-4-1.service loaded active running other
 fn the_owners_drain_ends_inside_half_the_stop_timeout_which_ends_inside_the_limit() {
     for limit_s in [1, 2, 3, 4, 5, 7, 59, 60, 61, 3_600, 604_800] {
         let drain_ms = limit_s * super::exercise::DRAIN_US_PER_LIMIT_S / 1_000;
-        let stop_ms = stop_timeout_ms(limit_s);
+        let stop_ms = stop_plan_ms(limit_s);
         assert!(drain_ms * 2 <= stop_ms, "limit {limit_s}");
         assert!(stop_ms < limit_s * 1_000, "limit {limit_s}");
     }
     assert_eq!(
-        (
-            60 * super::exercise::DRAIN_US_PER_LIMIT_S,
-            stop_timeout_ms(60)
-        ),
+        (60 * super::exercise::DRAIN_US_PER_LIMIT_S, stop_plan_ms(60)),
         (15_000_000, 30_000)
     );
 }
