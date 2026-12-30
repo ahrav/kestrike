@@ -517,7 +517,7 @@ A build can store the last bytes of several objects in one page that they share.
 | --- | --- | --- |
 | The header of a data record, version 4. A journal block and a checkpoint unit keep header version 3. | `family=RecordHeader` | 4 |
 | A checkpoint slot whose unit 0 states form 2 | `family=CheckpointUnit` | 4 |
-| A journal record of kind 4, 5 or 6: an INSERT or a REPLACE with the place of the shared page, or a MOVE that gives a stored object another shared page | `family=SuffixRun` | 5 |
+| A journal record of kind 4 or 5, an INSERT or a REPLACE with the place of the shared page | `family=SuffixRun` | 5 |
 
 A build of this revision reads and writes none of the three. The three read ranges rise together, in the first build whose start serves a volume that holds the forms: the reader, which declares no write of them. The writer is a later build. The gate refuses a `Start` and a `Rollback` `incompatible` where the target or a build that a fresh report names, an owner's or a standby's, writes one of the versions and the other does not read it, and it admits the reader beside a build of this revision and beside the writer (`rollout::compatible`). The refusal names the host, the digest that it reports, the side that does not read and the first such row, `RecordHeader` where none of the three is read. Behind a refused `Start` the next act is a wave of the reader over every host of the zone, and behind a refused `Rollback` a rollback to the reader.
 
@@ -525,7 +525,9 @@ The floor of a rollback from the writer is the reader. The reader keeps form 2 i
 
 Where that return was made all the same, each start over a slot of form 2 holds with the cause `Later`, ahead of any write to the volume, and its shard stands with no owner. The wave halts at the first such host. Return that host to the reader: the held start left the volume and the checkpoint that the shard record names as they were.
 
-What the gate's refusal protects is the saved objects and a start that needs no person. No acknowledged INVALIDATE rests on it: a build that does not read one of the forms installs nothing from it, and each load leaves out what the fenced coverage names ([the durability guarantees](../../durability-guarantees.md)). A journal record of kind 4, 5 or 6 behind a checkpoint of an earlier form is damage to such a build, whose cold fallback may then drop the checkpoint, and the saved objects of that volume are lost with it.
+What the gate's refusal protects is the saved objects and a start that needs no person. No acknowledged INVALIDATE rests on it: a build that does not read one of the forms installs nothing from it, and each load leaves out what the fenced coverage names ([the durability guarantees](../../durability-guarantees.md)). A journal record of kind 4 or 5 behind a checkpoint of an earlier form is damage to such a build, whose cold fallback may then drop the checkpoint, and the saved objects of that volume are lost with it.
+
+A fourth form follows the three: a journal record of kind 6, a MOVE, which gives a stored object another shared page. It is version 6 of `family=SuffixRun`. Its reader reads the three forms as well, and its writer is a later build than that reader. A build of this revision reads and writes none of it. A build whose `family=SuffixRun` row reads up to 5 takes a MOVE for damage, also behind a checkpoint of form 2, and its cold fallback may then drop that checkpoint. The gate refuses the writer of a MOVE beside such a build, as target and as present, and admits the reader of a MOVE beside both.
 
 ### The comparison of two builds
 
