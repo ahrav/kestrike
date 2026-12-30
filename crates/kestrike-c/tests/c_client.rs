@@ -535,10 +535,11 @@ fn valued(line: &[String], word: &str, value: &str) -> Vec<String> {
 /// text and evaluates no expression of either language. The rows hold each
 /// constant's declaration and, for a member of the record, its use. The
 /// row of the slot's list pairs two lines that list the clients' indexes
-/// from 0, one for each owner. The two programs count their owners by
-/// different words: the Rust program by its `--endpoint` words, of which it
-/// takes one for each `--peer`, and the C programs by their `--peer` words,
-/// under their one `--endpoint`.
+/// from 0, one for each owner. Both programs take an `--endpoint` for each
+/// `--peer`: the Rust program counts its clients by its `--endpoint`
+/// words, and its configuration refuses another count of `--peer` words;
+/// the C programs count theirs by their `--peer` words and refuse another
+/// count of `--endpoint` words with the usage line.
 const STATED: &str = "\
 net/geometry.rs :: pub(crate) const GET_WINDOW: u32 = 32; :: c_words.h :: #define WINDOW 32
 net/geometry.rs :: pub(crate) const GET_WINDOW: u32 = 32; :: c_words.h :: client->window = WINDOW;
@@ -858,7 +859,9 @@ mod program {
     }
 
     /// The word `--peer` stands once or twice: a second peer names the
-    /// standby of the words' one slot. A whole line with a second peer
+    /// standby of the words' one slot, and each line here that names one
+    /// names that owner's identifier as a second `--endpoint`. A whole line
+    /// with a second peer
     /// passes the closed table and reaches the library's start, whose load
     /// takes its record and answers, as it answers the line of one peer,
     /// with the header's number for the mappings that do not stand, 109.
@@ -900,7 +903,7 @@ mod program {
         let reloaded = "RELOAD first=109 reload=ok second=109 stop=none held=none\n";
         let reloaded = (Some(1), reloaded.to_owned(), String::new());
         for second in ["10.0.2.8:9000", "10.0.2.7:9008"] {
-            let line = with(&paired, &format!("--peer {second}"));
+            let line = with(&paired, &format!("--peer {second} --endpoint 2"));
             assert_eq!(
                 ran(client(), &line),
                 started(109),
@@ -908,13 +911,13 @@ mod program {
             );
             assert_eq!(ran(reload(), &line), reloaded, "a second peer at {second}");
         }
-        let single = with(&whole, "--peer 10.0.2.8:9000");
+        let single = with(&whole, "--peer 10.0.2.8:9000 --endpoint 2");
         assert_eq!(
             ran(client(), &single),
             started(102),
             "one buffer for two clients"
         );
-        let near = with(&paired, "--peer 10.0.2.7:9001");
+        let near = with(&paired, "--peer 10.0.2.7:9001 --endpoint 2");
         assert_eq!(
             ran(client(), &near),
             started(106),
@@ -924,9 +927,12 @@ mod program {
         let peer = peer.expect("its peer");
         let refused = [
             [&whole[..peer], &whole[peer + 2..]].concat(),
-            with(&paired, "--peer 10.0.2.8:9000 --peer 10.0.2.9:9000"),
-            with(&paired, "--peer 10.0.2.7:9000"),
-            with(&paired, "--peer 10.0.2.8:65536"),
+            with(
+                &paired,
+                "--peer 10.0.2.8:9000 --endpoint 2 --peer 10.0.2.9:9000",
+            ),
+            with(&paired, "--peer 10.0.2.7:9000 --endpoint 2"),
+            with(&paired, "--peer 10.0.2.8:65536 --endpoint 2"),
         ];
         let words = "--state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> [--peer <IPv4>:<port>] --shard <number> ";
         scene.seeded();
@@ -937,6 +943,59 @@ mod program {
                 assert!(err.starts_with(&usage), "{name} {line:?}: {err}");
                 assert_eq!((status, out.as_str()), (Some(2), ""), "{name} {line:?}");
                 scene.kept(&["c_client.lock", "end"], &format!("{name} {line:?}"));
+            }
+        }
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// The word `--endpoint` stands once for each `--peer`, the identifier
+    /// of the owner at the peer of the same place: a client opens no
+    /// session with an owner under another identifier than that owner's. A
+    /// line of two peers and two identifiers reaches the start, as the
+    /// second peer's case holds. A line that names another count of
+    /// identifiers than of peers, two peers under one identifier or one peer
+    /// under two, a third identifier, and a first identifier that is no
+    /// number ahead of a second that is one, each end either program at
+    /// status 2 with a usage line that states the second identifier as a
+    /// word that may stand, nothing on standard output and the state
+    /// directory as it stood: no line here attempts a start, so none leaves
+    /// the lock's entry that a start makes. The hosted program's reader
+    /// takes a line of another count, and its configuration refuses it.
+    ///
+    /// The case rejects a table that takes one `--endpoint` alone or a
+    /// third, one that reads the last identifier of a line and no other,
+    /// one that hands a line of another count to the library's load, which
+    /// answers with the number of the peers, 106, and a record that gives
+    /// both clients the line's one identifier, as the program built it
+    /// before each peer had its own: such a line of two peers reaches the
+    /// start, which leaves the lock's entry.
+    #[test]
+    fn an_endpoint_stands_for_each_peer_and_another_count_or_a_third_is_refused_with_the_usage() {
+        let scene = Scene::made();
+        let whole = scene.words(&scene.key);
+        let paired = valued(&whole, "--pool", "read-response:2x16384");
+        let with = |line: &[String], more: &str| {
+            let more = more.split(' ').map(str::to_owned);
+            line.iter().cloned().chain(more).collect::<Vec<_>>()
+        };
+        let refused = [
+            with(&paired, "--peer 10.0.2.8:9000"),
+            with(&paired, "--endpoint 2"),
+            with(&paired, "--peer 10.0.2.8:9000 --endpoint 2 --endpoint 3"),
+            with(
+                &valued(&paired, "--endpoint", "x"),
+                "--peer 10.0.2.8:9000 --endpoint 2",
+            ),
+        ];
+        let words = "--state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> [--peer <IPv4>:<port>] --shard <number> --principal <n> --endpoint <n> [--endpoint <n>] --key-file <file> ";
+        scene.seeded();
+        for line in &refused {
+            for (program, name) in [(client(), "c_client"), (reload(), "c_reload")] {
+                let (status, out, err) = ran(program, line);
+                let usage = format!("usage: {name} serve {words}");
+                assert!(err.starts_with(&usage), "{name} {line:?}: {err}");
+                assert_eq!((status, out.as_str()), (Some(2), ""), "{name} {line:?}");
+                scene.kept(&["end"], &format!("{name} {line:?}"));
             }
         }
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
@@ -1056,23 +1115,30 @@ mod program {
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 
-    /// The start of a line with two `--peer` words is given both peers in
-    /// the words' order, a client record for each, the second as the first,
-    /// and one slot under the words' shard whose endpoints are 0 and 1. The
+    /// The start of a line with two `--peer` words and an `--endpoint` for
+    /// each is given both peers in the words' order, a client record for
+    /// each, the second as the first but for its identifier, which is the
+    /// second `--endpoint`'s, and one slot under the words' shard whose
+    /// endpoints are 0 and 1. The first `--endpoint` is the first peer's
+    /// whatever words stand between: the line whose second identifier
+    /// stands ahead of its second peer gives the same record. The
     /// start is the stand-in's, which writes what it was given on the error
     /// stream under its script `told`, and the service is stopped where the
     /// service manager is told ready. The line expected is worked by hand
     /// from the words and from the numbers the header and `c_words.h` state:
     /// a client's members in the header's order are the fetch, upload and
     /// bootstrap retry times, 3000, 3000 and 5000 microseconds, the words'
-    /// endpoint 1, principal 7 and 64 slots, the window of 32, 30 fetch
+    /// endpoint, 1 for the first client and 2 for the second, principal 7
+    /// and 64 slots, the window of 32, 30 fetch
     /// resends, the fetch window of 32, 2048 fetch boxes for 64 slots, 20
     /// upload and 4 bootstrap resends, and the words' batch of 8. The line
     /// of one peer is the control: its start is given the one peer, one
     /// client and the endpoint 0 alone.
     ///
     /// The case rejects a record that counts two clients and leaves the
-    /// second unwritten, a slot that lists one endpoint or one twice, a
+    /// second unwritten, a second client under the first one's identifier,
+    /// identifiers in another order than the words', a slot that lists one
+    /// endpoint or one twice, a
     /// record of two endpoints for a line of one peer, and peers in another
     /// order than the words'.
     #[test]
@@ -1080,17 +1146,23 @@ mod program {
         let scene = Scene::made();
         let service = scripted(&scene.own);
         let one = scene.words(&scene.key);
-        let second = ["--peer", "10.0.2.8:9000"].map(str::to_owned);
-        let two = [&one[..], &second[..]].concat();
+        let with = |more: [&str; 4]| [&one[..], &more.map(str::to_owned)[..]].concat();
         let given = |words: &[String]| {
             let script = [("KESTRIKE_SCRIPT_START", "told")];
             asked(&scene, words, &service, &script, &[]).1
         };
-        let client = "3000:3000:5000:1:7:64:32:30:32:2048:20:4:8";
+        let client = |endpoint: u32| format!("3000:3000:5000:{endpoint}:7:64:32:30:32:2048:20:4:8");
         let peers = "peers=10.0.2.7:9000,10.0.2.8:9000";
-        let both = format!("scripted: start {peers} clients={client},{client} slots=1:0:1\n");
+        let clients = format!("clients={},{}", client(1), client(2));
+        let both = format!("scripted: start {peers} {clients} slots=1:0:1\n");
+        let two = with(["--peer", "10.0.2.8:9000", "--endpoint", "2"]);
         assert_eq!(given(&two), both);
-        let alone = format!("scripted: start peers=10.0.2.7:9000 clients={client} slots=1:0\n");
+        let ahead = with(["--endpoint", "2", "--peer", "10.0.2.8:9000"]);
+        assert_eq!(given(&ahead), both, "the second identifier ahead");
+        let alone = format!(
+            "scripted: start peers=10.0.2.7:9000 clients={} slots=1:0\n",
+            client(1)
+        );
         assert_eq!(given(&one), alone);
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }

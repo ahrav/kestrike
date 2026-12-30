@@ -7,12 +7,17 @@
  *   c_client serve <the words of `kestrike-client serve`>
  *   c_client stop --state <dir> -- <the service manager's stop of the unit>
  *
- * `serve` takes the hosted program's words for one owner and, beside them, a
- * second `--peer` under its one `--endpoint`, where the hosted program takes
- * an `--endpoint` for each `--peer`. The
- * first peer is the owner of the words' one slot and a second its standby:
- * the record holds the peers in the words' order, a client for each, and the
- * slot's endpoints as those clients' indexes. Each client's record asks fetch
+ * `serve` takes the words of `kestrike-client serve`, for one owner or for an
+ * owner and its standby: `--peer` once or twice, the owner of the words' one
+ * slot first, and an `--endpoint` for each `--peer`, the identifier of the
+ * owner at the peer of the same place, the first the first peer's. A client
+ * opens no session with an owner under another identifier than that
+ * owner's. The record holds the peers in the words' order, a client for each
+ * under its identifier, and the slot's endpoints as those clients' indexes.
+ * The two programs differ in one refusal: a line that names another count of
+ * identifiers than of peers ends this program at status 2 with the usage
+ * line and no start attempted, where the hosted program's configuration
+ * refuses it at status 1 with a record. Each client's record asks fetch
  * boxes of its own, WINDOW for each slot, and the library holds the receive
  * pool to the clients' sum at its driver stage, so the words of two peers
  * size that pool for both.

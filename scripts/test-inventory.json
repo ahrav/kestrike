@@ -10902,7 +10902,8 @@
             "program::a_serve_that_is_up_ignores_the_three_signals_a_write_can_raise",
             "program::a_serve_whose_stop_reads_the_contained_outcome_keeps_its_process_alive",
             "program::the_start_of_a_line_of_two_peers_is_given_both_a_client_for_each_and_one_slot_of_both",
-            "program::status_answers_the_peers_rows_member_for_member_and_its_code_where_their_read_fails"
+            "program::status_answers_the_peers_rows_member_for_member_and_its_code_where_their_read_fails",
+            "program::an_endpoint_stands_for_each_peer_and_another_count_or_a_third_is_refused_with_the_usage"
           ]
         },
         "header": {
