@@ -208,7 +208,7 @@ pub(in super::super) fn run(top: &Path, args: &[OsString]) -> u8 {
     let call = input::admit(os, arch, args, arguments);
     let ended = call
         .map_err(|why| format!("{why}\n{USAGE}"))
-        .and_then(|call| worked(&call, Admitted::of(&call, top)?, top));
+        .and_then(|call| worked(&call, Admitted::of(&call, top, start::of_the_host)?, top));
     match ended {
         Ok(Ok(status)) => status,
         Ok(Err(why)) => said(&format!("the run ended: {why}"), 1),

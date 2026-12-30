@@ -7,7 +7,9 @@ use std::process::Command;
 use std::time::Duration;
 
 use super::super::owners::{Ended, OWN, Ran};
-use super::{arguments, free, host_clock, host_pids, prepared, record, run, share, written};
+use super::{
+    arguments, free, host_clock, host_pids, of_the_host, prepared, record, run, share, written,
+};
 use crate::hardware_host::{BOOT_ID, boot_id};
 use crate::paths::tests::Scratch;
 
@@ -233,7 +235,7 @@ fn a_call_that_is_refused_ahead_of_its_owners_exits_2_and_leaves_an_entry_at_dir
         let line = format!("--owner /dev/nvme0n1=A@0-1 --dir {dir} -- m");
         let args: Vec<OsString> = line.split(' ').map(OsString::from).collect();
         let environ = vec![(LIMIT.0.into(), LIMIT.1.into())];
-        prepared(&args, environ).err().expect(dir)
+        prepared(&args, environ, || Ok(())).err().expect(dir)
     };
     let at = |name: &str| scratch.0.join(name).display().to_string();
     fs::write(at("taken"), "kept").expect("an entry");
@@ -347,10 +349,10 @@ fn a_serial_is_1_to_20_printable_characters_that_each_reader_of_the_call_splits_
 #[test]
 fn a_process_table_is_the_host_s_in_the_first_pid_namespace_alone() {
     let own = PathBuf::from("/proc/self/ns");
-    assert!(
-        host_pids(&own).expect("the namespaces"),
-        "the case runs in the host's PID namespace"
-    );
+    let link = fs::read_link(own.join("pid")).expect("the kernel's name of the namespace");
+    let first = link == PathBuf::from("pid:[4026531836]");
+    let read = host_pids(&own).expect("the namespaces");
+    assert_eq!(read, first, "{link:?}");
     let scratch = Scratch::new("measure-host-start-pids");
     let pids = || host_pids(&scratch.0).map_err(|error| error.kind());
     assert_eq!(pids(), Err(std::io::ErrorKind::NotFound));
@@ -384,7 +386,7 @@ fn a_call_in_another_pid_or_time_namespace_than_the_host_s_is_refused_ahead_of_i
         let line = format!("--owner /dev/nvme0n1=A@0-1 --dir {} -- m", dir.display());
         let args: Vec<OsString> = line.split(' ').map(OsString::from).collect();
         let environ = vec![(LIMIT.0.into(), LIMIT.1.into())];
-        let refused = prepared(&args, environ).err().expect(reason);
+        let refused = prepared(&args, environ, of_the_host).err().expect(reason);
         assert!(refused.contains(reason), "{refused}");
         assert!(!dir.exists());
         return;

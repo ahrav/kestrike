@@ -260,8 +260,12 @@ pub(super) struct Admitted {
 }
 
 impl Admitted {
-    pub(super) fn of(call: &Call, top: &Path) -> Result<Admitted, String> {
-        let dir = start::destination(&call.dir)?;
+    pub(super) fn of(
+        call: &Call,
+        top: &Path,
+        judge: start::Namespaces,
+    ) -> Result<Admitted, String> {
+        let dir = start::destination(&call.dir, judge)?;
         durable(dir.parent().unwrap_or(&dir), &REBOOT_CLEARS.map(Path::new))?;
         let (kind, drives) = (&call.kind, call.drives.len());
         let sizes = format!("verification/measurement/targets/workload-{kind}.json");
