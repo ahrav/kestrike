@@ -51,9 +51,9 @@ owner ran a shape that the product did not select. counted_s is the least count 
                                  of delivered is under 0.95 (load not served): its figures stay printed.
                                  Over several drives met is read against the quickest drive's raw figure
                                  and missed against the slowest's
-limit names what bounds the saturation: drive where bound is 0.95 or more; in-flight where the workload holds
-fewer requests than the ceiling needed, or where the owners' records state fewer: gets under bounds for hits, where
-they state it, and fills_in_flight for fills;
+limit names what bounds the saturation: drive where bound is 0.95 or more; in-flight where fewer
+requests were in flight than the ceiling needed: for hits the gets under bounds where the owners' records state them
+and else the workload's concurrency, for mixed that concurrency, and for fills the records' fills_in_flight;
 owner-thread where the busy turns fill nine tenths of the phase and its burst, for fills less made_ns, the
 time in which the harness made them; unstated where an owner printed no such line, a fill's line states no
 made_ns or no record states the fills' count in flight, which is 1 to 1024; else unknown, as it reads with no sign looked at where the call
