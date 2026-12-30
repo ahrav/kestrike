@@ -12,7 +12,7 @@
 //! - Wire bindings: a PUT ERROR that tells the client its upload ended names the record's table handle, so the PUT's wire binding frees once that ERROR enters the sent prefix: the ERROR the end queues, and, while the ended record still holds the binding, the replay of its retained terminal or the `UnknownOutcome` that answers a frame after the row expired. An ended PUT whose writes are still outstanding then drains unbound, keeping its table slot, lane, peer share and write custody until `release`. A PUT whose client was sent no such ERROR keeps its binding until release. A PUT RESULT names no record: the call that queues it releases the record and its binding, before the reply can be sent.
 //! - Journal room: At PREPARE, the read of the suffix log above, and at each claim in a progress pass, [`journal_admits`], check for one widest-body suffix record per grant-holding PUT plus one for the requesting PUT, beside the blocks that the suffix keeps for INVALIDATEs. At its first claim the pass reads how many PUTs hold a grant, and it adds one for each grant it makes. After a journal refusal, a single-extent PUT leaves the waiting set for the journal's line, and that refusal answers every later claim until the journal can have gained room: `journal_word` changes, or a grant-holding PUT ends. The next pass then asks for the line's PUTs in rank order, up to the first refusal. A multi-extent PUT ends at PREPARE; a single-extent waiter ends `run_wait_us` behind its client's last PREPARE if the journal's latest answer was a shortage, and 3 ms ahead of its own deadline at the latest, and the wait for a free run behind that room is `run_wait_us` long. Both refusals precede the grant and return `Contended` if the tenure requires a log that has never opened, or `ObjectPressure` otherwise. BEGIN grants zero bytes. A publication first calls [`Storage::suffix_short`](crate::storage::Storage::suffix_short). While that call returns a room stamp, the PUT keeps `Filling::Ready` and its fill, leaves the waiting set, and counts in [`PutReport::record_waiters`]. When [`Storage::suffix_room`](crate::storage::Storage::suffix_room) changes, `record` calls `publish` for each such PUT in rank order and stops at the first that still waits. A PUT that reaches `publish` while `record_waiters` is nonzero joins them. `tick` ends a waiting PUT [`ANSWER_WAY_US`] ahead of its deadline, with `Contended` while the log has never opened and with `ObjectPressure` otherwise.
 //! - Run waiters: `report.run_waiters` counts the PUTs whose claim or builder waits for a free run. `start_run_wait` admits a waiter only while the count is below `config.run_waiters`, and otherwise ends the PUT in the same turn. A waiter's retry that clears the wait and `end` on an admitted waiter each lower the count once.
-//! - Repeated PREPARE: a PREPARE that arrives again for a live PUT draws one answer in its turn. In `Filling::Ready` the answer is PUT READY while the receipt base is zero and an owed PUT ACK above it; a PUT that `Ahead::taken` names draws PUT READY and, above a base of zero or while its lane holds a fragment of a longer body, a PUT ACK behind it, also for a BEGIN that arrives again. In `Stage::Claiming`, `Stage::Placing` and `Filling::Priming` it is PUT AUTHORITY with the PUT's serial, which changes nothing of the PUT. The client restarts its resend count on each of the three, so that count runs out only against an owner whose answers stop arriving.
+//! - Repeated PREPARE: a PREPARE that arrives again for a live PUT offers its answer in its turn. In `Filling::Ready` it offers PUT READY while the receipt base is zero and an owed PUT ACK above it. A PUT whose window `prepare` or the end of its hold shut draws both above a base of zero, until a fragment past the window shows that its client read PUT READY. A PUT that `Ahead::taken` names draws PUT READY and, above a base of zero or while its lane holds a fragment of a longer body, a PUT ACK behind it, also for a BEGIN that arrives again. In `Stage::Claiming`, `Stage::Placing` and `Filling::Priming` it is PUT AUTHORITY with the PUT's serial, which changes nothing of the PUT. The client restarts its resend count on each of the three, so that count runs out only against an owner whose answers stop arriving.
 
 use subtle::ConstantTimeEq;
 
@@ -351,6 +351,7 @@ pub struct Put<'s, 'a, P: Platform> {
     staged: bool,
     recording: bool,
     told: bool,
+    ack_refused: bool,
     /// Stores the `SuffixShort` reported at PREPARE or at the latest claim check. `None` means the check admitted the PUT, including when the capture mutex was busy.
     journal: Option<SuffixShort>,
     class: Option<PutClass>,
@@ -435,6 +436,16 @@ impl<P: Platform> Put<'_, '_, P> {
         self.base != 0 || (self.held != 0 && self.count() > 1)
     }
 
+    /// Before reading PUT READY, the client sends only fragments with indices below `ahead_most`.
+    #[cold]
+    fn may_lack_ready(&self, lane: &Lane<'_>) -> bool {
+        let most = u32::from(self.ahead_most);
+        let past = |held: &PacketLease<'_>| raw_index(held.bytes()) >= most;
+        self.ahead == Ahead::Shut
+            && self.base.max(self.consumed) <= most
+            && !lane.ring.iter().flatten().any(past)
+    }
+
     fn withdraw_authority(&self, serve: &mut ServeCore) {
         if self.ahead != Ahead::Unasked {
             let key = &self.fingerprint.key;
@@ -501,7 +512,10 @@ impl<P: Platform> Put<'_, '_, P> {
         mask: u64,
     ) {
         let (manifest, grant, index) = match kind {
-            Kind::PutReady => (self.fingerprint.manifest(), self.granted, 0),
+            Kind::PutReady => {
+                let grant = self.count().min(self.window);
+                (self.fingerprint.manifest(), grant, 0)
+            }
             Kind::PutAck => (self.fingerprint.manifest(), self.granted, self.base),
             Kind::PutResult => (self.fingerprint.manifest(), 0, 0),
             _ => (
@@ -1273,6 +1287,12 @@ impl<'m> PutCore<'m> {
         self.acks_pending != 0
     }
 
+    fn clear_ack(&mut self, slot: u16) {
+        let (word, bit) = (usize::from(slot) / 64, u64::from(slot) % 64);
+        self.acks_pending -= u32::from(self.acks[word] >> bit & 1 != 0);
+        self.acks[word] &= !(1 << bit);
+    }
+
     pub(super) fn flush_acks<C, P: Platform>(
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
@@ -1281,7 +1301,7 @@ impl<'m> PutCore<'m> {
         let mut from = 0;
         while let Some(slot) = next_set(&self.acks, from) {
             from = slot + 1;
-            self.acks[slot as usize / 64] &= !(1 << (slot % 64));
+            self.clear_ack(slot as u16);
             if let Some((table, put)) = requests.live_put(slot)
                 && matches!(put.stage, Some(Stage::Filling(Filling::Ready, _)))
                 && put.tell(serve)
@@ -1289,7 +1309,6 @@ impl<'m> PutCore<'m> {
                 self.acknowledge(requests, serve, table);
             }
         }
-        self.acks_pending = 0;
     }
 
     pub(super) fn take_refused_run(&mut self) -> u64 {
@@ -2414,6 +2433,7 @@ impl<'m> PutCore<'m> {
             staged: false,
             recording: false,
             told: true,
+            ack_refused: false,
             journal: None,
             class: None,
             ahead: Ahead::Unasked,
@@ -2487,12 +2507,16 @@ impl<'m> PutCore<'m> {
                 self.prepare(requests, serve, volume, table, session, header, now_us);
             }
             Kind::PutPrepare => match put.stage {
-                Some(Stage::Filling(Filling::Ready, _)) if !again && put.base == 0 => {
-                    put.reply(serve, None, Kind::PutReady, None, 0);
-                }
                 Some(Stage::Filling(Filling::Ready, _)) => {
-                    put.told = false;
-                    self.owe_ack(table.slot());
+                    let lane = &self.lanes[usize::from(put.lane)];
+                    let lacks_ready = put.base == 0 || put.may_lack_ready(lane);
+                    if !again && !put.ack_refused && lacks_ready {
+                        put.reply(serve, None, Kind::PutReady, None, 0);
+                    }
+                    if again || put.base != 0 {
+                        put.told = false;
+                        self.owe_ack(table.slot());
+                    }
                 }
                 // Before PUT READY, PUT AUTHORITY confirms to the client that the owner still holds the PUT.
                 Some(
@@ -3580,6 +3604,11 @@ impl<'m> PutCore<'m> {
         if !opens && lane.owed.iter().any(|places| *places != 0) {
             return;
         }
+        put.ack_refused = !serve.takes_reply(put.peer);
+        if put.ack_refused {
+            put.told = false;
+            return self.owe_ack(table.slot());
+        }
         put.granted = grant;
         put.told = true;
         put.reply(serve, None, Kind::PutAck, None, mask);
@@ -3652,6 +3681,7 @@ impl<'m> PutCore<'m> {
         };
         let (peer, slot) = (put.peer, RequestId::from_wire(put.request).slot());
         self.unpublished |= !matches!(terminal, Some(Terminal::Published(_)));
+        self.clear_ack(table.slot());
         self.unstall(table.slot(), peer);
         if let Some(terminal) = terminal {
             let cached = Cached {
