@@ -331,7 +331,7 @@ pub(super) fn row(row: &PeerRow) -> abi::PeerRow {
     }
 }
 
-/// The record of `counters`. Every field of the handle's counters, of the engine's fetch report and of the request driver's counts of refused gets is named here with no rest pattern, so a later member of one stops the build until the record maps it or this pattern names it as one the record does not map. The pattern names and does not map the members that rulings on the contract's row of the counters keep out of the record, the client port's seven, the four behind them and the port's link, and the count of the polling thread's turns, for which the record has no member.
+/// The record of `counters`. Every field of the handle's counters, of the engine's fetch report and of the request driver's counts of refused gets is named here with no rest pattern, so a later member of one stops the build until the record maps it or this pattern names it as one the record does not map. The pattern names and does not map the members that rulings on the contract's row of the counters keep out of the record, the client port's seven, the four behind them and the port's link, the count of the polling thread's turns, and the key epoch with the count of decided rekeys, for which the record has no member.
 pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
     let Counters {
         fetch,
@@ -357,6 +357,9 @@ pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
         link: _,
         // The count of the polling thread's turns: the record does not map it and has no member for it.
         poll_turns: _,
+        // The key epoch and the count of decided rekeys: the record maps neither and has no member for them.
+        key_epoch: _,
+        rekeys_decided: _,
     } = *counters;
     let FetchReport {
         get_retries,

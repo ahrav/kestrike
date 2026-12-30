@@ -3354,3 +3354,6 @@ fn a_roll_started_behind_a_pause_counts_its_cap_from_its_start() {
         "the readings of the clock behind the sample in the starting turn and in the resuming turn"
     );
 }
+
+#[path = "duties_roll_certified_end_tests.rs"]
+mod certified_end_tests;
