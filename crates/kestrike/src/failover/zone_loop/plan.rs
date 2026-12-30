@@ -941,8 +941,8 @@ fn entry_hold(entry: &VolumeEntry) -> Option<Blocker> {
 }
 
 /// Classifies a reported entry for the reservation rules DEVICE-HOLD and DEVICE-HOLD-GUARD: true for a
-/// [`device_hold`] entry whose process can hold a device command. A held restart's refusal at `Bump` or `Coverage`
-/// returns false because both checks are store steps.
+/// [`device_hold`] entry whose process can hold a device command. A held restart's refusal at `Bump`, `Coverage` or
+/// `Confirm` returns false because each of these checks is a store step.
 fn holds_at_device(entry: &VolumeEntry) -> bool {
     let store_step = || {
         let check = entry.recovery.check;
