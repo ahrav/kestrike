@@ -333,19 +333,33 @@ impl Relay {
 
     /// `frame` records one exchange: the first [`FRAME`] bytes of `line` decoded with
     /// replacement characters, the lines of both output files that hold `census`, and the
-    /// answer. `frame` calls [`Relay::asked`] if the first frame is shorter than [`FRAME`] bytes,
+    /// answer. A census is of both streams or of none: where the reader does not return a
+    /// stream, the exchange records no line, and a frame that would be relayed is not, by an
+    /// answer that names the stream, so no controller is asked to contain an endpoint on the
+    /// lines of one stream alone. `frame` calls [`Relay::asked`] if the first frame is shorter
+    /// than [`FRAME`] bytes,
     /// reads `contain ` followed by the endpoint of the case's inputs, and arrives while
     /// `stopping` is clear. `frame` returns `true` where the relay ends: at a frame of [`FRAME`]
     /// bytes or more, at a second frame, and at a failed acknowledgement write.
     fn frame(&mut self, line: &[u8], stopping: bool, relayed: &mut Relayed) -> bool {
         let request = lossy(&line[..line.len().min(FRAME)]);
-        let census: Vec<Value> = self
+        let texts: Vec<Option<Text>> = self.streams.iter().map(|stream| read(stream)).collect();
+        let unread = self
             .streams
             .iter()
-            .flat_map(|stream| read(stream).unwrap_or_default().splitlines())
-            .filter(|row| row.contains(&Text::from("census")))
-            .map(Value::String)
-            .collect();
+            .zip(&texts)
+            .find(|(_, text)| text.is_none());
+        let unread = unread.map(|(stream, _)| Text::from_os(stream.as_os_str()).repr());
+        let census: Vec<Value> = match unread {
+            Some(_) => Vec::new(),
+            None => texts
+                .into_iter()
+                .flatten()
+                .flat_map(|text| text.splitlines())
+                .filter(|row| row.contains(&Text::from("census")))
+                .map(Value::String)
+                .collect(),
+        };
         let mut exchange = Object::new();
         exchange.insert("request", Value::String(request.clone()));
         exchange.insert("census", Value::Array(census.clone()));
@@ -365,12 +379,18 @@ impl Relay {
         } else if stopping {
             Text::from("not relayed")
         } else if let Some(named) = named {
-            if self.endpoint.as_ref() == Some(&named) {
+            if self.endpoint.as_ref() != Some(&named) {
+                text!("not relayed: endpoint is not ", ENDPOINT)
+            } else if let Some(stream) = unread {
+                text!(
+                    "not relayed: the case's output at ",
+                    stream,
+                    " cannot be read"
+                )
+            } else {
                 let (answer, failed) = self.asked(&named, census, &mut exchange, relayed);
                 ends = failed;
                 answer
-            } else {
-                text!("not relayed: endpoint is not ", ENDPOINT)
             }
         } else {
             Text::from("not relayed")
