@@ -335,11 +335,13 @@ pub(crate) struct TableImage {
     /// retired slot outside the waiting set, so a search skips 4096 slots
     /// per zero summary word.
     retired_summary: Field<u64>,
-    /// The waiting set: one bit per slot, set under the gate by service's
-    /// retired pass, while admission is open, for a retired slot that no
-    /// right or anchor holds and whose position lies at or above
-    /// `Walk::under`. The retired pass skips a marked slot, and the call that
-    /// takes the slot from the order's head clears its mark.
+    /// The waiting set: one bit per slot, set under the gate for a retired
+    /// slot in the order. An eviction sets it as it retires a slot that the
+    /// anchor alone holds. Service's retired pass sets it, while admission
+    /// is open, for a slot that no right or anchor holds and whose position
+    /// lies at or above `Walk::under`. The retired pass skips a marked slot,
+    /// and the call that takes the slot from the order's head clears its
+    /// mark.
     waiting: Field<u64>,
     /// One bit per slot, set by a park once its exchange flagged the slot
     /// and cleared by the gate holder that absorbs or returns the park, or
@@ -871,11 +873,13 @@ impl Tables<'_> {
         }
     }
 
-    /// Marks retired `slot` in the waiting set: admission is open, no right
-    /// or anchor holds the slot and its position lies at or above
-    /// `Walk::under`, so service's retired pass skips it until
-    /// [`unorder`](Self::unorder) takes it from the order's head. The slot
-    /// stands in the order: its position names a block. When the waiting
+    /// Marks retired `slot` in the waiting set, so service's retired pass
+    /// skips it until [`unorder`](Self::unorder) takes it from the order's
+    /// head. The slot stands in the order: its position names a block. The
+    /// caller found the slot held by its anchor alone as an eviction retired
+    /// it, or by nothing on a visit that left it for its block. A reader
+    /// that pinned ahead of the eviction can still take a right on a marked
+    /// slot, and the visit behind `unorder` counts it. When the waiting
     /// set marks every retired slot of the word, the mark clears the word's
     /// summary bit.
     #[inline(always)]

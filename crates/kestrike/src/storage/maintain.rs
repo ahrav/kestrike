@@ -33,8 +33,9 @@
 //! storage without an index counts each clean call as covering its one empty
 //! table. A Reclaim stage whose service call counted a nonzero
 //! `awaiting_journal` has work left. The count holds each parked resident
-//! the call's park pass retired while a volume was attached and each
-//! retired slot with no right or anchor left that `reusable` refused.
+//! the call's park pass retired while a volume was attached, each
+//! retired slot with no right or anchor left that `reusable` refused, and
+//! each slot that an eviction retired while its anchor alone held it.
 //! A later call's retired pass returns a
 //! counted slot once no right or anchor remains and `reusable` admits its
 //! position: service releases an anchor once the slot's retirement era lies
