@@ -1039,6 +1039,16 @@ fn simulated(
     peer: usize,
     body: impl for<'m> FnOnce(Client<'m, LinkEnd<'m>>, &mut Simulated<'_, '_, '_, '_, '_>),
 ) {
+    simulated_over(peer, &[], body);
+}
+
+/// [`simulated`] over an owner whose volume holds `objects` ahead of its start: each a key, the count of
+/// its first bytes that are metadata, and its bytes.
+fn simulated_over(
+    peer: usize,
+    objects: &[([u8; 32], usize, &[u8])],
+    body: impl for<'m> FnOnce(Client<'m, LinkEnd<'m>>, &mut Simulated<'_, '_, '_, '_, '_>),
+) {
     let storage = heap_storage_with_metadata_on(SIM_PAYLOAD, BODY_CAP, PUT_METADATA);
     let buffers = arena_on(TestPlatform::heap(4096), 16, 8);
     let sourced = arena_on(TestPlatform::heap(4096), SOURCES, 1);
@@ -1049,7 +1059,7 @@ fn simulated(
     let first = network(64, 8400, SESSION, faults);
     let second = network(64, 8400, SESSION + 1, faults);
     let ends = vec![first.1, second.1];
-    let (mut owner, control) = start(&storage, &buffers, &receive, &[], ends);
+    let (mut owner, control) = start(&storage, &buffers, &receive, objects, ends);
     let sources = super::super::memory::sources(&sourced, SOURCES, &mut budget).unwrap();
     let (end, net) = [(first.0, first.2), (second.0, second.2)]
         .into_iter()
@@ -1072,6 +1082,21 @@ fn simulated(
 
 /// The simulated wait a plain case gives a load behind its last PUT, far above the time its PUTs take.
 const SIM_SETTLE_US: u64 = 2_000_000;
+
+/// A read states a metadata cap of 0. The owner's volume holds key 9 with the bytes of the load's own
+/// object, of which the first sixteen are metadata: the read ends otherwise than complete. A read under
+/// a cap that admitted those sixteen bytes would be complete and, the bytes being the object's, exact,
+/// so a check would pass over an object that no `fill` wrote, since `fill` PUTs with no metadata.
+#[test]
+fn a_read_of_an_object_that_carries_metadata_is_not_complete() {
+    let load = load_of(9, 1);
+    let bytes = object(9, load.generation, load.bytes);
+    simulated_over(1, &[(key(9), 16, &bytes)], |mut client, pump| {
+        let read = read(&mut client, pump, &load, 9, SIM_WAIT_US);
+        assert!(matches!(read, Read::Other(_)), "{read:?}");
+        drop(client.close(pump.now_us()));
+    });
+}
 
 /// An accepted open line of the form the owner writes, for a session at `(g, a)`.
 fn line_of(words: &str, (g, a): (u64, u32)) -> String {
