@@ -13301,6 +13301,7 @@ fn placed_writes(supply: u32) -> Placed {
 #[test]
 fn an_hdd_owner_writes_32_large_and_224_small_uploads_at_once_in_the_order_of_their_places() {
     let _memory = holding_mib(730);
+    let _rate = crate::storage::volume_fixture::RateOf::hold(12_800 << 30);
     for supply in [1, 4] {
         let placed = placed_writes(supply);
         assert!(

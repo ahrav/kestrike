@@ -4,7 +4,6 @@ use super::super::disk::{
     CommandToken, Completion, CompletionSink, Disk, DmaRange, RefusalReason, SubmitRefusal,
 };
 use super::super::geometry::DeviceRange;
-use super::super::parts::Pace;
 use super::super::shape::AttachShape;
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::disk::SpdkDisk;
@@ -364,52 +363,6 @@ fn an_st1_volume_is_near_its_full_rate_at_three_quarters_of_40_mib_a_tib_and_of_
         assert_eq!(row(DeviceKind::Hdd), Some(limit), "{gib} GiB");
         assert_eq!((row(DeviceKind::Nvme), row(DeviceKind::Ebs)), (None, None));
     }
-}
-
-#[test]
-fn a_window_at_the_limit_makes_the_parts_wide_a_window_below_it_ends_that_and_an_idle_gap_lowers_the_rate()
- {
-    const LIMIT: u64 = 400_000_000;
-    let mut pace = Pace::at(Some(LIMIT));
-    let window = Pace::WINDOW_NS;
-    assert_eq!(pace.most(0, PART), PART);
-    // 400,000,000 bytes a second for a quarter of one: 100,000,000.
-    pace.sent(100_000_000);
-    assert_eq!(pace.most(window - 1, PART), PART, "the window is open");
-    assert_eq!(pace.most(window, PART), 2 * PART, "at the limit");
-    pace.sent(99_999_999);
-    assert_eq!(pace.most(2 * window - 1, PART), 2 * PART);
-    assert_eq!(pace.most(2 * window, PART), PART, "one byte below");
-    pace.sent(150_000_000);
-    assert_eq!(pace.most(4 * window, PART), PART, "150 MB in half a second");
-    pace.sent(200_000_000);
-    assert_eq!(pace.most(6 * window, PART), 2 * PART, "200 MB in half one");
-    let mut still = Pace::at(None);
-    still.sent(u32::MAX);
-    assert_eq!(still.most(window, PART), PART, "no limit");
-}
-
-#[test]
-fn behind_a_window_near_the_full_rate_an_hdd_write_leaves_in_parts_of_up_to_128_kib_and_a_read_does_not()
- {
-    let mut bytes = backing();
-    let mut disk = hdd("paced", 8, &mut bytes);
-    disk.paced(1);
-    let body = range(0, BODY, &mut bytes);
-    let sectors = |from: usize| sent(from).iter().map(|part| part.2).collect::<Vec<_>>();
-    assert_eq!(write(&mut disk, body), Ok(()));
-    assert_eq!(
-        sectors(0),
-        [120, 120, 120, 112],
-        "ahead of the first window's end"
-    );
-    assert_eq!(pick(&mut disk, 4).len(), 1);
-    std::thread::sleep(std::time::Duration::from_nanos(Pace::WINDOW_NS));
-    assert_eq!(write(&mut disk, body), Ok(()));
-    assert_eq!(sectors(4), [240, 232], "behind a window above the limit");
-    assert_eq!(pick(&mut disk, 2).len(), 1, "one end behind both parts");
-    assert_eq!(read(&mut disk, body), Ok(()));
-    assert_eq!(sectors(6), [120, 120, 120, 112], "a read keeps its parts");
 }
 
 #[test]

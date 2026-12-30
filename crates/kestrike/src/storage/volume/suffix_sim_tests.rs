@@ -9711,6 +9711,33 @@ fn a_planted_refusal_behind_the_first_part_of_a_journal_command_reads_failed_nev
 }
 
 #[test]
+fn the_bytes_of_a_journal_command_on_hdd_count_in_the_rate_that_sets_the_hold() {
+    use super::super::pace::{HOLD_NEAR_FULL, HOLD_WRITES, Pace};
+    const BYTES: u64 = (LONG_BLOCKS * IO_UNIT) as u64;
+    let _kind = of_hdd();
+    let _region = super::sim_tests::regioned(64);
+    for (counted, hold) in [(BYTES, HOLD_NEAR_FULL), (BYTES + 1, HOLD_WRITES)] {
+        let storage = storage(1);
+        let buffers = long_arena();
+        let mut dev = long_tenure(&storage, &buffers);
+        storage.platform.ticks(&[Some(1)]);
+        for slot in 0..LONG_BLOCKS {
+            sealed_removal(&storage, slot);
+        }
+        dev.volume.pace = Pace::at(Some(4 * counted));
+        dev.volume.begin_write_turn(8, 0);
+        settle(&storage, &mut dev.volume, &dev.control);
+        assert_eq!(
+            delta_commands(&dev.control),
+            quarters(DELTA),
+            "premise: one command of sixteen blocks"
+        );
+        dev.volume.begin_write_turn(8, Pace::WINDOW_US);
+        assert_eq!(dev.volume.pace.hold(), hold, "{counted} bytes a window");
+    }
+}
+
+#[test]
 fn a_part_of_a_journal_command_that_posts_an_error_fails_the_command_and_its_blocks_go_again_from_the_same_start()
  {
     let _kind = of_hdd();

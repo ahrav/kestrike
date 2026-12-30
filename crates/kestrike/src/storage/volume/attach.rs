@@ -131,6 +131,7 @@ pub(super) struct Plan {
     pages_out: Option<u32>,
     lends_large: bool,
     order: super::write::ReadOrder,
+    pace: super::pace::Pace,
     following: Option<super::following::Following>,
     /// `Lending::bytes` and `Lending::new` use the same pair: total fill records across all index shards, then piece count.
     lending: (usize, usize),
@@ -490,6 +491,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) turn_writes: Option<u32>,
     pub(super) turn_us: Option<u64>,
     pub(super) run_opened_us: Option<u64>,
+    /// `begin_write_turn` captures the hold at turn start; `owed_runs` and `first_stays` use that value throughout the turn.
+    pub(super) pace: super::pace::Pace,
     pub(super) joins: u64,
     /// Set when the device queue refused a Report, another reservation command or a metadata command as full; the tick's work step clears it ahead of its Report and reads it to end the call's submits.
     pub(super) queue_full: bool,
@@ -652,6 +655,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 pages_out,
                 lends_large,
                 order,
+                pace,
                 following,
                 lending,
             },
@@ -836,6 +840,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             turn_writes: None,
             turn_us: None,
             run_opened_us: None,
+            pace,
             joins: 0,
             queue_full: false,
             #[cfg(test)]
@@ -1207,6 +1212,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             pages_out,
             lends_large,
             order: super::write::ReadOrder::of(facts),
+            pace: super::pace::Pace::of(facts.kind, geometry.capacity()),
             following: super::following::Following::on(facts, read.limit()),
             lending,
         })

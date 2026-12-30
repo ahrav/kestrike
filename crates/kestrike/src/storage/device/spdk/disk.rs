@@ -410,9 +410,6 @@ pub struct SpdkDisk<'l, N: Native = Spdk, H: Holder = Sole> {
     slots: Option<Slots>,
     limits: Limits,
     part: u32,
-    pace: super::super::parts::Pace,
-    /// The start of the time that `pace` reads.
-    attached: Instant,
     /// Every read and write lands inside this part of the namespace, and `geometry` answers its length.
     slice: Slice,
     reservation_limits: Option<ReservationLimits>,
@@ -1626,10 +1623,6 @@ fn parted(kind: DeviceKind, boundary: u32, limits: &Limits) -> (u32, u32) {
         .unwrap_or((limits.transfer, limits.depth))
 }
 
-fn pace_of(kind: DeviceKind, capacity: u64) -> super::super::parts::Pace {
-    super::super::parts::Pace::at(AttachShape::near_full_rate(kind, capacity))
-}
-
 fn asked_entries(kind: DeviceKind) -> Option<u32> {
     let row = AttachShape::queue_entries(kind);
     let parts = AttachShape::part_bytes(kind).and_then(|part| {
@@ -1757,8 +1750,6 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             slots: Some(configured.slots),
             limits: configured.limits,
             part: configured.part,
-            pace: pace_of(kind, configured.slice.length),
-            attached: Instant::now(),
             slice: configured.slice,
             reservation_limits: reservation_limits.filter(|_| reserves(kind, expected.pci)),
             own,
@@ -2146,11 +2137,6 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
         disk
     }
 
-    /// `paced` makes `limit` bytes a second the rate from which on the parts of a write are wide.
-    pub(crate) fn paced(&mut self, limit: u64) {
-        self.pace = super::super::parts::Pace::at(Some(limit));
-    }
-
     /// A scripted driver holding a lease from `registration`.
     pub(crate) fn scripted_leased(
         address: &str,
@@ -2228,8 +2214,6 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             slots: Some(slots),
             limits,
             part: limits.transfer,
-            pace: super::super::parts::Pace::at(None),
-            attached: Instant::now(),
             slice: Slice::whole(limits.capacity),
             reservation_limits: None,
             own: Some(Pair {
@@ -3092,13 +3076,9 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         if !within(registered, memory) {
             return Err(refusal(RefusalReason::InvalidRange, None));
         }
-        let most = match data {
-            _ if device.byte_len() > limits.transfer => limits.transfer,
-            Data::Read => self.part,
-            Data::Write => {
-                let now = self.attached.elapsed().as_nanos() as u64;
-                self.pace.most(now, self.part).min(limits.transfer)
-            }
+        let most = match device.byte_len() > limits.transfer {
+            true => limits.transfer,
+            false => self.part,
         };
         let one = super::super::parts::share(device.byte_len(), most);
         let parts = super::super::parts::count(device.byte_len(), most);
@@ -3155,9 +3135,6 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             (0, Some(first)) => Err(first),
             (taken, refused) => {
                 (self.staging().parts).open(token.raw(), taken, refused.is_some());
-                if data == Data::Write {
-                    self.pace.sent(device.byte_len());
-                }
                 Ok(())
             }
         }

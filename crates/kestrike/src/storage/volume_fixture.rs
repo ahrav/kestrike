@@ -355,6 +355,35 @@ impl Drop for OfKind {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static LENGTH: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+#[must_use = "the rate follows the device's own length once the guard drops"]
+#[cfg(test)]
+pub(crate) struct RateOf(std::marker::PhantomData<*const ()>);
+
+#[cfg(test)]
+impl RateOf {
+    pub(crate) fn hold(length: u64) -> Self {
+        assert_eq!(LENGTH.get(), None, "the length is held once");
+        LENGTH.set(Some(length));
+        Self(std::marker::PhantomData)
+    }
+
+    pub(crate) fn length(device: u64) -> u64 {
+        LENGTH.get().unwrap_or(device)
+    }
+}
+
+#[cfg(test)]
+impl Drop for RateOf {
+    fn drop(&mut self) {
+        LENGTH.set(None);
+    }
+}
+
 thread_local! {
     /// The device unit a [`Unit`] guard holds on the calling thread, in bytes; `None` while no guard is held.
     static UNIT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };

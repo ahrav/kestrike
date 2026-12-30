@@ -27,7 +27,7 @@ use crate::storage::device::connect::{FreshAdmission, SingleConnected};
 use crate::storage::device::sim::{Media, SimControl, SimDisk};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
-use crate::storage::volume_fixture::facts_for;
+use crate::storage::volume_fixture::{RateOf, facts_for};
 use crate::storage::{
     AttachFacts, AttachShape, BootClock, BufferArena, CommandToken, Operation, QueueGrant,
     SpdkAttachError,
@@ -414,6 +414,7 @@ fn an_hdd_entry_starts_by_the_product_s_plan() {
 
 #[test]
 fn a_first_start_surveys_its_region_ahead_of_ready_and_two_sessions_small_fills_join() {
+    let _rate = RateOf::hold(12_800 << 30);
     let mut ground = ground(WIDE);
     let mut load = load(64, 0);
     let row = |offset_us, key| Row {

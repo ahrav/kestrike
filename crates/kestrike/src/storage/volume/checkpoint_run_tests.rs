@@ -163,6 +163,39 @@ fn a_run_writes_the_slot_s_contiguous_range_with_the_stage_s_bytes_in_order() {
     assert_eq!(slot_writes(&dev, slot), [(slot_start(slot), JOIN)]);
 }
 
+#[test]
+fn a_run_of_checkpoint_units_counts_in_the_rate_that_sets_the_hold_and_its_read_back_does_not() {
+    use super::pace::{HOLD_NEAR_FULL, HOLD_WRITES, Pace};
+    for (counted, hold) in [(JOIN, HOLD_NEAR_FULL), (JOIN + 1, HOLD_WRITES)] {
+        let storage = storage(JOIN);
+        let buffers = arena_maintaining(2, JOIN);
+        let mut dev = Device::laid_out(&storage, &buffers, test_layout());
+        published(&storage, &mut dev, 1..=3);
+        let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
+        let mut stage = staged(&mut possible, (BlockWrite::Atomic, 2), &entries());
+        let slot = stage.slot();
+        dev.control.clear_capture();
+        dev.volume.pace = Pace::at(Some(4 * u64::from(counted)));
+        dev.volume.begin_write_turn(8, 0);
+        dev.volume
+            .stage_unit_run(&possible, &mut stage, (0, RUN))
+            .unwrap();
+        finish(&mut dev);
+        dev.volume.stage_unit_read(&possible, (slot, 0)).unwrap();
+        finish_for(&mut dev, &mut stage);
+        assert_eq!(
+            (
+                submitted(&dev.control, Operation::Write).len(),
+                submitted(&dev.control, Operation::Read).len()
+            ),
+            (1, 1),
+            "premise: one run and one read-back"
+        );
+        dev.volume.begin_write_turn(8, Pace::WINDOW_US);
+        assert_eq!(dev.volume.pace.hold(), hold, "{counted} bytes a window");
+    }
+}
+
 /// With `write_join` set to 0 and a maintenance buffer of one unit, a two-unit run returns
 /// `Err(UnitRefused::Range)`. A one-unit run and a unit write each write one unit.
 #[test]
