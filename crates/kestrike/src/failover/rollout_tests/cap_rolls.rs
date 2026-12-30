@@ -372,8 +372,7 @@ fn a_rolling_host_counts_beside_an_owner_entry_that_states_no_roll() {
 
 #[test]
 fn a_rolling_host_counts_unless_each_owner_that_the_records_name_on_it_serves_or_rolls() {
-    type Spoil = fn(&mut World);
-    type Row = (&'static str, Spoil, (State, Option<Reason>));
+    type Row = (&'static str, fn(&mut World), (State, Option<Reason>));
     let rows: [Row; 7] = [
         ("each serves", |_| {}, FREE),
         ("the other rolls", |world| roll(world, 7), FREE),

@@ -174,20 +174,20 @@ impl VfioPosture {
             false => "carries no",
         };
         let cause = format!(
-            "one of these holds: the IOMMU class /sys/class/iommu, the mount table or \
-             /sys/module/vfio/parameters/enable_unsafe_noiommu_mode could not be read; the host \
-             has no guest IOMMU, and that parameter is not Y or the command gives no {word}; the \
-             host has a guest IOMMU and the parameter reads Y; the vfio-pci driver is not loaded. \
-             The command {carried} {word}"
+            "one of these holds: the mount table cannot be read or fails its check; the IOMMU \
+             class /sys/class/iommu or /sys/module/vfio/parameters/enable_unsafe_noiommu_mode \
+             could not be read; the host has no guest IOMMU, and that parameter is not Y or the \
+             command gives no {word}; the host has a guest IOMMU and the parameter reads Y; the \
+             vfio-pci driver is not loaded. The command {carried} {word}"
         );
         let remedy = format!(
-            "where a mount covers one of those entries or the mount table cannot be read, run \
-             {program} in the host's own mount namespace; otherwise load vfio-pci where it is not \
-             loaded; a change of /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits \
-             until every binding of this host is released: on a host with a guest IOMMU whose \
-             parameter reads Y, set it to N; on a host without one, set it to Y and give {word} \
-             only where the host stands on the no-IOMMU allowlist, and bind nothing on any other \
-             such host"
+            "where a mount covers one of those entries or the mount table cannot be read or fails \
+             its check, run {program} in the host's own mount namespace; otherwise load vfio-pci \
+             where it is not loaded; a change of \
+             /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits until every binding of \
+             this host is released: on a host with a guest IOMMU whose parameter reads Y, set it \
+             to N; on a host without one, set it to Y and give {word} only where the host stands \
+             on the no-IOMMU allowlist, and bind nothing on any other such host"
         );
         (cause, remedy)
     }
@@ -386,7 +386,10 @@ pub enum BindError {
     /// on a driver outside the set that release may unbind, or when the
     /// driver read fails.
     Changed,
-    /// `vfio-pci` is not loaded, or the VFIO mode contradicts the guest IOMMU or the allowlist.
+    /// The mount table cannot be read or fails its check; the IOMMU class or
+    /// the parameter `enable_unsafe_noiommu_mode` cannot be read or stands
+    /// under a mount; `vfio-pci` is not loaded; or the VFIO mode contradicts
+    /// the guest IOMMU or the allowlist.
     Posture,
     /// The device's IOMMU group holds anything but the device, its member
     /// listing cannot be read, or it is missing under a guest IOMMU. Only a
