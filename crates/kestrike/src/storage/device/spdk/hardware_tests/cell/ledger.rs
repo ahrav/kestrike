@@ -416,6 +416,30 @@ impl Book {
     ///
     /// `open` requires `expected.form == FORM`, an exclusive lock, and a regular file of at most `MAX_LEDGER` bytes. Under `BOUNDS`, `streamed` validates complete UTF-8 rows against `expected` and requires a line-feed-terminated header. If the first row exceeds the row bound, `open` reports `NO_HEADER` at the block that crosses the bound. After validation, `open` calls `standing` on the locked descriptor and `dir.join(LEDGER)`, compares the file length in the metadata `standing` returns with `Streamed::taken`, rereads the last whole row, rereads the bytes behind it, and calls `standing` and compares the length again. A file length other than `Streamed::taken` at either comparison yields `MOVED`. So does a reread of the bytes behind the last whole row that reaches the end of the file before `Streamed::taken` or finds a line feed. A digest mismatch against `Streamed::digest` yields `CHANGED`. Errors through these checks leave the file's bytes intact. A write or sync error can follow a successful cut.
     pub(crate) fn open(dir: &Path, expected: &Header) -> Result<Option<(Ledger, Self)>, String> {
+        Self::opened(dir, expected, false)
+    }
+
+    /// `unwritten` is [`Book::open`] for a reader that takes the ledger only where no act was written to it: it
+    /// returns `Ok(None)` for a missing ledger and the book of a ledger that holds its header row alone, whole.
+    ///
+    /// # Errors
+    ///
+    /// As [`Book::open`], and for a ledger that holds a row or bytes behind its last line feed. That refusal
+    /// stands behind the read and ahead of the first write, so the ledger's bytes stand as they stood: the
+    /// torn tail is not cut and no row is written again.
+    pub(crate) fn unwritten(
+        dir: &Path,
+        expected: &Header,
+    ) -> Result<Option<(Ledger, Self)>, String> {
+        Self::opened(dir, expected, true)
+    }
+
+    /// The body of [`Book::open`], and of [`Book::unwritten`] where `unwritten` is set.
+    fn opened(
+        dir: &Path,
+        expected: &Header,
+        unwritten: bool,
+    ) -> Result<Option<(Ledger, Self)>, String> {
         let failed = |error: io::Error| format!("the ledger: {:?}", error.kind());
         if expected.form != FORM {
             return Err("the ledger's header is of another form".to_owned());
@@ -450,6 +474,9 @@ impl Book {
             last,
             digest,
         } = read;
+        if unwritten && (!ledger.lines.is_empty() || whole != taken) {
+            return Err("the ledger holds a row or a torn tail".to_owned());
+        }
         if standing(&file, &name)?.len() != taken {
             return Err(MOVED.to_owned());
         }

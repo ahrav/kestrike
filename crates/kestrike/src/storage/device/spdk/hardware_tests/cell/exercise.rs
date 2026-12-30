@@ -567,8 +567,13 @@ record, an open record of the last start with no tenure record, and a warm or co
 and, where the last open names no owner file, a record of an earlier start. check exits 2 too behind a warm
 or cold open with no pattern record, which it reads ahead of the end record; a check that is given the takeover
 boundary holds the peer's ledger to the cell's seed and key count and judges a successor ahead of that cell's
-own fill, with no pattern record and no ledger. fill and check exit 2 too where the
-pattern record that they read ahead of the ledger cannot be read or names another workload, seed or key count.
+own fill, with no pattern record and no ledger; and a check whose caller proves, from the records of the cycle's
+first start, that its owner was held ahead of its open and sent no fill judges the last start with no pattern
+record, over a ledger that is absent or holds its header alone, and reads check:1 for a hit of any key and,
+where the first start's record states that its store named no checkpoint, check:3 for a warm open and for a
+cold one with the code of a first acquisition, while with any other ledger it exits 2 as with no proof. fill
+and check exit 2 too where the pattern record that they read ahead of the ledger cannot be read or names
+another workload, seed or key count.
 stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
 reads status 0; or no start of the cycle left an open record and stop ended no unit now. stop exits 1
@@ -673,7 +678,9 @@ whose contents are unreadable or malformed, and check's exit 1 behind an end rec
 or malformed, an owner that ended behind a warm or cold open, or an end record that claims a clean stop beside a
 refused open. Beside a refused open, a failed end record leaves check going on to the ledger and the probe. An
 end record's name whose entry is no regular file exits 2 ahead of
-those reads. A ledger that the reader would refuse is not reached there.
+those reads. A ledger that the reader would refuse is not reached there. A check behind that proof reads its
+ledger where it would refuse the missing pattern record, ahead of the end record: a ledger that it refuses
+there exits 2 and stands as it stood.
 first_hit_ms runs from the start's reading to the owner's reading of the first counted hit. refill_s, behind a
 cold open that rule 3 admits or a warm open under an untrusted reading of the clock segment, runs from the
 start's reading to check's own reading at the last counted hit. A
@@ -1436,6 +1443,31 @@ fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String>
     }))
 }
 
+/// `uncheckpointed` is whether the gated start's record of start `ordinal` stands whole and states that its
+/// store named no checkpoint as that start began.
+pub(crate) fn uncheckpointed(dir: &Path, ordinal: u64, base: &Base) -> bool {
+    matches!(gated(dir, ordinal, base), Ok(Some(start)) if !start.named)
+}
+
+/// `unpublished` is whether the gated start's record of start `ordinal` stands as the record of a start ahead
+/// of its open under the exercise's own pattern: whole, with the exercise's seed and key count, and with no
+/// first Publish stated. A gated owner writes that record ahead of its open, so a record that does not stand
+/// is none, as one that does not read is. A caller's proof that a cycle was cut ahead of its first open asks
+/// it of that start; the gated check alone does, and its module is built under test.
+#[cfg(test)]
+pub(crate) fn unpublished(exercise: &Exercise, ordinal: u64) -> bool {
+    let base = &exercise.base;
+    // `Gated::published` is false for a first Publish with no turn as well, so the member itself is read.
+    let ahead = held(&base.state, "gated", ordinal, base)
+        .map(|record| record.map(|record| record["first_publish"].is_null()));
+    match (gated(&base.state, ordinal, base), ahead) {
+        (Ok(Some(start)), Ok(Some(ahead))) => {
+            ahead && start.pattern == (exercise.seed, exercise.keys)
+        }
+        _ => false,
+    }
+}
+
 pub(crate) fn clock_marked(dir: &Path) -> Result<bool, String> {
     match state::read(dir, CLOCK_MARK) {
         Ok(None) => Ok(false),
@@ -2026,7 +2058,7 @@ pub(crate) fn judged(
     call: Option<&mut dyn Call>,
     clock: &mut dyn FnMut() -> Option<u64>,
 ) -> Result<(Value, u64), String> {
-    judged_under(scene, None, held, call, clock, Arm::Event)
+    judged_under(scene, None, held, call, clock, Arm::Event, false)
         .map(|(result, missed, _)| (result, missed))
 }
 
@@ -2036,7 +2068,9 @@ pub(crate) type Judgment = (Value, u64, Vec<(u64, u64, Stood)>);
 /// `successor`, a peer and a boundary together or none of the three. Ahead of its other checks and of any request,
 /// `judged_under` returns `boundary::UNMARKED` where the boundary alone is missing and `GATED_SUCCESSOR` for any
 /// other part of the three, then `UNREAD` for a warm or cold open of that composition whose checkpoint note is
-/// unread.
+/// unread. `unsent` states that the caller proved that the cycle sent no act: no version was issued, so a hit is
+/// resolved against none, rule 1 credits no version, and a hit of any key reads `check:1`
+/// ([`Case::verdict_unsent`]).
 pub(crate) fn judged_under(
     scene: &Scene<'_>,
     boundary: Option<Boundary<'_>>,
@@ -2044,6 +2078,7 @@ pub(crate) fn judged_under(
     call: Option<&mut dyn Call>,
     clock: &mut dyn FnMut() -> Option<u64>,
     arm: Arm,
+    unsent: bool,
 ) -> Result<Judgment, String> {
     let (pattern, open) = (scene.pattern, scene.open);
     let given = (scene.peer.is_some(), boundary.is_some());
@@ -2088,9 +2123,10 @@ pub(crate) fn judged_under(
     let mut unanswered = 0;
     let mut unemptied = false;
     let gone = super::replace::invalidated(scene.event, &ledger, pattern.keys);
+    // Behind the proof that no act was sent no version was issued, so a hit is resolved against none.
     let matched = match open.composition {
-        Composition::Cache { .. } => Some(issued(pattern, &ledger, scene.peer)?),
-        Composition::Fixture => None,
+        Composition::Cache { .. } if !unsent => Some(issued(pattern, &ledger, scene.peer)?),
+        Composition::Cache { .. } | Composition::Fixture => None,
     };
     let (mut first_us, mut last_us) = (None::<Option<u64>>, None);
     let call = match (call, open.open) {
@@ -2191,7 +2227,10 @@ pub(crate) fn judged_under(
     let refilled = (fills.iter().zip(&answers))
         .all(|(fill, answer)| fill.is_none() || timed_hit(answer, *fill).is_some());
     let replaced = (scene.event, arm) == (Event::Replace, Arm::Event);
-    let failed = case.verdict_under(arm)?;
+    let failed = match unsent {
+        true => case.verdict_unsent(arm)?,
+        false => case.verdict_under(arm)?,
+    };
     let failed = failed.or((unemptied || (replaced && !refilled)).then_some("4"));
     let timed = open.open == Opened::Warm || admitted;
     let since = |at: Option<u64>| {

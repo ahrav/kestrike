@@ -377,8 +377,16 @@ pub(super) fn judge_behind(
         peer: None,
         start_us: None,
     };
-    judged_under(&scene, None, (ledger, &mut book), call, &mut clock_us, arm)
-        .map(|(result, missed, _)| (result, missed))
+    judged_under(
+        &scene,
+        None,
+        (ledger, &mut book),
+        call,
+        &mut clock_us,
+        arm,
+        false,
+    )
+    .map(|(result, missed, _)| (result, missed))
 }
 
 pub(super) fn ledger(dir: &std::path::Path) -> Ledger {
@@ -1261,6 +1269,66 @@ fn a_hit_whose_bytes_equal_two_issued_versions_is_refused_and_a_class_of_eight_b
             .matches(&resolving.split_whitespace().collect::<String>())
             .count(),
         1
+    );
+}
+
+/// Behind the proof that no act was sent no version was issued, so the judgment resolves a hit against none:
+/// a hit whose one byte is the content of both versions of its key reads `check:1`. The ordinary judgment of
+/// the same scene ends on the two versions.
+#[test]
+fn a_hit_whose_bytes_equal_two_versions_reads_check_1_where_no_act_was_sent() {
+    use super::super::cell::ops::Class;
+    let short = |seed| {
+        Acts::new(
+            seed,
+            1,
+            vec![Class {
+                metadata: 0,
+                body: 1,
+            }],
+            &[1],
+        )
+        .unwrap()
+    };
+    let shared = |seed: &u64| {
+        let acts = short(*seed);
+        let last = acts.issued(0);
+        acts.fate(0) == Fate::Twice && acts.content(0, last - 1) == acts.content(0, last)
+    };
+    let seed = (0..4096).find(shared);
+    let seed = seed.expect("a seed whose one key is filled twice with one byte");
+    let acts = short(seed);
+    let last = acts.issued(0);
+    let open = raised(&warm());
+    let judged = |unsent: bool| {
+        let setup = owner_setup();
+        let header = Header::new(RUN, CYCLE, seed, 1);
+        drop(Book::create(&setup.state, &header).unwrap());
+        let (ledger, mut book) = Book::open(&setup.state, &header).unwrap().unwrap();
+        let scene = Scene {
+            pattern: &acts,
+            open: &open,
+            clean: false,
+            event: Event::Plain,
+            peer: None,
+            start_us: None,
+        };
+        let mut call = Answers(vec![hit(acts.content(0, last))], open.session.unwrap());
+        let held = (ledger, &mut book);
+        let call: Option<&mut dyn Call> = Some(&mut call);
+        judged_under(&scene, None, held, call, &mut clock_us, Arm::Event, unsent)
+            .map(|(result, ..)| result)
+    };
+    let two = format!(
+        "the hit of key 0 holds the bytes of versions {} and {last}",
+        last - 1
+    );
+    assert_eq!(judged(false), Err(two));
+    let result = judged(true).unwrap();
+    assert_eq!(
+        (result["ok"].as_bool(), reason(&result)),
+        (Some(false), "check:1"),
+        "{result}"
     );
 }
 
