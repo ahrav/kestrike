@@ -16,6 +16,12 @@
 //! `record_prefix` of the tool `native-install` reads from the record's target line, and a record
 //! whose stated digest is that digest is one `HEAD`'s rule takes the install for. The start tree's
 //! script then selects its record by its own rule.
+//!
+//! The word `native-install answer` is started as a child, of the tool's own image, in the
+//! environment every other child of a row starts in. The reader inside that word starts
+//! `pkg-config` with the environment it stands in, so a reader inside the tool's own process
+//! would hand `pkg-config` each variable of the tool's caller, which the build never sees, and an
+//! install the build can use could be refused for one of them.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -23,12 +29,12 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::Stdio;
 
-use super::check::ended;
+use super::check::{Run, ended};
 use super::table::Install;
 use crate::environ::{Environ, get};
 use crate::git::spawned;
 use crate::measure::sha256::is_hex;
-use crate::process::Interrupt;
+use crate::process::{Interrupt, exit_code};
 use crate::tools::native_install;
 use crate::tools::native_install::digest::record_prefix;
 
@@ -43,12 +49,44 @@ const STATED: &str = "Header digest: ";
 const TARGET: &str = "Target: ";
 
 /// The words of `pkg-config`'s answer to `query` over `directory`, by the reader of the tool
-/// `native-install`, which is the build script's.
-fn answered(directory: &OsStr, query: &[&str]) -> Result<Vec<String>, String> {
-    let mut words = vec![OsString::from("answer"), directory.to_owned()];
-    words.extend(query.iter().map(OsString::from));
-    let lines = native_install::answer(&words).map_err(|stop| stop.stderr.trim_end().to_owned())?;
-    Ok(lines.lines().map(str::to_owned).collect())
+/// `native-install`, which is the build script's. The run's image answers as the word
+/// `native-install answer`, started in `children` and waited for under the run's record of
+/// signals ([`ended`]): each line of its standard output is one word.
+///
+/// # Errors
+///
+/// For a word that does not exit 0, the last line of its standard error with one opening
+/// `native-install: ` taken off, which is the reader's refusal; `native-install answer exited N`
+/// or `native-install answer died with signal N` for one that wrote no such line;
+/// `native-install answer did not start: KIND`; and `native-install answer was not read: KIND`
+/// for a wait that failed or that a recorded signal ended.
+fn answered(
+    run: &Run<'_>,
+    children: &Environ,
+    directory: &OsStr,
+    query: &[&str],
+) -> Result<Vec<String>, String> {
+    let word = format!("{} answer", native_install::NAME);
+    let started = spawned(children, run.image, |tool| {
+        tool.arg(run.top).args([native_install::NAME, "answer"]);
+        tool.arg(directory).args(query).stdin(Stdio::null());
+        tool.stdout(Stdio::piped()).stderr(Stdio::piped());
+        Ok(())
+    });
+    let tool = started.map_err(|error| format!("{word} did not start: {:?}", error.kind()))?;
+    let ran = ended(tool, run.interrupt)
+        .map_err(|error| format!("{word} was not read: {:?}", error.kind()))?;
+    if ran.status.success() {
+        let words = String::from_utf8_lossy(&ran.stdout);
+        return Ok(words.lines().map(str::to_owned).collect());
+    }
+    let said = String::from_utf8_lossy(&ran.stderr);
+    let named = format!("{}: ", native_install::NAME);
+    Err(match (said.lines().last(), exit_code(ran.status)) {
+        (Some(line), _) => line.strip_prefix(&named).unwrap_or(line).to_owned(),
+        (None, code) if code < 0 => format!("{word} died with signal {}", code.unsigned_abs()),
+        (None, code) => format!("{word} exited {code}"),
+    })
 }
 
 /// `digest` runs the digest script at `script` with `words` in `children` and returns the digest
@@ -80,35 +118,34 @@ fn digest(
 
 /// `taken` holds the install that `children` names to `HEAD`'s rule for the records of the start
 /// tree at `tree`, and states the install's raw header digest in each record the rule takes it
-/// for. It reads the three answers of `pkg-config` for the install and hands them to [`stated`],
-/// whose notices it returns. Each child it starts is waited for under the tool's record of
-/// signals, `interrupt`.
+/// for. It reads the three answers of `pkg-config` for the install, each through a start of
+/// `run`'s image in `children` ([`answered`]), and hands them to [`stated`],
+/// whose notices it returns. Each child it starts is waited for under the run's record of
+/// signals.
 ///
 /// # Errors
 ///
 /// `no native install that HEAD's rule takes at DIR: REASON`, with `DIR` the metadata directory
 /// and `REASON` the refusal of the reader of `pkg-config`'s answers or a refusal of [`stated`].
 pub(super) fn taken(
+    run: &Run<'_>,
     install: &Install<'_>,
-    [top, tree]: [&Path; 2],
+    tree: &Path,
     children: &Environ,
-    interrupt: &Interrupt,
 ) -> Result<Vec<String>, String> {
     let directory = get(children, METADATA.0).cloned();
     let directory = directory.unwrap_or_else(|| METADATA.1.into());
+    let asked = |query: &[&str]| answered(run, children, &directory, query);
     let read = || -> Result<Vec<String>, String> {
-        let flags = answered(
-            &directory,
-            &["--cflags", "libdpdk", "spdk_nvme", "spdk_env_dpdk"],
-        )?;
-        let includedir = answered(&directory, &["--variable=includedir", "libdpdk"])?.concat();
-        let prefix = answered(&directory, &["--variable=prefix", "libdpdk"])?.concat();
+        let flags = asked(&["--cflags", "libdpdk", "spdk_nvme", "spdk_env_dpdk"])?;
+        let includedir = asked(&["--variable=includedir", "libdpdk"])?.concat();
+        let prefix = asked(&["--variable=prefix", "libdpdk"])?.concat();
         let answers = Answers {
             flags: &flags,
             includedir: &includedir,
             prefix: &prefix,
         };
-        stated(install, [top, tree], children, &answers, interrupt)
+        stated(install, [run.top, tree], children, &answers, run.interrupt)
     };
     read().map_err(|reason| {
         format!(

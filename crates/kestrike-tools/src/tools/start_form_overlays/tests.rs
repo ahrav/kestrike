@@ -1841,7 +1841,11 @@ const RUNNING: &str = "#!/bin/sh\n\
 /// the tool's own signal handlers, and exits with the core's exit. It writes the tool's standard
 /// error on its own, and takes the bound of the tool's wait behind a SIGTERM from the case's
 /// variable, in milliseconds, where the case sets one. Its row takes `HEAD`'s lock where the
-/// case's variable of the lock is set.
+/// case's variable of the lock is set, and an install whose records stand in the directory that
+/// the case's variable of the install names; for such a row the role makes three start tokens,
+/// one for each query of the install, and names their places beside the image, for the processes
+/// that take the role of `query_role`. It writes the tool's standard output to `role.stdout` in
+/// the fixture's root.
 fn signal_role() -> ! {
     let root = PathBuf::from(std::env::var_os(SIGNAL_ROOT).expect("the role is given its root"));
     let fixture = Fixture::over(root);
@@ -1850,6 +1854,17 @@ fn signal_role() -> ! {
     let mut row = fixture.row("one");
     if std::env::var_os(SIGNAL_LOCK).is_some() {
         row.lock = Lock::Head;
+    }
+    let mut starts = Vec::new();
+    if let Ok(records) = std::env::var(SIGNAL_INSTALL) {
+        row.install = Some(Install {
+            records: leaked(records),
+            script: "native/digest.sh",
+        });
+        starts.extend((0..3).map(|_| Start::new(QUERY_START)));
+        let places = starts.iter().map(|start| start.place().display());
+        let places: String = places.map(|place| format!("{place}\n")).collect();
+        fs::write(fixture.root.join("bin/tools.starts"), places).unwrap();
     }
     let rows = [row];
     let stop = std::env::var(SIGNAL_STOP).map_or(STOP, |bound| {
@@ -1864,7 +1879,10 @@ fn signal_role() -> ! {
         interrupt: &INTERRUPT,
         stop,
     };
-    let exit = exempt(|| checked(&run, &mut Vec::new(), &mut io::stderr()));
+    let mut out = Vec::new();
+    let exit = exempt(|| checked(&run, &mut out, &mut io::stderr()));
+    fs::write(fixture.root.join("role.stdout"), out).expect("the role keeps the tool's lines");
+    drop(starts);
     std::process::exit(i32::from(exit));
 }
 
@@ -1881,6 +1899,7 @@ fn stands_within(path: &Path, limit: std::time::Duration) -> bool {
 
 const SIGNAL_STOP: &str = "KESTRIKE_START_FORM_SIGNAL_STOP_MS";
 const SIGNAL_LOCK: &str = "KESTRIKE_START_FORM_SIGNAL_LOCK";
+const SIGNAL_INSTALL: &str = "KESTRIKE_START_FORM_SIGNAL_INSTALL";
 
 /// The stand-in for a supervisor that takes no SIGTERM: it ignores the signal, records its
 /// working directory, which is the start tree, and its process id, and ends once the file
@@ -2129,6 +2148,155 @@ fn a_signal_ahead_of_the_build_ends_the_step_in_hand_and_starts_no_further_one()
         "no further step starts behind the signal"
     );
     assert_eq!(fixture.left(), (Vec::new(), 1));
+}
+
+const QUERY_START: &str = "KESTRIKE_START_FORM_QUERY_START";
+const QUERY_WORDS: &str = "KESTRIKE_START_FORM_QUERY_WORDS";
+
+/// The stand-in for the tool's image over a row with an install. For the word `native-install`
+/// it hands the words behind the top on to the test executable, which takes the role of
+/// [`query_role`] and runs the word as the tool's image does; for every other word it is the
+/// stand-in for the supervisor. Two artifices carry the hand-over. The role is claimed by a start
+/// token, as each role of the crate is, so the stand-in names the next of the places that the
+/// tool's role made, one for each query. And the test harness writes lines of its own on standard
+/// output ahead of the case, so the stand-in points that stream at the null device and keeps the
+/// word's standard output as descriptor 3, which the role puts back.
+const ANSWERING: &str = "#!/bin/sh\n\
+    if [ \"$2\" = native-install ]; then\n\
+    shift 2\n\
+    n=$(($(cat \"$0.count\" 2>/dev/null || echo 0) + 1))\n\
+    echo \"$n\" > \"$0.count\"\n\
+    KESTRIKE_START_FORM_QUERY_START=$(sed -n \"${n}p\" \"$0.starts\")\n\
+    KESTRIKE_START_FORM_QUERY_WORDS=$(printf '%s\\n' \"$@\")\n\
+    export KESTRIKE_START_FORM_QUERY_START KESTRIKE_START_FORM_QUERY_WORDS\n\
+    export LLVM_PROFILE_FILE=/dev/null\n\
+    exec 3>&1 >/dev/null\n\
+    exec \"$(cat \"$0.test\")\" --exact \"$(cat \"$0.case\")\" --test-threads=1\n\
+    fi\n\
+    printf '%s\\n' \"$*\" >> \"$0.args\"\n\
+    shift 4\n\
+    exec \"$@\"\n";
+
+/// The stand-in for `pkg-config`: it writes each query's words and whether the variable
+/// `PKG_CONFIG_SYSROOT_DIR` stands in its environment, never the environment itself, and answers
+/// the three queries of the tool for an install under `/install`. It refuses the query that the
+/// file `pkg-config.refused` beside it names, with one word on standard error and exit 1.
+const PKG_CONFIG: &str = "#!/bin/sh\n\
+    mark='marker absent'\n\
+    [ -n \"${PKG_CONFIG_SYSROOT_DIR+set}\" ] && mark='marker stands'\n\
+    printf '%s: %s\\n' \"$*\" \"$mark\" >> \"$0.log\"\n\
+    if [ -f \"$0.refused\" ] && [ \"$*\" = \"$(cat \"$0.refused\")\" ]; then\n\
+    echo refused >&2; exit 1\n\
+    fi\n\
+    case \"$1\" in\n\
+    --cflags) echo -I/install/include;;\n\
+    --variable=includedir) echo /install/include;;\n\
+    --variable=prefix) echo /install;;\n\
+    esac\n";
+
+/// The role of a process that answers one query of the install as the tool's image does: it runs
+/// the word `native-install` over the words the stand-in image handed it, with the reader's own
+/// start of `pkg-config`, and exits with the word's exit.
+fn query_role() -> ! {
+    let words = std::env::var(QUERY_WORDS).expect("the role is given its words");
+    let words: Vec<OsString> = words.lines().map(OsString::from).collect();
+    // SAFETY: `dup2` takes two descriptors and touches no memory. Descriptor 3 is the word's
+    // standard output, which the stand-in image kept open across its `exec`.
+    let restored = unsafe { libc::dup2(3, 1) };
+    assert_eq!(restored, 1, "the word's standard output is put back");
+    let exit = exempt(|| crate::tools::native_install::run(Path::new("/"), &words));
+    std::process::exit(i32::from(exit));
+}
+
+/// The three queries of the install start in the children's environment. The tool's core runs in
+/// a second process of the test executable whose own environment holds `PKG_CONFIG_SYSROOT_DIR`,
+/// over a row with an install, and the tool's image answers each query as the word
+/// `native-install answer`, which starts `pkg-config` by the reader's own start: the stand-in for
+/// `pkg-config` takes each of the three queries with that variable absent, where a reader inside
+/// the tool's process, or a child started in the caller's environment, hands it on. A query that
+/// `pkg-config` refuses gives the row's line with the reader's refusal as the word printed it,
+/// with the word's name taken from its front once; a line by the child's exit alone, and one
+/// that keeps the word's name, each fail the second row.
+#[test]
+fn the_install_s_queries_start_in_the_children_s_environment() {
+    const NAME: &str = "the_install_s_queries_start_in_the_children_s_environment";
+    if started_again(QUERY_START).is_some() {
+        query_role();
+    }
+    if started_again(SIGNAL_START).is_some() {
+        signal_role();
+    }
+    let limit = std::time::Duration::from_secs(60);
+    let digest = "d".repeat(64);
+    let queries = [
+        "--cflags libdpdk spdk_nvme spdk_env_dpdk",
+        "--variable=includedir libdpdk",
+        "--variable=prefix libdpdk",
+    ];
+    for refused in [None, Some(queries[2])] {
+        let Some(fixture) = Fixture::admitted() else {
+            return;
+        };
+        // The start commit of the case: the fixture's with an install record and the digest
+        // script of the start tree, whose raw digest is the one the record states. `HEAD`'s
+        // script prints the same digest for its rule.
+        let script = format!("echo {digest}\n");
+        fixture.git(&["checkout", "--quiet", "--detach", fixture.start]);
+        let record = format!("Target: -I/opt/one/include -Inative\nHeader digest: {digest}\n");
+        fixture.write("records/one", &record);
+        fixture.write("native/digest.sh", &script);
+        let start = fixture.committed();
+        fs::write(fixture.root.join("start"), &start).unwrap();
+        fixture.git(&["checkout", "--quiet", "main"]);
+        fixture.write("native/digest.sh", &script);
+        fixture.committed();
+        let bin = fixture.root.join("bin");
+        installed(&bin.join("tools"), ANSWERING);
+        installed(&bin.join("pkg-config"), PKG_CONFIG);
+        let own = std::env::current_exe().expect("the test executable is named");
+        fs::write(bin.join("tools.test"), own.as_os_str().as_encoded_bytes()).unwrap();
+        fs::write(bin.join("tools.case"), case_id(module_path!(), NAME)).unwrap();
+        if let Some(query) = refused {
+            fs::write(bin.join("pkg-config.refused"), query).unwrap();
+        }
+        let said = fixture.root.join("role.stderr");
+        let path = crate::environ::get(&fixture.caller, "PATH").expect("the fixture has a PATH");
+        let path = path.to_str().expect("the fixture's PATH is text");
+        let variables = [
+            (SIGNAL_INSTALL, "records"),
+            ("PKG_CONFIG_SYSROOT_DIR", "/marker"),
+            ("PATH", path),
+        ];
+        let defaults = ["--default-signal=INT,HUP,TERM"];
+        let (mut role, started) = role_of(NAME, &fixture, &defaults, &variables, &said);
+        let ended = ended_within(&mut role, limit).expect("the role ends");
+        started.expect_taken();
+        let out = fs::read_to_string(fixture.root.join("role.stdout")).unwrap_or_default();
+        let said = fs::read_to_string(&said).unwrap();
+        let absent = |query: &&str| format!("{query}: marker absent\n");
+        match refused {
+            None => {
+                let passed = format!("one: compiles over {start}\n");
+                assert_eq!((ended.code(), out, said), (Some(0), passed, String::new()));
+                assert_eq!(
+                    fixture.recorded("pkg-config.log"),
+                    queries.iter().map(absent).collect::<String>(),
+                    "each query reaches pkg-config without the caller's variable"
+                );
+            }
+            Some(query) => {
+                let line = format!(
+                    "one: no verdict: no native install that HEAD's rule takes at \
+                     /usr/local/lib/pkgconfig: pkg-config {query} ended with status 1 (row A1 of \
+                     the table of an answer in crates/spdk-sys/native/answer.rs): refused\n"
+                );
+                let found = (ended.code(), out, said);
+                assert_eq!(found, (Some(i32::from(NO_VERDICT)), line, String::new()));
+                assert_eq!(fixture.recorded("cargo.args"), "", "no build starts");
+            }
+        }
+        assert_eq!(fixture.left(), (Vec::new(), 1));
+    }
 }
 
 /// SIGINT, SIGHUP and SIGTERM, each sent while the build runs, end the build through its

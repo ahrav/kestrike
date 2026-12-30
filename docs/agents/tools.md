@@ -4724,9 +4724,11 @@ the check, runs with `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` at the tree'
 `CARGO_RESOLVER_LOCKFILE_PATH` at the tree's own `Cargo.lock`, as the cell's recipe exports the three
 for its builds. The tool reads
 Cargo's JSON messages and no word of Cargo's text, and a row whose messages it could not read gets no
-verdict, whatever the build's exit. The children's environment is the one
+verdict, whatever the build's exit. Each child of a row starts in the environment that
 `environment.rs` of the tool `baseline-executor` builds, with its refusals of a build variable of the
-caller's and of a Git older than 2.32.
+caller's and of a Git older than 2.32: each Git, each start of Cargo, the digest scripts, and the
+three queries of the install, which the tool's own image answers as `native-install answer`, so
+`pkg-config` takes no other variable of the caller's.
 
 One line a row goes to standard output, in the table's order, and each notice to standard error:
 
@@ -4913,9 +4915,13 @@ body. The cases of
 line, for a checkout that holds neither start commit and for a standard output that refuses the rows'
 lines. One case calls the tool's digest step with the three answers of `pkg-config` as values and two
 scripts in the place of the digest scripts: it holds the order of the takes, the refusal of two takes
-that differ, and that no record is written ahead of the second take. No
-case builds a start form or reads a native install's metadata, so none reaches the tool's read of
-`pkg-config`'s answers: the two rows' real builds are runs on a checkout of
+that differ, and that no record is written ahead of the second take. One case runs the tool's core
+in a second process of the test executable whose own environment holds `PKG_CONFIG_SYSROOT_DIR`,
+over a row with an install and a stand-in for `pkg-config`: the three queries reach the stand-in with
+that variable absent, and a query it refuses gives the row's line with the reader's refusal. The
+fixture's image hands the word `native-install answer` to the test executable, which runs the word
+as the tool's image does. No
+case builds a start form or reads a real install's metadata: the two rows' real builds are runs on a checkout of
 the repository.
 
 ## The tool record-places

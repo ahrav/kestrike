@@ -697,7 +697,7 @@ fn built(
         return ends();
     }
     if let Some(install) = &row.install {
-        match install::taken(install, [run.top, &place.tree], children, run.interrupt) {
+        match install::taken(run, install, &place.tree, children) {
             Err(cause) => return no_verdict(cause),
             Ok(notices) => {
                 for notice in notices {
