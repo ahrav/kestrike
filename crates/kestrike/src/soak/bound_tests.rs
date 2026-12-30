@@ -7229,7 +7229,10 @@ fn on_single_reach(
     let claim = claim.expect("premise: the open of a single-reach store takes the claim");
     let mut steps = SingleReach {
         shipped: shipped_under(setup, &nvme, (None, claim)),
-        built: Steps::new(bdf, &[], &Log::default()),
+        built: Steps {
+            kind: nvme.kind,
+            ..Steps::new(bdf, &[], &Log::default())
+        },
     };
     let built = super::bound::first_build(&mut steps).expect("the first build");
     let (mut client, mut written) = (None, Vec::new());
