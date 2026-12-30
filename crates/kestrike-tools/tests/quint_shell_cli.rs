@@ -135,7 +135,7 @@ const CASES: [(&str, &str); 19] = [
 
 #[test]
 fn the_tool_lists_each_case_of_the_family_with_the_outcome_its_design_and_the_registry_give() {
-    listed_as_registered("shell", &CASES, "displaced-", None);
+    listed_as_registered("shell", &CASES, "displaced-", Some("tails-typecheck"));
 }
 
 #[test]
