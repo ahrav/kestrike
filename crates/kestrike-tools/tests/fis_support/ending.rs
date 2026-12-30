@@ -9,7 +9,7 @@ use kestrike_tools::fis_controller::{Episode, Failure};
 use kestrike_tools::hardware_host::Observer;
 use kestrike_tools::host_stop::{Delivered, Disk, Record, Signal};
 use kestrike_tools::json::{Object, Text, Value};
-use kestrike_tools::python::hexdigest;
+use kestrike_tools::python::{hexdigest, truthy};
 
 use super::case::{Case, Handle};
 use super::clock::nanoseconds;
@@ -47,6 +47,11 @@ pub(crate) struct Closing {
     pub(crate) cases: Option<&'static str>,
     pub(crate) no_receipt: bool,
     pub(crate) receipt_text: Option<String>,
+    /// `receipt_text` is a receipt that names no launch, as the recorded script's fixtures are.
+    /// The case writes an uncredited one with the launch's profile, role, episode and revision
+    /// in its section, as the lane writes every receipt: the controller takes a verdict from an
+    /// uncredited receipt only under those four names.
+    pub(crate) launched: bool,
     pub(crate) failed_before_abandon: bool,
     pub(crate) ignore_abandon: bool,
     pub(crate) stays: bool,
@@ -71,6 +76,7 @@ impl Closing {
             cases: None,
             no_receipt: false,
             receipt_text: None,
+            launched: false,
             failed_before_abandon: false,
             ignore_abandon: false,
             stays: false,
@@ -81,8 +87,28 @@ impl Closing {
     }
 
     fn receipt(&self, lane: &str, settled: bool) -> String {
+        let revision = Scene::revision();
         if let Some(text) = &self.receipt_text {
-            return text.clone();
+            let mut receipt = match (self.launched, kestrike_tools::json::parse(text)) {
+                (true, Ok(Value::Object(receipt))) => receipt,
+                _ => return text.clone(),
+            };
+            let Some(Value::Object(section)) = receipt.get_mut("hardware") else {
+                return text.clone();
+            };
+            if section.get("credited").is_none_or(truthy) {
+                return text.clone();
+            }
+            let names = [
+                ("profile", lane),
+                ("role", "owner"),
+                ("episode", self.episode),
+                ("revision", revision.as_str()),
+            ];
+            for (name, value) in names {
+                section.insert(name, Value::String(Text::from(value)));
+            }
+            return kestrike_tools::json::text(&Value::Object(receipt));
         }
         let case = |exit: i32, summary: &str| {
             format!(r#"[{{"id": "case", "exit": {exit}, "summary": [{summary}]}}]"#)
@@ -104,7 +130,7 @@ impl Closing {
         let manifest = fs::read(hardware_manifest()).expect("the hardware manifest reads");
         let episode = self.episode;
         format!(
-            r#"{{"envelope": {{"version": 1, "section": "hardware"}}, "hardware": {{"profile": "{lane}", "role": "owner", "episode": "{episode}", "manifest_sha256": "{}", "credited": {credited}, "first_failure": {first}, "cases": {cases}}}}}"#,
+            r#"{{"envelope": {{"version": 1, "section": "hardware"}}, "hardware": {{"profile": "{lane}", "role": "owner", "episode": "{episode}", "revision": {revision:?}, "manifest_sha256": "{}", "credited": {credited}, "first_failure": {first}, "cases": {cases}}}}}"#,
             hexdigest(&manifest)
         )
     }
