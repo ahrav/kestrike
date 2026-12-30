@@ -321,7 +321,7 @@ pub(crate) fn read(
     fed.finish()
 }
 
-fn logical(write: BlockWrite, unit: &[u8; UNIT_LEN]) -> Vec<u8> {
+pub(crate) fn logical(write: BlockWrite, unit: &[u8; UNIT_LEN]) -> Vec<u8> {
     let mut whole = Box::new(*unit);
     if write == BlockWrite::Sealed {
         super::sector::gather(&mut whole);

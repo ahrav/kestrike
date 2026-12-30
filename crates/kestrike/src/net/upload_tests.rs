@@ -4176,8 +4176,8 @@ fn sealed_data_frames_authenticate_with_their_slot_bytes() {
     for (index, (frame, (_, _, slot))) in frames.iter().zip(&staged).enumerate() {
         let body = core.slots()[usize::from(slot.unwrap())].bytes();
         assert_eq!(body, &object[index * 8192..(index + 1) * 8192]);
-        let mut datagram = frame.to_vec();
-        datagram.extend_from_slice(body);
+        let to_owner = (endpoint, Direction::ClientToOwner);
+        let datagram = ring.datagram(PeerId(0), to_owner, frame, body);
         let parsed = parse(crc, &datagram, false).unwrap();
         assert!(parsed.check_body(crc).is_ok(), "frame {index}");
         assert!(

@@ -1,11 +1,15 @@
 use crate::failover::reconcile::{Binding, Reconciler, StandbyGate};
 use crate::failover::records::{ERA, Host, ShardRecord, VolumeId};
-use crate::failover::report::{Ended, Metadata, Phase, RecordedRole, VolumeEntry};
+use crate::failover::report::alarm_tests::fired_on_parts;
+use crate::failover::report::status::ZonePart;
+use crate::failover::report::{Ended, Metadata, Phase, RecordedRole, Refusal, VolumeEntry};
+use crate::failover::sim::host;
 use crate::failover::standbys::{Need, Population};
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::slot::{MOVE_WINDOW_US, MOVES_MAX, STALE_SERVES, UNCOUNTED};
 use crate::failover::zone_loop::sources::Unreachable;
 use crate::failover::zone_loop::status::{Blocker, Moved, ShardState};
+use crate::host::duties::tests::rewrite;
 use crate::storage::store::{Key, Outcome as Written, Store, Tracked, Write};
 use crate::storage::store_tests::target_now;
 
@@ -158,6 +162,26 @@ fn a_served_tenure_of_the_present_owner_ends_the_bound() {
     assert_eq!(moved, None);
     cell.run_until(TICKS, enrolled);
     cell.clean();
+}
+
+/// A fresh report from the record's owner ends the move bound when its entry for the record's tenure has phase
+/// `Serving`, even with `withheld = true` or `refusal = Some(Refusal::ReportTimeout)`.
+#[test]
+fn a_tenure_in_phase_serving_ends_the_bound_where_its_entry_withholds_hits_or_states_a_refusal() {
+    let denials: [fn(&mut VolumeEntry); 2] = [
+        |entry| entry.withheld = true,
+        |entry| entry.refusal = Some(Refusal::ReportTimeout),
+    ];
+    for deny in denials {
+        let (mut cell, ..) = at_the_bound(1);
+        let record = cell.shard(1);
+        let mut entry = serving(&record);
+        deny(&mut entry);
+        let survey = round(&mut cell, record.owner, &[entry]);
+        let (state, moved) = row(&survey);
+        assert!(matches!(state.0, ShardState::Enrolling { .. }), "{state:?}");
+        assert_eq!(moved, None);
+    }
 }
 
 /// A serving entry counts as served only from the record's owner, at the record's tenure, in a fresh report.
@@ -1020,4 +1044,92 @@ fn a_new_loop_names_a_standby_and_holds_the_shard_behind_one_move_more() {
     let survey = round(&mut cell, third, &[holding(&record)]);
     assert_eq!(row(&survey).0, BOUND, "the new loop's first move");
     assert!(third != second);
+}
+
+fn change_owner(cell: &Cell, to: Host) {
+    rewrite::<ShardRecord>(cell.store(), Key::Shard(shard(1)), |record| ShardRecord {
+        owner: to,
+        standby: None,
+        attempts: record.attempts + 1,
+        ..record
+    });
+}
+
+fn handed_and_returned(
+    ticks: usize,
+    (reports_from, instances_from): (usize, usize),
+    serves: bool,
+) -> Vec<ZonePart> {
+    let (mut cell, first) = zone(1);
+    let second = cell.shard(1).standby.expect("an enrolled standby");
+    cell.restart();
+    let hosts: Vec<Host> = (1..=cell.fixture.hosts).map(host).collect();
+    let mut parts = Vec::new();
+    for tick in 0..ticks {
+        let unreachable = hosts.iter().copied().filter(|_| tick < reports_from);
+        cell.fixture.world.faults.reports = unreachable.collect();
+        cell.fixture.world.faults.instances = tick < instances_from;
+        let record = cell.shard(1);
+        let entries = [serving(&record)];
+        let publisher = serves.then_some((record.owner, &entries[..]));
+        let ran = publishing_tick(&mut cell, publisher);
+        cell.actuate(&ran.survey);
+        cell.after_actuate();
+        parts.push(ran.part);
+        match tick {
+            0 => change_owner(&cell, second),
+            1 => change_owner(&cell, first),
+            _ => {}
+        }
+    }
+    cell.fixture.world.faults.reports.clear();
+    cell.fixture.world.faults.instances = false;
+    cell.clean();
+    parts
+}
+
+fn first_outside_the_hold(parts: &[ZonePart]) -> usize {
+    let held = |part: &&ZonePart| part.flags.warm_up;
+    parts.iter().take_while(held).count()
+}
+
+#[test]
+fn a_handoff_and_its_return_under_the_warm_up_hold_page_nobody_while_the_loop_reads_no_report() {
+    let parts = handed_and_returned(18, (usize::MAX, 0), false);
+    assert_eq!(first_outside_the_hold(&parts), parts.len());
+    let counted: Vec<u32> = parts.iter().map(|part| part.moved_unserved).collect();
+    assert_eq!(counted[..3], [0, 0, 1], "the second change");
+    assert!(counted[3..].iter().all(|&count| count == 1), "{counted:?}");
+    assert_eq!(fired_on_parts("moved-unserved", &parts), 0);
+    let mut bare = parts;
+    bare.iter_mut().for_each(|part| part.flags.warm_up = false);
+    assert_eq!(fired_on_parts("moved-unserved", &bare), 1);
+}
+
+#[test]
+fn the_hold_s_end_pages_for_a_shard_that_is_still_unserved_on_the_first_status_outside_it() {
+    for instances_from in [0, 9] {
+        let parts = handed_and_returned(15, (6, instances_from), false);
+        let out = first_outside_the_hold(&parts);
+        assert_eq!(
+            out,
+            instances_from.max(6),
+            "the first tick with each source"
+        );
+        assert_eq!(parts[out].moved_unserved, 1);
+        assert_eq!(fired_on_parts("moved-unserved", &parts[..out]), 0);
+        assert_eq!(fired_on_parts("moved-unserved", &parts[..=out]), 1);
+        assert_eq!(fired_on_parts("moved-unserved", &parts), 1);
+    }
+}
+
+#[test]
+fn the_hold_s_end_pages_nobody_for_a_shard_whose_served_tenure_the_loop_read_inside_it() {
+    let parts = handed_and_returned(15, (6, 9), true);
+    let out = first_outside_the_hold(&parts);
+    assert_eq!(out, 9);
+    let counted: Vec<u32> = parts.iter().map(|part| part.moved_unserved).collect();
+    assert_eq!(counted[2..7], [1; 5], "to the first report, a baseline");
+    assert_eq!(counted[7..], [0; 8], "behind the report that advanced");
+    assert_eq!(fired_on_parts("moved-unserved", &parts), 0);
 }

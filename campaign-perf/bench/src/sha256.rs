@@ -90,6 +90,13 @@ impl<R> Digested<R> {
     }
 }
 
+impl<R: Read> Digested<R> {
+    pub(crate) fn drained(mut self) -> io::Result<String> {
+        io::copy(&mut self, &mut io::sink())?;
+        Ok(self.hex())
+    }
+}
+
 impl<R: Read> Read for Digested<R> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
         let read = self.source.read(into)?;

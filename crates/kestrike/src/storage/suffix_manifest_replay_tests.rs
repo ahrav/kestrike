@@ -1,27 +1,22 @@
 use super::*;
 use crate::failover::planned::machine::{
     Certified, Deadline, Input, Planned, Position, Published, State as Stage, Step as Effect, Then,
-    tests,
+    Writes, tests,
 };
 use crate::failover::planned::request::Kind as Request;
 use crate::failover::records::{Host, ShardRecord};
 use crate::storage::checkpoint::tests::{
-    land, open_suffix_under_refused_bounds, suffix_step_under_refused_bounds,
+    open_suffix_under_refused_bounds, suffix_step_under_refused_bounds,
 };
-use crate::storage::checkpoint::{
-    self, PossiblyNamed, StagedCheckpoint, SuffixBounds, WriteRefused,
-};
+use crate::storage::checkpoint::{self, SuffixBounds, WriteRefused};
 use crate::storage::publish_tests::{PAGE, index_config, storage_config, storage_from};
-use crate::storage::recovery::checkpoint::Checkpoint;
 use crate::storage::recovery::delta_replay::SuffixReport;
-use crate::storage::recovery::{Capture, CaptureEpoch, SideCap};
-use crate::storage::store::sim::{MemLog, Shared};
-use crate::storage::store::{Client, Key, Read};
-use crate::storage::store_tests::{client, record, seed_shard, stored};
+use crate::storage::store::{Key, Read};
+use crate::storage::store_tests::{client, seed_shard, stored};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::{EngineBudget, Session, Storage};
+use crate::storage::{Session, Storage};
 
-pub(super) const TRACES: [(&str, &str, usize); 2] = [
+pub(super) const TRACES: [(&str, &str, usize); 4] = [
     (
         "handoffSealed",
         include_str!("suffix_replay_fixtures/handoffSealed.itf.json"),
@@ -31,6 +26,16 @@ pub(super) const TRACES: [(&str, &str, usize); 2] = [
         "appenderWrap",
         include_str!("suffix_replay_fixtures/appenderWrap.itf.json"),
         18,
+    ),
+    (
+        "handoffOnEarlierPublish",
+        include_str!("suffix_replay_fixtures/handoffOnEarlierPublish.itf.json"),
+        16,
+    ),
+    (
+        "handoffPassUnderWay",
+        include_str!("suffix_replay_fixtures/handoffPassUnderWay.itf.json"),
+        16,
     ),
 ];
 
@@ -42,7 +47,6 @@ struct Manifest {
     set: PossiblyNamed,
     storage: Storage<TestPlatform>,
     bounds: SuffixBounds,
-    capture: u32,
     opened: bool,
 }
 
@@ -74,14 +78,21 @@ impl Manifest {
         })
     }
 
-    fn new(uncertified: u64, image: &mut [u8]) -> Self {
+    fn new(uncertified: u64) -> (Self, Vec<u8>) {
         let store = Shared::new();
         let layout = replay_layout();
+        let (_, mut seeded, _) = tenure(0, &[]);
+        let seeded = *read(&mut seeded).value();
+        let earlier = seeded.checkpoint.map(|named| NamedCheckpoint {
+            session: SESSION - 2,
+            ..named
+        });
         seed_shard(
             &store,
             ShardRecord {
                 standby: Some(Host::new(9).unwrap()),
-                ..record()
+                checkpoint: earlier,
+                ..seeded
             },
         );
         let mut client = client(&store);
@@ -90,7 +101,8 @@ impl Manifest {
         let read = bumped.committed().clone();
         let session = Session::activate(bumped).unwrap();
         let storage = attached(layout, &session);
-        let set = PossiblyNamed::new((shard(), session.get()), layout, None);
+        let named = read.value().checkpoint;
+        let set = PossiblyNamed::new((shard(), session.get()), layout, named);
         let bounds = SuffixBounds {
             limits: replay_limits(uncertified),
             step: 3,
@@ -104,13 +116,11 @@ impl Manifest {
             set,
             storage,
             bounds,
-            capture: 0,
             opened: false,
         };
-        world.publish(image, 0, &[]).unwrap();
         world.open(&[]).unwrap();
         assert!(world.opened);
-        world
+        (world, empty_image(&layout, named.unwrap()))
     }
 
     fn open(&mut self, ends: &[(u64, u64)]) -> Result<(), String> {
@@ -135,42 +145,11 @@ impl Manifest {
         Ok(())
     }
 
-    fn publish(&mut self, image: &mut [u8], cut: u64, rows: &[CaptureEntry]) -> Result<(), String> {
-        let epoch = CaptureEpoch::default();
-        let mut capture = Capture::at_counter(u64::from(self.capture));
-        let cap = SideCap {
-            entries: 1,
-            words: 1,
-        };
-        self.capture = capture.start((1, epoch), 1, 0, 1, true, cap).unwrap();
-        capture.cut_at(cut);
-        capture.advance(1).unwrap();
-        let tenure = (shard(), self.session.get());
-        let proof = capture.intact(tenure, epoch).unwrap();
-        let checkpoint = Checkpoint {
-            shard: shard(),
-            session: tenure.1,
-            capture: self.capture,
-        };
-        let mut stage = StagedCheckpoint::new(
-            (Crc32c::detect(), BlockWrite::Atomic),
-            &mut self.set,
-            (checkpoint, rows),
-            &EngineBudget::unlimited(),
-        )
-        .map_err(|error| format!("stage: {error:?}"))?;
-        land(self.set.layout(), &mut stage, image);
-        let own = (self.session.target(), self.read.value().checkpoint);
-        self.read = checkpoint::publish(
-            &mut self.client,
-            &mut self.set,
-            &self.read,
-            own,
-            (&proof, epoch),
-            &mut stage,
-        )
-        .map_err(|error| format!("publish: {error:?}"))?;
-        Ok(())
+    fn publication_stands(&self) -> bool {
+        let record = self.read.value();
+        let own = (record.checkpoint).is_some_and(|named| named.session == self.session.get());
+        let near = |log: &mut SuffixLog| log.head() - record.cut <= log.exit_reach();
+        own && self.storage.with_suffix(near).unwrap()
     }
 
     fn suffix_step(&mut self) -> Result<(), String> {
@@ -311,7 +290,11 @@ impl Drain {
             plan.step(Input::Record(*manifest.read.value())),
             Effect::StopFills,
         )?;
-        expect(plan.step(Input::Clock(1)), Effect::Capture)?;
+        if manifest.publication_stands() {
+            plan = plan.standing();
+        } else {
+            expect(plan.step(Input::Clock(1)), Effect::Capture)?;
+        }
         Ok(Self {
             plan,
             target,
@@ -321,12 +304,12 @@ impl Drain {
     }
 
     fn seal(&mut self, manifest: &Manifest) -> Result<(), String> {
-        let record = self.published.take().ok_or("no Publish outcome")?;
-        let published = Published::Acknowledged(record);
-        expect(
-            self.plan.step(Input::Published(published)),
-            Effect::StopMutations,
-        )?;
+        let stop = match self.published.take() {
+            Some(record) => Input::Published(Published::Acknowledged(record)),
+            None if self.plan.skips_capture() => Input::Clock(1),
+            None => return Err("no Publish outcome".into()),
+        };
+        expect(self.plan.step(stop), Effect::StopMutations)?;
         expect(self.plan.step(Input::Clock(2)), Effect::Seal)?;
         expect(
             self.plan.step(Input::Coverage {
@@ -353,6 +336,7 @@ impl Drain {
 
     fn withdraw(&mut self) -> Result<(), String> {
         let certified = self.certified.take().ok_or("no certify outcome")?;
+        expect(self.plan.step(Input::Writes(Writes::Ended)), Effect::Wait)?;
         expect(
             self.plan.step(Input::Certified(certified)),
             Effect::Withdraw(Then::Transfer {
@@ -360,6 +344,10 @@ impl Drain {
             }),
         )
     }
+}
+
+fn withdrawn(drain: &Option<Drain>) -> bool {
+    (drain.as_ref()).is_some_and(|drain| drain.plan.state() == Stage::Withdrawn)
 }
 
 fn compare_rows(
@@ -375,11 +363,15 @@ fn compare_rows(
 
     let record = manifest.read.value();
     let named = record.checkpoint.ok_or("no named checkpoint")?;
+    let suffixes = match name {
+        "base" => &[],
+        _ => record.ancestry.as_slice(),
+    };
     let mut reader = SlotReader::new(
         Crc32c::detect(),
         manifest.set.layout(),
         shard(),
-        (named, record.cut, record.ancestry.as_slice()),
+        (named, record.cut, suffixes),
         manifest.session.get(),
         (load_limits(3), &EngineBudget::unlimited()),
         routing(4),
@@ -426,7 +418,7 @@ fn compare_rows(
         .ok_or_else(|| format!("loaded {name} differs"))
 }
 
-pub(super) fn replay((name, json, steps): (&str, &str, usize)) -> Result<usize, String> {
+pub(super) fn replay((_, json, steps): (&str, &str, usize)) -> Result<usize, String> {
     let trace = parsed(json, "suffix", first_module())?;
     if trace["states"].as_array().map(Vec::len) != steps.checked_add(1) {
         return Err("fixture length".into());
@@ -434,8 +426,7 @@ pub(super) fn replay((name, json, steps): (&str, &str, usize)) -> Result<usize, 
     let uncertified = trace["#meta"]["suffix"]["uncertified"]
         .as_u64()
         .ok_or("fixture uncertified limit")?;
-    let mut image = vec![UNWRITTEN; replay_layout().units as usize * IO_UNIT];
-    let mut manifest = Manifest::new(uncertified, &mut image);
+    let (mut manifest, mut image) = Manifest::new(uncertified);
     let mut appender = Replay::new(Driver::Faithful, uncertified);
     let mut drain: Option<Drain> = None;
     let mut lost = false;
@@ -447,26 +438,19 @@ pub(super) fn replay((name, json, steps): (&str, &str, usize)) -> Result<usize, 
         let raw = &trace["states"][i];
         let (action, arguments) = declared(&trace, i).map_err(at)?;
         let after = State::read(&trace, i).map_err(at)?;
-        if after.ev != action {
-            return Err(at(format!("expected event {action}, got {}", after.ev)));
+        let event = match action {
+            "recover" if withdrawn(&drain) => "handoffRecover",
+            _ => action,
+        };
+        if after.ev != event {
+            return Err(at(format!("expected event {event}, got {}", after.ev)));
         }
         let mut effect = || -> Result<(), String> {
             if !manifest.opened {
                 return Err("step behind a refused open".into());
             }
             match action {
-                "publish" => {
-                    let cut = manifest.storage.with_suffix(|log| log.seal_cut()).unwrap();
-                    let rows = appender.entries.values().cloned().collect::<Vec<_>>();
-                    manifest.publish(&mut image, cut, &rows)?;
-                    let _ = compare_rows(&manifest, &image, raw, "base")?;
-                    if let Some(drain) = &mut drain {
-                        drain.published = Some(*manifest.read.value());
-                    }
-                }
-                "stopFills" if name == "handoffSealed" && drain.is_none() => {
-                    drain = Some(Drain::start(&manifest)?)
-                }
+                "stopFills" if drain.is_none() => drain = Some(Drain::start(&manifest)?),
                 "stopMutations" => drain.as_mut().ok_or("no drain to seal")?.seal(&manifest)?,
                 "certify" if drain.is_some() => drain.as_mut().unwrap().certify(&mut manifest)?,
                 "transfer" => {
@@ -478,14 +462,14 @@ pub(super) fn replay((name, json, steps): (&str, &str, usize)) -> Result<usize, 
                     manifest.storage.with_suffix(|log| log.close()).unwrap();
                     lost = true;
                 }
-                "recover" if lost => {
+                "recover" if lost || withdrawn(&drain) => {
                     let report = compare_rows(&manifest, &image, raw, "recovered")?;
                     manifest.restart(&report)?;
                     if manifest.opened != (after.start + manifest.bounds.step == after.reserved) {
                         return Err("reservation of the successor".into());
                     }
                     appender.appended = 0;
-                    lost = false;
+                    (drain, lost) = (None, false);
                 }
                 _ => {
                     let admitted = drain.as_ref().is_none_or(|drain| match drain.plan.state() {
@@ -501,13 +485,20 @@ pub(super) fn replay((name, json, steps): (&str, &str, usize)) -> Result<usize, 
                     manifest.with_world(&mut image, |world| {
                         appender.act(world, step, (&before, &after))
                     })?;
+                    if matches!(action, "publish" | "publishPass") {
+                        manifest.read = read(&mut manifest.client);
+                        let _ = compare_rows(&manifest, &image, raw, "base")?;
+                        if let Some(drain) = &mut drain {
+                            drain.published = Some(*manifest.read.value());
+                        }
+                    }
                 }
             }
             manifest.agree(raw, &after)?;
             if !manifest.opened {
                 let log = |log: &mut SuffixLog| (log.is_open(), log.head(), log.durable());
                 let placed = manifest.storage.with_suffix(log).unwrap();
-                let model = (after.start < after.reserved, after.lsn_head, after.durable);
+                let model = (false, after.lsn_head, after.durable);
                 return (placed == model)
                     .then_some(())
                     .ok_or_else(|| "log of a refused open".into());
@@ -529,25 +520,39 @@ fn manifest_traces_replay_through_their_last_state() {
 
 #[test]
 fn withdrawal_instead_of_certification_disagrees_before_transfer() {
-    let failure =
-        tests::with_plant(tests::Plant::TransferBeforeCertify, || replay(TRACES[0])).unwrap_err();
-    assert!(
-        failure.starts_with("state 15: expected Certify { end: 3 }, got Withdraw(Transfer"),
-        "{failure}"
-    );
+    let drained = "state 14: expected Certify { end: 3 }, got Withdraw(Transfer";
+    for (at, expected) in [
+        (
+            0,
+            "state 15: expected Certify { end: 3 }, got Withdraw(Transfer",
+        ),
+        (2, drained),
+        (3, drained),
+    ] {
+        let planted = || replay(TRACES[at]);
+        let failure = tests::with_plant(tests::Plant::TransferBeforeCertify, planted).unwrap_err();
+        assert!(failure.starts_with(expected), "{}: {failure}", TRACES[at].0);
+    }
 }
 
 #[test]
 fn a_withdrawal_over_the_removal_pending_at_the_stop_disagrees_at_the_stop() {
-    let failure =
-        tests::with_plant(tests::Plant::PendingReadsSettled, || replay(TRACES[0])).unwrap_err();
-    assert_eq!(failure, "state 13: expected Wait, got Certify { end: 2 }");
+    let stopped = "state 12: expected Wait, got Certify { end: 2 }";
+    for (at, expected) in [
+        (0, "state 13: expected Wait, got Certify { end: 2 }"),
+        (2, stopped),
+        (3, stopped),
+    ] {
+        let planted = || replay(TRACES[at]);
+        let failure = tests::with_plant(tests::Plant::PendingReadsSettled, planted).unwrap_err();
+        assert_eq!(failure, expected, "{}", TRACES[at].0);
+    }
 }
 
 #[test]
 fn an_altered_manifest_trace_fails_at_the_state_and_the_component_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(usize, &str, Edit); 6] = [
+    let rows: [(usize, &str, Edit); 8] = [
         (1, "state 8: checkpoint cut", |trace| {
             *var(trace, 8, "cut") = int(1);
         }),
@@ -565,6 +570,12 @@ fn an_altered_manifest_trace_fails_at_the_state_and_the_component_it_changes() {
         }),
         (0, "state 16: loaded live differs", |trace| {
             var(trace, 16, "live")["#set"][0]["key"] = int(1);
+        }),
+        (2, "state 15: loaded live differs", |trace| {
+            var(trace, 15, "live")["#set"][0]["id"] = int(1);
+        }),
+        (3, "state 11: loaded base differs", |trace| {
+            var(trace, 11, "base")["#set"][0]["id"] = int(2);
         }),
     ];
     for (at, error, edit) in rows {

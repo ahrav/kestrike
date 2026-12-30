@@ -1226,8 +1226,8 @@ pub(super) fn named(name: &str, root: u64) -> Option<Scenario> {
 }
 
 /// A settled scenario: the upload profile until its upload is read back
-/// exactly, then [`DRAIN`](super::relation::DRAIN) drain turns; under
-/// `hasty` the goal holds while a COMPLETE frame heads link 1's queue. The
+/// exactly, then [`DRAIN`](super::relation::DRAIN) drain turns.
+/// In `hasty`, the goal holds while a hit's final DATA frame is at the head of link 1's queue. The
 /// `-`-separated words after `settled` apply left to right, each to the
 /// inputs the earlier words left: the geometry words replace one another,
 /// `twice` and `invalidating` double the drain in place and `hasty` empties
@@ -1269,8 +1269,10 @@ fn settled(name: &str, root: u64) -> Option<Scenario> {
     let goal: fn(&Mixed<'_, '_, '_>) -> bool = if plan.drain == 0 {
         |world| {
             world.scene.nets[1].borrow().peek(0).is_some_and(|bytes| {
-                parse(crate::storage::Crc32c::detect(), &bytes, false)
-                    .is_ok_and(|frame| frame.header().kind == Kind::Complete)
+                parse(crate::storage::Crc32c::detect(), &bytes, false).is_ok_and(|frame| {
+                    let header = frame.header();
+                    header.kind == Kind::Data && header.index + 1 == header.count
+                })
             })
         }
     } else {

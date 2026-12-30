@@ -10,11 +10,9 @@
 //!   exact-version compare-and-swap, so no earlier write can commit after that success.
 //! - `QuarantineUntilBarrier`: a slot this tenure wrote that leaves the set, and the slot of a staged checkpoint
 //!   abandoned after a unit write, is quarantined for the rest of the tenure: an earlier attempt may still land on it,
-//!   and no in-tenure barrier ends such attempts. Under the preservation model's END premise the next tenure's fence
+//!   and no in-tenure barrier ends such attempts. Under the preservation model's END premise the next tenure's start
 //!   is that barrier, so [`PossiblyNamed::new`] starts with an empty quarantine, and the slot named at the tenure's
-//!   start, which no attempt of this tenure reached, leaves the set free. Each slot therefore takes at most one
-//!   exposed reservation per tenure, and a tenure of `K` slots publishes at most `K` captures; a longer tenure needs
-//!   an in-tenure barrier that frees the quarantine.
+//!   start, which no attempt of this tenure reached, leaves the set free.
 //! - `ReservedBeforeWrite`: [`StagedCheckpoint::new`] reserves one slot outside the set and the quarantine for one
 //!   stage, and a checkpoint-unit write is admitted only to the reserved slot of its own stage before
 //!   that stage's Publish, so no unit of a slot the store may name is written (`SlotNotOverwrittenWhileNamed`).
@@ -65,7 +63,7 @@ use super::device::{BlockWrite, DeviceRange};
 use super::ledger::EngineBudget;
 use super::record::Crc32c;
 use super::recovery::LoadLimits;
-use super::recovery::checkpoint::{Alone, Counted, Members, encode_counted};
+use super::recovery::checkpoint::{Alone, Counted, Members, encode_counted, stated_version};
 pub use super::recovery::checkpoint::{
     Checkpoint, Chunk, Cut, Damage, Done, EncodeRefusal, Loaded, ROW_LEN, ReadEnd, Reread,
     SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, Units, Work, encode, key, rows, run, units,
@@ -138,8 +136,7 @@ pub enum ReserveRefusal {
 
 impl PossiblyNamed {
     /// The set at a tenure's start under the volume's recorded `layout`, holding the slot `named` names, with no
-    /// slot quarantined: under the END premise the fence before the tenure's first medium command ended every
-    /// attempt of earlier tenures.
+    /// slot quarantined.
     /// The caller builds it from the value an own shard-record write committed at or after the fencing boundary:
     /// that success moved the record's version, so no write of an earlier tenure can commit a Publish after it.
     pub fn new(tenure: (Shard, u64), layout: Layout, named: Option<NamedCheckpoint>) -> Self {
@@ -466,6 +463,7 @@ pub struct StagedCheckpoint {
     out: bool,
     /// A Publish of the stage was submitted, which consumed the reservation.
     published: bool,
+    version: Option<u32>,
 }
 
 /// The slot a possibly-named set reserved for one stage ([`PossiblyNamed::reserve_stage`]), from the reservation
@@ -479,6 +477,10 @@ pub struct Reservation {
     slot_units: u32,
     /// The extent rows of the cut the slot was placed for.
     rows: u64,
+}
+
+fn version_of(units: &[Box<[u8; UNIT_LEN]>]) -> Option<u32> {
+    units.first().and_then(|unit| stated_version(unit))
 }
 
 /// Why [`StagedCheckpoint::new`] staged nothing. A refusal reserves no slot.
@@ -547,6 +549,7 @@ impl StagedCheckpoint {
                 checkpoint,
                 slot,
                 write: seal.1,
+                version: version_of(&units),
                 verified,
                 units,
                 exposed: false,
@@ -617,6 +620,7 @@ impl StagedCheckpoint {
             checkpoint,
             slot,
             write: seal.1,
+            version: version_of(&units),
             verified,
             units,
             exposed: false,
@@ -654,6 +658,7 @@ impl StagedCheckpoint {
             checkpoint,
             slot,
             write: first.unwrap_or(BlockWrite::Atomic),
+            version: version_of(&units),
             verified: vec![false; units.len()],
             units,
             exposed: false,
@@ -677,6 +682,11 @@ impl StagedCheckpoint {
     /// The units, unit 0 first.
     pub fn units(&self) -> &[Box<[u8; UNIT_LEN]>] {
         &self.units
+    }
+
+    /// The checkpoint family version that the stage's encoded unit 0 states.
+    pub fn version(&self) -> Option<u32> {
+        self.version
     }
 
     /// The checkpoint a Publish of the stage names.
@@ -940,11 +950,16 @@ fn suffix_floor(record: &ShardRecord) -> u64 {
 /// such a record can rebuild entries that the membership of the tenure of `session` does not count: those the
 /// conversion of that tenure's warm load omitted, those of a checkpoint unit that failed its checks at that load,
 /// and those of a suffix block that load took for the unflushed tail.
-fn inherited(record: &ShardRecord, session: u64) -> bool {
+pub(crate) fn inherited(record: &ShardRecord, session: u64) -> bool {
     record
         .checkpoint
         .is_some_and(|named| named.session != session)
         || (record.ancestry.as_slice().iter()).any(|suffix| suffix.session != session)
+}
+
+pub(crate) fn certain_end(record: &ShardRecord, session: u64) -> u64 {
+    let own = (record.ancestry.as_slice().iter()).find(|suffix| suffix.session == session);
+    own.map_or(record.cut, |own| own.certified.max(record.cut))
 }
 
 fn own_last(record: &ShardRecord, session: u64) -> Option<Suffix> {
@@ -1559,7 +1574,7 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
     if suffix.session == 0 {
         return (Ok(read), signals);
     }
-    let step = || -> Result<Read<ShardRecord>, WriteRefused> {
+    let step = |client: &mut Client<S, L>| -> Result<Read<ShardRecord>, WriteRefused> {
         let mut read = read;
         let ancestry = read.value().ancestry;
         if !(ancestry.as_slice().iter()).any(|kept| kept.session == suffix.session) {
@@ -1614,7 +1629,7 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
         }
         Ok(read)
     };
-    (step(), signals)
+    (client.asking(step), signals)
 }
 
 /// Writes `read`'s value, which must be of `possible`'s tenure and show `own`, with the ancestry `edit` produces, settling
@@ -1707,6 +1722,9 @@ pub enum ReaderRefusal {
 pub(crate) enum Plant {
     /// The reader loads nothing from a damaged slot and evicts every whole entry of its intact units.
     AllOrNothing,
+    /// The load opens with one retained entry missing.
+    OneShort,
+    Unconfirmed,
     /// A write whose outcome is unknown leaves the set as a refusal before sending does.
     AbandonUnknown,
     /// A chain rewrite past the cap drops its oldest suffix.
@@ -1737,6 +1755,11 @@ thread_local! {
 #[cfg(test)]
 fn planted(plant: Plant) -> bool {
     PLANT.with(std::cell::Cell::get) == Some(plant)
+}
+
+#[cfg(test)]
+pub(super) fn unconfirmed() -> bool {
+    planted(Plant::Unconfirmed)
 }
 
 /// Whether the `AbandonUnknown` plant is set; false outside tests.
@@ -2463,6 +2486,12 @@ impl SlotReader {
         {
             let alarm = damage.alarm();
             slot.replace_verdict(alarm, None);
+        }
+        #[cfg(test)]
+        if planted(Plant::OneShort)
+            && let Some(chunk) = slot.shards.iter_mut().flatten().next()
+        {
+            *chunk = chunk.clone().without(&[0]);
         }
         Some(slot)
     }

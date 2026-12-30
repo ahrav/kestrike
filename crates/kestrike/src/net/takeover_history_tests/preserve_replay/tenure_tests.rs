@@ -9,13 +9,14 @@ use crate::failover::restart::tests as restart_tests;
 use crate::failover::takeover::tests::{c_host, with_c};
 use crate::storage::checkpoint::PossiblyNamed;
 use crate::storage::device::BufferArena;
+use crate::storage::device::sim::Stage;
 use crate::storage::owner_fixture::{Commit, TestPlatform};
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key, Read};
 use crate::storage::store_tests::{client, shard};
 use crate::storage::volume_fixture::{Device, step};
 use crate::storage::warm_sim::{cold, layout};
-use crate::storage::{IO_UNIT, Storage, WorkBudget};
+use crate::storage::{Storage, WorkBudget};
 
 /// The rounds a volume command or a removal record's block may take.
 const ROUNDS: usize = 256;
@@ -42,6 +43,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
         buffers: &'a BufferArena<TestPlatform>,
     ) -> Self {
         let dev = cold(storage, buffers);
+        dev.control.record_attempts();
         let record = ShardRecord {
             standby: Some(c_host()),
             ..restart_tests::shard_record(4)
@@ -64,14 +66,6 @@ impl<'s, 'a> Tenure<'s, 'a> {
         }
     }
 
-    /// The payload units of the volume, and the payload bytes the allocator's ledger counts free.
-    pub(super) fn payload_units(&self) -> [usize; 2] {
-        let report = self.storage.pool_report().expect("a live pool");
-        let free = report.ledger.expect("a readable ledger").raw.free;
-        let units = report.descriptor.geometry.payload_units();
-        [units as usize, free]
-    }
-
     /// Ticks the volume until `done` answers, at most [`ROUNDS`] times.
     pub(super) fn ticked<T>(
         &mut self,
@@ -85,6 +79,28 @@ impl<'s, 'a> Tenure<'s, 'a> {
         })
     }
 
+    /// Polls the volume until its device holds one write to execute, and moves that write's bytes. Its completion is
+    /// never posted, so the tenure dies with the write outstanding. That the write is the removal record's shows in the
+    /// block's bytes alone.
+    pub(super) fn land_waiting(&mut self) -> Result<(), String> {
+        let (mut out, control) = (Vec::with_capacity(16), &self.dev.control);
+        for _ in 0..ROUNDS {
+            let _ = self.dev.volume.poll_storage(0, &mut out);
+            match control.ready(Stage::Execute)[..] {
+                [] => {}
+                [write] => {
+                    control.hold(write);
+                    control.execute(write);
+                    let held = control.held().into_iter().find(|held| held.token == write);
+                    let waits = held.is_some_and(|held| !held.posted).then_some(());
+                    return waits.ok_or_else(|| "land: no write waits for its completion".into());
+                }
+                ref waiting => return Err(format!("land: {} commands wait", waiting.len())),
+            }
+        }
+        Err("land: no write waits".into())
+    }
+
     /// One eviction step: the commit of the entry the hand takes, if it takes one.
     pub(super) fn evict(&self) -> Result<Option<Commit>, String> {
         let step = self.storage.evict_step(&mut budget(), |_, _| true);
@@ -93,7 +109,8 @@ impl<'s, 'a> Tenure<'s, 'a> {
     }
 
     /// Slot service behind enough certifications for a retired slot that holds no right to return. Returns the retired
-    /// slots with no right left that wait for their removal record's block behind the last round.
+    /// slots with no right left that wait for their removal record's block, or for a certified end past it, behind the
+    /// last round.
     pub(super) fn serve(&self) -> usize {
         (0..8).fold(0, |_, _| {
             let _ = self
@@ -103,15 +120,5 @@ impl<'s, 'a> Tenure<'s, 'a> {
             let report = self.storage.service(&mut budget()).expect("slot service");
             report.awaiting_journal
         })
-    }
-
-    /// The media bytes of device unit `unit`.
-    pub(super) fn unit(&self, unit: u32) -> Vec<u8> {
-        (self.dev.control).device(unit as usize * IO_UNIT, IO_UNIT)
-    }
-
-    /// Whether device unit `unit` holds the zero bytes of fresh media.
-    pub(super) fn blank(&self, unit: u32) -> bool {
-        self.unit(unit).iter().all(|&byte| byte == 0)
     }
 }

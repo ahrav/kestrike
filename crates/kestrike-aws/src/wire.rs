@@ -155,6 +155,21 @@ pub trait Wire {
             .map(|request| self.send(request, deadline))
             .collect()
     }
+
+    /// `send_led` is `send_all` with the last request under `lead` and every other request under `deadline`.
+    /// This default sends them in order.
+    fn send_led(
+        &self,
+        requests: &[Request<'_>],
+        deadline: Instant,
+        lead: Instant,
+    ) -> Vec<Result<Reply, Lost>> {
+        let last = requests.len().saturating_sub(1);
+        let limit = |at| if at == last { lead } else { deadline };
+        (requests.iter().enumerate())
+            .map(|(at, request)| self.send(request, limit(at)))
+            .collect()
+    }
 }
 
 /// `Https` is the production `Wire`. Each send refuses a deadline more than
@@ -287,20 +302,37 @@ impl Wire for Https {
     /// `Https::send_all` allows requests to overlap under the shared `deadline`. A request whose thread fails to
     /// start reports `LostAt::Connect`.
     fn send_all(&self, requests: &[Request<'_>], deadline: Instant) -> Vec<Result<Reply, Lost>> {
+        self.send_led(requests, deadline, deadline)
+    }
+
+    /// `Https::send_led` allows requests to overlap.
+    fn send_led(
+        &self,
+        requests: &[Request<'_>],
+        deadline: Instant,
+        lead: Instant,
+    ) -> Vec<Result<Reply, Lost>> {
         let Some((first, rest)) = requests.split_first() else {
             return Vec::new();
         };
         if let Err(unresolved) = self.resolved(requests, deadline) {
             return requests.iter().map(|_| Err(unresolved)).collect();
         }
+        let limit = |at: usize| {
+            if at + 1 == requests.len() {
+                lead
+            } else {
+                deadline
+            }
+        };
         thread::scope(|scope| {
-            let started: Vec<_> = rest
-                .iter()
-                .map(|request| {
-                    thread::Builder::new().spawn_scoped(scope, move || self.send(request, deadline))
+            let started: Vec<_> = (rest.iter().enumerate())
+                .map(|(at, request)| {
+                    let limit = limit(at + 1);
+                    thread::Builder::new().spawn_scoped(scope, move || self.send(request, limit))
                 })
                 .collect();
-            let mut results = vec![self.send(first, deadline)];
+            let mut results = vec![self.send(first, limit(0))];
             results.extend(started.into_iter().map(joined));
             results
         })

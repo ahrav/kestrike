@@ -94,7 +94,7 @@
 //! entry, whose REMOVE never became durable, and serves its exact published bytes.
 
 use super::super::sim_tests::{placed, prefix, storage, storage_changed, storage_of};
-use super::super::tests::{live, resident, tick, units};
+use super::super::tests::{live, replayed, resident, tick, units};
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, UNIT_ENTRIES, VolumeRecord};
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::retire::Target as Own;
@@ -129,7 +129,7 @@ use crate::storage::volume_fixture::{
 };
 use crate::storage::{
     CaptureError, FillPublishError, FillReserveError, InvalidateError, LoadCause, MetadataOutcome,
-    ReadStatus, RetireOutcome, ServingAuthority, Storage, WarmSource, WorkBudget,
+    ReadStatus, RetireOutcome, ServingAuthority, Storage, SuffixShort, WarmSource, WorkBudget,
 };
 
 thread_local! {
@@ -160,6 +160,7 @@ pub(super) const BOUNDS: SuffixBounds = SuffixBounds {
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 16,
+        rest_ns: 50_000_000,
     },
     step: 8,
     margin: 5,
@@ -797,7 +798,7 @@ struct Tenure {
     removed: bool,
     published: bool,
     acknowledged: Vec<u8>,
-    early: Option<Result<(), FillPublishError>>,
+    early: Option<Option<FillReserveError>>,
     /// The read commands the tenure's device accepted until its load ended, each listed once as its first device
     /// unit and its count of units.
     reads: Vec<(u32, u32)>,
@@ -978,7 +979,10 @@ fn warm_tenure_on(
     if outcome != MetadataOutcome::Open {
         return tenure;
     }
-    live(storage, &mut volume);
+    match plan.early {
+        Some(_) => replayed(storage, &mut volume),
+        None => live(storage, &mut volume),
+    }
     let mut reader = storage.register().expect("premise: a reader registers");
     tenure.lost.clear();
     tenure.missing.clear();
@@ -1006,7 +1010,7 @@ fn warm_tenure_on(
     drop(reader);
     let mut dev = Device { volume, control };
     let opens = plan.early.is_some_and(|(n, then)| {
-        tenure.early = Some(attempted(storage, &mut dev, n));
+        tenure.early = Some(reserved(storage, &key(n), &body(n)).map(drop).err());
         then == Then::OpenTheSuffix
     });
     let idle = plan.remove.is_none() && plan.fill.is_none() && plan.alone.is_none();
@@ -1347,7 +1351,12 @@ fn a_replacement_pass_refuses_fills_until_the_suffix_opens_and_publishes() {
     drop(dev);
     assert_eq!(
         (counter != first, during, opened, after),
-        (true, Err(FillPublishError::History), true, Ok(())),
+        (
+            true,
+            Err(FillPublishError::History(SuffixShort::Unopened)),
+            true,
+            Ok(())
+        ),
         "the replacement pass refuses the fill of key 3 before its acknowledgment, publishes, and the suffix opens \
          and acknowledges key 4"
     );
@@ -1625,21 +1634,13 @@ fn fill_ahead_of_the_open(new: u8, then: Then) -> Early {
 const EARLY: u8 = 50;
 
 #[test]
-fn a_fill_refused_ahead_of_the_open_leaves_its_record_on_a_dropped_entry_s_unit_and_the_entry_s_read_hands_out_no_byte()
+fn a_fill_ahead_of_the_open_is_refused_its_reservation_and_the_dropped_entry_s_unit_keeps_its_record()
  {
-    use crate::storage::HeaderMismatch;
     let cap = layout().entries as u8;
     let (before, dropped) = (cap - 1, cap);
-    let sessions = [session_at(3, 3).get(), session_at(3, 4).get()];
-    let other_session = HeaderMismatch::Session {
-        expected: sessions[0],
-        found: sessions[1],
-    };
-    let arms = [
-        (EARLY, HeaderMismatch::Key, vec![EARLY]),
-        (dropped, other_session, Vec::new()),
-    ];
-    for (new, status, missing) in arms {
+    let first_session = session_at(3, 3).get();
+    let arms = [(EARLY, vec![EARLY]), (dropped, Vec::new())];
+    for (new, missing) in arms {
         let Early {
             second,
             third,
@@ -1659,19 +1660,16 @@ fn a_fill_refused_ahead_of_the_open_leaves_its_record_on_a_dropped_entry_s_unit_
         );
         assert_eq!(
             second.early,
-            Some(Err(FillPublishError::History)),
-            "key {new}: the fill ahead of the open is refused at its publication"
+            Some(Some(FillReserveError::Bootstrapping)),
+            "key {new}: the fill ahead of the open is refused at its reservation"
         );
         let named =
             |header: Option<RecordIdentity>| header.map(|header| (header.key, header.session));
         assert_eq!(
             [named(behind_first), named(behind_second)],
-            [
-                Some((key(dropped), sessions[0])),
-                Some((key(new), sessions[1]))
-            ],
-            "key {new}: (the key and the session of the record on the dropped entry's unit behind the first \
-             tenure, and behind the second)"
+            [Some((key(dropped), first_session)); 2],
+            "key {new}: the record on the dropped entry's unit is the first tenure's behind the first \
+             tenure and behind the second"
         );
         assert_eq!(
             (
@@ -1682,23 +1680,11 @@ fn a_fill_refused_ahead_of_the_open_leaves_its_record_on_a_dropped_entry_s_unit_
             (MetadataOutcome::Open, 0, u64::from(cap)),
             "key {new}: the third load closes no suffix, applies the block and installs the dropped entry"
         );
-        let [(n, ended, delivered)] = third.refused.as_slice() else {
-            panic!(
-                "key {new}: one read ends short of complete: {:?}",
-                third.refused
-            );
-        };
-        assert!(
-            (*n, *delivered) == (dropped, 0) && *ended == ReadStatus::HeaderMismatch(status),
-            "key {new}: the dropped entry's read ends {status:?} with no byte delivered: {:?}",
-            third.refused
-        );
-        let lost: Vec<u8> = [dropped].into_iter().chain(missing.clone()).collect();
         assert_eq!(
-            (&third.lost, &third.missing),
-            (&lost, &missing),
-            "key {new}: the refused fill's key answers missing where it is another key than the dropped \
-             entry's, and every other object serves its bytes"
+            (&third.lost, &third.missing, third.refused.len()),
+            (&missing, &missing, 0),
+            "key {new}: the dropped entry serves its bytes, the refused fill's key answers missing where \
+             it is another key, and every other object serves its bytes"
         );
     }
 }
@@ -1711,8 +1697,8 @@ fn control_a_suffix_opened_behind_the_refused_fill_closes_the_predecessor_s_and_
     let Early { second, third, .. } = fill_ahead_of_the_open(EARLY, Then::OpenTheSuffix);
     assert_eq!(
         second.early,
-        Some(Err(FillPublishError::History)),
-        "premise: the fill ahead of the open is refused at its publication"
+        Some(Some(FillReserveError::Bootstrapping)),
+        "premise: the fill ahead of the open is refused at its reservation"
     );
     assert_eq!(
         (
@@ -2167,7 +2153,10 @@ fn a_fill_whose_extent_rows_pass_the_entry_cap_is_refused_before_any_change() {
         records,
         next,
     } = two_extent_tenure();
-    assert_eq!(fill, Err(crate::storage::FillPublishError::History));
+    assert_eq!(
+        fill,
+        Err(crate::storage::FillPublishError::History(SuffixShort::Room))
+    );
     assert_eq!(members, (1, 1), "no member was added");
     assert_eq!(rows, (2, 2), "no row was added");
     assert_eq!(records.0, records.1, "no suffix record was appended");
@@ -3243,6 +3232,9 @@ fn evicting_first_tenure(reuse: Reuse) -> (Shared, Media, u8) {
     .0
     .expect("premise: the tenure's suffix is recorded");
     assert!(opened, "premise: the tenure's suffix log opens");
+    // The history is one that a build which returned a slot at the durable prefix wrote: the volume counts every
+    // durable block as certified, so the fill takes the evicted unit above the record's certified end.
+    dev.volume.certify_to(u64::MAX);
     let (evicted, unit) = evicted_one(&storage, &mut dev, &EVICTABLE);
     let reuser = match reuse {
         Reuse::AnotherKey => {

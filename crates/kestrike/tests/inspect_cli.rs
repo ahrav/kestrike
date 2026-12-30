@@ -1366,6 +1366,51 @@ mod volume {
         );
     }
 
+    /// The header records the 20,480-byte unit, the trailer occupies the final eight bytes, and the checksum field
+    /// holds the crc32c of the whole block with that field read as zero.
+    fn root_a_of_20480_bytes() -> Vec<u8> {
+        const LEN: usize = 20_480;
+        let mut block = ROOT_A.to_vec();
+        block.resize(LEN, 0);
+        block.copy_within(UNIT - 8..UNIT, LEN - 8);
+        block[UNIT - 8..UNIT].fill(0);
+        block[12..16].copy_from_slice(&20_480u32.to_le_bytes());
+        block[64..68].fill(0);
+        let crc = Crc32c::detect().checksum(&block);
+        block[64..68].copy_from_slice(&crc.to_le_bytes());
+        block
+    }
+
+    #[test]
+    fn a_whole_slot_a_of_20480_bytes_exits_0_with_its_unit_and_one_changed_byte_exits_1_with_its_length()
+     {
+        const NO_SLOT_B: &str =
+            "no slot B: no block from 4096 to 16384 records its offset as its unit";
+        let summary = "scanned [0, 36864) read-only: 9 units, 1 records found, 1 valid, 0 failed";
+        let mut image = root_a_of_20480_bytes();
+        image.resize(ROOTS, 0);
+        image.extend_from_slice(&golden());
+        let (status, stdout) = scanned("longer-root", &image, None);
+        assert_closing(
+            &stdout,
+            summary,
+            &format!(
+                "roots: slot A at 0 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 \
+                 sequence 3 unit 20480; {NO_SLOT_B}"
+            ),
+        );
+        assert_eq!(status, Some(0), "{stdout}");
+
+        image[20_479] ^= 1;
+        let (status, stdout) = scanned("longer-root-changed", &image, None);
+        assert_closing(
+            &stdout,
+            summary,
+            &format!("roots: slot A at 0 not whole (invalid) over 20480 bytes; {NO_SLOT_B}"),
+        );
+        assert_eq!(status, Some(1), "{stdout}");
+    }
+
     #[test]
     fn image_v_exits_0_and_each_line_prints_its_own_chunk_length() {
         let (dir, image) = written("v", &image_v());
@@ -2662,11 +2707,15 @@ fn bind_record_reads_a_directory_with_no_record_and_refuses_an_argument_outside_
         String::from_utf8(ran.stdout).unwrap(),
         format!("record: none: {dir:?} holds no mappings record\n")
     );
-    let usage = "give bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]";
+    let usage = "give bind-record --state-dir <dir> --address <pci> with --volume <id> [--eni <id>], or with --eni <id> alone";
     for (words, said) in [
         (
             &["--state-dir", "/run/kestrike", "--volume", volume][..],
-            "--state-dir, --volume and --address are required",
+            "--state-dir and --address are required",
+        ),
+        (
+            &["--state-dir", "/run/kestrike", "--address", "0000:00:1f.0"],
+            "--volume or --eni is required",
         ),
         (
             &[
@@ -3248,7 +3297,7 @@ mod plan_word {
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes and engine_bytes; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values
   every other key of an owner's configuration is held at the values of an owner of one client, and the plan is of a volume of kind ebs, with no mapped device: an owner's start plans on the kind its mappings record, so exit 0 judges these values for kind ebs alone
-  for a sizing the plan admits, four lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit, which is engine_bytes; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places
+  for a sizing the plan admits, five lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit, which is engine_bytes; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
   exit 0: the plan's figures are printed
   exit 1: the plan refuses the sizing
@@ -3298,11 +3347,15 @@ mod plan_word {
     fn plan_prints_the_layout_the_engine_charge_and_the_objects_at_rest_of_an_admitted_sizing() {
         let one_extent = format!(
             "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=253888 engine_bytes=268435456\n\
-             layout units=4220 slots=4 slot_units=28 entries=1088 delta_blocks=4099\n\
+             layout units=4228 slots=4 slot_units=30 entries=1156 delta_blocks=4099\n\
              engine charge_bytes={} budget_bytes=268435456\n\
              budgets start_bytes=1073741824 headroom_bytes=1073741824 sum_bytes=2415919104\n\
-             rest objects=1024 placed_bytes=253952\n",
-            charge(1 << 30, 1024, 253_888)
+             rest objects=1024 placed_bytes=253952\n\
+             journal ebs_blocks_a_second={} nvme_blocks_a_second={} hdd_blocks_a_second={}\n",
+            charge(1 << 30, 1024, 253_888),
+            559_232 + 1_118_465,
+            3_334_960,
+            559_510
         );
         assert_eq!(
             plan("1073741824", "1024", "253888"),
@@ -3310,8 +3363,8 @@ mod plan_word {
         );
         let units_bind = plan("1073741824", "8192", "253888").1;
         assert_eq!(
-            units_bind.lines().last(),
-            Some("rest objects=3853 placed_bytes=253952")
+            units_bind.lines().nth(4),
+            Some("rest objects=3826 placed_bytes=253952")
         );
         let (ended, bodiless, _) = plan("1073741824", "1024", "0");
         let lines: Vec<&str> = bodiless.lines().collect();
@@ -3319,7 +3372,7 @@ mod plan_word {
             (ended, lines[1], lines[4]),
             (
                 Some(0),
-                "layout units=4220 slots=4 slot_units=28 entries=1088 delta_blocks=4099",
+                "layout units=4228 slots=4 slot_units=30 entries=1156 delta_blocks=4099",
                 "rest objects=1024 placed_bytes=64"
             )
         );
@@ -3348,7 +3401,7 @@ mod plan_word {
             the values of object_bytes are refused: the largest object of 18446744073709551615 bytes passes its \
             limit of 253888 bytes: an owner caches objects of one extent, whose payload of 253952 bytes holds an \
             object with the 64 bytes of its metadata; set object_bytes to the limit, and over a volume that a \
-            larger value laid out set keys_max to the volume record's entries less 64\n";
+            larger value laid out set keys_max to the count the start then names for the volume's record\n";
         assert_eq!(
             plan("1073741824", "1024", "18446744073709551615"),
             (Some(1), typed.to_owned(), String::new())
@@ -3396,7 +3449,7 @@ mod plan_word {
         assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
         assert_eq!(
             lines[3],
-            "budgets start_bytes=1713218123 headroom_bytes=1073741824 sum_bytes=3323830859"
+            "budgets start_bytes=1722326945 headroom_bytes=1073741824 sum_bytes=3332939681"
         );
         let large = ["137438953472", "20000000", "1024"];
         let (ended, printed, said) = keyed(large, "4294967296");
@@ -4597,7 +4650,7 @@ fn owners_prints_each_running_owner_of_the_host_s_table_with_its_bytes_and_its_p
     };
     let absent = (
         Some(0),
-        "owners count=0 sum_bytes=0\n".to_owned(),
+        "owners count=0 sum_bytes=0 ended=0 ended_bytes=0\n".to_owned(),
         String::new(),
     );
     assert_eq!(owners(&[]), absent);
@@ -4617,15 +4670,31 @@ fn owners_prints_each_running_owner_of_the_host_s_table_with_its_bytes_and_its_p
         "9 \"3\" /etc/kestrike-owner/d.conf\n",
     )
     .unwrap();
-    let listed = "owner bytes=5000 processor=7 name=/etc/kestrike-owner/a.conf\n\
-                  owner bytes=7 processor=unknown name=/etc/kestrike-owner/b c.conf\n\
-                  owners count=2 sum_bytes=5007\n";
+    let stands = dir.join("held");
+    fs::create_dir(&stands).unwrap();
+    fs::write(stands.join("arena"), "").unwrap();
+    let ended = "11 \"5\" /etc/kestrike-owner/e.conf\n";
+    fs::write(locks.join("budgets.3"), ended).unwrap();
+    fs::write(
+        locks.join("budgets.3.held"),
+        format!("{}\n", stands.display()),
+    )
+    .unwrap();
+    let listed = format!(
+        "owner bytes=5000 processor=7 name=/etc/kestrike-owner/a.conf\n\
+         owner bytes=7 processor=unknown name=/etc/kestrike-owner/b c.conf\n\
+         ended bytes=11 processor=5 name=/etc/kestrike-owner/e.conf (ended, its files stand under {})\n\
+         owners count=2 sum_bytes=5007 ended=1 ended_bytes=11\n",
+        stands.display()
+    );
     assert_eq!(
         owners(&[]),
-        (Some(0), listed.to_owned(), String::new()),
-        "a reading that lists an entry with no lock counts an owner that ended"
+        (Some(0), listed, String::new()),
+        "a reading that lists an ended owner with no file standing counts it, and one that passes over an \
+         ended owner whose files stand leaves out bytes a start counts"
     );
     assert!(!locks.join("budgets.2").exists());
+    assert!(locks.join("budgets.3.held").exists());
     fs::write(locks.join("budgets.1"), "7\n").unwrap();
     let (code, out, err) = owners(&[]);
     let unread = format!(

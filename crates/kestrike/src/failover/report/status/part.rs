@@ -407,6 +407,7 @@ pub struct ZonePart {
     pub owners_lost_unfenced_replaced: u32,
     /// Shards whose survey status holds `moved` on the tick.
     pub moved_unserved: u32,
+    pub surveys_late: u32,
     pub rows: Vec<ExceptionRow>,
 }
 
@@ -460,6 +461,7 @@ impl ZonePart {
             owners_lost_unfenced: 0,
             owners_lost_unfenced_replaced: 0,
             moved_unserved: 0,
+            surveys_late: 0,
             rows: Vec::new(),
         }
     }

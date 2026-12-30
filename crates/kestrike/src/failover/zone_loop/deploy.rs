@@ -568,6 +568,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
+    /// The hosts of the open phase's restarts in flight (UNPROVEN-LAST in `zone_loop::plan`).
+    pub(super) fn unproven(&self) -> BTreeSet<Host> {
+        let gate = self.deploy.as_ref().map(|deploy| &deploy.gate);
+        gate.into_iter().flat_map(Gate::unproven).collect()
+    }
+
     /// DESIGNATING for `survey`, under the loss run `ZoneLoop::replace` reads.
     pub(crate) fn designates(&self, survey: &Survey) -> bool {
         designating(survey, &self.bounds)

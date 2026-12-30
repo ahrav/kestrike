@@ -2053,6 +2053,62 @@ fn a_failed_write_of_either_stream_exits_120() {
     }
 }
 
+/// Under a limit that refuses every request of the allocator, `refused` writes the line of a marked
+/// refusal and returns 2, returns 120 where the stream refuses the write, and asks for no byte.
+#[test]
+fn the_refusal_line_for_no_room_asks_nothing_of_the_allocator() {
+    let mark = hit_gate::Refusal::unfit();
+    let mut err = Vec::with_capacity(64);
+    let ((taken, failed), bytes) = crate::heap::limited(0, || {
+        crate::heap::asked(|| {
+            (
+                super::refused(&mut err, &mark),
+                super::refused(&mut Failing, &mark),
+            )
+        })
+    });
+    assert_eq!(taken, 2, "the written line's exit");
+    assert_eq!(std::str::from_utf8(&err), Ok("readiness: refused: \n"));
+    assert_eq!(failed, 120, "the failed write's exit");
+    assert_eq!(bytes, 0, "bytes asked");
+}
+
+/// `placed` returns a marked refusal as it came, with and without an inputs value, and asks for no
+/// byte, first with room and then under a limit that refuses every request of the allocator. The
+/// context holds the runbook index's bytes, so a lookup of the index would ask for its entries.
+#[test]
+fn a_marked_refusal_skips_placement() {
+    let rows = check::tests::rows();
+    let row = rows
+        .iter()
+        .find(|row| row.case == Some(BASE_CASE))
+        .expect("the check's rows hold the base record's row");
+    let (record, committed) = check::tests::world(row, Path::new("/"));
+    let index = rd::record::pinned_bytes(&committed.context.files, "runbooks_sha256")
+        .expect("the context names the runbook index once");
+    assert!(
+        index.is_some_and(|bytes| !bytes.is_empty()),
+        "the context holds the index's bytes"
+    );
+    let null = Value::Null;
+    let place = |mark: hit_gate::Refusal, inputs: Option<&Value>| {
+        crate::heap::asked(|| super::placed(mark, &record, inputs, &committed))
+    };
+    for limit in [None, Some(0)] {
+        for inputs in [None, Some(&null)] {
+            let mark = hit_gate::Refusal::unfit();
+            let (returned, bytes) = match limit {
+                None => place(mark, inputs),
+                Some(limit) => crate::heap::limited(limit, || place(mark, inputs)),
+            };
+            let case = (limit, inputs.is_some());
+            assert!(returned.is_unfit(), "the mark: {case:?}");
+            assert!(returned.sentence().is_empty(), "the sentence: {case:?}");
+            assert_eq!(bytes, 0, "bytes asked: {case:?}");
+        }
+    }
+}
+
 /// The entry resolves the checkout before it parses `-h`, so a top that does not resolve makes even
 /// help exit 2.
 #[test]

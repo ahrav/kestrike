@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use crate::pre_push_checks::push::{Run, signal, top};
 use crate::restart::executable;
 
-use super::{LIMIT, Lane, led_by, made};
+use super::{LIMIT, Lane, made};
 
 const APPEND: &str = concat!(r##"printf "# resolved\n" >> Cargo.lock"##, "\n");
 const SAME_LENGTH: &str = concat!(r##"printf "# changed\n" > Cargo.lock"##, "\n");
@@ -85,7 +85,7 @@ fn lock_lane(lane: &Lane, cargo: &str, start: &Start<'_>) -> (Run, PathBuf) {
     let script = top().join("scripts/rust-lane.sh");
     let mut command = lane.lane(&root, &script, &["toolchains"]);
     command
-        .env("PATH", led_by(&stub))
+        .env("PATH", lane.led_by(&stub))
         .env("LOCK_MARK", lane.path("mark"))
         .env("LOCK_GO", lane.path("go"));
     if !start.stop {

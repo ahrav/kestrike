@@ -1329,6 +1329,7 @@ fn fault_schedules(lends: bool) {
                     // reservation's drop abandons the extent, which service
                     // returns once the set's right is released.
                     let _ = storage.service(&mut super::super::budget::WorkBudget::new(1 << 10));
+                    crate::storage::owner_fixture::attach_again(&storage);
                     if let Ok(reservation) = storage.reserve(
                         Some(0),
                         Some(super::super::device::IO_UNIT),

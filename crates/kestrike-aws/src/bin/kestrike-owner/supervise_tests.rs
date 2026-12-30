@@ -1,14 +1,18 @@
-//! The cases of the words `supervise` and `status`: the label and the next start each status of `run` names,
+//! The cases of the words `supervise`, `status` and `launch`: the label and the next start each status of
+//! `run` names,
 //! the command line the supervisor starts an incarnation with, the statuses of a supervision's end, the
 //! refusals ahead of the record, the read of a record, a supervision over stub children that end with
-//! statuses of `run`, and the two duties of the calling process that a process shows: a record write at the
-//! file size limit that fails as a write, and a standard error that nobody reads.
+//! statuses of `run`, the report a supervision seals over a state directory `init` provisioned, the two
+//! duties of the calling process that a process shows: a record write at the
+//! file size limit that fails as a write, and a standard error that nobody reads, and the three lines of
+//! `launch` over records the cases write and from a copy of the test executable whose file is replaced.
 //!
-//! No case starts an owner: the shell's own cases, over stub children, stand in the kernel crate. The three
-//! process cases run the word in a fresh process of this test executable. One gives the word a stub script
-//! as its program. In the other two the test executable is the executable the supervisor starts as its
+//! No case starts an owner: the shell's own cases, over stub children, stand in the kernel crate. The six
+//! process cases run a word in a fresh process of this test executable. Two give the word a stub script
+//! as its program. In two the test executable is the executable the supervisor starts as its
 //! child: it answers the words of `run` as libtest answers an option it does not know, with one line on
-//! standard error and a status that is no end of `run`.
+//! standard error and a status that is no end of `run`. The last two answer `launch` through the module's
+//! entry with files in the place of the process's two output streams.
 
 use std::io;
 use std::os::fd::AsFd;
@@ -18,9 +22,11 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use kept_threads::child;
-use kestrike::bind::supervise::{Exited, Failed, LABELS, RECORD_NAME, Stopped};
-use kestrike::failover::report::Ended as Label;
+use kestrike::bind::supervise::{Exited, Failed, LABELS, RECORD_NAME, REPORT_NAME, Stopped};
+use kestrike::bind::{LOCK_NAME, Mappings, OwnerLock};
+use kestrike::failover::report::{Ended as Label, Reader, ReportKey};
 use kestrike::host::config::Config;
+use kestrike::host::lab::lab_client;
 use kestrike::host::link::Incarnation;
 
 use crate::lab_tests::{lab_host, locking};
@@ -29,10 +35,16 @@ use crate::run::tests::{
     swapped, words,
 };
 use crate::run::{ENDS, Words, exited};
-use crate::supervise::{CYCLE, FAILED, REFUSED, STOPPED, Supervise, ended_as, own, status};
+use crate::supervise::{
+    CYCLE, FAILED, REFUSED, STOPPED, Supervise, ended_as, invoked, launch, own, status,
+};
 
 /// The unit file of the supervisor, beside the binary's crate.
 const UNIT: &str = include_str!("../../../kestrike-owner@.service");
+
+/// The one line the shell says over a lab host's state directory that holds the mappings alone: its one
+/// read refuses for the host key, and the supervision builds no agent.
+const NO_AGENT: &str = "kestrike-owner: supervise: agent none: host key\n";
 
 /// Only a refusal and the cycle's end suppress the next child start.
 #[test]
@@ -43,8 +55,8 @@ fn each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_star
         .collect();
     assert_eq!(
         statuses,
-        (0..=11).collect::<Vec<i32>>(),
-        "the table's twelve statuses"
+        (0..=11).chain([13]).collect::<Vec<i32>>(),
+        "the table's thirteen statuses"
     );
     for carried in [None, Some(Label::Held), Some(Label::Fault)] {
         let named = [
@@ -60,6 +72,7 @@ fn each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_star
             (9, Some(Label::Fault), true),
             (10, carried, false),
             (11, Some(Label::Rerun), false),
+            (13, None, false),
             (101, None, false),
             (127, None, false),
             (255, None, false),
@@ -204,7 +217,8 @@ fn a_supervision_s_end_names_the_word_s_status() {
 #[test]
 fn a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_of_the_record() {
     let (files, state, config) = lab_host("supervise-refused", None);
-    let usage = "usage: kestrike-owner supervise --config FILE\n       kestrike-owner status --config FILE\n";
+    let usage = "usage: kestrike-owner supervise --config FILE\n       kestrike-owner status --config FILE\n       \
+                 kestrike-owner launch --config FILE\n";
     let absent = files.join("absent.conf");
     let absent = absent.to_str().expect("a path of text");
     let config = config.to_str().expect("a path of text");
@@ -330,9 +344,12 @@ fn status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_sta
 /// `supervise` that finds its stop request set ahead of its first start ends with status 0, and one over a
 /// state directory whose lock another supervisor holds ends with status 1 and the line that says so: neither
 /// starts a child, so the program, which does not exist, is never started, and the record holds no line.
+/// The first has taken the supervisor's lock, so it makes its one read ahead of the stop: over a state
+/// directory with no host key it says the refused read's line and leaves the owner lock's file. The second
+/// is refused ahead of the read and says its refusal alone.
 /// The case holds the directory's lock as a supervisor does, on a descriptor of the directory, and the
 /// supervision behind the held lock has its stop asked as well: a word that went on behind a held lock would
-/// find the stop, end with status 0 and say nothing.
+/// find the stop, end with status 0 and say the read's line.
 #[test]
 fn supervise_starts_no_child_behind_a_held_state_directory_or_a_stop_request_ahead_of_its_first_start()
  {
@@ -349,7 +366,8 @@ fn supervise_starts_no_child_behind_a_held_state_directory_or_a_stop_request_ahe
         let ended = word.run(&config, &loaded);
         (ended, String::from_utf8(err).expect("lines of text"))
     };
-    assert_eq!(supervised(true), (0, String::new()));
+    assert_eq!(supervised(true), (0, NO_AGENT.to_owned()));
+    assert!(state.join(LOCK_NAME).exists(), "the owner lock's file");
     let record = state.join(RECORD_NAME);
     let made = std::fs::read(&record).expect("the record the first supervision made");
     assert_eq!(made, b"");
@@ -361,6 +379,62 @@ fn supervise_starts_no_child_behind_a_held_state_directory_or_a_stop_request_ahe
     assert_eq!(std::fs::read(&record).expect("the record"), b"");
     drop(held);
     removed([files, state]);
+}
+
+#[test]
+fn supervise_refuses_a_mappings_record_that_other_users_can_write_ahead_of_its_record_and_its_first_child()
+ {
+    use std::os::unix::fs::MetadataExt;
+    let _locks = locking();
+    let mode = |path: &Path, bits| {
+        let bits = std::fs::Permissions::from_mode(bits);
+        std::fs::set_permissions(path, bits).expect("the entry's mode");
+    };
+    // The line the shell says over each row's directory, which holds the mappings alone: its one read
+    // refuses, for a state directory that others can read or for the host key, and builds no agent.
+    let open = "kestrike-owner: supervise: agent none: state directory\n";
+    for (row, directory, said) in [
+        ("supervise-ruled-0755", 0o755, open),
+        ("supervise-ruled-0700", 0o700, NO_AGENT),
+    ] {
+        let (files, state, config) = lab_host(row, None);
+        let loaded = Config::load(&config).expect("the configuration");
+        let supervised = || {
+            let (stop, mut err) = (AtomicBool::new(true), Vec::new());
+            let word = Supervise {
+                program: Path::new("/nonexistent/kestrike-owner"),
+                stop: &stop,
+                err: &mut err,
+            };
+            let ended = word.run(&config, &loaded);
+            (ended, String::from_utf8(err).expect("lines of text"))
+        };
+        let mappings = state.join("mappings");
+        mode(&state, directory);
+        mode(&mappings, 0o666);
+        let owner = std::fs::metadata(&mappings).expect("the mappings").uid();
+        let refused = format!(
+            "kestrike-owner: supervise: the mappings: Io(Custom {{ kind: InvalidData, error: Unruled \
+             {{ path: \"{}\", owner: {owner}, mode: 0666 }} }})\n",
+            mappings.display()
+        );
+        assert_eq!(supervised(), (1, refused), "{row}");
+        let record = state.join(RECORD_NAME);
+        let made = std::fs::symlink_metadata(&record).map_err(|error| error.kind());
+        assert_eq!(
+            made.err(),
+            Some(io::ErrorKind::NotFound),
+            "{row}: the refusal stands ahead of the supervisor's record"
+        );
+        mode(&mappings, 0o600);
+        assert_eq!(
+            supervised(),
+            (0, said.to_owned()),
+            "{row}: a record of mode 0600 passes to the stop request"
+        );
+        assert_eq!(std::fs::read(&record).expect("the record"), b"", "{row}");
+        removed([files, state]);
+    }
 }
 
 /// The case whose child answers `supervise` through the binary's entry under a file size limit.
@@ -409,11 +483,17 @@ fn tabled() {
         let ended = word.run(&config, &loaded);
         let written = format!("{}.words", program.display());
         let written = std::fs::read_to_string(written).expect("the stub's words");
-        (
-            ended,
-            String::from_utf8(err).expect("a line of text"),
-            written,
-        )
+        // The state directory holds no host key, so the shell's first line is the refused read's, whole and
+        // once, and the case is handed what the word said behind it.
+        let said = String::from_utf8(err).expect("a line of text");
+        let behind = said.strip_prefix(NO_AGENT).map(str::to_owned);
+        let behind =
+            behind.unwrap_or_else(|| panic!("the first line is not the refused read's: {said}"));
+        assert!(
+            !behind.contains(NO_AGENT),
+            "the refused read's line twice: {said}"
+        );
+        (ended, behind, written)
     };
     let held_then_refused = supervised("held-then-refused", "4 2");
     let cycle = supervised("cycle", "9");
@@ -611,4 +691,620 @@ fn unread() {
 fn a_supervisor_whose_standard_error_nobody_reads_says_its_lines_and_ends_on_its_stop_request() {
     let deadline = Duration::from_secs(60);
     child::run_through(alone, UNREAD_CASE, deadline, unread);
+}
+
+/// The case whose child supervises over state directories that `init` provisioned.
+const SEALED_CASE: &str = "supervise_tests::a_supervision_seals_its_host_s_report_where_the_state_directory_s_assignment_verifies_and_none_where_it_does_not";
+
+/// The word over two state directories that `init` provisioned, each with one stub child that ends its
+/// store cycle, in a process that runs this case alone. Over the first the shell's one read passes: the
+/// shell builds its agent under the lab build's gate and says no line of its own, and the report file
+/// holds a seal that the report's reader accepts under the key derived from the directory's host key.
+/// The report's writer is the host that the lab client hands its holder over the same directory, so the
+/// shell's host number is the lab holder's. Over the second, whose host key was replaced behind `init`,
+/// the assignment does not verify: the shell says the refusal's class, supervises its child as over the
+/// first, and no report file stands.
+fn sealed() {
+    let provisioned = |row: &str| {
+        let (files, state, config) = lab_host(row, None);
+        let loaded = Config::load(&config).expect("the configuration");
+        let words = ["init", "--config", config.to_str().expect("a path of text")];
+        let attachment = Some(loaded.attachment.as_str());
+        let (status, _, said) = crate::lab_tests::invoked(&words, attachment);
+        assert_eq!((status, said.as_str()), (Some(0), ""), "init over {row}");
+        (files, state, config, loaded)
+    };
+    let supervised = |files: &Path, config: &Path, loaded: &Config| {
+        let program = stub(files, "cycle", "9");
+        let (stop, mut err) = (AtomicBool::new(false), Vec::new());
+        let word = Supervise {
+            program: &program,
+            stop: &stop,
+            err: &mut err,
+        };
+        let ended = word.run(config, loaded);
+        (ended, String::from_utf8(err).expect("lines of text"))
+    };
+    let ending =
+        "kestrike-owner: supervise: the child ended with status 9, the end of its store cycle";
+    let (files, state, config, loaded) = provisioned("supervise-sealed");
+    let (ended, said) = supervised(&files, &config, &loaded);
+    assert!(ended == 9 && said.starts_with(ending), "{ended}: {said}");
+    let key = std::fs::read(state.join("host.key")).expect("the host key");
+    let key: [u8; 32] = key.try_into().expect("a key's length");
+    let sealed = std::fs::read(state.join(REPORT_NAME)).expect("the report file");
+    let report = Reader::default()
+        .accept(&sealed, |_| Some(ReportKey::derive(&key)))
+        .expect("the report's reader accepts the file");
+    let mappings = Mappings::ruled_at(&state).expect("the mappings");
+    let nvme = mappings.nvme.expect("the mappings' volume");
+    let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let holder = lab_client(&mut lock, &nvme).map(|(_, _, (_, host, _))| host);
+    assert_eq!(holder, Ok(report.writer.host));
+    drop(lock);
+    removed([files, state]);
+    let (files, state, config, loaded) = provisioned("supervise-unsealed");
+    std::fs::write(state.join("host.key"), [0x24; 32]).expect("another host key");
+    let (ended, said) = supervised(&files, &config, &loaded);
+    let refused = "kestrike-owner: supervise: agent none: verification\n";
+    let behind = said.strip_prefix(refused);
+    assert!(
+        ended == 9 && behind.is_some_and(|behind| behind.starts_with(ending)),
+        "{ended}: {said}"
+    );
+    assert!(!state.join(REPORT_NAME).exists(), "a report file");
+    removed([files, state]);
+}
+
+/// A supervision over a state directory whose assignment verifies builds its host agent under the lab
+/// build's gate and seals its host's report, and one over a state directory whose assignment does not
+/// verify builds none and says so ([`sealed`]): the word hands the shell the configuration's attachment as
+/// its instance. A word that named another instance would end the first supervision's read as `instance`
+/// and leave no report file, and a shell whose agent ran under another host number than the lab holder's
+/// would seal a report of another writer.
+#[test]
+fn a_supervision_seals_its_host_s_report_where_the_state_directory_s_assignment_verifies_and_none_where_it_does_not()
+ {
+    let deadline = Duration::from_secs(60);
+    child::run_through(alone, SEALED_CASE, deadline, sealed);
+}
+
+/// The case whose child answers `launch` over the records it writes.
+const LAUNCH_CASE: &str = "supervise_tests::launch_prints_the_answering_image_the_newest_start_and_the_file_it_would_start_each_by_a_digest_or_unread";
+/// The case whose child starts copies of this executable that answer `launch` ahead of and behind the
+/// replacement of the copy's file.
+const REPLACED_CASE: &str = "supervise_tests::launch_reads_the_file_at_its_path_anew_and_keeps_the_digest_the_newest_start_recorded";
+/// The variable that tells a copy of this executable which answers of [`REPLACED_CASE`] are its own: the
+/// round's name, a colon and the configuration's path.
+const ROUND: &str = "KESTRIKE_LAUNCH_ROUND";
+
+/// The SHA-256 of `bytes` as 64 lowercase hexadecimal digits, by the hash crate over bytes the case read or
+/// wrote itself, and by no code of the word.
+fn hex_of(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// What the module's entry answers for `line` while `out` stands in the place of the process's standard
+/// output and a file of `files` in the place of its standard error: the word's status and what it said.
+fn answered_over(out: &std::fs::File, files: &Path, line: &[&str]) -> (Option<u8>, String) {
+    let said = files.join("said");
+    let err = std::fs::File::create(&said).expect("a file");
+    let answer = {
+        let _out = swapped(out.as_fd(), io::stdout().as_fd());
+        let _err = swapped(err.as_fd(), io::stderr().as_fd());
+        invoked(&words(line))
+    };
+    let said = std::fs::read_to_string(&said).expect("lines of text");
+    (answer, said)
+}
+
+/// What the module's entry answers for `line` with a file of `files` in the place of each of the process's
+/// two output streams: the word's status, what it printed and what it said.
+fn answered_into_files(files: &Path, line: &[&str]) -> (Option<u8>, String, String) {
+    let printed = files.join("printed");
+    let out = std::fs::File::create(&printed).expect("a file");
+    let (answer, said) = answered_over(&out, files, line);
+    let printed = std::fs::read_to_string(&printed).expect("lines of text");
+    (answer, printed, said)
+}
+
+/// The names of the entries of `dir`, in their order.
+fn entries(dir: &Path) -> Vec<std::ffi::OsString> {
+    let read = std::fs::read_dir(dir).expect("the directory");
+    let mut names: Vec<_> = read
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    names.sort();
+    names
+}
+
+/// `path` as `launch` prints a path behind `path=`: its bytes in the spelling of `escape_ascii`, which the
+/// case applies itself, so a checkout whose path holds a quote, a backslash or a byte outside ASCII is
+/// expected as the word spells it.
+fn spelled(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+
+    path.as_os_str().as_bytes().escape_ascii().to_string()
+}
+
+/// `launch` over the records the case writes, in a child that reads its own two streams. Each answer is
+/// three lines on standard output and nothing on standard error. The first line states the SHA-256 of this
+/// executable, as the case hashes the file's bytes, and the third the same digest under this executable's
+/// path, the file a supervisor of this program would start. The second line is read from the record, beside
+/// a holder of the supervisor's lock:
+///
+/// - no record: `unread` with the open's error, status 1, and no record is made;
+/// - a record with no `start` line, empty or an `end` alone: `unread`, since no complete start stands in
+///   the part of the record that the word examined, status 1;
+/// - a start of the form before the field: its incarnation and its pid with `unread`, status 1;
+/// - a start with its field: the digest the line states, status 0;
+/// - a start whose field reads `unread`, or holds 63 digits: `unread`, status 1;
+/// - a start of the earlier form whose command line holds the field's text, inside it or as its first
+///   word: `unread`, status 1, where a reader that searched the line for the field would print a digest
+///   that no supervisor read;
+/// - a start with its field whose command line holds the field's text with another digest: the field's
+///   digest, status 0, where a reader that took the line's last such text would print the command line's,
+///   and one that read a line with two such texts as a start with no digest would print `unread`;
+/// - a later start of the earlier form behind a start with a digest: the later start with `unread`, and a
+///   later start with a digest of its own: that digest, where a reader that kept the last digest it read
+///   would print the earlier start's;
+/// - a torn tail, a `start` line with another digest and no line feed, and a part of such a line that a
+///   carriage return and a line feed close: the whole line ahead of it, with its digest, status 0.
+///
+/// A command line of another form ends with status 2 and the usage, and one whose configuration does not
+/// load with status 2 and the word's line, each with nothing printed. On a standard output opened for
+/// reading alone the word ends with status 1 and the line that names the stream. The state directory holds
+/// the mappings and the record as the case wrote it behind every answer: the word writes nothing there.
+fn launched() {
+    one_case_child();
+    let (files, state, config) = lab_host("launch", None);
+    let config = config.to_str().expect("a path of text");
+    let line = ["launch", "--config", config];
+    let own = std::env::current_exe().expect("this executable's path");
+    let image = hex_of(&std::fs::read(&own).expect("this executable's bytes"));
+    let answering = format!("answering executable-sha256={image}\n");
+    let would = format!(
+        "would-start executable-sha256={image} path={}\n",
+        spelled(&own)
+    );
+    let answer = |newest: &str, status: u8| {
+        let printed = format!("{answering}{newest}{would}");
+        (Some(status), printed, String::new())
+    };
+    let held = std::fs::File::open(&state).expect("the state directory");
+    held.lock().expect("the supervisor's lock");
+    let mappings = entries(&state);
+    let absent = io::Error::from_raw_os_error(libc::ENOENT);
+    let unread =
+        format!("newest-start executable-sha256=unread cause=the supervisor's record: {absent}\n");
+    assert_eq!(answered_into_files(&files, &line), answer(&unread, 1));
+    assert_eq!(entries(&state), mappings, "no record is made");
+    let (first, second) = ("ab".repeat(32), "cd".repeat(32));
+    let start = |incarnation: u32, pid: u32, own: &str| {
+        format!("start volume={VOLUME} incarnation={incarnation} at_us=100 pid={pid} {own}\n")
+    };
+    let stated = |digest: &str| format!("started=9 executable-sha256={digest} command=owner run");
+    let end = format!("end volume={VOLUME} incarnation=7 at_us=120 exit=5 label=deposed\n");
+    let newest = |incarnation: u32, pid: u32, digest: Option<&str>| {
+        let digest = digest.map_or_else(
+            || "unread cause=the start's line states no digest".to_owned(),
+            str::to_owned,
+        );
+        format!(
+            "newest-start volume={VOLUME} incarnation={incarnation} pid={pid} \
+             executable-sha256={digest}\n"
+        )
+    };
+    let none = "newest-start executable-sha256=unread cause=no complete start stands in the part of the \
+                record that the word examined\n";
+    let earlier = "started=9 command=owner run";
+    let torn = start(8, 43, &stated(&second));
+    let rows = [
+        ("an empty record", String::new(), none.to_owned(), 1),
+        ("an end alone", end.clone(), none.to_owned(), 1),
+        (
+            "a start of the form before the field",
+            start(7, 41, earlier),
+            newest(7, 41, None),
+            1,
+        ),
+        (
+            "a start with its field",
+            start(7, 41, &stated(&first)),
+            newest(7, 41, Some(&first)),
+            0,
+        ),
+        (
+            "a start whose image was not read",
+            start(7, 41, &stated("unread")),
+            newest(7, 41, None),
+            1,
+        ),
+        (
+            "a field of 63 digits",
+            start(7, 41, &stated(&first[1..])),
+            newest(7, 41, None),
+            1,
+        ),
+        (
+            "the field's text inside the command line",
+            start(
+                7,
+                41,
+                &format!("started=9 command=owner executable-sha256={second} run"),
+            ),
+            newest(7, 41, None),
+            1,
+        ),
+        (
+            "the field's text as the command line's first word",
+            start(
+                7,
+                41,
+                &format!("started=9 command=executable-sha256={second}"),
+            ),
+            newest(7, 41, None),
+            1,
+        ),
+        (
+            "the field with one digest and its text with another inside the command line",
+            start(
+                7,
+                41,
+                &format!(
+                    "started=9 executable-sha256={first} command=owner executable-sha256={second} run"
+                ),
+            ),
+            newest(7, 41, Some(&first)),
+            0,
+        ),
+        (
+            "a later start of the earlier form",
+            [
+                start(7, 41, &stated(&first)),
+                end.clone(),
+                start(8, 43, earlier),
+            ]
+            .concat(),
+            newest(8, 43, None),
+            1,
+        ),
+        (
+            "a later start with a digest of its own",
+            [
+                start(7, 41, &stated(&first)),
+                end.clone(),
+                start(8, 43, &stated(&second)),
+            ]
+            .concat(),
+            newest(8, 43, Some(&second)),
+            0,
+        ),
+        (
+            "a torn tail",
+            [start(7, 41, &stated(&first)), torn.trim_end().to_owned()].concat(),
+            newest(7, 41, Some(&first)),
+            0,
+        ),
+        (
+            "a part of a line that a carriage return closes",
+            [
+                start(7, 41, &stated(&first)),
+                format!("{}\r\n", &torn[..torn.len() - 5]),
+            ]
+            .concat(),
+            newest(7, 41, Some(&first)),
+            0,
+        ),
+    ];
+    let record = state.join(RECORD_NAME);
+    for (row, bytes, read, status) in &rows {
+        std::fs::write(&record, bytes).expect("the record");
+        assert_eq!(
+            answered_into_files(&files, &line),
+            answer(read, *status),
+            "{row}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&record).expect("the record"),
+            *bytes,
+            "{row}"
+        );
+    }
+    let unwritable = std::fs::File::open(config).expect("a descriptor opened for reading alone");
+    let refused = io::Error::from_raw_os_error(libc::EBADF);
+    let said = format!("kestrike-owner: launch: standard output: {refused}\n");
+    assert_eq!(answered_over(&unwritable, &files, &line), (Some(1), said));
+    let usage = "usage: kestrike-owner supervise --config FILE\n       kestrike-owner status --config FILE\n       \
+                 kestrike-owner launch --config FILE\n";
+    for form in [
+        &["launch"][..],
+        &["launch", "--config"],
+        &["launch", "--state", config],
+        &["launch", "--config", config, "more"],
+    ] {
+        let refused = (Some(2), String::new(), usage.to_owned());
+        assert_eq!(answered_into_files(&files, form), refused, "{form:?}");
+    }
+    let unloaded = "kestrike-owner: launch: the configuration is refused: File(Relative)\n";
+    assert_eq!(
+        answered_into_files(&files, &["launch", "--config", "relative.conf"]),
+        (Some(2), String::new(), unloaded.to_owned())
+    );
+    let mut stands = mappings;
+    stands.push(RECORD_NAME.into());
+    stands.sort();
+    assert_eq!(entries(&state), stands, "the mappings and the record alone");
+    drop(held);
+    removed([files, state]);
+}
+
+/// `launch` prints three lines, the answering executable's digest, the newest start of the record with the
+/// digest its line states, and the digest of the file at this executable's path, each a digest or `unread`
+/// with its cause ([`launched`]). At a head whose entry knows no such word the entry answers nothing and the
+/// case fails at its first answer. A word that took a digest from anywhere in a `start` line, kept an
+/// earlier start's digest for a later start, read a part of a line as a line, or printed a digest where the
+/// line states none fails at that row. The child's deadline runs from its start.
+#[test]
+fn launch_prints_the_answering_image_the_newest_start_and_the_file_it_would_start_each_by_a_digest_or_unread()
+ {
+    let deadline = Duration::from_secs(60);
+    child::run_through(alone, LAUNCH_CASE, deadline, launched);
+}
+
+/// Writes `bytes` as a new file at `path` that its user may read, write and execute, and closes it.
+fn executable(path: &Path, bytes: &[u8]) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = std::fs::OpenOptions::new();
+    let file = options.write(true).create_new(true).mode(0o700).open(path);
+    io::Write::write_all(&mut file.expect("a new file"), bytes).expect("the file's bytes");
+}
+
+/// Starts the copy `copy` of this executable on this case, as this child was started, with `round` as the
+/// copy's round, and requires that it ran the round's body and passed.
+fn copied(copy: &Path, round: &str, config: &str) {
+    let ran = {
+        let _alone = crate::lab_tests::spawning();
+        std::process::Command::new(copy)
+            .args(std::env::args_os().skip(1))
+            .env(ROUND, format!("{round}:{config}"))
+            .stdin(std::process::Stdio::null())
+            .output()
+    };
+    let ran = ran.expect("the copy starts");
+    let (out, err) = (
+        String::from_utf8_lossy(&ran.stdout),
+        String::from_utf8_lossy(&ran.stderr),
+    );
+    let passed = ran.status.success() && out.contains(&format!("the round {round} held"));
+    assert!(passed, "{round}: {:?}\n{out}\n{err}", ran.status);
+}
+
+/// The answers of a copy of this executable in the round `round`, over the configuration `config`, whose
+/// record's newest start states the digest of the file the first copy was.
+///
+/// In the round `first` the copy's file is that file. All three lines state its digest, the third under the
+/// copy's path, and the status is 0. The copy then renames a file of other bytes over its own path and
+/// answers again: the kernel now names this process's executable by a path that holds no file, so the
+/// third line reads `unread` under that path and the status is 1, while the first line still states the
+/// digest of the image the process runs and the second the digest the record states. A word that printed
+/// its image's digest for the file at the path, or the path's for its image, fails there.
+///
+/// The round `second` runs in a process started from the replaced file: the first and the third line state
+/// that file's digest and the second line keeps the digest the record states, that of the file without its
+/// last byte, with status 0. A word that printed for the newest start the digest of the file that stands at
+/// the path now fails there.
+fn copy_s_round(round: &str, config: &str) {
+    let files = Path::new(config)
+        .parent()
+        .expect("the configuration's directory");
+    let line = ["launch", "--config", config];
+    let own = std::env::current_exe().expect("this executable's path");
+    let bytes = std::fs::read("/proc/self/exe").expect("this executable's bytes");
+    let image = hex_of(&bytes);
+    let recorded = match round {
+        "first" => image.clone(),
+        _ => hex_of(&bytes[..bytes.len() - 1]),
+    };
+    assert_eq!(round == "first", recorded == image, "{round}");
+    let answering = format!("answering executable-sha256={image}\n");
+    let newest =
+        format!("newest-start volume={VOLUME} incarnation=7 pid=41 executable-sha256={recorded}\n");
+    let would = format!(
+        "would-start executable-sha256={image} path={}\n",
+        spelled(&own)
+    );
+    assert_eq!(
+        answered_into_files(files, &line),
+        (
+            Some(0),
+            format!("{answering}{newest}{would}"),
+            String::new()
+        ),
+        "{round}"
+    );
+    if round == "first" {
+        let other = own.with_extension("other");
+        executable(&other, &[bytes.as_slice(), b"\n"].concat());
+        std::fs::rename(&other, &own).expect("the replacement");
+        let gone = std::env::current_exe().expect("this executable's path");
+        assert_ne!(
+            gone, own,
+            "premise: the kernel names the replaced file otherwise"
+        );
+        let would = format!(
+            "would-start executable-sha256=unread cause=no regular file there could be read path={}\n",
+            spelled(&gone)
+        );
+        assert_eq!(
+            answered_into_files(files, &line),
+            (
+                Some(1),
+                format!("{answering}{newest}{would}"),
+                String::new()
+            ),
+            "behind the replacement"
+        );
+    }
+    child::report(&format!("the round {round} held"));
+}
+
+/// The orchestration of [`REPLACED_CASE`], and in a copy of this executable that copy's round. The child
+/// writes a copy of this executable into the lab host's files and a record whose newest start states that
+/// file's digest, starts the copy for the round `first`, which replaces the copy's file, and then starts
+/// the file that stands at the copy's path for the round `second` ([`copy_s_round`]).
+fn replaced() {
+    one_case_child();
+    if let Some(round) = std::env::var_os(ROUND) {
+        let round = round.into_string().expect("a round of text");
+        let (round, config) = round.split_once(':').expect("a round and a configuration");
+        return copy_s_round(round, config);
+    }
+    let (files, state, config) = lab_host("launch-replaced", None);
+    let config = config.to_str().expect("a path of text");
+    let bytes = std::fs::read("/proc/self/exe").expect("this executable's bytes");
+    let copy = files.join("kestrike-owner");
+    executable(&copy, &bytes);
+    let record = format!(
+        "start volume={VOLUME} incarnation=7 at_us=100 pid=41 started=9 executable-sha256={} \
+         command=owner run\n",
+        hex_of(&bytes)
+    );
+    std::fs::write(state.join(RECORD_NAME), record).expect("the record");
+    copied(&copy, "first", config);
+    let stands = std::fs::read(&copy).expect("the file at the copy's path");
+    assert_eq!(stands, [bytes.as_slice(), b"\n"].concat());
+    copied(&copy, "second", config);
+    removed([files, state]);
+}
+
+/// `launch` reads the file at its executable's path anew at each answer, apart from the image it runs, and
+/// keeps for the newest start the digest that start's line states ([`replaced`]). A file replaced at the
+/// path shows as another digest on the third line of a process started from it, and as `unread` on that
+/// line of a process that still runs the earlier file, while the second line states the recorded digest in
+/// both. The child's deadline runs from its start.
+#[test]
+fn launch_reads_the_file_at_its_path_anew_and_keeps_the_digest_the_newest_start_recorded() {
+    let deadline = Duration::from_secs(120);
+    child::run_through(alone, REPLACED_CASE, deadline, replaced);
+}
+
+/// What `launch` answers for the words `line` behind its name where the lookup of this executable's path
+/// gave `next`: the word's status, what it printed into a file of `files` and what it said.
+fn launched_at(files: &Path, line: &[&str], next: io::Result<PathBuf>) -> (u8, String, String) {
+    let printed = files.join("printed");
+    let out = std::fs::File::create(&printed);
+    let mut said = Vec::new();
+    let status = launch(&words(line), next, out, &mut said);
+    let printed = std::fs::read(&printed).expect("the printed lines");
+    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+    (status, text(printed), text(said))
+}
+
+/// Writes a record of one start whose line states `digest` into the state directory `state`, and returns
+/// the second line `launch` prints for it.
+fn recorded_start(state: &Path, digest: &str) -> String {
+    let record = format!(
+        "start volume={VOLUME} incarnation=7 at_us=100 pid=41 started=9 executable-sha256={digest} \
+         command=owner run\n"
+    );
+    std::fs::write(state.join(RECORD_NAME), record).expect("the record");
+    format!("newest-start volume={VOLUME} incarnation=7 pid=41 executable-sha256={digest}\n")
+}
+
+/// One answer of `launch` states three different digests, each of the thing its line names: the image that
+/// answers, as the case hashes this executable's bytes; the digest the record's newest start states; and
+/// the bytes the case wrote at the path the lookup gave, a readable file that is neither of the two. A word
+/// that printed the answering image's digest for every candidate it could read, or the recorded digest in
+/// the candidate's place, fails at that line.
+#[test]
+fn launch_states_three_different_digests_in_one_answer_each_of_the_thing_its_line_names() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let (files, state, config) = lab_host("launch-three", None);
+    let line = ["--config", config.to_str().expect("a path of text")];
+    let image = hex_of(&std::fs::read("/proc/self/exe").expect("this executable's bytes"));
+    let recorded = "ab".repeat(32);
+    let newest = recorded_start(&state, &recorded);
+    let candidate = files.join("candidate");
+    let bytes = b"the bytes of another program\n";
+    std::fs::write(&candidate, bytes).expect("the candidate");
+    let next = hex_of(bytes);
+    assert!(
+        image != recorded && recorded != next && next != image,
+        "premise: three different digests"
+    );
+    let lines = format!(
+        "answering executable-sha256={image}\n{newest}would-start executable-sha256={next} path={}\n",
+        candidate.as_os_str().as_bytes().escape_ascii()
+    );
+    assert_eq!(
+        launched_at(&files, &line, Ok(candidate)),
+        (0, lines, String::new())
+    );
+    removed([files, state]);
+}
+
+/// The third line of `launch` is one line whatever bytes the path holds, and two different paths print
+/// differently. The path stands behind `path=` in the spelling of `escape_ascii`: a line feed as `\n`, a
+/// carriage return as `\r`, a backslash as `\\` and a byte outside ASCII as `\x` and two hexadecimal
+/// digits, which the case spells by hand for each name. The names are one that holds a line feed and the
+/// text of a line of the word, one that holds a carriage return and a backslash, and two that differ in one
+/// byte outside UTF-8. A word that printed the path as it stands would print four lines for the first,
+/// and for the last two the same path field, under digests that still differ. A directory at the path
+/// reads `unread` with the cause of a path that names no regular file. A lookup that failed with a text
+/// that holds a line feed, a carriage return and the text ` path=` prints its cause on one line, the line
+/// feed and the carriage return each as a space, and no path behind it: the line ends with the cause. A
+/// word that wrote the line feed alone as a space would leave the carriage return in the line.
+#[test]
+fn launch_prints_its_third_line_as_one_line_whatever_bytes_the_path_and_the_cause_hold() {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    let (files, state, config) = lab_host("launch-path", None);
+    let line = ["--config", config.to_str().expect("a path of text")];
+    let image = hex_of(&std::fs::read("/proc/self/exe").expect("this executable's bytes"));
+    let head = format!(
+        "answering executable-sha256={image}\n{}",
+        recorded_start(&state, &"ab".repeat(32))
+    );
+    let directory = files.as_os_str().as_bytes().escape_ascii().to_string();
+    let names: [(&[u8], &str); 4] = [
+        (b"a\nwould-start b", r"a\nwould-start b"),
+        (b"a\rb\\c", r"a\rb\\c"),
+        (b"twin\xfe", r"twin\xfe"),
+        (b"twin\xff", r"twin\xff"),
+    ];
+    for (name, spelled) in names {
+        let candidate = files.join(std::ffi::OsString::from_vec(name.to_vec()));
+        std::fs::write(&candidate, name).expect("the candidate");
+        let third = format!(
+            "would-start executable-sha256={} path={directory}/{spelled}\n",
+            hex_of(name)
+        );
+        assert_eq!(
+            launched_at(&files, &line, Ok(candidate)),
+            (0, format!("{head}{third}"), String::new()),
+            "{spelled}"
+        );
+    }
+    let third = format!(
+        "would-start executable-sha256=unread cause=no regular file there could be read \
+         path={directory}\n"
+    );
+    assert_eq!(
+        launched_at(&files, &line, Ok(files.clone())),
+        (1, format!("{head}{third}"), String::new()),
+        "a directory at the path"
+    );
+    let failed = io::Error::other("a lookup's refusal\nof two lines\rand the text path=/elsewhere");
+    let third = "would-start executable-sha256=unread cause=this executable's path: a lookup's refusal of \
+                 two lines and the text path=/elsewhere\n";
+    assert_eq!(
+        launched_at(&files, &line, Err(failed)),
+        (1, format!("{head}{third}"), String::new()),
+        "a lookup that failed"
+    );
+    removed([files, state]);
 }

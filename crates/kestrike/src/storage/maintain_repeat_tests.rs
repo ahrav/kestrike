@@ -743,6 +743,7 @@ fn a_batch_behind_a_large_shortage_leaves_half_the_suffix_queue_to_finished_fill
         queue_blocks: QUEUE,
         oldest_ns: 1 << 40,
         uncertified: 16,
+        rest_ns: 50_000_000,
     };
     let own = Suffix {
         session,
@@ -795,6 +796,101 @@ fn a_batch_behind_a_large_shortage_leaves_half_the_suffix_queue_to_finished_fill
         first.headroom.done && first.more_work,
         "a stage the queue ends is done with work left, as a call's one eviction is: {first:?}"
     );
+}
+
+fn sealed_beside_a_standing_waiter(waiting: u32) -> (u64, u64) {
+    const ROUNDS: u32 = 200;
+    const ROUND_NS: u64 = 100_000;
+    let layout = wide();
+    let storage = recording(
+        &layout,
+        VolumeWatermarks {
+            low_units: 590,
+            min_free_slots: 1,
+            retired_units: u64::MAX,
+            apart_units: u64::MAX,
+            read_units: 0,
+            spare_rights: 0,
+        },
+    );
+    let buffers = arena_with(4, 9);
+    let mut dev = Device::laid_out(&storage, &buffers, layout);
+    for n in 0..ROUNDS {
+        let fill = filled(&storage, &mut dev, &named(n), &[7; 40]);
+        drop(
+            fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut generous())
+                .unwrap(),
+        );
+        storage
+            .service_fills(ShardIndex(0), TRIES, &mut generous())
+            .unwrap();
+    }
+    let (shard, session) = dev.pair();
+    let limits = SuffixLimits {
+        flush_ns: 2_000_000,
+        queue_blocks: QUEUE,
+        oldest_ns: 1 << 40,
+        uncertified: 16,
+        rest_ns: 10_000_000,
+    };
+    let own = Suffix {
+        session,
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let opened =
+        storage.with_suffix(|log| log.open((Crc32c::detect(), shard), (limits, &layout), own, 0));
+    assert_eq!(opened, Ok(true), "premise: the tenure's suffix log opens");
+    let head = || storage.with_suffix(|log| log.head()).unwrap();
+    let mut first = 0;
+    for round in 0..ROUNDS {
+        storage
+            .platform
+            .ticks(&[Some(1 + u64::from(round) * ROUND_NS)]);
+        let gone = invalidate(&storage, &named(round)).unwrap();
+        assert!(gone.removed.is_some(), "premise: the round has a removal");
+        if round == 0 {
+            let tail = storage.pool().suffix_tail.load(Ordering::Acquire);
+            storage.maintain.window().ahead.made(tail);
+        }
+        if waiting > 0 {
+            dev.volume.hasten_returns(waiting);
+        }
+        assert!(dev.tick_journal(16), "premise: the round writes its block");
+        if round == 0 {
+            first = head();
+        }
+    }
+    (first, head())
+}
+
+#[test]
+fn an_upload_that_waits_for_a_durable_removal_seals_one_block_early_and_leaves_the_rest_to_gather()
+{
+    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
+    use crate::storage::volume_fixture::OfKind;
+    for (kind, waiting, early, sealed) in [
+        (Ebs, 0, 0, Some(9)),
+        (Ebs, 1, 1, Some(10)),
+        (Nvme, 1, 0, Some(9)),
+        (Hdd, 1, 0, None),
+    ] {
+        let _kind = match kind {
+            Ebs => OfKind::hold(|facts| facts.kind = Ebs),
+            Nvme => OfKind::hold(|facts| facts.kind = Nvme),
+            Hdd => OfKind::hold(|facts| facts.kind = Hdd),
+        };
+        let (first, all) = sealed_beside_a_standing_waiter(waiting);
+        assert_eq!(
+            (first, sealed.map(|_| all)),
+            (early, sealed),
+            "{kind}, {waiting} waiting: the blocks sealed in the first of 200 rounds of 100 microseconds and in \
+             all. A block seals 20 rounds behind its first record and the next opens a round later: rounds 20, 41 \
+             and so on to 188, nine blocks. The early one goes in round 0, and nine follow in rounds 21, 42 and so \
+             on to 189. A log that seals its open block for as long as the upload waits seals 200"
+        );
+    }
 }
 
 const WIDE: u8 = 200;
@@ -1078,6 +1174,104 @@ fn a_commit_a_poisoned_shard_refuses_behind_a_passed_over_member_leaves_the_hand
     );
     let domain = storage.domain_report().unwrap();
     assert_eq!(domain.members, oldest.len(), "{domain:?}");
+}
+
+#[test]
+fn members_that_the_log_or_a_busy_shard_refuses_behind_passed_over_ones_go_in_their_order_later() {
+    let marks = VolumeWatermarks {
+        low_units: 4,
+        min_free_slots: 1,
+        retired_units: 3,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
+    };
+    let two_units = crate::storage::IO_UNIT + 1;
+    for (by_the_log, refusals) in [true, false]
+        .into_iter()
+        .flat_map(|by| [0, 1, 3, 5].map(|refusals| (by, refusals)))
+    {
+        let storage = &storage_arena(24, Some(marks), two_units, 1, 0, 40);
+        for pair in 0..4 {
+            publish(storage, key(WIDE + pair), u64::MAX, &vec![0; two_units]);
+            publish(storage, key(100 + pair), u64::MAX, &[0; 1]);
+        }
+        let keys = fill_big(storage);
+        let oldest = oldest_first(storage);
+        let mut reader = storage.register().unwrap();
+        let newest = *keys.last().unwrap();
+        let lease = lookup(&mut reader, &key(newest), RETRIES).unwrap();
+        invalidate(storage, &key(newest)).unwrap();
+        let shard = super::attempt_tests::gate(storage);
+        for refusal in 0..refusals {
+            let guard = (!by_the_log).then(|| shard.try_lock().unwrap());
+            storage.with_suffix(|log| log.hold(by_the_log)).unwrap();
+            let step = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+            storage.with_suffix(|log| log.hold(false)).unwrap();
+            drop(guard);
+            let refused = match by_the_log {
+                true => Commit::History,
+                false => Commit::Contended,
+            };
+            assert_eq!(
+                (step.commit, step.hand_gate),
+                (Some(refused), None),
+                "premise: refusal {refusal} meets a free pool gate: {step:?}"
+            );
+        }
+        let victims: Vec<Option<usize>> = (0..4)
+            .map(|_| {
+                let step = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+                drain(storage);
+                match step.commit {
+                    Some(Commit::Evicted { victim, .. }) => Some(victim.slot_index()),
+                    _ => None,
+                }
+            })
+            .collect();
+        assert_eq!(
+            victims,
+            [1, 3, 5, 7].map(|at| Some(oldest[at])),
+            "{refusals} refusals, by the log: {by_the_log}. The queue begins with four two-unit members, each \
+             with a one-unit member behind it, and one retired unit of an allowance of 3 leaves room for one \
+             unit. Such a refusal can pass at the next step, so the one-unit members go in their order. The \
+             form that puts the hand past a refused member takes one that many places newer first"
+        );
+        drop(lease);
+    }
+}
+
+#[test]
+fn a_refused_candidate_that_a_busy_pool_gate_keeps_the_hand_from_is_the_next_step_s_victim() {
+    let storage: Leaked = Box::leak(Box::new(ready(LOW)));
+    fill_big(storage);
+    let oldest = oldest_first(storage);
+    storage.with_suffix(|log| log.hold(true)).unwrap();
+    REFUSING.set(Some(storage));
+    OBSERVE_COMMIT.set(Some(|_, commit| {
+        if commit.is_some() {
+            hold_pool_gate(REFUSING.take().unwrap());
+        }
+    }));
+    let step = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+    OBSERVE_COMMIT.set(None);
+    release_holder();
+    storage.with_suffix(|log| log.hold(false)).unwrap();
+    assert_eq!(
+        (step.commit, step.hand_gate, hand(storage)),
+        (
+            Some(Commit::History),
+            Some(GateError::Contended),
+            oldest[1] as u32
+        ),
+        "premise: the log refuses the oldest member, and the busy pool gate leaves the hand past it"
+    );
+    let next = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+    assert!(
+        matches!(next.commit, Some(Commit::Evicted { victim, .. }) if victim.slot_index() == oldest[0]),
+        "a step whose hand finds the pool gate busy names the refused member for the next step, which takes it. \
+         The form that names none takes the second oldest: {next:?}"
+    );
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! A GET whose first device read outlasts the owner's retry interval is served with every frame sent once and no retry counted, where the reader's acknowledgements return inside the interval.
 //!
-//! The case runs `Client` and an owner over the simulated link and device, with the fixtures of `net::owner_tests`. The device holds the GET's first read for [`HELD_TURNS`] turns of 100 µs: longer than the owner's retry interval, far below the 100 ms after which the owner answers a resent GET of a request that waits on its read, and returned between the reader's first resend of the GET and its second, so no resent GET arrives behind START and stages it again. The reader polls again [`UNREAD_TURNS`] turns behind the read's return, so its acknowledgements reach the owner behind the owner's next tick and inside one retry interval of the frames they acknowledge. The link loses, delays and repeats nothing.
+//! The case runs `Client` and an owner over the simulated link and device, with the fixtures of `net::owner_tests`. The device holds the GET's first read for [`HELD_TURNS`] turns of 100 µs: longer than the owner's retry interval, far below the 100 ms after which the owner answers a resent GET of a request that waits on its read, and returned between the reader's first resend of the GET and its second, so no resent GET arrives behind the first fragment and stages it again. The reader polls again [`UNREAD_TURNS`] turns behind the read's return, so its acknowledgements reach the owner behind the owner's next tick and inside one retry interval of the frames they acknowledge. The link loses, delays and repeats nothing.
 
 use crate::storage::EngineBudget;
 use crate::storage::owner_fixture::{arena, storage};
@@ -138,9 +138,9 @@ fn a_chunk_whose_read_outlasts_the_retry_interval_is_sent_once_and_counts_no_ret
             outcome: Some(Outcome::Complete),
             exact: true,
             resent_gets: (1, 1),
-            sent: FRAGMENTS + 2,
+            sent: FRAGMENTS,
             retries: 0,
         },
-        "a chunk whose read took {held_us} us under a retry interval of {retry_us} us goes out once: the owner sends START, {FRAGMENTS} fragments and COMPLETE, and counts no retry"
+        "a chunk whose read took {held_us} us under a retry interval of {retry_us} us goes out once: the owner sends {FRAGMENTS} fragments and counts no retry"
     );
 }

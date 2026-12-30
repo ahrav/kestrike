@@ -9,7 +9,7 @@
 //! observations are read into a value, the fixtures are dropped, and only then are they checked.
 
 use super::fetch::{FetchConfig, Outcome, Releases};
-use super::fetch_tests::{Fetcher, SESSION, datagram, last_sent, lease_of, start_for};
+use super::fetch_tests::{Fetcher, SESSION, datagram, hit_for, last_sent, lease_of};
 use super::frame::{Header, Kind, Status, parse};
 use super::requests::RequestTable;
 use crate::storage::{Crc32c, EngineBudget};
@@ -61,11 +61,11 @@ impl Cause {
 /// How far the request got before its cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Exposure {
-    /// START and DATA 0 arrived, the application took fragment 0 and dropped its lease.
+    /// DATA 0 arrived; the application took fragment 0 and dropped its lease.
     TakenAndReleased,
-    /// START and DATA 0 arrived, the application took fragment 0 and holds its lease past the end.
+    /// DATA 0 arrived; the application holds the lease for fragment 0.
     TakenAndHeld,
-    /// START and DATA 0 arrived and the application took nothing.
+    /// DATA 0 arrived; fragment 0 awaits an application take.
     Untaken,
     /// The owner sent nothing.
     Silent,
@@ -116,14 +116,13 @@ fn end(cause: Cause, exposure: Exposure) -> Seen {
     let mut wanted = None;
     let mut held = None;
     if exposure != Exposure::Silent {
-        let start = start_for(&get, TOTAL);
-        client.start(SESSION, &start, 0);
+        let hit = hit_for(&get, TOTAL);
         let body = vec![0xD0u8; FRAGMENT];
         let data = Header {
             kind: Kind::Data,
             index: 0,
             offset: 0,
-            ..start
+            ..hit
         };
         let bytes = datagram(crc, data, SESSION.epoch, 1, [&body, &[]]);
         let header = parse(crc, &bytes, false)
@@ -211,8 +210,7 @@ const CAUSES: [(Cause, Outcome); 10] = [
 ];
 
 /// The premises every run shares: the request's first frame was its GET and the request was live before its
-/// cause. A run that exhausts its retries ended inside the retry loop after the one retry its budget holds:
-/// of the GET when the owner was silent, and of the ACK once a START had arrived.
+/// cause. A run that exhausts its retries ended inside the retry loop after the one retry its budget holds.
 fn premises(cause: Cause, exposure: Exposure, seen: &Seen) {
     assert_eq!(
         seen.first,

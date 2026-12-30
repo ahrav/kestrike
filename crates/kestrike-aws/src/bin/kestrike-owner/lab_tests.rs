@@ -17,7 +17,7 @@ use std::fs::{DirBuilder, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::num::NonZeroU32;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::Ordering;
@@ -29,21 +29,29 @@ use kestrike::bind::{
     DeviceKind, Eni, EniBinding, Host, Mappings, MappingsError, Metadata, NetState, NvmeBinding,
     OwnerLock, WcManifest, WcModule,
 };
+use kestrike::failover::acts::Act;
 use kestrike::failover::admission::{AdmissionError, admit};
 use kestrike::failover::assignment::{self, AssignmentError, AuthenticatedAssignment};
 use kestrike::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use kestrike::failover::bounds::Bounds;
-use kestrike::failover::reconcile::StandbyGate;
-use kestrike::failover::records::{Reach, VolumeId};
+use kestrike::failover::loss::{Cause, Phase, Receipt, Request};
+use kestrike::failover::reconcile::{Noted, ReconcileError, StandbyGate, Touched, Written};
+use kestrike::failover::records::{
+    Ancestry, CreationSource, Host as OwnerHost, Layout, Lineage, Namespace, Reach, ShardRecord,
+    VolumeId, VolumeRecord, VolumeState,
+};
 use kestrike::failover::single_reach::SingleReachCheck;
 use kestrike::host::config::{Client, Config, RESERVATION_COMMANDS};
 use kestrike::host::duties::Periods;
 use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::{LabListing, LabStop, lab_client, lab_clock};
 use kestrike::host::{HostGate, LabQualification};
+use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::portable::{ClockScale, Trust};
+use kestrike::storage::store::{Key, StoreError, Version};
 use kestrike::storage::{OpenReason, ReservationLimits};
 
+use super::lab::acts::{Asked, UNKNOWN, UNWRITTEN};
 use super::lab::{DONE, FAILED, Lab, REFUSED, format_set, pair};
 
 /// The host key the stored assignment's tag verifies under.
@@ -152,6 +160,7 @@ fn configured(attachment: &str) -> Config {
         engine_bytes: 1 << 28,
         volume_iops: None,
         volume_bytes_per_sec: None,
+        owners: 1,
         attachment: InstanceId::new(attachment).expect("an instance ID"),
     }
 }
@@ -281,6 +290,7 @@ enum Recorded {
     Nothing,
     /// A record with this controller.
     Controller(NvmeBinding),
+    Writable(NvmeBinding),
     /// A record with a network interface and no controller.
     Interface,
 }
@@ -640,6 +650,7 @@ fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_s
             format!("mappings: {:?}", MappingsError::Io(absent)),
         ),
         ("moved", Recorded::Controller(moved), ebs(), another()),
+        ("writable", Recorded::Writable(ebs()), ebs(), None),
         // The directory records a controller of local storage at the shared mapping's own address, and then
         // a network interface with no controller: a comparison of the address alone, or one that passes
         // over a record with no controller, admits these.
@@ -651,9 +662,25 @@ fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_s
         let mut lock = OwnerLock::acquire(&state).expect("the state directory's owner lock");
         match &recorded {
             Recorded::Nothing => {}
-            Recorded::Controller(recorded) => record(&state, Some(recorded)),
+            Recorded::Controller(recorded) | Recorded::Writable(recorded) => {
+                record(&state, Some(recorded));
+            }
             Recorded::Interface => record(&state, None),
         }
+        let refusal = match &recorded {
+            Recorded::Writable(_) => {
+                let entry = state.join("mappings");
+                let bits = std::fs::Permissions::from_mode(0o666);
+                std::fs::set_permissions(&entry, bits).expect("the record's mode");
+                let owner = std::fs::metadata(&entry).expect("the record").uid();
+                Some(format!(
+                    "mappings: Io(Custom {{ kind: InvalidData, error: Unruled {{ path: \"{}\", owner: \
+                     {owner}, mode: 0666 }} }})",
+                    entry.display()
+                ))
+            }
+            _ => refusal,
+        };
         let store = state.join(kestrike::soak::STORE_DIR);
         let watermark = store.join("watermark");
         // The view the call returns reads the directory's record while the client lives: a lane thread of a
@@ -1000,7 +1027,7 @@ impl Metadata for Reader {
 
 /// The status and the text of the two streams of one invocation with `words`, on a host whose instance reads
 /// as `instance`, in the boot its mappings were written in.
-fn invoked(words: &[&str], instance: Option<&str>) -> (Option<u8>, String, String) {
+pub(crate) fn invoked(words: &[&str], instance: Option<&str>) -> (Option<u8>, String, String) {
     invoked_in(words, instance.map(|instance| (instance, BOOT)))
 }
 
@@ -1265,7 +1292,7 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
 /// words in another form than the usage's exits 2
 /// with the usage. Each leaves both directories as they stood, with no lock file. An invocation whose first
 /// word is neither word, `run` among them, prints nothing here and is left to the binary's entry, which
-/// answers `run`, `supervise` and `status` through their own modules and `format-set` through the lab module's
+/// answers `run`, `supervise`, `status` and `launch` through their own modules and `format-set` through the lab module's
 /// `format_set`, and refuses every other.
 #[test]
 fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
@@ -1324,7 +1351,7 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     // it does not: `init` could stage no file under it, and `reset` empties nothing for such a configuration.
     let named: &dyn Fn(&Path) -> PathBuf = &|state| state.join("k".repeat(252));
     let rows = [
-        ("staged", Some(staged), "staging name"),
+        ("staged", Some(staged), "ends in \".tmp\" or \".displaced\""),
         (
             "entry",
             Some(entry),
@@ -1686,6 +1713,358 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
     for dir in [files, state, other_files, other_state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
+}
+
+const SERVED: &str = "vol-0123456789abcdef0";
+const MADE: &str = "vol-0a";
+const STRAY: &str = "vol-0b";
+const OTHERS: &str = "vol-0c";
+
+fn volume(name: &str) -> VolumeId {
+    VolumeId::new(name).expect("a volume ID")
+}
+
+fn shard(number: u32) -> Shard {
+    Shard::new(number).expect("a shard")
+}
+
+fn seed_records(state: &Path) {
+    let mut lock = OwnerLock::acquire(state).expect("the owner lock");
+    let opened = lab_client(&mut lock, &mapping(DeviceKind::Ebs, 0x8061));
+    let (_, mut client, (own, host, namespace)) = opened.expect("the store's client");
+    let generation = |number| ShardGeneration::new(number).expect("a generation");
+    let layout = Layout {
+        units: 1 << 18,
+        slots: 2,
+        slot_units: 8,
+        entries: 64,
+    };
+    let record = |name: &str, state: VolumeState, named: u32| VolumeRecord {
+        volume: volume(name),
+        state,
+        source: CreationSource::Provisioned,
+        lineage: Lineage::None,
+        modification: None,
+        layout,
+        next: 0,
+        forced: false,
+        fence: 0,
+        pairs: Vec::new(),
+        events: Vec::new(),
+        shard: Some(shard(named)),
+    };
+    for held in [
+        record(SERVED, VolumeState::Active, 1),
+        record(MADE, VolumeState::Provisioning, 1),
+        record(STRAY, VolumeState::Active, 1),
+        record(OTHERS, VolumeState::Active, 2),
+    ] {
+        let key = Key::Volume(held.volume);
+        client.create(key, held).expect("a volume record");
+    }
+    let owned = shard_record((own, generation(3)), host, namespace);
+    client.create_shard(owned).expect("the shard record");
+    let receipt = Receipt {
+        request: Request {
+            namespace,
+            shard: own,
+            generation: generation(4),
+        },
+        layout,
+        attempt: 1,
+        phase: Phase::Created(volume(MADE)),
+        held: false,
+        released: false,
+        fence: None,
+        judged: None,
+        cause: Cause::Loss,
+    };
+    let key = Key::Replacement(own);
+    client.create(key, receipt).expect("the receipt");
+}
+
+fn shard_record(
+    (shard, generation): (Shard, ShardGeneration),
+    owner: OwnerHost,
+    namespace: Namespace,
+) -> ShardRecord {
+    ShardRecord {
+        shard,
+        generation,
+        active: volume(SERVED),
+        owner,
+        attempts: 0,
+        spare: None,
+        checkpoint: None,
+        cut: 0,
+        pages: std::num::NonZeroU16::MIN,
+        page_cap: NonZeroU32::new(4096).expect("a page cap"),
+        namespace,
+        ancestry: Ancestry::default(),
+        standby: None,
+        reach: Reach::Shared,
+        label: None,
+        binding: None,
+    }
+}
+
+#[test]
+fn an_act_word_refuses_every_other_command_line_and_a_configuration_with_status_2() {
+    let _locks = locking();
+    let (files, state, config) = lab_host("act-words", None);
+    let config = config.to_str().expect("a path of text");
+    let before = snapshot([&files, &state]);
+    let usage = "kestrike-owner: usage: kestrike-owner retire --config FILE --shard ID --volume ID\n       kestrike-owner abandon --config FILE --shard ID --volume ID --others N\n";
+    let lines: [&[&str]; 23] = [
+        &["retire"],
+        &["abandon"],
+        &["retire", "--config", config],
+        &["retire", "--config", config, "--shard", "1"],
+        &["retire", "--config", config, "--shard", "1", "--volume"],
+        &[
+            "retire", "--state", config, "--shard", "1", "--volume", MADE,
+        ],
+        &[
+            "retire", "--config", config, "--volume", "1", "--volume", MADE,
+        ],
+        &[
+            "retire", "--shard", "1", "--config", config, "--volume", MADE,
+        ],
+        &[
+            "retire", "--config", config, "--shard", "1", "--others", "0",
+        ],
+        &[
+            "retire", "--config", config, "--shard", "0", "--volume", MADE,
+        ],
+        &[
+            "retire", "--config", config, "--shard", "01", "--volume", MADE,
+        ],
+        &[
+            "retire", "--config", config, "--shard", "+1", "--volume", MADE,
+        ],
+        &[
+            "retire",
+            "--config",
+            config,
+            "--shard",
+            "4294967296",
+            "--volume",
+            MADE,
+        ],
+        &[
+            "retire", "--config", config, "--shard", "1", "--volume", "0a",
+        ],
+        &[
+            "retire", "--config", config, "--shard", "1", "--volume", MADE, "again",
+        ],
+        &["abandon", "--config", config, "--shard", "1"],
+        &[
+            "abandon", "--config", config, "--shard", "1", "--volume", MADE,
+        ],
+        &[
+            "abandon", "--config", config, "--shard", "1", "--others", "0",
+        ],
+        &[
+            "abandon", "--config", config, "--shard", "1", "--others", "0", "--volume", MADE,
+        ],
+        &[
+            "abandon", "--config", config, "--shard", "1", "--volume", "0a", "--others", "0",
+        ],
+        &[
+            "abandon", "--config", config, "--shard", "1", "--volume", MADE, "--others", "-1",
+        ],
+        &[
+            "abandon", "--config", config, "--shard", "1", "--volume", MADE, "--others", "+1",
+        ],
+        &[
+            "abandon", "--config", config, "--shard", "1", "--volume", MADE, "--others", "one",
+        ],
+    ];
+    for line in lines {
+        let refused = (Some(REFUSED), String::new(), usage.to_owned());
+        assert_eq!(invoked(line, Some(INSTANCE)), refused, "{line:?}");
+    }
+    let absent = files.join("absent.conf");
+    let absent = absent.to_str().expect("a path of text");
+    for (word, count) in [("retire", &[][..]), ("abandon", &["--others", "0"])] {
+        let line = [word, "--config", absent, "--shard", "1", "--volume", MADE];
+        let (status, out, err) = invoked(&[&line, count].concat(), Some(INSTANCE));
+        let opening = format!("kestrike-owner: {word}: the configuration is refused: ");
+        assert_eq!((status, out.as_str()), (Some(REFUSED), ""), "{err}");
+        assert!(err.starts_with(&opening), "{err}");
+    }
+    assert_eq!(snapshot([&files, &state]), before);
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+#[test]
+fn the_act_words_run_over_the_state_directory_s_store_and_report_its_versions() {
+    let _locks = locking();
+    let (files, state, config) = lab_host("acts", None);
+    let config = config.to_str().expect("a path of text");
+    let retire = |shard, volume| {
+        let line = [
+            "retire", "--config", config, "--shard", shard, "--volume", volume,
+        ];
+        invoked(&line, Some(INSTANCE))
+    };
+    let abandon = |volume, others| {
+        let line = [
+            "abandon", "--config", config, "--shard", "1", "--volume", volume, "--others", others,
+        ];
+        invoked(&line, Some(INSTANCE))
+    };
+    let failed = |line: &str| {
+        let line = format!("kestrike-owner: {line}\n");
+        (Some(FAILED), String::new(), line)
+    };
+    let done = |line: &str| (Some(DONE), format!("{line}\n"), String::new());
+    let store = state.join(kestrike::soak::STORE_DIR);
+    for (status, _, err) in [retire("1", STRAY), abandon(MADE, "0")] {
+        assert_eq!(status, Some(FAILED));
+        assert!(err.contains(": the assignment: "), "{err}");
+        assert!(!store.exists(), "an unverified assignment opens no store");
+    }
+    let (status, ..) = invoked(&["init", "--config", config], Some(INSTANCE));
+    assert_eq!(status, Some(DONE));
+    seed_records(&state);
+    let held = OwnerLock::acquire(&state).expect("the owner lock");
+    let before = snapshot([&store, &state]);
+    let locked = "refused: the state directory's lock is held";
+    assert_eq!(retire("1", STRAY), failed(&format!("retire: {locked}")));
+    assert_eq!(abandon(MADE, "0"), failed(&format!("abandon: {locked}")));
+    assert_eq!(snapshot([&store, &state]), before);
+    drop(held);
+    let unwritten = "volume record read at 1, not written; shard record read at 1, not written";
+    let rows = [
+        ("1", SERVED, format!("refused Named: {unwritten}")),
+        ("1", OTHERS, format!("refused ForeignVolume: {unwritten}")),
+        (
+            "2",
+            STRAY,
+            "failed Store(Absent): volume record read at 1, not written; shard record not read"
+                .to_owned(),
+        ),
+    ];
+    for (shard, volume, end) in rows {
+        assert_eq!(retire(shard, volume), failed(&format!("retire: {end}")));
+    }
+    let retired = "volume record read at 1, written at 2; shard record read at 1, written at 2";
+    assert_eq!(
+        retire("1", STRAY),
+        done(&format!("retire: committed: {retired}"))
+    );
+    let again = "volume record read at 2, already retired; shard record read at 2, written at 3";
+    assert_eq!(
+        retire("1", STRAY),
+        done(&format!("retire: committed: {again}"))
+    );
+    let unread = "volume record not read; shard record not read";
+    let other = format!("{unread}; receipt read at 1, not written; attempt 1 recorded {MADE}");
+    assert_eq!(
+        abandon(STRAY, "1"),
+        failed(&format!("abandon: refused Stale: {other}"))
+    );
+    let moved = "volume record read at 1, written at 2; shard record read at 3, written at 4; receipt read at 1, written at 2";
+    let opened = format!("attempt 1 recorded {MADE}; attempt 2 opened held");
+    assert_eq!(
+        abandon(MADE, "1"),
+        done(&format!("abandon: committed: {moved}; {opened}"))
+    );
+    let held = format!("{unread}; receipt read at 2, not written; attempt 2 recorded no volume");
+    assert_eq!(
+        abandon(MADE, "0"),
+        failed(&format!("abandon: refused Held: {held}"))
+    );
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+#[test]
+fn an_act_s_report_gives_an_open_outcome_and_a_refused_line_statuses_of_their_own() {
+    let host = Host::system();
+    let mut full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("the full device");
+    let (reader, mut gone) = io::pipe().expect("a pipe");
+    drop(reader);
+    let at = |number| Version::new(number).expect("a version");
+    let touched = |read, written| {
+        let read = at(read);
+        Some(Touched { read, written })
+    };
+    let settled = |end, written| Act {
+        noted: Noted {
+            volume: touched(1, Written::At(at(2))),
+            shard: touched(7, written),
+            ..Noted::default()
+        },
+        found: None,
+        left: None,
+        end,
+    };
+    let lost = Err(ReconcileError::Store(StoreError::Unknown));
+    let open = settled(lost, Written::Unknown);
+    let committed = settled(Ok(()), Written::At(at(8)));
+    let reported = |out: &mut dyn Write, asked, act: &Act| {
+        let mut err = Vec::new();
+        let mut lab = Lab {
+            host: &host,
+            identity: &|| None,
+            metadata: &Reader(None),
+            out,
+            err: &mut err,
+        };
+        let status = lab.reported("retire", asked, act);
+        (status, String::from_utf8(err).expect("text"))
+    };
+    let mut out = Vec::new();
+    let told = "kestrike-owner: retire: unknown Store(Unknown), sent once: volume record read at 1, written at 2; shard record read at 7, its write unknown\n";
+    assert_eq!(
+        reported(&mut out, Asked::Retire, &open),
+        (UNKNOWN, told.to_owned())
+    );
+    let page = Act {
+        noted: Noted {
+            page: touched(5, Written::Unknown),
+            receipt: touched(1, Written::No),
+            ..committed.noted
+        },
+        ..open
+    };
+    let told = "kestrike-owner: retire: unknown Store(Unknown), sent once: volume record read at 1, written at 2; shard record read at 7, written at 8; page 0 read at 5, its write unknown; receipt read at 1, not written\n";
+    assert_eq!(
+        reported(&mut out, Asked::Abandon(1), &page),
+        (UNKNOWN, told.to_owned())
+    );
+    assert_eq!(out, b"");
+    let retired = Act {
+        noted: Noted {
+            volume: touched(2, Written::No),
+            shard: touched(7, Written::No),
+            ..Noted::default()
+        },
+        ..committed.clone()
+    };
+    let told = "retire: already retired: volume record read at 2, already retired; shard record read at 7, not written\n";
+    assert_eq!(
+        reported(&mut out, Asked::Retire, &retired),
+        (DONE, String::new())
+    );
+    assert_eq!(out, told.as_bytes());
+    for refusing in [&mut full as &mut dyn Write, &mut gone] {
+        let (status, err) = reported(refusing, Asked::Retire, &committed);
+        assert_eq!(status, UNWRITTEN);
+        let opening = "kestrike-owner: retire: standard output refused the line: ";
+        assert!(err.starts_with(opening), "{err}");
+        assert!(err.ends_with("written at 8\n"), "{err}");
+    }
+    let taken = crate::run::ENDS.map(|(_, status, _)| status);
+    assert!(!taken.contains(&UNKNOWN));
 }
 
 /// Whether `text` is 64 lowercase hexadecimal digits, the form of a patch set's digest.

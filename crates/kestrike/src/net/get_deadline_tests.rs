@@ -488,8 +488,12 @@ fn a_read_is_judged_by_its_get_s_caps_where_they_lie_below_its_bound() {
 }
 
 fn sent(core: &mut Core<Chunk>, now_us: u64) -> Vec<(u16, Kind, u32)> {
+    batch(core, now_us, 128)
+}
+
+fn batch(core: &mut Core<Chunk>, now_us: u64, most: usize) -> Vec<(u16, Kind, u32)> {
     let mut frames = Vec::new();
-    core.poll(now_us, 128, |out| {
+    core.poll(now_us, most, |out| {
         frames.extend(out.map(|frame| (frame.peer.0, frame.header.kind, frame.header.index)));
         frames.len()
     });
@@ -527,8 +531,8 @@ fn a_get_of_one_fragment_is_admitted_and_sent_ahead_of_longer_reads_that_pass_it
             first.len(),
             first.iter().filter(|frame| frame.0 == 0).count()
         ),
-        (19, 19),
-        "four STARTs and 15 granted fragments are 127,326 of the bucket's 131,072 bytes"
+        (15, 15),
+        "15 granted fragments are 126,390 of the bucket's 131,072 bytes, and a 16th makes 134,816"
     );
     let manifest = Manifest {
         allocation: 7,
@@ -541,8 +545,185 @@ fn a_get_of_one_fragment_is_admitted_and_sent_ahead_of_longer_reads_that_pass_it
     core.read_done(small, ReadEnd::Complete(manifest), AT);
     assert_eq!(
         sent(&mut core, AT),
-        [(1, Kind::Start, 0), (1, Kind::Data, 0)],
-        "the short read's frames leave in the poll its read ends, ahead of the 16th fragment"
+        [(1, Kind::Data, 0)],
+        "the short read's frame leaves in the poll its read ends, ahead of the 16th fragment"
+    );
+    core.check_indexes();
+}
+
+/// The floor replenishes 67,500 bytes in 135 microseconds, enough for eight full frames (67,408 bytes).
+#[test]
+fn a_get_of_one_fragment_leads_the_batch_behind_its_read_where_the_shaper_admits_every_batch() {
+    let mut core = floor_core_of(256);
+    let longer: Vec<RequestId> = (0..GETS as u16)
+        .map(|slot| {
+            let (id, _, fits) = asked(&mut core, (0, slot), (OBJECT as u64, 100));
+            assert!(fits, "128 reads' 33,434,368 bytes leave in 66.9 ms");
+            id
+        })
+        .collect();
+    let (small, _, fits) = asked(&mut core, (1, 0), (1_000, 1));
+    assert!(
+        fits,
+        "1,234 bytes behind one frame of 8,426 are 9,660 of the 500,000 that 1 ms carries"
+    );
+    let object = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: OBJECT as u32,
+    };
+    for id in &longer[..16] {
+        core.read_started(*id);
+        let bytes = serve_bytes(OBJECT).into();
+        assert!(core.chunk(*id, object, 0..OBJECT as u64, bytes, &[], AT));
+    }
+    let first = batch(&mut core, AT, 8);
+    assert_eq!(
+        (
+            first.len(),
+            first.iter().filter(|frame| frame.0 == 0).count()
+        ),
+        (8, 8),
+        "eight fragments are 67,408 of the bucket's 131,072 bytes"
+    );
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 1_000,
+    };
+    core.read_started(small);
+    let bytes = serve_bytes(1_000).into();
+    assert!(core.chunk(small, manifest, 0..1_000, bytes, &[], AT));
+    core.read_done(small, ReadEnd::Complete(manifest), AT);
+    let mut second = vec![(1, Kind::Data, 0)];
+    second.extend((0..4).chain(0..3).map(|index| (0, Kind::Data, index)));
+    assert_eq!(
+        batch(&mut core, AT + 135, 8),
+        second,
+        "the short read's frame leads the batch, the third longer read's four follow, and the fourth's take the last three places"
+    );
+    core.check_indexes();
+}
+
+/// Each 200-microsecond interval replenishes 100,000 bytes, more than any of the first five batches spends. The final 127,624-byte batch therefore starts with the full 131,072-byte budget.
+#[test]
+fn eight_short_reads_frames_stand_behind_each_frame_of_a_longer_read_to_the_batch_s_end() {
+    let mut core = floor_core_of(256);
+    let object = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: OBJECT as u32,
+    };
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 1_000,
+    };
+    for slot in 0..36 {
+        let (id, _, fits) = asked(&mut core, (0, slot), (OBJECT as u64, 100));
+        assert!(fits, "36 reads' 9,403,416 bytes leave in 18.8 ms");
+        core.read_started(id);
+        let bytes = serve_bytes(OBJECT).into();
+        assert!(core.chunk(id, object, 0..OBJECT as u64, bytes, &[], AT));
+    }
+    for slot in 0..72 {
+        let (id, _, fits) = asked(&mut core, (1, slot), (1_000, 2));
+        assert!(
+            fits,
+            "72 frames of 1,234 bytes behind nine of 8,426 are 164,682 of the 1,000,000 that 2 ms carry"
+        );
+        core.read_started(id);
+        let bytes = serve_bytes(1_000).into();
+        assert!(core.chunk(id, manifest, 0..1_000, bytes, &[], AT));
+        core.read_done(id, ReadEnd::Complete(manifest), AT);
+    }
+    let peers = |frames: Vec<(u16, Kind, u32)>| -> Vec<u16> {
+        frames.iter().map(|frame| frame.0).collect()
+    };
+    let (short, longer) = (|count: usize| vec![1u16; count], vec![0u16]);
+    let batches = [
+        [longer.clone(), short(8), longer.clone(), short(6)].concat(),
+        [short(2), longer.clone(), short(8), longer.clone(), short(4)].concat(),
+        [short(4), longer.clone(), short(8), longer.clone(), short(2)].concat(),
+        [short(6), longer.clone(), short(8), longer.clone()].concat(),
+        [short(8), longer.clone(), short(7)].concat(),
+        [short(1), vec![0; 15]].concat(),
+    ];
+    for (poll, expected) in batches.iter().enumerate() {
+        assert_eq!(
+            &peers(batch(&mut core, AT + 200 * poll as u64, 16)),
+            expected,
+            "batch {poll}: one frame of a longer read, then eight short reads' fragments, to the batch's sixteenth frame"
+        );
+    }
+    core.check_indexes();
+}
+
+/// The first batch leaves 4,682 bytes in the bucket, and each 10-microsecond interval replenishes 5,000. Eight 1,234-byte frames and one 8,426-byte frame are 18,298 bytes, 36.6 microseconds at the floor.
+#[test]
+fn every_short_get_admitted_behind_longer_reads_leaves_inside_its_millisecond() {
+    let mut core = floor_core_of(256);
+    let object = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: OBJECT as u32,
+    };
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 1_000,
+    };
+    for slot in 0..36 {
+        let (id, _, fits) = asked(&mut core, (0, slot), (OBJECT as u64, 100));
+        assert!(fits, "36 reads' 9,403,416 bytes leave in 18.8 ms");
+        core.read_started(id);
+        let bytes = serve_bytes(OBJECT).into();
+        assert!(core.chunk(id, object, 0..OBJECT as u64, bytes, &[], AT));
+    }
+    assert_eq!(
+        batch(&mut core, AT, 16).len(),
+        15,
+        "15 fragments are 126,390 of the bucket's 131,072 bytes"
+    );
+    let mut admitted = 0;
+    for slot in 0..250 {
+        let (id, _, fits) = asked(&mut core, (1, slot), (1_000, 1));
+        if fits {
+            admitted += 1;
+            core.read_started(id);
+            let bytes = serve_bytes(1_000).into();
+            assert!(core.chunk(id, manifest, 0..1_000, bytes, &[], AT));
+            core.read_done(id, ReadEnd::Complete(manifest), AT);
+        }
+    }
+    let mut left: Vec<(u64, u16)> = Vec::new();
+    for poll in 1..=150 {
+        let at = STEP_US * poll;
+        let frames = batch(&mut core, AT + at, 16);
+        let data = frames.iter().filter(|frame| frame.1 == Kind::Data);
+        left.extend(data.map(|frame| (at, frame.0)));
+    }
+    let last = (left.iter().rposition(|frame| frame.1 == 1)).expect("a short read sent its frame");
+    let short: Vec<u64> = (left.iter().filter(|frame| frame.1 == 1))
+        .map(|frame| frame.0)
+        .collect();
+    let late = short.iter().filter(|at| **at > 1_000).count();
+    assert_eq!(
+        (short.len(), late),
+        (admitted, 0),
+        "each admitted short GET's fragment leaves inside its millisecond; the last left at {:?}",
+        short.last()
+    );
+    assert_eq!(
+        (admitted, core.report().refused_deadline),
+        (216, 34),
+        "the 216th's 266,544 bytes of short frames stand behind 27 longer frames' 227,502, 494,046 of the 500,000 that 1 ms carries; the 217th's 267,778 behind 28 frames' 235,928 pass it"
+    );
+    let runs = left[..=last].split(|frame| frame.1 == 0);
+    assert_eq!(
+        (runs.clone().count() - 1, runs.map(<[_]>::len).max()),
+        (26, Some(8)),
+        "a longer read's frame left behind each eight of the 216 short reads' frames but the last eight"
     );
     core.check_indexes();
 }
@@ -597,7 +778,7 @@ fn a_longer_get_is_asked_against_every_unsent_byte_and_a_short_one_against_the_s
     );
     assert!(
         asked(&mut core, (1, 2), (fragment, 2)).2,
-        "a 51st short read stands behind 421,300 bytes and one longer frame: 438,152 with its own"
+        "a 51st short read stands behind 421,300 bytes and seven longer frames: 488,708 with its own"
     );
     assert!(
         !asked(&mut core, (1, 3), (2 * fragment, 2)).2,
@@ -630,10 +811,13 @@ fn a_bound_of_two_fragments_whose_manifest_counts_one_enters_the_short_sum_at_it
         .map(|slot| asked(&mut core, (0, slot), (fragment, 1)).2)
         .collect();
     assert!(
-        fits[..57].iter().all(|fits| *fits),
-        "the 57th stands behind the bound read's frame, 56 short frames and one longer frame: 497,134 with its own"
+        fits[..51].iter().all(|fits| *fits),
+        "the 51st stands behind the bound read's frame, 50 short frames and seven longer frames: 497,134 with its own"
     );
-    assert!(!fits[57], "the 58th would make 505,560");
+    assert!(
+        fits[51..].iter().all(|fits| !*fits),
+        "the 52nd stands behind 52 short frames and seven longer frames: 505,560 with its own"
+    );
     let (short, _, fits) = asked(&mut core, (1, 2), (1_000, 100));
     assert!(fits);
     let two = Manifest {

@@ -677,3 +677,105 @@ fn a_withdrawal_ahead_of_the_verifying_gate_ends_the_read_with_no_reading_at_the
         }
     );
 }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Collection {
+    Whole,
+    Terminals,
+    Prepared,
+}
+
+#[derive(Debug, PartialEq)]
+struct WriteEnd {
+    pass_reads: u32,
+    failed: bool,
+    completed_units: u32,
+    outstanding_commands: u32,
+}
+
+fn write_end(collection: Collection, behind: u64) -> (WriteEnd, u32) {
+    let storage = storage_with(|_| {});
+    let arena = arena_with(4, 5);
+    let mut dev = Device::new(&storage, &arena);
+    let (script, _) = serve_window(&mut dev.volume);
+    let mut fill = super::super::writable_tests::reserve(&storage, &[3; 32], 0, 20)
+        .expect("premise: the fill reserves");
+    let mut io = ample_io();
+    for input in [&[3; 20][..], &[]] {
+        fill.receive(&mut dev.volume, input, &mut io)
+            .expect("premise: the write is submitted inside the window");
+    }
+    let submitted = fill.progress(&dev.volume);
+    assert!(
+        submitted.outstanding_commands > 0 && !submitted.failed,
+        "premise: the fill's write is outstanding: {submitted:?}"
+    );
+    let mut out = Vec::with_capacity(8);
+    script.reading.set(Some(WINDOW - 1));
+    script.then.set(Some((1, Some(behind))));
+    let before = script.readings.get();
+    match collection {
+        Collection::Whole => {
+            dev.control.tick(64);
+            dev.volume.poll_storage(0, &mut out);
+        }
+        Collection::Terminals => {
+            dev.control.tick(64);
+            dev.volume.poll_terminals(0, &out);
+        }
+        Collection::Prepared => {
+            dev.volume.poll_terminals(0, &out);
+            dev.control.tick(64);
+            dev.volume.poll_storage_prepared(0, &mut out);
+        }
+    }
+    let pass_reads = script.readings.get() - before;
+    let progress = fill.progress(&dev.volume);
+    assert_eq!(
+        dev.volume.authority.faulted_at, None,
+        "premise: no pass records a clock fault"
+    );
+    drop(fill);
+    dev.volume.close();
+    let end = WriteEnd {
+        pass_reads,
+        failed: progress.failed,
+        completed_units: progress.completed_units,
+        outstanding_commands: progress.outstanding_commands,
+    };
+    (end, submitted.len_units)
+}
+
+/// Across all three collection paths, the deadline pass after collection determines whether the write counts: `WINDOW` fails the fill with zero completed units; `WINDOW - 1` credits every unit.
+#[test]
+fn a_window_that_ends_between_a_turn_s_two_deadline_passes_fails_the_write_the_turn_collected() {
+    for collection in [
+        Collection::Whole,
+        Collection::Terminals,
+        Collection::Prepared,
+    ] {
+        let (ended, units) = write_end(collection, WINDOW);
+        assert!(units > 0, "premise: the fill holds a unit");
+        assert_eq!(
+            ended,
+            WriteEnd {
+                pass_reads: 2,
+                failed: true,
+                completed_units: 0,
+                outstanding_commands: 0,
+            },
+            "{collection:?}: the window ended ahead of the pass after terminal collection"
+        );
+        let (inside, units) = write_end(collection, WINDOW - 1);
+        assert_eq!(
+            inside,
+            WriteEnd {
+                pass_reads: 2,
+                failed: false,
+                completed_units: units,
+                outstanding_commands: 0,
+            },
+            "{collection:?}: both passes read inside the window"
+        );
+    }
+}

@@ -13,7 +13,7 @@ use std::time::Duration;
 use super::dma::{DmaMode, DmaObserved, DmaPolicy, DmaPort, DmaReport, IovaMode, PosturePort};
 use super::env::{Environment, Finalizer, Unfinished};
 use super::registration::{
-    ArenaRegistration, CHECK_CHUNK, Capacity, DeviceLease, Memlock, RegistrationError,
+    ArenaRegistration, CHECK_CHUNK, Capacity, DeviceLease, Memlock, RangeTenure, RegistrationError,
     RegistrationStep, Unregistered,
 };
 use super::watchdog::{Shared, Supervisor, Timer, Watchdog};
@@ -150,7 +150,17 @@ struct State {
     /// The address and length each SPDK call and the external memory's unregister named, in call order.
     ranges: Vec<(Call, usize, usize)>,
     spdk: bool,
+    /// A case's pin of a range, its unpin, and its record of a frame read; with `None` each range reads as pinned by another holder and nothing is recorded.
+    pins: Option<PinScript>,
     table: Option<Arc<TableCalls>>,
+}
+
+/// A case's pin of a range, its unpin of one, and its record of the range of each frame read.
+pub(super) struct PinScript {
+    /// Whether the call pinned the range, or the pin's error number.
+    pub(super) pin: Box<dyn Fn(usize, usize) -> Result<bool, i32>>,
+    pub(super) unpin: Box<dyn Fn(usize, usize)>,
+    pub(super) read: Box<dyn Fn(usize, usize)>,
 }
 
 /// Fakes on different threads can share `TableCalls` to detect overlapping external-memory table calls.
@@ -161,7 +171,21 @@ pub(super) struct TableCalls {
     pub(super) overlapped: AtomicBool,
 }
 
-struct Noted(Option<Arc<TableCalls>>);
+pub(super) struct Noted(Option<Arc<TableCalls>>);
+
+impl Noted {
+    /// The one-millisecond sleep widens the window for another thread's table call to overlap.
+    pub(super) fn of(calls: Option<Arc<TableCalls>>) -> Self {
+        if let Some(calls) = &calls {
+            if calls.open.fetch_add(1, Ordering::SeqCst) != 0 {
+                calls.overlapped.store(true, Ordering::SeqCst);
+            }
+            calls.ran.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Self(calls)
+    }
+}
 
 impl Drop for Noted {
     fn drop(&mut self) {
@@ -201,25 +225,27 @@ impl Fake {
             unmaps: Vec::new(),
             ranges: Vec::new(),
             spdk: false,
+            pins: None,
             table: None,
         })))
+    }
+
+    /// Leaves the port with no physical address for a page, as a page map that shows none.
+    pub(super) fn frameless(&self) {
+        self.0.borrow_mut().physical = None;
+    }
+
+    /// Gives the port a case's pin, unpin and record of frame reads.
+    pub(super) fn pins(&self, script: PinScript) {
+        self.0.borrow_mut().pins = Some(script);
     }
 
     pub(super) fn noting(&self, calls: &Arc<TableCalls>) {
         self.0.borrow_mut().table = Some(calls.clone());
     }
 
-    /// The one-millisecond sleep widens the window for another thread's table call to overlap.
     fn table_call(&self) -> Noted {
-        let calls = self.0.borrow().table.clone();
-        if let Some(calls) = &calls {
-            if calls.open.fetch_add(1, Ordering::SeqCst) != 0 {
-                calls.overlapped.store(true, Ordering::SeqCst);
-            }
-            calls.ran.fetch_add(1, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        Noted(calls)
+        Noted::of(self.0.borrow().table.clone())
     }
 
     pub(super) fn no_iommu() -> Self {
@@ -345,9 +371,23 @@ impl DmaPort for Fake {
     fn memlock_limit(&self) -> u64 {
         self.0.borrow().memlock
     }
+    fn pin(&mut self, va: usize, len: usize) -> Result<bool, i32> {
+        let s = self.0.borrow();
+        s.pins
+            .as_ref()
+            .map_or(Ok(false), |script| (script.pin)(va, len))
+    }
+    fn unpin(&mut self, va: usize, len: usize) {
+        if let Some(script) = self.0.borrow().pins.as_ref() {
+            (script.unpin)(va, len);
+        }
+    }
     fn physical_addresses(&self, va: usize, page: usize, pages: usize) -> Result<Vec<u64>, usize> {
         let (offset, reversed) = {
             let s = self.0.borrow();
+            if let Some(script) = s.pins.as_ref() {
+                (script.read)(va, page * pages);
+            }
             (s.physical.ok_or(0usize)?, s.reversed)
         };
         Ok((0..pages)
@@ -658,11 +698,15 @@ pub(super) fn release(arena: BufferArena<TestPlatform>) -> Result<Released, u32>
 }
 
 /// Counts containment requests and opens a stall gate on the first.
-pub(crate) struct Recorder(Mutex<u32>, Mutex<Option<Sender<()>>>);
+pub(crate) struct Recorder(Mutex<u32>, Mutex<Option<Sender<()>>>, bool);
 
 impl Recorder {
     pub(crate) fn new() -> Self {
-        Self(Mutex::default(), Mutex::default())
+        Self(Mutex::default(), Mutex::default(), false)
+    }
+
+    pub(crate) fn leaving() -> Self {
+        Self(Mutex::default(), Mutex::default(), true)
     }
 
     pub(crate) fn requests(&self) -> u32 {
@@ -676,6 +720,10 @@ impl Supervisor for Recorder {
         if let Some(gate) = self.1.lock().unwrap().take() {
             gate.send(()).unwrap();
         }
+    }
+
+    fn leaves(&self) -> bool {
+        self.2
     }
 }
 
@@ -842,7 +890,7 @@ fn only_a_complete_verified_registration_earns_the_address_witness() {
     );
 }
 
-pub(super) fn watchdog() -> Watchdog {
+pub(crate) fn watchdog() -> Watchdog {
     Watchdog::standing()
 }
 
@@ -1531,6 +1579,56 @@ fn a_stop_proof_from_another_registration_retires_no_device() {
         "another registration's proof must not retire this registration's device"
     );
     assert_eq!(fake_a.calls(), FULL[..3]);
+}
+
+/// The registration retires a range lease only when the proof names the lease's exact `RangeTenure`.
+#[test]
+fn a_range_s_lease_returns_only_as_the_proof_that_names_its_own_tenure() {
+    let own = RangeTenure {
+        range: 0,
+        tenure: 2,
+    };
+    let other = |range, tenure| Some(RangeTenure { range, tenure });
+    for named in [other(1, 2), other(0, 1), other(0, 3), None, Some(own)] {
+        let (env, arena) = (Environment::detached(), new_arena());
+        let fake = Fake::iommu();
+        let mut registration = register(&env, &arena, &fake, IOMMU).unwrap();
+        registration.map().unwrap();
+        registration.verify().unwrap();
+        let lease = registration.range_attached(own);
+        let proof = match named {
+            Some(tenure) => lease.drained(tenure),
+            None => lease.stopped(),
+        };
+        let returned = registration.device_stopped(proof);
+        if named == Some(own) {
+            returned.unwrap();
+            registration.unregister(&watchdog()).unwrap();
+            assert_eq!(fake.calls(), FULL);
+            assert_eq!(release(arena), Ok(Released::Complete));
+            continue;
+        }
+        let refused = returned.unwrap_err();
+        assert_eq!(
+            (refused.step, refused.retained, registration.devices()),
+            (RegistrationStep::DeviceStop, false, 1),
+            "a proof named {named:?} must not retire the lease of {own:?}"
+        );
+        let retained = registration.unregister(&watchdog()).unwrap_err();
+        assert_eq!(retained.error.step, RegistrationStep::DeviceStop);
+        assert_eq!(fake.calls(), FULL[..3], "nothing undone behind {named:?}");
+        drop(retained);
+        assert_eq!(release(arena), Err(1));
+    }
+    let (env, arena) = (Environment::detached(), new_arena());
+    let mut registration = register(&env, &arena, &Fake::iommu(), IOMMU).unwrap();
+    let whole = registration.device_attached();
+    let refused = registration.device_stopped(whole.drained(own));
+    assert_eq!(
+        (refused.unwrap_err().step, registration.devices()),
+        (RegistrationStep::DeviceStop, 1),
+        "a lease of the whole device has no tenure for a proof to name"
+    );
 }
 
 #[test]

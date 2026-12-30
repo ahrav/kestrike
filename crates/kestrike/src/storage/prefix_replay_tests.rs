@@ -231,7 +231,7 @@ fn variables(state: &Value) -> Result<serde_json::Map<String, Value>, String> {
 }
 
 /// The list that ITF records as the one member `tag` of an object.
-fn tagged<'de, T, D>(itf: D, tag: &str) -> Result<Vec<T>, D::Error>
+pub(super) fn tagged<'de, T, D>(itf: D, tag: &str) -> Result<Vec<T>, D::Error>
 where
     T: Deserialize<'de>,
     D: Deserializer<'de>,
@@ -242,7 +242,7 @@ where
 }
 
 /// A set of the model, which ITF records as a `#set` with no repeat.
-fn set<'de, T, D>(itf: D) -> Result<BTreeSet<T>, D::Error>
+pub(super) fn set<'de, T, D>(itf: D) -> Result<BTreeSet<T>, D::Error>
 where
     T: Deserialize<'de> + Ord,
     D: Deserializer<'de>,

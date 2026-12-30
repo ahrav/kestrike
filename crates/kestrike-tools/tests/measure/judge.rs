@@ -583,6 +583,7 @@ fn the_hdd_workload_file_holds_the_figures_its_rules_file_states() {
     let own = "the `hdd` workload file differs from the `ebs` file in `population_objects` and `durations.refill_cap_s` as well as in `kind`, `inputs`, `requests_per_second` and `raw_flush`, and holds the `ebs` file's sizes, weights, `volume_gib`, `concurrency`, `miss_share`, other durations and seeds.";
     assert!(rules.contains(own), "the rules file states: {own}");
     assert_eq!(hdd.kind(), "hdd");
+    assert_eq!((hdd.raw_flush(), ebs.raw_flush()), (true, false));
     assert_eq!(hdd.object_bytes(), ebs.object_bytes());
     assert_eq!(hdd.metadata_bytes(), ebs.metadata_bytes());
     assert_eq!(hdd.weights(), ebs.weights());

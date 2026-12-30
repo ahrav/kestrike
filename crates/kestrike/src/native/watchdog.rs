@@ -60,6 +60,10 @@ pub trait Supervisor: Send + Sync {
     fn verified(&self) -> bool {
         false
     }
+
+    fn leaves(&self) -> bool {
+        false
+    }
 }
 
 /// The worker's time source and timed wait, shared by the owner and the

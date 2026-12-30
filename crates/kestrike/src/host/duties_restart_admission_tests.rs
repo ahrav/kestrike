@@ -1672,3 +1672,33 @@ fn the_owner_s_admission_charges_a_start_nothing_for_the_tenure_s_coverage_table
     );
     assert_eq!(after.least, before.least, "{before:?} to {after:?}");
 }
+
+/// A roll that falls due between the two unit writes of a pass drops that pass over the standing checkpoint, and
+/// the next start's composition refuses the roll's admission at each view from then on. The tenure's next pass
+/// runs beside the due roll and publishes, so the roll dropped one pass for its start. A roll that asked for a
+/// drop at each refused start would end that pass unpublished as well.
+#[test]
+fn a_roll_whose_admission_is_refused_at_each_view_drops_one_pass_and_no_more() {
+    CHECKS.with(|checks| checks.borrow_mut().clear());
+    let next = Next {
+        all: vec![refusing()],
+        at: Rc::new(Cell::new(0)),
+    };
+    let met = super::an_exit_that_meets_under(
+        super::Asks::Roll,
+        super::Meets::Between,
+        Some(Box::new(next)),
+        1,
+    );
+    let asked = CHECKS.with(|checks| checks.borrow().len());
+    assert!(
+        asked >= 2,
+        "the admission was asked at {asked} views: {met:?}"
+    );
+    assert_eq!(met.started, None, "{met:?}");
+    assert_eq!(
+        met.passes,
+        (2, 1),
+        "the dropped pass and the one that published behind it: {met:?}"
+    );
+}
