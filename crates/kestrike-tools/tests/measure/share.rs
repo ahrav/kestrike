@@ -331,7 +331,8 @@ impl Case {
             let dir = scratch.0.join(format!("series-{at}"));
             fs::create_dir(&dir).expect("the series' directory is made");
             let file = |name: &str, text: String| {
-                let own = format!("{{\"made\": \"{name}\", ");
+                let (load, commit) = (made.load, made.commit);
+                let own = format!("{{\"made\": \"{name} of {load} {commit}\", ");
                 let text = match name.contains("sizes") || name.contains("workload") {
                     true => text,
                     false => text.replacen('{', &own, 1),
@@ -2850,6 +2851,30 @@ fn another_workload_or_metric_is_unlike_and_each_reason_names_its_series_on_one_
         "{err:?}"
     );
     assert!(said(&record, "refusal.reason").contains("made\nSHARE"));
+}
+
+#[test]
+fn a_side_s_record_stands_in_one_series_of_a_call_and_the_ceiling_s_point_in_several() {
+    let ninety: Edit = |name, text| match name {
+        "series" => swapped(text, "\"load\": \"half\"", "\"load\": \"ninety\""),
+        "sweep-0" => {
+            let ceiling = (CEILING / 2).div_ceil(9) * 10;
+            swapped(text, &CEILING.to_string(), &ceiling.to_string())
+        }
+        _ => text,
+    };
+    let [copy] = edited("hit", "half", ninety);
+    let reasons = [
+        "series-0/series and ",
+        "series-1/series: raw-0 and raw-0 are one record of two sides",
+    ];
+    refused("doubled", &reasons, &[made("hit", "half"), copy]);
+    let one: Edit = |name, text| match name.starts_with("ceiling") {
+        true => text.replace(" of half", "").replace(" of ninety", ""),
+        false => text,
+    };
+    let loads = ["half", "ninety"].map(|load| two("hit", load, one));
+    judged(&loads.concat());
 }
 
 #[test]

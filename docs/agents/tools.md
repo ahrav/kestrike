@@ -5506,8 +5506,10 @@ without words prints the rows, the states, the words of a void pair and of a ref
 - Set `pairs_set` ahead of the first run. A series of another count is refused, so a run that went badly cannot be
   left out unseen.
 - The three instants of a side are microseconds of `CLOCK_MONOTONIC`: the end of its condition, its release and its
-  first request. They hold the order that the series states, and no record is named by two sides. A side that was
-  cut states a planned release and first request, so the side behind it is held to the end of its condition alone.
+  first request. They hold the order that the series states. A side that was cut states a planned release and
+  first request, so the side behind it is held to the end of its condition alone.
+- No record is named by two sides, of one series or of two series of the call, which are refused as `doubled`. The
+  ceiling's raw point alone can stand in several series, as one point of each.
 - A series names the sweep of each drive. Its climb of the row's own load over the workload's sizes gives the ceiling,
   so a sweep that ended with exit 1 for an unsettled climb of another load or size still serves. Of a sweep on both
   roads it is the climb on the road that `ceilings` names, and a load without such a road is refused. A record that
