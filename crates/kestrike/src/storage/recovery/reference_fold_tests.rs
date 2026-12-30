@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use super::LoadLimits;
 use super::capture::{CaptureEntry, Captured};
-use super::checkpoint::{Checkpoint, Cut, Reread, SlotDecode, UNIT_LEN, Units, encode_counted};
+use super::checkpoint::{
+    Checkpoint, Cut, Done, Reread, SlotDecode, UNIT_LEN, Units, encode_counted, run,
+};
 use super::checkpoint_tests::{no_suffix, routing, settle};
 use super::delta::{Block, Cause, Packer, Record, identity_of, name, seal_under};
 use super::delta_tests::{Joins, move_body, placed_body, push, remove, shard, short_body};
@@ -243,7 +245,14 @@ fn settings(log: &Log) -> LoadLimits {
     }
 }
 
-fn loaded(log: &Log, length: u64, ahead: usize, case: &str) -> Vec<Vec<u8>> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Late {
+    Neither,
+    Lists,
+    Rest,
+}
+
+fn loaded(log: &Log, length: u64, (ahead, late): (usize, Late), case: &str) -> Vec<Vec<u8>> {
     let layout = Layout {
         units: FIRST_SLOT_UNIT + REGION,
         ..no_suffix()
@@ -274,8 +283,17 @@ fn loaded(log: &Log, length: u64, ahead: usize, case: &str) -> Vec<Vec<u8>> {
         let bytes: Vec<u8> = units.flat_map(|(_, unit)| &unit[..]).copied().collect();
         assert_eq!(bytes.len(), count as usize * UNIT_LEN, "each block reads");
         decode.blocks(first, count, bytes);
-        settle(decode, None);
+        let mut held = None;
+        while let Some(work) = decode.work() {
+            let done = run(work);
+            match (&done, late) {
+                (Done::Lists(_), Late::Lists) | (Done::Replay(_), Late::Rest) => held = Some(done),
+                _ => decode.landed(done),
+            }
+        }
+        held
     };
+    let mut half = None;
     let windows = runs(0..log.units.len() as u64, length);
     let ahead = windows.len() * ahead / 2;
     windows[..ahead]
@@ -285,15 +303,19 @@ fn loaded(log: &Log, length: u64, ahead: usize, case: &str) -> Vec<Vec<u8>> {
         let last = level + 1 == log.chain.len();
         let end = if last { suffix.end } else { suffix.certified };
         for run in runs(suffix.start.max(log.cut)..end, length) {
-            blocks(&mut decode, run.start, run.end - run.start);
+            half = blocks(&mut decode, run.start, run.end - run.start).or(half);
         }
     }
-    windows[ahead..]
-        .iter()
-        .for_each(|run| land(&mut decode, run));
+    let mut behind = windows[ahead..].iter();
+    (behind.by_ref().take(1)).for_each(|run| land(&mut decode, run));
+    if let Some(half) = half {
+        decode.landed(half);
+        settle(&mut decode, None);
+    }
+    behind.for_each(|run| land(&mut decode, run));
     while let Some(reread) = decode.take_reread(|_, _| true) {
         match reread {
-            Reread::Blocks { lsn, count } => blocks(&mut decode, lsn, count),
+            Reread::Blocks { lsn, count } => assert!(blocks(&mut decode, lsn, count).is_none()),
             Reread::Units { .. } => panic!("each unit of the slot is whole"),
         }
     }
@@ -943,8 +965,11 @@ fn drawn_logs_load_the_table_that_their_records_give_one_after_another() {
         }
         for (at, length) in LENGTHS.into_iter().enumerate() {
             let ahead = (seed as usize + at) % 3;
-            let case = format!("seed {seed}, reads of {length}, {ahead} halves of the slot first");
-            let read = loaded(&log, length, ahead, &case);
+            let late = [Late::Neither, Late::Lists, Late::Rest][(seed as usize / 3 + at) % 3];
+            let case = format!(
+                "seed {seed}, reads of {length}, {ahead} halves of the slot first, late {late:?}"
+            );
+            let read = loaded(&log, length, (ahead, late), &case);
             let first = read.iter().zip(&table).position(|(a, b)| a != b);
             let rows = (read.len(), table.len());
             assert!(

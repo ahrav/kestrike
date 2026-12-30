@@ -603,7 +603,7 @@ start the records of 1,027 blocks a suffix and no coverage, and its
 allowance stood at 1,073,741,824 bytes for every sizing the absent
 `engine_bytes` admits.
 On a volume of 64 GiB with objects of 1,024 bytes the allowance is
-1,073,741,824 bytes at 4,096 keys and at 1,000,000, and 1,760,778,353 at
+1,073,741,824 bytes at 4,096 keys and at 1,000,000, and 1,760,779,112 at
 1,817,671, the most keys the absent `engine_bytes` admits there. An owner of
 1,000,000 keys or fewer that states no rate asks what it asked under the
 earlier charge.
@@ -632,8 +632,8 @@ of each length:
 
 | `keys_max` | `ebs` | `nvme` | `hdd` | 16,387 blocks | 65,539 blocks | 262,147 blocks |
 | --- | --- | --- | --- | --- | --- | --- |
-| 480,000 | 1,073,741,824 | 1,233,576,964 | 1,215,695,683 | 211,820,408 | 558,240,744 | 595,989,480 |
-| 1,834,944 | 1,778,096,236 | 3,571,394,361 | 1,967,597,711 | 223,913,700 | 784,141,608 | 2,048,489,448 |
+| 480,000 | 1,073,741,824 | 1,233,577,723 | 1,215,696,442 | 211,820,408 | 558,240,744 | 595,989,480 |
+| 1,834,944 | 1,778,096,995 | 3,571,395,120 | 1,967,598,470 | 223,913,700 | 784,141,608 | 2,048,489,448 |
 
 Each cell is of a new volume. The `ebs` column is of the first region at
 480,000 keys and of the second at 1,834,944, the `nvme` column is of the third
@@ -942,8 +942,8 @@ each takes:
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. Near the most keys of the first table a warm
   start's charges pass the start budget: at 1,834,944 keys of 1,024 bytes
-  on 1 GiB the start's allowance is 1,191,117,514 bytes and the three
-  budgets hold 2,533,294,794 bytes. A larger owner's three budgets are larger, and so
+  on 1 GiB the start's allowance is 1,191,118,273 bytes and the three
+  budgets hold 2,533,295,553 bytes. A larger owner's three budgets are larger, and so
   is the start budget of an owner whose entries, beside a full delta region
   and the coverage's share, lift a warm start's charges
   past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
@@ -1941,7 +1941,7 @@ tree take for each owner of one `nvme` drive:
 | Processors, one for the thread that holds the drive | 11 | 21 | 41 |
 | Pages of 2 MiB for the arenas | 82 | 164 | 328 |
 | Pages of 2 MiB with the page of the thread that holds the drive and the native environment's heap | 85 | 168 | 333 |
-| Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 7,147,547,830 | 16,030,572,108 | 33,796,588,608 |
+| Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 7,147,549,348 | 16,030,575,144 | 33,796,594,680 |
 
 - **Interfaces and addresses.** Each owner takes one interface with one
   address, bound in a directory of its own
@@ -2048,8 +2048,8 @@ bytes, so the same share asks more memory in all of 8 owners than of 2:
 
 | Objects of 1,000 bytes on | `keys_max` of each of 8 | `engine_bytes` of each, at least | Three budgets of each | Of all 8 | Of 2 owners in all |
 | --- | --- | --- | --- | --- | --- |
-| 10 in 100 | 17,144,217 | 2,768,137,584 | 16,291,724,715 | 130,333,797,720 | 107,974,736,534 |
-| 50 in 100 | 85,721,088 | 13,168,528,752 | 65,534,691,090 | 524,277,528,720 | 502,354,597,120 |
+| 10 in 100 | 17,144,217 | 2,768,137,584 | 16,291,725,474 | 130,333,803,792 | 107,974,738,052 |
+| 50 in 100 | 85,721,088 | 13,168,528,752 | 65,534,691,849 | 524,277,534,792 | 502,354,598,638 |
 
 A file for the 8 owners states `owners` as 8, `volume_bytes` as 702,227,152,896,
 `object_bytes` as 1,000, the row's `keys_max`, which is one key for each 4,096
@@ -2410,9 +2410,9 @@ three regions compare so:
 
 | `keys_max` | A start's allowance over 16,387 blocks | 65,539 | 262,147 | Blocks a second of two passes, 16,387 | 65,539 | 262,147 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1,000,000 | 1,073,741,824 | 1,387,039,606 | 1,848,049,511 | 5,171 | 20,682 | 82,727 |
-| 4,000,000 | 2,006,284,518 | 2,646,428,814 | 4,628,183,284 | 1,292 | 5,170 | 20,682 |
-| 12,000,000 | 4,984,144,532 | 5,624,288,828 | 8,184,866,012 | 430 | 1,723 | 6,894 |
+| 1,000,000 | 1,073,741,824 | 1,387,040,365 | 1,848,050,270 | 5,171 | 20,682 | 82,727 |
+| 4,000,000 | 2,006,285,277 | 2,646,429,573 | 4,628,184,043 | 1,292 | 5,170 | 20,682 |
+| 12,000,000 | 4,984,145,291 | 5,624,289,587 | 8,184,866,771 | 430 | 1,723 | 6,894 |
 
 A start asks its host for that allowance, the engine's bytes and the
 headroom of a capture pass together. The engine's own bytes stay the same but
@@ -2508,9 +2508,9 @@ record, so a return to that build takes a new volume, which starts cold.
 - **What it costs in bytes.** The longer region adds 201,326,592 bytes to the
   prefix, and a warm start is charged for what the records of a full region
   can leave standing: for an owner of 1,000,000 keys of 1,024 bytes on 64 GiB
-  a start asks 1,551,808,355 bytes at the most on `hdd` over 65,539 blocks
+  a start asks 1,551,809,114 bytes at the most on `hdd` over 65,539 blocks
   where 16,387 take 1,073,741,824, and on `nvme` over 262,147 blocks
-  2,130,783,072 where they take 1,073,741,824. The three budgets of an owner
+  2,130,783,831 where they take 1,073,741,824. The three budgets of an owner
   of 16,384 such keys sum to 2,417,176,576 bytes on `hdd` and 2,417,176,576 on
   `nvme`, where 2,417,180,672 on `hdd` and 2,417,180,672 on `nvme` held a
   region of 16,387 blocks. A start whose host reports less memory available
@@ -4026,7 +4026,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   hosts in all, or 26 to keep a standby for each shard with one host lost.
   Where they have three colors, 23 hosts and 24 are enough. A host of 10
   roles takes 11 network
-  interfaces, 11 CPUs, 10 volume attachments, 31,029,556,330 bytes of memory
+  interfaces, 11 CPUs, 10 volume attachments, 31,029,563,920 bytes of memory
   and 210 hugepages of 2 MiB, beside what the native environment takes. Keep
   15 attachments free for it where its shards are handed off without a drain.
   Where the owners' files state 64,000 operations and 4,000,000,000 bytes a
