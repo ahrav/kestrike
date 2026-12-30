@@ -265,8 +265,12 @@ the PID namespace and the time namespace of the supervisor that wrote the record
 start and of supervised-restart do: each of the three reads a child as one that runs by the process \
 under its recorded ID, with its start tick and its command line. A child that is still inside its exec \
 shows no command line: a kill at that look, right behind the child's start, ends with status 1 and the \
-line that the process under the recorded ID could not be held to the record, and sends no signal. Run \
-kill again: behind the exec it holds the child. One kill runs at a \
+line that the process under the recorded ID could not be held to the record. The same line stands \
+for a process that has ended, for another process under the recorded ID and for a start tick or a \
+command line that does not read. A kill that ends with status 1 sent no signal. A kill run again reads \
+the record's newest child anew, at that later look: that is the refused child only while no later \
+child has started, so a second run ends whichever child the record then names as its newest, or is \
+refused again. One kill runs at a \
 time over a state directory. A kill that sends no signal keeps the kill file of an earlier kill, but \
 for one whose signal the kernel refused, which has removed it and writes none. Behind a signal that was \
 sent no earlier kill's note stands: the kill file holds this kill's note where its write was confirmed \

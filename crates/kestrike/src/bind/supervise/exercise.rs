@@ -163,8 +163,9 @@ pub enum Unkilled {
     /// the recorded child, or has ended, or its start tick or its command line could not be read, or it
     /// is the recorded child, which runs, with a command line that no longer reads as its `start` line
     /// holds it, or with none yet: a child that is still inside its exec shows a command line of no
-    /// bytes, so a kill right behind its start can meet this refusal, sends nothing, and holds the child
-    /// once it is run again.
+    /// bytes, so a kill right behind its start can meet this refusal. The refused call sent nothing. A
+    /// call made again reads the record's newest child anew at its own look: that is the refused child
+    /// only while no later child has started, and the later call can be refused as well.
     Unheld,
     /// The signal was refused.
     Signal(io::Error),
