@@ -2,7 +2,7 @@
 //! store.
 //!
 //! Each trace under `coverage_replay_fixtures` is one run of the coverage family, its recipe as the unchanged
-//! `quint/coverage.qnt` takes it from a start with every page unfenced: fifteen traces of 215 steps. The replay
+//! `quint/coverage.qnt` takes it from a start with every page unfenced: seventeen traces of 249 steps. The replay
 //! drives every step and compares the client and the store with the trace's state at the initial state and after
 //! each step.
 //!
@@ -139,8 +139,9 @@ static RUNS: [(&str, &str, usize, &str); 17] = runs![
     "heldEntriesShareOneWrite": 20, "f5795133613bf4cdb99c908c9dbb358471c546db753ebb08ece0fba9dcc11ecc";
     "heldBesideAWriteLeavesWithTheNext": 14, "30db15573d8084677a026ba0d91b2c22f323cd4f7ef645db4018d22afa01787a";
 ];
-/// The steps of the committed traces that take each action but `repeat`, counting the step alternatives plus `submit`
-/// and `withdraw`: nine of the ten alternatives of the model's `step`, and those two, which run inside others.
+/// The steps of the committed traces that take each action but `repeat` and `answer`, counting the step alternatives plus
+/// `submit` and `withdraw`: eleven of the thirteen alternatives of the model's `step`, and those two, which run inside
+/// others.
 const TAKEN: [(&str, usize); 13] = [
     ("applyId", 74),
     ("cover", 3),
@@ -156,8 +157,8 @@ const TAKEN: [(&str, usize); 13] = [
     ("timeoutId", 3),
     ("withdraw", 3),
 ];
-/// The model's `step`. It has ten alternatives, and [`TAKEN`] counts nine of them: all but `repeat`, which no committed
-/// trace takes.
+/// The model's `step`. It has thirteen alternatives, and [`TAKEN`] counts eleven of them: all but `repeat` and `answer`,
+/// which no committed trace takes.
 const STEP: &str = "  action step = any {
     nondet t = tenures.oneOf()
     nondet p = PAGES.oneOf()
