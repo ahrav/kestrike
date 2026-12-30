@@ -67,6 +67,7 @@ use super::held::Held;
 use super::layout::IO_UNIT;
 use super::ledger::SlotPartition;
 use super::mapping::Mapping;
+use super::pending::root_bit;
 use super::policy::{Domain, POLICY_APART, POLICY_NONE, PendingMark, PolicySlot, Queue};
 use super::portable::PortableExpiry;
 use super::prefetch::{LINE, hint, hint_read};
@@ -151,7 +152,7 @@ pub(crate) struct PoolState {
     /// Where a claim without a placement window starts its search for a
     /// free slot; a claim moves it past the slot it took, wrapping at `O`,
     /// so such claims visit the slots in index order.
-    pub cursor_claim: usize,
+    pub cursor_claim: u32,
     /// Resumable position of service's retired pass over the retired set.
     pub cursor_slot: usize,
     /// Resumable position of service's park pass over the parked set.
@@ -166,7 +167,9 @@ pub(crate) struct PoolState {
     /// wrapped; the wrap publishes it as `earliest_deadline`.
     pub pass_earliest: u32,
     /// The number of slots the waiting set marks.
-    pub waiting: usize,
+    pub waiting: u32,
+    /// The root over the retired set's summary ([`Retired::root`](super::pending::Retired::root)).
+    pub retired_root: u64,
     /// The first and the last slot of the order, or [`POLICY_NONE`] for an empty order.
     pub order: (u32, u32),
 }
@@ -835,7 +838,14 @@ impl Tables<'_> {
     pub(crate) fn mark_retired(&mut self, slot: usize) {
         let word = slot / 64;
         self.retired[word] |= 1 << (slot % 64);
+        self.summarize_retired(word);
+    }
+
+    /// Sets the summary bit of the retired set's `word` and the root bit over it.
+    #[inline(always)]
+    fn summarize_retired(&mut self, word: usize) {
         self.retired_summary[word / 64] |= 1 << (word % 64);
+        self.state.retired_root |= root_bit(word / 64, self.retired_summary.len());
     }
 
     /// Unmarks `slot`, whose state the caller just moved out of `Retired`.
@@ -986,7 +996,7 @@ impl Tables<'_> {
         if marked {
             self.waiting[word] &= !bit;
             self.state.waiting -= 1;
-            self.retired_summary[word / 64] |= 1 << (word % 64);
+            self.summarize_retired(word);
         }
         marked
     }
@@ -1251,6 +1261,7 @@ impl TableImage {
                 earliest_deadline: u32::MAX,
                 pass_earliest: u32::MAX,
                 waiting: 0,
+                retired_root: 0,
                 order: (POLICY_NONE, POLICY_NONE),
             });
             self.extent_root.init(control, |_| ExtentRoot::default());
@@ -1731,7 +1742,7 @@ mod tests {
     use super::super::config::StorageConfig;
     use super::super::layout::IO_UNIT;
     use super::super::owner::Storage;
-    use super::super::pending::{Counted, Retired, Seek, seek};
+    use super::super::pending::{Counted, Levels as _, Retired, Seek, seek};
     use super::super::placement::PlacementConfig;
     use super::super::seeded::SplitMix64;
     use super::super::test_platform::TestPlatform;
@@ -1841,12 +1852,24 @@ mod tests {
                     filled += usize::from(retired != 0 && retired == waiting);
                     shared += usize::from(waiting != 0 && retired != waiting);
                 }
+                let first = tables.retired_summary.iter().position(|&word| word != 0);
+                let scanned = Retired {
+                    bits: tables.retired,
+                    summary: tables.retired_summary,
+                    root: &mut tables.state.retired_root,
+                }
+                .first_marked(0..2);
+                assert_eq!(
+                    scanned.map(|(group, _)| group),
+                    first,
+                    "seed {seed} step {step}"
+                );
             }
             let marks = known
                 .iter()
                 .filter(|&&slot| slot == Drawn::Ordered { marked: true })
                 .count();
-            assert_eq!(tables.state.waiting, marks, "seed {seed}");
+            assert_eq!(tables.state.waiting as usize, marks, "seed {seed}");
             assert!(
                 filled > 100 && shared > 100,
                 "seed {seed}: {filled} sightings of a word the waiting set fills, {shared} of one it shares"
@@ -1863,10 +1886,11 @@ mod tests {
         let live = storage.live_pool().unwrap();
         let mut access = live.lock().unwrap();
         let mut tables = access.tables();
-        let search = |tables: &Tables<'_>, start: usize, end: usize| {
+        let search = |tables: &mut Tables<'_>, start: usize, end: usize| {
             let mut levels = Retired {
                 bits: tables.retired,
                 summary: tables.retired_summary,
+                root: &mut tables.state.retired_root,
             };
             match seek(&mut levels, start, end, &mut Counted::unbounded()) {
                 Seek::Member(slot) => Some(slot),
@@ -1886,7 +1910,7 @@ mod tests {
             for &start in bounds.iter().filter(|&&slot| slot < slots) {
                 for &end in bounds.iter().filter(|&&slot| slot > start) {
                     assert_eq!(
-                        search(&tables, start, end),
+                        search(&mut tables, start, end),
                         naive(&tables, start, end),
                         "{round} {start}..{end}"
                     );
@@ -1899,6 +1923,6 @@ mod tests {
         }
         assert!(tables.retired.iter().all(|&word| word == 0));
         assert!(tables.retired_summary.iter().all(|&word| word == 0));
-        assert_eq!(search(&tables, 0, slots), None);
+        assert_eq!(search(&mut tables, 0, slots), None);
     }
 }
