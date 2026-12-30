@@ -8846,7 +8846,11 @@ fn a_skipped_hold_leaves_no_trip_record_and_reads_check_held_unit() {
 
 /// The open the cache gives behind each state whose hold stands in the cycle's first start, and whether
 /// the cell's rules as they stand pass it: both cycles over the simulated disk, through the second
-/// start's reading, its tenure, the cell's judgment and the gated check. A unit's park never returns;
+/// start's reading, its tenure, the cell's judgment and the gated check's judgment over that result. Of the
+/// check the case runs these two parts: the cell's judgment, called below the command's reads of the
+/// cycle's records, over a ledger that the case creates, and the gated check's own judgment of the reading,
+/// which is handed that result. It runs neither the cell's check's reads nor its refusal of a missing
+/// pattern record: the cases of `held_start` run the command through both. A unit's park never returns;
 /// the case's does, and the tenure it returns into leaves a refused open record. To reproduce the held
 /// unit's state at the park, the case removes the refused open record in both cycles and the
 /// retained-refusal marker in the `activation-write` cycle.
