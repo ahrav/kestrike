@@ -1483,3 +1483,112 @@ fn a_tenure_on_the_simulated_hdd_in_parts_of_65_536_bytes_reads_each_body_back_w
     }
     assert!(parts >= 24, "premise: the reads left in parts: {parts}");
 }
+
+#[test]
+fn a_hit_in_eight_parts_ends_as_one_in_four_at_every_fault_of_a_part_and_hands_out_no_byte_of_that_part()
+ {
+    use crate::storage::device::sim::{Fault, Omission};
+    use crate::storage::owner_fixture::storage_of_extents;
+    use crate::storage::publish_tests::{TRIES, budget, key};
+    use crate::storage::test_platform::TestPlatform;
+    use crate::storage::volume_fixture::{Device, OfKind, maintenance_len, pools_on};
+    use crate::storage::{AttachFacts, AttachShape, DeviceStatus, ReadEvent, ReadStatus};
+    use crate::storage::{RefusalReason, SubmitRefusal};
+    const BODY: usize = 241_011;
+    const HEADER: usize = 232;
+    let shape = AttachShape::expected(DeviceKind::Hdd, crate::storage::owner_fixture::CHUNK_LEN);
+    let buffer = shape.buffer_bytes;
+    let part = AttachShape::part_bytes(DeviceKind::Hdd).unwrap();
+    let fine = AttachShape::read_part_bytes(DeviceKind::Hdd).unwrap();
+    assert_eq!((part, fine), (65_536, 32_768));
+    let hit = |word: u32, place: usize, fault: Option<Fault>| {
+        let storage = storage_of_extents(shape);
+        let arena = pools_on(
+            TestPlatform::heap(4096),
+            (16, buffer),
+            (16, buffer),
+            maintenance_len(),
+        );
+        let hdd: fn(&mut AttachFacts) = |facts| facts.kind = DeviceKind::Hdd;
+        let kind = OfKind::hold(hdd);
+        let mut device = Device::shaped(&storage, &arena, shape);
+        drop(kind);
+        device.control.set_part(part);
+        device.control.set_fine((word, part));
+        let payload = crate::storage::writable_tests::bytes(BODY, 1);
+        let mut fill = crate::storage::writable_tests::reserve(&storage, &key(1), 0, BODY)
+            .expect("premise: the storage admits the object");
+        device.fill(&mut fill, &payload);
+        let lease = fill
+            .publish(&mut device.volume, u64::MAX, TRIES, &mut budget())
+            .expect("premise: the filled object publishes");
+        let mut ends = Vec::new();
+        for faulty in [true, false] {
+            if faulty && fault.is_none() {
+                let full = SubmitRefusal {
+                    reason: RefusalReason::QueueFull,
+                    code: None,
+                };
+                device.control.refuse_part(place as u32 - 1, full);
+            }
+            let op = (device.volume)
+                .read(lease.duplicate(), u64::MAX)
+                .expect("premise: the volume admits the read");
+            let (mut read, mut ended, mut out) = (Vec::new(), None, Vec::with_capacity(8));
+            let mut waits = fault.filter(|_| faulty);
+            for _ in 0..256 {
+                let _ = device.volume.poll_storage(0, &mut out);
+                if let Some(parts) = device.control.long_parts().first()
+                    && let Some(fault) = waits.take()
+                {
+                    assert_eq!(parts.len(), if word == fine { 8 } else { 4 });
+                    device.control.fault(parts[place - 1], fault);
+                }
+                device.control.tick(1);
+                for event in out.drain(..) {
+                    match event {
+                        ReadEvent::Chunk { chunk, .. } => {
+                            let _ = device.volume.grant_read(op);
+                            read.extend_from_slice(chunk.bytes());
+                        }
+                        ReadEvent::Done { status, .. } => ended = Some(status),
+                    }
+                }
+            }
+            assert!(waits.is_none(), "premise: the read left in parts");
+            assert!(payload.starts_with(&read), "{word}: {fault:?} at {place}");
+            ends.push((ended, read.len()));
+        }
+        assert_eq!(ends[1], (Some(ReadStatus::Complete), BODY), "read again");
+        ends[0]
+    };
+    let places = [(1, 0), (4, 98_304), (8, 212_992)];
+    let rows = (places
+        .map(|(place, start)| (fine, place, start))
+        .into_iter())
+    .chain([(part, 1, 0), (part, 4, 184_320)]);
+    for (word, place, start) in rows {
+        let row = format!("{word} bytes a part, part {place}");
+        let failed = Fault::Status(DeviceStatus::Kernel(-5));
+        let ended = hit(word, place, Some(failed));
+        assert_eq!(ended, (Some(ReadStatus::DeviceError), 0), "{row}");
+        let ended = hit(word, place, Some(Fault::Short { units: 1 }));
+        assert_eq!(ended, (Some(ReadStatus::Short), 0), "{row}");
+        let silent = Fault::Omit(Omission::Episode);
+        assert_eq!(hit(word, place, Some(silent)), (None, 0), "{row}");
+        let (ended, read) = hit(word, place, None);
+        let refused = match place {
+            1 => (Some(ReadStatus::Complete), BODY),
+            _ => (Some(ReadStatus::DeviceError), 0),
+        };
+        assert_eq!((ended, read), refused, "{row}: refused by the device");
+        let (ended, read) = hit(word, place, Some(Fault::CorruptSuccess));
+        let mismatch = match place {
+            1 => matches!(ended, Some(ReadStatus::HeaderMismatch(_))),
+            _ => matches!(ended, Some(ReadStatus::ChunkMismatch { .. })),
+        };
+        assert!(mismatch, "{row}: {ended:?}");
+        let ahead = usize::saturating_sub(start - start % 8_192, HEADER);
+        assert_eq!(read, ahead, "{row}: the bytes ahead of the bad part");
+    }
+}
