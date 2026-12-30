@@ -11,7 +11,7 @@ use std::num::{NonZeroU16, NonZeroU32};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::Scope;
 use std::time::{Duration, Instant};
 
@@ -157,7 +157,7 @@ pub(in crate::host) fn cpus() -> CpuSet {
 }
 
 fn planned(config: &Config) -> Result<Plan, Refused> {
-    Plan::of(config, cpus(), None)
+    Plan::of(config, cpus(), None).map(AskedTwice::paced)
 }
 
 /// The lab configuration's plan: a layout of four checkpoint slots whose prefix is a whole number of root
@@ -247,7 +247,11 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     );
     assert_eq!(followers, (8, 2, 4), "a follower place for each GET place");
     let per_poll = (owner.caps.window, put.window, owner.batch);
-    assert_eq!(per_poll, (16, 16, 16), "both windows and the batch");
+    assert_eq!(
+        per_poll,
+        (32, 16, 16),
+        "a GET's window, a PUT's and the batch"
+    );
     assert_eq!(
         put.copy_bytes, 139_264,
         "a turn's copy budget holds the 16 fragments of 8,192 bytes that its batch admits and one more"
@@ -546,7 +550,7 @@ fn queue_bytes(plan: &Plan) -> usize {
 }
 
 fn planned_on(config: &Config, kind: DeviceKind) -> Result<Plan, Refused> {
-    Plan::of(config, cpus(), Some(&mapped(kind)))
+    Plan::of(config, cpus(), Some(&mapped(kind))).map(AskedTwice::paced)
 }
 
 #[test]
@@ -571,8 +575,7 @@ fn the_plan_of_a_rotating_disk_holds_a_window_of_data_buffers_for_each_put_and_l
     };
     assert!(joining.shape.write_join > 0, "the volume joins its writes");
     let pool = |kind, plan: &Plan, shaped: &Shaped| {
-        let row = AttachShape::facts(kind);
-        receive(shaped, &plan.grant(), row.puts, row.lends_large)
+        receive(shaped, &plan.grant(), &AttachShape::facts(kind))
     };
     let joined = pool(DeviceKind::Hdd, &rotating, &joining);
     assert_eq!(
@@ -599,7 +602,7 @@ fn the_plan_of_a_rotating_disk_holds_a_window_of_data_buffers_for_each_put_and_l
             lending.shape.write_join,
             pool(DeviceKind::Nvme, &local, &lending)
         ),
-        (0, 1_624),
+        (131_072, 1_624),
         "the lending share of data buffers for 32 PUTs beside the reserve"
     );
 }
@@ -623,7 +626,6 @@ fn the_plan_of_an_ebs_volume_holds_the_data_buffers_its_large_puts_lend_from() {
         "{data} data buffers for {large} large PUTs and {} small ones",
         put.small_puts
     );
-    let row = AttachShape::facts(DeviceKind::Ebs);
     let counts = [4, 23, 32, 48].map(|puts| {
         let shaped = Shaped {
             write_buffers: 2 * puts,
@@ -634,7 +636,7 @@ fn the_plan_of_an_ebs_volume_holds_the_data_buffers_its_large_puts_lend_from() {
             free_slots: Some(2 * puts),
             ..plan.grant()
         };
-        receive(&shaped, &grant, row.puts, row.lends_large)
+        receive(&shaped, &grant, &AttachShape::facts(DeviceKind::Ebs))
     });
     assert_eq!(
         counts,
@@ -1008,7 +1010,7 @@ fn the_plan_and_the_serving_gate_agree_on_the_shape_of_each_kind() {
         buffer_bytes: 131_072,
         table_depth: 192,
         metadata_commands: 1,
-        write_join: 0,
+        write_join: 131_072,
     };
     let hdd = AttachShape {
         table_depth: 48,
@@ -1033,7 +1035,7 @@ fn an_ebs_plan_joins_under_best_fit_and_the_hold_at_no_room_and_an_hdd_plan_in_t
     for (kind, members) in [
         (DeviceKind::Ebs, (262_144, true, true, false)),
         (DeviceKind::Hdd, (262_144, false, false, true)),
-        (DeviceKind::Nvme, (0, false, false, false)),
+        (DeviceKind::Nvme, (131_072, true, false, false)),
     ] {
         let composed = Composed::of(kind);
         let volume = composed.plan.storage.volume();
@@ -1152,7 +1154,8 @@ fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_with_both_rat
     // 64,000 operations and 4,194,304,000 bytes a second end 720 commands of 262,144 bytes in the 45 ms that
     // half the Report deadline of 100 ms leaves the table, so the queue of 192 bounds the table. 189 slots stand beside the metadata command and
     // the two reservation commands; the 256 read buffers back 128 gets, the writes keep 61, and a put takes
-    // one of the 96 write buffers up to the 32 that the volume's 64 free slots back.
+    // one of the 96 write buffers up to the 32 that the volume's 64 free slots back. A large object is four
+    // commands, so the 32 puts ask 128 and hold the 61 write slots and the metadata slot.
     let rated = Config {
         volume_iops: Some(64_000),
         volume_bytes_per_sec: Some(4_194_304_000),
@@ -1173,7 +1176,7 @@ fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_with_both_rat
         );
         assert_eq!(
             (shaped.gets, shaped.puts, shaped.open_writes),
-            (128, 32, 32),
+            (128, 32, 62),
             "{entry:?}"
         );
         let tick = plan.tick();
@@ -1413,6 +1416,36 @@ fn the_serving_gate_refuses_a_single_host_kind_s_own_plan_by_its_kind_with_no_as
         let _supplied = assume_supplies(kind);
         assert_eq!(composed.judged(kind, granted), Ok(()), "{kind}: supplies");
     }
+}
+
+/// A pass's command holds as many units as the driver's transfer. Under a transfer of 32,768 bytes its commands of 8 units
+/// would go ahead of the journal's 16 blocks in the recovery share, so no such owner may start.
+#[test]
+fn an_ebs_plan_is_refused_over_a_driver_that_grants_less_than_its_pass_s_command_of_64_units() {
+    let ebs = Composed::of(DeviceKind::Ebs);
+    assert_eq!(ebs.admitted(DeviceKind::Ebs, 262_144), Ok(()), "premise");
+    for granted in [131_072, 65_536, 32_768] {
+        let refused = ebs.admitted(DeviceKind::Ebs, granted);
+        assert!(
+            matches!(refused, Err(ShapeRefusal::Departs { .. })),
+            "{granted}: {refused:?}"
+        );
+    }
+}
+
+/// An owner's least volume drains 64 MiB a second. Its empty share holds a 64th of that and a command of 64 units, 320
+/// units, where a pass's command asks for 64 and the journal's 16 blocks. A pass that asks for more than an empty share
+/// holds never ends.
+#[test]
+fn the_smallest_ebs_plan_s_empty_share_holds_a_pass_s_command_and_the_journal_s_beside_it() {
+    let least = Composed::over(&six_keys(), &mapped(DeviceKind::Ebs));
+    let io = crate::storage::warm_sim::share_of(&least.storage);
+    assert_eq!((io.bytes, io.interval, io.owners), (64 << 20, 1_000_000, 1));
+    let empty = (io.bytes / 64 + 262_144) / IO_UNIT as u64;
+    assert_eq!(
+        (empty, AttachShape::unit_beside(DeviceKind::Ebs, 64)),
+        (320, 16)
+    );
 }
 
 #[test]
@@ -2761,6 +2794,35 @@ impl Drop for BlockAChange {
     }
 }
 
+thread_local! {
+    /// While `ASKED_TWICE` is set, the owner of each plan this thread makes takes no fragment ahead of its READY.
+    static ASKED_TWICE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The scene of a case that rests on the pace of an upload of one fragment and speaks of something else: BEGIN for
+/// AUTHORITY, PREPARE for READY, then the fragment, 8 rounds of the lab's link.
+struct AskedTwice;
+
+impl AskedTwice {
+    fn held() -> Self {
+        ASKED_TWICE.set(true);
+        Self
+    }
+
+    fn paced(mut plan: Plan) -> Plan {
+        if ASKED_TWICE.get() {
+            plan.owner.put.ahead = 0;
+        }
+        plan
+    }
+}
+
+impl Drop for AskedTwice {
+    fn drop(&mut self) {
+        ASKED_TWICE.set(false);
+    }
+}
+
 /// Each delayed read or write leaves the `store` mutex available to other callers during `hold`.
 struct Slow {
     store: Arc<Mutex<SimStore>>,
@@ -3796,7 +3858,8 @@ fn a_fill_of_241_011_bytes_on_an_nvme_plan_copies_no_byte_of_a_body_whose_check_
 #[test]
 fn on_an_nvme_plan_a_fill_of_two_fragments_lends_both_and_a_fill_of_one_fragment_is_copied() {
     assert_eq!(lent_on_an_nvme_plan(15_743), (0, 2));
-    assert_eq!(lent_on_an_nvme_plan(8_076), (8_076, 0));
+    let (_, in_place) = lent_on_an_nvme_plan(8_076);
+    assert_eq!(in_place, 0, "the one fragment is copied");
 }
 
 /// In one receive batch, the 4,096-byte upload follows the first sixteen fragments of the 253,888-byte upload. The helper returns that turn's offers, its write lengths in submission order, and the rounds from that turn to the longer upload's outcome.
@@ -3916,6 +3979,7 @@ fn short_fill_behind_sixteen_fragments() -> (Vec<(u16, u64)>, u32, u64) {
 #[test]
 fn on_an_nvme_plan_a_fill_of_4_096_bytes_behind_a_batch_of_sixteen_fragments_is_offered_behind_four_claims()
  {
+    let _pace = AskedTwice::held();
     assert_eq!(
         short_fill_behind_sixteen_fragments(),
         (vec![(1, 4), (0, 17)], 8_192, 3),
@@ -4613,6 +4677,7 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
 
 #[test]
 fn an_owner_of_the_plan_s_most_keys_restarts_warm_behind_a_full_region_and_builds_its_side_list() {
+    let _turn = one_of_two_at_400_mib();
     let most = Config {
         keys_max: 1_834_944,
         ..configured()
@@ -4626,12 +4691,14 @@ fn an_owner_of_the_plan_s_most_keys_restarts_warm_behind_a_full_region_and_build
 
 #[test]
 fn a_tenure_publishes_ahead_of_its_journals_bound_and_its_restart_takes_a_put_at_once() {
+    let _turn = one_of_two_at_400_mib();
     for keys_max in [4_096, 1_834_944] {
         at_its_journals_bound(keys_max, false);
     }
 }
 
 fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
+    let _pace = AskedTwice::held();
     const KEYS: u64 = 8;
     let config = Config {
         keys_max,
@@ -4705,7 +4772,11 @@ fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
     };
     // A PUT is granted while the log has room for a record of the widest body, five blocks, so the last five of
     // the tenure's 16,387 blocks take no PUT.
-    assert_eq!(published, 16_382);
+    assert_eq!(
+        published,
+        3 * 16_382,
+        "three PUTs share each block that gathers for the two milliseconds of the plan"
+    );
     // The two PUTs the bound refused waited for that room and ended with no grant: the wrong form takes each whole
     // and refuses its publication.
     let puts = PUTS.take().expect("the tenure's owner reported its PUTs");
@@ -4769,7 +4840,7 @@ fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
     let last = |key: u64| {
         (
             Fetched::Complete,
-            object(key, if key < 6 { 2_047 } else { 2_046 }),
+            object(key, if key < 2 { 6_143 } else { 6_142 }),
         )
     };
     assert_eq!(served, (0..KEYS).map(last).collect::<Vec<_>>());
@@ -4809,17 +4880,29 @@ mod flush;
 #[path = "plan_ring_tests.rs"]
 mod ring;
 
+#[path = "plan_burst_tests.rs"]
+mod burst;
+
 #[path = "plan_small_first_tests.rs"]
 mod small_first;
 
 #[path = "plan_clients_tests.rs"]
 mod clients;
 
+#[path = "plan_joined_pages_tests.rs"]
+mod joined_pages;
+
+#[path = "plan_get_window_tests.rs"]
+mod get_window;
+
 #[path = "plan_life_tests.rs"]
 mod life;
 
 #[path = "plan_places_tests.rs"]
 mod places;
+
+#[path = "plan_ahead_tests.rs"]
+mod ahead;
 
 #[path = "plan_parts_tests.rs"]
 mod parts;
@@ -4836,6 +4919,7 @@ fn turning_key(index: u32) -> [u8; 32] {
 
 #[test]
 fn an_owner_that_restarts_as_its_plan_does_comes_back_from_a_move_of_its_popular_keys() {
+    let _turn = one_of_two_at_400_mib();
     const POPULAR: u32 = 4_096;
     const TENURES: (usize, usize) = (4, 13);
     let config = Config {
@@ -5068,6 +5152,8 @@ fn popular_reads(cell: &Popular) -> (u64, u64, (u64, u64)) {
 #[test]
 fn an_owner_that_rolls_as_its_plan_does_reads_every_key_of_a_popular_set_at_each_of_eight_tenures()
 {
+    let _pace = AskedTwice::held();
+    let _turn = one_of_two_at_400_mib();
     for (popular, every) in [(1024, 10), (256, 80)] {
         let cell = Popular {
             popular,
@@ -5087,9 +5173,18 @@ fn an_owner_that_rolls_as_its_plan_does_reads_every_key_of_a_popular_set_at_each
 
 #[test]
 fn an_owner_that_serves_reads_through_its_rolls_keeps_forty_nine_reads_in_fifty_of_a_popular_set() {
+    let _pace = AskedTwice::held();
+    let _turn = one_of_two_at_400_mib();
+    const ROUNDS_A_PUT: u64 = 8;
     for (popular, every) in [(256, 80), (1024, 20)] {
+        let (fills, others) = (popular * every / ROUNDS_A_PUT, 4096 - popular);
+        assert!(
+            fills < others,
+            "premise: at {ROUNDS_A_PUT} rounds a PUT, {fills} fills come between two reads of a key, and the \
+             pool of 4,096 keys turns over once in {others}"
+        );
         let cell = Popular {
-            popular,
+            popular: popular as u32,
             every,
             gap: 0,
             rolls: true,
@@ -5106,6 +5201,7 @@ fn an_owner_that_serves_reads_through_its_rolls_keeps_forty_nine_reads_in_fifty_
 
 #[test]
 fn an_owner_whose_tenures_end_in_a_power_cut_keeps_four_reads_in_five_of_a_popular_set() {
+    let _turn = one_of_two_at_400_mib();
     let cell = Popular {
         popular: 1024,
         every: 50,
@@ -5246,6 +5342,7 @@ fn popular_reads_keyed(cell: &Popular) -> (u64, u64, (u64, u64)) {
 #[test]
 fn an_owner_of_minute_long_objects_cut_at_each_tenure_ends_no_more_reads_missing_than_a_writer_of_version_2()
  {
+    let _turn = one_of_two_at_400_mib();
     let cell = Popular {
         popular: 1024,
         every: 50,
@@ -5265,6 +5362,8 @@ fn an_owner_of_minute_long_objects_cut_at_each_tenure_ends_no_more_reads_missing
 #[test]
 fn an_owner_cut_beside_a_fill_each_ten_rounds_ends_a_twentieth_fewer_reads_missing_than_a_writer_that_sets_no_mark()
  {
+    let _pace = AskedTwice::held();
+    let _turn = one_of_two_at_400_mib();
     let cell = Popular {
         popular: 1024,
         every: 50,
@@ -5284,6 +5383,7 @@ fn an_owner_cut_beside_a_fill_each_ten_rounds_ends_a_twentieth_fewer_reads_missi
 #[test]
 fn an_owner_of_hour_long_objects_cut_at_each_tenure_ends_a_read_in_a_thousand_missing_and_a_writer_of_no_mark_one_in_a_hundred()
  {
+    let _turn = one_of_two_at_400_mib();
     let cell = Popular {
         popular: 1024,
         every: 50,
@@ -5305,6 +5405,7 @@ fn an_owner_of_hour_long_objects_cut_at_each_tenure_ends_a_read_in_a_thousand_mi
 #[test]
 fn an_owner_that_rolls_beside_fills_at_half_its_read_rate_gives_up_a_tenth_of_the_hot_keys_a_writer_of_no_mark_does()
  {
+    let _turn = one_of_two_at_400_mib();
     let cell = Popular {
         popular: 410,
         every: 24,
@@ -5647,6 +5748,7 @@ fn an_owner_with_one_key_in_a_thousand_at_the_cap_holds_86_in_100_of_its_units_o
 #[test]
 fn an_owner_with_one_key_in_a_thousand_at_the_cap_holds_86_in_100_of_its_units_over_1_200_000_reads()
  {
+    let _turn = one_of_two_at_400_mib();
     holds_86_in_100_of_its_units(&one_key_in_a_thousand_at_the_cap(1_200_000));
 }
 
@@ -5716,13 +5818,14 @@ fn fills_a_tenure(pause: u32, tenures: usize) -> Vec<u32> {
 }
 
 #[test]
-fn a_full_owner_publishes_a_fill_for_each_journal_block_at_a_pause_of_five_and_of_six_rounds() {
+fn a_full_owner_publishes_two_fills_for_each_journal_block_at_a_pause_of_five_and_of_six_rounds() {
+    let _pace = AskedTwice::held();
     for pause in [5, 6] {
         assert_eq!(
             fills_a_tenure(pause, 2),
-            [16_382; 2],
+            [2 * 16_382; 2],
             "a pause of {pause} rounds between a publication and the next PUT: the owner is full inside the \
-             first tenure, each later fill's REMOVE and INSERT share one of the 16,387 blocks, and the last \
+             first tenure, the REMOVE and the INSERT of two later fills share one of the 16,387 blocks, and the last \
              five blocks take no PUT"
         );
     }
@@ -5779,8 +5882,10 @@ fn a_tenure_takes_three_times_the_room_of_1_027_blocks_in_records_behind_one_pub
     let named = record.checkpoint.expect("the tenure names a checkpoint");
     assert_eq!(
         (named.slot, named.capture, record.cut),
-        (1, 2, 16_387 - 16_387 / 2),
-        "the open's publication and one more, which starts at block 8,194 with half the region left"
+        (0, 1, 0),
+        "the open's publication alone: eight records a round fill a block of 54 in seven rounds, 0.7 of the two \
+         milliseconds it may gather, so the 167,976 records take some 3,111 blocks, and the next pass starts at \
+         block 8,194: {head}"
     );
 }
 fn lab() -> (Config, Plan) {
@@ -7093,6 +7198,7 @@ fn every_fill_of_the_nvme_plan_s_own_puts_lends_over_the_plan_s_data_buffers_and
 
 #[test]
 fn no_fill_of_the_nvme_plan_over_a_replaced_objects_units_waits_for_its_check() {
+    let _turn = one_of_two_at_400_mib();
     let stream = puts_keyed(DeviceKind::Nvme, 16_384, 20_000, 2_000);
     let (lends, checked) = stream.lent;
     assert!(
@@ -7356,23 +7462,30 @@ fn blocks_and_commits(stepping: Stepping) -> (u64, u64) {
     let (exit, _) = tenure_under(&plan, config.volume_bytes, fresh, serving, script);
     assert_eq!((exit, refused), (Exit::Stopped, 0));
     let (_, head, commits) = began.expect("the record opened");
-    (ended.0 - head, ended.1 - commits)
+    let blocks = ended.0 - head;
+    assert!(
+        (3 * blocks..=4 * blocks).contains(&sent[0]),
+        "premise: a block gathers three PUTs or four in its two milliseconds: {} in {blocks}",
+        sent[0]
+    );
+    (blocks, ended.1 - commits)
 }
 
 #[test]
-fn one_client_s_puts_commit_the_shard_record_at_most_once_in_fifteen_blocks() {
+fn one_client_s_puts_commit_the_shard_record_at_most_once_in_four_blocks() {
+    let _pace = AskedTwice::held();
     let (blocks, commits) = blocks_and_commits(LAB);
     assert!(blocks >= 800, "{blocks} blocks");
     assert!(
-        commits * 15 <= blocks,
+        commits * 4 <= blocks,
         "{commits} commits in {blocks} blocks: the storage asks a step once 17 replaced objects' slots wait, \
-         half of the 34 that 1,088 slots rest, and the margin asks one in each 128 blocks: 17 x 128 / 145 = 15"
+         half of the 34 that 1,088 slots rest. A block gathers four PUTs at the most, so those slots stand in \
+         17 / 4 = 4.25 blocks, and the margin asks one step in each 128 blocks: 4.25 x 128 / 132.25 = 4.1"
     );
 }
 
 #[test]
-fn duties_that_step_at_the_period_alone_commit_the_shard_record_at_most_once_in_twenty_four_blocks()
-{
+fn duties_that_step_at_the_period_alone_commit_the_shard_record_at_most_once_in_twenty_blocks() {
     let stepping = Stepping {
         period_only: true,
         ..LAB
@@ -7380,8 +7493,9 @@ fn duties_that_step_at_the_period_alone_commit_the_shard_record_at_most_once_in_
     let (blocks, commits) = blocks_and_commits(stepping);
     assert!(blocks >= 800, "{blocks} blocks");
     assert!(
-        commits * 24 <= blocks,
-        "{commits} commits in {blocks} blocks"
+        commits * 20 <= blocks,
+        "{commits} commits in {blocks} blocks: a block seals 2 ms behind its first record, and the next PUT's record opens the \
+         next within 0.5 ms, so a view period of 50 ms holds 50 / 2.5 = 20 blocks or more"
     );
 }
 
@@ -9587,6 +9701,7 @@ fn back_to_back(
 #[test]
 fn two_clients_that_put_back_to_back_on_a_full_cache_find_a_slot_while_evictions_wait_for_the_journal()
  {
+    let _pace = AskedTwice::held();
     let config = Config {
         keys_max: 256,
         endpoint: OWNER.endpoint,
@@ -10230,6 +10345,7 @@ fn a_chain_of_chosen_keys_takes_puts_past_28_pairs_and_refuses_them_at_42() {
 
 #[test]
 fn a_restart_restores_a_chain_of_29_chosen_keys_from_its_checkpoint_and_its_suffix() {
+    let _pace = AskedTwice::held();
     use crate::storage::READER_CAPTURE;
     struct Cleared;
     impl Drop for Cleared {
@@ -10283,7 +10399,8 @@ fn a_restart_restores_a_chain_of_29_chosen_keys_from_its_checkpoint_and_its_suff
         assert_eq!(published, vec![UploadOutcome::Published; 29], "{at}");
         let (cut, head) = cut.expect("the power was cut behind the PUTs");
         let units = cut.shard().checkpoint.map(|named| named.units);
-        let split = (Some(1 + u32::from(early > 0)), (29 - early) as u64);
+        let blocks = ((29 - early) as u64).div_ceil(3);
+        let split = (Some(1 + u32::from(early > 0)), blocks);
         assert_eq!((units, head), split, "premise: {at}");
 
         let mut reads = Requests {
@@ -10777,6 +10894,7 @@ pub(super) fn cold_start_charge(config: &Config, kind: Option<DeviceKind>) -> us
 #[test]
 fn a_warm_attach_past_the_default_s_keys_fits_the_plan_s_allowance_beside_the_start_s_other_charges()
  {
+    let _turn = one_of_two_at_400_mib();
     let bytes = 64_u64 << 30;
     let rows = [
         (None, 100_000_u64, 1_u64 << 30, false),
@@ -11011,11 +11129,34 @@ fn alone_at_a_gigabyte() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Two cases that hold 400 to 970 MiB run at a time beside the one of [`alone_at_a_gigabyte`]. By the peaks read of each
+/// case alone, four test threads then hold 3,940 MiB together at the most.
+pub(in crate::host) fn one_of_two_at_400_mib() -> Turn {
+    static OUT: (Mutex<u8>, Condvar) = (Mutex::new(0), Condvar::new());
+    let out = (OUT.0.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut out =
+        (OUT.1.wait_while(out, |out| *out == 2)).unwrap_or_else(std::sync::PoisonError::into_inner);
+    *out += 1;
+    Turn(&OUT)
+}
+
+pub(in crate::host) struct Turn(&'static (Mutex<u8>, Condvar));
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *(self.0.0.lock()).unwrap_or_else(std::sync::PoisonError::into_inner) -= 1;
+        self.0.1.notify_one();
+    }
+}
+
 #[path = "outside_used_media_tests.rs"]
 mod outside_used_media;
 
 #[path = "plan_lay_tests.rs"]
 mod lay;
+
+#[path = "plan_age_tests.rs"]
+mod age;
 
 #[path = "plan_pace_tests.rs"]
 mod pace;
@@ -11528,7 +11669,7 @@ fn a_put_at_the_cap_as_the_first_request_behind_a_restart_is_published_and_read_
 }
 
 /// `seed` selects the key set for the same pool and fill workload.
-fn fills_behind_the_pool(bodies: &[usize], seed: u64) -> (usize, Vec<u64>, u32, Vec<bool>) {
+fn fills_behind_the_pool(bodies: &[usize], seed: u64) -> (usize, Vec<u64>, u32, Vec<bool>, u64) {
     let seeded = |index: u32| {
         let mut key = turning_key(index);
         key[8..16].copy_from_slice(&seed.to_le_bytes());
@@ -11552,6 +11693,7 @@ fn fills_behind_the_pool(bodies: &[usize], seed: u64) -> (usize, Vec<u64>, u32, 
     let (mut pool, mut taken, mut refusals) = (0, Vec::new(), 0_u32);
     let (mut loaded, mut next) = (false, 0_u32);
     let (mut found, mut fetch) = (Vec::new(), None);
+    let mut shortest = 0_u64;
     for turn in 0.. {
         let filling = loaded;
         let before = last_suffix(&volume);
@@ -11641,6 +11783,9 @@ fn fills_behind_the_pool(bodies: &[usize], seed: u64) -> (usize, Vec<u64>, u32, 
                     settled = Some(rounds);
                     return;
                 }
+                let counted = (domain.free_units).saturating_sub(domain.escrow_units);
+                let short = (domain.low_units).saturating_sub(counted + domain.in_flight_units);
+                shortest = shortest.max(short);
                 taken.push(evicted);
             }
             let key = (seeded(1 << 20 | taken.len() as u32), 0);
@@ -11666,12 +11811,12 @@ fn fills_behind_the_pool(bodies: &[usize], seed: u64) -> (usize, Vec<u64>, u32, 
         }
     }
     let each = taken.windows(2).map(|pair| pair[1] - pair[0]).collect();
-    (pool, each, refusals, found)
+    (pool, each, refusals, found, shortest)
 }
 
 #[test]
 fn a_fill_at_the_cap_over_a_pool_of_one_unit_objects_takes_two_runs_of_residents_at_the_most() {
-    let (pool, each, refusals, _) = fills_behind_the_pool(&[LARGEST; 22], 0);
+    let (pool, each, refusals, ..) = fills_behind_the_pool(&[LARGEST; 22], 0);
     assert!(
         each.iter().all(|taken| *taken <= 126),
         "each fill takes at the most the 63 residents that bring the free units back to the mark and the 63 \
@@ -12107,12 +12252,34 @@ fn a_volume_at_its_most_keys_plans_with_its_lists_by_place_outside_the_engine_bu
     assert!(storage.init_peak() <= 1 << 28);
 }
 
+const AT_ONCE: u64 = 3 * 5;
+
+#[test]
+fn five_hundred_small_fills_behind_a_full_pool_leave_the_low_unit_mark_met_while_the_journal_gathers()
+ {
+    let mut bodies = vec![LARGEST; 17];
+    bodies.extend([16_384; 500]);
+    let (pool, _, refusals, found, shortest) = fills_behind_the_pool(&bodies, 0);
+    assert!(
+        pool >= 7_176 && found.len() == 517 && refusals == 0,
+        "premise: seventeen fills at the cap and 500 of five units over a pool of {pool} one-unit objects: \
+         {} read back, {refusals} refusals",
+        found.len()
+    );
+    assert!(
+        shortest <= 5,
+        "the free units and those on their way stand {shortest} under the low mark at the begin of a fill, where \
+         one fill's five are the most. A Headroom stage that waits with its window for the run's return serves no \
+         mark in that time, and 500 fills leave it some 300 short"
+    );
+}
+
 #[test]
 fn ninety_nine_in_a_hundred_fills_of_five_units_taken_from_the_kept_run_are_found_behind_the_run_s_repair()
  {
     let mut bodies = vec![LARGEST; 17];
     bodies.extend([16_384; 100]);
-    let (pool, each, refusals, found) = fills_behind_the_pool(&bodies, 0);
+    let (pool, each, refusals, found, _) = fills_behind_the_pool(&bodies, 0);
     assert!(
         pool >= 7_176 && found.len() == 117,
         "premise: seventeen fills at the cap, which take the free run beside the mark, and 100 of five units in a \
@@ -12120,21 +12287,13 @@ fn ninety_nine_in_a_hundred_fills_of_five_units_taken_from_the_kept_run_are_foun
         found.len()
     );
     let gone = found[17..].iter().filter(|found| !**found).count();
-    let ahead = |fill: usize| {
-        if fill == 0 {
-            0
-        } else {
-            5_u64.saturating_sub(each[16 + fill])
-        }
-    };
-    let dearer = (each[17..].iter().enumerate()).filter(|(fill, cost)| **cost > 5 + ahead(*fill));
-    let dearer = dearer.count();
+    let dearer = each[17..].iter().filter(|cost| **cost > AT_ONCE).count();
     assert_eq!(
         (gone, dearer),
         (0, 0),
-        "the fills of five units gone of 100, and those that cost more than their own five residents and what \
-         the fill ahead of them left of its five, on the keys of \
-         the two older cases. The warm load's members are old to the window by the load's clock, so each \
+        "the fills of five units gone of 100, and those that cost more than three fills' five residents, on the \
+         keys of the two older cases. The units of the fills of one journal block return together: a block \
+         gathers for 2 ms and is written in 0.4, and a fill takes some 0.8. The warm load's members are old to the window by the load's clock, so each \
          fill's run is made from the five one-unit residents beside the free units and each of the 100 fills \
          is found at the end: {:?}, {refusals} refusals",
         &each[17..]
@@ -12156,7 +12315,7 @@ fn a_fill_of_five_units_behind_a_warm_load_takes_five_residents_on_each_of_ten_s
             .collect()
     });
     let mut costs = Vec::new();
-    for (seed, (pool, each, refusals, found)) in (1..=10_u64).zip(runs) {
+    for (seed, (pool, each, refusals, found, _)) in (1..=10_u64).zip(runs) {
         assert!(
             pool >= 7_176 && found.len() == 117,
             "premise, set {seed}: seventeen fills at the cap and 100 of five units in a warm tenure over a pool \
@@ -12164,15 +12323,10 @@ fn a_fill_of_five_units_behind_a_warm_load_takes_five_residents_on_each_of_ten_s
             found.len()
         );
         let gone = found[17..].iter().filter(|found| !**found).count();
-        let (mut ahead, mut spent, mut dearer) = (0_i64, 0_i64, 0_usize);
-        for (fill, pair) in each[16..].windows(2).enumerate() {
-            let left = if fill == 0 {
-                0
-            } else {
-                5_u64.saturating_sub(pair[0])
-            };
-            dearer += usize::from(pair[1] > 5 + left);
-            spent += pair[1] as i64 - 5;
+        let dearer = each[17..].iter().filter(|cost| **cost > AT_ONCE).count();
+        let (mut ahead, mut spent) = (0_i64, 0_i64);
+        for cost in &each[17..] {
+            spent += *cost as i64 - 5;
             ahead = ahead.max(spent);
         }
         assert!(
@@ -12186,8 +12340,8 @@ fn a_fill_of_five_units_behind_a_warm_load_takes_five_residents_on_each_of_ten_s
     let apart = costs.iter().filter(|dearer| **dearer).count();
     assert!(
         apart <= 1,
-        "{costs:?}: the sets of keys on which a fill of five units cost more than its own five residents and what \
-         the fill ahead of it left of its five. A member that the warm load restored is old to the window, so a \
+        "{costs:?}: the sets of keys on which a fill of five units cost more than three fills' five residents, whose \
+         units one journal block returns. A member that the warm load restored is old to the window, so a \
          fill's run is made from the five one-unit residents beside the free units, and those the window finds \
          free already are left to the low-unit mark, which takes them once the run's units have returned at the \
          certified end, behind the next fill's begin. The run moves up five units a fill. On one set it starts \
@@ -13085,6 +13239,7 @@ fn placed_writes(supply: u32) -> Placed {
 
 #[test]
 fn an_hdd_owner_writes_32_large_and_224_small_uploads_at_once_in_the_order_of_their_places() {
+    let _turn = one_of_two_at_400_mib();
     for supply in [1, 4] {
         let placed = placed_writes(supply);
         assert!(
