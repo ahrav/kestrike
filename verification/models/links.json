@@ -1669,7 +1669,7 @@
       "model": "quint/siblings.qnt", "kind": "action", "name": "disable",
       "anchors": [
         {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn turned(&mut self, now: u64, frees: bool) -> Turn", "digest": "8eadf5e467eb101d5a938dca624ed18fd8c68d6b99082479aa4366aa28289e49"},
-        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "pub(super) fn quiesced(&mut self, frees: bool) -> QuiesceStatus", "digest": "27d331b6066d3e99ad527123cbbbf210a29a114aa679c5e2bc5d5093e3eaf8de"}
+        {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "pub(super) fn quiesced(&mut self, frees: bool) -> QuiesceStatus", "digest": "0bac2193036543ccb0d274e236b37a6b84dda504f67e52978214dcf30fd03b68"}
       ],
       "note": "DISABLE-LAST: a closing turn of the drive calls the holder's `quiesced` only once no range reads `Lent`, `Stopping` or `Overdue`. The model's step is the disable that a register read proved: `quiesced` starts it at one turn, and at a later one `turned` stores `disabled`. A turn under the process's lock (`Drive::turn`) then frees the pairs and answers `Stopped`; one without it (`Drive::turn_beside`) frees none and answers `Closing` until a turn under the lock. A disable that no register read proves within the bound leaves `Turn::Kept` with every owner quiet, a case the model lacks."
     },

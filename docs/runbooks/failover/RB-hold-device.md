@@ -1152,6 +1152,12 @@ behind each later end of that owner, a planned roll and a lost tenure among them
 `owner <k> mapped its range's arena in this process`. Its range is then out until the process starts again, and the
 other owners serve on. Restart the process at the next planned restart; that ends the other owners with it.
 
+- Each start of an owner says `owner <k>: serves range <name> as shard <k + 1> through the network function <address>`.
+  The address is the one that the record in `owner.<k>` holds.
+- On a drive with no format yet each later owner waits for owner 0, whose start gives the first range its format. Where
+  owner 0 is refused ahead of it, one line reads `owner <k> waits to start: the drive's first range has no format yet`
+  and ends with the cause of owner 0's end. Mend that cause: owner 0 starts again behind its backoff, and the others
+  behind its format.
 - Leave the process running while an owner of it serves. A restart ends every owner of the drive.
 - A line `owner <k> has not ended <n> s behind the stop of every owner: the process waits for its thread` sets no
   bound: the process waits for that thread. Where the thread ends later the process joins it and goes on to its own end.
@@ -1227,7 +1233,8 @@ runs, with no time of a device in it, and no run on a device has timed one.
 Each owner's registration, its undo and its port's start and stop hold one lock of the process, since they change the
 libraries' memory. A turn of the drive's holder waits 30 s for that lock (`PASSED_US` of `host/several_ranged.rs`) and
 then goes on without it: it closes and disables the drive and frees no queue pair, and its next turn under the lock
-frees them.
+frees them. The library itself frees up to two small buffers at the end of a disable (`nvme_ctrlr_disconnect_done`), in
+such a turn as well: a huge page that they alone held then goes back beside the owner that holds the lock.
 
 ### What an ended owner leaves in the pool
 
