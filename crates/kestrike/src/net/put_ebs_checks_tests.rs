@@ -1,9 +1,12 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
 use super::frame::{Header, Kind, PUT_AHEAD, Status, encode_with_body_crc};
 use super::owner::{HELD_PLACES, HOLD_VERDICTS, OwnerConfig};
 use super::owner_tests::{OWNER, PRINCIPALS, payload};
 use super::packet::{PacketLease, PacketUse};
 use super::put::PutConfig;
-use super::put_tests::{Scene, prepare, request, scene_roomy_on};
+use super::put_tests::{PATIENCE, Scene, prepare, request, scene_roomy_on};
 use super::put_turn_tests::{Upload, errors, forged, piece, ready, results};
 use crate::storage::{AttachShape, CpuSet, Crc32c, EngineBudget};
 
@@ -18,11 +21,27 @@ pub(super) const JOINING: AttachShape = AttachShape {
 
 pub(super) fn check_on(scene: &mut Scene<'_, '_>, threads: usize) {
     let permitted = CpuSet::current().expect("the thread's affinity reads");
-    let cpus: Vec<usize> = permitted.cpus().take(threads).collect();
+    let permitted: Vec<usize> = permitted.cpus().collect();
+    static SEATED: AtomicUsize = AtomicUsize::new(0);
+    let first = std::process::id() as usize + SEATED.fetch_add(threads, Ordering::Relaxed);
+    let cpus: Vec<usize> = (0..threads.min(permitted.len()))
+        .map(|at| permitted[(first + at) % permitted.len()])
+        .collect();
     let mut budget = EngineBudget::new(1 << 24);
     let started = scene.owner.check_bodies_on(&cpus, &mut budget);
     started.expect("the checks start");
     assert_eq!(scene.owner.body_check_threads(), cpus.len());
+}
+
+pub(super) fn checked(scene: &Scene<'_, '_>) {
+    let begun = Instant::now();
+    while !scene.owner.checks_answered() {
+        assert!(
+            begun.elapsed() < PATIENCE,
+            "the checking threads left a fragment unanswered"
+        );
+        std::thread::sleep(Duration::from_micros(50));
+    }
 }
 
 fn until(scene: &mut Scene<'_, '_>, what: &str, mut holds: impl FnMut(&Scene<'_, '_>) -> bool) {
@@ -30,8 +49,8 @@ fn until(scene: &mut Scene<'_, '_>, what: &str, mut holds: impl FnMut(&Scene<'_,
         if holds(scene) {
             return;
         }
+        checked(scene);
         scene.turns(1);
-        std::thread::sleep(std::time::Duration::from_micros(50));
     }
     panic!("{what}");
 }
