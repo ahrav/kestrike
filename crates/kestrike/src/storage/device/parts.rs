@@ -75,15 +75,16 @@ impl Cut {
     }
 
     pub(crate) fn fine(len: u32, part: u32) -> Self {
-        let least = part - part / 8;
+        let (pages, first) = (len / IO_UNIT as u32, part / IO_UNIT as u32);
+        let most = pages.saturating_sub(1) / (first - 1).max(1);
         Self {
-            parts: count(len, part).min(len / least).max(1),
+            parts: count(len, part).min(most).max(1),
             one: None,
         }
     }
 
     pub(crate) fn next(self, rest: u32, left: u32) -> u32 {
-        let pages = rest / left / IO_UNIT as u32 * IO_UNIT as u32;
+        let pages = (rest / IO_UNIT as u32).div_ceil(left) * IO_UNIT as u32;
         match (self.one, left) {
             (Some(one), _) => one.min(rest),
             (None, 1) => rest,

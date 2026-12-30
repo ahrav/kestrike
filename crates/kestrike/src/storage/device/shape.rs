@@ -55,6 +55,9 @@ use crate::failover::records::UNIT_ENTRIES;
 pub(crate) const WALK_SLOTS_MOST: u32 = 10 * UNIT_ENTRIES as u32;
 const _: () = assert!(WALK_SLOTS_MOST == 410);
 
+/// Split reads on `hdd` require a first part of at least `RUN_HEAD` bytes.
+pub(crate) const RUN_HEAD: u32 = 32_768;
+
 /// The bounds [`Volume::attach`](crate::storage::Volume::attach) takes from its storage, its arena and its table
 /// depth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1029,7 +1032,7 @@ impl AttachShape {
 
     pub(crate) const fn read_part_bytes(kind: DeviceKind) -> Option<u32> {
         match kind {
-            DeviceKind::Hdd => Some(32_768),
+            DeviceKind::Hdd => Some(RUN_HEAD),
             DeviceKind::Nvme | DeviceKind::Ebs => None,
         }
     }

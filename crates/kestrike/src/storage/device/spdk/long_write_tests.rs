@@ -144,6 +144,41 @@ fn reverse_ends() {
 }
 
 #[test]
+fn every_split_read_opens_with_32_768_bytes_or_more_and_no_part_stands_ahead_of_a_longer_one() {
+    let mut bytes = backing();
+    let mut disk = hdd("run-head", 48, &mut bytes);
+    let mut cut = |len: u32| -> Vec<u32> {
+        let (before, command) = (sent(0).len(), range(0, len, &mut bytes));
+        assert_eq!(read(&mut disk, command), Ok(()), "{len}");
+        let parts: Vec<u32> = sent(before).iter().map(|part| part.2).collect();
+        assert_eq!(pick(&mut disk, parts.len()).len(), 1, "{len}");
+        parts
+    };
+    for len in (512..=TRANSFER).step_by(512) {
+        let parts = cut(len);
+        assert!(parts.len() == 1 || parts[0] >= 64, "{len}: {parts:?}");
+        let pages = parts.iter().map(|sectors| sectors / 8);
+        assert!(pages.rev().is_sorted(), "{len}: {parts:?}");
+    }
+    let rows: [(u32, &[u32]); 7] = [
+        (57_344, &[112]),
+        (61_440, &[64, 56]),
+        (86_016, &[88, 80]),
+        (114_688, &[80, 72, 72]),
+        (143_360, &[72, 72, 72, 64]),
+        (172_032, &[72, 72, 64, 64, 64]),
+        (200_704, &[72, 64, 64, 64, 64, 64]),
+    ];
+    for (len, parts) in rows {
+        for tail in 0..8 {
+            let mut owed = parts.to_vec();
+            *owed.last_mut().unwrap() += tail;
+            assert_eq!(cut(len + tail * 512), owed, "{len} and {tail} blocks");
+        }
+    }
+}
+
+#[test]
 fn a_read_of_241_664_bytes_goes_out_as_eight_reads_and_ends_once_behind_the_last_whatever_the_order_of_ends()
  {
     let mut bytes = backing();
@@ -151,7 +186,7 @@ fn a_read_of_241_664_bytes_goes_out_as_eight_reads_and_ends_once_behind_the_last
     let mut disk = hdd("read", 48, &mut bytes);
     let command = range(8 * u64::from(TRANSFER), BODY, &mut bytes);
     assert_eq!(read(&mut disk, command), Ok(()));
-    let lengths = [56, 56, 56, 56, 56, 64, 64, 64];
+    let lengths = [64, 64, 64, 56, 56, 56, 56, 56];
     let mut at = 0;
     let expected = lengths.map(|sectors| {
         let part = (false, 4096 + at, sectors, base + at as usize * 512, 0);
@@ -384,8 +419,8 @@ fn on_hdd_65_536_bytes_are_one_write_or_two_reads_and_69_632_two_of_either_and_o
     assert_eq!(pick(&mut disk, 2).len(), 1);
     assert_eq!(write(&mut disk, two), Ok(()));
     let halves = [
-        (false, 0, 64, base, 0),
-        (false, 64, 72, base + 32_768, 0),
+        (false, 0, 72, base, 0),
+        (false, 72, 64, base + 36_864, 0),
         (true, 0, 72, base, 0),
         (true, 72, 64, base + 36_864, 0),
     ];
@@ -565,7 +600,8 @@ fn each_of_the_four_sizes_of_a_read_leaves_in_its_count_of_commands_and_a_write_
         (16_384, 1, 1),
         (32_768, 1, 1),
         (53_248, 1, 1),
-        (57_344, 2, 1),
+        (57_344, 1, 1),
+        (61_440, 2, 1),
         (BODY, 8, 4),
         (245_760, 8, 4),
         (TRANSFER, 8, 4),

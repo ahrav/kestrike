@@ -5455,10 +5455,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let commands = AttachShape::queue_commands(DeviceKind::Hdd).unwrap();
     let writes = commands - reads - 4;
     page.states(&format!(
-        "A queue pair of 256 entries or more takes a read of {} bytes or more in up to {} parts of {} bytes or \
-         more, and a write above {} bytes in up to {}.",
-        grouped(u64::from(2 * least)),
+        "A queue pair of 256 entries or more takes a read of {} bytes or more in up to {} parts, the first of {} bytes or \
+         more and the others of {} or more, and a write above {} bytes in up to {}.",
+        grouped(u64::from(read + least)),
         of(read),
+        grouped(u64::from(read)),
         grouped(u64::from(least)),
         grouped(u64::from(write)),
         of(write)
@@ -5479,6 +5480,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "A warm start reads its checkpoint and its journal in up to {} parts a command.",
         of(AttachShape::part_bytes(DeviceKind::Hdd).unwrap())
     ));
+    page.states(
+        "The longer parts go first: on that volume when it was full, with gets asked without a limit, an owner carried \
+         40.4 MB/s with the longer parts first and 17.9 with the shorter ones first, where raw carried 41.9.",
+    );
     page.states(
         "On one `st1` volume of 12,800 GiB, 90 of 100 raw reads of 241,011 bytes ended within 7.24 ms in 8 pieces \
          and within 9.66 ms in 4, at half of its rate and at nine tenths.",
