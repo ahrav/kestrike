@@ -10855,7 +10855,7 @@ Each mutation is one edit of the module:
 ### Cases
 
 [The loss family](../crates/kestrike-tools/src/quint_check/loss_succession.rs)
-lists the module's 59 cases behind those of `unfenced.qnt`. The module
+lists the module's 61 cases behind those of `unfenced.qnt`. The module
 imports nothing, so a case carries its text and a frame. The frame's import
 binds the instance: the shards that move, the last generation, the disks
 each loop lists and the writes that can be in flight at once, whichever
@@ -10962,13 +10962,27 @@ whose order against the former owner's last admission the configuration `W` of
 [the overlap model](#former-owner-overlap-model) checks. The label stands in
 the mark, where the model compares it.
 
-What the model does not say of a claim on a live host: a loop's disk list
-never changes, and a loop gives up its created disk only where it sees the
-disk's host lost (`look` with `live` false needs the disk in `down`). The
-code also gives the disk up on a live host, where the disk list omits it on
-a second tick (`ZoneView::dropped`, which `failover/zone_loop/succession.rs`
-reads): S back, V retired and the next attempt, the rows A1 to A3. The guards of A1, A2 and W7 read no
-liveness, and no run shows the statements over that road.
+The scheduler `omitting` adds one read to `step`. A loop gives up its
+created disk on a live host where its disk list omits the disk on a second
+tick (`ZoneView::dropped`, which `crossing` of
+`failover/zone_loop/succession.rs` reads): S back, V retired and the next
+attempt, the rows A1 to A3. In the model the read of the V that R records
+returns as it does behind a lost host, whatever V's host is (`omitted`),
+and a later read finds the disk listed. The root `omitted` searches
+`safety` under `omitting` over the instance and the prefix of `claimed`,
+18 free actions behind R's record of disk 2: 3,074,862 distinct states.
+`witnessOmittedRetired` reaches the A2 of a claim's own finish for a disk
+whose host is live. In the model as it was that state has no history:
+`look` with `live` false needs the disk in `down`, and `down` only grows.
+
+What the model does not say of that read: the list omits the disk at the
+read alone, so a pick, a sweep and an adoption beside an omitted disk have
+no history of their own; the two ticks that the code counts and its
+condition that the list shows the shard's active volume are a free choice;
+the other twelve roots search `step`, where a loop gives up its created
+disk only behind a lost host; and no mutation is planted for this read,
+since the rows it takes are A1 and A2, whose controls `claim-retires-unfenced`
+and `retire-reads-volume-behind-fence` search `step`.
 
 ### Checks
 
@@ -10976,7 +10990,9 @@ The 59 cases took 1,181 case-seconds, the sum of the cases' own times, in
 one run at eight workers, one case at a time, on a 32-vCPU Graviton4
 (Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with that host's
 aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1;
-`loss-succession-safety-flights` took 350 seconds of them.
+`loss-succession-safety-flights` took 350 seconds of them. The two cases
+of `omitting` took 40 case-seconds more, in a run of their own on
+such a host with nothing beside it.
 
 No statement needs W0 on the instances tried. With that write taken out of
 the module, the instance of `generations` ends with no violation at
