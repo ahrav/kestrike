@@ -2138,8 +2138,8 @@ impl FakeKernel {
         Err(io::Error::other(said))
     }
 
-    /// One process of `program` with `args` that is fed `input`, with
-    /// `bound` bytes as the most it prints. `-batch -` runs each input
+    /// One read of `program` with `args` that is fed `input`, with
+    /// `bound` bytes as the most a process of it prints. `-batch -` runs each input
     /// line as its own command line, after the other options, and stops at
     /// the first that fails. A batch that is
     /// fed no line prints what a case scripted in `outputs` for the
@@ -2154,10 +2154,15 @@ impl FakeKernel {
     /// command its arguments hold. `-force -batch -`, which runs every line, is a neighbor
     /// read's run of keyed proxy lookups
     /// ([`looked_up`](FakeKernel::looked_up)), which is answered ahead of
-    /// the bound. Every other process that prints more
-    /// than `bound` bytes fails as `FileTooLarge`, behind its
+    /// the bound. Every other batch is one process and has the bound for
+    /// all its commands: where their outputs together pass `bound` bytes
+    /// it fails as `FileTooLarge`, behind its
     /// commands, as the tool runner stops a tool that prints past the
-    /// bound of its run.
+    /// bound of its run. A program that takes one command a process has
+    /// the bound for each command by itself, as each is a process of the
+    /// system kernel's: the first command whose output passes `bound`
+    /// bytes ends the read as `FileTooLarge`, ahead of every later
+    /// command.
     fn run_bounded(
         &self,
         program: &str,
@@ -2175,6 +2180,15 @@ impl FakeKernel {
                 (true, true) => (args, vec![""]),
             };
         let mut stdout = String::new();
+        // Where the output of the process in hand starts: a batch is one process, and a program
+        // that takes one command a process starts one for each command.
+        let (each, mut from) = (one_command_a_process(args), 0);
+        let past = || {
+            io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "the process printed past the standard-output bound of its run",
+            )
+        };
         self.processes.borrow_mut().push(self.runs.borrow().len());
         if commands.is_empty() {
             let unfed = std::iter::once(program)
@@ -2186,6 +2200,12 @@ impl FakeKernel {
             }
         }
         for command in commands {
+            if each {
+                if stdout.len() - from > bound {
+                    return Err(past());
+                }
+                from = stdout.len();
+            }
             let line = std::iter::once(program)
                 .chain(options.iter().copied())
                 .chain(command.split_whitespace())
@@ -2235,11 +2255,8 @@ impl FakeKernel {
                 replay_control::after(phase, &line, true);
             }
         }
-        if stdout.len() > bound {
-            return Err(io::Error::new(
-                io::ErrorKind::FileTooLarge,
-                "the process printed past the standard-output bound of its run",
-            ));
+        if stdout.len() - from > bound {
+            return Err(past());
         }
         Ok(stdout)
     }
@@ -2574,9 +2591,10 @@ impl Kernel for FakeKernel {
         self.run(program, args, input)
     }
 
-    /// The fake's run of one process ([`run_bounded`](FakeKernel::run_bounded))
+    /// The fake's read ([`run_bounded`](FakeKernel::run_bounded))
     /// under the bound the tool runner captures of a tool's standard
-    /// output (`LIMITS` in `tool.rs`).
+    /// output (`LIMITS` in `tool.rs`), which each process of the read has
+    /// to itself.
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
         self.run_bounded(program, args, input, super::tool::LIMITS.stdout)
     }

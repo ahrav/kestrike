@@ -492,16 +492,18 @@ fn a_line_an_index_leads_fails_a_release_at_its_network_step_ahead_of_every_rout
 }
 
 /// The tool runner captures 1 MiB of a tool's standard output and stops a
-/// tool that prints more, so a route read whose two listings pass that
-/// bound fails. The complete listing holds host routes of the second
-/// interface until the route read's process has printed more than 1 MiB:
-/// the release ends at the `network` step with the run's `FileTooLarge`
-/// and the record kept as the bind wrote it, behind its address and ahead
-/// of every route command. The control's listing is one route shorter
-/// and ends inside the bound: the same release replaces its recorded
-/// route and removes the record. A runner that captured more than 1 MiB of
-/// a tool's output, or a release that went on behind the failed read,
-/// fails here.
+/// tool that prints more. A route read prints each of its two listings
+/// from a process of its own, so each listing has that bound to itself.
+/// The complete listing holds host routes of the second interface until
+/// it has passed 1 MiB by itself: the release ends at the `network` step
+/// with the run's `FileTooLarge` and the record kept as the bind wrote it,
+/// behind its address and ahead of every route command. The control's
+/// complete listing is one route shorter and ends inside the bound, while
+/// the two listings together pass it: the same release reads both,
+/// replaces its recorded route and removes the record. A runner that
+/// captured more than 1 MiB of a tool's output, a release that went on
+/// behind the failed read, or a route read that held its two listings to
+/// one bound fails here.
 #[test]
 fn a_route_listing_past_the_bound_of_a_tool_run_fails_the_network_step_with_the_record_kept() {
     /// What the tool runner captures of a tool's standard output.
@@ -526,16 +528,17 @@ fn a_route_listing_past_the_bound_of_a_tool_run_fails_the_network_step_with_the_
             })
             .collect()
     };
-    let inside = (BOUND - own.len() - head.len()) / LINE;
+    let inside = (BOUND - head.len()) / LINE;
     let released = |routes: usize| {
         let host = format!("{head}{}", filler(routes));
-        (own.len() + host.len(), released_beside(&own, &host, &[]))
+        (host.len(), released_beside(&own, &host, &[]))
     };
     let (printed, control) = released(inside);
     assert!(
-        printed <= BOUND && printed + LINE > BOUND,
-        "premise: the control's two listings end inside the bound, less than one route short of \
-         it: {printed}"
+        printed <= BOUND && printed + LINE > BOUND && own.len() + printed > BOUND,
+        "premise: the control's complete listing ends inside the bound, less than one route short of \
+         it, and the two listings together pass it: {printed} beside {}",
+        own.len()
     );
     assert_eq!(
         (
@@ -544,12 +547,13 @@ fn a_route_listing_past_the_bound_of_a_tool_run_fails_the_network_step_with_the_
             control.route_commands()
         ),
         (Ok(()), false, vec![route("replace", PREFIX_ROUTE).as_str()]),
-        "premise: the release beside listings inside the bound replaces its route"
+        "the release beside two listings that each end inside the bound and together pass it reads \
+         both and replaces its route"
     );
     let (printed, seen) = released(inside + 1);
     assert!(
         printed > BOUND,
-        "premise: the two listings pass the bound: {printed}"
+        "premise: the complete listing passes the bound by itself: {printed}"
     );
     assert!(
         seen.failed_ahead_of_the_routes()
