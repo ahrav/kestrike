@@ -8922,6 +8922,7 @@
             "storage::maintain_tests::a_volume_that_owes_takes_the_members_older_than_the_hits_ahead_of_each_64th_read_resident",
             "storage::maintain_tests::an_oldest_member_that_exceeds_the_retired_allowance_leaves_the_hand_on_its_member",
             "storage::maintain_tests::objects_just_published_and_read_stay_though_they_are_older_than_the_hits",
+            "storage::maintain_tests::a_read_set_whose_hits_suffice_for_a_horizon_loses_no_read_object",
             "storage::maintain_tests::one_old_key_beside_a_list_of_the_newest_goes_once_a_round_and_no_key_of_the_list_goes",
             "storage::maintain_tests::a_read_set_under_nine_tenths_of_a_full_pool_loses_no_read_object",
             "storage::maintain_tests::a_read_set_of_95_in_100_of_a_full_pool_loses_no_more_reads_than_5_308_of_152_000",
