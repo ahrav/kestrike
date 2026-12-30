@@ -6776,7 +6776,7 @@ fn an_owner_whose_puts_fill_every_place_of_its_kind_s_plan_refuses_none_and_its_
         (DeviceKind::Ebs, 128, 32),
         (DeviceKind::Nvme, 1_024, 23),
     ];
-    for (kind, keys_max, places) in plans {
+    on_threads(plans, |(kind, keys_max, places)| {
         let stream = puts_alone(kind, keys_max, 4_096);
         let (puts, step) = stream.plan;
         assert_eq!(
@@ -6796,7 +6796,7 @@ fn an_owner_whose_puts_fill_every_place_of_its_kind_s_plan_refuses_none_and_its_
             stream.blocks >= 3 * step,
             "{kind:?}, {keys_max} keys: {stream:?}"
         );
-    }
+    });
 }
 
 #[test]
@@ -10303,34 +10303,32 @@ fn two_clients_that_put_back_to_back_on_a_full_cache_find_a_slot_while_evictions
         (84, 4, 10),
         "64 spare slots and 20 above the keys, and one part in 32 of the 320 slots rested"
     );
-    let rows = |each: usize, bodies: &[usize], delays: &[u64]| {
-        let mut out = Vec::new();
-        for body in bodies {
-            for late_us in delays {
-                let (ends, least, behind_flush) =
-                    back_to_back(&config, *late_us, *body, (each, false));
-                let count = |end| ends.iter().filter(|ended| **ended == end).count();
-                let published = count(UploadOutcome::Published);
-                let journal = count(UploadOutcome::Failed(Status::ObjectPressure));
-                let words = format!("{body} bytes at {late_us} us: {ends:?}");
-                assert_eq!(
-                    count(UploadOutcome::Failed(Status::StoragePressure)),
-                    0,
-                    "{words}"
-                );
-                assert_eq!(published + journal, 2 * each, "{words}");
-                assert!(published > each, "{words}");
-                out.push((spare - least, behind_flush));
-            }
-        }
-        out
-    };
-    let moving = filling_and_evicted_slots(&plan);
-    let out = [
-        rows(100, &[4_096, 253_888], &[250, 500, 1_000, 2_000]),
-        rows(380, &[253_888], &[2_000]),
-    ]
+    let delays: &[u64] = &[250, 500, 1_000, 2_000];
+    let rows = [
+        (100, 4_096, delays),
+        (100, 253_888, delays),
+        (380, 253_888, &[2_000]),
+    ];
+    let out = on_threads(rows, |(each, body, delays)| {
+        let run = |&late_us: &u64| {
+            let (ends, least, behind_flush) = back_to_back(&config, late_us, body, (each, false));
+            let count = |end| ends.iter().filter(|ended| **ended == end).count();
+            let published = count(UploadOutcome::Published);
+            let journal = count(UploadOutcome::Failed(Status::ObjectPressure));
+            let words = format!("{body} bytes at {late_us} us: {ends:?}");
+            assert_eq!(
+                count(UploadOutcome::Failed(Status::StoragePressure)),
+                0,
+                "{words}"
+            );
+            assert_eq!(published + journal, 2 * each, "{words}");
+            assert!(published > each, "{words}");
+            (spare - least, behind_flush)
+        };
+        delays.iter().map(run).collect::<Vec<_>>()
+    })
     .concat();
+    let moving = filling_and_evicted_slots(&plan);
     assert!(
         (out.iter()).all(|(out, flushed)| (2 * puts..=moving).contains(out) && *flushed >= puts),
         "{out:?}: of {spare} spare slots those out at once, and the most of them whose REMOVE stood in a durable \
