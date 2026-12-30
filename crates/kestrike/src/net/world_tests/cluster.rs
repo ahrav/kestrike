@@ -185,7 +185,11 @@ mod swarm;
 #[cfg(test)]
 mod tests;
 
-/// The generator version every cluster profile's record names.
+/// The generator version every cluster profile's record names. It names a
+/// root's draws and candidates, the layout of its record and the minima
+/// its profile's recorded runs were judged under, and rises where a change
+/// moves one of those; any other change of what the harness judges, or of
+/// what one turn's record holds at the same draws, leaves it.
 pub(crate) const GENERATOR: u8 = 5;
 
 /// The most owners a cluster profile admits.
