@@ -275,7 +275,7 @@ impl WriteRecord<'_> {
         u32::from(self.extent_units) + u32::from(self.apart) == self.progress.len_units
     }
 
-    fn raise(&mut self, clients: &mut ClientWrites) {
+    pub(super) fn raise(&mut self, clients: &mut ClientWrites) {
         self.progress.outstanding_commands += 1;
         if let Some(held) = clients.held_by(self.tag) {
             *held += 1;
@@ -283,7 +283,7 @@ impl WriteRecord<'_> {
         }
     }
 
-    fn lower(&mut self, clients: &mut ClientWrites, commands: u32) {
+    pub(super) fn lower(&mut self, clients: &mut ClientWrites, commands: u32) {
         self.progress.outstanding_commands -= commands;
         if let Some(held) = clients.held_by(self.tag) {
             *held -= commands;
