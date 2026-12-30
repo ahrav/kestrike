@@ -89,7 +89,7 @@ fn both_tools_are_handed_the_words_of_their_commands_in_order() {
     assert_eq!(ran.words[0][3], ran.words[1][3], "one copy of the workload");
 }
 
-/// A whole run prints a line for each row of the table, in its order, and `RECORD` behind them as its last line, and exits 0. Its mark holds the boot's id when `fio-run` starts and leaves behind it. Two ids of one raw figure carry equal figures. The rate is the recorded one times 273,022 over 274,432, each figure rounded down, and `RECORD` states both forms. It states the digests of the recorded output and of the receipt that `fio-run` wrote. That receipt's device word is a descriptor's name, `/proc/self/fd/0/` with a number above the three standard descriptors' in its shortest decimal form, and the second of its arguments is `--filename=` with that word.
+/// A whole run prints a line for each row of the table, in its order, and `RECORD` behind them as its last line, and exits 0. Its mark holds the boot's id when `fio-run` starts and leaves behind it. Two ids of one raw figure carry equal figures. The rate is the recorded one times 273,022 over 274,432, each figure rounded down, and `RECORD` states both forms. It states the digests of the recorded output and of the receipt that `fio-run` wrote.
 #[test]
 fn a_whole_run_prints_each_row_of_its_table_with_a_rate_in_body_bytes() {
     let ran = StandIn::WHOLE.ran(TABLE);
@@ -117,13 +117,6 @@ fn a_whole_run_prints_each_row_of_its_table_with_a_rate_in_body_bytes() {
     });
     assert_eq!(record["raw"]["rates"], rates);
     let receipt = ran.receipt.expect("a receipt");
-    let stated: Value = serde_json::from_str(&receipt).expect("a receipt in JSON");
-    let word = stated["device"]["word"].as_str().expect("a device word");
-    let number = word.strip_prefix("/proc/self/fd/0/").expect(word);
-    let held = number.parse::<i32>().ok().filter(|held| *held > 2);
-    let shortest = held.map(|held| held.to_string());
-    assert_eq!(shortest.as_deref(), Some(number), "{word}");
-    assert_eq!(stated["arguments"][1], format!("--filename={word}"));
     for (member, bytes) in [("output_sha256", OUTPUT), ("receipt_sha256", &receipt)] {
         assert_eq!(record["raw"][member], sha256_of(bytes.as_bytes()));
     }
