@@ -36550,7 +36550,8 @@
         "host::plan::tests::an_owner_cut_beside_a_fill_each_ten_rounds_ends_a_twentieth_fewer_reads_missing_than_a_writer_that_sets_no_mark",
         "host::plan::tests::an_owner_of_hour_long_objects_cut_at_each_tenure_ends_a_read_in_a_thousand_missing_and_a_writer_of_no_mark_one_in_a_hundred",
         "host::plan::tests::an_owner_that_rolls_beside_fills_at_half_its_read_rate_gives_up_a_tenth_of_the_hot_keys_a_writer_of_no_mark_does",
-        "host::plan::tests::an_owner_that_restarts_as_its_plan_does_comes_back_from_a_move_of_its_popular_keys"
+        "host::plan::tests::an_owner_that_restarts_as_its_plan_does_comes_back_from_a_move_of_its_popular_keys",
+        "host::plan::tests::a_unit_0_zeroed_at_rest_in_one_read_with_its_data_unit_opens_warm_and_the_hand_takes_the_unread_members_first"
       ],
       "controls": [
         {
