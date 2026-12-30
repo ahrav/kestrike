@@ -247,8 +247,8 @@
       },
       "mutant": {
         "path": "crates/kestrike/src/storage/record/header.rs",
-        "old": "if !admits(&found, &expected.identity, expected.reader) {",
-        "new": "if false {",
+        "old": "let found = header_identity(fields);",
+        "new": "let found = expected.identity;",
         "expect": "behind the landing a read of fill B's object delivered a byte that is not fill B's"
       },
       "oracle": "Record stale-attempt-on-a-reused-extent-serves-no-byte of verification/obligations.json, whose invariant reads: \"the new owner's read through its lease and the keyed read of its key, a fresh lookup and the read of the object it finds, each end in the header's identity refusal, HeaderMismatch::Key under another key and HeaderMismatch::Allocation naming both allocations under the ended fill's key, with no byte delivered; and the neighbour reads its own bytes\". The expected refusals and the count of zero delivered bytes are values the tests state, and the landed bytes are the attempt the simulated device recorded when the held command executed.",
