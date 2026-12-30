@@ -1334,6 +1334,66 @@ operator's side allows. `place unreadable`: the same act, and no item was asked 
 refused the value or ended on another status or a signal, and its message, where it printed one, says why.
 Each escalation goes to the runbook's escalation owner, and the step takes nothing from the record.
 
+### Reading the records of a list of keys
+
+A step that reads every record of a list, as every shard record of the table, gives the list to the form
+below and enters one command for it. The form takes the keys on standard input, one a line, and makes
+[the store read](#reading-a-store-record) of each key in the list's order, by the commands of that section as
+the shell holds them under `store_read`: enter those commands, with the step's three values, and read one key
+ahead of the form. The two reads of the decoder that stand ahead of each decode, `type -a` and `--version`,
+stand once ahead of the form, and their lines are recorded with the list's records.
+
+```bash
+store_read_each() (
+  umask 077; set -C
+  unset -n dir count key && unset -v dir count key && dir=$(mktemp -d) ||
+    { echo 'reads failed'; exit 2; }
+  echo "records: $dir" >&2
+  count=0
+  while IFS= read -r key; do
+    count=$((count + 1))
+    printf '%s\n' "$key" | store_read > "$dir/$count" && paste -s -d '\t' -- "$dir/$count" ||
+      { cat -- "$dir/$count"; echo "reads failed at key $count"; exit 2; }
+  done
+  [ -z "$key" ] || { echo "reads failed behind key $count: the last line ends with no newline"; exit 2; }
+  [ "$count" -gt 0 ] || { echo 'reads failed: no key'; exit 2; }
+  echo "records read: $count"
+)
+```
+
+Enter the form whole, and then `store_read_each < <the file of the keys>`. For the scan of
+[RB-orphan-cleanup step 2](RB-orphan-cleanup.md#step-2-prove-the-target-by-the-stores-records), whose output
+stands in a file, `jq -r '.Items[].pk.S' -- <that file>` prints the keys one a line and
+`jq '.Items | length' -- <that file>` their count.
+
+The form prints one line for each record: the lines that the store read printed for the key, from `pk:` to the
+record's last field, with a tab between them, so one line of the read is one field of the record's line. Its
+last line reads `records read:` and the count of the keys. A step takes the lines only where the form exits 0
+and that count is the count of the list's keys: a key that spans lines enters as two. The form works in a new
+directory that `mktemp -d` makes and names it on standard error, and the lines of the read of the key on line
+`<n>` of the list stay there in the file `<n>`, for the step's evidence.
+
+The form ends at the first read that is no decoded record. It prints what that read printed, each outcome of
+[the store read](#reading-a-store-record) with its own word, then `reads failed at key <n>`, and exits 2; it
+asks the store for no later key. A list whose last line ends with no newline is a list that was cut: the form
+reads the whole lines, prints a line that opens `reads failed behind key <n>` and exits 2. A list of no key, as
+an empty file or the output of a command that failed, prints `reads failed: no key` and exits 2. `reads failed`
+alone, ahead of every read, means that the shell holds one of the form's three names read-only or that the
+directory could not be made.
+Behind each of them the step holds no list of records: it takes the act that its text gives for an unread
+record, or reads the list again whole.
+
+A record's fields are matched whole, between two tabs: `grep -c $'\towner: <host>\t'` counts the lines of
+the shard records that name the host owner, and a host whose number only begins with those digits matches
+nothing. The form makes two requests for each key, as the store read does, and runs no part of a read that the
+store read does not.
+
+The form ran against no store. A case of the record decoder's command-line tests runs the block as it stands
+here, behind the store read's commands, against a stand-in `aws` that answers each key from a fixed record: it
+holds the lines and the count of a list of two keys, the requests made, the stop at a key with no item, with
+no request for the key behind it, the cut list, the empty list, and a name of the form that the shell holds
+read-only or as a reference to another name.
+
 ### Reading the clock probe
 
 The probe of check 12.2 of [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock) is the word `clock-probe` of the image inspector, `kestrike-inspect clock-probe`,

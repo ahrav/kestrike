@@ -2188,6 +2188,125 @@ fn readme_s_listing_join_prints_one_line_a_volume_and_fails_on_a_listing_it_cann
     }
 }
 
+/// The reply of the stand-in `aws` to an item's request, by the key the request names: the shard record of
+/// `$RECORD` at version 5 for `shard#7`, the receipt of `$RECORD.receipt` at version 6 for `replacement#7`, and
+/// the reply of an absent item for every other key.
+fn listed_reply() -> String {
+    let item = |pk: &str, ver: u32, file: &str| {
+        format!(
+            "'{{\"pk\":{{\"S\":\"{pk}\"}}}}') printf 't\\t{pk}\\t{ver}\\t'; base64 -w0 < \"{file}\"; \
+             printf '{WID}\\n'; exit;;"
+        )
+    };
+    format!(
+        "for word; do case $word in {} {} esac; done; {ABSENT}",
+        item("shard#7", 5, "$RECORD"),
+        item("replacement#7", 6, "$RECORD.receipt")
+    )
+}
+
+/// README's form for a list of keys makes the store read of each key, in the list's order, and prints one line a
+/// record, the read's lines with a tab between them, and the count of the records behind them. The cases reject
+/// three forms that leave a step with fewer records than its list names and exit 0: one that goes on behind a
+/// key whose read is no decoded record, one that passes over a last line with no newline, as a `while read`
+/// alone does, and one that counts no record for a list of no key, which is what a failed command gives it.
+#[test]
+fn readme_s_read_of_a_list_prints_one_line_a_record_and_ends_at_the_first_key_it_cannot_read() {
+    let readme = runbooks_readme();
+    let mut sections = readme.split("\n### Reading the records of a list of keys\n");
+    let section = sections.nth(1).unwrap();
+    assert!(sections.next().is_none());
+    let section = section.split("\n### ").next().unwrap();
+    let forms = fenced(section, "bash");
+    let [form] = forms[..] else {
+        panic!("{forms:?}");
+    };
+    let dir = example_dir("list");
+    fs::write(dir.join("record.receipt"), receipt().encode()).unwrap();
+    let body = format!("{}\n{form}\nstore_read_each", example());
+    let read = |pk: &str, ver: u32, value: &[u8]| {
+        let fields = text(&decode(&[pk], value).stdout);
+        format!("pk: {pk}\n{STORE}ver: {ver}\n{fields}")
+    };
+    let line = |lines: &str| format!("{}\n", lines.trim_end().replace('\n', "\t"));
+    let first = read("shard#7", 5, &shard_record().encode());
+    let one = line(&first);
+    let two = line(&read("replacement#7", 6, &receipt().encode()));
+    assert!(
+        one.starts_with("pk: shard#7\ttable: t\t") && one.contains("\towner: 11\t"),
+        "{one}"
+    );
+    let whole = format!("{one}{two}records read: 2\n");
+    let absent = format!("{one}pk: shard#8\n{STORE}no item: shard#8\nreads failed at key 2\n");
+    let cut = format!("{one}reads failed behind key 1: the last line ends with no newline\n");
+    let asks = |keys: &[&str]| keys.iter().map(|pk| request(pk)).collect::<String>();
+    let cases = [
+        (
+            "",
+            "shard#7\nreplacement#7\n",
+            0,
+            whole.as_str(),
+            asks(&["shard#7", "replacement#7"]),
+            4,
+        ),
+        (
+            "",
+            "shard#7\nshard#8\nreplacement#7\n",
+            2,
+            absent.as_str(),
+            asks(&["shard#7", "shard#8"]),
+            3,
+        ),
+        (
+            "",
+            "shard#7\nreplacement#7",
+            2,
+            cut.as_str(),
+            asks(&["shard#7"]),
+            2,
+        ),
+        ("", "", 2, "reads failed: no key\n", String::new(), 0),
+        (
+            "readonly count",
+            "shard#7\nreplacement#7\n",
+            2,
+            "reads failed\n",
+            String::new(),
+            0,
+        ),
+        (
+            "readonly dir=/",
+            "shard#7\nreplacement#7\n",
+            2,
+            "reads failed\n",
+            String::new(),
+            0,
+        ),
+        (
+            "declare -n dir=HOME key=PATH; declare -i count=7",
+            "shard#7\nreplacement#7\n",
+            0,
+            whole.as_str(),
+            asks(&["shard#7", "replacement#7"]),
+            4,
+        ),
+    ];
+    for (shadow, list, status, printed, requests, runs) in cases {
+        let entered = format!("shard#7\n{list}");
+        let output = run_script(&dir, shadow, &body, entered.as_bytes(), &listed_reply());
+        let case = format!("{shadow} {list:?}");
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(status), "{case}: {stderr}");
+        assert_eq!(
+            text(&output.stdout),
+            format!("{first}{printed}"),
+            "{case}: {stderr}"
+        );
+        assert_eq!(asked(&stderr), request("shard#7") + &requests, "{case}");
+        assert_eq!(decodes(&dir), 2 + runs, "{case}");
+    }
+}
+
 /// The two bash forms of RB-unknown-write's section on capturing a shard-record read, the capture and the check,
 /// under the names the cases give the operator file's parameters.
 fn capture_forms() -> (String, String) {
