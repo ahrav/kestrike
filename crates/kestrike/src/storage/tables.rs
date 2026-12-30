@@ -96,6 +96,13 @@ pub(crate) const TAIL_BITS: u16 = IO_UNIT as u16 - 1;
 
 const _: () = assert!(IO_UNIT == 4096);
 
+/// Slots of one expiry zone: the expiry sweep keeps one least-deadline word for each run of this many slots, the
+/// run a level-0 word of the free-slot set covers, so a restore lane holds whole zones.
+pub(crate) const ZONE_SLOTS: usize = 64;
+
+/// The value of [`PoolState::zone_resume`] while the expiry sweep scans no zone.
+pub(crate) const NO_ZONE: usize = usize::MAX;
+
 /// Returns the extent `locator` names, whose `payload` bytes sit in `phase`,
 /// to the free set.
 #[inline(always)]
@@ -164,6 +171,12 @@ pub(crate) struct PoolState {
     /// The least deadline bound or visited since the expiry cursor last
     /// wrapped; the wrap publishes it as `earliest_deadline`.
     pub pass_earliest: u32,
+    /// The slot at which the expiry sweep resumes the zone it scans, or [`NO_ZONE`] while it scans none. The sweep
+    /// entered that zone at its first slot and has passed every slot of it below this one.
+    pub zone_resume: usize,
+    /// The least deadline visited in the zone under scan, or bound into it, since the sweep entered it; the
+    /// sweep publishes it as the zone's bound when it passes the zone's last slot.
+    pub zone_earliest: u32,
     /// The number of slots the waiting set marks.
     pub waiting: usize,
     /// The first and the last slot of the order, or [`POLICY_NONE`] for an empty order.
@@ -173,9 +186,11 @@ pub(crate) struct PoolState {
 impl PoolState {
     /// Folds a deadline, in whole seconds, that `bind` or a restored install
     /// is making resident into both bounds; `true` when it lowered the
-    /// published bound.
+    /// published bound. The caller folds the deadline into its slot's expiry
+    /// zone: [`Tables::note_deadline`] for a bind, and for a restore the lane
+    /// that installs the slot.
     #[inline(always)]
-    pub(crate) fn note_deadline(&mut self, deadline: u32) -> bool {
+    fn note_deadline(&mut self, deadline: u32) -> bool {
         self.pass_earliest = self.pass_earliest.min(deadline);
         let lowered = deadline < self.earliest_deadline;
         if lowered {
@@ -365,6 +380,9 @@ pub(crate) struct TableImage {
     deadlines: Field<u64>,
     /// One portable lifetime per slot in milliseconds, written and cleared with the deadline, gate-held.
     lifetimes: Field<u32>,
+    /// One least-deadline word per [`ZONE_SLOTS`] slots, in whole seconds: no resident of the zone has a deadline
+    /// below it, and `u32::MAX` stands for a zone that has held none. Gate-held.
+    expiry_zones: Field<u32>,
     /// One record generation per slot: the session `g·2^32 + a` that wrote the slot's record. Reads load it without the gate.
     generations: Field<AtomicU64>,
     /// One cache version per slot: the version the slot's record header carries, written beside the record generation and cleared with it, and loaded without the gate by reads.
@@ -431,6 +449,8 @@ pub struct TableInventory {
     pub deadlines: (usize, usize),
     /// Offset and count of the `O` 4-byte portable lifetimes.
     pub lifetimes: (usize, usize),
+    /// Offset and count of the 4-byte expiry zone bounds, one for each 64 slots.
+    pub expiry_zones: (usize, usize),
     /// Offset and count of the `O` 8-byte record generations.
     pub generations: (usize, usize),
     /// Offset and word count of the tail units' count table; the count is zero while `shared_tails` is false.
@@ -490,6 +510,8 @@ pub(crate) struct Tables<'a> {
     deadlines: &'a mut [u64],
     /// Every slot's portable lifetime.
     lifetimes: &'a mut [u32],
+    /// Every zone's least-deadline bound, in whole seconds.
+    pub expiry_zones: &'a mut [u32],
     /// Every slot's record generation, shared: reads load it without the gate.
     generations: &'a [AtomicU64],
     /// Every slot's cache version, shared as the generations are.
@@ -503,6 +525,22 @@ pub(crate) struct Tables<'a> {
 }
 
 impl Tables<'_> {
+    /// Folds the deadline, in whole seconds, that `bind` is making resident in `slot` into the pool's bounds and
+    /// into the slot's expiry zone, and into the running least of the zone the expiry sweep scans when that is the
+    /// slot's zone; `true` when it lowered the published bound. A zone's word therefore stays at or below the
+    /// deadline of every resident of the zone, whichever slots the sweep has passed.
+    #[inline(always)]
+    pub(crate) fn note_deadline(&mut self, slot: usize, deadline: u32) -> bool {
+        let zone = slot / ZONE_SLOTS;
+        let bound = &mut self.expiry_zones[zone];
+        *bound = (*bound).min(deadline);
+        let state = &mut *self.state;
+        if state.zone_resume != NO_ZONE && state.zone_resume / ZONE_SLOTS == zone {
+            state.zone_earliest = state.zone_earliest.min(deadline);
+        }
+        state.note_deadline(deadline)
+    }
+
     /// Stores `slot`'s record generation, cache version, full key and portable pair.
     /// `Lane::install` and `Tables::fold_lanes` write the same facts for a range-split restore; a fact added here is added
     /// there, and the lane equivalence test compares both. The caller binds naming before publishing slot rights, whose release orders read validation after these stores.
@@ -1063,6 +1101,7 @@ impl TableImage {
         let keys = layout.field::<[u8; 32]>(slot_count)?;
         let deadlines = layout.field::<u64>(slot_count)?;
         let lifetimes = layout.field::<u32>(slot_count)?;
+        let expiry_zones = layout.field::<u32>(slot_count.div_ceil(ZONE_SLOTS))?;
         let (tail_units, tail_places) = match volume.shared_tails {
             true => (
                 unit_words(config.geometry().payload_units(), slot_count)
@@ -1123,6 +1162,7 @@ impl TableImage {
             keys,
             deadlines,
             lifetimes,
+            expiry_zones,
             generations,
             versions,
             steps,
@@ -1166,6 +1206,7 @@ impl TableImage {
             keys: entry(self.keys),
             deadlines: entry(self.deadlines),
             lifetimes: entry(self.lifetimes),
+            expiry_zones: entry(self.expiry_zones),
             generations: entry(self.generations),
             tail_units: entry(self.tail_units_field()),
             versions: entry(self.versions),
@@ -1217,6 +1258,8 @@ impl TableImage {
                 cursor_expiry: 0,
                 earliest_deadline: u32::MAX,
                 pass_earliest: u32::MAX,
+                zone_resume: NO_ZONE,
+                zone_earliest: u32::MAX,
                 waiting: 0,
                 order: (POLICY_NONE, POLICY_NONE),
             });
@@ -1284,6 +1327,7 @@ impl TableImage {
             self.keys.init(control, |_| [0; 32]);
             self.deadlines.init(control, |_| 0);
             self.lifetimes.init(control, |_| 0);
+            self.expiry_zones.init(control, |_| u32::MAX);
             self.generations.init(control, |_| AtomicU64::new(0));
             self.versions.init(control, |_| AtomicU64::new(0));
             self.steps.init(control, |_| AtomicU64::new(0));
@@ -1683,6 +1727,7 @@ impl PoolAccess<'_> {
                 keys: &mut *image.keys.slice_ptr(control).as_ptr(),
                 deadlines: &mut *image.deadlines.slice_ptr(control).as_ptr(),
                 lifetimes: &mut *image.lifetimes.slice_ptr(control).as_ptr(),
+                expiry_zones: &mut *image.expiry_zones.slice_ptr(control).as_ptr(),
                 generations: image.generations.as_slice(control),
                 versions: image.versions.as_slice(control),
                 steps: image.steps.as_slice(control),

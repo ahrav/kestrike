@@ -898,6 +898,8 @@ mod tests {
             place(32, 1, slots);
             place(8, 8, slots);
             place(4, 4, slots);
+            // One expiry zone bound for each 64 slots.
+            place(4, 4, slots.div_ceil(64));
             place(8, 8, slots);
             place(8, 8, slots);
             place(8, 8, slots);

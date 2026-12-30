@@ -15,7 +15,7 @@ use super::super::super::reserve::Restored;
 use super::super::super::seeded::SplitMix64;
 use super::super::super::test_platform::TestPlatform;
 use super::super::super::word::{self, INCARNATION, MARKER, VISITED};
-use super::super::{Naming, SlotState, Tables};
+use super::super::{Naming, SlotState, Tables, ZONE_SLOTS};
 use super::{Folded, lane_len};
 
 const SLOTS: usize = 1024;
@@ -95,7 +95,7 @@ fn serial(tables: &mut Tables<'_>, live: &Pool, restored: &Restored) {
     };
     tables.bind_naming(slot, restored.key, restored.expiry, naming);
     live.capture_insert(&capture, slot);
-    if tables.state.note_deadline(restored.expires_at_s) {
+    if tables.note_deadline(slot, restored.expires_at_s) {
         live.publish_deadline_bound(tables.state.earliest_deadline);
     }
     let installed =
@@ -234,6 +234,11 @@ fn snapshot(storage: &Storage<TestPlatform>) -> Vec<Vec<u64>> {
             .iter()
             .map(|&lifetime| u64::from(lifetime))
             .collect(),
+        tables
+            .expiry_zones
+            .iter()
+            .map(|&bound| u64::from(bound))
+            .collect(),
         atomics(tables.generations),
         atomics(tables.versions),
         atomics(tables.steps),
@@ -245,6 +250,7 @@ fn snapshot(storage: &Storage<TestPlatform>) -> Vec<Vec<u64>> {
             tables.state.ledger.resident as u64,
             u64::from(tables.state.earliest_deadline),
             u64::from(tables.state.pass_earliest),
+            u64::from(tables.state.zone_earliest),
             live.insert_step.load(Ordering::Relaxed),
             live.eligible.load(Ordering::Relaxed) as u64,
             u64::from(live.deadline_bound.load(Ordering::Relaxed)),
@@ -278,6 +284,13 @@ fn rounds(
     let (split, one) = (storage(slots), storage(slots));
     for (storage, parallel_install) in [(&split, true), (&one, false)] {
         let live = storage.live_pool().unwrap();
+        // The expiry sweep rests inside the second zone, so a binding installed there folds its deadline into the
+        // least of that zone's scan.
+        {
+            let mut access = live.lock().unwrap();
+            access.tables().state.zone_resume = ZONE_SLOTS + 6;
+            access.release();
+        }
         let mut bound: Vec<usize> = Vec::new();
         for (round, restored) in rounds.iter().enumerate() {
             let last = turned && round + 1 == rounds.len();
@@ -307,8 +320,9 @@ fn rounds(
 /// Over 1, 3, 4 and 16 lanes and seeded binding sets of up to every slot, on 1,024 slots, where 3 lanes of 384 slots
 /// need the 64-slot alignment, and on 5,000 slots, whose free set has three levels, the lanes' tables equal the
 /// one-at-a-time install's in lane order: record words, locators, fingerprints, deadlines, policy links and domain,
-/// every free-set word of every level, tails, keys, portable pairs, generations, versions, insertion steps, the slot
-/// ledger, both deadline bounds, the insertion clock and the membership count.
+/// every free-set word of every level, tails, keys, portable pairs, every expiry zone's word, generations, versions,
+/// insertion steps, the slot ledger, both deadline bounds, the least of the zone under scan, where the expiry sweep
+/// rests inside the second zone, the insertion clock and the membership count.
 #[test]
 fn a_range_split_install_equals_the_one_at_a_time_install_in_lane_order() {
     let mut rng = SplitMix64::new(0x1446a);

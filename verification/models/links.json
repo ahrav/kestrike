@@ -992,7 +992,7 @@
         {"path": "crates/kestrike/src/storage/publish.rs", "quote": "fn publish_from<P: Platform, B: Binding>(", "digest": "5a77ab942b8647810c43961f8d59c50fdee3dc032e10f1eade284a31fdb95585"},
         {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "fn publish(&mut self)", "digest": "5ebb8b9bc1a6af8946f7b7e461ba0e7c57c54171add464c9abae4893f8c6a300"},
         {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "pub(super) fn admits(state: State) -> bool", "digest": "7dcf8a0991087ddc02692b2d04f7d541a02bc2b5b2d85048f89b22a5e6fb4e72"},
-        {"path": "crates/kestrike/src/storage/tables/lanes.rs", "quote": "pub(crate) fn install(", "digest": "7cb1d13f0a138e29b338c647dfc76fb74273be8a669520bb59189446a1ae2405"},
+        {"path": "crates/kestrike/src/storage/tables/lanes.rs", "quote": "pub(crate) fn install(", "digest": "97352b8de871bd8f6ed5a3364127fabc74516ef0a3fe2800b00494e2faedff24"},
         {"path": "crates/kestrike/src/storage/volume/readiness.rs", "quote": "pub(crate) fn begin_replay(", "digest": "91c5b8e260e10f7730c247fdf6ce217313bdb061b789591e0f139a489bd79c52"},
         {"path": "crates/kestrike/src/storage/volume/readiness.rs", "quote": "pub(crate) fn begin_replay_under(", "digest": "ddf75f4ded2a83e0fcc5cc174b4d5da86df0fd07a4d880f063990b9e0243df0d"},
         {"path": "crates/kestrike/src/storage/volume/readiness.rs", "quote": "fn replay_from(&mut self, feed: FeedContract, from: u64) -> Result<State, ReadinessError>", "digest": "4dbb750458ed8726c5409c43e8b578e0822b47085f3fd5059698dadbe2a5bd68"},

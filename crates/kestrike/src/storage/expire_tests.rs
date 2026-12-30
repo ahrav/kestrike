@@ -760,6 +760,294 @@ fn negative_control_an_omitted_pass_minimum_raises_the_bound_at_the_wrap() {
     bind_behind_the_cursor(Omit::PassMinimum);
 }
 
+/// Publishes an object under the key number `n`, apart from every key of
+/// [`publish`], with a deadline of `deadline` seconds.
+fn publish_wide(storage: &Storage<TestPlatform>, n: u32, deadline: u64) -> usize {
+    let mut key = [0xA5; 32];
+    key[..4].copy_from_slice(&n.to_le_bytes());
+    super::lookup_tests::publish(storage, key, deadline * SECOND, &body(1)).slot_index()
+}
+
+/// Every expiry zone's word.
+fn zones(storage: &Storage<TestPlatform>) -> Vec<u32> {
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    access.tables().expiry_zones.to_vec()
+}
+
+/// Four zones of 64 slots, every slot resident: slot 100, in the second
+/// zone, with deadline 10 and every other slot with deadline 1000, under a
+/// sample of 50. A zone whose word lies ahead of the sample costs one visit
+/// and its 64 slots pass; the zone of slot 100 is examined slot by slot
+/// until a scan of all of it has met no deadline below 1000, and from then
+/// on costs one visit too. The counts reject a walk that examines the slots
+/// of a zone whose word lies ahead: such a walk visits 101 slots in the first
+/// call.
+#[test]
+fn a_zone_whose_word_lies_ahead_of_the_sample_costs_one_visit() {
+    let storage = roomy(256);
+    for n in 0..256u32 {
+        let deadline = if n == 100 { 10 } else { 1000 };
+        assert_eq!(publish_wide(&storage, n, deadline), n as usize);
+    }
+    assert_eq!(zones(&storage), [1000, 10, 1000, 1000]);
+    ticks(&storage, &[Some(50)]);
+    // The first zone at one visit, then slots 64 to 100.
+    let report = expire(&storage);
+    assert_eq!(
+        (removed(&report), report.visited, report.passed),
+        (Some(100), 38, 101)
+    );
+    // Slots 101 to 127 end the zone's scan, whose least holds the removed
+    // deadline; the third and the fourth zone at one visit each; past the
+    // wrap the first zone at one visit and slots 64 to 100, where the pass
+    // over the table's 256 slots ends.
+    let report = expire(&storage);
+    assert_eq!(
+        (removed(&report), report.visited, report.passed),
+        (None, 27 + 2 + 1 + 37, 256)
+    );
+    assert!(report.wrapped && !report.budget_exhausted);
+    assert_eq!(zones(&storage), [1000, 10, 1000, 1000]);
+    assert_eq!(earliest_deadline(&storage), 10);
+    // Slots 101 to 127 end a scan of the zone that met no deadline below
+    // 1000; then the third, the fourth, the first and the second zone cost
+    // one visit each.
+    let report = expire(&storage);
+    assert_eq!(
+        (removed(&report), report.visited, report.passed),
+        (None, 27 + 4, 27 + 4 * 64)
+    );
+    assert_eq!(zones(&storage), [1000; 4]);
+    assert_eq!(earliest_deadline(&storage), 1000);
+    assert_eq!(expire(&storage).visited, 0, "the bound lies ahead");
+    drain(&storage);
+}
+
+/// What a negative control of the zones' words leaves undone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ZoneOmit {
+    Nothing,
+    /// The bind's deadline stays out of the least of the zone under scan.
+    RunningLeast,
+    /// The bind's deadline stays out of its zone's word.
+    Word,
+}
+
+/// The sweep's calls at the sample `sample` until one removes `slot`.
+///
+/// # Panics
+///
+/// When four calls removed nothing, or a call removed another slot.
+fn removed_within_four_calls(storage: &Storage<TestPlatform>, sample: u64, slot: usize) {
+    ticks(storage, &[Some(sample)]);
+    for call in 1..=4 {
+        let report = expire(storage);
+        if removed(&report) == Some(slot) {
+            drain(storage);
+            return;
+        }
+        assert_eq!(removed(&report), None, "call {call}: {report:?}");
+    }
+    panic!("the resident bound into the zone was not removed within 4 calls");
+}
+
+/// A bind behind the cursor inside the zone the walk is scanning, with a
+/// deadline below every deadline that scan has met: the walk rests at slot
+/// 70 of the second zone, whose scan entered at slot 64 and met deadline
+/// 100 alone, and the bind lands in slot 67 with deadline 20. The bind
+/// folds its deadline into the scan's least, so the word the scan publishes
+/// at the zone's last slot is 20 and a sample of 20 examines the zone.
+/// With `ZoneOmit::RunningLeast` the scan publishes 100, and the sweep
+/// passes the zone whole at a sample of 20.
+fn bind_into_the_zone_under_scan(omit: ZoneOmit) {
+    const EARLY: u64 = 10;
+    const BIND: u64 = 20;
+    const LATER: u64 = 100;
+    let storage = roomy(192);
+    for n in 0..67u32 {
+        let deadline = if n == 64 { EARLY } else { LATER };
+        assert_eq!(publish_wide(&storage, n, deadline), n as usize);
+    }
+    ticks(&storage, &[Some(EARLY)]);
+    // The first zone at one visit, and slot 64, which leaves.
+    let report = expire(&storage);
+    assert_eq!((removed(&report), report.visited), (Some(64), 2));
+    // Slots 65 to 127 end the zone's scan, which publishes the removed
+    // deadline; the third zone at one visit; past the wrap the first zone
+    // at one visit and slot 64, where the pass over the table ends. The
+    // second zone's word still holds 10, so its scan starts again.
+    let report = expire(&storage);
+    assert_eq!((removed(&report), report.visited), (None, 63 + 1 + 1 + 1));
+    // Five visits pass slots 65 to 69, and the walk rests inside the zone.
+    let five = SELECT_MIN + storage.commit_bundle() + 4 * SELECT_PER_VISIT;
+    let report = storage.expire_step(&mut WorkBudget::new(five)).unwrap();
+    assert_eq!((removed(&report), report.visited), (None, 5));
+    assert_eq!(in_flight_and_cursor(&storage).1, 70);
+    let least = |storage: &Storage<TestPlatform>| {
+        let live = storage.live_pool().unwrap();
+        let mut access = live.lock().unwrap();
+        access.tables().state.zone_earliest
+    };
+    let before = least(&storage);
+    assert_eq!(
+        u64::from(before),
+        LATER,
+        "the scan met the later deadline alone"
+    );
+    let slot = publish_wide(&storage, 1000, BIND);
+    assert_eq!(slot, 67, "the bind lands behind the cursor, in its zone");
+    assert_eq!(u64::from(least(&storage)), BIND);
+    if omit == ZoneOmit::RunningLeast {
+        let live = storage.live_pool().unwrap();
+        let mut access = live.lock().unwrap();
+        access.tables().state.zone_earliest = before;
+    }
+    // Slots 70 to 127 end the scan, the third zone costs one visit, and
+    // past the wrap the first and the second zone cost one visit each: the
+    // sample lies below the bind's deadline.
+    let report = expire(&storage);
+    assert_eq!((removed(&report), report.visited), (None, 58 + 3));
+    removed_within_four_calls(&storage, BIND, slot);
+}
+
+#[test]
+fn a_bind_into_the_zone_under_scan_expires_within_one_revisit() {
+    bind_into_the_zone_under_scan(ZoneOmit::Nothing);
+}
+
+#[test]
+#[should_panic(expected = "the resident bound into the zone was not removed within 4 calls")]
+fn negative_control_an_omitted_running_least_passes_the_bind_s_zone_whole() {
+    bind_into_the_zone_under_scan(ZoneOmit::RunningLeast);
+}
+
+/// A bind into a zone that has held no resident, behind a first zone whose
+/// deadlines lie ahead: the bind folds its deadline into the zone's word,
+/// and a sample at the deadline examines the zone. With `ZoneOmit::Word`
+/// the word stays at `u32::MAX` and the sweep passes the zone whole.
+fn bind_into_a_zone_whose_word_lies_ahead(omit: ZoneOmit) {
+    const BIND: u64 = 20;
+    const LATER: u64 = 100;
+    let storage = roomy(128);
+    for n in 0..64u32 {
+        assert_eq!(publish_wide(&storage, n, LATER), n as usize);
+    }
+    assert_eq!(zones(&storage), [LATER as u32, u32::MAX]);
+    let slot = publish_wide(&storage, 64, BIND);
+    assert_eq!(slot, 64, "the bind lands in the second zone");
+    assert_eq!(zones(&storage), [LATER as u32, BIND as u32]);
+    if omit == ZoneOmit::Word {
+        let live = storage.live_pool().unwrap();
+        let mut access = live.lock().unwrap();
+        access.tables().expiry_zones[1] = u32::MAX;
+    }
+    removed_within_four_calls(&storage, BIND, slot);
+}
+
+#[test]
+fn a_bind_lowers_its_zone_s_word_to_its_deadline() {
+    bind_into_a_zone_whose_word_lies_ahead(ZoneOmit::Nothing);
+}
+
+#[test]
+#[should_panic(expected = "the resident bound into the zone was not removed within 4 calls")]
+fn negative_control_an_omitted_zone_word_passes_the_bind_s_zone_whole() {
+    bind_into_a_zone_whose_word_lies_ahead(ZoneOmit::Word);
+}
+
+/// Churn over 200 slots, three whole zones and a part of a fourth, against
+/// the test's own record of each resident's deadline: binds with deadlines a
+/// few seconds ahead or far ahead land between the sweep's calls, whose
+/// allowances fund one to seven visits, so a run rests at every position of
+/// a zone and binds land ahead of the cursor, behind it and in the zone
+/// under scan. At every second the calls run until one visits nothing.
+/// Each removal is of a recorded resident whose deadline the sample has
+/// reached, after each call every zone's word is at or below every recorded
+/// deadline of the zone, and when the calls end no recorded deadline at or
+/// below the sample is left.
+#[test]
+fn across_zones_the_sweep_removes_each_expired_resident_and_no_other() {
+    use super::seeded::SplitMix64;
+    use std::collections::BTreeMap;
+
+    const SLOTS: usize = 200;
+    const FAR: u64 = 1_000_000;
+    let storage = roomy(SLOTS);
+    let minimum = SELECT_MIN + storage.commit_bundle();
+    let mut rng = SplitMix64::new(0x5EED_0F20);
+    // Each resident's slot and deadline, as the binds and removals gave them.
+    let mut residents: BTreeMap<usize, u64> = BTreeMap::new();
+    let mut serial = 0u32;
+    let mut removals = 0;
+    let mut bind = |residents: &mut BTreeMap<usize, u64>, rng: &mut SplitMix64, now: u64| {
+        if residents.len() + 8 > SLOTS {
+            return;
+        }
+        let deadline = match rng.below(4) {
+            0 => FAR,
+            _ => now + 1 + rng.below(6),
+        };
+        let slot = publish_wide(&storage, serial, deadline);
+        serial += 1;
+        assert_eq!(
+            residents.insert(slot, deadline),
+            None,
+            "slot {slot} was free"
+        );
+    };
+    let bounded = |residents: &BTreeMap<usize, u64>, now: u64| {
+        let words = zones(&storage);
+        for (&slot, &deadline) in residents {
+            let word = u64::from(words[slot / 64]);
+            assert!(
+                word <= deadline,
+                "second {now}: zone {} holds {word} above slot {slot}'s deadline {deadline}",
+                slot / 64
+            );
+        }
+    };
+    for now in 2..120u64 {
+        for _ in 0..rng.below(12) {
+            bind(&mut residents, &mut rng, now);
+        }
+        ticks(&storage, &[Some(now)]);
+        let mut calls = 0;
+        loop {
+            let visits = 1 + rng.below(7) as usize;
+            let allowance = minimum + (visits - 1) * SELECT_PER_VISIT;
+            let report = storage
+                .expire_step(&mut WorkBudget::new(allowance))
+                .unwrap();
+            calls += 1;
+            assert!(calls < 4096, "second {now}: the calls end");
+            if let Some(slot) = removed(&report) {
+                let deadline = residents.remove(&slot);
+                assert!(
+                    deadline.is_some_and(|deadline| deadline <= now),
+                    "second {now}: slot {slot} left with deadline {deadline:?}"
+                );
+                removals += 1;
+                drain(&storage);
+            }
+            bounded(&residents, now);
+            if report.visited == 0 && report.commit.is_none() {
+                break;
+            }
+            if rng.below(3) == 0 {
+                bind(&mut residents, &mut rng, now);
+            }
+        }
+        let left: Vec<_> = residents
+            .iter()
+            .filter(|&(_, &deadline)| deadline <= now)
+            .collect();
+        assert_eq!(left, [], "second {now}: expired residents the sweep left");
+    }
+    assert!(removals > 200, "the churn removed {removals} residents");
+    drain(&storage);
+}
+
 #[test]
 fn a_failed_write_mark_on_a_resident_word_stops_the_scan_and_poisons_the_gate() {
     use super::gate::GateError;

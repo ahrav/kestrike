@@ -39,7 +39,7 @@
 //! the retirement, and its pending mark counts the extent in flight as
 //! eviction's does. The cursor wraps at the end of the table and persists
 //! across calls, so a stopped sweep resumes where it stopped and a funded
-//! loop revisits every slot.
+//! loop passes every slot again.
 //!
 //! Bound. The volume keeps the least deadline, in whole seconds, among its
 //! residents as a lower
@@ -57,6 +57,24 @@
 //! bind that lowers the bound after the copy was read delays that resident's
 //! removal to the next call, which is the sweep's one error. Removal still
 //! follows the whole-second rule.
+//!
+//! Zones. The same bound stands once more for each run of [`ZONE_SLOTS`]
+//! slots, as a small materialized aggregate stands over a bucket of a
+//! relation's rows (Moerkotte, *Small Materialized Aggregates: A Light
+//! Weight Index Structure for Data Warehousing*, VLDB 1998): a zone's word
+//! is at or below the deadline of every resident of the zone.
+//! `bind` and a restore lane fold the deadline they make resident into the
+//! slot's zone, and a removal leaves the word as it is. At a zone's first
+//! slot the walk reads the word: a sample below it passes the whole zone at
+//! one visit, and folds the word into the pass's running least. Otherwise
+//! the walk examines the zone's slots one by one and keeps their least
+//! deadline, into which a bind into that zone also folds while the walk
+//! rests inside it; passing the zone's last slot publishes that least as
+//! the zone's word. A walk that did not enter a zone at its first slot
+//! publishes nothing for it. So a pass costs one visit for each zone that
+//! holds no expired resident and no word left low by a removal, and a
+//! funded loop still examines every slot whose zone's word the sample has
+//! reached.
 
 use std::sync::atomic::Ordering;
 
@@ -72,14 +90,18 @@ use super::policy::{POLICY_NONE, PolicySlot};
 use super::prefetch::hint;
 use super::probe::{self, Event};
 use super::slot::{Record, expired};
-use super::tables::{SlotState, Tables};
+use super::tables::{NO_ZONE, SlotState, Tables, ZONE_SLOTS};
 use super::word::{self, ABANDONED, RESERVED, STATE, WRITE_MARKS};
 
 /// One expiry step's exact counts, for this call only.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ExpiryReport {
-    /// Slots the cursor passed over and members [`scan`] read.
+    /// Slots the walk examined, zones it passed at one visit each and
+    /// members [`scan`] read.
     pub visited: usize,
+    /// Slots the walk's cursor passed: those it examined and those of the
+    /// zones it passed whole.
+    pub passed: usize,
     /// Residents retained because a lease holds them.
     pub held: usize,
     /// Residents retained because they are not published.
@@ -196,7 +218,7 @@ impl<P: Platform> Storage<P> {
             }
             pay_visits(budget, report.visited);
             if owed != 0 {
-                live.pay_sweep(owed, report.visited - looked);
+                live.pay_sweep(owed, report.passed);
             }
             chosen
         })?;
@@ -231,14 +253,16 @@ impl<P: Platform> Storage<P> {
 }
 
 /// The run from the expiry cursor: at most `visits` visits, the number the
-/// allowance funds, and one pass over the table, stopping at the first
+/// allowance funds, and one pass over the table, a zone whose word lies
+/// ahead of the sample passed at one visit, stopping at the first
 /// expired candidate, whose fingerprint is copied and whose
 /// identity is built from its slot and current incarnation; the caller debits the
 /// visits made as one total when the run ends, as a bounded run may. The
 /// cursor is written back past the last slot visited. A sample below the
 /// volume's deadline bound visits nothing; otherwise every resident passed or
-/// stopped at folds its deadline into the pass's running least, which the
-/// wrap publishes as the bound.
+/// stopped at folds its deadline into the pass's running least, as a zone
+/// passed whole folds its word, and the wrap publishes that least as the
+/// bound.
 ///
 /// Passes non-resident slots and only unflagged, anchored-only, unexpired
 /// residents. `retention` decides every stopped
@@ -265,44 +289,85 @@ pub(super) fn sweep(
     }
     let records = live.records();
     let count = records.len();
-    let run = visits.min(count);
     let start = tables.state.cursor_expiry;
-    let (mut cursor, mut left) = (start, run);
+    let (mut cursor, mut left) = (start, visits);
+    // Slots the run has passed, examined or inside a zone passed whole: one
+    // pass over the table ends the run.
+    let mut passed = 0;
     let resident = tables.state.ledger.resident;
     let predictable = resident >= count - count / DENSE_SLACK || resident <= count / SPARSE_SLACK;
     let mut candidate = None;
     let mut pass_earliest = tables.state.pass_earliest;
-    while left > 0 {
-        let stretch = &records[cursor..count.min(cursor + left)];
-        let len = stretch.len();
-        // The stretch's first slot is tested here: a wave of expiry stops
-        // every call there, and needs no out-of-line scan.
-        let first = stop_bit(&stretch[0], sample) != 0;
-        let stop = if first {
-            Some(0)
+    // The walk publishes a zone's word only from a scan that entered the zone
+    // at its first slot and passed every slot of it since: a run that
+    // resumes inside a zone continues such a scan only at the slot the last
+    // run left it.
+    let mut scanning = tables.state.zone_resume == start && !start.is_multiple_of(ZONE_SLOTS);
+    let mut zone_earliest = match scanning {
+        true => tables.state.zone_earliest,
+        false => u32::MAX,
+    };
+    while left > 0 && passed < count {
+        let zone = cursor / ZONE_SLOTS;
+        let zone_end = count.min((zone + 1) * ZONE_SLOTS);
+        let enters = cursor.is_multiple_of(ZONE_SLOTS);
+        let ahead = enters
+            .then(|| tables.expiry_zones[zone])
+            .filter(|&bound| !expired(sample, bound));
+        let stop = if let Some(bound) = ahead {
+            // No resident of the zone can be expired: the word stands for
+            // their deadlines in the pass's least, and the zone costs this
+            // one visit.
+            pass_earliest = pass_earliest.min(bound);
+            left -= 1;
+            passed += zone_end - cursor;
+            cursor = zone_end;
+            None
         } else {
-            first_stop(&stretch[1..len], predictable, sample).map(|at| at + 1)
-        };
-        let passed = stop.map_or(len, |at| at + 1);
-        // The records just scanned are in cache; the fold over them is what
-        // the bound costs the walk.
-        for record in &stretch[..passed] {
-            if is_resident(record.ident.load(Ordering::Relaxed)) {
-                pass_earliest = pass_earliest.min(record.expires_at_s());
+            if enters {
+                scanning = true;
+                zone_earliest = u32::MAX;
             }
-        }
-        left -= passed;
-        let slot = cursor + passed - 1;
-        cursor = if slot + 1 == count {
+            let room = left.min(count - passed);
+            let stretch = &records[cursor..zone_end.min(cursor + room)];
+            let len = stretch.len();
+            // The stretch's first slot is tested here: a wave of expiry stops
+            // every call there, and needs no out-of-line scan.
+            let first = stop_bit(&stretch[0], sample) != 0;
+            let stop = if first {
+                Some(0)
+            } else {
+                first_stop(&stretch[1..len], predictable, sample).map(|at| at + 1)
+            };
+            let examined = stop.map_or(len, |at| at + 1);
+            // The records just scanned are in cache; the fold over them is
+            // what the bounds cost the walk.
+            for record in &stretch[..examined] {
+                if is_resident(record.ident.load(Ordering::Relaxed)) {
+                    let deadline = record.expires_at_s();
+                    pass_earliest = pass_earliest.min(deadline);
+                    zone_earliest = zone_earliest.min(deadline);
+                }
+            }
+            left -= examined;
+            passed += examined;
+            cursor += examined;
+            if cursor == zone_end {
+                if scanning {
+                    tables.expiry_zones[zone] = zone_earliest;
+                }
+                scanning = false;
+            }
+            stop.map(|_| cursor - 1)
+        };
+        if cursor == count {
             tables.state.earliest_deadline = std::mem::replace(&mut pass_earliest, u32::MAX);
             live.publish_deadline_bound(tables.state.earliest_deadline);
-            0
-        } else {
-            slot + 1
-        };
-        if stop.is_none() {
-            continue;
+            cursor = 0;
         }
+        let Some(slot) = stop else {
+            continue;
+        };
         // Relaxed, as eviction's visit: the decision changes only gate-owned
         // state. The scan stops only at a resident or at a malformed word,
         // and only this gate's holder moves the state, so the word read here
@@ -323,7 +388,7 @@ pub(super) fn sweep(
             }
         }
     }
-    let visited = run - left;
+    let visited = visits - left;
     if candidate.is_some()
         && let Some(after) = records.get(cursor)
         && stop_bit(after, sample) != 0
@@ -333,11 +398,14 @@ pub(super) fn sweep(
     }
     tables.state.cursor_expiry = cursor;
     tables.state.pass_earliest = pass_earliest;
+    tables.state.zone_resume = if scanning { cursor } else { NO_ZONE };
+    tables.state.zone_earliest = zone_earliest;
     report.visited += visited;
-    // The run passed the table's last slot exactly when it visited one and
-    // began within `visited` slots of the end.
-    report.wrapped = visited > 0 && start + visited >= count;
-    report.budget_exhausted = candidate.is_none() && visited < count;
+    report.passed += passed;
+    // The run passed the table's last slot exactly when it passed a slot and
+    // began within `passed` slots of the end.
+    report.wrapped = passed > 0 && start + passed >= count;
+    report.budget_exhausted = candidate.is_none() && passed < count;
     candidate
 }
 

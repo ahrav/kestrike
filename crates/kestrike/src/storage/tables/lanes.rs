@@ -5,15 +5,17 @@
 //! Invariants owned by this module:
 //!
 //! - DISJOINT-LANES: lane boundaries are multiples of 64 slots, so each lane's tails, keys, portable pairs, policy
-//!   links and level-0 free words are `&mut` slices no other lane holds; each lane also borrows only its own range of
-//!   the records and the atomic per-slot words, and refuses a slot outside its range by panic before a write.
+//!   links, level-0 free words and expiry zone bounds are `&mut` slices no other lane holds; each lane also borrows
+//!   only its own range of the records and the atomic per-slot words, and refuses a slot outside its range by panic
+//!   before a write.
 //! - CHECK-BEFORE-WRITE: a binding writes nothing unless the writer's session admits its record, its slot is free and
 //!   its incarnation lies above the one the slot's `Free` word last issued, so a refusal leaves the tables as the
 //!   lane found them.
 //! - FOLD-ONCE: [`Tables::fold_lanes`] applies every effect a lane leaves pending exactly once: the summary bits of
 //!   each level-0 word a lane emptied, the lane's policy sublist spliced at the domain head in lane order, the slot
 //!   ledger, the capture membership count, the insertion clock at the last step a lane gave, the earliest
-//!   deadline and, as the pool's kept run, the units of the longest `Held::Direct` extent a lane installed.
+//!   deadline, the least deadline installed into the zone the expiry sweep scans and, as the pool's kept run, the
+//!   units of the longest `Held::Direct` extent a lane installed.
 //!   A lane installs with the capture lock and the pool gate held by the caller, so a fold whose `turn` is `None`
 //!   equals installing the same bindings one at a time in lane order.
 //! - ORDER-BY-PLACE: on a single-place volume, [`Tables::order_by_place`] moves a warm load's members to the head by
@@ -34,7 +36,10 @@ use super::super::reserve::{RestoreRefusal, Restored};
 use super::super::slot::Record;
 use super::super::tables::SlotState;
 use super::super::word::{self, INCARNATION, LINKED, MARKER, POLICY, VISITED};
-use super::{TAIL_BITS, Tables};
+use super::{NO_ZONE, TAIL_BITS, Tables, ZONE_SLOTS};
+
+// A lane boundary is a multiple of 64 slots, so a lane holds whole expiry zones.
+const _: () = assert!(ZONE_SLOTS == 64);
 
 /// One lane's share of the slot tables for slots `[start, end)`.
 pub(crate) struct Lane<'t> {
@@ -47,6 +52,10 @@ pub(crate) struct Lane<'t> {
     lifetimes: &'t mut [u32],
     next: &'t mut [u32],
     free: &'t mut [u64],
+    /// The bounds of the lane's expiry zones.
+    zones: &'t mut [u32],
+    /// The zone the expiry sweep scans, counted from the lane's first zone, where it lies in the lane.
+    scanned: Option<usize>,
     generations: &'t [AtomicU64],
     versions: &'t [AtomicU64],
     steps: &'t [AtomicU64],
@@ -69,6 +78,8 @@ pub(crate) struct Folded {
     head: u32,
     tail: u32,
     earliest: u32,
+    /// The least deadline the lane installed into the zone the expiry sweep scans, `u32::MAX` for none.
+    scanned: u32,
     /// The last insertion step the lane gave, or the clock it started from.
     last: u64,
 }
@@ -130,6 +141,11 @@ impl<'t> Tables<'t> {
             (&mut *self.tails, &mut *self.keys, &mut *self.deadlines);
         let (mut lifetimes, mut next) = (&mut *self.lifetimes, &mut *self.policy_next);
         let mut free = &mut self.free_slots[..leaves];
+        let mut zones = &mut *self.expiry_zones;
+        let under_scan = match self.state.zone_resume {
+            NO_ZONE => None,
+            slot => Some(slot / ZONE_SLOTS),
+        };
         let (records, generations, versions, steps_of) =
             (self.records, self.generations, self.versions, self.steps);
         reserve.iter().enumerate().map(move |(k, &steps)| {
@@ -163,6 +179,10 @@ impl<'t> Tables<'t> {
                 lifetimes: cut(&mut lifetimes, n),
                 next: cut(&mut next, n),
                 free: cut(&mut free, words),
+                zones: cut(&mut zones, n.div_ceil(ZONE_SLOTS)),
+                scanned: under_scan
+                    .and_then(|zone| zone.checked_sub(start / ZONE_SLOTS))
+                    .filter(|&zone| zone < n.div_ceil(ZONE_SLOTS)),
                 generations: &generations[shared.clone()],
                 versions: &versions[shared.clone()],
                 steps: &steps_of[shared],
@@ -175,6 +195,7 @@ impl<'t> Tables<'t> {
                     head: POLICY_NONE,
                     tail: POLICY_NONE,
                     earliest: u32::MAX,
+                    scanned: u32::MAX,
                     last: step,
                 },
             };
@@ -198,7 +219,7 @@ impl<'t> Tables<'t> {
         let mut free = super::super::free::FreeSlots::attach(self.free_slots, slots);
         let (mut installed, mut rows, mut earliest, mut clock) =
             (0, 0, u32::MAX, live.insert_step.load(Ordering::Relaxed));
-        let mut longest = 0;
+        let (mut longest, mut scanned) = (0, u32::MAX);
         for fold in folds {
             for &emptied in fold.emptied.0.iter().chain(&fold.emptied.1) {
                 free.emptied(emptied);
@@ -218,6 +239,7 @@ impl<'t> Tables<'t> {
             rows += fold.rows;
             longest = longest.max(fold.longest);
             earliest = earliest.min(fold.earliest);
+            scanned = scanned.min(fold.scanned);
             clock = clock.max(fold.last);
         }
         self.state.ledger.free -= installed;
@@ -234,6 +256,7 @@ impl<'t> Tables<'t> {
         if installed > 0 {
             live.place.rebuild();
         }
+        self.state.zone_earliest = self.state.zone_earliest.min(scanned);
         installed > 0 && self.state.note_deadline(earliest)
     }
 
@@ -400,6 +423,11 @@ impl Lane<'_> {
         record.set_locator(restored.locator);
         record.set_fingerprint(restored.fingerprint);
         record.set_expires_at_s(restored.expires_at_s);
+        let zone = local / ZONE_SLOTS;
+        self.zones[zone] = self.zones[zone].min(restored.expires_at_s);
+        if self.scanned == Some(zone) {
+            self.folded.scanned = self.folded.scanned.min(restored.expires_at_s);
+        }
         self.tails[local] = restored.tail & TAIL_BITS;
         self.generations[local].store(restored.session, Ordering::Relaxed);
         self.versions[local].store(restored.version, Ordering::Relaxed);
