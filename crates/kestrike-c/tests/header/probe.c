@@ -49,11 +49,16 @@ static uint64_t stated(const kestrike_config *config)
 			   config->no_iommu | config->principal |
 			   config->key_epoch | config->entries |
 			   config->metadata_cap | config->body_cap |
-			   config->key_function | config->port;
+			   config->key_function | config->supervisor |
+			   config->controller_endpoint_len |
+			   (uint32_t)config->controller_requests |
+			   (uint32_t)config->controller_acknowledgements |
+			   config->port;
 	int pointers = config->pools != NULL || config->nodes != NULL ||
 		       config->peers != NULL || config->hugepage_dir != NULL ||
 		       config->mappings != NULL || config->key != NULL ||
-		       config->clients != NULL || config->slots != NULL;
+		       config->clients != NULL || config->slots != NULL ||
+		       config->controller_endpoint != NULL;
 
 	return (uint64_t)(numbers != 0 || pointers);
 }
@@ -64,7 +69,7 @@ int main(void)
 	kestrike_config config = KESTRIKE_CONFIG_INIT;
 	kestrike_config resized = KESTRIKE_CONFIG_INIT;
 	kestrike_config reversioned = KESTRIKE_CONFIG_INIT;
-	kestrike_start_result result = { { 7, 7 } };
+	kestrike_start_result result = { { 7, 7 }, 7, 7, { 7 } };
 	kestrike_runtime_token no_runtime = { 0, 0 };
 	kestrike_handle_token no_handle = { 0, 0 };
 	kestrike_stop_report report;
@@ -98,6 +103,7 @@ int main(void)
 	config.page = KESTRIKE_PAGE_2M;
 	config.no_iommu = KESTRIKE_NO_IOMMU_REFUSED;
 	config.key_function = KESTRIKE_KEY_FUNCTION_KEY_NUMBER;
+	config.supervisor = KESTRIKE_SUPERVISOR_PARKING;
 	line("start-no-credential", (uint64_t)kestrike_start(&config, &result),
 	     KESTRIKE_REFUSED);
 	config.key = credential;

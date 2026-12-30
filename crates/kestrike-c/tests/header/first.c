@@ -20,8 +20,10 @@
  * KESTRIKE_START_STAGE_* number. Behind each of those numbers the program
  * ends, as behind every other refusal that the start returns: the header's
  * table reads "may end" behind each. The table reads "stays alive" behind
- * a start or a stop that returned KESTRIKE_PANICKED, for a caught panic or
- * for a containment, and there the program keeps itself
+ * a start that returned KESTRIKE_START_CONTAINED, behind a stop whose
+ * report names the start's stages, which returned on a containment's
+ * notice, and behind a start or a stop that returned KESTRIKE_PANICKED,
+ * for a caught panic, and there the program keeps itself
  * alive, with no line written, as it does behind a stop that the library
  * refused, which stopped nothing. Behind KESTRIKE_OK it goes on through
  * the calls below.
@@ -152,13 +154,16 @@ int main(void)
 	client.batch = 8;
 
 	/*
-	 * Three of the four members the initializer's record is refused
-	 * KESTRIKE_REFUSED for, the credential and two of the enumerations:
-	 * the fourth, `key_function`, is written beside the slots below.
+	 * Four of the five members the initializer's record is refused
+	 * KESTRIKE_REFUSED for, the credential and three of the enumerations:
+	 * the fifth, `key_function`, is written beside the slots below. The
+	 * parking supervisor needs no channel, so the three members
+	 * `controller_*` stay as the initializer wrote them.
 	 */
 	config.key = credential;
 	config.page = KESTRIKE_PAGE_2M;
 	config.no_iommu = KESTRIKE_NO_IOMMU_REFUSED;
+	config.supervisor = KESTRIKE_SUPERVISOR_PARKING;
 
 	config.pools = pools;
 	config.pools_count = 3;
@@ -230,11 +235,12 @@ int main(void)
 
 	answer = kestrike_start(&config, &result);
 	/*
-	 * When kestrike_start returns KESTRIKE_PANICKED after a caught panic
-	 * or a contained start, the process stays alive until external
+	 * When kestrike_start returns KESTRIKE_START_CONTAINED, for a start
+	 * the hosted client returned as contained, or KESTRIKE_PANICKED, for
+	 * a caught panic, the process stays alive until external
 	 * confirmation of host or device containment.
 	 */
-	if (answer == KESTRIKE_PANICKED)
+	if (answer == KESTRIKE_START_CONTAINED || answer == KESTRIKE_PANICKED)
 		stay_alive();
 	printf("start %" PRId32 " %d\n", answer, KESTRIKE_START_CONFIG_MAPPINGS);
 	/*
@@ -259,16 +265,18 @@ int main(void)
 	/*
 	 * A program ends through the stop, in ordinary code, and reads the
 	 * stop's answer ahead of its exit. A stop that did not return
-	 * KESTRIKE_OK wrote no report: KESTRIKE_PANICKED, for a caught panic
-	 * or a containment's notice, may have left the polling thread ended
-	 * with no release run, or held, and a refused stop stopped
-	 * nothing. The process stays alive behind each, with no line written
-	 * ahead of the hold. A stop that returned KESTRIKE_OK left the network
-	 * function stopped, whatever its report holds, and the process may
-	 * end.
+	 * KESTRIKE_OK wrote no report: KESTRIKE_PANICKED, for a caught panic,
+	 * may have left the polling thread ended
+	 * with no release run, and a refused stop stopped
+	 * nothing. A stop whose report names the start's stages returned on
+	 * a containment's notice and read no release. The process stays
+	 * alive behind each, with no line written
+	 * ahead of the hold. Every other stop that returned KESTRIKE_OK left
+	 * the network function stopped, whatever else its report holds, and
+	 * the process may end.
 	 */
 	answer = kestrike_stop(result.runtime, &report);
-	if (answer != KESTRIKE_OK)
+	if (answer != KESTRIKE_OK || report.stages_present == KESTRIKE_PRESENT)
 		stay_alive();
 	printf("stop-outcome-present %" PRIu32 "\n", report.outcome_present);
 	return failed;

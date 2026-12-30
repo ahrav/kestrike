@@ -1,6 +1,6 @@
 //! The boundary's request calls, over a runtime with no dataplane behind it whose polling thread a case scripts: an owner in one map, the handle's loopback.
 //!
-//! A refused argument leaves its out-parameter as the case stood it and starts, lends and spends nothing; a loan is written, put once and released once, and a spent token names nothing again; each number of a request reaches the handle in its own place; a completion's record holds each value in the member of its name, with absence under its presence member; every call behind a stop answers the stop's cause or outcome, and what was taken or lent ahead of it stays readable; every call on a contained runtime answers the containment's cause or outcome; the all-zero ticket names no request; a wait blocks with the tables' lock released; and four threads' gets each reach a terminal or a refusal while a fifth stops the runtime.
+//! A refused argument leaves its out-parameter as the case stood it and starts, lends and spends nothing; a loan is written, put once and released once, and a spent token names nothing again; each number of a request reaches the handle in its own place; a completion's record holds each value in the member of its name, with absence under its presence member; every call behind a stop answers the stop's cause or outcome, and what was taken or lent ahead of it stays readable; every call on a contained runtime answers the containment's cause or outcome; each result of a rekey has a record of its own, with its decision where a turn claimed it, and reaches its caller through the call; the all-zero ticket names no request; a wait blocks with the tables' lock released; and four threads' gets each reach a terminal or a refusal while a fifth stops the runtime.
 //!
 //! No case writes the value of an enumerator: the header's numbers are held in the C interface's own test targets.
 
@@ -13,20 +13,21 @@ use std::thread;
 use super::super::config_tests::config;
 use super::super::handle::Shell;
 use super::super::lock::Report;
-use super::super::{Config, Outcome, Refusal};
+use super::super::{Config, Outcome, Refusal, Rekeyed};
 use super::abi::{
     self, ABSENT, CANCEL_ENDED, CANCEL_NOTHING, Completion, CountersRecord, HandleToken,
-    LendResult, LoanToken, OK, PRESENT, Put, REFUSED, StopReport, SubmitResult, TAKEN_DONE,
-    TAKEN_GONE, TAKEN_PENDING, Taken, Ticket,
+    LendResult, LoanToken, OK, PRESENT, Put, REFUSED, RekeyResult, StopReport, SubmitResult,
+    TAKEN_DONE, TAKEN_GONE, TAKEN_PENDING, Taken, Ticket,
 };
 use super::calls_tests::{
     COUNTERS, PROMPT, Plain, counters, handle_of, now_us, proven, sentinel, started_over, stop,
 };
 use super::{requests, tables};
 use crate::native::bringup::ReleaseReport;
-use crate::net::Status;
+use crate::net::driver::rekey_slot::Decided;
 use crate::net::driver::table::Work;
 use crate::net::driver::{Object, Request, Submit, Terminal};
+use crate::net::{EntropyError, Status};
 use crate::storage::CacheVersion;
 
 // SAFETY: a ticket's two integers and three more.
@@ -35,6 +36,8 @@ unsafe impl Plain for SubmitResult {}
 unsafe impl Plain for LendResult {}
 // SAFETY: a completion's integers and its one raw pointer, and the state's integer.
 unsafe impl Plain for Taken {}
+// SAFETY: five integers.
+unsafe impl Plain for RekeyResult {}
 
 /// The caller's own instant of every request of the cases: a number no clock of a case reaches, so no other instant of a completion equals it.
 const INTENDED_US: u64 = 1 << 40;
@@ -91,6 +94,21 @@ fn wait(handle: HandleToken, ticket: Ticket, taken: *mut Taken) -> i32 {
 fn cancel(handle: HandleToken, ticket: Ticket, ended: *mut u32) -> i32 {
     // SAFETY: each case passes a null pointer or a word of its own frame.
     unsafe { requests::cancel(handle, ticket, ended) }
+}
+
+/// The key and the key epoch of the cases' rekeys: bytes no case's configuration holds as its credential, and an epoch above every 16-bit number, which is none a case's configuration starts at.
+const NEW_KEY: [u8; 32] = [0x5D; 32];
+const NEW_EPOCH: u32 = (1 << 16) + 9;
+
+fn rekey(
+    handle: HandleToken,
+    key_epoch: u32,
+    key: *const u8,
+    deadline_us: u64,
+    result: *mut RekeyResult,
+) -> i32 {
+    // SAFETY: each case passes a null key or 32 bytes of its own frame, and a null pointer or a result of its own frame.
+    unsafe { requests::rekey(handle, key_epoch, key, deadline_us, result) }
 }
 
 /// The polling side of a case's runtime: each request a turn starts is handed to `answer` with the turn's time, and the terminal `answer` gives is published and the request retired in that turn. A request `answer` gives no terminal for is never answered: it ends at its deadline, at a cancel, at the stop or at a containment.
@@ -898,7 +916,7 @@ fn every_call_behind_a_stop_answers_stopped_and_what_was_taken_or_lent_stays_rea
     assert_eq!(requests::completion_release(handle, taken_ahead), REFUSED);
 }
 
-/// If release leaves the port stop unproven, `stop` contains the runtime and reports `Outcome::Contained`. Subsequent `get`, `invalidate`, `lend`, and `lent_put` calls return [`OK`] with `Refusal::Contained` and the corresponding presence flag set to `ABSENT`, even when `lent_put` uses a loan acquired before containment. `take` and `wait` report `Outcome::Contained` for requests pending at containment.
+/// If release leaves the port stop unproven, `stop` contains the runtime and reports `Outcome::Contained`. Subsequent `get`, `invalidate`, `lend`, and `lent_put` calls return [`OK`] with `Refusal::Contained` and the corresponding presence flag set to `ABSENT`, even when `lent_put` uses a loan acquired before containment, and a `rekey` returns [`OK`] with its refused result under the same cause and no decision. `take` and `wait` report `Outcome::Contained` for requests pending at containment.
 #[test]
 fn every_call_on_a_contained_runtime_answers_the_containment_s_cause_or_outcome() {
     let config = Config {
@@ -938,6 +956,22 @@ fn every_call_on_a_contained_runtime_answers_the_containment_s_cause_or_outcome(
     assert_eq!(lent_put(handle, loan, &put, &mut result), OK);
     assert_eq!((result.ticket_present, result.cause), refused, "a put");
     assert_eq!(requests::lent_release(handle, loan), REFUSED);
+    let mut rekeyed = sentinel::<RekeyResult>();
+    let code = rekey(
+        handle,
+        NEW_EPOCH,
+        NEW_KEY.as_ptr(),
+        deadline_us,
+        &mut rekeyed,
+    );
+    assert_eq!(code, OK);
+    let unclaimed = Rekeyed::Refused {
+        cause: Refusal::Contained,
+        live: None,
+        decision: None,
+    };
+    assert_eq!(rekeyed, requests::rekeyed(unclaimed), "a rekey");
+    assert_eq!((rekeyed.cause_present, rekeyed.cause), (PRESENT, refused.1));
 
     let [polled, waited_for] = pending;
     let mut taken = sentinel::<Taken>();
@@ -1202,6 +1236,186 @@ fn each_outcome_and_each_cause_has_a_number_of_its_own() {
     let numbers: BTreeSet<u8> = causes.into_iter().map(abi::cause).collect();
     assert_eq!(numbers.len(), causes.len());
     assert!(!numbers.contains(&0), "zero numbers no cause");
+}
+
+/// A decision above every 32-bit number, so a record that lost its high half reads another value.
+const DECISION: u64 = (1 << 32) + 7;
+
+/// Every result the handle's rekey gives, each with whether a turn claimed it. The list is extended by hand: the match in the case below names each kind of result with no catch-all arm, so a later kind stops the cases' build until the match names it.
+fn results() -> [(Rekeyed, bool); 9] {
+    let (decision, error) = (DECISION, EntropyError::Zero);
+    let unclaimed = |cause| Rekeyed::Refused {
+        cause,
+        live: None,
+        decision: None,
+    };
+    let live = Rekeyed::Refused {
+        cause: Refusal::Busy,
+        live: Some(3),
+        decision: Some(decision),
+    };
+    [
+        (Rekeyed::Done { decision }, true),
+        (live, true),
+        (Rekeyed::SameEpoch { decision }, true),
+        (Rekeyed::Draw { error, decision }, true),
+        (Rekeyed::Unknown { decision }, true),
+        (unclaimed(Refusal::Busy), false),
+        (unclaimed(Refusal::Stopped), false),
+        (unclaimed(Refusal::Contained), false),
+        (Rekeyed::Expired, false),
+    ]
+}
+
+/// Each result of a rekey has a record of its own: no two of the nine results the handle gives write one record, the six kinds of result have six numbers and none is zero. The decision stands present, whole, in the record of each result a turn claimed and absent, as zero, in each other; the cause stands present in a refusal's record alone, under its own number among the causes.
+///
+/// The case rejects a record that gives two kinds of result one number, one that drops the decision of a claimed refusal or writes one for a rekey no turn claimed, and one that cannot tell a refusal for a live request from one for another rekey's place.
+#[test]
+fn each_result_of_a_rekey_has_a_record_of_its_own_with_the_decision_of_each_claimed_one() {
+    let results = results();
+    let records = results.map(|(result, _)| requests::rekeyed(result));
+    for (at, record) in records.iter().enumerate() {
+        let twice = records[..at].contains(record);
+        assert!(!twice, "{:?} writes another result's record", results[at]);
+    }
+    let kinds: BTreeSet<u32> = records.iter().map(|record| record.result).collect();
+    assert_eq!(kinds.len(), 6, "the kinds of result");
+    assert!(!kinds.contains(&0), "zero numbers no result");
+    for ((result, claimed), record) in results.into_iter().zip(records) {
+        let decided = match claimed {
+            true => (PRESENT, DECISION),
+            false => (ABSENT, 0),
+        };
+        assert_eq!((record.decision_present, record.decision), decided);
+        let refused = match result {
+            Rekeyed::Refused { cause, .. } => (PRESENT, abi::cause(cause)),
+            Rekeyed::Done { .. }
+            | Rekeyed::SameEpoch { .. }
+            | Rekeyed::Draw { .. }
+            | Rekeyed::Expired
+            | Rekeyed::Unknown { .. } => (ABSENT, 0),
+        };
+        assert_eq!((record.cause_present, record.cause), refused, "{result:?}");
+    }
+}
+
+/// What the polling side of a rekey's case does with the rekey its turn claimed, and what the caller and the counters then read: the result, the key epoch in force and the count of decided rekeys.
+type Claimed = (fn(&Shell), Rekeyed, bool, u64);
+
+/// A rekey reaches its caller through the call under its result's record: the turn that claims it is handed the caller's key epoch and the 32 bytes of its key, and what that turn decides, or a containment behind the claim, is what the call writes, with the decision the counters' pair then stands at. A committed rekey leaves the new key epoch in the counters with the count at its decision; a refused one leaves the epoch as it stood ahead of the call with the count at its decision; one a containment left undecided leaves both as they stood, the count below its decision.
+///
+/// The case rejects a call that passes another epoch or other bytes than its caller's, one that writes another result than the turn's, and a counters' record that crosses the key epoch with another member or loses the count.
+#[test]
+fn a_rekey_reaches_its_caller_under_its_result_s_record_and_the_counters_hold_its_pair() {
+    let rows: [Claimed; 5] = [
+        (
+            |shell| shell.lock.decide_rekey(Decided::Done),
+            Rekeyed::Done { decision: 1 },
+            true,
+            1,
+        ),
+        (
+            |shell| shell.lock.decide_rekey(Decided::Live(2)),
+            Rekeyed::Refused {
+                cause: Refusal::Busy,
+                live: Some(2),
+                decision: Some(1),
+            },
+            false,
+            1,
+        ),
+        (
+            |shell| shell.lock.decide_rekey(Decided::SameEpoch),
+            Rekeyed::SameEpoch { decision: 1 },
+            false,
+            1,
+        ),
+        (
+            |shell| shell.lock.decide_rekey(Decided::Draw(EntropyError::Zero)),
+            Rekeyed::Draw {
+                error: EntropyError::Zero,
+                decision: 1,
+            },
+            false,
+            1,
+        ),
+        (
+            |shell| shell.contain(),
+            Rekeyed::Unknown { decision: 1 },
+            false,
+            0,
+        ),
+    ];
+    for (claimed, answer, committed, decided) in rows {
+        let (tell, told) = mpsc::channel();
+        let turn = move |shell: &Shell, work: &mut Vec<Work>, _: u64| {
+            for next in work.drain(..) {
+                if let Work::Rekey(asked) = next {
+                    let _ = tell.send((asked.key_epoch(), *asked.key()));
+                    claimed(shell);
+                }
+            }
+        };
+        let runtime = started_over(&config(), proven(), turn, || {});
+        let handle = handle_of(runtime);
+        let (stood, _) = pair(handle);
+        let mut result = sentinel::<RekeyResult>();
+        let deadline_us = far(handle);
+        let code = rekey(
+            handle,
+            NEW_EPOCH,
+            NEW_KEY.as_ptr(),
+            deadline_us,
+            &mut result,
+        );
+        assert_eq!(code, OK, "{answer:?}");
+        assert_eq!(result, requests::rekeyed(answer));
+        assert_eq!(told.try_recv(), Ok((NEW_EPOCH, NEW_KEY)), "{answer:?}");
+        let key_epoch = match committed {
+            true => NEW_EPOCH,
+            false => stood,
+        };
+        assert_eq!(pair(handle), (key_epoch, decided), "{answer:?}");
+        ended(runtime);
+    }
+}
+
+/// The counters' pair of the last rekey decision, as the counters' call writes it: the key epoch in force and the count of decided rekeys.
+fn pair(handle: HandleToken) -> (u32, u64) {
+    let mut record = sentinel::<CountersRecord>();
+    assert_eq!(counters(handle, COUNTERS, &mut record), OK);
+    (record.key_epoch, record.rekeys_decided)
+}
+
+/// A rekey's refused arguments write nothing and ask no rekey: a null key, a token that names no handle and a null or misplaced result each return the refusal, the result stands as the case stood it, and the counters' pair stands as it stood, at no decision. A rekey whose deadline is not after the call is answered at once, expired, with no cause and no decision, and one behind the runtime's stop is refused with the stop's cause and no decision.
+#[test]
+fn a_refused_rekey_writes_nothing_and_an_expired_or_a_stopped_one_names_no_decision() {
+    let (runtime, handle) = owned(1);
+    let stood = pair(handle);
+    let deadline_us = far(handle);
+    let mut result = sentinel::<RekeyResult>();
+    let key = NEW_KEY.as_ptr();
+    for (handle, key) in [(NO_HANDLE, key), (handle, ptr::null())] {
+        let code = rekey(handle, NEW_EPOCH, key, deadline_us, &mut result);
+        assert_eq!(code, REFUSED);
+    }
+    assert_eq!(result, sentinel(), "a refused rekey wrote nothing");
+    let misplaced = (&raw mut result).wrapping_byte_add(1);
+    for out in [ptr::null_mut(), misplaced] {
+        assert_eq!(rekey(handle, NEW_EPOCH, key, deadline_us, out), REFUSED);
+    }
+    assert_eq!(result, sentinel(), "a refused rekey wrote nothing");
+    assert_eq!(rekey(handle, NEW_EPOCH, key, 0, &mut result), OK);
+    assert_eq!(result, requests::rekeyed(Rekeyed::Expired));
+    assert_eq!((pair(handle), stood.1), (stood, 0), "no rekey was claimed");
+    ended(runtime);
+    let stopped = Rekeyed::Refused {
+        cause: Refusal::Stopped,
+        live: None,
+        decision: None,
+    };
+    assert_eq!(rekey(handle, NEW_EPOCH, key, deadline_us, &mut result), OK);
+    assert_eq!(result, requests::rekeyed(stopped));
 }
 
 /// Under the allocator's scripted refusal of the thread's next allocation, each of the two tables' constructors gives no table, the refusal having fired once; with no refusal each gives a table whose first place takes a value: a first loan under generation 1, and a kept value under its ticket. The scripted refusal stands in a test build with debug assertions alone.
