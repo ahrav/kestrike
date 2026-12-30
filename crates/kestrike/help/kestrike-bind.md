@@ -1343,7 +1343,8 @@ another instance or of another boot at a release and at a bind with
 `Eni(Attribute("local-ipv4s"))`
 and `Eni(Unverifiable(..))`, the last with the condition its word stands
 for and, for a word of the ENI's addresses, its master or its upper
-devices, the listing that shows it. Every other
+devices, the listing that shows it, and for `version` at a bind also
+with the error of the tool's read of `ip -V`. Every other
 refusal prints its first line alone. The exit status is the code's with
 the two lines or without them, and, as for the first line, whether or not
 standard error takes each of them. A remedy names no removal of a record
