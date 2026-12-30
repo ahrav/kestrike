@@ -945,28 +945,40 @@ fn execed_then_started(nodes: u64, exec: u64, start: u64, apart: bool) -> State 
 /// Every walk of [`execed_then_started`] in which both changes applied,
 /// over each pair of reads and each setting of `kcmp` and counted table
 /// sizes: how many there were, and the `(kcmp, counts, exec, start)` of each
-/// that did not report every node the table holds.
+/// that did not report every node the table holds. A walk reads the table
+/// it builds and nothing else, so the walks of one setting and one exec read
+/// run as a row on the host's threads, and the rows are joined in the order
+/// of the settings and of the exec reads.
 fn execed_then_started_walks(nodes: u64, apart: bool) -> (u32, Vec<(bool, bool, u64, u64)>) {
-    let (mut both, mut missed) = (0, Vec::new());
+    let mut rows = Vec::new();
     for (kcmp, reports_count) in [(true, false), (true, true), (false, false), (false, true)] {
         let quiet = execed_then_started(nodes, u64::MAX, u64::MAX, apart);
         let reads = walk(quiet, kcmp, reports_count, false, Some(BEGUN))
             .end
             .reads;
-        for exec in 0..=reads + 4 {
-            for start in exec..=reads + 6 {
-                let state = execed_then_started(nodes, exec, start, apart);
-                let walked = walk(state, kcmp, reports_count, false, Some(BEGUN));
-                if walked.end.applied.len() != 2 {
-                    continue;
-                }
-                both += 1;
-                let found: BTreeSet<Node> = walked.answer.iter().flatten().copied().collect();
-                if !walked.end.held().is_subset(&found) {
-                    missed.push((kcmp, reports_count, exec, start));
-                }
+        rows.extend((0..=reads + 4).map(|exec| (kcmp, reports_count, exec, reads)));
+    }
+    let walked = crate::failover::sim::on_threads(rows.len(), |at| {
+        let (kcmp, reports_count, exec, reads) = rows[at];
+        let (mut both, mut missed) = (0, Vec::new());
+        for start in exec..=reads + 6 {
+            let state = execed_then_started(nodes, exec, start, apart);
+            let walked = walk(state, kcmp, reports_count, false, Some(BEGUN));
+            if walked.end.applied.len() != 2 {
+                continue;
+            }
+            both += 1;
+            let found: BTreeSet<Node> = walked.answer.iter().flatten().copied().collect();
+            if !walked.end.held().is_subset(&found) {
+                missed.push((kcmp, reports_count, exec, start));
             }
         }
+        (both, missed)
+    });
+    let (mut both, mut missed) = (0, Vec::new());
+    for (walks, unreported) in walked {
+        both += walks;
+        missed.extend(unreported);
     }
     (both, missed)
 }
