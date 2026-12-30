@@ -338,7 +338,7 @@ and again stays below nine tenths of its objects.
   engine budget reaches behind every other charge. A slot with no place serves
   the same hits and reads one more block. At 978,469 keys of 241,011 bytes on
   64 GiB the absent `engine_bytes` gives 572,842 of 985,549 slots a place of
-  184 bytes, and an `engine_bytes` of 344,373,432 gives each slot one. The
+  184 bytes, and an `engine_bytes` of 344,373,448 gives each slot one. The
   line `engine` of the command prints the count as `kept_places`, and its
   `charge_bytes` stands ahead of them. A start keeps no place from the tenure
   before: the first hit of such an object reads its last block and fills its
@@ -383,7 +383,7 @@ and again stays below nine tenths of its objects.
   allowance counts it in the recovery's input bytes and in the slot's
   decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
   plans at 1,024 keys with a guard of 171,661,008 bytes and an engine
-  charge of 196,410,720 bytes. Under the absent `engine_bytes` a volume of
+  charge of 196,410,736 bytes. Under the absent `engine_bytes` a volume of
   7,690,390,585,344 bytes plans at 1,024 keys, and one of 4,096 bytes more
   is refused at the engine budget. On that drive the absent key admits
   458,688 keys of 1,024 bytes, and the start's allowance there passes
@@ -444,7 +444,10 @@ slot and one byte a unit, for at most 64 units a slot.
   gives its own units back once its removal is certified. The page stays
   taken until every object on it has left that way, and nothing moves an
   object to another page. After many removals a page can hold one object.
-  That object then takes no more units than it takes without the form.
+  That object then takes no more units than it takes without the form. So a
+  full volume whose every page holds one object of 4,096 bytes loses half of
+  its units to such pages, holds as many objects as without the form, and
+  gets each page's unit back with the removal of its last object.
 - **A page whose write failed is held** as each extent of a failed write is
   ([RB-route-device](runbooks/failover/RB-route-device.md), the row
   `holds-refused`). Where the hold set refuses it, its unit stays taken and
@@ -581,7 +584,7 @@ The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB, under an `engine_bytes` of
 4,294,967,296 and with 64,000 operations and 4,000,000,000 bytes a second
-stated, the engine charge is 3,110,305,120 bytes, the start's allowance about
+stated, the engine charge is 3,110,305,136 bytes, the start's allowance about
 11,266 MB, the capture's headroom 3,881,394,861 bytes and the sum about
 19,443 MB. With no rate stated the allowance is about 8,608 MB and the sum
 about 16,785 MB.
@@ -1814,8 +1817,8 @@ bytes, so the same share asks more memory in all of 8 owners than of 2:
 
 | Objects of 1,000 bytes on | `keys_max` of each of 8 | `engine_bytes` of each, at least | Three budgets of each | Of all 8 | Of 2 owners in all |
 | --- | --- | --- | --- | --- | --- |
-| 10 in 100 | 17,144,217 | 2,768,137,568 | 16,291,724,699 | 130,333,797,592 | 107,974,736,502 |
-| 50 in 100 | 85,721,088 | 13,168,528,736 | 65,534,691,074 | 524,277,528,592 | 502,354,597,088 |
+| 10 in 100 | 17,144,217 | 2,768,137,584 | 16,291,724,715 | 130,333,797,720 | 107,974,736,534 |
+| 50 in 100 | 85,721,088 | 13,168,528,752 | 65,534,691,090 | 524,277,528,720 | 502,354,597,120 |
 
 A file for the 8 owners states `owners` as 8, `volume_bytes` as 702,227,152,896,
 `object_bytes` as 1,000, the row's `keys_max`, which is one key for each 4,096
@@ -1949,9 +1952,9 @@ device at once, under the 39 write slots and the metadata slot. Its arena holds 
 of 2 MiB. Each maintenance buffer holds 1,048,576 bytes, the 256 blocks of
 one journal command, where it held 262,144: the arena of an owner on `hdd`
 grows by 12,582,912 bytes, 6 pages of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
-volume of 1 GiB, an owner on `hdd` charges 94,934,876 bytes inside its
+volume of 1 GiB, an owner on `hdd` charges 94,937,436 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
-stages and the capture's side list, where one on `ebs` charges 58,697,812;
+stages and the capture's side list, where one on `ebs` charges 58,698,644;
 the charge grows with `keys_max`.
 
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and

@@ -587,6 +587,14 @@ where
             plan.lends()
         ),
     );
+    said(
+        err,
+        format_args!(
+            "the owner writes the forms of a shared page (record header 4, journal kinds 4 and 5, checkpoint \
+             version 4): {}",
+            plan.shares_tails()
+        ),
+    );
     let composition = Composition {
         announce: Announce {
             link: &link,
@@ -837,6 +845,7 @@ where
                 kept_reads: volume.reads_kept,
                 undated_fills: absent.total() - absent.of(Absent::LiveDeadlinePassed),
                 journal_waits: puts.journal_waits + puts.record_waits,
+                page_waits: volume.rows_waited,
             }
         });
         said(err, counted);

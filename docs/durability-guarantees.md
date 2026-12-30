@@ -541,6 +541,7 @@ only labels such as `suffix-tail` from the Row column of the corruption table in
 the rows are not copied, and the other names outside quotations are paths, a prefix of row labels, alarm rows, a documented invariant or names of the code. Here citing means naming an individual row. A refusal ahead of an acknowledgment is no loss:
 `crates/kestrike/src/storage/recovery/suffix.rs` states "REFUSE-BEFORE-ACK: every refusal precedes any change",
 so an append or a publication that the suffix refuses was never acknowledged and leaves the membership as it was.
+An upload that is answered ahead of its shared tail page is the one exception, and the paragraph on it below gives its bound.
 
 On every reach the suffix paces the seals of a journal that turns, near the bound of its region
 (`SuffixLog::paces` and `SuffixLog::flush_due`, and the section on a tenure's end in the sizing page). An
@@ -622,6 +623,22 @@ every cut: 9.2 ms under a charge of 9.45 ms and 45.0 ms under one held to 50 ms.
 microseconds the worst of those cuts lost 4, none older than 0.8 ms. No GET behind one of 3,445 cuts of those runs
 returned a version that an acknowledged INVALIDATE covers. No device ran for these figures. Cases of
 `crates/kestrike/src/host/plan_ring_tests.rs` cut the power over the log as it stands and hold each acknowledged removal; they count no lost fill.
+
+On an NVMe device whose volume shares tail pages, an upload whose last 1 to 128 bytes lie in such a page is answered
+ahead of that page's write (`Volume::answer_row` in `crates/kestrike/src/storage/volume/tail.rs`). No plan sets
+`shared_tails`, so no owner started from a plan answers an upload this way. The object then stands in memory alone
+until its INSERT is durable in the journal: at the most 112,250 microseconds, where each write ends within 4,000
+microseconds of the instant it is due and beside the owner's turns that read each end. That is 250 for the page's wait
+behind its first row, 4,000 for its write, 50,000 in which an INSERT that a busy mutex or the suffix refuses is tried
+again, 50,000 for the rest of the journal's open block and 8,000 for two journal writes. An INSERT still refused at
+the end of its 50,000 takes its object out of the index, so its next GET is a miss. In an ordinary turn the suffix
+takes the INSERT in the turn that reads the page's end, and the sum without the second trial is 62,250. A crash inside
+that time loses the object. A recorded version that it replaced got its REMOVE in the journal ahead of the answer, so
+that version stays out once the REMOVE's block is durable. A page whose write fails turns each answered object that it
+holds into a miss: 40 objects for bodies of 4,096 bytes with no metadata, and 64 at the most for shorter rows. At the
+most 256 answered objects wait for their INSERT at one time. An INVALIDATE of one drops its INSERT for good and is
+acknowledged by the rule of every other object. A requested stop sends the open page and waits for these INSERTs
+inside the time it gives the journal's blocks.
 
 | Loss | What is lost | Recorded cause | Stating places |
 | --- | --- | --- | --- |
@@ -1688,9 +1705,8 @@ object's absence is accounted to it.
   open, and a GET that joined the fill and that the fill's terminal decides reads the status of its PUT; a
   publication that expires and a GET that ends at its own deadline or admission read their own status
   (`crates/kestrike/src/storage/publication.rs`, `FillPublishError`,
-  the variants `Incomplete` and `History`:
-  "A write of the record is outstanding or failed, or the record was never wholly submitted; no record was bound and no shard gate taken."
-  and "The tenure's suffix refused the publication's record, its log full, stalled, past its certified bound, at its",
+  the variant `History`:
+  "The tenure's suffix refused the publication's record, its log full, stalled, past its certified bound, at its",
   with the sentence of the documentation of `History` on what the refusal carries, `failure`, the two arms
   of its body that name `History`, and `install`, whose verdict on the in-bracket sample stands ahead of the
   log's answer; `crates/kestrike/src/storage/recovery/suffix.rs`, `SuffixLog::shortage`, named

@@ -240,6 +240,7 @@ fn with_no_shape_record_a_measure_attaches_the_product_s_shape_for_its_kind() {
         hold_full: false,
         write_buffers: Some(96),
         kept_tails: false,
+        shared_tails: false,
         kept_bytes: crate::storage::KeptBytes::NONE,
         ..ebs
     });
