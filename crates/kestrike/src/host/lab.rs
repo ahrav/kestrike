@@ -17,8 +17,8 @@
 //! - [`lab_nominate`]: the nomination of a standby on a lab pair's second owner host, beside that host's
 //!   waiting owner: the reconciler's three standby writes through the reconciler's own functions, under the
 //!   standby gate its caller passes, over the store its caller built and hands in, the witness of the
-//!   nomination as a file of the standby's state directory, and, once that host's owner took the witness
-//!   or the witness expired, the takeover fence of the owner the shard's record names, through the
+//!   nomination as a file of the standby's state directory, and, once that witness expired,
+//!   the takeover fence of the owner the shard's record names, through the
 //!   reconciler's own functions in the zone loop's order: the end of that owner's attach entry and,
 //!   behind two listings stated from the configured listing a settle time apart, its mark. It takes no
 //!   owner lock and works under a watermark log of its own, which it records empty at its start.

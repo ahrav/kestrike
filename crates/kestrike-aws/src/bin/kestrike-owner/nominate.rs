@@ -12,7 +12,7 @@
 //!   configuration's table, and runs the nomination of its own host for the volume the assignment names,
 //!   with the configuration's lookup of an owner host's instance (`Config::instance`), by which the
 //!   nomination names the pair's other host: the host the shard's record names owner. The nomination
-//!   designates the standby, writes the witness and, once this host's owner took the witness or the
+//!   designates the standby, writes the witness and, once that
 //!   witness expired, writes the takeover fence of that owner over the configured listing
 //!   (`Config::listing`), with its two settle times of 300 s waited whole. It ends at 0
 //!   once the supervisor's record of the state directory shows a child that serves, and prints that child.
@@ -125,7 +125,8 @@ host, or where this host's attach entry enrolls under another incarnation than i
 which it reads once more behind its attach record. It then nominates its own host for the assignment's \
 volume through the reconciler's own functions: \
 the standby's attach record, the census slot, the designation, and the witness, which it writes as the \
-file `witness` of the state directory. Once this host's owner took that file, or the witness expired, it \
+file `witness` of the state directory. Once that witness expired, four seconds behind its write on \
+this host's boot clock, and whether or not this host's owner took the file, it \
 writes the takeover fence of the owner the shard's record names: the end of that owner's attach entry, \
 over a listing that names both instances of the pair, and then the fence's mark, behind two listings of \
 this host's configured instance, the first stated 300 s behind the end's return and the second 300 s \
@@ -137,7 +138,7 @@ did is the designation, the witness and the fence. It prints \
 `nominate volume=V incarnation=N serving_us=T witness=G.H.E`, with `witness=none` where it wrote no \
 witness, once the supervisor's record shows a child that serves, as start reads one: G, H and E are the \
 generation, the owner's host number and the attempt counter of the target the last witness named. It \
-waits for the pair, for the witness's take and for the service with no bound of its own, and its caller's \
+waits for the pair and for the service with no bound of its own, and its caller's \
 deadline ends it.
 A cycle counts only where the former owner's processes are ended and its unit is held stopped ahead of \
 nominate and through the cycle's release. A nominate that stops behind the end of the owner's attach \

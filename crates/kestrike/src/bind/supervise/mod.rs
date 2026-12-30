@@ -56,4 +56,4 @@ pub(crate) use record::{emptied_in_place, reset_files};
 pub use shell::{
     Exited, Failed, POLICY, Program, RUN_BEHIND_US, START_US, Stopped, Supervision, supervise,
 };
-pub use witness::{WITNESS_NAME, WITNESS_US, delivered, taken, witnessed};
+pub use witness::{WITNESS_NAME, WITNESS_US, delivered, witnessed};

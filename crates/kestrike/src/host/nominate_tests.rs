@@ -130,15 +130,14 @@ const START_US: u64 = 1_000;
 const WAIT_US: u64 = 100_000_000;
 
 /// One nomination of D over `over`, a store that reaches `store`, with a standby that enrolls at the
-/// nomination's first wait, through `traced` where one is given, that takes each witness at once where
-/// `takes` is set and never where it is not, and whose record shows service once the volume's record
-/// holds the owner's mark. The listing it states names D's instance alone, as a lab standby's
-/// configuration does. `at` runs at each point the nomination hands control back: each wait, the
-/// enrollment behind the first, and each witness.
+/// nomination's first wait, through `traced` where one is given, and whose record shows service once the
+/// volume's record holds the owner's mark. The listing it states names D's instance alone, as a lab
+/// standby's configuration does. `at` runs at each point the nomination hands control back: each wait,
+/// the enrollment behind the first, and each witness.
 fn nominated<S: Store>(
     store: &Shared,
     over: S,
-    (traced, takes): (Option<&Recorder>, bool),
+    traced: Option<&Recorder>,
     mut at: impl FnMut(&'static str),
 ) -> (Result<Option<Revalidated>, Unnominated>, Vec<Revalidated>) {
     let (gate, bounds) = (StandbyGate::qualified(), bounds_of(limits()));
@@ -172,7 +171,6 @@ fn nominated<S: Store>(
                 (*at.borrow_mut())("witness");
                 Ok(())
             },
-            taken: &mut || Ok(takes),
             serves: &mut || Ok(volume_now(store).deposed(owner_host()).is_some()),
         },
     );
@@ -232,7 +230,7 @@ fn witness(attempts: u32) -> Revalidated {
 fn a_nomination_makes_the_six_gated_writes_in_their_order_with_the_witness_ahead_of_the_fence() {
     let store = served();
     let traced = Recorder::new(&store);
-    let (ended, witnesses) = nominated(&store, traced.clone(), (Some(&traced), true), |_| {});
+    let (ended, witnesses) = nominated(&store, traced.clone(), Some(&traced), |_| {});
     assert_eq!(WITNESS_US, 4_000_000, "a witness lives four seconds");
     assert_eq!(ended.ok(), Some(Some(witness(ATTEMPTS))));
     assert_eq!(witnesses, [witness(ATTEMPTS)]);
@@ -263,7 +261,7 @@ fn a_stale_target_is_retried_from_a_new_read() {
         owner.bump(&read).expect("the owner's next attempt");
     };
     let over = hooked(&store, Key::Standbys(ZONE), Point::AfterRead, bump);
-    let (ended, witnesses) = nominated(&store, over, (None, true), |_| {});
+    let (ended, witnesses) = nominated(&store, over, None, |_| {});
     assert_eq!(ended.ok(), Some(Some(witness(ATTEMPTS + 1))));
     assert_eq!(witnesses, [witness(ATTEMPTS + 1)]);
     let named = Entry {
@@ -290,7 +288,7 @@ fn a_census_refusal_ends_the_nomination_with_its_error_and_no_further_write() {
     (client(&store).create(Key::Standbys(ZONE), listing(ZONE, shard(), taken)))
         .expect("the census of the zone");
     let traced = Recorder::new(&store);
-    let (ended, witnesses) = nominated(&store, traced.clone(), (Some(&traced), true), |_| {});
+    let (ended, witnesses) = nominated(&store, traced.clone(), Some(&traced), |_| {});
     let refused = ReconcileError::Population(Refusal::Taken);
     assert!(
         matches!(&ended, Err(Unnominated::Census(census)) if *census == refused),
@@ -386,7 +384,6 @@ fn short<S: Store>(named: &Standby<'_>, over: S) -> Result<Option<Revalidated>, 
             pause: &mut || panic!("a nomination that ends short waits for nothing"),
             listed: &mut || panic!("a nomination that ends short states no listing"),
             witness: &mut |_| panic!("a nomination that ends short writes no witness"),
-            taken: &mut || panic!("a nomination that ends short wrote no witness"),
             serves: &mut || panic!("a nomination that ends short looks for no service"),
         },
     )
@@ -501,7 +498,7 @@ fn a_write_back_that_lost_its_condition_is_retried_and_a_conflict_of_another_cau
             asked: 0,
             then: Some(Box::new(back)),
         };
-        let (ended, _) = nominated(&store, over, (None, true), |_| {});
+        let (ended, _) = nominated(&store, over, None, |_| {});
         assert!(ended.is_ok(), "{row} write-back: {ended:?}");
         let marked = volume_now(&store).deposed(owner_host());
         assert!(marked.is_some(), "{row} write-back: no mark");
@@ -559,13 +556,13 @@ fn owner_polls(store: &Shared) -> Verdict {
 
 /// The nomination's writes are the same beside an owner whose status is `Serving`, and that owner reads
 /// its deposition and withdraws with no request. Its poll continues ahead of the nomination, behind the
-/// attach record, behind the standby's enrollment and at the witness. The fixture's standby does not take
-/// the witness, so the nomination waits once more, a wait that passes the witness's expiry, and the
-/// owner's poll still continues there: no end is written while a witness that nobody took still lives.
+/// attach record, behind the standby's enrollment and at the witness. Behind the witness the nomination
+/// waits once more, whether or not the standby took it, a wait that passes the witness's expiry, and the
+/// owner's poll still continues there: no end is written while a witness still lives.
 /// Behind the end of its attach entry, at each of the six waits of the two settle times, the owner's poll
 /// withdraws: it stops its I/O and asks for no retirement. The nomination is told nothing of that owner:
 /// its inputs hold the standby, the lookup, the stated listing and the store. A nomination that ended the
-/// entry ahead of the witness, or while the untaken witness lived, makes the poll withdraw at an earlier
+/// entry ahead of the witness, or while the witness lived, makes the poll withdraw at an earlier
 /// point; one whose writes made the owner ask for its retirement fails at that point; and one that wrote
 /// in another order fails the order.
 #[test]
@@ -578,7 +575,7 @@ fn the_writes_beside_an_owner_at_serving_are_the_same_and_it_withdraws_with_no_r
     );
     let traced = Recorder::new(&store);
     let polled = RefCell::new(Vec::new());
-    let (ended, witnesses) = nominated(&store, traced.clone(), (Some(&traced), false), |point| {
+    let (ended, witnesses) = nominated(&store, traced.clone(), Some(&traced), |point| {
         polled.borrow_mut().push((point, owner_polls(&store)));
     });
     assert_eq!(witnesses, [witness(ATTEMPTS)], "{ended:?}");

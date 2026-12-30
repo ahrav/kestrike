@@ -12,8 +12,9 @@
 //!   nomination reads and never writes; a read of the shard's `(g, owner, E)`; the census slot of the
 //!   candidate at that target (`Reconciler::reserve`); the designation (`Reconciler::designate`); a second
 //!   read of the target; the witness, which names that target and expires [`WITNESS_US`] behind a
-//!   reading of the clock its caller gives; and, once the standby took that witness or the witness
-//!   expired, the fence of the owner the target names (FENCE-STATED). Behind the fence it looks for the
+//!   reading of the clock its caller gives; and, once the witness expired, the fence of the owner the
+//!   target names (FENCE-STATED). The nomination reads nothing of the witness's take: the fence never
+//!   starts ahead of the expiry. Behind the fence it looks for the
 //!   standby's service.
 //! - RECONCILER-WRITES: every store write is the reconciler's, each under the standby gate the caller
 //!   passes, and the module calls no write of the store client: the designation is
@@ -134,13 +135,12 @@ pub(crate) struct Standby<'s> {
 /// What a nomination reads and does beside the store: the standby host's `CLOCK_BOOTTIME` in microseconds,
 /// `None` where the clock gives no reading; the wait between two looks; the listing of the volume as the
 /// caller states it, the standby's configured instance; the write of a witness for the standby's owner;
-/// whether that owner took the witness; and whether the standby's record shows a child that serves.
+/// and whether the standby's record shows a child that serves.
 pub(crate) struct Beside<'b> {
     pub(crate) now_us: &'b mut dyn FnMut() -> Option<u64>,
     pub(crate) pause: &'b mut dyn FnMut() -> io::Result<()>,
     pub(crate) listed: &'b mut dyn FnMut() -> Result<Vec<String>, Unlisted>,
     pub(crate) witness: &'b mut dyn FnMut(&Revalidated) -> io::Result<()>,
-    pub(crate) taken: &'b mut dyn FnMut() -> io::Result<bool>,
     pub(crate) serves: &'b mut dyn FnMut() -> io::Result<bool>,
 }
 
@@ -337,7 +337,7 @@ fn fenced<S: Store, L: WatermarkLog>(
 /// Nominates `standby` through `reconciler`, under `gate` (ORDER, RECONCILER-WRITES). Returns once
 /// `beside.serves` reads the standby's record as one whose newest child serves, with the last witness the
 /// nomination wrote, `None` where the shard's record named the standby's host owner ahead of every witness.
-/// The waits for the pair, for the witness's take and for the service have no bound of their own:
+/// The waits for the pair, for the witness's expiry and for the service have no bound of their own:
 /// `beside.pause` ends one by its error, and the caller's deadline bounds the call. The fence's two settle
 /// times are waited whole.
 ///
@@ -362,7 +362,6 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
         pause,
         listed,
         witness,
-        taken,
         serves,
     } = beside;
     let (volume, host) = (holder.volume, holder.host);
@@ -480,10 +479,8 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
         };
         witness(&stated).map_err(Unnominated::Witness)?;
         last = Some(stated);
-        // The fence waits until the standby took the witness or the witness expired.
-        while !taken().map_err(Unnominated::Look)?
-            && now_us().ok_or(Unnominated::Clock)? < stated.until_us
-        {
+        // The fence waits until the witness expired.
+        while now_us().ok_or(Unnominated::Clock)? < stated.until_us {
             pause().map_err(Unnominated::Look)?;
         }
         let named = (shard, volume, host);
@@ -538,7 +535,7 @@ pub(crate) fn session<S: Store>(state: &Path, store: S) -> Result<Client<S, File
 /// waiting owner: the nomination of `holder` over `store`, the store both owner hosts read, under the
 /// standby gate its caller built from the host's verified assignment. The witness goes to the witness file
 /// of the state directory `state` (`bind::supervise::witnessed`), with its expiry on this host's boot clock,
-/// and the fence waits for that file's take (`bind::supervise::taken`) or for that expiry.
+/// and the fence waits for that expiry.
 /// `instance` is the configuration's lookup of an owner host's instance, `plane` the configured listing of
 /// the volume, which the fence's listings are stated from, and `looks` holds the wait between two looks and
 /// the look at the standby's record, which answers whether its newest child serves. `holder` comes with the
@@ -583,7 +580,6 @@ pub fn lab_nominate<S: Store, K: crate::failover::attachments::ControlPlane>(
         pause,
         listed: &mut || plane.attachments(&holder.volume),
         witness: &mut |witness| crate::bind::supervise::witnessed(state, witness),
-        taken: &mut || crate::bind::supervise::taken(state),
         serves,
     };
     nominate(gate, &mut reconciler, &standby, beside)

@@ -18,7 +18,10 @@
 //! - USED-ONCE: the look that delivered a witness removes its file in the same call, so no later look
 //!   delivers that witness again. It removes the file only while the file's name still links the file it
 //!   read: a nomination that replaced the file behind the read left another witness there, which no look has
-//!   delivered, and that one stays. The look-up of the name and the removal are two calls. Where the look-up
+//!   delivered, and that one stays. The look-up of the name and the removal are two calls, and a
+//!   nomination that replaces the file between them loses its witness to the removal. No nomination
+//!   reads whether its witness was taken: it waits for the witness's expiry, and the mark of its fence
+//!   starts the takeover whatever witness the wait took. Where the look-up
 //!   or the removal fails the call returns its error behind the delivery, and its caller looks at the file
 //!   no more: a second look would deliver the same witness.
 //! - NO-AUTHORITY: a witness starts a takeover sequence and decides nothing of it. The standby's wait takes
@@ -105,23 +108,6 @@ pub fn delivered(lock: &OwnerLock, inbox: &Inbox) -> io::Result<bool> {
         Ok(true) => state.unlink(name).map(|()| true),
         // The name links another file, or none: the witness that was read is gone from it already.
         Ok(false) => Ok(true),
-        Err(absent) if absent.kind() == io::ErrorKind::NotFound => Ok(true),
-        Err(error) => Err(error),
-    }
-}
-
-/// Whether the witness file of the state directory `state` stands no longer: the look of the directory's
-/// owner that delivered a witness removed it (USED-ONCE), so a nomination that wrote a witness reads here
-/// whether that owner took it. It opens no file and takes no lock.
-///
-/// # Errors
-///
-/// The error of the state directory's open and of the look-up of the file's name, other than for a name
-/// that stands no longer.
-pub fn taken(state: &Path) -> io::Result<bool> {
-    let state = HeldDirectory::open(state)?;
-    match state.link_metadata(OsStr::new(WITNESS_NAME)) {
-        Ok(_) => Ok(false),
         Err(absent) if absent.kind() == io::ErrorKind::NotFound => Ok(true),
         Err(error) => Err(error),
     }
