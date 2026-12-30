@@ -12,7 +12,8 @@ them on the product's owner in one boot, over one volume:
 ```sh
 KESTRIKE_CELL_OWNER=product KESTRIKE_CELL_SINCE_TRIM_BYTES=<bytes> \
 KESTRIKE_CELL_PLAYS=sealed:<gets> KESTRIKE_CELL_KEYS_ABOVE=20000 \
-KESTRIKE_CELL_WORKLOAD=<the sealed workload file> KESTRIKE_CELL_TARGETS=<the sealed targets file> \
+KESTRIKE_CELL_WORKLOAD=<the sealed workload file> \
+KESTRIKE_CELL_CLASS=candidate KESTRIKE_CELL_TARGETS=<the sealed targets file> \
 <the measure's variables> kestrike-measure kinds-measure
 ```
 

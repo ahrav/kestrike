@@ -9,9 +9,9 @@ use super::super::phases::{PHASES, Plan as Phases};
 use super::super::samples::{FILE_LIMIT, Samples};
 use super::super::shipped::{Report, uncheckpointed};
 use super::super::tape::Tape;
-use super::super::{shipped_ebs_tests as volume, shipped_tests as drive};
+use super::super::{measure_tests as measure, shipped_ebs_tests as volume, shipped_tests as drive};
 use super::sealed::{Cell, Lived, Order, Played, READING, UNREAD, VOID, counted, played, targeted};
-use super::{Turned, asked, logged, said, unattended};
+use super::{Judge, Turned, asked, logged, said, unattended};
 use crate::bind::DeviceKind;
 
 const KEYS: u64 = 64;
@@ -22,6 +22,10 @@ const GETS: u64 = 200_000;
 const SECOND_NS: u64 = 1_000_000_000;
 
 fn tape(kind: &str) -> Tape {
+    Tape::parse(&tape_text(kind)).expect("the tape")
+}
+
+fn tape_text(kind: &str) -> String {
     let zeros = "0".repeat(64);
     let mut text = format!(
         "{{\"form\":1,\"kind\":\"{kind}\",\"seed\":7,\"workload_sha256\":\"{zeros}\"}}\n{{\"section\":\"load\",\"rows\":{KEYS}}}\n"
@@ -42,7 +46,7 @@ fn tape(kind: &str) -> Tape {
         let key = row * 11 % KEYS;
         format!("[null,\"get\",{key},{},1]\n", key % 2)
     }));
-    Tape::parse(&text).expect("the tape")
+    text
 }
 
 fn phases(classes: &[Class]) -> Phases {
@@ -908,4 +912,59 @@ fn a_restart_that_outlives_the_first_key_s_hour_is_no_restart() {
             .is_some_and(|read| read.starts_with("restart: the first key laid"));
         assert_eq!(named, failed, "{read}");
     }
+}
+
+#[test]
+fn the_judge_runs_the_pinned_tools_on_the_samples_under_the_workload_that_the_tape_names() {
+    let scratch = super::super::owner_tests::Scratch::new();
+    let state = scratch.path();
+    let workload = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../verification/measurement/targets/workload-ebs.json"
+    ));
+    let targets = state.join("targets.json");
+    std::fs::write(state.join("workload.json"), workload).expect("the workload");
+    std::fs::write(&targets, r#"{"targets": [{"id": "ebs.origin-load"}]}"#).expect("the targets");
+    let line = lines("ebs").remove(1);
+    measure::stand_in(
+        &measure::inputs(state),
+        &format!("[ \"$(cat \"$6\")\" = \"the samples\" ] || exit 7\necho '{line}'"),
+    );
+    let mut words = measure::with_shell(measure::variables(state), &scratch);
+    words.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
+    let named = targets.to_str().expect("a path of text").to_owned();
+    words.insert("KESTRIKE_CELL_TARGETS".to_owned(), named);
+    let var = |name: &str| words.get(name).map(Into::into);
+    let judge = Judge::of(&var, state, u64::MAX).expect("the judge");
+    assert_eq!(judge.ids, ["ebs.origin-load"]);
+
+    let digest = super::super::tools::sha256_of(workload);
+    let zeros = "0".repeat(64);
+    let text = tape_text("ebs");
+    let tape = Tape::parse(&text.replace(&zeros, &digest)).expect("the tape");
+    let counted = judge.counted(tape.header(), &turned(), [84, 84]);
+    let counted = counted.expect("what counts");
+    assert_eq!(counted["workload_sha256"], digest);
+    assert_eq!(counted["seeds"], json!([1, 2, 3, 4, 5]));
+    let program = counted["build"]["program_sha256"].as_str();
+    assert_eq!(program.map(str::len), Some(64));
+    let another = Tape::parse(&text).expect("the tape");
+    let refused = judge.counted(another.header(), &turned(), [84, 84]);
+    assert_eq!(
+        refused,
+        Err("the workload file is another one than the tape's".to_owned())
+    );
+
+    assert_eq!(judge.lines("the samples"), Ok(vec![line]));
+    let failed = judge.lines("other samples");
+    assert_eq!(failed, Err("measure-judge exited 7".to_owned()));
+    let ran = measure::invocations(&state.join("words"));
+    let ran: Vec<&str> = ran[0].iter().map(String::as_str).collect();
+    let workload = state.join("workload.json");
+    let workload = workload.to_str().expect("a path of text");
+    assert_eq!(
+        ran[..4],
+        ["measure-judge", "samples", "--workload", workload]
+    );
+    assert_eq!([ran[4], ran[6]], ["--samples", "--targets"]);
 }
