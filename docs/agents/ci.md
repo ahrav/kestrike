@@ -2607,7 +2607,11 @@ x86-64, so they show the inputs and are no run of the lane.
    ```
 
 2. Write the guest's init as `$guest/init`. The kernel hands it each
-   `KESTRIKE_GUEST_*` word of the command line in its environment.
+   `KESTRIKE_GUEST_*` word of the command line in its environment. The
+   `stty` ahead of the power off waits until the console has written out the line
+   `guest-binder: exit`, since the kernel's own line can land inside a line that is
+   still queued, and the tool then reads no exit. The second behind it holds where
+   `stty` is refused.
 
    ```sh
    cat > "$guest/init" <<'END'
@@ -2624,7 +2628,7 @@ x86-64, so they show the inputs and are no run of the lane.
    cd /root
    /usr/lib/kestrike/kestrike-tests --ignored --exact "$KESTRIKE_GUEST_TEST_ID" --test-threads=1 --nocapture
    echo "guest-binder: exit $?"
-   echo 1 > /proc/sys/kernel/sysrq; echo o > /proc/sysrq-trigger; sleep 30
+   stty -echo <&1; sleep 1; echo 1 > /proc/sys/kernel/sysrq; echo o > /proc/sysrq-trigger; sleep 30
    END
    ```
 
