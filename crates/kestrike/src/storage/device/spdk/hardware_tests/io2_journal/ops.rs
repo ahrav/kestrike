@@ -305,7 +305,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
                     FillPublishError::IndexFull
                     | FillPublishError::Contended
                     | FillPublishError::BudgetExhausted
-                    | FillPublishError::History,
+                    | FillPublishError::History(_),
                 ) => ended.push((id, Outcome::Refused)),
                 Err(_) => ended.push((id, Outcome::Error)),
             }
