@@ -63,7 +63,13 @@
 //!   supervisor takes a status as written also where its
 //!   line's write failed and writes no line for that phase again, so the record can lack a child's change
 //!   of phase for good, and the words read the phase of the last line that was written. A child that
-//!   served before the word began and still runs is one that serves. The words take the record's
+//!   served before the word began and still runs is one that serves. Two further limits: `start` and
+//!   `supervised-restart` hold the record to no rule of its owner and its mode, which `kill` alone does,
+//!   so they read, and end at 0 over, a record that `kill` refuses; they act on nothing. And a child
+//!   that parks with its custody line behind a status of the phase `Serving` reads as one that serves:
+//!   the custody line is a line of another tag, which these words do not read, so the child's last
+//!   `status` line stays of the phase `Serving`, the record shows no end of it, and its process runs.
+//!   The words take the record's
 //!   children as the kernel crate's reader lists them: a whole `start` line that does not read is no
 //!   child, and this build's writer writes no such line. While such a line is the record's last whole
 //!   `start` line, `start` and `supervised-restart` read the child ahead of it and `kill` refuses the
@@ -236,7 +242,10 @@ does not read is no child. While such a line is the record's last whole start li
 supervised-restart read the child ahead of it, \
 supervised-restart behind a kill waits on where the noted child has no end, until its caller's \
 deadline, and kill refuses the record; a start line that reads, behind it, is the newest child again. \
-This build's writer writes no such line.
+This build's writer writes no such line. Two limits: start and supervised-restart hold the record to no \
+rule of its owner and its mode, which kill alone does, so they end at 0 over a record that kill \
+refuses; and a child that parks with its custody line behind a status of the phase Serving reads as \
+one that serves.
 Every time is a reading of this host's boot clock in microseconds, and the times of a restart's line \
 compare within one boot: a boot between the kill and the report voids the line. start and \
 supervised-restart wait \
