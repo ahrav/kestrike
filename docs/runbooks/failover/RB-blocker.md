@@ -406,10 +406,13 @@ with the agent, which keeps it in memory.
   `failover/restart.rs`). A refusal the cold fallback covers reopens cold at the next incarnation
   ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)); every other `unloadable` entry is held.
 - **Timeout:** none.
-- **Deviation:** no report entry exists for the owner: the host is silent. On a shard whose record states single reach
-  no standby takes the shard over: take, also where no report can be read,
-  [step I1](#step-i1-read-the-owners-instance).
-  Read the telemetry route's rows
+- **Deviation:** with no owner entry for the shard, keep the shard-record read and the host report if read. A report
+  that lacks the entry does not by itself show that the host is silent. Compare the evidence in hand for this
+  incarnation with [A record read failed or a host-local refusal](#a-record-read-failed-or-a-host-local-refusal). Take
+  a case there only if the evidence identifies it; use a kept refused `open` line only if it passes that section's
+  line check. Neither the missing entry nor `Rerun::Records` alone identifies the cause. On a shard whose record
+  states single reach no standby takes the shard over: take, also where no report can be read,
+  [step I1](#step-i1-read-the-owners-instance). To check for silence, read the telemetry route's rows
   (`shard-silent`, `host-silent`) and its guide `RB-route-telemetry`. The owner host reports and its report holds
   no entry for the shard, on a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`):
   read the exit text of the owner's last incarnation. Where it reads

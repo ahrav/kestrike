@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 107 |
+| Revision | 108 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -693,9 +693,9 @@ registrant; `ReservationType` where the Report shows no type-2 reservation besid
 `Excess` for a row with this host's ID under another key and for a count two or more above the bound. With no type-2
 reservation and every row admitted the restart refuses `Unheld` (check `unheld`) and requests no flip. Read a
 retirement request on `Excess` beside a table whose rows step F1 classes as recorded or ended as the false sign of a
-volume fault that [RB-unknown-write](RB-unknown-write.md#a-reading-that-looks-like-a-volume-fault) names. A
-restart's entry shows that request as `entries.recovery.check` `not-holding`, `entries.recovery.next` `flip` and
-`entries.ended` `retire`, with `entries.registrants` null; a serving owner's entry shows it as `entries.registrants`
+volume fault that [RB-unknown-write](RB-unknown-write.md#a-reading-that-looks-like-a-volume-fault) names. A restart
+whose own sequence parks on that request supplies no entry for it: its incarnation hands the request to the caller of
+the driver, and no host report carries it. A serving owner's entry shows the request as `entries.registrants`
 `excess`.
 
 ### Step F0: Tell a table at the bound from one above it
@@ -815,8 +815,9 @@ restart's entry shows that request as `entries.recovery.check` `not-holding`, `e
   section), or it holds while its entry reads held with check `unobserved` and not `serving`: the protocol names
   no issuer for the removal; stop and escalate to `{escalation_owner}`. The hold then stands until the standby
   takes over, which a table one above the bound refuses at the takeover's Report #1 (step F0), or the volume is
-  lost. The record-named owner's entry reads a retirement request, `entries.flip` on a withdrawn owner or
-  `entries.recovery.next` `flip` on a parked restart: that owner issues nothing, and the count decides. Where a
+  lost. A withdrawn record-named owner with `entries.flip` true requests retirement and cannot issue the removal. A
+  restart whose own sequence parks on a flip request cannot issue it either and supplies no `entries.recovery.next`
+  `flip` entry for that request. Do not wait for that entry. Follow the Report count and row checks below. Where a
   type-2 Report at or below `N_reg` shows only the owner's pair holding, no second own host ID, no key under two
   host IDs, no row with an all-zero host ID or a key whose epoch or incarnation is 0 or `0xFFFF_FFFF`, and only
   listed or `Registration::Ended` pairs beside it (step F1), go to
@@ -879,7 +880,9 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   record them, close the provider case of step V3 with them, and stop; steps V2 to V4 do not run. Every one of these
   but the last holds, and the owner entry reads `entries.phase` held or parked or does not read `serving` within
   `{recovery_wait}`: `assess` goes on past a volume it no longer reads impaired to the record's `E`, the shard's need
-  and the host-side blocker, and what keeps the owner from serving reads in its own entry. Add these reads to the
+  and the host-side blocker, and the owner's entry, if present, may name the refused check. A restart whose own
+  sequence parks on a flip request supplies no entry for that request. Do not extend `{recovery_wait}` for that entry;
+  route by the shard row's blocker. Add these reads to the
   provider case of step V3 where one is open; a row whose blocker reads `DeviceFailureHold` opens
   [step D1](#step-d1-read-the-hold), and any other row goes by RB-blocker step 1. The row no longer reads
   `VolumeImpaired`, or the volume reads `ok` in state `in-use` or `available`, another of these conditions stays
@@ -925,7 +928,12 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
 - **Deviation:** the entry reads a retirement request, in one of three forms: open
   [RB-retirement](RB-retirement.md) for the first two, and
   [RB-blocker at step 1](RB-blocker.md#step-1-find-the-blocked-shard) for the third. `entries.flip` reads true: a serving owner's request. `entries.recovery.next`
-  reads `flip` with `entries.ended` `retire`: a restart or a fresh acquisition parked on its request, and its
+  reads `flip` with `entries.ended` `retire` on the entry a fresh acquisition offers when it parks on its request
+  before service, including a resumed first acquisition. A restart whose own sequence parks on that request supplies
+  no such entry. Without a report entry, a captured `Exit::Retire` or parked status labelled `retire` tied to this
+  owner, boot, volume and incarnation, or a kept handover for this run, opens
+  [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request) for a read-only target check, not an exit. If no
+  source gives the request's target, take that step's unconfirmed-request Deviation. On the fresh acquisition's entry,
   `entries.flip` reads false, since a refused sequence builds no serving authority. `entries.metadata` reads
   `foreign-format` with `entries.ended` `retire`: the bring-up parked on a whole root of another encoding version
   (`short_of_live` in `host/serve.rs`). [RB-blocker's step M1](RB-blocker.md#step-m1-recognise-the-refusal) reads the
