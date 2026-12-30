@@ -1263,14 +1263,15 @@ impl<'m> PutCore<'m> {
         }
     }
 
+    pub(super) fn owes_acks(&self) -> bool {
+        self.acks_pending != 0
+    }
+
     pub(super) fn flush_acks<C, P: Platform>(
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
         serve: &mut ServeCore,
     ) {
-        if self.acks_pending == 0 {
-            return;
-        }
         let mut from = 0;
         while let Some(slot) = next_set(&self.acks, from) {
             from = slot + 1;
