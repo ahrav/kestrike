@@ -76,16 +76,18 @@ use std::io::{self, Write};
 /// [`Mappings::remove_in`](super::Mappings::remove_in). Where the mark's name
 /// links another file than the removal's at its first read, the removal ends
 /// there. An entry is renamed back by a second [`RecordStep::Rename`], which
-/// replaces no entry, where the entry at the process's name is not the
-/// removal's file or the read of that name failed. An admission's removal
+/// replaces no entry, where the first read of the process's name finds that
+/// the entry there is not the removal's file, or fails. An admission's removal
 /// reads its file a second time behind that read, which is no record step,
 /// and renames the entry back as well where the mark is stale no longer.
 /// Behind a return that succeeds the directory is opened and synced. Where
-/// the read of the process's name finds the removal's file with no link
+/// the first read of the process's name finds the removal's file with no link
 /// left, the removal unlinks nothing and renames nothing back: it reads that
 /// name again, each read a [`RecordStep::Probe`], thirty-two times at the
 /// most. A read there that finds a name that links nothing is followed by
-/// the directory's open and sync, and a refusal there by no step.
+/// the directory's open and sync. Where one of those reads finds another
+/// file or fails, or the last still finds the removal's file, the removal
+/// ends with no second rename and no directory sync.
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) enum RecordStep {
