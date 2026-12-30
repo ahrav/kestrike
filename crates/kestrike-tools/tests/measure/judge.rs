@@ -1598,7 +1598,10 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     receipt's name ahead of fio-run's link, fio-run removes the receipt again in the same way \
     and exits 1. A .part name found absent is reported as absent. A read of the identity shows \
     what the name names at that read: a name that names another device for a time between two \
-    reads is not seen, and fio's writes stay on the device that fio-run holds. The length, \
+    reads is not seen, and fio's writes stay on the device that fio-run holds. The look at a \
+    device's type and the open behind it are two steps there: a special file put at the name \
+    between them can be opened, with the effects of that open, before fio-run refuses the run. \
+    The length, \
     which the prefill extends for a short regular file, is no part of the identity compared. A \
     receipt is the runner's record of one fio process and no proof against a forged receipt or \
     output. measure-judge fio takes --receipt FILE, read up to 1 MiB. With --targets and no \

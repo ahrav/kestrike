@@ -450,7 +450,9 @@ staged file, as where another process of the operator linked the staged file at 
 ahead of fio-run's link, fio-run removes the receipt again in the same way and exits 1. A .part
 name found absent is reported as absent. A read of the identity shows what the name names at that
 read: a name that names another device for a time between two reads is not seen, and fio's writes
-stay on the device that fio-run holds. The length, which the prefill extends for a short regular file, is
+stay on the device that fio-run holds. The look at a device's type and the open behind it are two
+steps there: a special file put at the name between them can be opened, with the effects of that
+open, before fio-run refuses the run. The length, which the prefill extends for a short regular file, is
 no part of the identity compared. A receipt is the runner's record of one fio process and no proof
 against a forged receipt or output.
 measure-judge fio takes --receipt FILE, read up to 1 MiB. With --targets and no receipt it refuses
@@ -1342,6 +1344,10 @@ fn output_bound(workload: &Workload, receipt: &RunReceipt, output: &[u8]) -> Res
     }
 }
 
+/// `collected` names the descriptors it opens under `/proc/self/fd`, the table of the thread group's
+/// leader, so its caller runs on a thread that shares that table for the whole call. On a thread
+/// with a table of its own a step of `collected`, or fio, can write another file than the one it
+/// holds.
 pub fn collected<L: Read, K: Read, T: Read>(
     run: &FioRun,
     mounts: impl FnMut() -> io::Result<(L, u64)>,
