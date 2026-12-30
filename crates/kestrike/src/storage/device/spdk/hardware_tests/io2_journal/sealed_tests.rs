@@ -58,7 +58,7 @@ const LATER: [(&str, &str); 17] = [
     ),
     (
         "crates/kestrike-tools/src/tools/baseline_executor/overlay.rs",
-        "3c9e5d651b114a9c9698b57d1deabb8612457acc71fd1bc64c46eaff648986bb",
+        "ba38a3a0bd4f55fec4ff07d9f501485ba79927f0c16c58a77b99e6f7ea4f5390",
     ),
     (
         "crates/kestrike-tools/src/tools/measure_judge.rs",
@@ -70,7 +70,7 @@ const LATER: [(&str, &str); 17] = [
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe-io2.md",
-        "bc3fcec8cb2c959a6ce067264298c50bebb562fe043f581d5cc3236e5c200cf5",
+        "dada7e627c09fa9b36bb082e3bb54b4b34f17c176d3d9b1ec8d95f70ff7aceec",
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.rs",

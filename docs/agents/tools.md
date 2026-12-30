@@ -4586,7 +4586,7 @@ writes each file that `HEAD` holds under the kind's module into it from its blob
 over the cell's form, adds the module's line to the file of test modules, and holds the tree to four
 checks: its commit, the one changed file with its one added line, its status with its ignored entries,
 and each file of the module as a regular file that holds `HEAD`'s blob. The overlay's own refusals, of a file of the module that is
-no regular file, of a path the overlay lays at which `HEAD` holds no file, of a start tree whose root is a link, that holds an entry at the module's path, a link above it or a
+no regular file, of a path the overlay lays at which `HEAD` holds no file, of a start tree whose root is a link, that holds an entry at the module's path, a link above it or above its file of test modules, or a
 directory above it that cannot be read, or whose file of test modules is no regular file or has a second name, and of each of the four checks, come behind the worktree's making and leave the start
 tree where it stands. It then writes one line on standard error that names the build's log and starts its own image as
 `lane-supervise --drain 6h cargo test --locked --release -p <package> --lib --no-run -v` in the start tree with
@@ -4706,7 +4706,10 @@ blob, the start form over the exchanged file, the patches, each held to its dige
 `git apply`, the module's line, and the four checks of the
 tree. The lay refuses a path the row declares at which `HEAD` holds no file, by that path's name
 and ahead of its first write: a laid path, which a file at it or below it meets by whole members of
-the path, either name of the exchanged file, and a patch. It then reads the Cargo configuration in effect in the start tree, through `merged` of
+the path, either name of the exchanged file, and a patch. It refuses as well a link among the
+directories above a file it rewrites where it stands, the file of test modules and each file a
+patch changes, as `PATH is a link in the start tree`: its read of such a file by the file's own
+name would follow that link. It then reads the Cargo configuration in effect in the start tree, through `merged` of
 [the tool cargo-config](#the-tool-cargo-config), and gives the row no verdict where `build.target`
 names another platform than the host's own: such a build compiles neither overlay. The host's own
 platform is the `host: ` line of `cargo -vV`, which the tool asks for only where a target is
@@ -4868,7 +4871,8 @@ change that is not committed, an index mark and a status that Git warned beside,
 name at `HEAD`, a macro's call site and two primary spans beside a row
 with no verdict in both orders, a configured target of another platform, of the host's own and in a
 list, a configuration and a host that do not read, the lock, a lock with an unknown table or with no
-package and the two tables that add no package, each refused lay, a declared path that `HEAD` lacks, each scratch directory the tool refuses, a
+package and the two tables that add no package, each refused lay, a declared path that `HEAD` lacks, a link
+above a file that a patch changes, over a start commit of the case's own that tracks the link, each scratch directory the tool refuses, a
 recorded signal and a refused line of a passing run, a stop of the build that the supervisor's end does
 not confirm, by its exit 125, by a signal that ended it and behind a recorded signal, with a directory
 that stays beside it, and what each end of the supervisor confirms, the table against the cell's recipe, the walk

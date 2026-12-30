@@ -17,7 +17,7 @@ use crate::restart::{Start, case_id, exempt, started_again};
 use crate::stand_in::executable as installed;
 use crate::temp_dir::make_temp_dir;
 use crate::tools::baseline_executor::environment::children;
-use crate::tools::baseline_executor::overlay::{IO2, IO2_PACKAGE, Overlay, Patch};
+use crate::tools::baseline_executor::overlay::{IO2, IO2_PACKAGE, Overlay, Patch, laid};
 use crate::tools::pre_push_checks::{scratch_refusal, unsignalled};
 
 const TESTS: &str = "mod first;\nmod last;\n";
@@ -1084,6 +1084,57 @@ fn a_declared_path_that_head_lacks_refuses_the_lay_by_its_name() {
     refused(exchanged, "src/kind/absent.rs");
     assert_eq!(fixture.recorded("cargo.args"), "", "no build starts");
     assert_eq!(fixture.left(), (Vec::new(), 1));
+}
+
+/// A link among the directories above a file that a patch changes refuses the lay in the tool's
+/// own words, ahead of the first file it copies: the read of such a file by its own name follows
+/// a link above it, and the patch would then change a file that stands elsewhere. The case calls
+/// the lay itself over a start commit of its own, which tracks a link `linked` to the directory
+/// `src`, with a patch of `HEAD` whose file is `linked/volume.rs`. The lay leaves the tree behind
+/// a refusal, and the case reads there that no laid file stands. A walk for the first patch
+/// alone would pass the second row, whose first patch changes a file below a plain directory.
+#[test]
+fn a_link_above_a_patched_file_refuses_the_lay_ahead_of_its_first_write() {
+    let fixture = Fixture::new();
+    fixture.git(&["checkout", "--quiet", "--detach", fixture.start]);
+    std::os::unix::fs::symlink("src", fixture.top.join("linked")).unwrap();
+    let start = leaked(fixture.committed());
+    fixture.git(&["checkout", "--quiet", "main"]);
+    let text = PATCH.replace("src/volume.rs", "linked/volume.rs");
+    fixture.write("src/kind/linked.patch", &text);
+    let head = fixture.committed();
+    let linked = Patch {
+        path: "src/kind/linked.patch",
+        sha256: leaked(hexdigest(text.as_bytes())),
+        file: "linked/volume.rs",
+        patched: leaked(hexdigest(PATCHED.as_bytes())),
+    };
+    let standing = fixture.row("one").overlay;
+    let children = children(&fixture.caller);
+    let refused = |patches: Vec<Patch<'static>>, name: &str| {
+        let overlay = Overlay {
+            start,
+            patches: Vec::leak(patches),
+            ..standing
+        };
+        let tree = fixture.tmp.join(name);
+        let found = laid(overlay, &fixture.top, &head, &tree, &children);
+        assert_eq!(
+            found,
+            Err("linked is a link in the start tree".to_owned()),
+            "{name}"
+        );
+        assert!(
+            tree.join("linked").is_symlink(),
+            "{name}: the start tree holds the link"
+        );
+        for laid in LAID {
+            let stands = fs::symlink_metadata(tree.join(laid)).is_ok();
+            assert!(!stands, "{name}: {laid} is laid ahead of the refusal");
+        }
+    };
+    refused(vec![linked], "one-patch");
+    refused(vec![standing.patches[0], linked], "two-patches");
 }
 
 /// A scratch directory the tool cannot take is refused ahead of every row, with one line, exit 3

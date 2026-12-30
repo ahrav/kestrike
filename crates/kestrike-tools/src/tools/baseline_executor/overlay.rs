@@ -379,20 +379,23 @@ pub(crate) fn laid<'a>(
 /// outside it, would read the rewritten bytes: the file is held to one name. Git puts a new file in
 /// the place of each file a patch changes, so a second name of such a file would keep the old
 /// bytes; the one-name rule holds for it as a condition on the start tree. The walk for links
-/// covers the directories above each laid path. The directories above a file a patch changes are
-/// Git's to refuse: `git apply` changes no file that stands beyond a link. These are reads by
+/// covers the directories above each laid path and above each file the overlay rewrites where it
+/// stands, the file of test modules and each file a patch changes: the read of such a file by its
+/// own name follows a link above it, and the rewrite would then change a file that stands
+/// elsewhere. These are reads by
 /// name of the tree as it stands when they are made, and hold out no writer that changes the tree
 /// behind them.
 ///
 /// # Errors
 ///
 /// `TREE is no directory` for a tree's root that is a link or another entry than a directory;
-/// `PATH is a link in the start tree` for a directory between the tree and a laid path's parent that
+/// `PATH is a link in the start tree` for a directory between the tree and a laid path's parent,
+/// or the parent of a file the overlay rewrites, that
 /// is a link; `PATH stands in the start tree` for an entry of any kind at a laid path; `PATH is
 /// no regular file of the start tree` for a file of test modules, or a file a patch changes, that is a link or another entry
 /// than a regular file, or that cannot be read; `PATH has a second name` for such a file
 /// that is a regular file with another count of names than one; and the path with the error's kind
-/// for the tree's root, a directory above a laid path or the laid path where it cannot be read,
+/// for the tree's root, a directory above a laid path or above a rewritten file, or the laid path, where it cannot be read,
 /// but for a directory above a laid path that is absent, which the overlay makes.
 fn unlinked(overlay: &Overlay<'_>, tree: &Path) -> Result<(), String> {
     match fs::symlink_metadata(tree) {
@@ -400,9 +403,10 @@ fn unlinked(overlay: &Overlay<'_>, tree: &Path) -> Result<(), String> {
         Ok(_) => return Err(format!("{} is no directory", tree.display())),
         Err(error) => return Err(failed(tree, &error)),
     }
-    for laid in overlay.laid {
+    // The directories above `path`, from the tree's root down, each read with no link followed.
+    let unlinked_above = |path: &str| -> Result<(), String> {
         let mut above = std::path::PathBuf::new();
-        let parent = Path::new(laid).parent();
+        let parent = Path::new(path).parent();
         for part in parent.into_iter().flat_map(Path::components) {
             above.push(part);
             let at = tree.join(&above);
@@ -415,6 +419,10 @@ fn unlinked(overlay: &Overlay<'_>, tree: &Path) -> Result<(), String> {
                 Ok(_) => {}
             }
         }
+        Ok(())
+    };
+    for laid in overlay.laid {
+        unlinked_above(laid)?;
         let at = tree.join(laid);
         match fs::symlink_metadata(&at) {
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
@@ -424,6 +432,7 @@ fn unlinked(overlay: &Overlay<'_>, tree: &Path) -> Result<(), String> {
     }
     let rewritten = overlay.patches.iter().map(|patch| patch.file);
     for file in [overlay.tests].into_iter().chain(rewritten) {
+        unlinked_above(file)?;
         match fs::symlink_metadata(tree.join(file)) {
             Ok(entry) if entry.file_type().is_file() && entry.nlink() == 1 => {}
             Ok(entry) if entry.file_type().is_file() => {
