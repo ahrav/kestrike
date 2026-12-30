@@ -4,13 +4,16 @@ use serde_json::{Value, json};
 
 use super::clocked::Note;
 use super::inputs::{Base, Inputs};
+use super::journal::{Journaled, Opening, Word};
 use super::ops::{Drained, Written};
-use super::owner::{Cpus, Cut, FORM};
+use super::owner::{Cpus, Cut, FORM, Opened};
 use super::phases::{Busy, End, PHASES, Ran};
+use super::seconds::Second;
 
 pub(crate) const IDENTITY: &str = "cell-identity";
 pub(crate) const SAMPLES: &str = "cell-samples";
 pub(crate) const RECORD: &str = "cell-record";
+pub(crate) const SHIPPED: &str = "cell-shipped";
 pub(crate) const LOAD_SOURCE: &str = "/proc/loadavg";
 const UNSTOPPED_NOTE: &str = "a driver's stop is unproven and the device stays bound: \
                               reboot the host before the next bind";
@@ -137,9 +140,13 @@ pub(crate) struct Attached {
     pub(crate) pool_bytes: Option<u64>,
     pub(crate) concurrency: Option<u32>,
     pub(crate) fills_in_flight: Option<u32>,
+    pub(crate) gets_in_flight: Option<u32>,
+    pub(crate) journal: Word,
+    /// The bodies' word as the run was asked, and the `bodies` and `fragments` members of a run that laid its fragments.
+    pub(crate) bodies: (super::arrival::Word, Option<(Value, Value)>),
+    /// The record includes the plan's recovery I/O share when the share exists and at least one entry in `ran.opens` has `open != Opened::Refused`.
+    pub(crate) recovery_share: Option<crate::storage::HostShare>,
 }
-
-pub(crate) const JOURNAL: &str = "closed";
 
 impl Attached {
     #[cfg(test)]
@@ -156,6 +163,10 @@ impl Attached {
             pool_bytes: None,
             concurrency: None,
             fills_in_flight: None,
+            gets_in_flight: None,
+            journal: Word::Closed,
+            bodies: (super::arrival::Word::Whole, None),
+            recovery_share: None,
         }
     }
 
@@ -235,6 +246,39 @@ pub(crate) struct Ended {
     pub(crate) record: Value,
 }
 
+impl Ended {
+    pub(crate) fn lines(&self) -> Vec<(&'static str, String)> {
+        match &self.record {
+            Value::Array(lives) => (lives.iter())
+                .map(|life| (SHIPPED, life.to_string()))
+                .collect(),
+            record => vec![("RECORD", record.to_string())],
+        }
+    }
+
+    pub(crate) fn text(&self) -> String {
+        let lines = self.lines().into_iter();
+        lines.map(|(_, line)| line + "\n").collect()
+    }
+
+    pub(crate) fn unsynced(&mut self, kind: std::io::ErrorKind) {
+        self.exit = 1;
+        self.measures.clear();
+        let record = match &mut self.record {
+            Value::Array(lives) => lives.last_mut(),
+            record => {
+                record["measures"] = 0.into();
+                record["verdict"] = Value::Null;
+                Some(record)
+            }
+        };
+        if let Some(record) = record {
+            record["exit"] = 1.into();
+            record["unsynced"] = format!("{kind:?}").into();
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn ended(
     (inputs, kind): (&Inputs, &str),
@@ -299,6 +343,9 @@ pub(crate) fn cell_ended(
     attached: Attached,
 ) -> Ended {
     let sets = super::binding::patch_sets();
+    if let Some(ran) = ran.as_ref().ok().filter(|ran| !ran.lives.is_empty()) {
+        return lived(&ran.lives, (inputs, kind), &provenance, &released, sets);
+    }
     ended_with(
         (inputs, kind),
         ran,
@@ -308,6 +355,93 @@ pub(crate) fn cell_ended(
         Ran::rows,
         sets,
     )
+}
+
+fn stood(
+    (inputs, kind): (&Inputs, &str),
+    provenance: &Provenance,
+    released: &Released,
+    (install_patches, commit_patches): (Option<&str>, &str),
+    limit_reached: bool,
+) -> serde_json::Map<String, Value> {
+    let stood = json!({
+        "run": inputs.run,
+        "cycle": inputs.cycle,
+        "kind": kind,
+        "seed": inputs.seed,
+        "class": inputs.class,
+        "commit": inputs.commit,
+        "executable_sha256": provenance.executable_sha256,
+        "tools_sha256": provenance.tools_sha256,
+        "rustc": env!("KESTRIKE_RUSTC_VERSION"),
+        "install_patches": install_patches,
+        "commit_patches": commit_patches,
+        "load_source": LOAD_SOURCE,
+        "load_start": provenance.load_start,
+        "load_end": provenance.load_end,
+        "workload_sha256": provenance.workload_sha256,
+        "wc_manifest_sha256": provenance.wc_manifest_sha256,
+        "samples_sha256": provenance.samples_sha256,
+        "cpus": {
+            "owner": provenance.cpus.owner(),
+            "recovery": provenance.cpus.recovery().len(),
+            "node": provenance.cpus.node(),
+            "arena_node": provenance.cpus.memory_node(),
+            "storage_node": provenance.cpus.memory_node(),
+        },
+        "warm": {"install_run": provenance.install_run},
+        "hugepages": provenance.hugepages,
+        "teardown": provenance.teardown.as_deref().map(clipped),
+        "unstopped": if provenance.unstopped { Some(UNSTOPPED_NOTE) } else { None },
+        "release": released.as_deref().err().map(|refused| clipped(refused)),
+        "kernel_read": released.as_deref().ok().map(clipped),
+        "limit": if limit_reached { Some(LIMIT_NOTE) } else { None },
+    });
+    match stood {
+        Value::Object(stood) => stood,
+        _ => serde_json::Map::new(),
+    }
+}
+
+pub(crate) fn lived(
+    lives: &[Value],
+    (inputs, kind): (&Inputs, &str),
+    provenance: &Provenance,
+    released: &Released,
+    sets: (Option<&str>, &str),
+) -> Ended {
+    let late = provenance.limit_reached;
+    let mut stood = stood((inputs, kind), provenance, released, sets, late);
+    // A life states the pages of its owner's arena under this name.
+    if let Some(share) = stood.remove("hugepages") {
+        stood.insert("unit_hugepages".to_owned(), share);
+    }
+    let mut lives = lives.to_vec();
+    for life in lives.iter_mut().filter_map(Value::as_object_mut) {
+        life.extend(stood.clone());
+    }
+    let teardown = (provenance.teardown.as_ref()).map(|why| format!("teardown: {why}"));
+    let behind = teardown
+        .or_else(|| (released.as_ref().err()).map(|why| format!("release: {why}")))
+        .or_else(|| late.then(|| "limit".to_owned()))
+        .or_else(|| {
+            provenance
+                .samples_sha256
+                .is_none()
+                .then(|| super::measure::UNPUBLISHED.to_owned())
+        });
+    if let Some((why, last)) = behind.zip(lives.last_mut()) {
+        if last["cut"].is_null() {
+            last["cut"] = clipped(&why).into();
+        }
+        last["exit"] = 1.into();
+    }
+    let failed = lives.iter().any(|life| life["exit"] != 0);
+    Ended {
+        exit: i32::from(failed),
+        measures: Vec::new(),
+        record: Value::Array(lives),
+    }
 }
 
 /// The record's `install_patches` is JSON `null` for an install patch set of `None`.
@@ -365,58 +499,39 @@ fn ended_with(
             (phase.to_owned(), counts)
         })
         .collect();
+    let mut seconds: serde_json::Map<String, Value> = (attached.listed().iter())
+        .map(|&phase| (phase.to_owned(), json!([])))
+        .collect();
+    for (phase, phased) in ran.map_or(&[][..], |ran| &ran.drive_seconds) {
+        let stated = phased.iter().map(Second::stated).collect();
+        seconds.insert((*phase).to_owned(), Value::Array(stated));
+    }
     let judged: Option<Unjudged> = verdict.and_then(Result::err);
     let limit_reached = provenance.limit_reached || judged.as_ref().is_some_and(|cut| cut.late);
-    let record = json!({
+    let sets = (install_patches, commit_patches);
+    let stood = stood((inputs, kind), &provenance, &released, sets, limit_reached);
+    let mut record = json!({
         "form": FORM,
-        "run": inputs.run,
-        "cycle": inputs.cycle,
-        "kind": kind,
-        "seed": inputs.seed,
-        "class": inputs.class,
-        "commit": inputs.commit,
-        "executable_sha256": provenance.executable_sha256,
-        "tools_sha256": provenance.tools_sha256,
-        "rustc": env!("KESTRIKE_RUSTC_VERSION"),
-        "install_patches": install_patches,
-        "commit_patches": commit_patches,
-        "load_source": LOAD_SOURCE,
-        "load_start": provenance.load_start,
-        "load_end": provenance.load_end,
-        "workload_sha256": provenance.workload_sha256,
-        "wc_manifest_sha256": provenance.wc_manifest_sha256,
-        "samples_sha256": provenance.samples_sha256,
         "targets_sha256": provenance.targets_sha256,
         "io": provenance.io,
         "shape": provenance.shape,
-        "cpus": {
-            "owner": provenance.cpus.owner(),
-            "recovery": provenance.cpus.recovery().len(),
-            "node": provenance.cpus.node(),
-            "arena_node": provenance.cpus.memory_node(),
-            "storage_node": provenance.cpus.memory_node(),
-        },
-        "warm": {"install_run": provenance.install_run},
         "generator": provenance.generator,
-        "hugepages": provenance.hugepages,
         "opens": opens,
         "gets_reported_from_draining": drained,
         "payload_writes": written,
         "restart_wait_us": ran.and_then(|ran| ran.restart_wait_us),
         "cut": cut.as_deref().map(clipped),
-        "teardown": provenance.teardown.as_deref().map(clipped),
-        "unstopped": if provenance.unstopped { Some(UNSTOPPED_NOTE) } else { None },
-        "release": released.as_deref().err().map(|refused| clipped(refused)),
-        "kernel_read": released.as_deref().ok().map(clipped),
         "judge": judged.as_ref().map(|cut| clipped(&cut.why)),
         "measures": measures.len(),
         "verdict": if exit == 0 && measures.is_empty() { Some("none") } else { None },
-        "limit": if limit_reached { Some(LIMIT_NOTE) } else { None },
         "authority": "fixture",
         "coverage": "harness",
         "exit": exit,
     });
-    let mut record = record;
+    if let Some(members) = record.as_object_mut() {
+        members.extend(stood);
+    }
+    record["drive_seconds"] = json!(seconds);
     record["clock"] = json!(attached.clock);
     record["clock_cause"] = json!(attached.clock_cause.as_deref().map(clipped));
     record["shape_selected"] = json!(attached.shape_selected);
@@ -434,7 +549,27 @@ fn ended_with(
     record["concurrency"] = json!(slots);
     let fills = ran.map(|ran| ran.fills).or(attached.fills_in_flight);
     record["fills_in_flight"] = json!(fills);
-    record["journal"] = json!(JOURNAL);
+    let attach = |ran: &Ran| ran.opens.iter().any(|open| open.open != Opened::Refused);
+    if let Some(share) = attached.recovery_share.filter(|_| ran.is_some_and(attach)) {
+        record["recovery_share"] = super::shape::share_json(share);
+    }
+    if let Some(gets) = attached.gets_in_flight {
+        record["bounds"] = json!({"gets": gets, "fills": fills});
+        record["in_flight"] = json!(ran.map_or_else(Default::default, placed));
+    }
+    record["journal"] = json!(attached.journal.word());
+    if attached.journal == Word::Plan {
+        let read = ran.map(|ran| &ran.journal);
+        record["store"] = json!("memory");
+        record["journal_opening"] = json!(read.and_then(|read| read.opening).map(opening));
+        record["journal_phases"] = json!(read.map_or_else(Default::default, Journaled::phased));
+    }
+    let (word, laid) = &attached.bodies;
+    let (bodies, fragments) = laid.clone().unzip();
+    record["bodies"] = bodies.unwrap_or_else(|| json!({"word": word.word()}));
+    if let Some(fragments) = fragments {
+        record["fragments"] = fragments;
+    }
     if let Some(serving) = attached.serving {
         record["serving"] = serving;
     }
@@ -442,9 +577,43 @@ fn ended_with(
         ran.busy.iter().map(|(phase, _)| *phase).collect()
     });
     record["phases"] = json!(closed);
+    // A run states the member only where a phase grew the samples' store inside its span, behind the room it was given.
+    let grown = ran.map_or(Vec::new(), |ran| ran.samples.grown());
+    if !grown.is_empty() {
+        let grown: serde_json::Map<String, Value> = (grown.into_iter())
+            .map(|(phase, times)| (phase.to_owned(), json!(times)))
+            .collect();
+        record["samples_grown"] = json!(grown);
+    }
     Ended {
         exit,
         measures,
         record,
     }
+}
+
+fn placed(ran: &Ran) -> serde_json::Map<String, Value> {
+    let kind = |places: &super::timed::Places| {
+        json!({
+            "most": places.most,
+            "waited": places.waited,
+            "wait_p99_us": places.wait_p99_us,
+        })
+    };
+    let phased = |(phase, busy): &(&str, Busy)| {
+        let [gets, fills] = busy.turns.apart.as_ref()?;
+        let places = json!({"gets": kind(gets), "fills": kind(fills)});
+        Some(((*phase).to_owned(), places))
+    };
+    ran.busy.iter().filter_map(phased).collect()
+}
+
+fn opening(opening: Opening) -> Value {
+    json!({
+        "region_blocks": opening.region,
+        "share_bytes": opening.share_bytes,
+        "share_interval_us": opening.share_interval,
+        "pass_unit_ns": opening.pass_unit_ns,
+        "pass_run_units": opening.pass_run_units,
+    })
 }

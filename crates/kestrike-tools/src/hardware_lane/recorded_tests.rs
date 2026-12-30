@@ -41,14 +41,14 @@ pub(crate) const MANIFEST: (&str, &str) = (
 
 /// The blob ID of the manifest as the tree holds it: the bytes at [`COMMIT`] with the tracker
 /// numbers in its `owner` and `excluded` texts replaced by names, with the profiles
-/// `ena-failed-start`, `spdk-grant-shape` and `page-pin` added, with the input
-/// `KESTRIKE_FIS_EXPECTED_VOLUME` behind the last input of the one case of `fis-read`, of
+/// `ena-failed-start`, `spdk-grant-shape`, `page-pin` and `hosted-client-containment` added, with
+/// the input `KESTRIKE_FIS_EXPECTED_VOLUME` behind the last input of the one case of `fis-read`, of
 /// `fis-write` and of `fis-stop`, with the values of the envelope of the row `x86_64-nitro-ebs`,
 /// and with the profiles `prerequisites` and `ena-failed-start` reading `pending` on that row. The
 /// recorded rows read neither text, name no role of an added profile, sum a role's seconds
 /// from no input of a case and from no disposition, and write every field of that envelope
 /// themselves where they read the row as supported, so they replay over these bytes.
-pub(crate) const REPLAYED: &str = "c3c3406438a3310bf5fcf3c9c4be2c33134a7aa1";
+pub(crate) const REPLAYED: &str = "3834918dd1dc17689daace239bad5ec13f0d21f5";
 
 /// The SHA-256 of the manifest's bytes at [`COMMIT`].
 pub(crate) const MANIFEST_SHA256: &str =
