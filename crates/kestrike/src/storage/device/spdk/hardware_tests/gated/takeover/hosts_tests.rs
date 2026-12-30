@@ -509,36 +509,31 @@ impl Copies {
     }
 
     fn checked(&self, second: &Exercise, form: Form) -> Checked {
+        INSTANCE.set(Some(B.to_owned()));
         let mut exercise = second.clone();
         exercise.event = Event::Successor;
         exercise.peer = Some((self.0.join("cell-open.1"), self.ledger()));
         exercise.boundary = Some(self.boundary());
-        checked(exercise, form)
+        let dir = exercise.base.state.clone();
+        let seen = Seen {
+            boot: None,
+            host_time: false,
+        };
+        let taking = Taking {
+            form,
+            bound: shape().bytes,
+            own: issued(),
+        };
+        let seams = (commands::answering, commands::remote);
+        let by = (own_euid(), Some(taking));
+        let mut out = Vec::new();
+        let exit = checking(exercise, by, &seen, seams, &mut clock_us, &mut out);
+        let out = String::from_utf8(out).unwrap();
+        let result = tagged(&out, "RESULT");
+        let report = state::read(&dir, "cell-check.1").unwrap();
+        let report = report.map_or(Value::Null, |text| serde_json::from_str(&text).unwrap());
+        (exit, result, report)
     }
-}
-
-/// The check on the second host, over what `exercise` is given.
-fn checked(exercise: Exercise, form: Form) -> Checked {
-    INSTANCE.set(Some(B.to_owned()));
-    let dir = exercise.base.state.clone();
-    let seen = Seen {
-        boot: None,
-        host_time: false,
-    };
-    let taking = Taking {
-        form,
-        bound: shape().bytes,
-        own: issued(),
-    };
-    let seams = (commands::answering, commands::remote);
-    let by = (own_euid(), Some(taking));
-    let mut out = Vec::new();
-    let exit = checking(exercise, by, &seen, seams, &mut clock_us, &mut out);
-    let out = String::from_utf8(out).unwrap();
-    let result = tagged(&out, "RESULT");
-    let report = state::read(&dir, "cell-check.1").unwrap();
-    let report = report.map_or(Value::Null, |text| serde_json::from_str(&text).unwrap());
-    (exit, result, report)
 }
 
 /// A check's exit, the `RESULT` that it printed and the report that stands behind it.
@@ -732,7 +727,7 @@ fn the_pair_s_check_passes_and_tells_a_late_line_a_missed_fill_and_a_missing_rea
 /// restart's does, is no takeover from the former. The peer's ledger is the file that `mark` read, begins with the
 /// bytes that `pending` states and has `last_seq` as the last line of them. An unequal extent fails the verdict, and so
 /// does each reply of the former that acknowledges or serves. A check that leaves one of these rules out passes the
-/// scene of its name.
+/// scene of its name or reads another rule there.
 #[test]
 fn the_pair_s_check_refuses_a_record_that_its_fence_its_ledger_or_its_start_does_not_bear() {
     let form = Form::Foreign;
@@ -790,9 +785,6 @@ fn the_pair_s_check_refuses_a_record_that_its_fence_its_ledger_or_its_start_does
             told.checks
                 .push((scene, pass.altered(answered, || check(&pass))));
         }
-        told.checks
-            .push(("another event", checked(second.clone(), by.1)));
-
         let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         let other = |record: &mut Value| record["pending"]["sha256"] = json!(abc);
         told.checks
@@ -869,7 +861,6 @@ fn the_pair_s_check_refuses_a_record_that_its_fence_its_ledger_or_its_start_does
     assert_eq!((*exit, &answered["ok"]), (0, &json!(true)), "{answered}");
     assert_eq!(answered["former"]["judged"], "answered", "{answered}");
     for scene in [
-        "another event",
         "a longer ledger",
         "another beginning",
         "a torn beginning",

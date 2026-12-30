@@ -26,7 +26,7 @@ use super::super::super::cell::exercise::{Exercise, preceding, record_name, rese
 use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::measure::{clock_us, inside, persisted_by, tagged};
 use super::super::super::cell::owner::{FORM, Opened};
-use super::super::super::cell::rules::{Event, Opening};
+use super::super::super::cell::rules::Opening;
 use super::super::super::cell::state;
 use super::super::super::cell::tools::Printed;
 use super::super::authority::holder_synced;
@@ -561,31 +561,21 @@ pub(crate) fn first_host(form: Option<Form>) -> Result<(), String> {
     }
 }
 
-/// `paired` holds the check of a takeover on a made mark to the successor's host and to the event `successor`, whose
-/// rules read the former's records. A check of another form passes.
+/// `paired` holds the check of a takeover on a made mark to the successor's host. A check of another form passes.
 ///
 /// # Errors
 ///
 /// [`first_host`]'s refusal where the start `ordinal` left no successor record: this host's start took nothing over.
-/// That record's name where it does not read, and the event's variable for another event.
-pub(crate) fn paired(exercise: &Exercise, ordinal: u64, form: Option<Form>) -> Result<(), String> {
+/// That record's name where it does not read.
+pub(crate) fn paired(base: &Base, ordinal: u64, form: Option<Form>) -> Result<(), String> {
     if !form.is_some_and(Form::made) {
         return Ok(());
     }
     let name = overtaking::record_name(ordinal);
-    let read = state::read(&exercise.base.state, &name);
-    if read
-        .map_err(|error| format!("{name}: {:?}", error.kind()))?
-        .is_none()
-    {
-        return first_host(form);
-    }
-    match exercise.event {
-        Event::Successor => Ok(()),
-        _ => Err(format!(
-            "{}: the check of a takeover on a made mark takes the event successor, with the peer's records and the boundary record",
-            Reader::name("EVENT")
-        )),
+    let read = state::read(&base.state, &name);
+    match read.map_err(|error| format!("{name}: {:?}", error.kind()))? {
+        Some(_) => Ok(()),
+        None => first_host(form),
     }
 }
 

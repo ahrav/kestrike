@@ -615,8 +615,8 @@ The crash exercise's `check` (`gated::crash::check`) judges a cycle of a takeove
 the form of the start that it judges: another word exits 2. With no word it judges by the standing rules, so each
 start of the cycle that entered a tenure must be one of no form: it exits 2 over another cycle, also where the judged
 start's own form record is lost and an earlier start's stands. In the arm `event` it judges `foreign` and `refused` on
-the second host alone, by the event `successor`: it exits 2 where the judged start left no `cell-successor.<start>`, as
-on the former's host, and for another event. `gated::commands::check` exits 2 where the word is set and over a cycle of any form, which it
+the second host alone: it exits 2 where the judged start left no `cell-successor.<start>`, as on the former's host.
+`gated::commands::check` exits 2 where the word is set and over a cycle of any form, which it
 looks for behind its choice of the open. None of these exits publishes a report. The cell's own `check`, outside this
 module, exits 2 over a cycle in which a start left the record of a form or one of the recording disk's four, and
 publishes nothing. So the report
