@@ -27,6 +27,12 @@
 //! - OWN-HOST-ALONE: the standby the word nominates is the configuration's own host under the assignment's
 //!   instance, which must be the instance the configuration lists for its own host. The word is given
 //!   no other host to name.
+//! - THIS-HOST: ahead of the table's open the word holds the assignment to the host it runs on, as the
+//!   standby gate leaves to its caller: the running host's instance, read as the binder stamps its record,
+//!   is the assignment's; the state directory's mappings are that instance's from the running boot
+//!   (`Mappings::check_current`); and the volume they map is the assignment's. It ends at status 1 by name
+//!   otherwise, with no table opened. The check shows whose host the word runs on at that reading. It
+//!   shows neither that a standby's owner waits there nor what the attachment is behind it.
 //! - NOTHING-OF-THE-OWNER: the word reads no status, record or report of the shard's owner and no evidence
 //!   that a host is gone. It reads the store's records and the standby's own record alone.
 //! - PREMISE-AHEAD: the word prints the premise of a lab takeover, what it is no evidence for and the two
@@ -55,8 +61,8 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::time::Duration;
 
-use kestrike::bind::pause;
 use kestrike::bind::supervise::{Run, recorded, running};
+use kestrike::bind::{Host, Mappings, pause};
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::poll::Holder;
 use kestrike::failover::reconcile::StandbyGate;
@@ -108,7 +114,10 @@ usage: kestrike-owner nominate --config FILE
 nominate runs on the standby's host of a lab pair, beside that host's supervised owner while it waits. It \
 reads the host's verified assignment from the state directory under no owner lock, by the checks and the \
 reads of the lock's own read, which is sound because the assignment's tag verifies under the host key \
-read beside it and init alone writes the two files, each only where absent. It opens the configuration's \
+read beside it and init alone writes the two files, each only where absent. It holds that assignment to \
+the host it runs on, or ends at status 1 by name with no table opened: the running host's instance, \
+the state directory's mappings of that instance from the running boot and the volume they map are \
+the assignment's. It then opens the configuration's \
 table and reads the shard's record and the volume's. It ends at status 1 by name, with nothing written, \
 where the shard's record holds another active volume than this host's, where its owner is not the other \
 owner host the configuration lists, or where the volume's record holds a live attach entry of a third \
@@ -155,12 +164,15 @@ pub(crate) fn usage() -> String {
 /// The wait between two looks at the store's records or at the supervisor's record.
 const LOOK: Duration = Duration::from_millis(250);
 
-/// What the word reads and does beside its files: the open of the store a configuration names, whether a
+/// What the word reads and does beside its files: the open of the store a configuration names, the read of
+/// the running host's instance and boot, whether a
 /// child of the supervisor's record runs, the wait between two looks, and the two streams it prints to. The
-/// process's own invocation gives the open of the configuration's table (`table::opened`) and the kernel
+/// process's own invocation gives the open of the configuration's table (`table::opened`), the reader the
+/// binder stamps its record by (`Host::shown_instance_and_boot`) and the kernel
 /// crate's reading of a recorded child and its pause.
 pub(crate) struct Nominate<'a, S> {
     pub(crate) store: &'a dyn Fn(&Config) -> Result<S, String>,
+    pub(crate) identity: &'a dyn Fn() -> Option<(String, String)>,
     pub(crate) running: &'a dyn Fn(&Run) -> bool,
     pub(crate) pause: &'a dyn Fn(Duration) -> io::Result<()>,
     pub(crate) out: &'a mut dyn Write,
@@ -170,9 +182,11 @@ pub(crate) struct Nominate<'a, S> {
 /// The process's own invocation, whose words behind its name are `words`: the status of `nominate`, or
 /// `None` where the first word is another.
 pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
+    let host = Host::system();
     let (mut out, mut err) = (io::stdout(), io::stderr());
     let mut nominate = Nominate {
         store: &crate::table::opened,
+        identity: &|| host.shown_instance_and_boot(),
         running: &running,
         pause: &pause,
         out: &mut out,
@@ -226,6 +240,33 @@ impl<S: Store> Nominate<'_, S> {
         if config.instance(config.host) != Some(instance) {
             let other = "the assignment names another instance than the configuration lists for its own host";
             return self.ended(FAILED, other);
+        }
+        // THIS-HOST: the assignment is held to the running host ahead of the table's open.
+        let Some((own, boot)) = (self.identity)() else {
+            return self.ended(FAILED, "the host's instance or its boot cannot be read");
+        };
+        if own != qualification.instance() {
+            return self.ended(
+                FAILED,
+                "the assignment names another instance than this host",
+            );
+        }
+        let mapped = match Mappings::ruled_at(&config.state) {
+            Ok(mappings) => match mappings.check_current(&own, &boot) {
+                Ok(()) => mappings.nvme.map(|nvme| nvme.volume),
+                Err(other) => {
+                    let stale =
+                        format_args!("the mappings are not this host's from this boot: {other:?}");
+                    return self.ended(FAILED, stale);
+                }
+            },
+            Err(error) => return self.ended(FAILED, format_args!("the mappings: {error:?}")),
+        };
+        if mapped.as_deref() != Some(qualification.volume()) {
+            return self.ended(
+                FAILED,
+                "the mappings map another volume than the assignment's, or none",
+            );
         }
         let holder = Holder {
             volume,

@@ -2091,10 +2091,16 @@ const STARTED: &str = "in the standby's wait the mark that this command writes s
 /// One `nominate` over `words`, with the table of the configuration's state directory as its store, a
 /// record whose children do not run, and no wait: a word that waited fails its case.
 fn nominate(words: &[&str]) -> (Option<u8>, String, String) {
+    nominate_on(words, Some((INSTANCE, BOOT)))
+}
+
+/// As [`nominate`], on a host whose instance and boot read as `identity`.
+fn nominate_on(words: &[&str], identity: Option<(&str, &str)>) -> (Option<u8>, String, String) {
     let words: Vec<OsString> = words.iter().map(OsString::from).collect();
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let status = Nominate {
         store: &opened,
+        identity: &|| identity.map(|(instance, boot)| (instance.to_owned(), boot.to_owned())),
         running: &|_| false,
         pause: &|_| panic!("a nomination that is refused waits for nothing"),
         out: &mut out,
@@ -2187,6 +2193,63 @@ fn nominate_reads_the_assignment_beside_a_held_lock_and_ends_with_the_nomination
     }
 }
 
+/// THIS-HOST: with a configuration and a signed assignment that agree, `nominate` still ends at status 1,
+/// with no table opened and no report, on a host that is not the assignment's: one whose identity cannot
+/// be read, one of another instance, the same instance in another boot than its mappings', and one whose
+/// mappings map another volume than the assignment's. The last row writes such mappings over the bind's.
+/// A word that held the assignment to the configuration alone opens the table in each row and goes on to
+/// the nomination, as it would from a state directory copied to another instance.
+#[test]
+fn nominate_holds_its_assignment_to_the_running_host_ahead_of_the_table_s_open() {
+    let _locks = locking();
+    let (files, state, path) = lab_host("nominate-host", None);
+    let config = path.to_str().expect("a path of text");
+    let table = tabled(&state);
+    for word in [
+        &["init", "--config", config][..],
+        &["reset", "--config", config, "fresh"],
+    ] {
+        let (status, ..) = invoked(word, Some(INSTANCE));
+        assert_eq!(status, Some(DONE), "{word:?}");
+    }
+    let words = ["nominate", "--config", config];
+    let opens = table.opens();
+    let other_boot = "6f2a9a1c-0000-4000-8000-000000000002";
+    let rows: [(Option<(&str, &str)>, &str); 3] = [
+        (None, "the host's instance or its boot cannot be read"),
+        (
+            Some(("i-0aaaaaaaaaaaaaaa0", BOOT)),
+            "the assignment names another instance than this host",
+        ),
+        (
+            Some((INSTANCE, other_boot)),
+            "the mappings are not this host's from this boot: Boot",
+        ),
+    ];
+    let failed = |line: &str| {
+        let line = format!("kestrike-owner: nominate: {line}\n");
+        (Some(FAILED), String::new(), line)
+    };
+    for (identity, line) in rows {
+        assert_eq!(nominate_on(&words, identity), failed(line), "{identity:?}");
+    }
+    let at = kestrike::bind::mappings_path(&state);
+    let bound = Mappings::ruled_at(&state).expect("the bind's mappings");
+    let elsewhere = Mappings {
+        nvme: bound.nvme.clone().map(|nvme| NvmeBinding {
+            volume: "vol-0fedcba9876543210".into(),
+            ..nvme
+        }),
+        ..bound
+    };
+    elsewhere.write(&at).expect("the other mappings");
+    let other = "the mappings map another volume than the assignment's, or none";
+    assert_eq!(nominate(&words), failed(other));
+    assert_eq!(table.opens(), opens, "no table is opened in any row");
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
 const SERVED: &str = "vol-0123456789abcdef0";
 const MADE: &str = "vol-0a";
 const STRAY: &str = "vol-0b";
