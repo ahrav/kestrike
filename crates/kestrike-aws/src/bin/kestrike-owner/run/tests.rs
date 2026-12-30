@@ -587,7 +587,7 @@ fn a_run_on_a_host_that_did_not_build_it_ends_with_status_2_ahead_of_the_owner_l
     // The host's trees are no `sysfs` mount, so the binder's reader takes no instance from them.
     let (host, trees) = identity_host(Some(("i-0123456789abcdef0", BOOT)));
     let mut direct = Vec::new();
-    let handoffs = || patient(Kept::default(), Kept::default());
+    let handoffs = |_: usize| patient(Kept::default(), Kept::default());
     let line = words(&line(&config, "1", "none"));
     let asked = (&host, &BuiltHere::ask as &Built);
     let status = on(asked, &trees.join("locks"), &line, &mut direct, &handoffs);
