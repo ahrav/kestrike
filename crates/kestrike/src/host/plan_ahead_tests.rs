@@ -1,0 +1,253 @@
+//! While the store pauses responses, one client fills its PUT share with one-fragment uploads. The tests measure
+//! the other client's GET completions during the pause and both clients' PUT publications afterward.
+
+use std::sync::atomic::Ordering;
+
+use super::{
+    Fetched, LAB, LIMITS, PUTS, ROUND_US, Role, Round, SLOTS, SOURCES, STORE_STOPPED, Status,
+    Stepping, Upload, UploadOutcome, Volume, get, lab, planned, put, tenure_under, turning_key,
+};
+use crate::host::Exit;
+use crate::host::config::Config;
+use crate::net::PutReport;
+
+const CALM_US: u64 = 20_000;
+/// A GET of one fragment takes three rounds: the owner takes the GET in the first and sends the bytes in the second,
+/// and the client reads them in the third. A batch that PUT answers fill holds the bytes for one more.
+const GET_US: u64 = 4 * ROUND_US;
+
+#[derive(Debug, Default)]
+struct Pause {
+    most_waiting: u32,
+    returned: u64,
+    ended: Vec<UploadOutcome>,
+    /// `gets[0]` and `gets[1]` store `(count, longest_us)` for GETs that complete before and during the pause, respectively.
+    gets: [(u64, u64); 2],
+    published_behind: [u64; 2],
+    report: Option<PutReport>,
+}
+
+fn paused(pause_us: u64) -> (u32, Pause) {
+    const KEYS: u32 = 8;
+    let config = Config {
+        keys_max: 128,
+        volume_iops: Some(64_000),
+        ..lab().0
+    };
+    let plan = planned(&config).expect("the configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let each = plan.owner.put.peer_puts;
+    SLOTS.set(Some(each + 1));
+    SOURCES.set(Some(each + 1));
+    LIMITS.set(Some(config.limits));
+    let object = vec![0x5A_u8; 4_096];
+    let read_key = |n: u32| turning_key(1 << 20 | n);
+    let mut seen = Pause::default();
+    let mut share: Vec<(Upload, u64, u64)> = vec![(None, 0, 0); each as usize];
+    let mut other: Vec<(Upload, u64, u64)> = vec![(None, 0, 0)];
+    let (mut laid, mut fetch, mut asked, mut read) = (0_u32, None, 0_u64, 0_u32);
+    let (mut from, mut returned) = (None::<u64>, 0_u64);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let now = round.now;
+        let open = round.storage.with_suffix(|log| log.is_open()) == Ok(true);
+        if !open || round.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let [first, second] = &mut round.clients[..] else {
+            panic!("two clients");
+        };
+        if laid < KEYS {
+            let named = (read_key(laid), 0);
+            let ended = put(second, &mut other[0].0, named, &object, now).0;
+            laid += u32::from(ended == Some(UploadOutcome::Published));
+            return;
+        }
+        let began = *from.get_or_insert(now + CALM_US);
+        let until = began + pause_us;
+        let inside = (began..until).contains(&now);
+        STORE_STOPPED.set(inside);
+        let puts = PUTS.get().expect("the owner reports its PUTs");
+        if now < began {
+            returned = puts.ahead_returned;
+        } else if inside {
+            seen.returned = puts.ahead_returned - returned;
+            seen.most_waiting = seen.most_waiting.max(puts.run_waiters);
+        }
+        if fetch.is_none() {
+            asked = now;
+        }
+        if let Some((outcome, bytes)) = get(second, &mut fetch, read_key(read), now) {
+            assert_eq!((outcome, bytes == object), (Fetched::Complete, true));
+            read = (read + 1) % KEYS;
+            if now < until {
+                let (count, longest_us) = &mut seen.gets[usize::from(inside)];
+                *count += 1;
+                *longest_us = (*longest_us).max(now - asked);
+            }
+        }
+        let sides = [(first, &mut share), (second, &mut other)];
+        for (side, (client, uploads)) in sides.into_iter().enumerate() {
+            for (at, (upload, version, begun)) in uploads.iter_mut().enumerate() {
+                if upload.is_none() {
+                    *begun = now;
+                }
+                let named = (turning_key((side << 8 | at) as u32), *version);
+                let Some(ended) = put(client, upload, named, &object, now).0 else {
+                    continue;
+                };
+                *version += 1;
+                match ended {
+                    UploadOutcome::Published => {
+                        seen.published_behind[side] += u64::from(*begun >= until);
+                    }
+                    ended => seen.ended.push(ended),
+                }
+            }
+        }
+        if now >= until + CALM_US {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let stepping = Stepping {
+        store_us: 1_000,
+        ..LAB
+    };
+    let (fresh, serving) = ((Role::Fresh, &volume), (2, Some(stepping)));
+    let (exit, _) = tenure_under(&plan, config.volume_bytes, fresh, serving, script);
+    STORE_STOPPED.set(false);
+    LIMITS.set(None);
+    SOURCES.set(None);
+    SLOTS.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    seen.report = PUTS.take();
+    (each, seen)
+}
+
+fn the_other_goes_on(pause_us: u64, each: u32, seen: &Pause) {
+    assert_eq!(
+        seen.most_waiting,
+        each + 1,
+        "premise: the share of {each} and the other client's PUT wait at once: {seen:?}"
+    );
+    let [(calm, calm_us), (inside, inside_us)] = seen.gets;
+    assert!(
+        calm_us.max(inside_us) <= GET_US,
+        "the answers to PUTs hold a GET for one turn at most: {seen:?}"
+    );
+    assert!(
+        (inside + 1) * CALM_US >= calm * pause_us,
+        "beside the same PUTs, GETs under the silent store keep the pace they had under one that answers, less the GET its end cuts: {seen:?}"
+    );
+    assert!(
+        seen.published_behind.iter().all(|&count| count > 0),
+        "each client's later PUTs publish: {seen:?}"
+    );
+}
+
+#[test]
+fn a_share_that_waits_under_a_store_silent_for_40_ms_ends_none_and_leaves_the_other_client_its_gets()
+ {
+    const PAUSE_US: u64 = 40_000;
+    let (each, seen) = paused(PAUSE_US);
+    the_other_goes_on(PAUSE_US, each, &seen);
+    assert_eq!((seen.returned, seen.ended.len()), (0, 0), "{seen:?}");
+}
+
+#[test]
+fn a_share_that_waits_under_a_silent_store_gives_its_fragments_back_each_60_ms_and_leaves_the_other_client_its_gets()
+ {
+    const PAUSE_US: u64 = 200_000;
+    const HOLD_US: u64 = 60_000;
+    let (each, seen) = paused(PAUSE_US);
+    the_other_goes_on(PAUSE_US, each, &seen);
+    let holds = u64::from(each + 1) * (PAUSE_US / HOLD_US);
+    assert_eq!(
+        (seen.returned, seen.ended.len() as u64),
+        (holds, holds),
+        "{HOLD_US} us end each hold and its PUT, three times in {PAUSE_US} us: {seen:?}"
+    );
+    let pressed = |ended: &UploadOutcome| {
+        let room = [Status::StoragePressure, Status::ObjectPressure];
+        room.map(UploadOutcome::Failed).contains(ended)
+    };
+    assert!(seen.ended.iter().all(pressed), "{seen:?}");
+}
+
+#[derive(Debug, Default)]
+struct Wave {
+    /// The most uploads that one turn granted.
+    granted: u32,
+    /// The turns behind the one with the first grant until no upload waited.
+    turns: u64,
+}
+
+/// Two clients fill the PUT places of an owner planned for a large table with one-fragment uploads, each sent ahead
+/// of its READY, while the store is silent. The silence ends once all of them wait, and gives them their room at once.
+fn a_wave_of_grants() -> Wave {
+    let (_, config, plan, volume) = super::classed(super::Classed::Ebs, super::CLASSED_KEYS);
+    let small = plan.owner.put.peer_small_puts;
+    SLOTS.set(Some(small));
+    SOURCES.set(Some(small));
+    LIMITS.set(Some(config.limits));
+    let object = vec![0x5A_u8; 4_096];
+    let mut lanes: Vec<(Upload, u64)> = vec![(None, 0); 2 * small as usize];
+    let (mut began, mut answered, mut first) = (None::<u64>, None::<u64>, None::<u64>);
+    let mut wave = Wave::default();
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let now = round.now;
+        let open = round.storage.with_suffix(|log| log.is_open()) == Ok(true);
+        if !open || round.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let began = *began.get_or_insert(now);
+        assert!(
+            now < began + 1_000_000,
+            "every upload waits, and is granted"
+        );
+        let waits = PUTS.get().map_or(0, |puts| puts.run_waiters);
+        let granted = crate::net::take_granted();
+        if answered.is_none() && waits as usize == lanes.len() {
+            answered = Some(now);
+        } else if answered.is_some() && granted > 0 {
+            wave.granted = wave.granted.max(granted);
+            wave.turns = (now - *first.get_or_insert(now)) / ROUND_US;
+        }
+        STORE_STOPPED.set(answered.is_none());
+        for (at, (upload, version)) in lanes.iter_mut().enumerate() {
+            if upload.is_none() && answered.is_some() {
+                continue;
+            }
+            let client = &mut round.clients[at / small as usize];
+            let named = (turning_key(at as u32), *version);
+            if let Some(end) = put(client, upload, named, &object, now).0 {
+                assert_eq!(end, UploadOutcome::Published);
+                *version += 1;
+            }
+        }
+        if answered.is_some() && lanes.iter().all(|(upload, _)| upload.is_none()) {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let stepping = Stepping {
+        store_us: 1_000,
+        ..LAB
+    };
+    let (fresh, serving) = ((Role::Fresh, &volume), (2, Some(stepping)));
+    let (exit, _) = tenure_under(&plan, config.volume_bytes, fresh, serving, script);
+    STORE_STOPPED.set(false);
+    LIMITS.set(None);
+    SOURCES.set(None);
+    SLOTS.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    wave
+}
+
+#[test]
+fn uploads_whose_room_comes_at_once_are_granted_32_a_turn_and_each_is_published() {
+    let wave = a_wave_of_grants();
+    assert_eq!(wave.granted, 32, "the most of one turn: {wave:?}");
+    assert!(
+        wave.turns <= 224_u64.div_ceil(32),
+        "the turns grant no fewer while uploads wait: {wave:?}"
+    );
+}

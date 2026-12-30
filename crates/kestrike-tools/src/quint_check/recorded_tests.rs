@@ -114,7 +114,11 @@ pub(super) fn noticed(line: &str) {
 }
 
 /// `BEHIND` lists `(family, model)` pairs whose recorded model text differs from the checkout's.
-const BEHIND: &[(&str, &str)] = &[];
+const BEHIND: &[(&str, &str)] = &[
+    ("tenure", "tenure.qnt"),
+    ("saturation", "saturation.qnt"),
+    ("join", "saturation.qnt"),
+];
 
 /// `stands` requires [`BEHIND`] to name the recording exactly while its model differs from the checkout's.
 pub(super) fn stands(family: &str, model: &str, same: bool) -> Result<(), String> {

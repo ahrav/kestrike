@@ -32,6 +32,7 @@ fn soak<'s, 'a>(
     arena: &'a BufferArena<TestPlatform>,
     config: SoakConfig,
 ) -> (SimSoak<'s, 'a>, SimControl) {
+    let _run = crate::storage::device::sim::Run::hold(config.seed);
     let Device { volume, control } = Device::new(storage, arena);
     let reader = storage.register().unwrap();
     let mut soak = Soak::new(storage, volume, reader, config, Vec::new());
@@ -480,6 +481,7 @@ pub(crate) fn serving<'s, 'a, W: std::io::Write>(
     volume.set_serving_clock(Box::new(Ticking::default()));
     let reader = storage.register().unwrap();
     let mut soak = Soak::new(storage, volume, reader, config, receipt);
+    soak.clock = Some(crate::soak::stepped::Stepped::by(0, 1));
     soak.device = Some(control.clone());
     for _ in 0..512 {
         let _ = soak.step();

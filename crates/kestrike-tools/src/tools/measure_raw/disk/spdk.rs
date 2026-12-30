@@ -16,7 +16,7 @@ use super::super::bounded::{unfinished, until, within};
 use super::super::state;
 use super::asked::{MIB, Spdk};
 use super::boot_mark::{self, REBOOT, STATES};
-use super::climb::ClimbLimits;
+use super::climb::{ClimbLimits, doubled};
 use super::command::{own_s, stated};
 use super::drive::{Controller, Drive, Host};
 use super::rung::{Engine, Group, Job, groups_on};
@@ -33,6 +33,7 @@ mod kind;
 mod local_fs;
 
 const ENTRIES_MAX: u64 = 256;
+const VOLUME_DIGITS: usize = 16;
 const PAGE_MIB: u64 = 2;
 const MEMORY_SPARE_MIB: u64 = 512;
 const PAGE_SIZES: &str = "sys/kernel/mm/hugepages";
@@ -40,7 +41,6 @@ const PAGES: &str = "sys/kernel/mm/hugepages/hugepages-2048kB";
 const ASK_AGAIN: Duration = Duration::from_millis(200);
 pub(super) const MAPPINGS: &str = "mappings";
 pub(super) const EBS_MODEL: &str = "Amazon Elastic Block Store";
-const UNSPLIT_VOLUME_DIGITS: usize = 15;
 const ENV: &str = "/usr/bin/env";
 const PLUGIN_MAX_BYTES: u64 = 1 << 30;
 const RECORD_MAX_BYTES: u64 = 1 << 20;
@@ -48,14 +48,16 @@ const LOG_ROOM_BYTES: u64 = RECORD_MAX_BYTES + 1;
 const LINE_MAX_CHARS: usize = 512;
 const OUTPUT_MAX_BYTES: u64 = 1 << 26;
 const ENGINE: &str = "SPDK v25.05.1 git sha1 44b23be";
+const KEPT: &str = "kept: CC.EN or CSTS.RDY reads set";
 /// A drive may still be writing when none of the `UNSTOPPED` lines appear.
-const UNSTOPPED: [&str; 6] = [
+pub(super) const UNSTOPPED: [&str; 7] = [
     "failed to start",
     "did not shutdown within",
     "Failed to write CC.SHN",
     "Failed to read the CC register",
     "Failed to read the CSTS register",
     "is still attached at shutdown",
+    KEPT,
 ];
 pub(super) const NOTICES: [&str; 2] = ["owner lock: ", "identity: asked again "];
 pub(super) const IN_USE: [&str; 2] = ["identity: in-use ", "Identity(OpenFile("];
@@ -213,6 +215,11 @@ fn depth_max(entries: u64) -> u64 {
     held.checked_ilog2().map_or(0, |power| 1 << power)
 }
 
+pub(in crate::tools) fn local_volume(serial: &str) -> String {
+    let digest = sha256::hex(serial.as_bytes());
+    format!("vol-{}", &digest[..VOLUME_DIGITS])
+}
+
 pub(super) struct Started {
     child: Child,
     out: File,
@@ -274,17 +281,15 @@ impl Started {
     }
 }
 
+fn joined(log: &str) -> String {
+    log.replace('\n', "; ")
+}
+
 impl Seat {
     fn of(host: &Host, drive: &Drive) -> Result<Seat, String> {
         let controller = drive.controller()?;
         let serial = &drive.facts.serial;
         let entries = drive.facts.queue_entries.min(ENTRIES_MAX);
-        if depth_max(entries) < 2 {
-            return Err(format!(
-                "{:?} has queues of {entries} entries, too few for SPDK's driver",
-                drive.path
-            ));
-        }
         let (volume, serial) = match controller.model == EBS_MODEL {
             true => {
                 let id = serial.strip_prefix("vol");
@@ -299,9 +304,7 @@ impl Seat {
                         kind::SERIAL_MAX
                     ));
                 }
-                let digest = sha256::hex(serial.as_bytes());
-                let volume = format!("vol-{}", &digest[..UNSPLIT_VOLUME_DIGITS]);
-                (volume, Some(serial.clone()))
+                (local_volume(serial), Some(serial.clone()))
             }
         };
         let name = format!("{STATES}{}-{volume}", std::process::id());
@@ -373,8 +376,7 @@ impl Seat {
                     Some(1) if opens(own, &REFUSALS) => Answer::Refused,
                     _ => Answer::Silent,
                 };
-                let said = said.replace('\n', "; ");
-                return Err((answer, format!("{status}: {said}")));
+                return Err((answer, format!("{status}: {}", joined(&said))));
             }
             Ok(None) => format!("it did not end in {within:?}"),
             Err(error) => format!("its exit is not read: {error}"),
@@ -472,8 +474,14 @@ impl<'c> Seats<'c> {
         let read = within(end, &|| interrupt.recorded().is_some(), None, read);
         let read = read.unwrap_or_else(|cause| Err(unfinished("its read", cause)));
         let bytes = read.map_err(named)?;
-        if !String::from_utf8_lossy(&bytes).contains(ENGINE) {
+        let text = String::from_utf8_lossy(&bytes);
+        if !text.contains(ENGINE) {
             return Err(named(format!("it holds no text {ENGINE:?}")));
+        }
+        if !text.contains(KEPT) {
+            return Err(named(format!(
+                "it holds no text {KEPT:?}, so it was built without the repository's patches of SPDK"
+            )));
         }
         let seats = drives.iter().map(|drive| Seat::of(host, drive));
         Ok(Seats {
@@ -511,14 +519,27 @@ impl<'c> Seats<'c> {
         }
     }
 
+    pub(super) fn climbs(&self, drives: &[Drive]) -> Result<(), String> {
+        let mut seats = self.seats.iter().zip(drives);
+        match seats.find(|(seat, _)| depth_max(seat.entries) < 2) {
+            Some((seat, drive)) => Err(format!(
+                "{:?} has queues of {} entries, and a climb through SPDK takes a depth of 2 or \
+                 more within three quarters of them",
+                drive.path, seat.entries
+            )),
+            None => Ok(()),
+        }
+    }
+
     pub(super) fn limits(&self, processors: u64) -> ClimbLimits {
         let kernel = ClimbLimits::from(processors);
         self.seats.iter().fold(kernel, |limits, seat| {
             let depth = limits.depth.min(depth_max(seat.entries));
-            match seat.controller.io_queues <= limits.queues {
+            let granted = seat.controller.io_queues;
+            match doubled(granted) <= doubled(limits.queues) {
                 true => ClimbLimits {
                     depth,
-                    queues: seat.controller.io_queues,
+                    queues: limits.queues.min(granted),
                     ran_out: ["queues", "queues and depth"],
                 },
                 false => ClimbLimits { depth, ..limits },
@@ -662,7 +683,7 @@ impl<'c> Seats<'c> {
         }
         let status = ended?;
         if !status.success() {
-            let log = log.unwrap_or_default().replace('\n', "; ");
+            let log = joined(&log.unwrap_or_default());
             return Err(Stop::Failed(format!("fio ended with {status}: {log}")));
         }
         if stamp(&self.plugin).ok() != Some(self.plugin_stamp) {
@@ -744,7 +765,7 @@ impl<'c> Seats<'c> {
             let mut absent = String::new();
             let cutoff = Instant::now() + self.asked.grace;
             let back = until(cutoff, &|| false, || {
-                match drive.retake(self.host, &seat.controller.address, cutoff) {
+                match drive.retake(self.host, &seat.controller, cutoff) {
                     Ok(()) => Ok(Some(())),
                     Err(reason) => {
                         absent = reason;

@@ -243,6 +243,8 @@ pub(crate) struct FillControl {
     pub next_serial: NextFillSerial,
     /// The record the next service pass examines first.
     pub cursor: AtomicUsize,
+    /// Every occupied record lies below `top`.
+    pub top: AtomicUsize,
 }
 
 /// One shard's fixed custody record: the fill record, attempt serial, candidate, incumbent and phase of the publication in custody, or none.

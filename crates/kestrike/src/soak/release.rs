@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 use spdk_sys::spdk_nvme_reservation_type_SPDK_NVME_RESERVE_EXCLUSIVE_ACCESS_ALL_REGS as LAST_TYPE;
 
 use super::SoakFailure;
-use super::bound::parked;
+use super::bound::{park_act, parks_behind};
 use crate::failover::evidence::Pair;
+use crate::storage::device::connect::hold;
 use crate::storage::{
     AttachFacts, BufferArena, Classification, CommandTable, CommandToken, CompletionSink,
     DeviceGeometry, DeviceRange, Disk, DmaRange, EngineBudget, LossWord, Native, Platform,
@@ -293,13 +294,13 @@ impl<'l, N: Native> Release<'_, 'l, N> {
             while !matches!(table.quiesce(&mut out), QuiesceProgress::Quiesced(_)) {
                 out.clear();
                 if stopping.elapsed() > patience {
-                    parked(None, "the release's table stayed unquiesced");
+                    hold("the release's table stayed unquiesced");
                 }
             }
         }
         match table.release_idle() {
             Ok(Releasing(disk)) => disk,
-            Err(_) => parked(None, "the release's quiesced table still owned a command"),
+            Err(_) => hold("the release's quiesced table still owned a command"),
         }
     }
 }
@@ -334,6 +335,7 @@ pub(super) fn released<'l, N: Native, P: Platform>(
         limits,
         ordinal: 0,
     };
-    let shown = release.run().map_err(|kept| kept.line(own));
-    (shown.map(|()| None), release.into_driver(patience))
+    let outcome = (release.run().map(|()| None)).map_err(|kept| kept.line(own));
+    parks_behind(&outcome, park_act(arena));
+    (outcome, release.into_driver(patience))
 }

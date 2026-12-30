@@ -5,9 +5,10 @@ use std::time::Duration;
 use super::bound::{
     Begun, BoundConfig, SMOKE_BOUND, SPDK, arena_with, drive, guarded, soak_status,
 };
+use super::bound_tests::marked_tests::{HELD_ACT, Place};
 use super::release::{Releasing, released};
 use super::{AT_READ_BACK, FillCause, SMOKE, SoakFailure};
-use crate::bind::DeviceKind;
+use crate::bind::{DeviceKind, HeldStart};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Pair, Registrant};
 use crate::failover::identity::{Exhid, Key};
@@ -52,6 +53,9 @@ struct Case {
     unanswered: Option<Call>,
     failure: Option<SoakFailure>,
     proof: Quiesced,
+    /// How long the release waits for its table to quiesce.
+    patience: Duration,
+    files: Option<HeldStart>,
 }
 
 struct Ran {
@@ -109,7 +113,13 @@ const REPORT: (Call, u32, u32, [u8; 16]) = (Call::Report, 0, 0, [0; 16]);
 
 fn ran(case: Case) -> Ran {
     let pool = limits(20_000_000, 20_000_000);
-    let arena = arena_with(TestPlatform::heap(4096), Some(pool), &EBS).unwrap();
+    let arena = arena_with(
+        TestPlatform::heap(4096),
+        Some(pool),
+        &EBS,
+        case.files.as_ref(),
+    )
+    .unwrap();
     let arena: &'static BufferArena<TestPlatform> = Box::leak(Box::new(arena));
     let env = Environment::detached();
     let mut registration = registration_tests::registered(&env, arena);
@@ -143,7 +153,7 @@ fn ran(case: Case) -> Ran {
         disk,
         arena,
         EBS.table_depth,
-        PATIENCE,
+        case.patience,
     );
     let (sent, report) = scripted_reservations();
     connect::stop(disk, registration, PATIENCE).expect("the stop behind the release");
@@ -169,6 +179,8 @@ fn clean(address: &'static str) -> Case {
         unanswered: None,
         failure: None,
         proof: Quiesced::AllReturned,
+        patience: PATIENCE,
+        files: None,
     }
 }
 
@@ -518,6 +530,80 @@ fn a_volume_of_single_reach_takes_no_command() {
     assert!(ran.detached);
 }
 
+const PARK_ACT: &str = "kestrike-soak: remedy: this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, keep the receipt as it stands, and escalate with these lines and the receipt";
+
+#[test]
+fn a_release_whose_table_stays_unquiesced_parks_behind_its_own_line_and_the_park_s_act() {
+    in_a_child(
+        "a_release_whose_table_stays_unquiesced_parks_behind_its_own_line_and_the_park_s_act",
+        || {
+            use std::os::fd::{AsFd, AsRawFd};
+            let silent = |address, patience| Case {
+                limits: Some(limits(20_000_000, 30_000)),
+                unanswered: Some(Call::Register),
+                patience,
+                ..clean(address)
+            };
+            let returned = ran(silent("scripted:soak-release-park-premise", PATIENCE));
+            let kept = line(
+                ran_pair(),
+                UNSHOWN,
+                "the unregister had no answer within 30000 us",
+            );
+            assert_eq!(
+                returned.outcome,
+                Err(kept.clone()),
+                "premise: the same release, given its patience, returns this line"
+            );
+            let place = Place::new();
+            for (address, filed, act) in [
+                ("scripted:soak-release-park", false, PARK_ACT),
+                ("scripted:soak-release-park-files", true, HELD_ACT),
+            ] {
+                let dir = super::store::tests::state("release-park-lines");
+                let log = dir.join("standard-error");
+                let file = std::fs::File::create(&log).unwrap();
+                let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
+                // SAFETY: `file` keeps the source descriptor open during `dup2`; the redirection affects descriptor 2
+                // in the child process.
+                assert_eq!(unsafe { libc::dup2(file.as_raw_fd(), 2) }, 2);
+                let files = filed.then(|| place.files());
+                let (parked, park) = std::sync::mpsc::channel();
+                let run = std::thread::spawn(move || {
+                    connect::HELD.set(Some(Box::new(move |why: &str| {
+                        let _ = parked.send(why.to_owned());
+                    })));
+                    let _ = ran(Case {
+                        files,
+                        ..silent(address, Duration::from_nanos(1))
+                    });
+                });
+                let held = park.recv_timeout(Duration::from_secs(60));
+                // SAFETY: `saved` is a live descriptor this case owns, and `dup2` repoints descriptor 2 at it.
+                assert_eq!(unsafe { libc::dup2(saved.as_raw_fd(), 2) }, 2);
+                assert_eq!(
+                    held,
+                    Ok("the release's table stayed unquiesced".to_owned()),
+                    "premise: the release parks where its table stays unquiesced"
+                );
+                assert!(!run.is_finished(), "premise: the release parked");
+                let printed = std::fs::read_to_string(&log).unwrap();
+                super::store::tests::remove(&dir);
+                assert_eq!(
+                    printed,
+                    format!(
+                        "kestrike-soak: {kept}\n\
+                     {act}\n\
+                     kestrike: the release's table stayed unquiesced; custody stays held until the host is contained\n\
+                     kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n"
+                    ),
+                    "{address}: the release's line and the park's act, then the park's notice"
+                );
+            }
+        },
+    );
+}
+
 fn sources(root: &std::path::Path, base: &std::path::Path, into: &mut Vec<(String, String)>) {
     for entry in std::fs::read_dir(root).unwrap() {
         let path = entry.unwrap().path();
@@ -709,7 +795,7 @@ struct Ended {
 fn soaked(soak: &Soaked) -> Ended {
     let bounds = limits(REPORT_US, 20_000_000);
     let env = Environment::detached();
-    let arena = arena_with(TestPlatform::heap(4096), Some(bounds), &EBS).unwrap();
+    let arena = arena_with(TestPlatform::heap(4096), Some(bounds), &EBS, None).unwrap();
     let mut storage = super::bound_tests::smoke_storage();
     let mut registration = registration_tests::registered(&env, &arena);
     let grant = (SPDK.queue_depth, 256, EBS.buffer_bytes);

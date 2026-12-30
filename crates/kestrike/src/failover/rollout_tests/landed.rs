@@ -36,8 +36,8 @@ const LANDED: &[Row] = &[
     ("Frame", (5, 5), (5, 5)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
-    ("Link", (10, 14), (14, 14)),
-    ("Report", (9, 13), (13, 13)),
+    ("Link", (10, 15), (15, 15)),
+    ("Report", (9, 14), (14, 14)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -45,7 +45,7 @@ const LANDED: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (3, u32::MAX), (3, 3)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 3), (2, 2)),
+    ("SuffixRun", (0, 4), (2, 3)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -61,16 +61,16 @@ const TABLE: &[Row] = &[
     ("Receipt", (1, 4), (1, 1)),
     ("HostRecord", (2, 2), (2, 2)),
     ("Activation", (1, 1), (1, 1)),
-    ("RecordHeader", (3, 3), (3, 3)),
+    ("RecordHeader", (3, 4), (3, 3)),
     ("RecoveryBlock", (32772, 32773), (32772, 32773)),
-    ("CheckpointUnit", (0, 3), (3, 3)),
+    ("CheckpointUnit", (0, 4), (3, 3)),
     ("Watermark", (2, 3), (3, 3)),
     ("Assignment", (3, 3), (3, 3)),
     ("Frame", (5, 5), (5, 5)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
-    ("Link", (10, 14), (14, 14)),
-    ("Report", (9, 13), (13, 13)),
+    ("Link", (10, 15), (15, 15)),
+    ("Report", (9, 14), (14, 14)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -78,7 +78,7 @@ const TABLE: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (3, u32::MAX), (3, 3)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 4), (2, 3)),
+    ("SuffixRun", (0, 5), (2, 3)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -165,12 +165,17 @@ ahead of the first Start of a release whose target keeps wave grade 3, the zone'
 target's build or a later one, by step 1 of RB-wave: the gate of a reconciler that keeps wave grade 2 \
 refuses that Start and holds such a release that a Start installed, and it admits a Rollback of another release";
 
+const LABEL_STEP_WORK: &str = "\
+format-step-migrations; the build of this step writes report schema 14, which no build before it reads, so the \
+gate joins the two builds in no wave, and how such a build rolls out is the open question of step 10 of \
+RB-activation";
+
 const MAPPINGS_WRITER: Versions = Versions {
     reads: (4, 5),
     writes: (5, 5),
 };
 
-const BREAKS: [Break; 39] = [
+const BREAKS: [Break; 41] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -571,6 +576,36 @@ const BREAKS: [Break; 39] = [
             road: PAIR_GRADE_ROAD,
         },
     },
+    Break {
+        family: "Link",
+        change: "geometry-mismatch-check-label",
+        migration: Migration::Owed {
+            before: Versions {
+                reads: (10, 14),
+                writes: (14, 14),
+            },
+            after: Versions {
+                reads: (10, 15),
+                writes: (15, 15),
+            },
+            work: LABEL_STEP_WORK,
+        },
+    },
+    Break {
+        family: "Report",
+        change: "geometry-mismatch-check-label",
+        migration: Migration::Owed {
+            before: Versions {
+                reads: (9, 13),
+                writes: (13, 13),
+            },
+            after: Versions {
+                reads: (9, 14),
+                writes: (14, 14),
+            },
+            work: LABEL_STEP_WORK,
+        },
+    },
 ];
 
 fn named(name: &str) -> Option<Family> {
@@ -728,24 +763,26 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
     };
     let (link, report) = (Family::Link, Family::Report);
     let written = current.versions(link).writes.0;
-    assert_eq!(current.versions(link), reads(written - 4, written, written));
-    assert_eq!(current.versions(report), reads(9, 13, 13));
+    assert_eq!(current.versions(link), reads(written - 5, written, written));
+    assert_eq!(current.versions(report), reads(9, 14, 14));
     let with = |link: Versions, report: Versions| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
         rows[Family::Link.position()] = link;
         rows[Family::Report.position()] = report;
         FormatSet::new(rows).unwrap()
     };
-    let one_form = with(Versions::one(written - 4), Versions::one(9));
-    let readers = with(Versions::one(written - 4), reads(9, 10, 9));
+    let one_form = with(Versions::one(written - 5), Versions::one(9));
+    let readers = with(Versions::one(written - 5), reads(9, 10, 9));
     let writers = with(
-        reads(written - 4, written - 3, written - 3),
+        reads(written - 5, written - 4, written - 4),
         reads(9, 10, 10),
     );
-    // Both builds write Report schema 12. The current build writes Report schema 13, which only `reading_13`
-    // can read.
+    // `sealing_12` and `reading_13` write Report schema 12, and `sealing_13` writes schema 13. The current build
+    // writes Report schema 14, which of these sets `reading_14` alone reads.
     let sealing_12 = with(reads(10, 13, 13), reads(9, 12, 12));
     let reading_13 = with(reads(10, 14, 13), reads(9, 13, 12));
+    let sealing_13 = with(reads(10, 14, 14), reads(9, 13, 13));
+    let reading_14 = with(reads(10, 15, 14), reads(9, 14, 13));
     for (present, target, rollback) in [
         (&one_form, &readers, false),
         (&readers, &one_form, true),
@@ -754,7 +791,14 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
     ] {
         assert_eq!(compatible(present, target, rollback), Ok(()));
     }
-    for earlier in [&one_form, &readers, &writers, &sealing_12] {
+    for earlier in [
+        &one_form,
+        &readers,
+        &writers,
+        &sealing_12,
+        &reading_13,
+        &sealing_13,
+    ] {
         assert_eq!(
             compatible(earlier, &current, false),
             Err(FormatRefusal::PresentReads(report)),
@@ -766,10 +810,10 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
         );
     }
     for rollback in [false, true] {
-        assert_eq!(compatible(&reading_13, &current, rollback), Ok(()));
-        assert_eq!(compatible(&current, &reading_13, rollback), Ok(()));
+        assert_eq!(compatible(&reading_14, &current, rollback), Ok(()));
+        assert_eq!(compatible(&current, &reading_14, rollback), Ok(()));
     }
-    for earlier in [Versions::one(written - 4), writers.versions(link)] {
+    for earlier in [Versions::one(written - 5), writers.versions(link)] {
         let level = with(earlier, current.versions(report));
         assert_eq!(compatible(&level, &current, false), Ok(()));
         assert_eq!(compatible(&current, &level, true), Ok(()));
@@ -904,8 +948,9 @@ fn the_checkpoint_unit_s_break_ends_at_the_reader_s_row_and_this_build_reads_wha
         writes: (2, 2),
     };
     assert_eq!(ends, [reader]);
-    assert_eq!(landed, Some(current));
-    assert_eq!((current.reads, current.writes), ((0, 3), (3, 3)));
+    let row = landed.expect("the family has a landed row");
+    assert_eq!((row.reads, row.writes), ((0, 3), (3, 3)));
+    assert_eq!((current.reads, current.writes), ((0, 4), (3, 3)));
     let without: Vec<Break> = (BREAKS.into_iter())
         .filter(|each| each.family != name)
         .collect();
@@ -1145,10 +1190,10 @@ fn this_build_writes_run_form_3_on_hdd_alone_and_is_refused_beside_each_build_th
     let named_reader = with((0, 2), (0, 0));
     let named_writer = with((0, 2), (2, 2));
     let long_reader = with((0, 3), (2, 2));
-    let writer = with((0, 4), (2, 3));
+    let writer = with((0, 5), (2, 3));
     assert_eq!(
         current, writer,
-        "this build reads run forms 0 to 4 and writes forms 2 and 3"
+        "this build reads versions 0 to 5 and writes 2 and 3"
     );
     assert_eq!(
         [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd].map(AttachShape::run_form),

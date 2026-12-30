@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use super::super::super::boot_mark::MARK;
 use super::super::super::drive::Drive;
-use super::super::super::spdk::{EBS_MODEL, IN_USE, MAPPINGS, NOTICES, REFUSALS, Started};
+use super::super::super::spdk::{
+    EBS_MODEL, IN_USE, MAPPINGS, NOTICES, REFUSALS, Started, UNSTOPPED,
+};
 use super::*;
 use crate::process::Interrupt;
 use crate::restart::{Start, case_id, started_again};
@@ -124,7 +126,8 @@ else
 fi
 "##;
 
-const PLUGIN: &str = "an engine of SPDK v25.05.1 git sha1 44b23be";
+const PLUGIN: &str = "an engine of SPDK v25.05.1 git sha1 44b23be: [%s, %u] kept: CC.EN or CSTS.RDY \
+                      reads set behind a failed initialization";
 
 fn seated(label: &str) -> Cell {
     let cell = Cell::new(label);
@@ -237,11 +240,15 @@ fn state_dirs(cell: &Cell) -> usize {
 }
 
 fn volume(serial: &str) -> String {
-    format!("vol-{}", &sha256::hex(serial.as_bytes())[..15])
+    format!("vol-{}", &sha256::hex(serial.as_bytes())[..16])
 }
 
 #[test]
 fn a_drive_is_named_as_no_range_of_a_split_drive_whatever_its_serial_s_digest() {
+    let most = crate::storage::AttachShape::NVME_OWNERS;
+    let stated = format!("pub(crate) const NVME_OWNERS: u8 = {most};");
+    let shape = source("kestrike/src/storage/device/shape.rs");
+    assert!(shape.contains(&stated), "{stated}");
     for (serial, digest) in [
         ("SERIAL2", "6f251da0476a8e642"),
         ("SERIAL23", "8717f4c9b17736131"),
@@ -261,6 +268,29 @@ fn a_drive_is_named_as_no_range_of_a_split_drive_whatever_its_serial_s_digest() 
         assert_eq!(binder_names::Split::of(named), None, "{named}");
         assert!(ranged.starts_with(named), "{named} is of another serial");
     }
+}
+
+#[test]
+fn the_name_made_for_a_local_drive_is_no_range_of_a_split_drive() {
+    let range = |name: &str| match name.as_bytes() {
+        [.., count @ b'2'..=b'4', index @ b'0'..=b'3'] => name.len() == 21 && index < count,
+        _ => false,
+    };
+    let digest = sha256::hex(b"SERIAL23");
+    assert_eq!(&digest[..17], "8717f4c9b17736131");
+    assert!(range(&format!("vol-{}", &digest[..17])));
+    let cell = seated("measure-raw-named");
+    cell.fact(0, "device/serial", "SERIAL23\n");
+    cell.write("sys/class/nvme/nvme0/serial", "SERIAL23\n");
+    let drive = cell.drive(0).replace("SERIAL0", "SERIAL23");
+    let line = format!("{drive} {COMMON} {POINT}");
+    ran(&cell, Word::Point, "spdk", &line).expect("the point is taken");
+    let binds = lines(&cell, "binds");
+    let words: Vec<&str> = binds[0].split(' ').collect();
+    let named = words.iter().position(|word| *word == "--volume");
+    let name = words[named.expect("a volume") + 1];
+    assert_eq!(name, "vol-8717f4c9b1773613");
+    assert!(!range(name), "{name}");
 }
 
 #[test]
@@ -320,6 +350,24 @@ fn a_point_on_two_drives_binds_each_in_a_directory_and_under_a_name_of_its_own()
     let inherited = cell.at("inherited");
     assert!(!inherited.exists(), "a bind or a release inherited a drive");
     assert_eq!(state_dirs(&cell), 0);
+}
+
+#[test]
+fn drives_through_spdk_that_counted_for_unlike_times_give_no_joint_rate() {
+    for (late, joint) in [(1_000, true), (2_000, false)] {
+        let cell = seated("measure-raw-apart-spdk");
+        cell.write("spdk-behavior", &format!("late=([1]={late})\n"));
+        let line = format!("{} {} {COMMON} {POINT}", cell.drive(0), cell.drive(1));
+        let ran = ran(&cell, Word::Point, "spdk", &line);
+        assert_eq!(ran.is_ok(), joint, "{late}: {ran:?}");
+        if let Err(why) = ran {
+            let cause =
+                "one drive counted 10000 ms and another 12000, so no rate is of them together";
+            assert!(why.contains(cause), "{why}");
+        }
+        let last = lines(&cell, "order").pop();
+        assert_eq!(last.as_deref(), Some("bind release"), "{late}");
+    }
 }
 
 #[test]
@@ -432,9 +480,27 @@ fn a_binder_s_refusal_is_told_from_a_binder_that_gives_no_answer() {
             1,
             false,
         ),
+        (
+            "owner lock: kept the staging entry \"mappings.tmp\" in /run/state: bytes its record's \
+             proof refuses; see RB-bind-volume step 3\nkestrike-bind: identity: in-use device=drive0",
+            1,
+            false,
+        ),
+        (
+            "owner lock: kept the staging entry \"mappings.tmp\" in /run/state: bytes its record's \
+             proof refuses; see RB-bind-volume step 3\nkestrike-bind: identity: namespaces count=2",
+            1,
+            true,
+        ),
+        (
+            "identity: kind-model kind=nvme model=\"unreadable; x\"",
+            1,
+            true,
+        ),
     ] {
         let cell = seated("measure-raw-refuses");
-        let behavior = format!("echo 'kestrike-bind: {said}' >&2; exit {status}\n");
+        let quoted = said.replace('\'', "'\\''");
+        let behavior = format!("echo 'kestrike-bind: {quoted}' >&2; exit {status}\n");
         cell.write("binder-behavior", &behavior);
         let line = format!("{} {COMMON} {POINT}", cell.drive(0));
         let mut asked = asked(&cell, Word::Point, "spdk", &line);
@@ -473,6 +539,32 @@ fn a_point_of_more_queues_than_the_drive_grants_is_refused_ahead_of_any_act() {
         let cause = "takes 2 I/O queues of a drive, and one grants 1";
         assert!(refusal.contains(cause), "{drives} drives: {refusal}");
         assert!(lines(&cell, "order").is_empty() && state_dirs(&cell) == 0);
+    }
+}
+
+#[test]
+fn queues_of_two_entries_serve_a_point_and_refuse_a_sweep_ahead_of_any_act() {
+    let cell = seated("measure-raw-entries");
+    cell.fact(0, "device/sqsize", "1\n");
+    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+    ran(&cell, Word::Point, "spdk", &line).expect("the point is taken");
+    let order = ["bind wc-manifest", "fio spdk", "bind release"];
+    assert_eq!(lines(&cell, "order"), order);
+    let entries = of(&cell.record(), "drives.0.queue_entries").clone();
+    assert_eq!(entries, Value::Integer(2));
+    for road in ["spdk", "both"] {
+        let cell = seated("measure-raw-entries-sweep");
+        cell.fact(0, "device/sqsize", "1\n");
+        let line = format!("{} --condition fresh {COMMON}", cell.drive(0));
+        let refusal = ran(&cell, Word::Sweep, road, &line).expect_err("a depth limit of 1");
+        let cause = "has queues of 2 entries, and a climb through SPDK takes a depth of 2 or more \
+                     within three quarters of them";
+        assert!(refusal.contains(cause), "{road}: {refusal}");
+        assert!(
+            lines(&cell, "order").is_empty() && state_dirs(&cell) == 0,
+            "{road}"
+        );
+        assert!(!cell.at("record").exists(), "{road}");
     }
 }
 
@@ -793,6 +885,18 @@ fn each_drive_that_came_back_has_its_new_queue_map_and_each_other_has_none() {
 }
 
 #[test]
+fn a_drive_that_comes_back_with_another_count_of_queues_is_refused_as_changed() {
+    let cell = seated("measure-raw-requeued");
+    let fewer = "returning='echo 5 > \"$dir/bound$minor/device/queue_count\"'\n";
+    cell.write("binder-behavior", fewer);
+    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+    let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("four I/O queues for eight");
+    let cause = "came back changed: 8 I/O queues then, 4 now";
+    assert!(refusal.contains(cause), "{refusal}");
+    assert_eq!(*of(&cell.record(), "drives.0.spdk.stands"), text("unheld"));
+}
+
+#[test]
 fn a_returned_drive_that_does_not_read_or_stays_locked_is_refused_by_that_cause() {
     let silent = "returning='echo > \"$dir/bound$minor/device/serial\"'\n";
     let locked = "returning='touch \"$dir/held\"\n\
@@ -840,10 +944,11 @@ fn a_drive_that_was_let_go_gives_no_name_until_it_is_held_again() {
     let mut drive = Drive::marked(&cell.host, &path, "SERIAL0", end).expect("the drive");
     let names = |drive: &Drive| fs::canonicalize(drive.word()?).map_err(|error| error.to_string());
     assert_eq!(names(&drive), Ok(cell.at("drive0")));
+    let first = drive.controller().expect("the controller");
     drive.let_go();
     let let_go = format!("the command let go of {path:?}");
     assert_eq!(drive.word(), Err(let_go));
-    let back = drive.retake(&cell.host, "0000:31:00.0", end.0);
+    let back = drive.retake(&cell.host, &first, end.0);
     back.expect("the drive stands among devices with no address");
     assert_eq!(names(&drive), Ok(cell.at("dev/drive0")));
 }
@@ -1457,6 +1562,7 @@ fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
         row("Failed to read the CC register", 0),
         row("Failed to read the CSTS register", 0),
         row("is still attached at shutdown", 1),
+        row("kept: CC.EN or CSTS.RDY reads set", 0),
         (
             filled.to_owned(),
             ended(0),
@@ -1580,7 +1686,8 @@ fn a_plugin_of_another_spdk_than_the_pinned_one_is_refused_ahead_of_any_act() {
     let pinned = install
         .lines()
         .find_map(|line| line.strip_prefix("SPDK_COMMIT="));
-    let stated = PLUGIN.rsplit(' ').next().expect("a commit");
+    let stated = "44b23be";
+    assert!(PLUGIN.contains(&format!("git sha1 {stated}:")));
     assert!(pinned.expect("the pin").starts_with(stated));
     let cell = seated("measure-raw-other-plugin");
     cell.write("plugin.so", "an engine of SPDK v25.09 git sha1 0123abc");
@@ -1589,6 +1696,25 @@ fn a_plugin_of_another_spdk_than_the_pinned_one_is_refused_ahead_of_any_act() {
     let held = "it holds no text \"SPDK v25.05.1 git sha1 44b23be\"";
     assert!(refusal.ends_with(held), "{refusal}");
     assert!(lines(&cell, "order").is_empty() && state_dirs(&cell) == 0);
+}
+
+#[test]
+fn a_plugin_built_without_the_repository_s_patches_is_refused_ahead_of_any_act() {
+    let version = "an engine of SPDK v25.05.1 git sha1 44b23be";
+    let line = "[%s, %u] kept: CC.EN or CSTS.RDY reads set behind a failed initialization";
+    let cell = seated("measure-raw-unpatched-plugin");
+    cell.write("plugin.so", version);
+    let point = format!("{} --condition fresh {COMMON} {POINT}", cell.drive(0));
+    let refusal = ran(&cell, Word::Point, "spdk", &point).expect_err("an unpatched plugin");
+    let held = "it holds no text \"kept: CC.EN or CSTS.RDY reads set\", so it was built without \
+                the repository's patches of SPDK";
+    assert!(refusal.ends_with(held), "{refusal}");
+    assert!(lines(&cell, "order").is_empty() && state_dirs(&cell) == 0);
+    assert!(!cell.at("record").exists());
+    cell.write("plugin.so", &format!("{version}\n{line}\n"));
+    ran(&cell, Word::Point, "spdk", &point).expect("a plugin with both texts is taken");
+    let last = lines(&cell, "order").pop();
+    assert_eq!(last.as_deref(), Some("bind release"));
 }
 
 #[test]
@@ -2608,12 +2734,45 @@ fn short_memory_ends_a_climb_as_unsettled_with_both_counts() {
     }
 }
 
+/// `preconditioned` takes two passes: at the sweep's start and ahead of the kernel's climbs of each
+/// of the two loads that write, six in all.
+#[test]
+fn a_load_whose_first_rung_lacks_pages_is_not_conditioned_for_its_climbs_through_spdk() {
+    let cell = seated("measure-raw-memory-load");
+    let short = "echo 100 > \"$dir/sys/kernel/mm/hugepages/hugepages-2048kB/free_hugepages\"\n";
+    cell.write("spdk-behavior", short);
+    let line = format!("{} --condition preconditioned {COMMON}", cell.drive(0));
+    let refusal = ran(&cell, Word::Sweep, "both", &line).expect_err("the pages run short");
+    let open = "loads and sizes hold no ceiling on both roads";
+    assert!(refusal.ends_with(open), "{refusal}");
+    let order = lines(&cell, "order");
+    let count = |act: &str| order.iter().filter(|line| *line == act).count();
+    assert_eq!(count("fio pass"), 6, "{order:?}");
+    assert_eq!(count("bind wc-manifest"), 1, "{order:?}");
+    let record = cell.record();
+    let climbs = items(of(&record, "climbs")).iter();
+    let writes = climbs.filter(|climb| *of(climb, "load") != text("random-read"));
+    let writes: Vec<_> = writes
+        .filter(|climb| *of(climb, "road") == text("spdk"))
+        .collect();
+    assert_eq!(writes.len(), 18);
+    for climb in writes {
+        assert_eq!(*of(climb, "bound"), text("unsettled"));
+        assert_eq!(*of(climb, "ran_out"), text("memory"));
+        assert_eq!(*of(climb, "pages.needed"), Value::Integer(257));
+        assert_eq!(*of(climb, "pages.free"), Value::Integer(93));
+        assert!(items(of(climb, "rungs")).is_empty());
+    }
+}
+
 #[test]
 fn a_queue_s_depth_ends_within_three_quarters_and_the_climb_at_the_drive_s_queues() {
     for (sqsize, count, depth) in [
         ("127", "49", 64),
         ("95", "49", 64),
         ("63", "3", 32),
+        ("127", "7", 64),
+        ("2", "49", 2),
         ("1023", "49", 128),
     ] {
         let cell = seated("measure-raw-depth");
@@ -2651,6 +2810,7 @@ fn a_queue_s_depth_ends_within_three_quarters_and_the_climb_at_the_drive_s_queue
         });
         let (queues, ran_out) = match count {
             "3" => (2, "queues and depth"),
+            "7" => (4, "queues and depth"),
             _ => (4, "processors and depth"),
         };
         assert_eq!((most, wide), (depth, queues), "{sqsize}");
@@ -2857,6 +3017,7 @@ fn a_road_is_compared_by_the_rung_that_held_and_not_by_a_burst() {
         bytes_per_s,
         payload_bytes_per_s: None,
         ran_ms: 10_000,
+        rates_over_ms: 10_000,
         p99_ns: Some(p99_ns),
         queue_ids: Vec::new(),
         rates: String::new(),
@@ -2910,9 +3071,6 @@ fn source(name: &str) -> String {
     fs::read_to_string(crates.join(name)).expect(name)
 }
 
-/// When a named-volume release finds `mappings` missing, the error line includes the underlying
-/// I/O error text. The guide therefore specifies the prefix and `NotFound`, and uses `DIR` for the
-/// state directory in the cause line.
 #[test]
 fn the_guide_s_lines_of_a_named_release_with_no_bind_stand_in_the_binder_s_sources() {
     let binder = source("kestrike/src/bind/binder.rs");
@@ -2976,6 +3134,18 @@ fn the_words_that_this_road_takes_of_kestrike_bind_stand_in_the_binder_s_sources
         &format!("pub const BOOT_MARK_NAME: &str = {MARK:?};"),
     );
     holds(&mark, "held == boot.as_bytes(),");
+    holds(
+        &mappings,
+        "pub const KEPT_ACT: &str = \"see RB-bind-volume step 3\";",
+    );
+    holds(
+        &mappings,
+        "write!(f, \"kept the staging entry {name:?} in {directory}: {cause}\")?;",
+    );
+    let patch = source("spdk-sys/native/patches/0007-nvme-keep-what-a-controller-holds.patch");
+    let kept = UNSTOPPED[6];
+    assert_eq!(kept, "kept: CC.EN or CSTS.RDY reads set");
+    holds(&patch, &format!("NVME_CTRLR_ERRLOG(ctrlr, \"{kept} "));
     let [in_use, open_file] = IN_USE;
     assert_eq!(open_file, "Identity(OpenFile(");
     holds(

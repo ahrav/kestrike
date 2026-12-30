@@ -14,3 +14,4 @@ pub(super) use command::run;
 #[cfg(test)]
 pub(in crate::tools) use command::tests as made;
 pub(in crate::tools) use command::{divided, offered};
+pub(in crate::tools) use spdk::local_volume;

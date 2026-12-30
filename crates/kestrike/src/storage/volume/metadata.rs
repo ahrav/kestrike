@@ -1,10 +1,10 @@
-//! The volume's metadata command owner and the attach bootstrap it drives: pass the attach gate (the `fence` module), which admits the driver's medium commands, then probe both root slots, then either refuse, wait for an explicit format, or write a RESET root to each slot in the slot rule's order, and only then admit payload writes, or, under a warm source the attach carried, refuse a root pair of another format (FOREIGN-FORMAT in `recovery::root`) or a whole root of another version beside an unreadable slot (ROOT-GATE), and otherwise read the named slot and its suffix blocks through the metadata cells, install the load and commit readiness with no prefix write (the `warm` module); once open, the owner submits the suffix block write the `checkpoint` module stages in the journal cell and the checkpoint-unit command it stages in the unit cell, the journal cell first.
+//! The volume's metadata command owner and the attach bootstrap it drives: pass the attach gate (the `fence` module), which admits the driver's medium commands, then probe both root slots, then either refuse, wait for an explicit format, or write a RESET root to each slot in the slot rule's order, and only then admit payload writes, or, under a warm source the attach carried, refuse a root pair of another format (FOREIGN-FORMAT in `recovery::root`) or a whole root of another version beside an unreadable slot (ROOT-GATE), and otherwise read the named slot and its suffix blocks through the metadata cells, install the load and commit readiness with no prefix write (the `warm` module); once open, the owner submits the suffix block write the `checkpoint` module stages in the journal cell and the checkpoint-unit commands it stages in the unit cells, the journal cell first.
 //!
 //! Invariants owned by this module:
 //!
 //! - ONE-WRITER: the owner thread submits every metadata command in the tick's metadata step, once the tick applied every terminal it took; applying a terminal records its outcome and submits nothing.
 //! - The owner holds the root and journal cells and the read cells starting at [`READS`], counted by [`cells`]. Each cell holds at most one staged or outstanding command. Attach reserves `metadata_commands` table slots for metadata. A fill write can take an unclaimed reserved slot and holds it until its terminal. Warm slot reads bypass the capacity checks. All other commands stay staged while `write_held + outstanding >= write_commands + share`, and all but a checkpoint-unit command while `outstanding - units >= share`, where `units` counts outstanding checkpoint-unit commands. For cold bootstrap survey reads with `write_held == 0`, `share` equals `metadata_commands + read_free`; all other limited commands use `metadata_commands`.
-//! - UNIT-BESIDE-JOURNAL: On an open volume, [`JOURNAL`] and [`UNIT`] allow a suffix block write and a checkpoint-unit command to be outstanding together. While the other cells claim every reserved slot, WRITE-ROOM takes the checkpoint-unit command's slot from the write share, from staging through its terminal.
+//! - UNIT-BESIDE-JOURNAL: On an open volume, [`JOURNAL`] and [`UNITS`] allow a suffix block write and up to two checkpoint-unit commands to be outstanding together, the second under `Metadata::paired` alone. While the other cells claim every reserved slot, WRITE-ROOM takes each checkpoint-unit command's slot from the write share, from staging through its terminal. At most one of the two is a read-back, since `Copies::unit_bytes` holds one read-back's bytes until the pass takes them.
 //! - On `ebs` (`ReadShare::Lent`), `write_held` includes writes in lent read slots (WRITE-ROOM, the `write` module). Each metadata step submits at most `submit_burst` commands, root and journal cells first, subject to authority, the outstanding-command limit, the recovery I/O share, the table and the device queue. The bootstrap probes, clears and RESETs through the root cell. A cold bootstrap's survey reads take any free cell, subject to SURVEY-DEPTH. After its probes, a warm bootstrap's reads take any free cell, subject to WARM-DEPTH.
 //! - SURVEY-DEPTH: a cold bootstrap holds at most [`survey_reads`] survey reads staged or outstanding, one for each free place of the read share (`read_free`) and each of the `metadata_commands`, within the maintenance pool's configured buffers and the cells. Each survey read holds a cell and a maintenance buffer until its terminal. `surveyed` leaves `Phase::Survey` only once `next == end` and no cell holds a survey read, so the second survey, the clear and the first root write follow the terminal of the last survey read (CLEAR-BEFORE-RESET).
 //! - WARM-DEPTH: while `metadata.reading` holds the warm read, `metadata_step` stages only the reader's `Target::Slot` reads (slot and suffix reads). `submit` admits these reads independently of the `metadata_commands` test and the write-room sum. For every other metadata command, both tests count outstanding warm reads. `Loading` blocks data-read leases, fill reservations and payload writes (READ-READY and ALLOCATION-READY in the `warm` module). The table reserves `report_commands` slots for reservation commands, so table capacity and the reader's [`READ_DEPTH`] cap outstanding warm reads at `min(READ_DEPTH, depth - report_commands)`. A busy refusal leaves the read staged and refunds its recovery I/O charge. Each outstanding read holds a cell, a maintenance buffer and its window's helper charge until its terminal. Each submit charges the read's bytes to the recovery I/O share when `IoShare::charges_load` returns `true`. The share drains with time, so it spaces the submits it charges and bounds the bytes submitted in a window; the other bounds set the count of outstanding reads. On `ebs` (`ReadShare::Lent`), `write_room` lends read slots only once every warm read's cell is free.
@@ -51,8 +51,8 @@ pub(super) const ROOT: usize = 0;
 pub(super) const JOURNAL: usize = 1;
 /// The first read cell; a warm bootstrap's reads take any free cell.
 pub(super) const READS: usize = 2;
-/// The unit cell: on an open volume the first read cell holds one checkpoint-unit command at a time.
-pub(super) const UNIT: usize = READS;
+/// The unit cells: on an open volume the first two read cells hold the checkpoint-unit commands, one at a time, or two while `Metadata::paired` is set.
+pub(super) const UNITS: [usize; 2] = [READS, READS + 1];
 
 /// The bootstrap assumes this 30-second working bound. The longest wait of a healthy bootstrap command in twenty runs on one device was 0.669 ms on an instance's NVMe disk and 381.024 ms on an `st1` volume; no other device type is measured.
 pub(super) const BOOTSTRAP_COMMAND_BOUND_US: u64 = 30_000_000;
@@ -135,7 +135,9 @@ enum Deadline {
 pub(super) fn cells(metadata_commands: u32, survey: u32, warm_buffers: Option<u32>) -> usize {
     let reads = (metadata_commands as usize).saturating_sub(1).max(1);
     let warm = warm_buffers.map_or(0, |count| (count as usize).min(READ_DEPTH));
-    (READS + reads.max(warm)).max(survey as usize)
+    (READS + reads.max(warm))
+        .max(survey as usize)
+        .max(UNITS[1] + 1)
 }
 
 /// SURVEY-DEPTH: a cold bootstrap holds at most this many survey reads staged or outstanding, one for each free read place and each metadata place, within the maintenance pool's `buffers`.
@@ -143,11 +145,67 @@ pub(super) fn survey_reads(read_free: u32, metadata_commands: u32, buffers: u32)
     read_free.saturating_add(metadata_commands).min(buffers)
 }
 
+pub(super) struct Cells<'a> {
+    cells: Box<[Option<Command<'a>>]>,
+    /// `claimed` counts metadata cells that hold a slot from staging until their command ends.
+    claimed: u32,
+}
+
+impl<'a> Cells<'a> {
+    fn new(cells: usize) -> Self {
+        Self {
+            cells: (0..cells).map(|_| None).collect(),
+            claimed: 0,
+        }
+    }
+
+    #[inline]
+    pub(super) fn claimed(&self) -> u32 {
+        debug_assert_eq!(self.claimed as usize, self.iter().flatten().count());
+        self.claimed
+    }
+
+    pub(super) fn put(&mut self, cell: usize, command: Command<'a>) {
+        let before = self.cells[cell].replace(command);
+        self.claimed += u32::from(before.is_none());
+    }
+
+    pub(super) fn take_if(
+        &mut self,
+        cell: usize,
+        ends: impl FnOnce(&Command<'a>) -> bool,
+    ) -> Option<Command<'a>> {
+        let taken = (self.cells.get_mut(cell)?).take_if(|command| ends(command));
+        self.claimed -= u32::from(taken.is_some());
+        taken
+    }
+
+    fn clear(&mut self, cell: usize) {
+        self.take_if(cell, |_| true);
+    }
+
+    pub(super) fn command_mut(&mut self, cell: usize) -> Option<&mut Command<'a>> {
+        self.cells[cell].as_mut()
+    }
+
+    fn commands_mut(&mut self) -> impl Iterator<Item = &mut Command<'a>> {
+        self.cells.iter_mut().flatten()
+    }
+}
+
+impl<'a> std::ops::Deref for Cells<'a> {
+    type Target = [Option<Command<'a>>];
+
+    fn deref(&self) -> &Self::Target {
+        &self.cells
+    }
+}
+
 /// The metadata owner's state; see the module documentation.
 pub(super) struct Metadata<'a> {
     pub(super) area: Area,
     pub(super) retries: u32,
-    pub(super) commands: Box<[Option<Command<'a>>]>,
+    pub(super) commands: Cells<'a>,
     /// The count of cells that hold a staged command, one whose buffer waits for its submit. [`stage`](Self::stage)
     /// and each site that stages a command in place, takes or returns a command's buffer, or drops a staged command
     /// adjust it, and `metadata_ready` reads from it whether a command waits; a debug build checks it against the cells.
@@ -180,6 +238,7 @@ pub(super) struct Metadata<'a> {
     pub(super) warm_layout: Option<crate::failover::records::Layout>,
     /// A warm bootstrap's state from its stage on.
     pub(super) warm: Option<Box<super::warm::Warm>>,
+    pub(super) places: Option<std::sync::Arc<super::super::tail_page::ReadPlaces>>,
     /// The finished load and coverage a test assumes for a warm bootstrap, staged at the root gate's pass.
     #[cfg(test)]
     pub(super) assumed: Option<Box<Assumed>>,
@@ -196,13 +255,15 @@ pub(super) struct Metadata<'a> {
     pub(super) attempts: u64,
     /// The gate that admits medium commands, held from the gate on.
     pub(super) fenced: Option<Fenced>,
-    /// The last checkpoint-unit command's result, until the capture takes it.
-    pub(super) unit: Option<super::checkpoint::UnitDone>,
+    /// `unit[n]` holds the result of the command of the cell `UNITS[n]` until the capture takes it.
+    pub(super) unit: [Option<super::checkpoint::UnitDone>; UNITS.len()],
+    /// The pass may keep two unit commands out (UNIT-BESIDE-JOURNAL).
+    pub(super) paired: bool,
     /// `copies` holds the bytes of the last checkpoint-unit read-back, the root area's copy and its read marks. `Metadata::new` allocates it at attach.
     pub(super) copies: Box<Copies>,
-    /// `submit` raises this flag before the driver call of a checkpoint-unit command and lowers it after, so an
-    /// unwound call leaves it raised.
-    pub(super) unit_unwound: bool,
+    /// `submit` names the cell of a checkpoint-unit command here before its driver call and clears it after, so an
+    /// unwound call leaves its cell named.
+    pub(super) unit_unwound: Option<usize>,
     pub(super) unit_owed: bool,
     /// `delta` holds the last suffix block write's LSN and whether its terminal was `Written`, which persists the
     /// block. The `Target::Delta(lsn)` refusal branch records `Some((lsn, false))` and leaves the block queued for
@@ -229,14 +290,12 @@ enum Again {
     Lost,
 }
 
-pub(super) fn priced(price: Option<(u64, u64)>, bytes: u64) -> u64 {
-    match price {
-        Some((fast, paced)) if fast < paced => {
-            let charged = (u128::from(bytes) * u128::from(fast)).div_ceil(u128::from(paced));
-            u64::try_from(charged).unwrap_or(bytes)
-        }
-        _ => bytes,
-    }
+/// JOURNAL-ROOM: the room a checkpoint-unit command charged `bytes` asks of `share` where the journal's next command
+/// carries up to `blocks` blocks (`AttachShape::unit_beside`): both, so the share holds that command behind the charge. It
+/// is at most what an empty share holds, so a pass on a small share still ends.
+pub(super) fn unit_room(blocks: u64, share: &super::super::recovery::IoShare, bytes: u64) -> u64 {
+    let room = bytes.saturating_add(blocks * UNIT_BYTES);
+    room.min(share.bulk_room()).max(bytes)
 }
 
 /// Boxing `Copies` lets its fields grow while preserving the size of `Metadata` and the offsets of its other fields.
@@ -616,7 +675,7 @@ impl<'a> Metadata<'a> {
         Self {
             area,
             retries,
-            commands: (0..cells).map(|_| None).collect(),
+            commands: Cells::new(cells),
             staged: 0,
             phase: Phase::Gate {
                 step: GateStep::Register,
@@ -640,6 +699,7 @@ impl<'a> Metadata<'a> {
             reading: None,
             warm_layout: None,
             warm: None,
+            places: None,
             #[cfg(test)]
             assumed: None,
             #[cfg(test)]
@@ -650,7 +710,8 @@ impl<'a> Metadata<'a> {
             retired: None,
             attempts: 0,
             fenced: None,
-            unit: None,
+            unit: [None, None],
+            paired: false,
             copies: Box::new(Copies {
                 unit_bytes: vec![0; unit_copy].into_boxed_slice(),
                 root_area: (root_area > 0).then(|| vec![0; root_area].into_boxed_slice()),
@@ -661,7 +722,7 @@ impl<'a> Metadata<'a> {
                 zeroed: false,
                 again: false,
             }),
-            unit_unwound: false,
+            unit_unwound: None,
             unit_owed: false,
             delta: None,
             delta_shut: false,
@@ -673,7 +734,7 @@ impl<'a> Metadata<'a> {
     /// Puts `command`, staged with its buffer, into the empty cell `cell` and counts it in `staged`.
     pub(super) fn stage(&mut self, cell: usize, command: Command<'a>) {
         debug_assert!(self.commands[cell].is_none() && command.buffer.is_some());
-        self.commands[cell] = Some(command);
+        self.commands.put(cell, command);
         self.staged += 1;
     }
 
@@ -696,11 +757,18 @@ impl<'a> Metadata<'a> {
         matches!(self.phase, Phase::Open)
     }
 
-    /// The slots the unit cell claims: one while it holds a checkpoint-unit command, staged or outstanding
+    /// The slots the unit cells claim: one for each checkpoint-unit command they hold, staged or outstanding
     /// (UNIT-BESIDE-JOURNAL).
     pub(super) fn unit_claim(&self) -> u32 {
-        let unit = |command: &Command<'_>| unit_failed(command.target).is_some();
-        u32::from(self.commands[UNIT].as_ref().is_some_and(unit))
+        self.unit_commands().count() as u32
+    }
+
+    pub(super) fn unit_commands(&self) -> impl Iterator<Item = &Command<'a>> {
+        let unit = |command: &&Command<'_>| unit_failed(command.target).is_some();
+        self.commands[UNITS[0]..=UNITS[1]]
+            .iter()
+            .flatten()
+            .filter(unit)
     }
 
     /// Whether the bootstrap may still open: it has neither opened nor ended.
@@ -993,7 +1061,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
     }
 
-    /// Before the gate, the tick's metadata step either submits the gate's next reservation command or passes a restart's fencing-boundary value. From the gate onward, the step stages the bootstrap's next command. `stage_delta` stages the journal cell's suffix block write, and the unit cell holds the checkpoint-unit command `stage_unit` staged. The step offers staged cells to `submit` in cell order, root and journal first. Each call submits at most `quota` commands and returns the commands it submitted.
+    /// Before the gate, the tick's metadata step either submits the gate's next reservation command or passes a restart's fencing-boundary value. From the gate onward, the step stages the bootstrap's next command. `stage_delta` stages the journal cell's suffix block write, and the unit cells hold the checkpoint-unit commands `stage_unit` staged. The step offers staged cells to `submit` in cell order, root and journal first. Each call submits at most `quota` commands and returns the commands it submitted.
     /// A submit refused `DeviceLost` or `DeviceGone` loses the volume.
     /// A gate whose serving machine lost authority ends `Unfenced(AuthorityLost)`; a gate whose `Register` or `Acquire` is overdue ends `Unfenced(CommandFailed(step))`.
     /// An outstanding bootstrap metadata command expires when, in a tick whose `pick_drained` holds, the deadline check's monotonic clock sample exceeds its stamp by more than [`BOOTSTRAP_COMMAND_BOUND_US`]. On expiry, `metadata_step` polls the table once more and withholds readiness and stops the bootstrap only where that pick ran with room, returned no completion and its driver stated its queue empty; a terminal that pick takes waits in `scratch` for the first later tick or terminals call of the owner with output room. A check in a tick whose `pick_drained` holds, whose sample stands at or above `sample_floor` and that finds no expiry, gives that sample to each outstanding command that has no stamp, so a command's count starts at the first such check behind its accepted submit.
@@ -1033,7 +1101,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 return 0;
             }
             Deadline::Unstamped(sample) => {
-                for command in self.metadata.commands.iter_mut().flatten() {
+                for command in self.metadata.commands.commands_mut() {
                     if command.outstanding() && command.stamp.value().is_none() {
                         command.stamp = Sample::of(Some(sample));
                     }
@@ -1198,7 +1266,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     units + u32::from(unit),
                 )
             });
-        let Some(command) = metadata.commands[cell].as_mut() else {
+        let Some(command) = metadata.commands.command_mut(cell) else {
             return 0;
         };
         // RETRY-FIRST: a pending journal retry takes priority over a staged checkpoint-unit command.
@@ -1238,7 +1306,22 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Target::Probe { charged, .. } => charged,
             Target::Root | Target::Clear | Target::Survey | Target::Delta(_) => false,
         }
-        .then(|| priced(price, u64::from(command.recorded.range.byte_len())));
+        .then(|| {
+            super::super::recovery::priced(price, u64::from(command.recorded.range.byte_len()))
+        });
+        let facts = self.table.attach_facts();
+        let blocks = facts.map_or(0, |facts| {
+            super::super::device::AttachShape::unit_beside(facts.kind, self.journal_run)
+        });
+        if let Some(bytes) = charged.filter(|_| unit) {
+            let room = unit_room(blocks, &self.recovery_io, bytes);
+            if !self
+                .recovery_io
+                .holds(self.recovery.now(), room, IoClass::Bulk)
+            {
+                return 0;
+            }
+        }
         // When `recovery_io.admit` denies admission, `Volume::submit` returns 0 and leaves the command staged with its buffer.
         if let Some(bytes) = charged
             && !(self.recovery_io).admit(self.recovery.now(), bytes, IoClass::Bulk)
@@ -1252,8 +1335,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let range = command.recorded.range;
         #[cfg(test)]
         let block = command.recorded.block;
-        metadata.unit_unwound =
-            matches!(target, Target::UnitWrite { .. } | Target::UnitRead { .. });
+        metadata.unit_unwound = unit.then_some(cell);
         let reads = matches!(
             target,
             Target::Probe { .. } | Target::Survey | Target::Slot | Target::UnitRead { .. }
@@ -1263,7 +1345,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         } else {
             self.table.submit_write(buffer, range)
         };
-        metadata.unit_unwound = false;
+        metadata.unit_unwound = None;
         match result {
             Ok(token) => {
                 map_token(&mut self.tokens, token, Owner::Metadata(cell as u32));
@@ -1290,12 +1372,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     metadata.staged += 1;
                     return 0;
                 }
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 drop(buffer);
                 let failed = unit_failed(target);
                 let unit_command = failed.is_some();
                 if unit_command {
-                    metadata.unit = failed;
+                    metadata.unit[cell - UNITS[0]] = failed;
                 }
                 if lost(refusal) {
                     self.lost = true;
@@ -1598,15 +1680,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let cold = !warm || self.metadata.cold_reads;
         let held = warm && self.authority.label != Labeled::Shared;
         let pending = self.format_pending();
-        if let Some(command) = (self.metadata.commands.get_mut(cell as usize))
-            .and_then(|cell| cell.take_if(|command| unit_failed(command.target).is_some()))
-        {
-            self.apply_unit(command.target, terminal);
+        if let Some(command) = (self.metadata.commands).take_if(cell as usize, |command| {
+            unit_failed(command.target).is_some()
+        }) {
+            self.apply_unit(cell as usize - UNITS[0], command.target, terminal);
             return;
         }
         let metadata = &mut self.metadata;
         let cell = cell as usize;
-        let Some(command) = metadata.commands[cell].as_mut() else {
+        let Some(command) = metadata.commands.command_mut(cell) else {
             return;
         };
         let (target, recorded) = (command.target, command.recorded);
@@ -1656,7 +1738,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     | Terminal::Read { .. }
                     | Terminal::Reservation { .. } => Again::Lost,
                 };
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 drop(ended);
                 metadata.delta = Some((lsn, again == Again::Persisted));
                 metadata.delta_shut |= matches!(again, Again::Shut | Again::Unsent | Again::Lost);
@@ -1675,7 +1757,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     turn,
                 ) =>
             {
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 drop(done);
                 self.unprobed(slot);
             }
@@ -1690,7 +1772,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     found |= look::matched(block, bytes);
                     last = block;
                 }
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 drop(done);
                 match found {
                     true => self.looked(Looked::Signature),
@@ -1698,7 +1780,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
             }
             (Terminal::Read { done, .. }, Target::Probe { .. }) if metadata.confirming => {
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 drop(done);
                 self.confirmed();
             }
@@ -1710,7 +1792,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     metadata
                         .copies
                         .read(recorded.block, Slot::B, self.crc.checksum(block));
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 self.read_again(agrees);
             }
             (Terminal::Read { done, .. }, Target::Probe { slot, .. }) => {
@@ -1722,7 +1804,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 let block = &done.bytes()[..metadata.area.layout().unit as usize];
                 if !(metadata.copies).read(recorded.block, slot, self.crc.checksum(block)) {
-                    metadata.commands[cell] = None;
+                    metadata.commands.clear(cell);
                     return self.unprobed(slot);
                 }
                 if recorded.block == slot.block() && metadata.patterned.is_none() {
@@ -1773,7 +1855,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     let unit = wide.unit().map_or(0, u64::from);
                     metadata.wide_a = Some(unit / u64::from(metadata.area.layout().unit));
                 }
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 if recorded.block == slot.block() && matches!(step, Probe::Decoded(Ok(_))) {
                     metadata.copies.settle(recorded.block);
                 }
@@ -1786,13 +1868,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
             }
             (Terminal::Read { done, .. }, Target::Slot) => {
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 let len = recorded.range.byte_len() as usize;
                 let end = super::warm::SlotEnd::Read(&done.bytes()[..len]);
                 self.slot_read(recorded.range, end);
             }
             (ended, Target::Slot) => {
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 let unreadable = matches!(
                     &ended,
                     Terminal::Failed { failure: Failure::Device, status, .. }
@@ -1818,7 +1900,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.slot_read(recorded.range, end);
             }
             (written @ Terminal::Written { .. }, Target::Clear) => {
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 drop(written);
                 self.cleared(recorded.range.end());
             }
@@ -1842,7 +1924,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 if marks && metadata.copies.again {
                     self.report.read_errors += 1;
                 }
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 drop(done);
                 self.surveyed();
             }
@@ -1851,13 +1933,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 for unit in recorded.block..recorded.block + units {
                     metadata.copies.mark(unit);
                 }
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 drop(buffer);
                 self.surveyed();
             }
             (terminal @ Terminal::Written { .. }, _) => {
                 let persisted = Persisted::of(&terminal, &recorded, &metadata.area);
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 drop(terminal);
                 if let Some(persisted) = persisted {
                     self.persisted(persisted);
@@ -1874,13 +1956,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     command.stamp = Sample::NONE;
                     metadata.staged += 1;
                 } else {
-                    metadata.commands[cell] = None;
+                    metadata.commands.clear(cell);
                     drop(buffer);
                     self.end(MetadataOutcome::MetadataFailed);
                 }
             }
             (ended, _) => {
-                metadata.commands[cell] = None;
+                metadata.commands.clear(cell);
                 drop(ended);
                 if let Target::Probe { slot, .. } = target {
                     self.unprobed(slot);
@@ -1893,9 +1975,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// `apply_metadata` removes the checkpoint-unit command from its cell before calling `apply_unit`.
     /// `apply_unit` records `Failed` before calling `observe_driver_loss`, so the result remains `Failed` if the call unwinds.
-    fn apply_unit(&mut self, target: Target, terminal: Terminal<'a>) {
+    fn apply_unit(&mut self, at: usize, target: Target, terminal: Terminal<'a>) {
         use super::checkpoint::UnitDone;
-        self.metadata.unit = unit_failed(target);
+        self.metadata.unit[at] = unit_failed(target);
         let admits = matches!(terminal, Terminal::Read { .. } | Terminal::Written { .. })
             && !self.observe_driver_loss()
             && !self.closed
@@ -1907,12 +1989,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             );
         match (terminal, target) {
             (Terminal::Written { .. }, Target::UnitWrite { slot, unit, count }) if admits => {
-                self.metadata.unit = Some(UnitDone::Written { slot, unit, count });
+                self.metadata.unit[at] = Some(UnitDone::Written { slot, unit, count });
             }
             (Terminal::Read { done, .. }, Target::UnitRead { slot, unit, count }) if admits => {
                 let len = count as usize * super::super::recovery::checkpoint::UNIT_LEN;
                 self.metadata.copies.unit_bytes[..len].copy_from_slice(&done.bytes()[..len]);
-                self.metadata.unit = Some(UnitDone::Read { slot, unit, count });
+                self.metadata.unit[at] = Some(UnitDone::Read { slot, unit, count });
             }
             (ended, _) => drop(ended),
         }
@@ -2381,12 +2463,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         *slot = first.other();
     }
 
-    /// Returns true on an open volume exactly when both `JOURNAL` and `UNIT` are empty; returns true in every other
-    /// volume state. On an open volume `JOURNAL` holds suffix block writes and `UNIT` checkpoint-unit commands.
+    /// Returns true on an open volume exactly when `JOURNAL` and the `UNITS` cells are empty; returns true in every other
+    /// volume state. On an open volume `JOURNAL` holds suffix block writes and `UNITS` checkpoint-unit commands.
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn journal_settled(&self) -> bool {
         let empty = |cell: usize| self.metadata.commands[cell].is_none();
-        !self.metadata.is_open() || (empty(JOURNAL) && empty(UNIT))
+        !self.metadata.is_open() || (empty(JOURNAL) && UNITS.into_iter().all(empty))
     }
 
     /// Stops a running bootstrap, or marks an open volume's shared words `halted` and fails its staged or unwound checkpoint-unit command.
@@ -2421,9 +2503,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             self.metadata.outcome = MetadataOutcome::SlotUnreadable { slot: Slot::B };
         }
         // The stop drops the commands the device still holds; the terminals that drain afterward belong to the teardown, and a later stop finds the cells empty.
-        for cell in &mut self.metadata.commands {
-            if let Some(failed) = cell.take().and_then(|command| unit_failed(command.target)) {
-                self.metadata.unit = Some(failed);
+        for cell in 0..self.metadata.commands.len() {
+            let dropped = self.metadata.commands.take_if(cell, |_| true);
+            if let Some(failed) = dropped.and_then(|command| unit_failed(command.target)) {
+                self.metadata.unit[cell - UNITS[0]] = Some(failed);
             }
         }
         self.metadata.staged = 0;
@@ -2480,16 +2563,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     fn shed(&mut self) {
         self.cancel_helpers();
         let metadata = &mut self.metadata;
-        for cell in &mut metadata.commands {
-            let staged = cell
-                .as_ref()
-                .is_some_and(|command| command.buffer.is_some());
-            if !staged {
-                continue;
-            }
-            let dropped = cell.take();
+        for cell in 0..metadata.commands.len() {
+            let staged = |command: &Command<'_>| command.buffer.is_some();
+            let dropped = metadata.commands.take_if(cell, staged);
             if let Some(failed) = dropped.and_then(|command| unit_failed(command.target)) {
-                metadata.unit = Some(failed);
+                metadata.unit[cell - UNITS[0]] = Some(failed);
             }
         }
         metadata.staged = 0;

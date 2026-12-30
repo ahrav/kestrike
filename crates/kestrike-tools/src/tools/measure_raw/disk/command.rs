@@ -121,6 +121,7 @@ struct Rung {
     bytes_per_s: u64,
     payload_bytes_per_s: Option<u64>,
     ran_ms: u64,
+    rates_over_ms: u64,
     p99_ns: Option<u64>,
     queue_ids: Vec<u64>,
     rates: String,
@@ -395,6 +396,9 @@ impl Command<'_> {
 
     fn fits(&mut self, word: Word) -> Result<(), String> {
         let most = self.cpus(0).len() as u64;
+        if let (Word::Sweep, Some(seats)) = (word, &self.seats) {
+            seats.climbs(&self.drives)?;
+        }
         let limits = match &self.seats {
             Some(seats) if seats.alone() => seats.limits(most),
             _ => ClimbLimits::from(most),
@@ -482,10 +486,8 @@ impl Command<'_> {
             .transpose()?;
         let all = lengthened.map(|jobs| jobs.iter().map(|job| job.queues).sum());
         let given = all.unwrap_or(jobs);
+        runs(given)?;
         let kernel = self.roads().contains(&Road::Kernel);
-        if kernel || word != Word::Sweep {
-            runs(given)?;
-        }
         let unread = |error: io::Error| format!("the limit of open files does not read: {error}");
         let files = (self.host.files)(&self.host.root).map_err(unread)?;
         let opened = given.max(over * drives);
@@ -841,22 +843,22 @@ impl Command<'_> {
             };
             rung(drive, point, &setting, split, &parts, groups)
         });
-        each.collect()
-    }
-
-    fn rungs(&self, point: Point, timed: (u64, u64), load_s: u64) -> Result<Vec<Rung>, String> {
-        let jobs = self.jobs(Road::Kernel, point, timed)?;
-        let groups = self.ran(&jobs)?;
-        let load_s = load_s + timed.0;
-        let rungs = self.read(Road::Kernel, (point, load_s), &jobs, &groups)?;
-        let ran = || rungs.iter().map(|rung| rung.ran_ms);
-        let (least, most) = (ran().min().unwrap_or(0), ran().max().unwrap_or(0));
+        let rungs = each.collect::<Result<Vec<Rung>, String>>()?;
+        let over = || rungs.iter().map(|rung| rung.rates_over_ms);
+        let (least, most) = (over().min().unwrap_or(0), over().max().unwrap_or(0));
         if u128::from(least) * 10 < u128::from(most) * u128::from(TOGETHER) {
             return Err(format!(
                 "one drive counted {least} ms and another {most}, so no rate is of them together"
             ));
         }
         Ok(rungs)
+    }
+
+    fn rungs(&self, point: Point, timed: (u64, u64), load_s: u64) -> Result<Vec<Rung>, String> {
+        let jobs = self.jobs(Road::Kernel, point, timed)?;
+        let groups = self.ran(&jobs)?;
+        let load_s = load_s + timed.0;
+        self.read(Road::Kernel, (point, load_s), &jobs, &groups)
     }
 
     fn waited(&self, start_us: u64) -> Result<(), String> {
@@ -1155,6 +1157,14 @@ impl Command<'_> {
         }
     }
 
+    fn short(&self) -> Result<Option<[u64; 2]>, String> {
+        match self.seats()?.memory_mib(self.pinned(FIRST_RUNG)?) {
+            Ok(_) => Ok(None),
+            Err(Stop::Pages { needed, free }) => Ok(Some([needed, free])),
+            Err(stop) => Err(stop.into()),
+        }
+    }
+
     fn swept(&mut self, log: &mut Log) -> Result<(), String> {
         let sizes = (0..=8).map(|double| Some(SIZE_LEAST << double));
         let sizes: Vec<_> = sizes.chain(self.split.as_ref().map(|_| None)).collect();
@@ -1163,7 +1173,11 @@ impl Command<'_> {
                 if road == Road::Spdk && self.refused() {
                     continue;
                 }
-                if load != Load::Read {
+                let short = match road {
+                    Road::Kernel => None,
+                    Road::Spdk => self.short()?,
+                };
+                if load != Load::Read && short.is_none() {
                     self.conditioned(log, Some(load))?;
                 }
                 let mut ended = Ok(());
@@ -1172,12 +1186,16 @@ impl Command<'_> {
                         road,
                         load,
                         size,
-                        bound: Bound::Cut,
+                        bound: short.map_or(Bound::Cut, |_| Bound::Unsettled("memory")),
                         held: None,
-                        pages: None,
+                        pages: short,
                         processor_queues: self.queue_map(0).filter(|_| road == Road::Kernel),
                         rungs: Vec::new(),
                     };
+                    if short.is_some() {
+                        log.climbs.push(climb);
+                        continue;
+                    }
                     ended = match self.climb(&mut climb) {
                         Err(Stop::Pages { needed, free }) => {
                             climb.bound = Bound::Unsettled("memory");
@@ -1275,7 +1293,7 @@ impl Command<'_> {
 
     fn settled(&self, rungs: &[Rung]) -> Option<String> {
         let length = self.asked.point?.length?;
-        let counted = |rung: &Rung| rung.ran_ms + ROUNDING_MS >= COUNTED_LEAST_MS;
+        let counted = |rung: &Rung| rung.ran_ms.saturating_add(ROUNDING_MS) >= COUNTED_LEAST_MS;
         let counted = rungs.iter().all(counted);
         let summed = |rate: fn(&Rung) -> u64| rungs.iter().map(rate).fold(0, u64::saturating_add);
         let payload = rungs.iter().map(|rung| rung.payload_bytes_per_s);
@@ -1521,6 +1539,7 @@ fn rung(
         bytes_per_s,
         payload_bytes_per_s,
         ran_ms: ran.min().unwrap_or(0),
+        rates_over_ms: every.ran_ms,
         p99_ns: every.percentile_ns(99),
         queue_ids,
         rates,

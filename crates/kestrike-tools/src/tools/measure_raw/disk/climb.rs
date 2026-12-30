@@ -51,9 +51,6 @@ pub(super) fn doubled(most: u64) -> u64 {
     most.checked_ilog2().map_or(0, |power| 1 << power)
 }
 
-/// `adds(from, to)` tells whether `to` queues take more of the drive's queues than `from`, and
-/// `whole(from, to)` whether they also take both parities. Each returns `true` where no rung has
-/// measured the width `to`.
 pub(super) fn climbed<E>(
     limits: impl Into<ClimbLimits>,
     whole: impl Fn(u64, u64) -> bool,

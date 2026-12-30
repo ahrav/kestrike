@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use super::super::Periods;
-use super::super::cover_tests::{entry, key_on, pages};
+use super::super::cover_tests::{key_on, pages};
 use super::*;
 use crate::host::serve::loop_tests::ROUND_CAP;
 use crate::storage::gate_fixture::{bounds_of, limits};
@@ -13,6 +13,9 @@ const WORK: u64 = 30;
 const VIEW_PERIOD_US: u64 = 50_000;
 const BRISK_US: u64 = 4_000;
 const SECOND_US: u64 = 1_000_000;
+/// The keys of a page that the INVALIDATEs of `span` take in turn, each time under a wider interval. A page that took
+/// a new key each time would saturate, and a saturated page refuses every FILL of its keys.
+const REWRITTEN: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -49,23 +52,23 @@ impl Lengths {
         round.max(self.period_us + listing)
     }
 
+    fn need_us(&self) -> u64 {
+        4 * self.store_us.max(WORK * ROUND_US)
+    }
+
     fn rounds(&self) -> u64 {
         self.span_us / self.round_us()
     }
 }
 
-/// `writes` counts submitted shard-record and page jobs. `overtaken` is the most of them submitted between two
-/// listings on turns that began with a listing due and its plane home. `needs` counts the turns that began with the
-/// storage asking for a certified end, and `ahead` is the most listings submitted on such turns between two
-/// submitted steps. `committed` counts adopted steps the store accepted.
 #[derive(Debug, Default)]
 struct Seen {
     views: u64,
     listings: u64,
     writes: u64,
-    overtaken: u64,
+    late: u64,
     needs: u64,
-    ahead: u64,
+    need_us: u64,
     steps: u64,
     committed: u64,
     certified: u64,
@@ -146,9 +149,10 @@ fn span(lengths: Lengths) -> Seen {
         let mut churn = Churn::new();
         let mut queue = VecDeque::<Kind>::new();
         let (mut until, mut since) = (None::<u64>, 0_u64);
+        let mut listed_until = None::<u64>;
         let (mut slow, mut from, mut switched) = (false, None::<u64>, 0_u64);
         let mut base = (0_u64, 0_u64, 0_u32, 0_usize, 0_usize);
-        let (mut run, mut need_run, mut keys, mut warm) = (0_u64, 0_u64, 0_usize, 0_u64);
+        let (mut needed, mut keys, mut warm) = (None::<u64>, 0_usize, 0_u64);
         let mut seen = Seen::default();
         let mut stepped = None::<u32>;
         let (served, _) = stage.serve_until(
@@ -169,19 +173,24 @@ fn span(lengths: Lengths) -> Seen {
                     until = queue.front().map(|&kind| now + length(slow, kind));
                     since = 0;
                 }
-                let due = now >= duties.listing_at && duties.plane.is_some();
+                if listed_until.is_some_and(|until| now >= until) {
+                    assert!(duties.lane.inline_mut().release_listing());
+                    listed_until = None;
+                }
                 let need = duties.open == Open::Opened && duties.asked(now);
-                let (views, home, stepping) =
-                    (duties.views, duties.plane.is_some(), duties.stepping);
+                let (views, stepping) = (duties.views, duties.stepping);
                 let queued = duties.lane.inline_mut().deferred_len();
                 let exit = duties.turn(owner, now);
                 let grew = duties.lane.inline_mut().deferred_len() - queued;
                 assert!(grew <= 1, "a turn of these tenures submits one job");
-                let kind = match (duties.views > views, home && duties.plane.is_none()) {
+                let lists = listed_until.is_none() && duties.lane.inline_mut().lists();
+                if lists {
+                    listed_until = Some(now + length(slow, Kind::Listing));
+                }
+                let kind = match duties.views > views {
                     _ if grew == 0 => None,
-                    (true, _) => Some(Kind::View),
-                    (false, true) => Some(Kind::Listing),
-                    (false, false) => Some(Kind::Write),
+                    true => Some(Kind::View),
+                    false => Some(Kind::Write),
                 };
                 if let Some(kind) = kind {
                     queue.push_back(kind);
@@ -190,7 +199,7 @@ fn span(lengths: Lengths) -> Seen {
                         since = 0;
                     }
                 }
-                if slow && from.is_none() && kind == Some(Kind::Listing) {
+                if slow && from.is_none() && lists {
                     from = Some(now);
                     base = (
                         certified_end(storage),
@@ -202,23 +211,17 @@ fn span(lengths: Lengths) -> Seen {
                 }
                 if from.is_some() {
                     seen.needs += u64::from(need);
-                    match kind {
-                        Some(Kind::View) => seen.views += 1,
-                        Some(Kind::Listing) => {
-                            seen.listings += 1;
-                            seen.overtaken = seen.overtaken.max(run);
-                            run = 0;
-                            need_run += u64::from(need);
-                            seen.ahead = seen.ahead.max(need_run);
-                        }
-                        Some(Kind::Write) => {
-                            seen.writes += 1;
-                            run += u64::from(due);
-                        }
-                        None => {}
+                    seen.listings += u64::from(lists);
+                    let late = duties.plane.is_some() && !duties.dropping;
+                    seen.late += u64::from(late && now >= duties.listing_at);
+                    seen.views += u64::from(kind == Some(Kind::View));
+                    seen.writes += u64::from(kind == Some(Kind::Write));
+                    if need && !stepping {
+                        let asked = *needed.get_or_insert(now);
+                        seen.need_us = seen.need_us.max(now - asked);
                     }
-                    if !stepping && duties.stepping {
-                        need_run = 0;
+                    if duties.stepping {
+                        needed = None;
                     }
                     if stepping && !duties.stepping {
                         seen.steps += 1;
@@ -236,7 +239,11 @@ fn span(lengths: Lengths) -> Seen {
                         let count = pages(owner);
                         let each = usize::from(count.get());
                         let page = u16::try_from(keys % each).unwrap();
-                        let (key, interval) = entry(key_on(page, count, keys / each));
+                        let (nth, high) = (keys / each % REWRITTEN, keys / each / REWRITTEN);
+                        let key = key_on(page, count, nth);
+                        let interval =
+                            Interval::new(CacheVersion(3), CacheVersion(5 + high as u64));
+                        let interval = interval.unwrap();
                         let mut budget = WorkBudget::new(1024);
                         if (owner.invalidate_interval(&key, interval, 2, &mut budget)).is_ok() {
                             keys += 1;
@@ -259,8 +266,9 @@ fn span(lengths: Lengths) -> Seen {
                     }));
                 }
                 since += 1;
-                if since >= WORK && until.is_some_and(|until| until > now + ROUND_US) {
-                    jump.set(until);
+                let next = [until, listed_until].into_iter().flatten().min();
+                if since >= WORK && until.is_some() && next > Some(now + ROUND_US) {
+                    jump.set(next);
                 }
                 let ended = slow && now >= from.unwrap_or(switched) + lengths.span_us;
                 exit.or(ended.then_some(Exit::Stopped))
@@ -284,16 +292,16 @@ fn each_duty_ran(lengths: Lengths) -> Seen {
     let rounds = lengths.rounds();
     assert_eq!(seen.exit, Some(Exit::Stopped), "{lengths:?} {seen:?}");
     assert!(
-        seen.listings + 1 >= rounds && seen.overtaken <= 1,
-        "a due listing goes behind one job of the others at most: {lengths:?} {seen:?}"
+        seen.listings + 1 >= rounds && seen.late == 0,
+        "a due listing goes out on its turn: {lengths:?} {seen:?}"
     );
     assert!(
         seen.writes + 1 >= seen.listings.min(rounds),
         "a shard-record or page job goes between two listings: {lengths:?} {seen:?}"
     );
     assert!(
-        seen.ahead <= 1,
-        "a listing goes ahead of a step due by need once: {lengths:?} {seen:?}"
+        seen.need_us <= lengths.need_us(),
+        "a step due by need waits for the lane's store calls alone: {lengths:?} {seen:?}"
     );
     assert!(
         seen.committed * 3 >= rounds && seen.acknowledged * 3 >= rounds,
@@ -323,6 +331,7 @@ fn cell(listing_us: u64, store_us: u64, span_us: u64, waiting: bool) -> Lengths 
 /// listing period.
 #[test]
 fn each_duty_of_the_lane_has_its_turn_beside_a_listing_that_lasts_its_period_or_longer() {
+    let _memory = crate::host::plan::tests::holding_mib(460);
     for listing_us in [SECOND_US, 5 * SECOND_US, 10 * SECOND_US] {
         for store_us in [BRISK_US, 50_000, 900_000] {
             each_duty_ran(cell(listing_us, store_us, TEN_MINUTES_US, false));
@@ -330,10 +339,9 @@ fn each_duty_of_the_lane_has_its_turn_beside_a_listing_that_lasts_its_period_or_
     }
 }
 
-/// While a fill waits for room, storage requests a certified end on most turns. At most one listing precedes the
-/// requested step.
 #[test]
-fn a_listing_goes_ahead_of_a_step_due_by_need_once_and_the_step_has_the_next_turn() {
+fn a_step_due_by_need_waits_for_the_store_calls_ahead_of_it_and_for_no_listing() {
+    let _memory = crate::host::plan::tests::holding_mib(480);
     for store_us in [BRISK_US, 900_000] {
         let waiting = cell(SECOND_US, store_us, TEN_MINUTES_US, true);
         let rests = Lengths {

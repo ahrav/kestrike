@@ -385,7 +385,7 @@ fn compare_rows(
     if slot.damage.is_some()
         || !slot.installable()
         || slot.slot_withheld != 0
-        || !slot.suffix.withheld.is_empty()
+        || slot.suffix.withheld > 0
     {
         return Err("load has damage or withheld entries".into());
     }

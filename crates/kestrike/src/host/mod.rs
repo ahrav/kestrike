@@ -62,9 +62,10 @@
 //!   replaces a successor's untaken one in the cell, and the agent drops a predecessor's status it takes after a
 //!   successor's (INCARNATION-ORDER in [`agent`]). The agent's held-restart latch
 //!   (HELD-RESTART-LATCH in [`agent`]) clears on that `Starting` status when the exit label is absent or differs
-//!   from `held`. The restart grace begins when the agent first accepts a `Starting` status labelled `held`: the
-//!   latch persists until the grace expires or a later volume status or sync clears the latch, so a report
-//!   can carry the earlier latch past the new incarnation's bump.
+//!   from `held`. The restart grace begins when the agent first accepts a `Starting` status labelled `held`
+//!   or a notice of a later incarnation whose statuses its caller does not read (`Inputs::unread` in
+//!   [`agent`]): the latch persists until the grace expires or a later volume status or sync clears the
+//!   latch, so a report can carry the earlier latch past the new incarnation's bump.
 //! - ONE-EXIT: an incarnation's recovery attempt ends through exactly one [`Exit`]. The exits that park keep the
 //!   process running with no device while it rereads its role, and the process leaves the park through
 //!   `Rerun::RoleChanged` with no second attempt; the others end the process, and its next incarnation derives its
@@ -137,6 +138,9 @@ pub mod keys;
 pub mod lab;
 pub mod lane;
 pub mod link;
+pub mod owner_body;
+pub mod owners;
+pub mod owners_fit;
 pub mod panic_note;
 pub mod plan;
 #[cfg(any(test, kestrike_lab))]
@@ -145,6 +149,7 @@ pub mod ranges;
 pub mod recover;
 pub mod renewal;
 pub mod serve;
+pub mod several;
 pub mod supervise;
 #[cfg(kani)]
 mod supervise_kani;
@@ -188,6 +193,8 @@ pub(crate) mod exit_tests;
 pub(crate) mod fencer_tests;
 #[cfg(test)]
 mod first_end_tests;
+#[cfg(test)]
+pub(crate) mod first_start_host_fault_tests;
 #[cfg(test)]
 mod held_shape_key_tests;
 #[cfg(test)]

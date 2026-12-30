@@ -3,7 +3,9 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-use super::tests::{SNAPSHOT_AFTER_READS, TEST_VIEW_US, UNBOUNDED_BINDING, periods, records};
+use super::tests::{
+    SNAPSHOT_AFTER_READS, TEST_VIEW_US, UNBOUNDED_BINDING, periods, records, turn_behind_a_pause,
+};
 use super::{Duties, LISTING_US, Open, PeriodRefusal, Periods, VIEW_US as VIEW_MAX};
 use crate::failover::attachments::InstanceId;
 use crate::failover::attachments::{ControlPlane, Unlisted};
@@ -131,6 +133,10 @@ impl Store for Logged {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -1032,6 +1038,260 @@ fn a_view_submitted_a_listing_period_behind_the_adoption_carries_no_listing() {
     });
 }
 
+/// The view's snapshot takes the last listing only while that listing is at most one listing period old at the
+/// view's submission. The first view here whose turn samples the clock in the second half of the period pauses
+/// for one whole period between that sample and its steps, and the next turn samples the clock behind the pause:
+/// the view is submitted on a listing older than the period and carries none. Judging the age at the turn's
+/// sample would carry the listing. A turn reads the turn clock behind its sample once where it submits a view
+/// over a held listing, and not at all where it submits none.
+#[test]
+fn a_view_submitted_behind_a_pause_carries_no_listing_older_than_a_period_at_its_submission() {
+    staged(|mut stage| {
+        let listing = Listing::new(&Events::default());
+        let (mut duties, _) = view_duties(&stage, Some(listing));
+        let listing_us = duties.periods.listing_us;
+        let skipped = Cell::new(0);
+        let mut adopted = None;
+        let mut seen = 0;
+        let (mut carried, mut paused, mut bare) = (0, 0, 0);
+        let (mut misjudged, mut misread) = (Vec::new(), Vec::new());
+        let (served, _) = stage.serve_until(
+            |rounds, _, _| rounds.skip.set(rounds.skip.get() + skipped.take()),
+            |owner, now| {
+                if bare >= 3 {
+                    return Some(Exit::Stopped);
+                }
+                let Some(at) = adopted else {
+                    let exit = duties.turn(owner, now);
+                    if duties.open == Open::Opened
+                        && let Some((_, at, _)) = duties.listed.as_ref()
+                    {
+                        adopted = Some(*at);
+                        duties.listing_at = u64::MAX;
+                        seen = duties.stamp;
+                    }
+                    return exit;
+                };
+                let sampled = now - at;
+                let pause_us = match paused == 0 && sampled >= listing_us / 2 {
+                    true => listing_us,
+                    false => 0,
+                };
+                let (exit, reads) = turn_behind_a_pause(&mut duties, owner, now, pause_us);
+                let viewed = (duties.viewing.as_ref()).filter(|(.., stamp)| *stamp != seen);
+                if let Some((_, listed, stamp)) = viewed {
+                    seen = *stamp;
+                    skipped.set(pause_us);
+                    let submitted = sampled + pause_us;
+                    let within = submitted <= listing_us;
+                    if within != listed.is_some() {
+                        misjudged.push((sampled, submitted, listed.is_some()));
+                    }
+                    carried += u32::from(within);
+                    paused += u32::from(!within && sampled <= listing_us);
+                    bare += u32::from(sampled > listing_us);
+                }
+                if reads != u32::from(viewed.is_some()) {
+                    misread.push((sampled, viewed.is_some(), reads));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert!(
+            carried >= 1,
+            "a view submitted inside the period carries the listing"
+        );
+        assert_eq!(
+            paused, 1,
+            "one view sampled inside the period and submitted past it"
+        );
+        assert_eq!(bare, 3, "three views sampled past the period");
+        assert_eq!(
+            misjudged,
+            [],
+            "each view carries the listing exactly while it is at most one period old at its submission: (the \
+             listing's age at the turn's sample, its age at the view's submission, whether the view carries it)"
+        );
+        assert_eq!(
+            misread,
+            [],
+            "a turn reads the clock behind its sample once for a view it submits and not otherwise: (the \
+             listing's age at the turn's sample, whether the turn submitted a view, its readings)"
+        );
+    });
+}
+
+/// A listing counts as read only where its completion is adopted within the listing deadline of its request.
+/// The turn here that adopts a listing's completion samples the clock inside the deadline and pauses for the
+/// whole deadline between that sample and its steps, so the adoption stands past the deadline and the listing
+/// counts as unread. Judging the age at the turn's sample would adopt it.
+#[test]
+fn a_listing_adopted_behind_a_pause_past_its_deadline_counts_as_unread() {
+    staged(|mut stage| {
+        let listing = Listing::new(&Events::default());
+        let (mut duties, _) = view_duties(&stage, Some(listing));
+        let deadline_us = duties.periods.listing_deadline_us;
+        let mut prompt = false;
+        let mut sent = None;
+        let mut late = None;
+        let mut adopting = 0;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if late.is_some() {
+                    return Some(Exit::Stopped);
+                }
+                if !prompt {
+                    let exit = duties.turn(owner, now);
+                    if duties.open == Open::Opened && duties.plane.is_some() {
+                        assert!(duties.listed.is_some(), "a prompt listing is read");
+                        (prompt, duties.listed, duties.listing_at) = (true, None, now);
+                    }
+                    return exit;
+                }
+                let pause_us = match sent {
+                    Some(_) => deadline_us,
+                    None => 0,
+                };
+                let (exit, reads) = turn_behind_a_pause(&mut duties, owner, now, pause_us);
+                match sent {
+                    None if duties.plane.is_none() => sent = Some(now),
+                    Some(sent) if duties.plane.is_some() => {
+                        late = Some((now - sent <= deadline_us, duties.listed.is_some()));
+                        adopting = reads;
+                    }
+                    _ => {}
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(
+            late,
+            Some((true, false)),
+            "whether the adopting turn sampled the clock inside the deadline, and whether the listing counts \
+             as read"
+        );
+        assert_eq!(
+            adopting, 1,
+            "the adopting turn's readings of the clock behind its sample"
+        );
+    });
+}
+
+/// A read listing is stamped with the clock at its adoption, the reading its age was judged on, and its age at
+/// a later view's submission counts from that stamp. The turn here that adopts a listing's completion pauses for
+/// half the listing deadline between its sample and its steps, so the adoption stands inside the deadline: the
+/// listing counts as read, and its stamp reads that turn's sample plus the pause. An owner that judges the age
+/// on the adoption's reading and stamps the turn's sample would date the listing early by the pause, and a view
+/// would drop it that much short of a listing period behind its adoption.
+#[test]
+fn a_listing_adopted_behind_a_pause_is_stamped_at_its_adoption() {
+    staged(|mut stage| {
+        let listing = Listing::new(&Events::default());
+        let (mut duties, _) = view_duties(&stage, Some(listing));
+        let pause_us = duties.periods.listing_deadline_us / 2;
+        let mut prompt = false;
+        let mut sent = false;
+        let mut adopted = None;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if adopted.is_some() {
+                    return Some(Exit::Stopped);
+                }
+                if !prompt {
+                    let exit = duties.turn(owner, now);
+                    if duties.open == Open::Opened && duties.plane.is_some() {
+                        assert!(duties.listed.is_some(), "a prompt listing is read");
+                        (prompt, duties.listed, duties.listing_at) = (true, None, now);
+                    }
+                    return exit;
+                }
+                let paused_us = if sent { pause_us } else { 0 };
+                let (exit, _) = turn_behind_a_pause(&mut duties, owner, now, paused_us);
+                if !sent {
+                    sent = duties.plane.is_none();
+                } else if duties.plane.is_some() {
+                    let stamp = duties.listed.as_ref().map(|(_, at, _)| *at);
+                    adopted = Some((stamp, now + pause_us));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let (stamp, paused_to) = adopted.expect("the listing's completion was adopted");
+        assert_eq!(
+            stamp,
+            Some(paused_to),
+            "the adopted listing's stamp, and the adopting turn's sample plus its pause"
+        );
+    });
+}
+
+/// The listing deadline counts from the listing's submission. The turn here that submits a listing pauses for
+/// the whole deadline between its sample and its steps, the next turn samples the clock behind that pause, one
+/// round behind the submission, and adopts the completion: the listing counts as read. Counting the deadline
+/// from the submitting turn's sample would count the pause into the listing's age and leave it unread.
+#[test]
+fn a_listing_submitted_behind_a_pause_counts_its_deadline_from_its_submission() {
+    staged(|mut stage| {
+        let listing = Listing::new(&Events::default());
+        let (mut duties, _) = view_duties(&stage, Some(listing));
+        let deadline_us = duties.periods.listing_deadline_us;
+        let skipped = Cell::new(0);
+        let mut prompt = false;
+        let mut sent = None;
+        let mut answered = None;
+        let mut submitting = 0;
+        let (served, _) = stage.serve_until(
+            |rounds, _, _| rounds.skip.set(rounds.skip.get() + skipped.take()),
+            |owner, now| {
+                if answered.is_some() {
+                    return Some(Exit::Stopped);
+                }
+                if !prompt {
+                    let exit = duties.turn(owner, now);
+                    if duties.open == Open::Opened && duties.plane.is_some() {
+                        assert!(duties.listed.is_some(), "a prompt listing is read");
+                        (prompt, duties.listed, duties.listing_at) = (true, None, now);
+                    }
+                    return exit;
+                }
+                let pause_us = match sent {
+                    Some(_) => 0,
+                    None => deadline_us,
+                };
+                let (exit, reads) = turn_behind_a_pause(&mut duties, owner, now, pause_us);
+                match sent {
+                    None if duties.plane.is_none() => {
+                        sent = Some(now + pause_us);
+                        submitting = reads;
+                        skipped.set(pause_us);
+                    }
+                    Some(sent) if duties.plane.is_some() => {
+                        answered = Some((now - sent, duties.listed.is_some()));
+                    }
+                    _ => {}
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(
+            answered,
+            Some((ROUND_US, true)),
+            "the completion's age at its adoption, counted from the submission, and whether the listing \
+             counts as read"
+        );
+        assert_eq!(
+            submitting, 1,
+            "the submitting turn's readings of the clock behind its sample"
+        );
+    });
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GoneMark {
     AfterTheRead,
@@ -1310,10 +1570,14 @@ fn an_instance_that_lists_again_behind_a_stalled_view_retires_the_owner_at_the_v
             matches!(row.exit, Exit::Retire(_)),
             "{stall:?} {mark:?}: {row:?}"
         );
+        let views = match stall {
+            Stall::StopBehindATurnsClockRead => 2,
+            Stall::TurnsRun | Stall::TurnsStop => 1,
+        };
         assert_eq!(
             (row.cause, row.stalled_views_listing, row.views_behind),
-            (Some(Cause::Attachment), Enumeration::Unlisted, 2),
-            "{stall:?} {mark:?}: the listing due with the first view runs behind it"
+            (Some(Cause::Attachment), Enumeration::Unlisted, views),
+            "{stall:?} {mark:?}: the first view submitted behind the listing's adoption carries it"
         );
     }
 }
@@ -1329,6 +1593,33 @@ fn a_later_tenure_s_bump_inside_the_stall_ends_the_incarnation_deposed() {
         let row = stalled_view(age_us, GoneMark::Never, stall, false, true);
         assert_eq!(row.exit, Exit::Deposed, "{stall:?} at {age_us}");
     }
+}
+
+struct Unwinds;
+
+impl ControlPlane for Unwinds {
+    fn attachments(&mut self, _: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        panic!("a planted listing panic")
+    }
+}
+
+#[test]
+fn a_panicking_listing_ends_the_tenure_with_a_rerun() {
+    staged(|mut stage| {
+        let (mut duties, _) = view_duties(&stage, None);
+        duties.plane = Some(Plane(Box::new(Unwinds)));
+        let (served, _) = stage.serve_until(
+            |_, turn, stop| {
+                if turn > 2_000 {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| duties.turn(owner, now),
+        );
+        assert_eq!(served.exit, Exit::Rerun(Rerun::Unwound));
+        assert_eq!(duties.open, Open::Stopped);
+        assert!(served.teardown.is_ok(), "the owner still tears down");
+    });
 }
 
 #[test]

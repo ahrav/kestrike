@@ -23,8 +23,8 @@ use crate::storage::{CommandToken, Completion, DeviceStatus, PoolKind};
 
 const DONE: DeviceStatus = DeviceStatus::Nvme(0);
 const PREEMPTED: DeviceStatus = DeviceStatus::Nvme(0x4000 | (0x1b << 1));
-/// More keys than a cut can take fills: [`most_lost`] is 330.
-const KEYS: u64 = 344;
+/// More keys than a cut can take fills: [`most_lost`] is 1,319.
+const KEYS: u64 = 1_333;
 const RATED: &str = r#"{"queue":48,"operations":16000,"bytes":4194304000,"gets":160,"puts":32}"#;
 
 fn full() -> Held {
@@ -222,10 +222,10 @@ fn the_cut_s_shape_is_the_plan_s_rule_under_the_granted_queue() {
             shape.metadata_commands,
         )
     };
-    assert_eq!(table(192, 64_000), (192, (128, 128), 32, 1));
+    assert_eq!(table(192, 64_000), (192, (128, 128), 62, 1));
     assert_eq!(table(192, 16_000), (96, (70, 70), 23, 1));
-    for operations in [16_000, 64_000] {
-        assert_eq!(table(48, operations), (48, (34, 34), 11, 1));
+    for (operations, open) in [(16_000, 11), (64_000, 12)] {
+        assert_eq!(table(48, operations), (48, (34, 34), open, 1));
     }
 }
 
@@ -552,22 +552,25 @@ impl Scene {
 }
 
 /// A block's payload of 3,980 bytes leaves 3,970 behind its head, and a fill's record takes 96 at the least, 16
-/// of them the part's header. Packed from one carried body byte on, 8 blocks end 42, 41, 41, 41, 41, 42, 41
-/// and 41 records: the first carries 79 body bytes into the second, the next four carry 61, 43, 25 and 7, the
-/// sixth ends with 11 bytes, too few for a header and a byte, and the seventh carries 62.
+/// of them the part's header. Packed from one carried body byte on, each of 32 blocks ends 41 records, and the
+/// first and each fifth one behind it end 42: the first carries 79 body bytes into the second, the next four carry
+/// 61, 43, 25 and 7, and the sixth ends with 11 bytes, too few for a header and a byte. The next four carry 62, 44,
+/// 26 and 8, the eleventh ends with 10 bytes, and those five repeat. Together they end 32 x 41 + 7 records.
 #[test]
 fn a_cut_whose_records_and_answers_agree_with_what_the_client_was_told_passes() {
-    let unpaced = SuffixBounds {
+    let paced = SuffixBounds {
         limits: SuffixLimits {
+            flush_ns: 2_000_000,
+            queue_blocks: 32,
             uncertified: 2_048,
-            rest_ns: 0,
+            rest_ns: 10_000_000,
             ..SUFFIX.limits
         },
         step: 2_048,
         margin: 1_024,
     };
-    assert_eq!((CUT_BOUNDS, unpaced.limits.queue_blocks), (unpaced, 8));
-    assert_eq!((crate::storage::delta_room(), most_lost()), (3_980, 330));
+    assert_eq!(CUT_BOUNDS, paced);
+    assert_eq!((crate::storage::delta_room(), most_lost()), (3_980, 1_319));
     let (verdict, judged) = Scene::killed().judged();
     assert_eq!(verdict, Verdict::Pass);
     assert_eq!(
@@ -667,8 +670,8 @@ fn a_record_whose_inputs_disagree_or_leave_a_rule_unread_is_void() {
             => "not each sent and acknowledged ahead of it";
         taken |s| { s.load.push(sent(9_000, "invalidate", 11, 1)); s.answers.insert(11, missed()) }
             => "not each sent and acknowledged ahead of it";
-        killed |s| { s.load.drain(2 * 329..2 * 344); s.answers.extend((329..344).map(|key| (key, missed()))) }
-            => "no more than the 330";
+        killed |s| { s.load.drain(2 * 1_318..2 * 1_333); s.answers.extend((1_318..1_333).map(|key| (key, missed()))) }
+            => "no more than the 1319";
         killed |s| s.load.extend([sent(1, "fill", 0, 1), told(1, "fill", (0, 1), "acked", 8_000)])
             => "pairs with no row";
         killed |s| s.load.push(sent(9_000, "get", KEYS, 0)) => "names a key beyond the profile's";
@@ -722,24 +725,24 @@ fn each_broken_promise_fails_under_its_point() {
         killed |s| { s.load.extend([told(KEYS + 6, "fill", (4, 2), "acked", 8_000), sent(9_000, "invalidate", 2, 2)]); s.answers.extend([(2, hit(1)), (4, hit(2))]) }
             => "a fill sent behind its acknowledgment is kept";
         killed |s| s.answers.iter_mut().for_each(|(key, rows)| if ![3, 7].contains(key) { *rows = missed() })
-            => "345 fills are lost or were sent behind the first lost fill's acknowledgment and acknowledged or served, more than the 330";
+            => "1334 fills are lost or were sent behind the first lost fill's acknowledgment and acknowledged or served, more than the 1319";
         killed |s| {
             let refill = |seq, key, version| [sent(seq, "fill", key, version), told(seq, "fill", (key, version), "acked", 7_500)];
             s.load.extend(refill(9_000, 5, 2));
-            s.load.extend((2..=335).flat_map(|version| refill(9_000 + version, 15, version)));
-            s.load.extend([sent(9_900, "invalidate", 15, 335), told(9_900, "invalidate", (15, 335), "acked", 7_600)]);
-            s.answers.insert(15, probed(335, COVERED, "miss"));
-        } => "335 fills are lost or were sent behind the first lost fill's acknowledgment and acknowledged";
+            s.load.extend((2..=1_324).flat_map(|version| refill(9_000 + version, 15, version)));
+            s.load.extend([sent(11_000, "invalidate", 15, 1_324), told(11_000, "invalidate", (15, 1_324), "acked", 7_600)]);
+            s.answers.insert(15, probed(1_324, COVERED, "miss"));
+        } => "1324 fills are lost or were sent behind the first lost fill's acknowledgment and acknowledged";
         killed |s| {
             let refill = |seq, key, version| [sent(seq, "fill", key, version), told(seq, "fill", (key, version), "acked", 7_500)];
             s.load.extend(refill(9_000, 5, 2));
-            s.load.extend([sent(9_002, "fill", 15, 2), told(9_002, "fill", (15, 2), "error", 7_500), sent(9_500, "get", 15, 0), told(9_500, "get", (15, 2), "hit", 7_500)]);
-            s.load.extend((3..=331).flat_map(|version| refill(9_000 + version, 15, version)));
-            s.load.extend([sent(9_900, "invalidate", 15, 331), told(9_900, "invalidate", (15, 331), "acked", 7_600)]);
-            s.answers.insert(15, probed(331, COVERED, "miss"));
-        } => "331 fills are lost or were sent behind the first lost fill's acknowledgment and acknowledged or served";
+            s.load.extend([sent(9_002, "fill", 15, 2), told(9_002, "fill", (15, 2), "error", 7_500), sent(10_900, "get", 15, 0), told(10_900, "get", (15, 2), "hit", 7_500)]);
+            s.load.extend((3..=1_320).flat_map(|version| refill(9_000 + version, 15, version)));
+            s.load.extend([sent(11_000, "invalidate", 15, 1_320), told(11_000, "invalidate", (15, 1_320), "acked", 7_600)]);
+            s.answers.insert(15, probed(1_320, COVERED, "miss"));
+        } => "1320 fills are lost or were sent behind the first lost fill's acknowledgment and acknowledged or served";
         killed |s| { s.answers.extend((13..KEYS).map(|key| (key, missed()))); s.answers.insert(2, hit(1)) }
-            => "332 fills are lost or were sent behind the first lost fill's acknowledgment and acknowledged";
+            => "1321 fills are lost or were sent behind the first lost fill's acknowledgment and acknowledged";
         killed |s| { s.ring().end = None; s.answers.insert(3, hit(1)) }
             => "also void: the ring states no end of the owner";
     }

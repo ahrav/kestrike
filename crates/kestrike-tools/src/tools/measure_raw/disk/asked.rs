@@ -374,17 +374,19 @@ At the run's own bound, at --limit-s and at a signal fio gets one SIGINT and 60 
 the command leaves the drives bound, records the process as overstayed_fio and exits 1: reboot the
 host ahead of the next bind. It does the same where a signal ended fio, and fio_killed_by holds that
 signal. An fio that exits by itself can leave the drive's queues open too. Where its standard error
-says that a job failed to start, that the drive confirmed no shutdown or that a drive is still
-attached, or where it does not read or its last line was cut, the drives stay bound in the same way
-and fio_unstopped holds the first such line, or its first 512 characters. No such line is no proof
-that a drive stopped.
+says that a job failed to start, that the drive confirmed no shutdown, that a drive is still attached
+or that a controller reads enabled or ready behind a failed initialization, or where it does not read
+or its last line was cut, the drives stay bound in the same way and fio_unstopped holds the first
+such line, or its first 512 characters. No such line is no proof that a drive stopped.
 Behind each of these three ends the command writes a mark, the file cell-unstopped with the boot's ID,
 into the state directory of each drive. While a mark of the running boot stands there, or one that does
 not read, each later command refuses this road ahead of its first write and names the mark, and
 kestrike-bind refuses that directory. A reboot clears it. Where a mark is not written, mark_unwritten
 and refusal hold the cause, and a later command does not know of that end.
 FILE of --plugin is refused where it does not hold the version text of the SPDK that the repository
-pins, since those lines are that version's.
+pins, since those lines are that version's. It is refused too where it does not hold the line that
+the repository's patches of SPDK print for a controller kept behind a failed initialization: such a
+plugin was built without the patches.
 A bind or a release has 600 s. One that runs on is left alone: stands reads unknown, running_bind
 holds its process ID, and the command exits 1. These waits can end behind --limit-s. A stop that
 arrives during the last release ends the command with exit 1 and keeps the finished rungs. A SIGKILL
@@ -624,8 +626,9 @@ it was read, and the ceiling does not move: it is a reason to sweep again.
                     "  both    the kernel's climbs of a load, then those through SPDK. A condition, preconditioned
           too, is made again ahead of each road's climbs of a load that writes. ceilings names the
           better road of each load and size: the higher plateau, and within 2 percent of each other the
-          one of the lower p99 at the rung that gives its plateau, or the settled one. A p99 that
-          reads null stands above each that reads a figure. An unsettled climb that is higher by
+          one of the lower p99 at the rung that gives its plateau, or the settled one. That p99 counts
+          the rung's reads and writes together. A p99 that reads null stands above each that reads a
+          figure. An unsettled climb that is higher by
           more, two unsettled climbs and a road that ran no rung leave the load without a ceiling, and
           the sweep exits 1. Else it exits 0, beside an unsettled climb too. A road whose climb of a
           load and size the command's end kept from its start reads cut, with no rate and no p99.
@@ -635,10 +638,13 @@ it was read, and the ceiling does not move: it is a reason to sweep again.
 "
                 ),
                 "A climb through SPDK ends its depth at the greatest doubling within three quarters of a queue's
-entries, and its queues at the drive's count, which ran_out names queues. Where the pages run short a
-climb is unsettled, ran_out reads memory, and pages holds both counts. A sweep whose first rung, 4 KiB
-on one queue of depth 1, finds too few pages is refused ahead of its condition. Each rung attaches the
-drive anew, so load_ahead_s counts a load with pauses.
+entries, and its queues at the drive's count, which ran_out names queues. It goes on from half of
+that depth, so a sweep refuses a drive whose queues hold fewer than 3 entries ahead of any act.
+Where the pages run short a climb is unsettled, ran_out reads memory, and pages holds both counts.
+A sweep whose first rung, 4 KiB on one queue of depth 1, finds too few pages is refused ahead of its
+condition. The pages are read again ahead of the condition of each load on this road: where they do
+not hold that rung, the load's climbs on this road read unsettled on memory and its condition is not
+made for them. Each rung attaches the drive anew, so load_ahead_s counts a load with pauses.
 "
             )
         ),
@@ -662,7 +668,8 @@ gives a queue under the least region of the workload's requests, and one whose w
 the bytes asked by over 1 percent. settled in the record sums the counted rates over the drives and is null where a drive
 counted for under five seconds; length repeats what was asked, and the burst stands inside settled, so a record
 whose settled is null holds no burst. A point whose drives counted for
-unlike times, the shortest under nine tenths of the longest, is refused. A point whose --seconds cannot end
+unlike times, the shortest under nine tenths of the longest, is refused on each road; a drive's time
+is the longest of its sizes and sides, over which its rates are counted. A point whose --seconds cannot end
 inside --limit-s is refused ahead of its condition, counted from --start-at-us where it is given, and so is one
 whose --seconds less --burst-s leave under five seconds of count.
 --start-at-us is an instant of CLOCK_MONOTONIC in microseconds ahead of which fio's load does not start; a

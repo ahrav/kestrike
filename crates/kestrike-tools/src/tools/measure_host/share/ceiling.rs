@@ -10,7 +10,6 @@ use crate::measure::workload::Workload;
 const REST_US: u64 = 60_000_000;
 const LATE_US: u64 = 1_000_000;
 pub(super) const OPENED_US: u64 = 10_000_000;
-const OFFERED_WITHIN: f64 = 0.01;
 
 pub(super) struct Ceiling {
     pub(super) settings: Settings,
@@ -110,33 +109,58 @@ pub(in super::super) struct Climbed {
     pub(in super::super) payload_per_s: f64,
 }
 
-/// `climb` selects the `climbs` entry of the load and of size `workload` whose road the record's
-/// `ceilings` names. When a record omits `ceilings`, `climb` selects the first entry of that load
-/// and size.
 pub(in super::super) fn climb(metric: Metric, sweep: &Doc) -> Result<Climbed, Refusal> {
     let load = settings::pattern(metric);
-    let own = |list: &str, road: Option<&str>| -> Result<Option<String>, Refusal> {
-        let count = sweep.count(list).map_err(unread)?;
-        let mut entries = (0..count).map(|at| format!("{list}.{at}"));
-        Ok(entries.find(|entry| {
-            let reads = |member: &str, text| sweep.text(&format!("{entry}.{member}")) == Ok(text);
-            reads("load", load)
-                && reads("size", "workload")
-                && road.is_none_or(|road| reads("road", road))
-        }))
+    let told = |why: String| unread(format!("{}: {why}", sweep.name));
+    let of_load = |list: &str| -> Result<Vec<String>, String> {
+        let entries = (0..sweep.count(list)?).map(|at| format!("{list}.{at}"));
+        let reads =
+            |entry: &str, member: &str, text| sweep.text(&format!("{entry}.{member}")) == Ok(text);
+        let own = |entry: &String| reads(entry, "load", load) && reads(entry, "size", "workload");
+        Ok(entries.filter(own).collect())
     };
     let named = match sweep.at("ceilings") {
-        Ok(_) => own("ceilings", None)?.map(|entry| format!("{entry}.road")),
         Err(_) => None,
+        Ok(_) => {
+            let entries = of_load("ceilings").map_err(|why| {
+                unread(format!(
+                    "{why}, where the road of its {load} ceiling stands"
+                ))
+            })?;
+            match entries.as_slice() {
+                [entry] => Some(entry.clone()),
+                entries => {
+                    let count = match entries.len() {
+                        0 => "no entry".to_owned(),
+                        count => format!("{count} entries"),
+                    };
+                    return Err(told(format!(
+                        "its ceilings hold {count} of {load} over the workload's sizes"
+                    )));
+                }
+            }
+        }
     };
     let road = match &named {
-        Some(named) if *sweep.at(named).map_err(unread)? != Value::Null => {
-            Some(sweep.text(named).map_err(unread)?)
+        Some(entry) if *sweep.at(&format!("{entry}.road")).map_err(unread)? != Value::Null => {
+            Some(sweep.text(&format!("{entry}.road")).map_err(unread)?)
         }
         _ => None,
     };
+    let climbs = of_load("climbs").map_err(unread)?;
+    let roads = climbs
+        .iter()
+        .map(|climb| sweep.at(&format!("{climb}.road")));
+    let roads: Vec<_> = roads.map(Result::ok).collect();
+    if (1..roads.len()).any(|at| roads[..at].contains(&roads[at])) {
+        return Err(told(format!(
+            "two of its climbs are of one road, of {load} and of the workload's sizes"
+        )));
+    }
     let refused = |why: String| refusal("ceiling", format!("{}: {why}", sweep.name));
-    let path = own("climbs", road)?;
+    let on_road =
+        |climb: &&String| road.is_none_or(|road| sweep.text(&format!("{climb}.road")) == Ok(road));
+    let path = climbs.iter().find(on_road).cloned();
     let path = path.ok_or_else(|| refused(format!("no {load} climb of the workload")))?;
     let bound = sweep.text(&format!("{path}.bound")).map_err(unread)?;
     if bound != "drive" {
@@ -157,6 +181,22 @@ pub(in super::super) fn climb(metric: Metric, sweep: &Doc) -> Result<Climbed, Re
             "{}: its {load} climb states a ceiling of {stated} payload bytes a second and its \
              held rung gave {gave}",
             sweep.name
+        )));
+    }
+    if let Some(entry) = named {
+        let listed = rate(&format!("{entry}.ceiling")).map_err(unread)?;
+        if listed != stated {
+            return Err(told(format!(
+                "its ceilings state {listed} payload bytes a second for {load} and the climb \
+                 that they name {stated}"
+            )));
+        }
+    }
+    if let Ok(own) = sweep.at(&format!("{path}.road"))
+        && sweep.at(&format!("{rung}.road")) != Ok(own)
+    {
+        return Err(told(format!(
+            "the held rung of its {load} climb is of another road than the climb"
         )));
     }
     let held = sweep.figure(&format!("{path}.ceiling.payload_bytes_per_s"));
@@ -181,7 +221,7 @@ impl Series {
         for sweep in &self.sweeps {
             let climbed = climb(self.metric, sweep)?;
             let of = format!("the ceiling {}", sweep.name);
-            let settings = settings::climbed((of, sweep, &climbed.rung), self).map_err(unread)?;
+            let settings = settings::climbed((of, sweep, &climbed), self).map_err(unread)?;
             if settings.get("count of drives") != "1" {
                 return Err(refused(&format!("{} is of several drives", sweep.name)));
             }
@@ -286,26 +326,30 @@ impl Series {
         Ok(ceiling)
     }
 
+    pub(super) fn requests_per_s(&self) -> f64 {
+        self.workload.requests_per_second() as f64 * self.sweeps.len() as f64
+    }
+
     pub(super) fn offered_per_s(&self) -> f64 {
-        let rate = self.workload.requests_per_second() as f64;
-        rate * object_mean(&self.workload) * self.sweeps.len() as f64
+        self.requests_per_s() * object_mean(&self.workload)
     }
 
     fn held_load(&self, ceiling: &Ceiling) -> Result<(), Refusal> {
-        let share = match (self.metric, self.load) {
-            (Metric::Mixed, Load::Saturation) => 1.10,
+        let percent = match (self.metric, self.load) {
+            (Metric::Mixed, Load::Saturation) => 110.0,
             (_, Load::Saturation) => return Ok(()),
-            (_, Load::Half) => 0.50,
-            (_, Load::Ninety) => 0.90,
+            (_, Load::Half) => 50.0,
+            (_, Load::Ninety) => 90.0,
         };
         let offered = self.offered_per_s();
-        let asked = share * ceiling.payload_per_s;
-        if (offered / asked - 1.0).abs() <= OFFERED_WITHIN {
+        let asked = percent * ceiling.payload_per_s / 100.0;
+        if settings::as_asked(offered, asked) {
             return Ok(());
         }
         let why = format!(
-            "the workload offers {offered:.0} payload bytes a second, where its load is {share} of \
+            "the workload offers {offered:.0} payload bytes a second, where its load is {} of \
              the ceiling's {:.0}, which is {asked:.0}",
+            percent / 100.0,
             ceiling.payload_per_s
         );
         Err(refusal("unlike", why))

@@ -483,8 +483,8 @@ impl Fresh {
         let record = local
             .persist(&self.holder, read.attempts, key)
             .map_err(|error| Refused {
+                flip: (!error.reruns()).then_some(read),
                 check: Check::Persist(error),
-                flip: Some(read),
             })?;
         if !self.holder.binds(record.binding()) {
             return Err(Refused {

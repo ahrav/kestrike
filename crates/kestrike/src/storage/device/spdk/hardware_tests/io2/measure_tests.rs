@@ -969,15 +969,15 @@ fn the_five_phases_run_unchanged_behind_the_capture_tenure_on_one_device() {
     assert_eq!(arms.last_session(), None);
 }
 
-/// The record states the plan's count of gets in flight, which the run of the five phases carries, and a null member where no five phases ran. The start commit's cell states the count in neither the run nor the record: over it the form answers none, and no record has the member.
+/// The record states the plan's count of gets in flight, which each whole run of the five phases carries, and a null member where the run's end is handed no run of them. The count is the plan's setting and shows no get that ran. The start commit's cell states it in neither the run nor the record: over it the form answers none, and no record has the member.
 #[test]
-fn the_record_states_the_count_that_the_five_phases_held_in_flight() {
+fn the_record_states_the_plan_s_count_of_gets_in_flight() {
     let start_form = include_str!("cell_form.rs") == include_str!("cell_form.start.rs");
-    let held = |count: u32| (!start_form).then_some(count);
+    let planned = |count: u32| (!start_form).then_some(count);
     let run = Run::new(None);
     let mut wide = plan();
     assert_eq!(wide.shape.concurrency, 2);
-    assert_eq!(planned_in_flight(&run.none), held(2));
+    assert_eq!(planned_in_flight(&run.none), planned(2));
     wide.shape.concurrency = 3;
     let arena = wide.shape.arena(TestPlatform::heap(4096));
     let mut sim = Sim::shaped(&arena, &wide.shape);
@@ -987,15 +987,15 @@ fn the_record_states_the_count_that_the_five_phases_held_in_flight() {
         Some(now.get())
     });
     assert!(ran.cut.is_none() && ran.samples.whole(), "{:?}", ran.cut);
-    assert_eq!(planned_in_flight(&ran), held(3));
+    assert_eq!(planned_in_flight(&ran), planned(3));
     let inputs = inputs(run.state.path(), false);
     stand_in(&inputs, &CAPTURE_LINES, 0);
     let stated = |ran: Result<&Ran, String>| {
         let record = run.ended(&inputs, ran, false).record;
         record.get("concurrency").cloned()
     };
-    assert_eq!(stated(Ok(&ran)), held(3).map(Value::from));
-    assert_eq!(stated(Ok(&run.none)), held(2).map(Value::from));
+    assert_eq!(stated(Ok(&ran)), planned(3).map(Value::from));
+    assert_eq!(stated(Ok(&run.none)), planned(2).map(Value::from));
     let unrun = stated(Err("no tenure".to_owned()));
     assert_eq!(unrun, (!start_form).then_some(Value::Null));
 }
@@ -3586,10 +3586,11 @@ const ANOTHER: &str = "vol0123456789abcdef1";
 /// The refusal of the volume that [`node_shown`] shows where the caller admitted another.
 const UNADMITTED: &str = "KESTRIKE_CELL_DEVICE: the volume's serial reads \"vol0123456789abcdef0\", and KESTRIKE_CELL_ADMITTED_SERIAL names another";
 
-/// The words of a caller on the volume's serial, each with what a run's probe of the volume [`SHOWN`] then gives: another volume's serial refuses it, as a part of its own from the front does, its own whole serial admits it, and a caller that names none has nothing compared and the volume admitted.
-pub(super) const ADMITTED_SERIALS: [(Option<&str>, Result<(), &str>); 4] = [
+/// The words of a caller on the volume's serial, each with what a run's probe of the volume [`SHOWN`] then gives: another volume's serial refuses it, as a part of its own from the front does and its own with capital letters, its own whole serial admits it, and a caller that names none has nothing compared and the volume admitted.
+pub(super) const ADMITTED_SERIALS: [(Option<&str>, Result<(), &str>); 5] = [
     (Some(ANOTHER), Err(UNADMITTED)),
     (Some("vol0123456789abcdef"), Err(UNADMITTED)),
+    (Some("vol0123456789ABCDEF0"), Err(UNADMITTED)),
     (Some(SHOWN), Ok(())),
     (None, Ok(())),
 ];
@@ -3615,10 +3616,12 @@ pub(super) fn node_shown(host: &Host) {
     written(node, &format!("{SHOWN}\n"));
 }
 
-/// The entry of the measure case holds the volume at the device's name to the serial its caller admitted, inside the admission's probe: another serial refuses the run by the device's variable, with the lock files as the state directory's only entries, so ahead of the identity record and of the bind. The volume's own serial and an unset variable admit it, and the admission then writes the identity record.
+/// The entry of the measure case holds the volume at the device's name to the serial its caller admitted, inside the admission's probe: another serial refuses the run by the device's variable, with the two lock files as the state directory's only entries, so ahead of the identity record and of the bind. The volume's own serial and an unset variable admit it: the admission answers the volume's serial, writes the identity record as the one further entry and leaves nothing of it unsynced.
 #[test]
 fn the_measure_entry_refuses_a_volume_of_another_serial_and_admits_one_where_none_is_named() {
+    use super::super::cell::record::IDENTITY;
     use super::measure::{entered_with, unmarked};
+    use super::tenure_tests::names;
     use std::ffi::OsString;
     device_dir_listed();
     for (serial, admits) in ADMITTED_SERIALS {
@@ -3637,15 +3640,18 @@ fn the_measure_entry_refuses_a_volume_of_another_serial_and_admits_one_where_non
                 super::cell_form::device(admitted.as_deref(), &inputs, &steps, lock)
             });
             let probe = probing(&var, &inputs, &held, read);
-            entered_with(&var, &inputs, user, probe).map(drop)
+            entered_with(&var, &inputs, user, probe)
+                .map(|(_, admission)| (admission.device.serial, admission.left))
         };
         let entry = once_free(entry, lock_busy);
-        assert_eq!(entry, admits.map_err(str::to_owned), "{serial:?}");
+        let wanted = admits.map(|()| (SHOWN.to_owned(), Unsynced::Nothing));
+        assert_eq!(entry, wanted.map_err(str::to_owned), "{serial:?}");
         assert_eq!(held.get(), None, "premise: no input is refused");
-        let left = entries(state.path());
-        let locks = |name: &Path| name.extension().is_some_and(|end| end == "lock");
-        let others = left.iter().filter(|(name, ..)| !locks(name)).count();
-        assert_eq!(others, usize::from(admits.is_ok()), "{serial:?}: {left:?}");
+        let mut left = vec!["bind.lock", "cell-lifecycle.lock"];
+        if admits.is_ok() {
+            left.insert(1, IDENTITY);
+        }
+        assert_eq!(names(state.path()), left, "{serial:?}");
     }
 }
 
@@ -3702,11 +3708,13 @@ fn the_probe_goes_by_the_serial_it_is_handed_and_by_no_other_word_of_the_caller(
     }
 }
 
-/// Both entries read the admitted serial once, by its variable, ahead of the cell's input check and so of the state directory, its locks and the probe. A value of another form is refused there by the variable's name in the words of this tree's cell, an empty value among them, and an unset variable names no serial. A run of a driver needs root, so the place of its read is held by its text.
+/// Both entries read the admitted serial once, by its variable, ahead of the cell's input check and so of the state directory, its locks and the probe. A value of another form is refused there by the variable's name in the words of this tree's cell, an empty value and a serial with a space ahead of it or behind it among them, and an unset variable names no serial. A serial of the form is handed on letter for letter, each in its own case, since the probe compares it whole with the volume's. This tree's input check asks for the variable again, so each entry serves it the one value that it read, its absence included, and the check and the probe go by one serial whatever the caller would answer a second time. Each driver ends its run on a refusal of the form, the measure case by its usage text and the characterization by its admission's error: over the start commit's cell nothing else refuses the value, so a driver that went on with no serial would hold its volume to no word of the caller's and could write one that the caller did not admit. Each driver is private to its own file, so the place of its read, what it does with a refusal and what it serves the input check are held by the statements of its body.
 #[test]
 fn the_admitted_serial_is_read_once_ahead_of_the_input_check_and_held_to_its_form() {
+    use super::tenure_tests::function_text;
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
+    use syn::spanned::Spanned;
     let named = |value: Option<OsString>| {
         let asked = Cell::new(0);
         let read = serial_named(&|name: &str| {
@@ -3718,9 +3726,17 @@ fn the_admitted_serial_is_read_once_ahead_of_the_input_check_and_held_to_its_for
         read
     };
     assert_eq!(named(None), Ok(None));
-    let longest = "v".repeat(20);
+    let longest = "vV".repeat(10);
     assert_eq!(named(Some((&longest).into())), Ok(Some(longest.clone())));
-    for value in ["", &format!("{longest}v"), "vol 0", "vol=0", "vol\u{e9}"] {
+    for value in [
+        "",
+        &format!("{longest}v"),
+        "vol 0",
+        " vol0",
+        "vol0 ",
+        "vol=0",
+        "vol\u{e9}",
+    ] {
         let rule = "1 to 20 printable ASCII characters with no space and no =";
         let refusal = format!("KESTRIKE_CELL_ADMITTED_SERIAL: {value}: {rule}");
         assert_eq!(named(Some(value.into())), Err(refusal));
@@ -3728,16 +3744,44 @@ fn the_admitted_serial_is_read_once_ahead_of_the_input_check_and_held_to_its_for
     let unread = "KESTRIKE_CELL_ADMITTED_SERIAL: vol\u{fffd}: a value in UTF-8";
     let bytes = OsString::from_vec(b"vol\xff".to_vec());
     assert_eq!(named(Some(bytes)), Err(unread.to_owned()));
-    for (source, opened) in [
-        (include_str!("measure.rs"), "\nfn measured("),
-        (include_str!("characterize.rs"), "\nfn admission("),
+    let caller = |name: &str| {
+        assert_eq!(name, "KESTRIKE_CELL_RUN", "the caller is not asked again");
+        Some(OsString::from("made-run-1"))
+    };
+    for read in [Some(longest.as_str()), None] {
+        let var = super::measure::serial_reader(&caller, read);
+        let served = var("KESTRIKE_CELL_ADMITTED_SERIAL");
+        assert_eq!(served, read.map(OsString::from), "the one value read");
+        assert_eq!(var("KESTRIKE_CELL_RUN"), Some("made-run-1".into()));
+    }
+    let ended = "let serial = match serial_named(var) {\n        Ok(serial) => serial,\n        Err(reason) => return usage(&reason),\n    };";
+    let rebound = "let var = &serial_reader(var, serial.as_deref());";
+    for (source, name, stated) in [
+        (include_str!("measure.rs"), "measured", ended),
+        (
+            include_str!("characterize.rs"),
+            "admission",
+            "let serial = serial_named(var)?;",
+        ),
     ] {
-        let (_, driver) = source.split_once(opened).expect(opened);
-        let (driver, _) = driver.split_once("\n}\n").expect("its end");
-        let read = driver.split_once("serial_named(var)").expect(opened);
-        assert!(!read.0.contains("checked(var)"), "{opened}");
-        assert!(read.1.contains("checked(var)"), "{opened}");
-        assert!(!read.1.contains("serial_named("), "{opened}");
+        let driver = function_text(source, name);
+        let parsed: syn::ItemFn = syn::parse_str(driver).expect(name);
+        let statements: Vec<&str> = (parsed.block.stmts.iter())
+            .map(|statement| &driver[statement.span().byte_range()])
+            .collect();
+        let holding = |text: &str| -> Vec<usize> {
+            let held = (statements.iter().enumerate()).filter(|(_, held)| held.contains(text));
+            held.map(|(at, _)| at).collect()
+        };
+        let read = holding("serial_named(");
+        assert_eq!(read.len(), 1, "{name}");
+        assert_eq!(statements[read[0]], stated, "{name}");
+        assert_eq!(statements[read[0] + 1], rebound, "{name}");
+        let checked = holding("checked(var)");
+        assert!(
+            checked.first() > Some(&(read[0] + 1)),
+            "{name}: {checked:?}"
+        );
     }
 }
 

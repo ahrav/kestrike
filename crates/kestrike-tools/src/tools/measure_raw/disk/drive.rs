@@ -454,9 +454,10 @@ impl Drive {
     pub(super) fn retake(
         &mut self,
         host: &Host,
-        address: &str,
+        first: &Controller,
         cutoff: Instant,
     ) -> Result<(), String> {
+        let address = &first.address;
         let blocks = host.root.join("sys/block");
         let unread = |error: io::Error| format!("{blocks:?} does not read: {error}");
         for entry in fs::read_dir(&blocks).map_err(unread)? {
@@ -483,9 +484,16 @@ impl Drive {
                     self.bytes, now.facts, now.bytes
                 ));
             }
-            let at = now.controller()?.address;
+            let controller = now.controller()?;
+            let at = &controller.address;
             if at != address {
                 return Err(format!("{path:?} came back at {at} and not at {address}"));
+            }
+            if controller.io_queues != first.io_queues {
+                return Err(format!(
+                    "{path:?} came back changed: {} I/O queues then, {} now",
+                    first.io_queues, controller.io_queues
+                ));
             }
             *self = now;
             return Ok(());

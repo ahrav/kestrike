@@ -536,10 +536,17 @@ fn shared(jobs: &[Job], groups: &[Group], elapsed: Duration) -> Result<(), Strin
     let timed = jobs.iter().find_map(|job| job.timed);
     let sides = groups.iter().flat_map(|group| &group.sides);
     let longest = sides.clone().map(|side| side.ran_ms).max().unwrap_or(0);
-    if timed.is_some() && u128::from(longest) > elapsed.as_millis() {
+    let saw = elapsed.as_millis();
+    let (within, drift) = match timed {
+        Some(_) => (saw, ""),
+        None => (
+            saw + saw / 64,
+            ", which the two clocks' drift of a 64th does not span",
+        ),
+    };
+    if u128::from(longest) > within {
         return Err(format!(
-            "fio states a run of {longest} ms, and the command saw {}",
-            elapsed.as_millis()
+            "fio states a run of {longest} ms, and the command saw {saw}{drift}"
         ));
     }
     let latest = sides.map(|side| side.latest_ns).max().unwrap_or(0);
