@@ -6936,8 +6936,13 @@ fn a_route_table_outside_its_form_or_past_its_bound_is_no_listing_to_judge() {
 #[test]
 fn a_mount_over_the_kernel_s_routes_behind_the_first_listing_refuses_the_capture() {
     const MOUNTS: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
-    // How long the writer of the first listing waits for the capture's open of it.
-    const MEETING: Duration = Duration::from_secs(30);
+    /// Says that the capture is over, where it returned and where it unwound.
+    struct Over<'a>(&'a std::sync::atomic::AtomicBool);
+    impl Drop for Over<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
     let roots = ROOT6.repeat(2);
     let captured = |over: &str| {
         let fixture = Fixture::new(512);
@@ -6955,6 +6960,7 @@ fn a_mount_over_the_kernel_s_routes_behind_the_first_listing_refuses_the_capture
         let name = std::ffi::CString::new(table.as_os_str().as_encoded_bytes()).unwrap();
         // SAFETY: `name` is a NUL-terminated path that lives across the call.
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let over = std::sync::atomic::AtomicBool::new(false);
         let (ended, writer) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -6962,19 +6968,19 @@ fn a_mount_over_the_kernel_s_routes_behind_the_first_listing_refuses_the_capture
                 use std::os::unix::fs::OpenOptionsExt as _;
                 // A writer's open of a FIFO that does not block succeeds once a reader's open stands,
                 // and the capture's stands once it has judged the mounts and opens its first listing.
-                // Where no reader comes inside the bound, as behind a capture that returned or unwound
-                // ahead of that open, the writer gives up and says so.
-                let by = std::time::Instant::now() + MEETING;
+                // The writer tries for as long as the capture runs, so a capture that stands at that
+                // open is met at the next try, however late it came there. The writer gives up, and
+                // says so, only where a try fails that began with the capture over: no reader stood
+                // at the FIFO then, and a capture that is over opens nothing more.
                 let mut listing = loop {
+                    let was_over = over.load(std::sync::atomic::Ordering::Acquire);
                     let opened = (fs::OpenOptions::new().write(true))
                         .custom_flags(libc::O_NONBLOCK)
                         .open(&table);
                     match opened {
                         Ok(listing) => break listing,
-                        Err(_) if std::time::Instant::now() < by => {
-                            std::thread::sleep(Duration::from_millis(1));
-                        }
-                        Err(_) => return ended.send(false).unwrap(),
+                        Err(_) if was_over => return ended.send(false).unwrap(),
+                        Err(_) => std::thread::sleep(Duration::from_millis(1)),
                     }
                 };
                 // The second listing stands ready as a file of the same text, under the mount.
@@ -6985,12 +6991,15 @@ fn a_mount_over_the_kernel_s_routes_behind_the_first_listing_refuses_the_capture
                 listing.write_all(roots.as_bytes()).unwrap();
                 ended.send(true).unwrap();
             });
-            let answer = fixture.host.net_state(&kernel, "ens6").map(drop);
-            // The writer ends on each path: behind the capture's open, or at its own bound.
+            let answer = {
+                let _over = Over(&over);
+                fixture.host.net_state(&kernel, "ens6").map(drop)
+            };
+            // The writer ends on each path: behind the capture's open, or once the capture is over.
             assert_eq!(
-                writer.recv_timeout(MEETING * 2),
+                writer.recv(),
                 Ok(true),
-                "premise: the capture opened its first listing inside the writer's bound"
+                "premise: the capture opened its first listing while the writer waited for it"
             );
             answer
         })
