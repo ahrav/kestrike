@@ -16,7 +16,7 @@ use super::client::{
 use super::client_namespace::ClientRequests;
 use super::datagram::{DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
 use super::ena_hardware_tests::hex;
-use super::fetch::{Decider, FetchConfig, Outcome, OutcomeCounts, Releases, Terminal};
+use super::fetch::{Decider, FetchConfig, GAP_WAIT_US, Outcome, OutcomeCounts, Releases, Terminal};
 use super::frame::{Direction, Header, Kind, PUT_AHEAD, Status, encode, parse, seal};
 use super::frame_tests::put_frame;
 use super::geometry::FRAGMENT_LEN;
@@ -4744,11 +4744,12 @@ fn a_poll_of_one_get_and_one_ack_sends_the_pinned_datagrams() {
     let start = take_first(&net, wire_a);
     net.borrow_mut().clear(0);
     net.borrow_mut().inject(0, &start);
+    assert_eq!(client.poll(now + 100).sent, 0, "the receipt waits");
     let b = client
-        .get([1; 32], 0, 1 << 20, now + 100, 1_000_000)
+        .get([1; 32], 0, 1 << 20, now + 100 + GAP_WAIT_US, 1_000_000)
         .unwrap();
     assert_eq!((a.slot(), b.slot()), (0, 1));
-    assert_eq!(client.poll(now + 100).sent, 2);
+    assert_eq!(client.poll(now + 100 + GAP_WAIT_US).sent, 2);
     let sent = take_toward(&net, 1);
     let shape: Vec<_> = sent
         .iter()
@@ -4773,18 +4774,20 @@ fn a_poll_of_one_get_and_one_ack_sends_the_pinned_datagrams() {
     let start_d = take_first(&net, wire_d);
     net.borrow_mut().clear(0);
     net.borrow_mut().inject(0, &start_d);
-    assert_eq!(client.poll(now + 100).sent, 1);
+    assert_eq!(client.poll(now + 100).sent, 0, "the receipt of D waits");
+    net.borrow_mut().inject(0, &start);
+    assert_eq!(client.poll(now + 500).sent, 0, "the receipt of A waits");
+    assert_eq!(client.poll(now + 100 + GAP_WAIT_US).sent, 1);
     let acked: Vec<_> = take_toward(&net, 1)
         .iter()
         .map(|datagram| kind_request_sequence(datagram))
         .collect();
     assert_eq!(acked, [(Kind::Ack, wire_d, 3)]);
-    net.borrow_mut().inject(0, &start);
     let b = client
-        .get([1; 32], 0, 1 << 20, now + 200, 1_000_000)
+        .get([1; 32], 0, 1 << 20, now + 500 + GAP_WAIT_US, 1_000_000)
         .unwrap();
     assert_eq!((d.slot(), a.slot(), b.slot()), (0, 1, 2));
-    assert_eq!(client.poll(now + 200).sent, 2);
+    assert_eq!(client.poll(now + 500 + GAP_WAIT_US).sent, 2);
     let sent = take_toward(&net, 1);
     let shape: Vec<_> = sent
         .iter()
