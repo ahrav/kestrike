@@ -97,7 +97,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use kestrike::bind::supervise::frames;
-use kestrike::bind::{DropRecord, FreshRecords, Metadata, NvmeBinding};
+use kestrike::bind::{DropRecord, FreshRecords, Metadata, NvmeBinding, OwnerLock};
 use kestrike::failover::admission::AdmissionError;
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::fresh::Refusals;
@@ -379,6 +379,22 @@ pub(crate) fn park(
     }
 }
 
+/// The composition's writer of the record of a cleared checkpoint (STATUS-KEPT): the answer of `lock`'s
+/// writer, and ahead of an error one line offered to `err`. The line says that the record is not confirmed:
+/// behind an error of the directory's sync the record's name already links the written file.
+pub(crate) fn kept_through(lock: &OwnerLock, err: &Handoff, record: &DropRecord) -> io::Result<()> {
+    let kept = lock.keep_drop(record);
+    if let Err(error) = &kept {
+        said(
+            err,
+            format_args!(
+                "the record of a cleared checkpoint is not confirmed, and the checkpoint is not cleared: {error}"
+            ),
+        );
+    }
+    kept
+}
+
 /// Runs one incarnation over `dataplane` to its one exit and returns the port for the release beside the
 /// outcome: the transport as the incarnation returned it, or the port its stop took and stopped
 /// (ONE-COMPOSITION, STOP-ORDER).
@@ -485,21 +501,8 @@ where
     let mut persist = |_: Key| Err::<LocalRecord, AdmissionError>(AdmissionError::Record);
     let mut attached = || false;
     // The fallback keeps the record of its clear through the lock this thread holds, ahead of the clear
-    // (STATUS-KEPT), and a write that the lock does not confirm holds the clear back. The line says that the
-    // record is not confirmed: behind an error of the directory's sync the record's name already links the
-    // written file.
-    let mut keep_drop = |record: &DropRecord| {
-        let kept = stage.lock.keep_drop(record);
-        if let Err(error) = &kept {
-            said(
-                err,
-                format_args!(
-                    "the record of a cleared checkpoint is not confirmed, and the checkpoint is not cleared: {error}"
-                ),
-            );
-        }
-        kept
-    };
+    // (STATUS-KEPT), and a write that the lock does not confirm holds the clear back.
+    let mut keep_drop = |record: &DropRecord| kept_through(stage.lock, err, record);
     let (mut opens, mut record, mut sink) = (out, err, err);
     let time = Source::host();
     let (hosted, reader) = Hosted::read_at_once(

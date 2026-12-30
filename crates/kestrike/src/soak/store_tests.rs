@@ -6779,7 +6779,15 @@ fn a_reset_empties_the_volume_s_records_keeps_the_host_s_identity_and_seeds_noth
     }
     let store = state.join(STORE_DIR);
     assert_eq!(names(&store), ["page-1-0", "shard-1", "watermark"]);
-    let (removed, reached) = scripted_run(&[], |_| {}, || emptied(&mut lock, &[]));
+    // The names that stand in the two directories ahead of each step: the entry of a removal is the name
+    // that stands ahead of it and not ahead of the step behind it.
+    let stood = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (seen, dirs) = (std::rc::Rc::clone(&stood), [store.clone(), state.clone()]);
+    let observe = move |step| {
+        let standing: Vec<String> = dirs.iter().flat_map(|dir| names(dir)).collect();
+        seen.borrow_mut().push((step, standing));
+    };
+    let (removed, reached) = scripted_run(&[], observe, || emptied(&mut lock, &[]));
     assert_eq!(removed, Ok(9));
     let syncs_and_removals = |reached: &[(RecordStep, Option<Scripted>)]| -> String {
         (reached.iter())
@@ -6795,6 +6803,30 @@ fn a_reset_empties_the_volume_s_records_keeps_the_host_s_identity_and_seeds_noth
     // record of a cleared checkpoint and its staging entry among them, each with its sync; and a sync ahead
     // of the last entry's removal and one behind it.
     assert_eq!(syncs_and_removals(&reached), "susuusususususussus");
+    // The entry of each removal, in the order the removals ran: the watermark and the page of the store
+    // directory; the authority record and its staging entry; behind them what was retained for that record,
+    // with the record of a cleared checkpoint and its staging entry; and the shard record last. Inside each
+    // of the two groups of local records the order is the listing's, so each group is compared sorted.
+    let stood = stood.take();
+    let mut removals: Vec<&String> = (stood.windows(2))
+        .filter(|pair| pair[0].0 == RecordStep::Unlink)
+        .flat_map(|pair| pair[0].1.iter().filter(|name| !pair[1].1.contains(name)))
+        .collect();
+    assert_eq!(removals.len(), 9, "{removals:?}");
+    removals[2..4].sort();
+    removals[4..8].sort();
+    let in_order = [
+        "watermark",
+        "page-1-0",
+        "authority",
+        "authority.tmp",
+        "authority-refused-0a1b",
+        "authority-unconfirmed-0a1b",
+        "checkpoint-drop",
+        "checkpoint-drop.tmp",
+        "shard-1",
+    ];
+    assert_eq!(removals, in_order);
     assert_eq!(names(&store), [""; 0]);
     let mut stands: Vec<&str> = kept.to_vec();
     stands.extend(["bind.lock", STORE_DIR]);

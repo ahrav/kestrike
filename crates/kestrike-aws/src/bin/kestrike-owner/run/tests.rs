@@ -31,11 +31,13 @@ use std::time::{Duration, Instant};
 use kept_threads::child::{self, ExactChild, Launch, Launched};
 use kestrike::bind::supervise::frames;
 use kestrike::bind::{
-    Custody, DeviceKind, Host, Metadata, NvmeBinding, OwnerBudgets, OwnerLock, Seating,
+    Custody, DROP_RECORD_NAME, DeviceKind, DropRecord, Host, Metadata, NvmeBinding, OwnerBudgets,
+    OwnerLock, Seating,
 };
 use kestrike::failover::assignment::Content;
 use kestrike::failover::records::{CoveragePage, NamedCheckpoint, Namespace, VolumeId};
 use kestrike::failover::report::Ended as Label;
+use kestrike::failover::report::FellBack;
 use kestrike::failover::restart::Check;
 use kestrike::failover::retire::Target;
 use kestrike::host::config::Config;
@@ -47,15 +49,18 @@ use kestrike::host::plan::{self, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::{Exit, Refusal, Rerun};
 use kestrike::native::{
-    Cause, DataplaneError, DmaObserved, Ended, EnvError, Held, OpenRoad, OpenRoads, PinError,
-    PinStep, PortError, RegistrationError, RegistrationStep, ReleaseReport, ReleaseStage,
+    Cause, DataplaneError, DmaObserved, Ended, EnvError, Handoff, Held, OpenRoad, OpenRoads,
+    PinError, PinStep, PortError, RegistrationError, RegistrationStep, ReleaseReport, ReleaseStage,
     StartError, Supervisor,
 };
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::{
     Client, Item, Key, Store, StoreError, Unavailable, Watermark, WatermarkLog,
 };
-use kestrike::storage::{BufferConfigError, CpuSet, OsCode, Region, RetainedMapping, ServingClock};
+use kestrike::storage::{
+    BufferConfigError, CpuSet, LoadCause, LoadRefusal, OsCode, Region, RetainedMapping,
+    ServingClock,
+};
 
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
@@ -63,7 +68,7 @@ use super::lines::{Lines, kept_panic, panicked, quiet_panics, tell};
 use super::start::{
     Seated, Start, Words, cleaned, closed, finished, guarded, left, mapped, on, permits_format,
 };
-use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
+use super::tenure::{Cycle, Outcome, Parking, Turns, kept_through, lane_behind, park, reading};
 use crate::lab_tests::{
     identity_host, lab_host, locking, mapping, record, snapshot, spawning, verified,
 };
@@ -2032,11 +2037,12 @@ fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role()
 }
 
 /// The body starts its incarnation from the recovery status that the state directory's lock reads of the
-/// record of a cleared checkpoint, says the line of a record that did not read, and gives the composition a
+/// record of a cleared checkpoint, offers the line of a record that did not read, and gives the composition a
 /// writer that keeps a clear's record through the same lock. No run of this module reaches the incarnation,
 /// so the case reads the body's text: it names no status of its own, the lock's read stands once, ahead of
 /// the composition and of the incarnation's call, with its line handed on, and the composition's writer is
-/// the one call of the lock's writer.
+/// the body's one call of its adapter of the lock's writer (`kept_through`), which holds the one call of that
+/// writer. What the adapter returns and offers is held by the case behind this one, which calls it.
 #[test]
 fn the_body_starts_from_the_recovery_status_its_lock_reads_and_keeps_a_clear_s_record_through_it() {
     let body = include_str!("tenure.rs");
@@ -2059,11 +2065,12 @@ fn the_body_starts_from_the_recovery_status_its_lock_reads_and_keeps_a_clear_s_r
         panic!("the read, the composition and the incarnation's call: {places:?}");
     };
     assert!(read < composed && composed < called, "{places:?}");
-    let writer = "    let mut keep_drop = |record: &DropRecord| {\n        let kept = stage.lock.keep_drop(record);\n";
+    let writer =
+        "    let mut keep_drop = |record: &DropRecord| kept_through(stage.lock, err, record);\n";
     assert_eq!(
-        (count(".keep_drop("), count(writer)),
-        (1, 1),
-        "one writer, which keeps the record through the lock"
+        (count(".keep_drop("), count("kept_through("), count(writer)),
+        (1, 2, 1),
+        "one writer, which keeps the record through the lock by the one call of the adapter"
     );
     let lent = "        recovery: &mut recovery,\n        keep_drop: &mut keep_drop,\n";
     assert_eq!(
@@ -2071,6 +2078,47 @@ fn the_body_starts_from_the_recovery_status_its_lock_reads_and_keeps_a_clear_s_r
         1,
         "the composition lends the status and the writer"
     );
+}
+
+/// The body's adapter of the lock's writer returns the lock's answer and offers its line ahead of an error
+/// (`kept_through`). Over a state directory it keeps the record, returns `Ok` and offers nothing. Over a
+/// directory at the record's name the lock's write fails: the adapter returns that error, behind one line
+/// that names the record as not confirmed and carries the error's text. An adapter that answered `Ok` there
+/// would let the fallback send a clear with no record behind it.
+#[test]
+fn the_writer_of_a_clear_s_record_returns_the_lock_s_answer_and_offers_its_line_ahead_of_an_error()
+{
+    let _locks = locking();
+    let (files, state, _) = lab_host("run-kept-through", None);
+    let lock = OwnerLock::acquire(&state).expect("the case's owner lock");
+    let record = DropRecord {
+        fell_back: FellBack {
+            refusal: LoadRefusal::StaleWrite,
+            cause: LoadCause::Saved,
+        },
+        tenure: Target {
+            generation: ShardGeneration::new(3).expect("a generation"),
+            owner: kestrike::failover::records::Host::new(7).expect("a host"),
+            attempts: 5,
+        },
+    };
+    let offered = files.join("offered");
+    let sink = std::fs::File::create(&offered).expect("the file of the offered lines");
+    let err = Handoff::over(sink, "case-lines", 4, 512).expect("the handoff");
+    let name = state.join(DROP_RECORD_NAME);
+    kept_through(&lock, &err, &record).expect("the record is kept");
+    assert_eq!(std::fs::read(&name).expect("the kept record").len(), 32);
+    std::fs::remove_file(&name).expect("the record's removal");
+    std::fs::create_dir(&name).expect("a directory at the record's name");
+    let refused = kept_through(&lock, &err, &record).expect_err("a write over a directory");
+    assert!(err.finish(Duration::from_secs(10)).whole());
+    let line = format!(
+        "kestrike-owner: run: the record of a cleared checkpoint is not confirmed, and the checkpoint is \
+         not cleared: {refused}\n"
+    );
+    assert_eq!(std::fs::read_to_string(&offered).ok(), Some(line));
+    drop(lock);
+    removed([files, state]);
 }
 
 /// CYCLE-ENDS-THE-RUN, the reading at an incarnation's end. The cycle is whole behind a client that came
