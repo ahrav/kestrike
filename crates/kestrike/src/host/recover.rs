@@ -401,12 +401,16 @@ pub struct Ended<'a, D: Disk> {
     /// The typed cause of the refusal: the check of the sequence's own refusal, or the attach error the fencer kept
     /// where the connect returned one and the sequence's check does not name it: a restart or a takeover whose
     /// ready step refused behind an attach error that names no driver condition, and a fresh path whose host-ID
-    /// step refused behind any attach error. `None` for the ends `refusal` reads `None` for, with two exceptions.
-    /// An end that the time namespace's check refused, ahead of every step, carries that refusal here as
-    /// [`Cause::TimeNamespace`] under [`Rerun::TimeNamespace`]: a cause with no refusal. And an end whose
-    /// unused clock, lent closure or authority unwound as it dropped keeps the exit it had ahead of that drop
-    /// here, as [`Cause::Exit`], where it carried no cause, and a success that such a closure ended carries its
-    /// exit, [`Rerun::Unwound`], here.
+    /// step refused behind any attach error. An end with no refusal reads `None` here, except these. An end that
+    /// the time namespace's check refused, ahead of every step, carries that refusal as
+    /// [`Cause::TimeNamespace`]: its exit is [`Rerun::TimeNamespace`], or [`Rerun::Unwound`] where what it left
+    /// unused unwound as it dropped. An end that `incarnation::begin` builds for a single-reach check ahead of
+    /// its sequence, of the record's reach, of the mapped volume or of the fencer it could not build, carries
+    /// that check as a [`Cause::Open`]. An end that had an exit, and whose unused clock, lent closure or
+    /// authority unwound as it dropped, keeps the cause it carried, and where it carried none it keeps the exit
+    /// it had ahead of that drop here, as [`Cause::Exit`]; a waiting role whose unused clock or uncalled
+    /// connector unwound had no exit ahead of that drop and reads `None`. A success that such a closure ended
+    /// carries its exit, [`Rerun::Unwound`], here.
     pub cause: Option<Cause>,
     /// Whether a fresh first acquisition's refusal shows the record bumped, which selects the restart's role for the
     /// park: the flip target the refusal carries is past `E = 0`, or, for a refusal that carries no target, its check
