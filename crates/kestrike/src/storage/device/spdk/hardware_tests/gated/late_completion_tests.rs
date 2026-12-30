@@ -8,9 +8,10 @@ use std::time::{Duration, Instant as Reading};
 
 use serde_json::{Value, json};
 
+use super::super::cell::binding::asked;
 use super::super::cell::channel::{Call, Replied, Reply};
 use super::super::cell::commands::{self, Seen, last_open, own_euid};
-use super::super::cell::device::{asked, limits};
+use super::super::cell::device::limits;
 use super::super::cell::exercise::{Exercise, record_name, start_record};
 use super::super::cell::ledger::Book;
 use super::super::cell::measure::{Stopped, clock_us};
@@ -5438,6 +5439,7 @@ fn a_watch_that_keeps_no_counts_never_reads_the_serving_window_and_one_that_keep
             capture_lost: Default::default(),
             storage: &storage,
             session: SESSION,
+            held_invalidations: 0,
             ending: false,
             stopped: &|| false,
             dir,

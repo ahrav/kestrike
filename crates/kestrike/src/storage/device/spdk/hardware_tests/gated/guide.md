@@ -257,7 +257,7 @@ the cache's own owner.
 | Variable | Value |
 | --- | --- |
 | `KESTRIKE_CELL_ARM` | `event`, or unset: the gated `start` and its owner read `KESTRIKE_CELL_INSTANT` for a state of the write path. `control`: they read no such state, whatever that word holds, and the tenure runs unrecorded. The arm is the writes record's alone: the crash exercise's reader knows none, so a crash's instant arms its hold under either arm, and a word of neither list exits 2 under either. |
-| `KESTRIKE_CELL_INSTANT` | unset, or one of the nine names below. An empty word and a word of a crash's instant (`payload-write-outstanding`, `suffix-write-outstanding`, `streaming`, `late`; the crash exercise's reader in `instants.rs` takes them) name no state of the write path. Of the near pair, `suffix-write` is a state of the write path, read under the event arm alone, and `suffix-write-outstanding` is a crash's instant, read under either arm. Another word exits 2 through one refusal: at the `start` and the owner under either arm, with the crash reader's line, `KESTRIKE_CELL_INSTANT: it admits one of payload-write-outstanding, suffix-write-outstanding, streaming, late`, and the gated module's text of the two words beside it, which lists the nine; at the `check`, which calls the reader of the nine alone, under `event`, with that text. The `check` reads no crash: under `event` it also exits 2, with that text, for a word of a crash's instant, which names no state for it to judge by. That `check` is `gated::commands::check`. A crash exercise's cycle is judged by `gated::crash::check`, which reads no instant's word and takes each interrupted start's instant from its `cell-armed.<ordinal>` record under either arm. |
+| `KESTRIKE_CELL_INSTANT` | unset, or one of the nine names below. An empty word and a word of a crash's instant (`payload-write-outstanding`, `suffix-write-outstanding`, `streaming`, `walk-done`, `unit-written`, `units-verified`, `publish-submitted`, `publish-committed`, `late`; the crash exercise's reader in `instants.rs` takes them) name no state of the write path. Of the near pair, `suffix-write` is a state of the write path, read under the event arm alone, and `suffix-write-outstanding` is a crash's instant, read under either arm. Another word exits 2 through one refusal: at the `start` and the owner under either arm, with the crash reader's line, `KESTRIKE_CELL_INSTANT: it admits one of payload-write-outstanding, suffix-write-outstanding, streaming, walk-done, unit-written, units-verified, publish-submitted, publish-committed, late`, and the gated module's text of the two words beside it, which lists the nine; at the `check`, which calls the reader of the nine alone, under `event`, with that text. The `check` reads no crash: under `event` it also exits 2, with that text, for a word of a crash's instant, which names no state for it to judge by. That `check` is `gated::commands::check`. A crash exercise's cycle is judged by `gated::crash::check`, which reads no instant's word and takes each interrupted start's instant from its `cell-armed.<ordinal>` record under either arm. |
 
 The nine names are `activation-write`, `root-slot-write`, `root-slot-landed`, `segment-write`, `segment-landed`,
 `header-write`, `header-landed`, `suffix-write` and `suffix-landed`. `root-slot-landed` names the completion of a
@@ -763,10 +763,10 @@ beside a tenure record there that does not read or is of another run or cycle. A
 where its tenure record stands, and also where that record is gone and an entry still stands at its ordinal
 under the name of one of these records that only its owner writes, each behind the tenure record:
 `cell-open`, `cell-ready`, `cell-took`, `cell-end`, `cell-endings`, `cell-pending`, `cell-fence`,
-`cell-overwrite`, `cell-readback`, `cell-instant`, `cell-successor`, `cell-returned`, `cell-gated`, the gated
+`cell-overwrite`, `cell-readback`, `cell-instant`, `cell-loaded`, `cell-successor`, `cell-returned`, `cell-gated`, the gated
 owner's record of its last status, `cell-status`, or the fixture owner's `cell-hold`. Such an
 entry counts by its presence alone, a cut or empty one as well, and its absence shows nothing. The cell's own
-list for its admission of an owner holds the same fifteen. The cell's own readers count each of the fifteen
+list for its admission of an owner holds the same sixteen. The cell's own readers count each of the sixteen
 by its name: its admission of an owner, whose list the check of a return and the owner's judgment of a refused
 open read as well; its search for the tenure ahead of a start, which `fill`, `check` and `reuse` read, as do
 the verdict of the cell's held check (`verdict` of `cell/holds.rs`) and the gated check of a crash where it
@@ -795,7 +795,7 @@ the latest such start. The lookup lists these entries and then the open records.
 record is missing and no entry of the six stands for it, the lookup passes the start over, also where a
 gated ready entry shows that its open was accepted; on such a directory an older start or none answers,
 and no verdict on a predecessor, a stream or a hold rests on that answer. A start that left a tenure,
-took, successor, gated, status, end, returned or instant entry and no open is passed over: an owner can
+took, loaded, successor, gated, status, end, returned or instant entry and no open is passed over: an owner can
 leave each with no accepted open, or ahead of its open record. A ready entry is evidence that the open
 was accepted, since a gated
 owner writes it behind its accepted open alone, and not that a request was served. It is the lookup's
@@ -1886,7 +1886,8 @@ record and its staging name lie inside the 64 entries a start reserves.
 
 A crash exercise has four cases of its own, in `storage::device::spdk::hardware_tests::gated::crash`, each
 started as the gated cases above are. `fill` is started behind the first `start` to send the cycle's pattern
-to the instant that start was armed with, and prints `HELD` and `INSTANT` once the owner's record stands.
+to the instant that start was armed with, and prints `HELD` and `INSTANT` once the owner's record stands. Beside
+an instant of the capture pass it relays none, as "The instants of a capture pass" states.
 `kill` is started to end the owner's unit by SIGKILL and to release the device as the cell's stop does.
 On a host with no IOMMU a killed tenure stands under the stop mark of its boot, and the release then leaves
 the device bound: `kill` prints `CUSTODY` with both facts, exits 0 behind a signalled unit that ended, and
@@ -2013,6 +2014,76 @@ its first read: the owner answers it in a form that `reuse` and `check` read as 
 Behind the volume's own second read the object is evicted, and a later get of the key is a miss, which the
 rule on a filled key that misses judges. So a key under `missed` in a round behind a round or a check that
 named it is that evicted object and no second loss.
+
+## The instants of a capture pass
+
+Five words of `KESTRIKE_CELL_INSTANT` name an instant of a capture pass or of its Publish:
+
+| Word | Where the pass stands |
+| --- | --- |
+| `walk-done` | The walk ended, and the encode is not dispatched. |
+| `unit-written` | A unit that is not the stage's last is written and read back, and the next one is not submitted. A stage holds unit 0 and one unit for every 41 rows, so a membership of one object or more at the pass gives a stage of at least two units, and the hold then stands behind unit 0. A stage of one unit passes the instant by. |
+| `units-verified` | Every unit read back equal, and the Publish is not submitted. |
+| `publish-submitted` | The store lane holds the Publish, and its store write is not made. |
+| `publish-committed` | The Publish's store write committed, and the duties have not adopted its completion. |
+
+This hold is of another kind than the hold of a write. It parks no thread of the owner and waits for no device
+write: the pass makes no transition, or the lane's thread waits inside the Publish, and the owner serves reads
+and fills. An invalidation that lands while the lane is held and needs its coverage page written is taken and
+not acknowledged, since the lane writes that page; one that an acknowledged page write of the tenure covers
+already is answered. On the kinds `nvme` and `hdd` a view read renews the serving window, and the duties read no
+view while the lane holds the Publish: there a hold at `publish-submitted` or `publish-committed` that outlasts
+the window of 10 s has the owner refuse reads and fills until the release. A start that stands behind an earlier
+accepted open of its cycle arms no hold.
+
+**The order.** An armed tenure captures as every tenure does until the store names a checkpoint of its session,
+which the open record waits for. From then on no pass starts until an ask orders one. An ask is the entry
+`cell-ask.<ordinal>`, and its member `order` is `start` or `release`; an ask for the record alone holds no such
+member. One `start` has its effect in a tenure, and one pass runs under it. The duties start no pass while the
+journal holds nothing behind the current checkpoint, so an order stands until a fill or an invalidation landed.
+`release` ends the hold: the pass goes on to its end. It goes behind the hold's record, and one that stood as
+the owner began that record is answered and changes nothing. An order has its effect behind the owner's
+published answer, so a later record shows it and the answer does not. The answer to a release that the owner takes
+states no stage. Where the answer fails, no pass starts and a hold stands to the tenure's end. An owner that is
+ending takes no order and leaves it unanswered. Behind the ordered pass's end, published or abandoned, no later
+pass starts. No case of this guide sends an order.
+
+**The record.** On the turn of the hold the owner publishes `cell-instant.<ordinal>` with the instant's word and
+a null `ask`, and it answers each later ask in the same record. The record of an armed tenure holds the member
+`pass`, and every other record holds none:
+
+| Member | Value |
+| --- | --- |
+| `stage` | `idle` or one of the five words, and null while the pass moves between two of them. Beside an answer it names a point that the pass can have left since, so the hold's record alone, with its null `ask`, shows the pass at the instant. |
+| `unit` | beside `unit-written` alone: the stage's units below this index are written and read back |
+| `ahead` | the checkpoint that the store named ahead of the ordered pass, by its `slot`, `session`, `capture` and `units` |
+| `published` | the checkpoint that the ordered pass committed, null ahead of its commit. At `publish-committed` it is the one that the lane's store write returned. |
+| `removal` | an invalidation that the owner took, until an acknowledgment ends a flight of it: its `key`, its `version` and `persisted`. It stays when the wire's own wait of 5 s has ended the flight and `in_flight` reads null, also where the owner acknowledged behind that end. `persisted` is true where the take appended a journal record and the journal's end at that turn lies below the persisted prefix; false does not show the record unwritten. |
+
+A Publish whose store write returned an error holds nothing at `publish-committed`, and the record then does not
+show the instant.
+
+**The end.** A kill at a hold leaves the pass where it stands. A clean stop ends a hold of the lane with no
+release: at `publish-submitted` its store write is never made, and at `publish-committed` the store names the
+new checkpoint and the duties never adopt it.
+
+**The fill.** `fill` takes the start's word and relays nothing for it, so a recipe that waits for its line
+`INSTANT` takes none of the five: it sends the pattern and waits until the owner's record counts every
+acknowledged act as owed, as it does with no instant. Under `KESTRIKE_CELL_LEAVE=mutation` it sends the acts
+ahead of the fill of the last key, and leaves that fill and every act behind it unsent; its line `FILLED` counts
+the acts it sent. An unset or empty variable has it send the whole pattern, and another word exits 2, as
+`mutation` does beside `streaming`. No other case reads the variable. The pattern that a `fill` sends is one
+round, also where the ledger holds a former round's rows.
+
+**The check.** `gated::crash::check` gives no result for a start that stands behind an interruption where one of
+the interrupted starts was armed at one of these words, the last one or an earlier one, unless `check:1` or
+`check:2` stands ahead of that rule. The other rules of that check read a parked owner.
+
+**The loaded checkpoint.** Ahead of each accepted open, armed or not, a gated owner writes
+`cell-loaded.<ordinal>`: the form, the run, the cycle, the ordinal and `checkpoint`, the checkpoint that the
+shard record named where the start's warm load took it, by the same four members. It is null for a start that
+opened cold or fresh. It states what the load was given and not which slot it read. A gated owner refuses with 2
+ahead of its tenure where an entry stands at that name for its own start.
 
 ## The point of a crash exercise's kill
 
@@ -2225,9 +2296,10 @@ the statement that the volume is kept at its instance's end.
 
 `stop` is the kinds' own case of `storage::device::spdk::hardware_tests::cell::binding::kinds`.
 One cycle is `wipe`, `prepare`, `start`, `fill`, `kill`, the host's restart where `kill` printed `CUSTODY`,
-`start`, `reuse`, `check` and `stop`. The crash's word is one of the four instants of
-`KESTRIKE_CELL_INSTANT` or a point of `KESTRIKE_CELL_POINT`, set as "The crash exercise's cases" and "The
-point of a crash exercise's kill" state. Of the four, `late` runs on no such disk: it counts against
+`start`, `reuse`, `check` and `stop`. The crash's word is one of the three instants of
+`KESTRIKE_CELL_INSTANT` that `fill` relays or a point of `KESTRIKE_CELL_POINT`, set as "The crash exercise's cases" and "The
+point of a crash exercise's kill" state; `start` takes the five of "The instants of a capture pass" too, which
+states how the check rules such a cycle. The ninth instant, `late`, runs on no such disk: it counts against
 `KESTRIKE_FIS_TIMEOUT_US`, and a start under that timeout is refused there with `io-timeout`, since the cache's
 own connect starts the driver of a disk that one host reaches. A word of a state of the write path exits 2 at `start` and at
 `owner`: those states are read on the network disk alone.
@@ -2965,7 +3037,7 @@ same names and bytes.
   `cell-open.<n>` must read as a takeover of this run and cycle that its reader accepts beside an accepted
   open, and the shard record must still name that takeover's tenure. Each start between the two must look
   like a try whose bind was refused: its `cell-start.<n>` stands for this run and cycle, with no
-  `cell-tenure.<n>` and no entry at any of the fifteen names of an owner's records that
+  `cell-tenure.<n>` and no entry at any of the sixteen names of an owner's records that
   [The writes record](#the-writes-record) lists. With no tenure record of the start, an entry at one of those
   names, whatever it holds, shows that an owner entered, and the restart is refused. So a
   caller may ask a start whose bind was refused again, and a

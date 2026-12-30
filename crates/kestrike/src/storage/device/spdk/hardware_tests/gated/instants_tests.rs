@@ -17,12 +17,15 @@ use super::commands_tests::{
 };
 use super::instants::{
     ASK_PERIOD_US, ASKED, Armed, BETWEEN, Flight, Given, Instant, LISTED, MAX_PACE_MS, Record,
-    Reuse, Turn, Watch, ask, earlier, given_late, same_stream, turned, watching,
+    Reuse, Turn, Watch, ask, earlier, given_late, ordering, same_stream, turned, watching,
 };
 use super::ops::{Counts, Link, PLANT, Plant};
 use super::owner::Tenured;
 use super::owner_tests::{Doubled, Paced, PacedTicks, Run, rig, shape, tenured_by};
+use super::pass::{Order, Pass, Removal, Stage as PassStage};
 use crate::bind::authority_tests::{Setup, owner_setup};
+use crate::failover::records::NamedCheckpoint;
+use crate::host::lane::{LANE_HOOK, PASS_HOOK, Point};
 use crate::storage::checkpoint::LostTries;
 use crate::storage::device::sim::Stage;
 use crate::storage::lenses::HeldExtent;
@@ -37,16 +40,25 @@ fn given(vars: &[(&str, &str)]) -> Result<Given, String> {
 }
 
 #[test]
-fn an_instant_is_one_of_four_words_an_empty_word_is_none_and_another_word_is_refused() {
+fn an_instant_is_one_of_nine_words_an_empty_word_is_none_and_another_word_is_refused() {
+    let pass = Instant::Pass;
     let words = [
         ("payload-write-outstanding", Instant::PayloadWrite),
         ("suffix-write-outstanding", Instant::SuffixWrite),
         ("streaming", Instant::Streaming),
+        ("walk-done", pass(PassStage::WalkDone)),
+        ("unit-written", pass(PassStage::UnitWritten)),
+        ("units-verified", pass(PassStage::UnitsVerified)),
+        ("publish-submitted", pass(PassStage::PublishSubmitted)),
+        ("publish-committed", pass(PassStage::PublishCommitted)),
         ("late", Instant::Late),
     ];
+    let text = |stage: PassStage| serde_json::to_string(&stage).unwrap();
     for (word, instant) in words {
         assert_eq!(Instant::parse(word), Some(instant));
-        let held = [Instant::PayloadWrite, Instant::SuffixWrite].contains(&instant);
+        let stated = instant.pass().map(text);
+        assert!(stated.is_none_or(|stated| stated == format!("{word:?}")));
+        let held = ![Instant::Streaming, Instant::Late].contains(&instant);
         assert_eq!(instant.held(), held);
         let read = given(&[("INSTANT", word)]).unwrap();
         assert_eq!(
@@ -61,20 +73,228 @@ fn an_instant_is_one_of_four_words_an_empty_word_is_none_and_another_word_is_ref
         ("STREAM_PACE_MS", ""),
     ];
     assert_eq!(given(&empty), Ok(Given::default()));
-    for word in [
-        "Streaming",
-        "payload",
-        "suffix-write-outstanding ",
-        "Late",
-        ASKED,
-    ] {
+    let others = ["Streaming", "payload", "suffix-write-outstanding ", "Late"];
+    for word in others.into_iter().chain(["idle", ASKED]) {
         let refused = given(&[("INSTANT", word)]).unwrap_err();
-        let words = "payload-write-outstanding, suffix-write-outstanding, streaming, late";
+        let words = words.map(|(word, _)| word).join(", ");
         assert_eq!(
             refused,
             format!("KESTRIKE_CELL_INSTANT: it admits one of {words}"),
             "{word:?}"
         );
+    }
+}
+
+#[test]
+fn the_leave_word_is_mutation_and_no_start_hands_it_to_its_unit() {
+    let left = |word: Option<&str>| {
+        Given::default().leaving(&|name| {
+            assert_eq!(name, "KESTRIKE_CELL_LEAVE");
+            word.map(std::ffi::OsString::from)
+        })
+    };
+    for unset in [None, Some("")] {
+        assert_eq!(left(unset), Ok(Given::default()), "{unset:?}");
+    }
+    let leaving = left(Some("mutation")).unwrap();
+    assert!(leaving.leaves && leaving.passed().is_empty());
+    let refused = left(Some("mutations")).unwrap_err();
+    assert_eq!(refused, "KESTRIKE_CELL_LEAVE: it admits mutation");
+    let streaming = given(&[("INSTANT", "streaming")]).unwrap();
+    let refused = streaming.leaving(&|_| Some("mutation".into()));
+    let text = "KESTRIKE_CELL_LEAVE: it admits no word beside streaming";
+    assert_eq!(refused, Err(text.to_owned()));
+    // The command reads the host, so its source holds that it takes the word.
+    let source = include_str!("crash.rs");
+    let from = source.find("\npub(crate) fn fill_command(").unwrap();
+    let body = &source[from..source.find("\nfn stopping_short(").unwrap()];
+    assert_eq!(body.matches(".leaving(var)").count(), 1);
+}
+
+/// The session of [`named_first`] and of a [`still`] turn.
+const OWN: u64 = (7 << 32) + 1;
+
+/// The checkpoint of the tenure's first Publish.
+fn named_first() -> Option<NamedCheckpoint> {
+    Some(NamedCheckpoint {
+        slot: 1,
+        session: OWN,
+        capture: 1,
+        units: 2,
+    })
+}
+
+/// A turn of an owner that serves, over `storage`, that publishes nothing.
+fn still(storage: &Storage<TestPlatform>, acts: Counts, held_invalidations: usize) -> Turn<'_> {
+    Turn {
+        now_us: 0,
+        acts,
+        report: VolumeReport::default(),
+        table_commands: 0,
+        capture_lost: (LostTries::default(), 0),
+        storage,
+        session: OWN,
+        held_invalidations,
+        ending: false,
+        stopped: &|| false,
+        dir: Path::new("/"),
+        publish: &|_, _| unreachable!("a turn that publishes nothing"),
+        refused: &|| false,
+    }
+}
+
+/// A pass that left `idle` and came back to it ended, whether or not it published.
+#[test]
+fn an_ordered_pass_that_ends_short_of_its_instant_is_the_last_of_its_tenure() {
+    let mut pass = Pass::new(PassStage::UnitsVerified);
+    pass.plant();
+    let hook = PASS_HOOK.get().unwrap();
+    let idle = Some(Point::Idle);
+    let empty = named_first().map(|named| NamedCheckpoint { units: 0, ..named });
+    assert!(!hook(idle, None), "no checkpoint of the tenure is named");
+    assert!(!hook(idle, empty), "no Publish names no unit");
+    assert!(!pass.ordered(Order::Start, 1), "the order stands");
+    assert!(!hook(None, named_first()), "a pass that runs goes on");
+    assert!(hook(idle, named_first()), "no pass starts without an order");
+    assert!(pass.ordered(Order::Start, 1));
+    pass.answered(false);
+    assert!(hook(idle, named_first()), "an order whose answer failed");
+    assert!(pass.ordered(Order::Start, 2));
+    pass.answered(true);
+    assert!(!hook(idle, named_first()), "the order lets a pass start");
+    assert!(!hook(idle, named_first()), "no pass started yet");
+    assert!(!hook(Some(Point::WalkDone), named_first()));
+    assert!(!hook(None, None));
+    assert!(hook(idle, named_first()), "the pass ended abandoned");
+    assert!(pass.ordered(Order::Start, 3));
+    pass.answered(true);
+    assert!(hook(idle, named_first()), "a tenure takes one order");
+    assert_eq!(pass.unrecorded(), None);
+    Pass::uproot();
+}
+
+/// The lane's hook unwinds where the end came ahead of it, where the pass is dropped while it waits, and where the
+/// end came ahead of a release's answer.
+#[test]
+fn a_lane_at_its_instant_unwinds_at_an_earlier_end_and_at_the_drop_of_the_pass_it_waits_for() {
+    for way in ["an earlier end", "a drop", "an end ahead of an answer"] {
+        let mut pass = Pass::new(PassStage::PublishSubmitted);
+        pass.plant();
+        let (hook, lane) = (PASS_HOOK.get().unwrap(), LANE_HOOK.get().unwrap());
+        assert!(hook(Some(Point::Idle), named_first()));
+        assert!(pass.ordered(Order::Start, 1));
+        pass.answered(true);
+        assert!(!hook(None, named_first()), "the ordered pass runs");
+        if way == "an earlier end" {
+            pass.end();
+        }
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let reached = std::panic::AssertUnwindSafe(|| lane(Point::PublishSubmitted));
+            tell.send(std::panic::catch_unwind(reached).is_err())
+        });
+        if way != "an earlier end" {
+            let begun = Reading::now();
+            while pass.unrecorded().is_none() {
+                assert!(begun.elapsed() < SPAN, "the lane holds");
+                std::thread::yield_now();
+            }
+            pass.record(true, 0);
+            assert!(pass.ordered(Order::Release, 1));
+        }
+        if way == "a drop" {
+            drop(pass);
+        } else {
+            pass.end();
+            pass.answered(true);
+            assert!(pass.stated(0).stage.is_some() || way == "an earlier end");
+        }
+        let unwound = told.recv_timeout(SPAN);
+        assert_eq!(unwound, Ok(true), "{way}");
+        Pass::uproot();
+    }
+}
+
+/// The watch of an armed tenure, turned by the case, with the seam's hook asked for the pass at `walk-done`. The
+/// word names what comes across the owner's answers.
+#[test]
+fn a_release_ends_a_recorded_hold_once_behind_its_published_answer_and_on_no_ending_turn() {
+    for across in ["nothing", "an earlier failure", "a failure", "a stop"] {
+        let setup = owner_setup();
+        let (dir, base) = (setup.state.clone(), based(&setup.state));
+        let storage = crate::storage::owner_fixture::storage(8);
+        assert_eq!(storage.with_suffix(opened).ok(), Some(true));
+        let instant = Some(Instant::Pass(PassStage::WalkDone));
+        let park = Box::new(|| panic!("a hold of the pass parks no owner"));
+        let _watching = watching(Watch::of(&dir, &base, (1, KEYS), instant, park).unwrap());
+        let hook = PASS_HOOK.get().unwrap();
+        let (now, failing, ending) = (Cell::new(0), Cell::new(false), Cell::new(false));
+        let (stops, stopping) = (Cell::new(false), Cell::new(false));
+        let stopped = || stopping.get();
+        let publish = |name: &str, bytes: &[u8]| {
+            stopping.set(stops.get());
+            match failing.get() {
+                true => Err(std::io::Error::other("planted")),
+                false => super::super::cell::state::publish(&dir, name, bytes),
+            }
+        };
+        let look = || {
+            now.set(now.get() + ASK_PERIOD_US);
+            turned(|| Turn {
+                now_us: now.get(),
+                ending: ending.get(),
+                stopped: &stopped,
+                dir: &dir,
+                publish: &publish,
+                ..still(&storage, Counts::default(), 0)
+            });
+            Record::read(&dir, &base, 1).unwrap().expect("a record")
+        };
+        let order = |order| ordering(&dir, &base, 1, Some(order)).unwrap();
+        let held = || hook(Some(Point::WalkDone), named_first());
+        assert!(hook(Some(Point::Idle), named_first()));
+        let start = order(Order::Start);
+        assert_eq!(look().ask, Some(start));
+        assert!(!hook(Some(Point::Idle), named_first()));
+        if across == "an earlier failure" {
+            failing.set(true);
+            order(Order::Release);
+            look();
+            failing.set(false);
+            assert!(held());
+            look();
+            look();
+            assert!(held(), "a release that was taken ahead of the hold");
+            continue;
+        }
+        assert!(held());
+        ending.set(true);
+        assert_eq!(look().ask, Some(start), "no record of a hold");
+        ending.set(false);
+        let asked = dir.join("cell-ask.1");
+        std::fs::write(&asked, b"cut").unwrap();
+        assert_eq!(look().ask, Some(start), "no reading of the ask");
+        std::fs::remove_file(asked).unwrap();
+        let early = order(Order::Release);
+        assert_eq!(look().ask, None, "the hold's record");
+        assert_eq!(look().ask, Some(early));
+        assert!(held(), "a release given ahead of the hold's record");
+        let release = order(Order::Release);
+        ending.set(true);
+        assert_eq!(look().ask, Some(early), "no order is taken");
+        assert!(held());
+        ending.set(false);
+        failing.set(across == "a failure");
+        stops.set(across == "a stop");
+        let record = look();
+        failing.set(false);
+        look();
+        let expected = match across {
+            "a failure" => (Some(early), Some(PassStage::WalkDone), true),
+            _ => (Some(release), None, across == "a stop"),
+        };
+        let stage = record.pass.expect("an armed tenure's record").stage;
+        assert_eq!((record.ask, stage, held()), expected, "{across}");
     }
 }
 
@@ -1910,6 +2130,7 @@ impl Handed<'_> {
             capture_lost: (LostTries::default(), 0),
             storage: self.storage,
             session: self.of.1,
+            held_invalidations: 0,
             ending: false,
             stopped: &|| false,
             dir: self.dir,
@@ -2183,6 +2404,7 @@ fn an_armed_hold_reads_the_tenure_s_stop_once_on_the_turn_that_parks_and_on_no_t
             capture_lost: (LostTries::default(), 0),
             storage: &storage,
             session: (7 << 32) + 1,
+            held_invalidations: 0,
             ending: false,
             stopped: &stopped,
             dir: &dir,
@@ -2304,6 +2526,93 @@ fn opened(log: &mut crate::storage::recovery::suffix::SuffixLog) -> bool {
     };
     let identity = (crate::storage::record::Crc32c::detect(), shard());
     log.open(identity, (limits, &layout), suffix, 0)
+}
+
+/// The owner took the invalidation where its count of held INVALIDATEs rose over the flight, or behind a flight that
+/// ended with no answer. The removal's record is persisted once the prefix reaches the journal's end at that turn,
+/// and a take that appended none has none persisted.
+#[test]
+fn a_removal_is_persisted_from_the_prefix_that_covers_the_journal_as_the_owner_took_it() {
+    use crate::storage::recovery::delta::{Cause, Record as Change};
+    use crate::storage::recovery::delta_tests::{remove, wide};
+    let storage = crate::storage::owner_fixture::storage(8);
+    let logged = storage.with_suffix(|log| {
+        let opened = opened(log);
+        log.append(1, &Change::Insert(wide(0, 0, 1))).unwrap();
+        log.seal_cut();
+        log.append(1, &Change::Insert(wide(1, 1, 1))).unwrap();
+        (opened, log.head())
+    });
+    assert_eq!(logged.ok(), Some((true, 1)), "one block is sealed");
+    let (fills, removes) = (Some(Op::Fill), Some(Op::Invalidate));
+    let stated = |persisted: [bool; 3]| {
+        persisted.map(|persisted| {
+            Some(Removal {
+                key: 3,
+                version: 1,
+                persisted,
+            })
+        })
+    };
+    let (taken, bare) = (stated([false, false, true]), stated([false; 3]));
+    let tenures = [
+        vec![
+            (fills, 0, 0, false, [None; 3], "a fill removes nothing"),
+            (removes, 1, 1, false, [None; 3], "another one is held"),
+            (removes, 1, 2, true, taken, "its block is open"),
+            (None, 1, 2, false, taken, "its flight ended unanswered"),
+            (fills, 1, 2, false, taken, "another act flies"),
+            (None, 2, 2, false, taken, "that act's acknowledgment"),
+            (removes, 2, 2, false, taken, "the act is sent again"),
+            (None, 3, 1, false, [None; 3], "its own acknowledgment"),
+        ],
+        vec![
+            (removes, 0, 0, false, [None; 3], "the act is sent"),
+            (None, 0, 1, true, taken, "taken as its flight ended"),
+        ],
+        vec![
+            (removes, 0, 0, false, [None; 3], "the act is sent"),
+            (None, 0, 0, false, [None; 3], "its flight ends untaken"),
+            (None, 0, 1, true, taken, "a frame of it is taken later"),
+        ],
+        vec![
+            (removes, 0, 0, false, [None; 3], "the act is sent"),
+            (removes, 0, 1, false, bare, "unread: a take of no resident"),
+            (removes, 0, 1, true, bare, "a later record of another act"),
+        ],
+        vec![
+            (removes, 0, 0, false, [None; 3], "the act is sent"),
+            (removes, 0, 1, false, bare, "a take of no resident"),
+        ],
+    ];
+    for rows in tenures {
+        let mut pass = Pass::new(PassStage::PublishSubmitted);
+        for (flight, acked, held, appends, removal, what) in rows {
+            if appends {
+                let removed = remove(&wide(0, 0, 1), Cause::Invalidate);
+                let appended = storage.with_suffix(|log| log.append(1, &removed).is_ok());
+                assert_eq!(appended.ok(), Some(true), "{what}");
+            }
+            let flight = flight.map(|op| Request {
+                op,
+                key: 3,
+                version: 1,
+                class: 0,
+            });
+            let acts = Counts {
+                taken: 1,
+                acked,
+                flight,
+            };
+            let mut note = || pass.note_removal(&still(&storage, acts, held));
+            match what.starts_with("unread") {
+                true => storage.with_suffix(|_| note()).unwrap(),
+                false => note(),
+            }
+            let stated = [0, 1, 2].map(|persisted| pass.stated(persisted).removal);
+            assert_eq!(stated, removal, "{what}");
+        }
+    }
 }
 
 #[test]
@@ -2720,6 +3029,7 @@ fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_foun
             capture_lost: (LostTries::default(), 0),
             storage: &storage,
             session: (7 << 32) + 1,
+            held_invalidations: 0,
             ending: false,
             stopped: &|| false,
             dir: &dir,
@@ -2835,6 +3145,7 @@ fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of
         capture_lost: (lane, 7),
         storage: &storage,
         session: (7 << 32) + 1,
+        held_invalidations: 0,
         ending: false,
         stopped: &|| false,
         refused: &|| false,

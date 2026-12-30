@@ -977,6 +977,9 @@ pub(crate) fn served(
         Err(why) => return usage(&why),
     };
     let (base, of) = (&exercise.base, (ordinal, exercise.keys));
+    if let Err(why) = super::pass::Loaded::unwritten(&base.state, ordinal) {
+        return usage(&why);
+    }
     let timeout = match (crash.instant, crash.timeout_us) {
         (Some(instants::Instant::Late), Some(micros)) => {
             Some(Timeout::Counted(Rc::new(Counts::against(micros))))

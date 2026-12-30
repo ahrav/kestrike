@@ -341,7 +341,7 @@ impl Record {
         let read_buffer_bytes = super::binding::read_buffer(kind, rated)?;
         let tick = super::binding::tick(kind, rated)?;
         let kept_tails = super::binding::keeps(kind, rated)?;
-        let row = crate::storage::AttachShape::named(kind);
+        let (best_fit, hold_full) = super::binding::fit(kind);
         Ok(record.map(|record| Self {
             parts: Some(super::binding::parts(kind)),
             tick,
@@ -350,9 +350,9 @@ impl Record {
                 write_buffers,
                 read_buffer_bytes,
                 kept_tails,
-                kept_bytes: row.map_or(KeptBytes::NONE, |row| row.kept_bytes),
-                best_fit: row.is_some_and(|row| row.best_fit),
-                hold_full: row.is_some_and(|row| row.hold_full),
+                kept_bytes: super::binding::kept_bytes(kind, KeptBytes::NONE),
+                best_fit,
+                hold_full,
                 ..record.values
             },
             ..record
@@ -566,9 +566,7 @@ unsafe impl Disk for Dry {
         self.facts.as_ref()
     }
 
-    fn ring(&mut self) -> u32 {
-        0
-    }
+    super::binding::dry_ring!();
 }
 
 pub(crate) struct Planner {
