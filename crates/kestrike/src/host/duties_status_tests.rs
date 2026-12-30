@@ -671,7 +671,7 @@ fn a_status_counts_the_frames_of_another_version_and_no_other_drop() {
 fn count_bytes(status: &Status) -> [u8; 25] {
     let mut bytes = vec![0; crate::host::link::STATUS_LEN];
     let len = encode_status(status, &mut bytes).unwrap();
-    bytes[len - 157..len - 132].try_into().unwrap()
+    bytes[len - 185..len - 160].try_into().unwrap()
 }
 
 /// `got` sends one GET for each object in `objects` after the previous GET's answer. It returns the client's
