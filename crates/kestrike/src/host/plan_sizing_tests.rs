@@ -4472,6 +4472,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
          `nvme`.",
     );
     page.states("So 65,536 blocks ask 44,739,243 stated bytes a second.");
+    page.states(
+        "On one `io2` volume an owner of 12,000,000 objects was live again in 57.5 s behind 111,770 blocks, 56.1 s of \
+         them its adoption, and in 18.4 s over a region of 65,536: one run each.",
+    );
     page.states("at 83,886,080 a second on `ebs` where none are stated");
     let ebs = DeviceKind::Ebs;
     let rules = [

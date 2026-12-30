@@ -64,8 +64,13 @@ pub(crate) fn session_over(record: ShardRecord) -> Session {
 /// sequence last restarted: the first is `2^32 + 2`, so an attach that follows another on the same medium writes a
 /// higher session.
 pub(crate) fn next_session() -> Session {
+    next_session_on(shard())
+}
+
+/// [`next_session`] on `shard`: the next session of the calling thread's sequence, at generation 1 of `shard`'s own record, so a fixture's volume attached under it announces that shard.
+pub(crate) fn next_session_on(shard: crate::net::ownership::Shard) -> Session {
     DRAWN.set(DRAWN.get() + 1);
-    session_at(1, NEXT.replace(NEXT.get() + 1))
+    session_on(shard, 1, NEXT.replace(NEXT.get() + 1))
 }
 
 /// The encoded session the calling thread's next [`next_session`] returns.

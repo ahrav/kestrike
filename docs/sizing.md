@@ -377,7 +377,7 @@ lifts the largest object.
 On local NVMe drives those two ways buy two zones of different size:
 200,000,000 objects of 1,000 bytes take 111 owners of 1,831,821 keys on 111
 drives, with 555 CPUs and 349 GB of memory for their starts, or 21 owners of
-10,004,096 keys on 21 drives, with 105 CPUs and 229 GB. The first owner lays
+10,004,096 keys on 21 drives, with 105 CPUs and 177 GB. The first owner lays
 out a volume of 16 GiB, and the second one of 64 GiB under an `engine_bytes`
 of 1,557,237,088. No device has run an owner of 10,004,096 keys. On a
 simulated drive one filled, served 20,000 gets a second and published 1,000
@@ -542,9 +542,9 @@ The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB, under an `engine_bytes` of
 4,294,967,296 and with 64,000 operations and 4,000,000,000 bytes a second
-stated, the engine charge is 3,110,305,120 bytes, the start's allowance about
-11,266 MB, the capture's headroom 3,881,394,861 bytes and the sum about
-19,443 MB. With no rate stated the allowance is about 8,608 MB and the sum
+stated, the engine charge is 3,110,333,792 bytes, the start's allowance about
+8,706 MB, the capture's headroom 3,881,394,861 bytes and the sum about
+16,882 MB. With no rate stated the allowance is about 8,608 MB and the sum
 about 16,785 MB.
 
 The layout follows `keys_max` and no budget, so a start under a changed
@@ -1616,7 +1616,7 @@ tree take for each owner of one `nvme` drive:
 | Processors, one kept for the host | 11 | 21 | 41 |
 | Pages of 2 MiB for the arenas | 82 | 164 | 328 |
 | Pages of 2 MiB with the page of the thread that holds the drive and the native environment's heap | 85 | 168 | 333 |
-| Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 6,113,337,034 | 16,030,572,108 | 33,796,588,608 |
+| Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 6,113,337,034 | 12,406,834,044 | 24,993,823,464 |
 
 - **Interfaces and addresses.** Each owner takes one interface with one
   address, bound in a directory of its own
@@ -1679,15 +1679,15 @@ neither memory nor network traffic, and no run on such a host stands behind
 it.
 
 With no `engine_bytes` stated 2, 4 and 8 owners of a drive of 5,625 GB hold at
-most 1,062,518, 1,449,930 and 1,643,512 keys each, and that many objects of
+most 1,062,518, 1,449,710 and 1,643,306 keys each, and that many objects of
 1,000 bytes fill under 1 in 100 of the drive. So state the key for the share
 of the drive that small objects are to fill. Each owner more adds its fixed
 bytes, so the same share asks more memory in all of 8 owners than of 2:
 
 | Objects of 1,000 bytes on | `keys_max` of each of 8 | `engine_bytes` of each, at least | Three budgets of each | Of all 8 | Of 2 owners in all |
 | --- | --- | --- | --- | --- | --- |
-| 10 in 100 | 17,144,217 | 2,768,137,568 | 16,291,724,699 | 130,333,797,592 | 107,974,736,502 |
-| 50 in 100 | 85,721,088 | 13,168,528,736 | 65,534,691,074 | 524,277,528,592 | 502,354,597,088 |
+| 10 in 100 | 17,144,217 | 2,768,166,240 | 13,731,176,187 | 109,849,409,496 | 102,853,639,478 |
+| 50 in 100 | 85,721,088 | 13,168,557,408 | 62,974,142,562 | 503,793,140,496 | 497,233,500,064 |
 
 A file for the 8 owners states `owners` as 8, `volume_bytes` as 702,227,152,896,
 `object_bytes` as 1,000, the row's `keys_max`, which is one key for each 4,096
@@ -3477,7 +3477,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   interfaces, 11 CPUs, 10 volume attachments, 25,269,975,980 bytes of memory
   and 210 hugepages of 2 MiB, beside what the native environment takes. Where
   the owners' files state 64,000 operations and 4,000,000,000 bytes a second,
-  the 10 roles take about 44,855 MB of memory
+  the 10 roles take about 32,004 MB of memory
   ([The delta region of a volume](#the-delta-region-of-a-volume)). The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.

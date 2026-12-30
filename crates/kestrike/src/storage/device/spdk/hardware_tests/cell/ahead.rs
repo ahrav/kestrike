@@ -349,7 +349,7 @@ impl<'e> Ahead<'e> {
         let mut budget = EngineBudget::new(usize::MAX);
         let ring = KeyRing::load(&[*principal], &entry, wire.epoch, &mut budget)
             .map_err(|refused| format!("the peer's key: {refused:?}"))?;
-        let slots = wire.config.caps.slots.min(wire.config.peer_requests).max(1);
+        let slots = wire.config.caps.slots.min(wire.requests()).max(1);
         let caps = Caps {
             slots,
             window: wire.config.caps.window.clamp(1, 64),

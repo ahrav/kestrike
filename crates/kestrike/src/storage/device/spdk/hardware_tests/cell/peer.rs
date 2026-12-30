@@ -32,9 +32,14 @@ pub(crate) struct Wire {
 }
 
 impl Wire {
+    /// The most requests one peer asks: its own share, and an even part of the gets that the peers hold in common.
+    pub(super) fn requests(&self) -> u32 {
+        self.config.peer_requests + self.config.common_gets / PEERS as u32
+    }
+
     /// One session's request slots, then its shares of gets, large PUTs and small PUTs.
     pub(super) fn bounds(&self) -> (u32, [u32; 3]) {
-        let requests = self.config.peer_requests;
+        let requests = self.requests();
         let slots = self.config.caps.slots.min(requests).max(1);
         let puts = &self.config.put;
         let bounds = [
@@ -864,7 +869,7 @@ fn run(
         receive_reserve: reserve,
         batch: BATCH,
     }
-    .validate::<ClientRequest>(&config)
+    .validate::<ClientRequest>(&config, 0)
     .map_err(|refused| format!("the peer's endpoint: {refused:?}"))?;
     let mut budget = EngineBudget::new(usize::MAX);
     let mut arenas = Vec::with_capacity(lanes.len());
