@@ -10,9 +10,10 @@
 //! store call that the owner's periods were accepted under (REQUEST-WITHIN-CALL of `kestrike::host::config`).
 //! The class's own deadline of one second fits under no periods the loader accepts.
 //!
-//! What an open sends: `DescribeTable` once, and once more behind a call that ended before a complete reply,
-//! each under one request's deadline, with the role's credentials fetched at the first. It writes nothing,
-//! takes no lock, and makes no store client and no watermark. Behind it, one read or one write of the store is
+//! What an open sends: one `DescribeTable` request, in one call of the client or, where that call ended at
+//! its fetch of the role's credentials on a timeout, in a second call, each call under one request's
+//! deadline, which its credential fetch shares. It writes nothing, takes no lock, and makes no store client
+//! and no watermark. Behind it, one read or one write of the store is
 //! one request under that deadline, and a group of them shares one deadline.
 
 use std::time::Duration;

@@ -9,9 +9,12 @@
 //!   device or port and of the store's first write, and a refusal of any of them ends the run with the status
 //!   of a refusal. The plan's layout is the store's: ahead of the plan the start opens the store the
 //!   configuration names and sends it one read of the volume's record (`lab_layout`), which writes nothing,
-//!   takes no lock and makes no client and no watermark; a store that does not open or answer ends the run
-//!   with one line and the status of a start that ended short, and one that holds no record of the volume
-//!   with one line and the status of a refusal. So is the
+//!   takes no lock and makes no client and no watermark. That read is the store's read of one key
+//!   (`Store::read`), which the table answers by a consistent read (`ConsistentRead` of its `GetItem`), so
+//!   a read that answers with no record tells of a table that holds none, and of no record that arrives
+//!   late. The two ends are told apart by what the read returned: a store that does not open, or a read
+//!   that does not answer, ends the run with one line and the status of a start that ended short, and a
+//!   read that answers with no record of the volume with one line and the status of a refusal. So is the
 //!   endpoint's caps, which the plan gives over the storage it initialized (`Plan::owner`): the engine's
 //!   memory is no device, store or port. The configuration is loaded through the admission the lab's other
 //!   words pass (`lab_provision`), which judges its places with it: the state directory by the walk that

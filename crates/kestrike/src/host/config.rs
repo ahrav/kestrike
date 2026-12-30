@@ -27,7 +27,9 @@
 //!   inside the store call's deadline. The watermark log's write behind a raised mark counts against the
 //!   same deadline, and no rule of the loader measures it.
 //! - OWN-HOST-LISTED: the file names each owner host by an `owner.<n>` line, its number with its instance,
-//!   and the own number, `host`, has such a line.
+//!   and the own number, `host`, has such a line, which names the instance of `attachment`: the own host's
+//!   instance stands in the file twice, and a seed's record of the own host's first attach and the
+//!   configured listing name one instance.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -286,6 +288,9 @@ pub enum ConfigError {
     /// The deadline of one request of the store client, the first key's, is above the deadline of one store
     /// call, the second's (REQUEST-WITHIN-CALL).
     Request([Key; 2]),
+    /// The own host's `owner.<n>` line, the first key's, names another instance than the second's,
+    /// `attachment` (OWN-HOST-LISTED).
+    Own([Key; 2]),
 }
 
 /// One client of the owner: its principal, its address and its base port.
@@ -716,8 +721,13 @@ impl Config {
                 ))
             })
             .collect::<Result<Vec<_>, ConfigError>>()?;
-        if !owners.iter().any(|(number, _)| *number == host) {
-            return Err(ConfigError::Missing(Key::Owner(host.get())));
+        let own = Key::Owner(host.get());
+        match owners.iter().find(|(number, _)| *number == host) {
+            None => return Err(ConfigError::Missing(own)),
+            Some((_, instance)) if *instance != attachment => {
+                return Err(ConfigError::Own([own, Key::Field("attachment")]));
+            }
+            Some(_) => {}
         }
         let engine_bytes = match engine_bytes {
             None => ENGINE_BYTES,
