@@ -760,12 +760,23 @@ pub(crate) fn tenure_replacing(
     )
 }
 
-pub(super) fn checkpointed(
+/// Captures `storage`'s members in one pass and writes their checkpoint through `volume`, stepping `control` until each
+/// unit's write ends: the pass, the captured entries and the checkpoint's name, with no read-back and no commit to a
+/// store. `known` is the checkpoint that the tenure's record names, whose slot the write leaves. The checkpoint
+/// carries the number `capture`, or its own pass's for `None`. The pass stays in flight, so a later one needs its
+/// finish first. A read event that a step delivers is dropped.
+///
+/// # Panics
+///
+/// Where the pass, the stage, the encode or a unit's write is refused or fails, or a unit's write stays unfinished for
+/// 1000 device steps.
+pub(crate) fn checkpointed(
     storage: &Storage<TestPlatform>,
     volume: &mut super::super::super::volume_fixture::TestVolume<'_, '_>,
     control: &SimControl,
     shard: crate::net::ownership::Shard,
     known: Option<NamedCheckpoint>,
+    capture: Option<u32>,
 ) -> (u32, Vec<CaptureEntry>, NamedCheckpoint) {
     let pass = storage.start_capture(1024, true, 1024).unwrap();
     let entries = drain(storage);
@@ -774,7 +785,7 @@ pub(super) fn checkpointed(
     let checkpoint = Checkpoint {
         shard,
         session,
-        capture: 9,
+        capture: capture.unwrap_or(pass),
     };
     let mut cut = super::super::super::checkpoint::Cut::new();
     for entry in &entries {
@@ -810,6 +821,7 @@ pub(super) fn checkpointed(
         let done = (0..1000)
             .find_map(|_| {
                 super::super::super::volume_fixture::step(volume, control, &mut out);
+                out.clear();
                 volume.take_unit()
             })
             .expect("the unit write ends");
@@ -997,7 +1009,8 @@ fn tenure_on(
         readings.queue(&[Reading::untrusted(Untrusted::Stale)]);
         publish_object(&storage, &mut dev, n, &content(n));
     }
-    let (pass, entries, named) = checkpointed(&storage, &mut dev.volume, &dev.control, shard, None);
+    let (volume, control) = (&mut dev.volume, &dev.control);
+    let (pass, entries, named) = checkpointed(&storage, volume, control, shard, None, Some(9));
     assert_eq!(entries.len(), usize::from(count));
     assert_eq!(dev.volume.authority.session().get(), wrote);
     let writer = units(&storage);

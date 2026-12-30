@@ -603,6 +603,7 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
         object_bytes: 1 << 20,
         engine_bytes: 1 << 28,
         clock: ClockSource::Fixture,
+        store_call_us: 0,
         volume_iops: None,
         volume_bytes_per_sec: None,
         owners: 1,
@@ -818,6 +819,22 @@ fn the_key_clock_takes_one_of_two_words_and_a_file_without_it_reads_the_fixture(
         };
         assert_eq!(apart, bare, "clock={word} changes no other field");
     }
+}
+
+/// A build without the lab cfg opens no file store, so it refuses the key `store_call_us` by its name, at 0 as well,
+/// and a file without the key loads with none. A loader that took the key here would let a file that a lab run wrote
+/// start under a build that keeps no such pace.
+#[test]
+fn the_key_store_call_us_is_refused_by_name_outside_a_lab_build() {
+    for value in ["0", "5000", "", "x"] {
+        assert_eq!(
+            parse(&and(&format!("store_call_us={value}"))),
+            Err(ConfigError::Value(Key::Field("store_call_us"))),
+            "store_call_us={value}"
+        );
+    }
+    let bare = parse(VALID).expect("the file with no line of the key");
+    assert_eq!(bare.store_call_us, 0);
 }
 
 /// Each number is read into the whole width of its type. The widest value a constructor takes loads, and so
