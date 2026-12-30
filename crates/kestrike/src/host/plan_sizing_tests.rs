@@ -18,7 +18,10 @@ use crate::failover::zone_loop::config::{
 };
 use crate::failover::zone_loop::tests::config as zone_tests;
 use crate::failover::zone_loop::tests::spread::Spread;
-use crate::host::config::{CLIENTS_MAX, Client, Config, ENGINE_BYTES, RESERVATION_COMMANDS};
+use crate::host::config::{
+    CLIENTS_MAX, Client, Config, ConfigError, DEVICE_REPORT_PERIOD_FLOOR_US, ENGINE_BYTES,
+    RESERVATION_COMMANDS,
+};
 use crate::host::lane::Plane;
 use crate::net::ownership::Shard;
 use crate::net::{FRAGMENT_LEN, GAP_WAIT_US};
@@ -989,6 +992,37 @@ fn the_sizing_page_states_the_plan_s_figures() {
     for (key, value) in keyed {
         page.states(&format!("| `{key}` | {} |", grouped(value)));
     }
+    let floor = DEVICE_REPORT_PERIOD_FLOOR_US;
+    page.states(&format!(
+        "The loader refuses a period below {} (`DEVICE_REPORT_PERIOD_FLOOR_US` in \
+         `crates/kestrike/src/host/config.rs`): twice the {} ms the plan takes for one Report's service \
+         (`REPORT_SERVICE_US`), which holds an owner to {} Reports a second.",
+        grouped(floor),
+        REPORT_SERVICE_US / 1_000,
+        1_000_000 / floor
+    ));
+    let refused = ConfigError::DeviceReportPeriod {
+        key: crate::host::config::Key::Field("report_period_us"),
+        value: floor - 1,
+        floor,
+    };
+    page.states(&format!(
+        "It refuses a `report_period_us` below {} by its key, its value and the floor: a file that states {} \
+         ends the start with `the configuration is refused: {refused:?}`.",
+        grouped(floor),
+        grouped(floor - 1)
+    ));
+    let service_ms = REPORT_SERVICE_US / 1_000;
+    let back_to_back = 1_000_000 / REPORT_SERVICE_US;
+    page.states(&format!(
+        "under a period of {} an owner submitted {} Reports a second at a Report of 0.3 ms, of 1 ms and of \
+         {service_ms} ms; under a period of 1,000, 1,000 a second at 0.3 ms and at 1 ms and {back_to_back} at \
+         {service_ms} ms; under a period of 1, which a loader without the floor admitted, 3,333, 1,000 and \
+         {back_to_back}. Each count was the same at rest and beside 3,571 hits a second, and at rest the owner \
+         sent its volume no other command. No device ran.",
+        grouped(floor),
+        1_000_000 / floor
+    ));
     page.states("| `retry_max` | 2 |");
     page.states(&format!(
         "A shard of single reach starts only at {} or below (`WINDOW_MAX_US` in \
