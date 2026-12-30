@@ -1475,7 +1475,7 @@ fn a_first_start_of_one_owner_makes_its_two_records_behind_the_admission_and_mak
 }
 
 #[test]
-fn a_run_of_one_owner_leaves_the_files_of_an_earlier_start_whatever_a_lift_noted_on_them() {
+fn a_run_of_one_owner_leaves_the_files_of_an_earlier_start_whatever_the_mode_of_their_directory() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     let _locks = locking();
