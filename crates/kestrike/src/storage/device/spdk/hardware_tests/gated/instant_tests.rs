@@ -506,9 +506,9 @@ fn a_word_neither_reader_takes_ends_the_start_and_the_owner_with_2_at_their_firs
 /// start's settings that no tenure is specified for. Under the event arm, each name that arms the record on this
 /// kind ends a start that was given the timeout with 2 ahead of its bind, and so does each point under any arm's
 /// word and each of the three forms of a takeover. The start reads
-/// the instant's variable, the point's, the timeout's, the endings record's, the takeover's, the count of bytes,
-/// the arm's word and the clock's word, and no other: it reads neither the state directory's path nor the
-/// device's, makes
+/// the instant's variable, the point's, the timeout's, the endings record's, the capture ceiling's, the
+/// takeover's, the count of bytes, the arm's word and the clock's word, and no other: it reads neither the state
+/// directory's path nor the device's, makes
 /// no units and no launch, and leaves the state directory as it stood. It tells one line, which names the
 /// timeout's variable, the word and the instant's variable, or the point and the point's variable, or the form
 /// and the takeover's variable, and the cell's usage text once. `root-slot-landed`
@@ -594,6 +594,7 @@ fn a_timeout_beside_a_word_that_arms_the_writes_record_ends_the_start_with_2_ahe
                 "KESTRIKE_CELL_POINT",
                 timeout,
                 "KESTRIKE_CELL_ENDINGS",
+                "KESTRIKE_CELL_CEILING",
                 "KESTRIKE_CELL_TAKEOVER",
                 "KESTRIKE_CELL_BYTES",
                 "KESTRIKE_CELL_ARM",
@@ -936,7 +937,7 @@ fn held_to_its_start(cycle: &Cycle, hold: &dyn Fn() -> Result<(), String>) {
 /// Publishes in the cycle's state directory the start record of the start `ordinal` and a report of that
 /// start through the kernel's node, which states that record's digest and a record that did not replay:
 /// what a start that made its reading at its bind step leaves ahead of its owner.
-fn read_by(cycle: &mut Cycle, ordinal: u64) {
+pub(super) fn read_by(cycle: &mut Cycle, ordinal: u64) {
     cycle.started(ordinal);
     let (base, dir) = (cycle.base(), cycle.state.as_path());
     let report = Report {
@@ -1204,8 +1205,8 @@ fn started(cycle: &Cycle, host: &Host) -> (i32, Handed) {
 /// A gated start hands its owner's unit both words under the event arm with a named instant and neither under
 /// the control arm or with no instant. It exits 2 ahead of its launch for a word that neither reader of the
 /// instant's variable takes, under either arm, for `root-slot-landed`, and beside a writes record of another
-/// cycle. The unit unsets each name that a reader of the start reads: the crash reader's three, the endings
-/// record's, the takeover's, the arm's and the clock's.
+/// cycle. The unit unsets each name that a reader of the start reads: the crash reader's five, the endings
+/// record's, the capture ceiling's, the takeover's, the arm's and the clock's.
 #[test]
 fn a_gated_start_hands_its_owner_both_words_under_the_event_arm_and_neither_otherwise() {
     let host = Host::system();
@@ -1217,6 +1218,7 @@ fn a_gated_start_hands_its_owner_both_words_under_the_event_arm_and_neither_othe
     cycle.manifested();
     let mut names = Given::names();
     names.push(Reader::name(instants::ENDINGS));
+    names.push(Reader::name(super::ceiling::CEILING));
     names.push(Reader::name(super::takeover::TAKEOVER));
     names.push(Reader::name(ARM));
     names.push(Reader::name(super::clock::CLOCK));

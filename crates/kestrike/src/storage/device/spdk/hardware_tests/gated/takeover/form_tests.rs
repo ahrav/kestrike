@@ -396,6 +396,7 @@ fn a_start_hands_its_unit_the_form_and_another_word_ends_it_and_the_owner_with_2
         "KESTRIKE_CELL_POINT",
         "KESTRIKE_FIS_TIMEOUT_US",
         "KESTRIKE_CELL_ENDINGS",
+        "KESTRIKE_CELL_CEILING",
         "KESTRIKE_CELL_TAKEOVER",
     ];
     assert_eq!(start_read, expected, "the start");

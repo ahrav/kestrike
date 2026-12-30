@@ -4966,9 +4966,9 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
     let line = |value: serde_json::Value| format!("{value}\n");
     let record = |owner: &str, named: serde_json::Value| {
         line(serde_json::json!({
-            "form": 2, "run": RUN, "cycle": CYCLE, "ordinal": 2, "owner": owner,
+            "form": 3, "run": RUN, "cycle": CYCLE, "ordinal": 2, "owner": owner,
             "why": "w", "checkpoint_named": named, "seeded": [], "played": ["attachment-listing"],
-            "seed": SEED, "keys": KEYS, "queue": null,
+            "seed": SEED, "keys": KEYS, "queue": null, "ceiling_ns": 1_000_000, "recovery": null,
             "first_publish": {"cause": "time-ceiling", "turn_us": 1},
         }))
     };
@@ -5875,28 +5875,40 @@ fn a_checkpoint_s_point_alone_lengthens_the_capture_s_ceiling_to_a_sixteenth_of_
     use super::hold::Armed;
     use super::instant::Instant;
     let default = 1_000_000;
+    let today = |armed| super::commands::ceiling(armed, None, 160);
     for point in Instant::POINTS {
         let slot = point.name().starts_with("checkpoint");
-        let ceiling = super::commands::ceiling(Armed::Pointed(point), 160);
+        let ceiling = today(Armed::Pointed(point));
         let expected = if slot { 10_000_000_000 } else { default };
         assert_eq!(ceiling, expected, "{}", point.name());
-        let later = super::commands::ceiling(Armed::Later(point, 1), 160);
+        let later = today(Armed::Later(point, 1));
         assert_eq!(later, default, "{}: a later tenure", point.name());
     }
-    let plain = super::commands::ceiling(Armed::First(Instant::SegmentWrite), 160);
-    assert_eq!(
-        (plain, super::commands::ceiling(Armed::Nothing, 160)),
-        (default, default)
-    );
+    let plain = today(Armed::First(Instant::SegmentWrite));
+    assert_eq!((plain, today(Armed::Nothing)), (default, default));
+    let plan = 60_000_000_000;
+    let planned = |armed| super::commands::ceiling(armed, Some(plan), 160);
+    for armed in [
+        Armed::Pointed(Instant::SuffixWrite),
+        Armed::Later(Instant::SuffixWrite, 1),
+        Armed::First(Instant::SegmentWrite),
+        Armed::Nothing,
+    ] {
+        assert_eq!(planned(armed), plan, "{armed:?} under the plan's word");
+    }
+    for point in [Instant::CheckpointWrite, Instant::CheckpointLanded] {
+        let own = planned(Armed::Pointed(point));
+        assert_eq!(own, 10_000_000_000, "{} keeps its own", point.name());
+    }
     let source = include_str!("commands.rs");
     let body = &source[source.find("\nfn tenure(").unwrap()..];
     let body = &body[..body.find("\n}\n").unwrap()];
-    let passed = "ceiling_ns: ceiling(armed, base.limit_s),";
+    let passed = "ceiling_ns: ceiling(armed, crash.ceiling_ns, base.limit_s),";
     let counts = [passed, "ceiling_ns:", "TIME_CEILING_NS"].map(|text| body.matches(text).count());
     assert_eq!(
         counts,
         [1, 1, 0],
-        "the start's tenure hands the owner its arming's ceiling"
+        "the start's tenure hands the owner its arming's ceiling, or the one its word names"
     );
 }
 

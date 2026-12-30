@@ -63,7 +63,7 @@ const BYTES: &str = "BYTES";
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::gated::commands::owner";
 
 /// `Cased` is the binder of the gated cases with what its start was given of the cycle's crash, of the endings
-/// record and of a takeover's form, which the start hands its owner's unit.
+/// record, of the capture ceiling and of a takeover's form, which the start hands its owner's unit.
 pub(crate) struct Cased<B = Binder>(pub(crate) B, pub(crate) Given);
 
 pub(crate) trait Cast: Owner {
@@ -146,7 +146,7 @@ pub(super) const CRASH_AT_CHECK: &str = "a crash's instant names no state of the
 ///
 /// # Errors
 ///
-/// As [`named`], and [`instant::refused`] with the reason of [`hold::armed`].
+/// As [`named`], [`instant::refused`] with the reason of [`hold::armed`], and [`super::ceiling::apart`].
 pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold::Armed, String> {
     let (point, state) = (instants::pointed(var)?, named(var)?);
     let (pointed, instant) = (
@@ -181,10 +181,12 @@ pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold:
              cycle take the same words"
         )));
     }
-    Ok(match armed {
+    let armed = match armed {
         hold::Armed::First(instant) if point.is_some() => hold::Armed::Pointed(instant),
         armed => armed,
-    })
+    };
+    super::ceiling::apart(var, armed)?;
+    Ok(armed)
 }
 
 /// `worded` is [`ebs`] for a start: it refuses what [`arms`] and [`written`] refuse for the start's words and
@@ -195,7 +197,7 @@ pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold:
 /// its bind, which waits [`READING_SHARE`] of the limit for the reading. A start hands this function the
 /// words in which it observed the count of bytes once ([`start_under`]), so the cap read here is the count
 /// the cell's start admits. `cased` is the binder with what the
-/// start was given of the cycle's crash.
+/// start was given of the cycle's crash, of the endings record and of the capture ceiling.
 pub(crate) fn worded<B: Cast + 'static>(
     var: Var<'_>,
     cased: Cased<B>,
@@ -350,6 +352,7 @@ impl<B: Cast> Owner for Cased<B> {
         let mut names = Owner::read_names(&self.0);
         names.extend(Given::names());
         names.push(Reader::name(instants::ENDINGS));
+        names.push(Reader::name(super::ceiling::CEILING));
         names.push(Reader::name(takeover::TAKEOVER));
         names
     }
@@ -1216,12 +1219,13 @@ pub(super) fn handed(shape: &Shape, (pattern, width): (Pattern, u32)) -> (Wide<'
     (Wide { shape, width, cut }, pattern)
 }
 
-pub(super) fn ceiling(armed: hold::Armed, limit_s: u64) -> u64 {
-    match armed {
-        hold::Armed::Pointed(Instant::CheckpointWrite | Instant::CheckpointLanded) => {
-            limit_s.saturating_mul(1_000_000_000 / 16)
-        }
-        _ => TIME_CEILING_NS,
+/// `ceiling` is the capture policy's time ceiling of a tenure of `armed`, in nanoseconds of the turn clock: a
+/// sixteenth of the limit at an armed checkpoint's write, else `planned`, the plan's where the start's word names it,
+/// and [`TIME_CEILING_NS`] where the word is unset.
+pub(super) fn ceiling(armed: hold::Armed, planned: Option<u64>, limit_s: u64) -> u64 {
+    match super::ceiling::own(armed) {
+        Some(_) => limit_s.saturating_mul(1_000_000_000 / 16),
+        None => planned.unwrap_or(TIME_CEILING_NS),
     }
 }
 
@@ -1385,7 +1389,7 @@ fn tenure(
         stop_asked: &Serving::requested,
         limit_s: base.limit_s,
         patience_us: u64::try_from(super::super::PATIENCE.as_micros()).unwrap_or(u64::MAX),
-        ceiling_ns: ceiling(armed, base.limit_s),
+        ceiling_ns: ceiling(armed, crash.ceiling_ns, base.limit_s),
         opened: &opened,
         intake: &intake,
         ticks_ns: &ticks,
@@ -1892,10 +1896,10 @@ pub(super) fn hosted_over<U>(
 /// `start_under` launches the owner of a cycle whose crash `var` names: the one composition the command and its
 /// cases run, over the caller, the units and the launch each gives. It exits 2 ahead of the launch where
 /// [`Given::launching`] refuses a variable, the timeout's among them, where the instant is `late` and no timeout
-/// is given, where [`Given::recording`] refuses the endings record's word, where [`Given::taking`] refuses the
-/// takeover's, where [`untimed_hold`] refuses the timeout beside a word or a point that arms the writes record
-/// or beside a takeover's form, and where [`ahead_of_launch`] refuses the workload, the crash or a form that is
-/// not the cycle's. The start observes the
+/// is given, where [`Given::recording`] refuses the endings record's word or the capture ceiling's, where
+/// [`Given::taking`] refuses the takeover's, where [`untimed_hold`] refuses the timeout beside a word or a point
+/// that arms the writes record or beside a takeover's form, where [`arms`] refuses what the words arm and where
+/// [`ahead_of_launch`] refuses the workload, the crash or a form that is not the cycle's. The start observes the
 /// instant's variable once ([`instant::observed`]) and routes that one value: the crash's reader takes it
 /// through [`instant::crash_words`], so a state of the write path names no crash to it, and a word neither
 /// reader takes ends the start with that reader's line and the writes record's text beside it
@@ -1904,6 +1908,17 @@ pub(super) fn hosted_over<U>(
 /// the reading through the kernel's node ([`worded`]) are one value, whatever `var` gives for the name later.
 /// It observes the arm's word once in the same place: the cell's start reads it for its exercise and
 /// [`worded`] for what the start arms of the writes record, and both take the one value.
+/// Under the word of the capture ceiling ([`super::ceiling`]) the owner it launches captures on the ceiling of the
+/// product's plan, 60 seconds. Each start reads the word for its own tenure. The owner opens its channel, and its
+/// ready record stands, only behind its tenure's first committed Publish. A tenure that opens cold owes that Publish
+/// from its open, whatever the ceiling; where the pass that served it staged a unit write and committed none, the
+/// retry is due one ceiling behind that pass's start. A restart that opens warm owes none for its open alone, and its
+/// first pass is due at the first of two: about one ceiling behind its open, or its open itself, where the journal
+/// that the store records behind the named cut, whichever tenure reserved it, is longer than the margin of the
+/// tenure's bounds ([`Wide`]), or where its load or that journal asks for a Publish on other grounds. A tenure asks
+/// for one step of those bounds, twice the margin, when it opens its journal, so as a rule the first pass of a
+/// restart behind it is due at its open. Where nothing asks for one, a restart waits the 60 seconds, inside the
+/// start's limit, as behind a first tenure that was ended ahead of its journal's opening.
 /// Its owner object is
 /// [`worded`]'s, which reads the start's words of the writes record and hands the owner's unit what `var` names.
 /// Behind the launch it exits as [`behind_launch`] does.

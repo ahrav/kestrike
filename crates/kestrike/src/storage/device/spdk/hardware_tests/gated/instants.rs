@@ -152,14 +152,16 @@ impl From<Instant> for String {
 
 /// What a gated command is given of its cycle's crash: the instant, the stream's rounds and pace, and, for a
 /// `start` and its owner, the driver's I/O timeout where the variable of [`late_completion::TIMEOUT`] sets one.
-/// Beside them it holds whether the start's words arm the record of the owner's endings, and the form of a
-/// takeover's cycle.
+/// Beside them it holds whether the start's words arm the record of the owner's endings, the time ceiling of the
+/// product's plan, in nanoseconds of the turn clock, where the start's words name it ([`super::ceiling`]), and the
+/// form of a takeover's cycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Given {
     pub(crate) instant: Option<Instant>,
     pub(crate) rounds: u64,
     pub(crate) pace_ms: u64,
     pub(crate) endings: bool,
+    pub(crate) ceiling_ns: Option<u64>,
     pub(crate) takeover: Option<Form>,
     pub(crate) timeout_us: Option<u64>,
 }
@@ -171,6 +173,7 @@ impl Default for Given {
             rounds: DEFAULT_ROUNDS,
             pace_ms: DEFAULT_PACE_MS,
             endings: false,
+            ceiling_ns: None,
             takeover: None,
             timeout_us: None,
         }
@@ -178,7 +181,7 @@ impl Default for Given {
 }
 
 /// The refusal of a variable of the gated cases: its name, and the values it admits.
-fn admits(short: &str, values: &str) -> String {
+pub(super) fn admits(short: &str, values: &str) -> String {
     format!("{}: it admits {values}", Reader::name(short))
 }
 
@@ -229,9 +232,9 @@ pub(crate) fn pointing<'v>(
 impl Given {
     /// `read` takes the instant, and beside `streaming` the stream's two variables. An unset or empty variable takes
     /// its default: no instant, `DEFAULT_ROUNDS` and `DEFAULT_PACE_MS`. Beside a held instant, `late` or none the
-    /// stream's variables are not read, and the stream holds its defaults. `read` reads no word of the endings
-    /// record and returns it off: [`Given::recording`] reads that word. It reads no timeout: a `start` and its
-    /// owner take theirs through [`Given::launching`].
+    /// stream's variables are not read, and the stream holds its defaults. `read` reads neither the endings
+    /// record's word nor the capture ceiling's, and returns both off: [`Given::recording`] reads the two. It reads
+    /// no timeout: a `start` and its owner take theirs through [`Given::launching`].
     ///
     /// # Errors
     ///
@@ -279,20 +282,26 @@ impl Given {
         })
     }
 
-    /// `recording` is `self` with the record of the owner's endings as `var` words it: `record` arms it, and an
-    /// unset or empty variable leaves it off. A gated start and a gated owner read the word here, apart from the
-    /// crash's three variables.
+    /// `recording` is `self` with the record of the owner's endings and the tenure's capture ceiling as `var` words
+    /// them: `record` arms the record, and an unset or empty variable leaves it off; the ceiling's word reads as
+    /// [`super::ceiling::named`] states. A gated start and a gated owner read the two words here, apart from the
+    /// crash's variables.
     ///
     /// # Errors
     ///
     /// For a nonempty UTF-8 value other than `record`, `recording` returns an error containing the variable's name and `record`.
+    /// It returns [`super::ceiling::named`]'s errors for the ceiling's word.
     pub(crate) fn recording(self, var: Var<'_>) -> Result<Self, String> {
         let endings = match Reader(var).set(ENDINGS)?.as_deref() {
             None | Some("") => false,
             Some(RECORD) => true,
             Some(_) => return Err(admits(ENDINGS, RECORD)),
         };
-        Ok(Self { endings, ..self })
+        Ok(Self {
+            endings,
+            ceiling_ns: super::ceiling::named(var)?,
+            ..self
+        })
     }
 
     /// `taking` is `self` with the form of the takeover that `var` names. A gated start and a gated owner read the
@@ -344,9 +353,9 @@ impl Given {
     }
 
     /// `passed` is what `start` hands its owner's unit: the point's word, or the instant's word and beside
-    /// `streaming` the stream's rounds, which size the tenure, and its pace; the endings record's word where
-    /// the start's words arm that record; the word of a takeover's form where the start was given one; and the
-    /// timeout where one is given.
+    /// `streaming` the stream's rounds, which size the tenure, and its pace; the words of the endings record and of
+    /// the capture ceiling, each where the start's words set it; the word of a takeover's form where the start
+    /// was given one; and the timeout where one is given.
     pub(crate) fn passed(&self) -> Vec<(String, String)> {
         let mut passed = Vec::new();
         match self.instant {
@@ -364,6 +373,10 @@ impl Given {
         }
         if self.endings {
             passed.push((Reader::name(ENDINGS), RECORD.to_owned()));
+        }
+        if self.ceiling_ns.is_some() {
+            let word = super::ceiling::PLAN.to_owned();
+            passed.push((Reader::name(super::ceiling::CEILING), word));
         }
         if let Some(form) = self.takeover {
             passed.push((Reader::name(TAKEOVER), form.word().to_owned()));
