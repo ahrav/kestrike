@@ -150,6 +150,11 @@ pub struct SessionReport {
     pub exhausted_sessions: u64,
 }
 
+/// The frames of one session that may pass a frame of a slower flow and leave it inside the replay window.
+///
+/// A sender spreads a session's DATA over eight source ports, and the network keeps no order between two of them, while one sequence runs over every request of the session. A receiver waits [`GAP_WAIT_US`](super::fetch::GAP_WAIT_US), 500 microseconds, for a fragment that others passed before it has the fragment sent again. In that time a link of 100 gigabits a second carries 742 full frames of 8,426 bytes; the count is the next power of two.
+const FLOWS_APART: usize = 1_024;
+
 /// A pending or active session's identity. Its epoch is at least 1: an owner issues epochs from 1, and the codec requires a nonzero epoch on every bootstrap kind but HELLO.
 #[derive(Debug, Clone, Copy)]
 struct Handshake {
@@ -260,9 +265,9 @@ pub struct Sessions {
 }
 
 impl Sessions {
-    /// Replay bitmap words per peer for a `window_cap`-fragment window.
+    /// Replay bitmap words per peer: a request's window of `window_cap` fragments and [`FLOWS_APART`] frames beside them.
     pub fn words(window_cap: u32) -> usize {
-        (window_cap as usize + 64).div_ceil(64)
+        (window_cap as usize + FLOWS_APART).div_ceil(64)
     }
 
     /// Bytes a table of `peers` peers with a `window_cap` window charges.
