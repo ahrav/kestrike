@@ -26,30 +26,32 @@
 //!
 //! Under the kernel's binding a child forked behind step 4 does not inherit
 //! the arena's own range, whichever call made the mapping. One forked ahead
-//! of step 4 holds the inaccessible range. Of the anonymous mapping of
-//! `initialize` it holds no page: `map_hugepages` returns the mapping with no
-//! page populated, and the population is step 6. Of the shared mapping of
-//! `initialize_held` it shares the held file's pages with this process, and
-//! none of them copy-on-write. An arena is returned only behind step 4, and a
-//! device registration takes a returned arena, so no page of a registered
-//! arena is shared copy-on-write with a child. On a held start no write of
-//! the parent moves a frame, and the advice keeps a child forked behind
-//! step 4 from inheriting the arena's own range of the held file. It reaches
-//! that one range alone: it covers no other mapping of the file and no child
-//! forked ahead of it. The arena takes the held file as the owner's alone, as
-//! it takes the held directory, and holds nothing against the owner's user or
-//! root. Either can shrink the file: a shrink takes the pages beyond the
-//! file's new end from every mapping of it and returns their frames to the
-//! pool. A later access through a buffer to such a page ends with `SIGBUS`
-//! while the file stays short; the pages below the new end read as they did,
-//! and where the file is grown again the access ends in no signal and reads a
-//! fresh zero page. With no IOMMU a device that registered the arena goes on
-//! addressing the returned frames, with no signal. Three acts change the
-//! bytes under a buffer's live slice with the slice's length unchanged: a
-//! write through a second shared mapping of the file, a truncation with a
-//! regrow behind it, and a hole punched in the file. A part of the owning
-//! process can do each with no fork and no second process. The premise must
-//! hold until each use of a buffer by the processor and by a device has ended.
+//! of step 3 holds no range of the arena. One forked between step 3 and
+//! step 4 holds the inaccessible range. Of the anonymous mapping of
+//! `initialize` that child holds no page: `map_hugepages` returns the mapping
+//! with no page populated, and the population is step 6. Of the shared
+//! mapping of `initialize_held` it shares the held file's pages with this
+//! process, and none of them copy-on-write. An arena is returned only behind
+//! step 4, and a device registration takes a returned arena, so no page of a
+//! registered arena is shared copy-on-write with a child. On a held start no
+//! write of the parent moves a frame, and the advice keeps a child forked
+//! behind step 4 from inheriting the arena's own range of the held file. It
+//! reaches that one range alone: it covers no other mapping of the file and
+//! no child forked ahead of it. The arena takes the held file as the owner's
+//! alone, as it takes the held directory, and holds nothing against the
+//! owner's user or root. Either can shrink the file: a shrink takes the pages
+//! beyond the file's new end from every mapping of it and returns their
+//! frames to the pool. A later access through a buffer to such a page ends
+//! with `SIGBUS` while the file stays short; the pages below the new end read
+//! as they did, and where the file is grown again the access ends in no
+//! signal and reads a fresh zero page. With no IOMMU a device that registered
+//! the arena goes on addressing the returned frames, with no signal. Three
+//! acts change the bytes under a buffer's live slice with the slice's length
+//! unchanged: a write through a second shared mapping of the file, a
+//! truncation with a regrow behind it, and a hole punched in the file. A part
+//! of the owning process can do each with no fork and no second process. The
+//! premise must hold until each use of a buffer by the processor and by a
+//! device has ended.
 //! `initialize_held` is a safe function, and nothing enforces that premise.
 //! The frame defect is the anonymous mapping's: with no IOMMU a device
 //! addresses each page by the frame the registration read once, and a write
