@@ -357,9 +357,9 @@ extern "C" {
  * its runtime was contained, including a put still waiting in its entry.
  * A put may be published and an invalidate may have applied. A take or a
  * wait writes the outcome in the request's completion. A stop writes the
- * outcome in its report where that stop contained the runtime. The
- * outcome does not say whether the process may end: the table "When the
- * process may end" reads that from the stop's report.
+ * outcome in its report where that stop contained the runtime, or found
+ * it contained. The outcome does not say whether the process may end: the
+ * table "When the process may end" reads that from the stop's report.
  */
 #define KESTRIKE_OUTCOME_CONTAINED 13
 
