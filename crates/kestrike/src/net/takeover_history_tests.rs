@@ -117,9 +117,9 @@ use crate::failover::takeover::tests::{
 };
 use crate::oracle::ownership::{self, Step};
 use crate::oracle::{
-    Acceptance, BoundaryEvent, ClientId, CutId, Failure, Hypothesis, Inconclusive, KeyId, Label,
-    LoadCause, MAX_KEYS, NoInformation, Obligation, Outcome, Preserved, Recorder, Script, Tenure,
-    Verdict, check_clients, preserved,
+    Acceptance, BoundaryEvent, ClientId, CutId, DurableFact, Failure, Hypothesis, Inconclusive,
+    KeyId, Label, LoadCause, MAX_KEYS, NoInformation, Obligation, Outcome, Preserved, Recorder,
+    Script, Tenure, Verdict, check_clients, preserved,
 };
 use crate::storage::device::sim::{Fault, ScriptReason, ScriptRefusal, SimControl, Stage};
 use crate::storage::gate_fixture::{
@@ -294,6 +294,19 @@ enum Answer {
     Receipt,
 }
 
+/// What an INVALIDATE that its owner never acknowledged left of an entry, read from the store's page behind the
+/// successor's fence and from the media of the lost owner's suffix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    /// No committed coverage write and no whole removal record names the entry.
+    Neither,
+    /// The fenced coverage page covers the entry.
+    Covered,
+    /// A whole record of the entry's removal, which the successor's load applies, stands in the lost owner's suffix and
+    /// names its allocation, `frozen`.
+    Removed { frozen: u64 },
+}
+
 /// One recorded event of a shard's history.
 enum Event {
     /// An acknowledged publication of an object's label, before the host loss or in a successor's tenure.
@@ -314,6 +327,14 @@ enum Event {
     Cut { cut: CutId },
     /// An acknowledged INVALIDATE of every label of an object, before the host loss or in a successor's tenure.
     Invalidate { n: u8, tenure: Option<Tenure> },
+    /// An INVALIDATE of every label of an object that `tenure`'s owner never acknowledged, with what the store's page
+    /// and the media hold of it for the object's `label`; `None` records no evidence.
+    Unanswered {
+        n: u8,
+        label: Label,
+        tenure: Tenure,
+        left: Option<Left>,
+    },
     /// An eviction of an object's label before the host loss; `durable` when its removal record reached the media.
     Evict { n: u8, label: Label, durable: bool },
     /// A fault the test injected on a device unit.
@@ -566,6 +587,7 @@ impl Event {
             Self::Publish { n, .. }
             | Self::Captured { n, .. }
             | Self::Invalidate { n, .. }
+            | Self::Unanswered { n, .. }
             | Self::Evict { n, .. }
             | Self::Restore { n, .. }
             | Self::Read { n, .. } => Some(*n),
@@ -605,6 +627,29 @@ impl Event {
             Self::Invalidate { n, tenure } => {
                 script.in_tenure(*tenure);
                 script.invalidate(KeyId(*n), ACK);
+            }
+            Self::Unanswered {
+                n,
+                label,
+                tenure,
+                left,
+            } => {
+                let key = KeyId(*n);
+                script.in_tenure(Some(*tenure));
+                script.invalidate(key, Outcome::NoInformation(NoInformation::TimedOut));
+                script.in_tenure(None);
+                match left {
+                    None => {}
+                    Some(Left::Neither) => {
+                        script.fact(EVIDENCE, key, *label, DurableFact::Binding);
+                    }
+                    Some(Left::Covered) => {
+                        script.fact(EVIDENCE, key, *label, DurableFact::RecoveryExclusion);
+                    }
+                    Some(Left::Removed { frozen }) => {
+                        script.exclusion(EVIDENCE, key, *label, *frozen);
+                    }
+                }
             }
             Self::Evict { n, label, durable } => {
                 if !durable {
@@ -1891,6 +1936,7 @@ impl World {
                 Event::Publish { n, .. } => (*n, "a publication"),
                 Event::Captured { n, .. } => (*n, "a capture"),
                 Event::Invalidate { n, .. } => (*n, "an invalidation"),
+                Event::Unanswered { n, .. } => (*n, "an unanswered invalidation"),
                 Event::Evict { n, .. } => (*n, "an eviction"),
                 Event::Restore { n, .. } => (*n, "a restore"),
                 Event::Read { n, answer, .. } => match answer {
@@ -2463,8 +2509,9 @@ fn a_whole_history_with_a_hit_of_an_unlisted_object_that_was_served_no_byte_is_r
 }
 
 /// The whole-history judgment refuses each kind of row that names an unlisted object, and its refusal names the
-/// row's kind and the object's number: a publication, an invalidation, an eviction, a restore, and a read cut
-/// short behind a prefix of the content. Each row stands alone in a world of its own that lists object 1.
+/// row's kind and the object's number: a publication, an invalidation, an unanswered one, an eviction, a restore,
+/// and a read cut short behind a prefix of the content. Each row stands alone in a world of its own that lists
+/// object 1.
 #[test]
 fn a_whole_history_is_refused_for_each_kind_of_row_that_names_an_unlisted_object() {
     let tenure = Tenure { g: 3, a: 10 };
@@ -2484,6 +2531,15 @@ fn a_whole_history_is_refused_for_each_kind_of_row_that_names_an_unlisted_object
                 tenure: None,
             },
             "an invalidation of object 202",
+        ),
+        (
+            Event::Unanswered {
+                n: 206,
+                label: first(206),
+                tenure,
+                left: None,
+            },
+            "an unanswered invalidation of object 206",
         ),
         (
             Event::Evict {
