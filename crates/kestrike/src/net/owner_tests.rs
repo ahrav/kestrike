@@ -10023,6 +10023,7 @@ fn a_pass_visits_the_reads_at_the_slots_its_events_name() {
     }
     assert_eq!(owner.pass_visits(), (1, 3));
     control.release(gets[0].1);
+    let mut bytes = Vec::new();
     drive(
         &mut [&mut client],
         &mut owner,
@@ -10030,9 +10031,13 @@ fn a_pass_visits_the_reads_at_the_slots_its_events_name() {
         &nets,
         turn,
         200,
-        |clients| clients[0].outcome(gets[1].0).is_some(),
+        |clients| {
+            collect(clients[0], gets[1].0, &mut bytes);
+            clients[0].outcome(gets[1].0).is_some()
+        },
     );
     assert_eq!(client.outcome(gets[1].0), Some(Outcome::Complete));
+    assert_eq!(bytes, object);
 }
 
 #[test]
