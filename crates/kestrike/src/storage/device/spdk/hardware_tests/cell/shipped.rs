@@ -73,7 +73,7 @@ use crate::storage::store::{
     Client, FileLog, Item, Key, Outcome, Store, Unavailable, Watermark, WatermarkLog, Write,
 };
 use crate::storage::{
-    AttachShape, AuthorityRefusal, Basis, BootClock, BufferArena, CpuSet, Disk, EngineBudget,
+    AttachShape, AuthorityRefusal, Basis, BootClock, BufferArena, CaptureError, CpuSet, Disk, EngineBudget,
     FormatId, HeadSlots, LinuxPlatform, PhysicalClock, Platform, PoolKind, QuiesceStatus,
     ReportCounts, ReservationLimits, ServingClock, Shaped, SpdkAttachError, SpdkConfig, Storage,
 };
@@ -774,6 +774,9 @@ fn since(before: &[u64; REFUSALS.len()], after: &[u64; REFUSALS.len()]) -> serde
         .into()
 }
 
+/// [`journal`] states `BUSY` as `unread` while another thread holds the capture mutex.
+const BUSY: &str = "Unavailable";
+
 fn journal<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
     duties: Open,
@@ -794,6 +797,7 @@ fn journal<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
             });
             (open && duties == Open::Opened, stated)
         }
+        Err(CaptureError::Unavailable) => (false, serde_json::json!({"unread": BUSY})),
         Err(error) => (false, serde_json::json!({"unread": format!("{error:?}")})),
     }
 }
@@ -1602,7 +1606,8 @@ where
                 let pass = duties.passes();
                 passed.turned(pass, done / 1_000);
                 let asked = control.phase.load(Ordering::Acquire);
-                if asked != phase {
+                let read = (asked != phase).then(|| journal(owner, duties.open()));
+                if let Some((open, logged)) = read.filter(|(_, logged)| logged["unread"] != BUSY) {
                     records = true;
                     let spent = [
                         counted.busy_ns,
@@ -1612,7 +1617,6 @@ where
                         counted.turns,
                     ];
                     let after = refusals(owner);
-                    let (open, logged) = journal(owner, duties.open());
                     control.journal.store(open, Ordering::Release);
                     if phase != 0 {
                         let at = phase as usize - 1;
