@@ -77,7 +77,7 @@ fn path(top: &Path, relative: &str) -> PathBuf {
 ///
 /// `read_text` returns the fault of [`evidence::read_committed`], and a `UnicodeDecodeError` fault for
 /// bytes outside UTF-8.
-fn read_text(path: &Path) -> Result<String, Fault> {
+pub(super) fn read_text(path: &Path) -> Result<String, Fault> {
     let bytes = evidence::read_committed(path, READ_LIMIT)?;
     let text = String::from_utf8(bytes)
         .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))?;

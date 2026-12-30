@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use super::command;
 use crate::classify_atomics::test_support::{member, top};
 use crate::json::{self, Value};
+use crate::text::Text;
 
 struct Broken;
 
@@ -101,21 +102,33 @@ fn an_input_that_cannot_be_read_writes_the_error_line_and_returns_2() {
 }
 
 /// A record's job that is a list ends the witness reader with an end that names the job, ahead of any
-/// read of the sources. The control arm gives the same test a job that is a text: the reader reads the
-/// sources and finds no item of that name.
+/// read of the sources. The control arm gives the same test a job that is a text: the reader is asked
+/// for that test and job with no module, since no record of the catalog cites the test.
 #[test]
 fn a_record_s_job_that_is_a_list_ends_the_witness_reader() {
     use crate::classify_atomics::{End, Witness};
 
     let test = Value::String("no_such_witness_test".into());
     let listed = Value::Array(vec![Value::String("workspace".into())]);
-    let ended = super::witness(&top(), &test, Some(&listed));
+    let mut asked = Vec::new();
+    let mut cited = |test: &Text, job: &Text, module: Option<&Text>| {
+        asked.push((test.clone(), job.clone(), module.cloned()));
+        Ok(String::new())
+    };
+    let catalog = json::parse(r#"{"records": []}"#).unwrap();
+    let ended = super::witness(&mut cited, &catalog, &test, Some(&listed));
     assert!(
         matches!(&ended, Err(End::Witness(reason)) if reason == "the record's job ['workspace'] is a list or an object")
     );
     let named = Value::String("workspace".into());
-    let read = super::witness(&top(), &test, Some(&named));
+    let read = super::witness(&mut cited, &catalog, &test, Some(&named));
     assert!(matches!(read, Ok(Witness::Text(text)) if text.is_empty()));
+    let once = (
+        Text::from("no_such_witness_test"),
+        Text::from("workspace"),
+        None,
+    );
+    assert_eq!(asked, [once]);
 }
 
 #[test]

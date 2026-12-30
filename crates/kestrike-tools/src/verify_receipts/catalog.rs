@@ -1400,6 +1400,26 @@ impl Catalog<'_> {
         })
     }
 
+    /// The own text of `test` that a control of it is judged against for a record of `job`, whose
+    /// lane runs on the architecture `runner`, by the text of [`Self::resolved_item`]. It is
+    /// empty where nothing places the test and where its target has no root to read.
+    ///
+    /// # Errors
+    ///
+    /// The faults of [`Self::resolved_item`].
+    pub(super) fn cited_text(
+        &mut self,
+        test: &Text,
+        job: &str,
+        resolved: Resolved<'_>,
+        runner: Option<Arch>,
+    ) -> Result<String, Fault> {
+        let builds = self.builds_of(job, runner);
+        let item = self.resolved_item(test, job, resolved, builds)?;
+        let text = item.and_then(|(text, _)| text.to_str().map(str::to_owned));
+        Ok(text.unwrap_or_default())
+    }
+
     /// The text of [`Self::resolved_item`] alone, which the catalog's cases compare.
     #[cfg(test)]
     pub(super) fn resolved_text(

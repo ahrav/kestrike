@@ -5,6 +5,11 @@
 //! binary with the tree as its top, and compares the two streams and the exit byte for byte, the
 //! refusals' codes with the row's rule, and the tree's files with the files written.
 //!
+//! The check places a witness as the receipt verifier's admission places a cited test. So the base
+//! holds the crate's manifest, the workflow file, the test registry and a whole inventory, and each
+//! record its whole form, beside what the recorded command read; the three outputs of each row are
+//! the recorded ones.
+//!
 //! [`standing`] holds the corpus to its record before a row runs: the digest of the record's
 //! members, the base and the rows, the base census's surfaces to [`SURFACES`], a row for each code
 //! of [`CODES`], and each refusing row to the one code it names.
@@ -494,6 +499,55 @@ fn each_recorded_run_of_check_replays_on_the_tools_binary() {
         ran += 1;
     }
     assert_eq!((ran, corpus.rows.len()), (32, 32));
+}
+
+/// A witness is the function that the compiler builds, and no function of a file beside it. The root
+/// declares `m` behind a `path` attribute that names `named.rs`, so the compiler builds that file and
+/// leaves `m.rs`. One of the two files holds the test that asserts what the surface observes, and the
+/// other one a test of the same name that asserts something else. The surface stands where the
+/// compiled file holds the assertion and draws `irrelevant-witness` where the file beside it does,
+/// also where the attribute's `#` stands apart from its `[`, a form that the reader follows into
+/// neither file.
+#[test]
+fn a_witness_in_a_file_that_the_compiler_leaves_out_is_irrelevant() {
+    let corpus = recorded();
+    let named = "a covered surface whose witness asserts what it observes";
+    let row = corpus.rows.iter().find(|row| row.name == named);
+    let row = row.expect("the corpus holds the row");
+    let test = |asserts| format!("#[test]\nfn stores() {{\n    word::set();\n    {asserts};\n}}\n");
+    let (observed, other) = (
+        &test("assert_eq!(word::get(), 1)"),
+        &test("assert!(word::ready())"),
+    );
+    let mut found = Vec::new();
+    for (head, built, beside) in [
+        ("#[path", observed, other),
+        ("#[path", other, observed),
+        ("# [path", other, observed),
+    ] {
+        let mut files = row.files.clone();
+        for (path, content) in &mut files {
+            if path == "crates/kestrike/src/lib.rs" {
+                *content = format!("mod gate;\nmod word;\n{head} = \"named.rs\"]\nmod m;\n");
+            } else {
+                assert!(content.contains("\"stores\""), "{path}");
+                *content = content.replace("\"stores\"", "\"m::stores\"");
+            }
+        }
+        for (name, content) in [("named", built), ("m", beside)] {
+            files.push((format!("crates/kestrike/src/{name}.rs"), content.clone()));
+        }
+        let scratch = Scratch::within(scratch_root(), "census-beside");
+        let top = scratch.0.join("tree");
+        planted(&top, &corpus.base, &files);
+        let (exit, stdout, stderr) = ran(&top, &scratch.0);
+        assert_eq!(String::from_utf8_lossy(&stderr), "");
+        let given = String::from_utf8(stdout).expect("a document");
+        found.push((exit, refused(&given).expect("the refusals")));
+    }
+    let gate = Some("storage/gate word".to_owned());
+    let refused = vec![("irrelevant-witness".to_owned(), gate)];
+    assert_eq!(found, [(0, vec![]), (1, refused.clone()), (1, refused)]);
 }
 
 /// `sealed` gives the corpus the digest of its own base and rows, so a changed corpus passes the

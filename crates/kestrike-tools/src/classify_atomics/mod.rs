@@ -22,7 +22,7 @@ mod store_tests;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-pub use command::{command, run};
+pub use command::{Cited, command, run};
 pub use judge::{Census, Judgment, SURFACES, UNREAD_JOBS, Witness};
 pub use serialized::Refusals;
 pub use sites::{Caller, PRODUCTION, Site};

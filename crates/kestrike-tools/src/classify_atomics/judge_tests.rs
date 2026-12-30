@@ -1,9 +1,9 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use super::command::witness;
+use super::command::{cited, declared, witness};
 use super::test_support::{top, val as text};
-use super::{Census, Judgment, Store};
+use super::{Census, End, Judgment, Store, Witness};
 use crate::json::{self, Value};
 use crate::production_text::Analysis;
 use crate::text::{Text, newlines};
@@ -29,6 +29,27 @@ static JUDGE: LazyLock<Census> = LazyLock::new(|| {
 });
 static READ: LazyLock<Mutex<Sources>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// The texts of the committed census's witnesses by their test and job, each read once.
+static TEXTS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
+
+/// `witness` over the committed catalog, inventory and registry.
+fn committed_witness(test: &Value, job: Option<&Value>) -> Result<Witness, End> {
+    let key = format!("{test:?} {job:?}");
+    if let Some(text) = TEXTS.lock().unwrap().get(&key) {
+        return Ok(Witness::Text(text.clone()));
+    }
+    let catalog = committed("verification/obligations.json");
+    let inventory = committed("scripts/test-inventory.json");
+    let inventory = declared(&top(), &catalog, &inventory)?;
+    let read = cited(&top(), &catalog, &inventory, |cited| {
+        witness(cited, &catalog, test, job)
+    })??;
+    if let Witness::Text(text) = &read {
+        TEXTS.lock().unwrap().insert(key, text.clone());
+    }
+    Ok(read)
+}
+
 fn raw(path: &str) -> String {
     newlines(std::fs::read_to_string(top().join(path)).unwrap())
 }
@@ -49,9 +70,7 @@ fn edited(path: &str, edits: &[(&str, &str)]) -> String {
 /// Judges `census` over the checkout, each path of `edits` answered from its edited text. Every other
 /// path uses the source cached in `READ` if present and falls back to the checkout on a cache miss.
 fn judged(census: &Value, edits: &[(&str, &[(&str, &str)])]) -> Judgment {
-    let root = top();
-    let mut source = |test: &Value, job: Option<&Value>| witness(&root, test, job);
-    judged_by(&JUDGE, census, edits, &mut source)
+    judged_by(&JUDGE, census, edits, &mut committed_witness)
 }
 
 type Source<'a> = super::judge::WitnessSource<'a>;
@@ -399,10 +418,9 @@ fn a_commented_out_witness_assertion_refuses() {
         (format!("/* {observes} */"), observes.clone()),
         (format!("// {observes}"), format!("// {observes}")),
     ];
-    let root = top();
     for (comment, quoted) in rows {
         let mut source = |t: &Value, job: Option<&Value>| {
-            let found = witness(&root, t, job)?;
+            let found = committed_witness(t, job)?;
             match found {
                 super::Witness::Text(body) if t == &text(&test) => {
                     assert_eq!(body.matches(&observes).count(), 1);
@@ -438,9 +456,7 @@ fn a_witness_of_a_job_the_tool_does_not_read_refuses() {
         w.insert("check", text("a-tlc-record"));
         w.insert("test", text("SomeCase"));
     });
-    let root = top();
-    let mut source = |t: &Value, job: Option<&Value>| witness(&root, t, job);
-    let judgment = judged_by(&judge, &census, &[], &mut source);
+    let judgment = judged_by(&judge, &census, &[], &mut committed_witness);
     assert_eq!(codes(&judgment), set(&[("irrelevant-witness", ATTACH)]));
     let Value::Object(refusal) = &judgment.refusals[0] else {
         panic!("a refusal")

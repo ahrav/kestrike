@@ -388,10 +388,10 @@ fn a_required_witness_that_names_no_source_test_is_a_problem() {
         [
             "kestrike/kestrike: required module storage holds no #[test] in its sources",
             "kestrike/kestrike: required module absent holds no #[test] in its sources",
-            "kestrike/kestrike: required test flat::helper_fn names no fn of its module's scope",
-            "kestrike/kestrike: required test flat::edge names no fn of its module's scope",
-            "kestrike/kestrike: required test flat::test names no fn of its module's scope",
-            "kestrike/kestrike: required test ghost::held names no fn of its module's scope",
+            "kestrike/kestrike: required test flat::helper_fn names no #[test] fn of its module's scope",
+            "kestrike/kestrike: required test flat::edge names no #[test] fn of its module's scope",
+            "kestrike/kestrike: required test flat::test names no #[test] fn of its module's scope",
+            "kestrike/kestrike: required test ghost::held names no #[test] fn of its module's scope",
         ]
     );
     let clean = witness_sources(top, "kestrike", "kestrike", &["net"], &tests[..2]).unwrap();
@@ -405,6 +405,37 @@ fn a_required_witness_that_names_no_source_test_is_a_problem() {
     }
     let fault = witness_sources(top, "../kestrike", "kestrike", &["net"], &[]).unwrap_err();
     assert_eq!(fault.class(), "ValueError");
+}
+
+/// A required test is one that a build of the lane compiles: the compiler builds `named.rs` for
+/// `m` and leaves the file `m.rs` beside it. `gone` stands in that file alone, `arm` behind a
+/// `cfg` of one architecture and `off` behind one that no build holds. Where the `#` of the
+/// module's attribute stands apart from its `[`, the reader follows it into neither file, so each
+/// of the four is a problem.
+#[test]
+fn a_required_test_that_no_build_of_the_lane_compiles_is_a_problem() {
+    let scratch = Scratch::new("witness-beside");
+    let top = &scratch.0;
+    let named = "#[test]\nfn t() {}\n#[cfg(target_arch = \"aarch64\")]\n#[test]\nfn arm() {}\n\
+                 #[cfg(any())]\n#[test]\nfn off() {}\n";
+    let beside = "#[test]\nfn t() {}\n#[test]\nfn gone() {}\n";
+    for (krate, head) in [("touching", "#[path"), ("apart", "# [path")] {
+        let root = format!("{head} = \"named.rs\"]\nmod m;\n");
+        for (file, text) in [("lib", root.as_str()), ("named", named), ("m", beside)] {
+            let path = format!("crates/{krate}/src/{file}.rs");
+            written(top, &[(path.as_str(), text.as_bytes())]);
+        }
+    }
+    let tests = ["m::t", "m::gone", "m::arm", "m::off"];
+    let problems = |krate| witness_sources(top, krate, krate, &[], &tests).unwrap();
+    let words = "names no #[test] fn of its module's scope";
+    let named = |krate: &str, tests: &[&str]| -> Vec<String> {
+        let line = |test| format!("{krate}/{krate}: required test {test} {words}");
+        tests.iter().map(line).collect()
+    };
+    let expected = named("touching", &["m::gone", "m::off"]);
+    assert_eq!(problems("touching"), expected);
+    assert_eq!(problems("apart"), named("apart", &tests));
 }
 
 #[test]

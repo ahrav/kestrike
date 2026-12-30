@@ -22,9 +22,11 @@
 //! checker's job that no holder and no list places is a case of the checker's declaration,
 //! which lists it: it has no root to be read from, no test function is asked for it, and a
 //! `kani` control alone is read, strictly, from the library of the package that declaration
-//! names. A citation of any other job that none of them places is refused. The lenient
-//! walk answers two reports alone: the tool `classify-atomics`, whose refusals the verifier's
-//! admission takes for its census, and the verifier's bulk check of witness sources.
+//! names. A citation of any other job that none of them places is refused. The census of the
+//! atomic sites, whose refusals the admission takes, reads a surface's witness by the same
+//! placement and lookup, and the check of an inventory's required tests asks a strict lookup
+//! from the library whether a build of the lane declares each. The lenient walk answers no
+//! report.
 //!
 //! A strict lookup reads each file without its interpreter line, which the compiler discards
 //! ahead of its lexer: the line is blank ahead of every mask, so it opens no comment and no

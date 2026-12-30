@@ -3,7 +3,6 @@
 //! and the lane's compiled test listings. Each crate, target, module and test name stays inside
 //! the directory it is joined to.
 
-use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -11,12 +10,11 @@ use std::path::{Path, PathBuf};
 
 use super::evidence::read_committed;
 use super::fault::Fault;
-use super::lane::{Arch, LaneRoot};
+use super::lane::{Arch, LaneRoot, attributes_hold};
 use super::rooting::{Kind, Rooting, names_library, rooting};
 use super::shared::{READ_LIMIT, spelled};
 use super::values::listed;
-use crate::classes::is_word;
-use crate::control_text::{Root, lexed, module_scopes, placed_root, source_root, spliced};
+use crate::control_text::{Reader, Root, Start, lexed, placed_root, source_root, spliced};
 use crate::json::Value;
 use crate::ownership;
 use crate::python;
@@ -282,20 +280,15 @@ fn holds_test(file: &Path) -> Result<bool, Fault> {
     Ok(ownership::is_file(file)? && source_text(file)?.contains("#[test]"))
 }
 
-fn declares(scope: &str, function: &str) -> bool {
-    scope
-        .match_indices(&format!("fn {function}("))
-        .any(|(at, _)| !scope[..at].chars().next_back().is_some_and(is_word))
-}
-
 /// `witness_sources` returns diagnostics for required `modules` and `tests` of library target
 /// `target` of the crate `krate`, the modules first and then the tests, each in the given order:
 /// `<crate>/<target>: required module <module> holds no #[test] in its sources` where
 /// `crates/<crate>/src/<module path>` is a directory with no `*.rs` file at any depth that holds
 /// the text `#[test]`. For a non-directory `path`, the same diagnostic applies if
 /// `path.with_extension("rs")` does not name a file containing `#[test]`. The second diagnostic
-/// is `<crate>/<target>: required test <id> names no fn of its module's scope` where the first
-/// scope the walk reaches for the id holds no `fn <name>(` at a word edge. For a directory,
+/// is `<crate>/<target>: required test <id> names no #[test] fn of its module's scope` where the
+/// strict read from the crate's library finds no such function in the build of either
+/// architecture of the lane. For a directory,
 /// `witness_sources` checks `.rs` paths in sorted order and stops at the first file containing
 /// `#[test]`.
 ///
@@ -339,18 +332,17 @@ pub fn witness_sources(
             ));
         }
     }
-    // A test's scope depends on its module path alone, so each path is walked once.
-    let mut scopes: HashMap<&str, String> = HashMap::new();
+    let mut reader = Reader::new(top);
     for test in tests {
-        let (path, function) = test.rsplit_once("::").unwrap_or(("", test));
-        if !scopes.contains_key(path) {
-            let walked = module_scopes(top, test, OsStr::new(krate))?;
-            let first = walked.into_iter().next().map(|scope| scope.text);
-            scopes.insert(path, first.unwrap_or_default());
+        let mut declared = false;
+        for arch in Arch::LANE {
+            let gate = &mut |attributes: &str| attributes_hold(krate, attributes, arch).ok();
+            let (krate, start) = (OsStr::new(krate), Start::Library);
+            declared |= reader.declares_test_in(test, krate, start, arch.name(), gate)?;
         }
-        if !declares(&scopes[path], function) {
+        if !declared {
             problems.push(format!(
-                "{krate}/{target}: required test {test} names no fn of its module's scope"
+                "{krate}/{target}: required test {test} names no #[test] fn of its module's scope"
             ));
         }
     }
