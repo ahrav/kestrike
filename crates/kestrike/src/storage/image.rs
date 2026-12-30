@@ -245,6 +245,8 @@ pub(crate) struct FillControl {
     pub cursor: AtomicUsize,
     /// Every occupied record lies below `top`.
     pub top: AtomicUsize,
+    /// Every record below `free` is occupied.
+    pub free: AtomicUsize,
 }
 
 /// One shard's fixed custody record: the fill record, attempt serial, candidate, incumbent and phase of the publication in custody, or none.

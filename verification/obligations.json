@@ -35289,7 +35289,7 @@
       "controls": [
         {
           "test": "storage::attempt_tests::negative_control_a_serial_counter_that_wraps_after_its_maximum_loses_the_exact_refusal",
-          "violation": "left: Some(Corrupt)"
+          "violation": "left: None"
         }
       ],
       "reference": "the production bound constants planted at their real widths and the identities each probe recorded before the bound"

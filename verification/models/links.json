@@ -784,7 +784,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Submission => \"accepted-submission\","},
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "pub fn begin_fill(", "digest": "42ba350cd9094dc78172eddf7eb27bcf49bb5a11c7a8cc99c03be2dcfafb287e"},
-        {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "fn grant<'v, P: Platform>(", "digest": "f44eab9c3fd6a6f5e62c78ba05d0693e0ea5840cffd0afeb397d14e397696a85"},
+        {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "fn grant<'v, P: Platform>(", "digest": "293ab54f0a858e4fcf60f6fb4b005a241fde3f7e418e61ffec37dfcba4245b25"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "cfc17879aae49ff791f073f411929f8ffd4cf8da129b80cc6edb85526a3da674"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn write_segment(", "digest": "4bd89426244bc3717231505235a0c2d08b3429ede52241503eca18d88157dce2"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn join_at(", "digest": "8f2d475497528258ebd1f7a61413c6a7f967b2650cd2d31a07ef829eea960173"},
