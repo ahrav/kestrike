@@ -29,7 +29,8 @@ const PAIRED: &str = include_str!(concat!(
 pub(in super::super) const VOID: &str =
     "A run that reads `void` by the seal's gates is ordered again with its seed.";
 pub(in super::super) const READING: &str = "Each row takes 5 runs and the rule `median`.";
-const THREE: &str = "the value rules judge a row from five runs, one for each seed, and read three runs by their median only where they bisect the base branch; proposed: where three runs of three seeds are ordered, a row reads their median, and with fewer than three counted runs it has no reading";
+const CLEARED: &str =
+    "the product's writer cleared the checkpoint's name from the shard record ahead of life 3";
 const UNZEROED: &str = "a zeroed root area makes the owner of a volume that one host reaches refuse its start as BlankDevice, and an owner of ebs starts cold with the units as they stand";
 
 /// `STARTS` lists `Report::start` values in owner-life order.
@@ -197,7 +198,7 @@ fn fault(record: &Value, sealed: &[Sealed<'_>], start: &str, behind: &str) -> Op
 fn lives(
     order: &Order<'_>,
     cell: &mut impl Cell,
-    (records, kept): (&mut Vec<Value>, &mut Vec<Kept>),
+    (records, kept, cleared): (&mut Vec<Value>, &mut Vec<Kept>, &mut bool),
 ) -> Result<(), String> {
     let lives = order.lives();
     let firsts = lives.each_ref().map(|sealed| sealed[0].name);
@@ -205,8 +206,9 @@ fn lives(
         let (life, first) = (at as u64 + 1, firsts[at]);
         let named = |why: String| format!("{first}: {why}");
         if start == "cold" {
-            let cleared = cell.uncheckpointed();
-            cleared.map_err(|why| named(format!("the checkpoint's name stays: {why}")))?;
+            let dropped = cell.uncheckpointed();
+            dropped.map_err(|why| named(format!("the checkpoint's name stays: {why}")))?;
+            *cleared = true;
         }
         let asks: Vec<Ask<'_>> = sealed.iter().copied().map(Ask::Sealed).collect();
         let lived = cell.live(life, &asks).map_err(named)?;
@@ -301,9 +303,10 @@ const INSTANTS: [(&str, &str, &str); 10] = [
     ("refill-time", "refill, life 3: ", START),
 ];
 
-const DIFFERS: [&str; 4] = [
+const DIFFERS: [&str; 5] = [
     "a hit ends at the last datagram that the peer takes and a fill at the owner's answer, so each latency holds the owner's network turn; the owner's report states the busy time of its thread over a phase, in phases[i].thread, and no share of one latency",
-    "the peer holds at most rates.concurrency requests at once in every phase, and fewer where the owner's plan has fewer places, as phases[i].in_flight_most states; the rows against the hardware limit fill every place of the owner",
+    "the peer holds at most rates.concurrency requests at once in every phase, and fewer where the owner's plan has fewer places; phases[i].in_flight_most states a peak for each kind of request and not for their sum; a free place goes to a waiting get first, where the old cell starts a waiting fill ahead of the next row; the rows against the hardware limit fill every place of the owner",
+    "of two misses of one key that overlap, the second sends no fill, where the old cell fills both, so origin-load can read lower than the old cell's by each such second miss",
     "command_us is the owner's start once its memory stands and ahead of that memory's registration, and begin_us is read ahead of that memory",
     "one peer thread carries both sessions and sends the first frame of each request ahead of the next request, send i on session i % 2 or on the other where that one has no place, since the judge holds the begins of a phase to the tape's order; the old cell starts each request by a call from the one thread that also turns its storage, with no session and no datagram; the rows against the hardware limit run one thread a session where the host has the processors",
 ];
@@ -386,7 +389,6 @@ pub(in super::super) fn counted(
         "value_rules_paired_sha256": sha256_of(PAIRED.as_bytes()),
         "void": VOID,
         "reading": READING,
-        "three_runs": THREE,
     })
 }
 
@@ -396,9 +398,9 @@ pub(in super::super) fn played(
     (counted, targets): (Value, &[String]),
     cell: &mut impl Cell,
 ) -> Played {
-    let (mut records, mut kept) = (Vec::new(), Vec::new());
+    let (mut records, mut kept, mut cleared) = (Vec::new(), Vec::new(), false);
     let header = order.tape.header();
-    let ran = lives(order, cell, (&mut records, &mut kept));
+    let ran = lives(order, cell, (&mut records, &mut kept, &mut cleared));
     let samples = || sampled((header, run, limit), classes, &kept);
     let published = samples();
     let unwritten = published.as_ref().err().cloned();
@@ -420,7 +422,7 @@ pub(in super::super) fn played(
         "measures": measures,
         "differs": DIFFERS,
         "cold_start": {
-            "by": "the product's writer cleared the checkpoint's name from the shard record ahead of life 3",
+            "by": cleared.then_some(CLEARED),
             "metadata_zeroed": false,
             "why": UNZEROED,
         },

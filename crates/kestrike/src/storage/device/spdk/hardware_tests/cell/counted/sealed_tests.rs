@@ -357,11 +357,6 @@ fn the_record_of_what_counts_quotes_the_value_rules_and_holds_each_digest() {
     let sha256 = |text: &str| super::super::tools::sha256_of(text.as_bytes());
     assert_eq!(read["value_rules_sha256"], sha256(rules));
     assert_eq!(read["value_rules_paired_sha256"], sha256(paired));
-    let three = read["three_runs"].as_str().expect("the word on three runs");
-    assert!(rules.contains("runs of three (their median) bisect the base branch"));
-    assert!(three.contains(
-        "read three runs by their median only where they bisect the base branch; proposed: "
-    ));
     assert_eq!(
         (&read["void"], &read["reading"]),
         (&json!(VOID), &json!(READING))
@@ -886,8 +881,10 @@ fn a_life_short_of_the_order_fails_the_run_by_the_phase_s_name_and_no_measure_is
     }
 }
 
+/// The record says that the checkpoint's name was cleared where the clearing ended well, also where the cold life then never ran.
 #[test]
 fn a_life_that_never_ran_and_a_name_that_stays_fail_the_run_by_the_phase_that_needs_them() {
+    let cleared = |records: &[Value]| records.last().unwrap()["cold_start"]["by"].is_string();
     for (life, named) in [
         (1, "load: no life"),
         (2, "restart: no life"),
@@ -897,12 +894,14 @@ fn a_life_that_never_ran_and_a_name_that_stays_fail_the_run_by_the_phase_that_ne
         cell.refused = Some(life);
         let records = scripted(&mut cell).records;
         assert_eq!(records.last().unwrap()["failed"], named);
+        assert_eq!(cleared(&records), life == 3, "{named}");
     }
     let mut cell = Scripted::new((0, unfaulted));
     cell.uncleared = true;
     let records = scripted(&mut cell).records;
     let named = "refill: the checkpoint's name stays: the store refused";
     assert_eq!(records.last().unwrap()["failed"], named);
+    assert!(!cleared(&records), "{named}");
     assert_eq!((cell.asked.len(), cell.cleared_behind), (2, Some(2)));
 }
 

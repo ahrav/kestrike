@@ -121,7 +121,7 @@ Read these first:
 ### What a phase that fails says
 
 A late phase and the last six rows leave the phases and the life behind them running. Every other failure ends the life
-at once.
+at once. Under `PLAYS=sealed` a life with a failed phase is the last one of its run, whatever the row.
 
 | `failed` | What it means |
 | --- | --- |
@@ -134,7 +134,7 @@ at once.
 | `<n> fills stayed refused through 8 rounds` | A lay did not finish. |
 | `the owner hashed <a> bytes and summed <b> of the <c> that the phase's hits ask` | Hits left the owner unchecked. |
 | `the owner's journal was closed at the phase's begin or end` | Fills of the phase were acknowledged with no journal. |
-| `a fresh life keeps each laid key: the owner evicted <n> objects and <m> gets of laid keys missed` | The volume did not hold what the tape laid. This row fails the one life of `PLAYS=tape` and `PLAYS=flood` on a volume that is not full. |
+| `a fresh life keeps each laid key: the owner evicted <n> objects and <m> gets of laid keys missed` | The volume did not hold what the tape laid. This row fails the one life of `PLAYS=tape` and `PLAYS=flood` on a volume that is not full, and life 1 of `PLAYS=sealed`. |
 | `<n> of the <m> keys that the owner answered ahead of its stop are gone, ...` | More of them are gone than the two owners evicted. |
 | `the client was turned away <n> times and the owner counts <m>, ...` | The refusals of the two sides part, so the counts of the phase hold nothing. |
 | `a phase of fills on a full volume evicted nothing` | The volume was not full, so the row is none of a full volume. |
