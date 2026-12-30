@@ -300,7 +300,14 @@
 //!   `kept_threads::descriptor::of_child` opened for it, behind that
 //!   function's wait and parent check. It signals through that descriptor
 //!   alone, by no process ID, and the one signal it sends is `SIGTERM`
-//!   (`supervise`, `descriptor`).
+//!   (`supervise`, `descriptor`). The kill of the lab exercise, a function
+//!   of the same module that another process than the supervisor calls,
+//!   sends one `SIGKILL` through a descriptor of its own, which
+//!   `kept_threads::descriptor::of_process` opened for the process ID of the
+//!   supervisor's record. From that open on the signal cannot move to
+//!   another process; ahead of it the process is taken for that child where
+//!   its start tick and its command line are the ones that record states
+//!   (`supervise::exercise`).
 //! - The device lock directory holds one locked budget entry per running
 //!   owner. `owner_budgets` rejects a start if adding the owner's budget
 //!   would push the total above the host's `MemTotal`.

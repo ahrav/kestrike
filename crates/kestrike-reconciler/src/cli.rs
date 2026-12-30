@@ -1,5 +1,7 @@
 //! The command line, `kestrike-reconciler <command> --config <file>`, `kestrike-reconciler marks <file>` or
-//! `kestrike-reconciler format-set`, and the process's exit codes.
+//! `kestrike-reconciler format-set`, and the process's exit codes. `sealed` takes an optional `--field <name>`
+//! behind its configuration and `report` the path of a host report file; [`parse`] judges both ahead of any
+//! read.
 
 use std::fmt;
 use std::io::Write;
@@ -8,15 +10,21 @@ use std::path::PathBuf;
 use kestrike::failover::records::Host;
 
 use crate::check::{Prior, Words};
+use crate::part::Field;
 
 /// `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read
-/// the zone's volumes complete, whatever the verdicts it printed, or `format-set` printed the set its build
-/// declares.
-/// `init`, `verdict`, `check` and `install` return [`EXIT_OK`] only if the report write succeeds ([`reported`]).
+/// the zone's volumes complete, whatever the verdicts it printed, `sealed` printed the zone part of a sealed
+/// status its reader accepted, `report` printed a host report its reader accepted, or `format-set` printed the
+/// set its build declares.
+/// `init`, `verdict`, `check`, `install`, `sealed` and `report` return [`EXIT_OK`] only if the report write
+/// succeeds ([`reported`]).
 pub const EXIT_OK: u8 = 0;
 /// The store table failed to open, the signal handlers failed to install, the boot clock failed to read (`run`,
 /// and `verdict` ahead of its one read), or the status writer's draw from the operating system's entropy failed. A
 /// boot clock that fails to read at the end of the withdrawing tick exits [`EXIT_WITHDRAWN`].
+/// For `sealed`, the state directory's `status.sealed` is absent, could not be read or was refused, or the
+/// accepted status holds no part of the configuration's zone. For `report`, the report file is absent, could not
+/// be read or was refused.
 /// The program sets the core limit and the file size signal's action at its start: where either fails, every
 /// command, `format-set` among them, first writes that step's line to standard error and ends here once that
 /// write returns, with no set.
@@ -42,7 +50,7 @@ pub const EXIT_DIGEST: u8 = 7;
 pub const EXIT_UNPLACED: u8 = 9;
 pub const EXIT_UNCONFIRMED: u8 = 10;
 
-pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler marks <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler format-set\n";
+pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler marks <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler format-set\n       kestrike-reconciler sealed --config <file> [--field <name>]\n       kestrike-reconciler report --config <file> <report file>\n";
 
 /// `GUIDE` is relative to the repository root.
 pub const GUIDE: &str = "docs/agents/reconciler.md";
@@ -117,6 +125,18 @@ pub enum Command {
     /// the file size signal's action fails, the program writes that step's line to standard error ahead of the
     /// word and ends [`EXIT_OPEN`] once that write returns, as for every command.
     FormatSet,
+    /// Prints the zone part of the sealed status in the configuration's state directory, or the one member
+    /// `field` names. It reads `status.sealed` without the directory's lock and writes nothing.
+    Sealed {
+        config: PathBuf,
+        field: Option<Field>,
+    },
+    /// Prints the host report in `file`, authenticated under the key the configuration's directory file holds for
+    /// the report's writer. It opens no state directory and writes nothing.
+    Report {
+        config: PathBuf,
+        file: PathBuf,
+    },
 }
 
 fn digest(text: &str) -> Option<String> {
@@ -232,13 +252,43 @@ fn install(args: &[String]) -> Result<Command, String> {
     })
 }
 
+/// The `sealed` command of `args`, the arguments behind the word. A `--field` name is held to the members of a
+/// zone part's view here, ahead of any read.
+fn sealed(args: &[String]) -> Result<Command, String> {
+    let (config, name) = match args {
+        [flag, config] if flag == "--config" => (config, None),
+        [flag, config, second, name] if flag == "--config" && second == "--field" => {
+            (config, Some(name))
+        }
+        _ => {
+            let expected =
+                "expected `--config <file>` and an optional `--field <name>` after sealed";
+            return Err(expected.to_owned());
+        }
+    };
+    let unknown = |name: &String| {
+        format!(
+            "`--field` names no field of a zone part: {name:?}; a field reads `zones.<path>` as the status \
+             contract names it, and no name stands below `zones.rows`"
+        )
+    };
+    let field = name
+        .map(|name| Field::named(name).ok_or_else(|| unknown(name)))
+        .transpose()?;
+    Ok(Command::Sealed {
+        config: PathBuf::from(config),
+        field,
+    })
+}
+
 /// The command `args`, the arguments after the program name, name.
 ///
 /// # Errors
 ///
 /// `parse` names unknown commands and reports that `--help` and `-h` must appear alone and that `format-set` takes
 /// no argument. For empty input or malformed `init`, `run`, or `verdict` arguments, it reports the expected
-/// `--config <file>`. It forwards errors from `check`.
+/// `--config <file>`. It forwards errors from `check`. For `sealed` it reports the expected words or a `--field`
+/// name that names no field, and for `report` the expected `--config <file> <report file>`.
 /// If any argument contains a control character, `parse` returns the fixed error
 /// `an argument holds a control character`.
 pub fn parse(args: &[String]) -> Result<Command, String> {
@@ -272,6 +322,16 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             return match &args[1..] {
                 [] => Ok(Command::FormatSet),
                 _ => Err("`format-set` takes no argument".to_owned()),
+            };
+        }
+        "sealed" => return sealed(&args[1..]),
+        "report" => {
+            return match &args[1..] {
+                [flag, config, file] if flag == "--config" => Ok(Command::Report {
+                    config: PathBuf::from(config),
+                    file: PathBuf::from(file),
+                }),
+                _ => Err("expected `--config <file> <report file>` after report".to_owned()),
             };
         }
         other => return Err(format!("unknown command {other:?}")),

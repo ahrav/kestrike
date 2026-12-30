@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 322] = [
+const CITED: [(&str, &str, &str); 330] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -1350,6 +1350,41 @@ const CITED: [(&str, &str, &str); 322] = [
         "suffix-handoff-cut-model",
         "suffix-mutant-standing-leaves-pass",
         "violation TransferNamesOwnCheckpoint",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-moves-cut",
+        "violation HandoffCutIsExact",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-moves-cut-at-transfer",
+        "violation TransferKeepsRecord",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-drops-checkpoint",
+        "violation HandoffCutIsExact",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-drops-checkpoint-at-transfer",
+        "violation TransferKeepsRecord",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-lowers-standing-cut",
+        "violation TransferKeepsRecord",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-transfer-drops-chain",
+        "violation TransferKeepsRecord",
+    ),
+    (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-certify-moves-sealed-cut",
+        "violation TransferKeepsRecord",
     ),
     (
         "suffix-closed-admission-model",
@@ -2190,6 +2225,11 @@ const CITED: [(&str, &str, &str); 322] = [
         "tail-page-shared-by-many-objects-model",
         "tail-control-page-waits-for-a-second-fill",
         "violation progress",
+    ),
+    (
+        "b-shell-protocol-ends-every-request",
+        "shell-mutant-stop-skips-the-waiters",
+        "violation noWaiterAfterStop",
     ),
 ];
 
