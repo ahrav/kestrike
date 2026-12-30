@@ -1497,14 +1497,12 @@ impl Plan {
             Reach::Instance | Reach::Attached => None,
         };
         let grant = HostGrant {
-            operations: config.volume_iops,
-            bytes: config.volume_bytes_per_sec,
             clients: u16::try_from(config.clients.len()).unwrap_or(u16::MAX),
             // The storage holds objects of one extent ([`OBJECT_LIMIT`]).
             extents: 1,
             free_slots,
             owners: u16::from(config.owners),
-            ..HostGrant::planned(kind)
+            ..HostGrant::stated(kind, config.volume_iops, config.volume_bytes_per_sec)
         };
         let driver = DriverGrant::expected(kind, report);
         let shaped = AttachShape::derive(Some(kind), &driver, CHUNK, &grant)

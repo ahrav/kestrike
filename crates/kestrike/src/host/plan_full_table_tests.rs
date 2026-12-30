@@ -261,17 +261,17 @@ fn each_report_behind_a_table_full_of_reads_and_writes_returns_inside_half_its_d
             256_000,
             IO2,
             IO2,
-            179,
-            load(2, (128, 0), (48, 0), (128, 49), (3, 1)),
-            28,
+            192,
+            load(2, (128, 0), (48, 0), (128, 62), (3, 1)),
+            30,
         ),
         (
             256_000,
             IO2,
             ANY,
-            179,
-            load(2, (0, 128), (48, 0), (128, 49), (0, 1)),
-            7,
+            192,
+            load(2, (0, 128), (48, 0), (128, 62), (0, 1)),
+            8,
         ),
     ];
     for (operations, stated, bytes, depth, load, most) in rows {

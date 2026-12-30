@@ -1340,7 +1340,16 @@ commands the other 48. It holds 176 request slots, gives each of two
 clients 56 slots of its own, 24 of them for its puts, and a session 120 with
 the 64 common gets, and at most 49 writes stand open at the device at once. Its arena
 holds 2,136 receive buffers where the smaller volume's holds 1,624:
-134,217,728 bytes, 64 pages of 2 MiB. Its retired allowance is the
+134,217,728 bytes, 64 pages of 2 MiB. From 172,856 stated operations a second on
+the owner holds a write command for each slot that its reads leave: over these
+98,304 slots its table is the 192 commands of the driver's queue, 61 of them for
+its writes, at most 62 writes stand open at the device at once, and its arena
+holds 109 write buffers, 138,412,032 bytes, 66 pages of 2 MiB. The 61 are what
+the queue holds beside the 128 reads, the metadata command and the 2
+reservation commands. On one full `io2` volume of 256,000 operations a second,
+at nine tenths of its rate over objects of four sizes, a put took 702
+microseconds at the 99th percentile with 61 write commands and 751 with 48,
+one run each: a measurement, and no bound. The retired allowance of either is the
 units of two objects of the largest size for each put, and one unit, beside
 the units of a plan with no stated byte rate. Its low-unit mark is that
 allowance, one such object for each put and one unit. From 67,584 slots on a
