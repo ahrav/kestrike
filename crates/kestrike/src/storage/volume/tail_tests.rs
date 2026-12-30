@@ -1858,6 +1858,47 @@ fn an_answered_object_past_its_bound_gets_no_insert_once_the_busy_mutex_is_free(
 }
 
 #[test]
+fn an_insert_whose_first_turn_comes_past_its_bound_is_tried_once() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    for late in [49_999, 50_000, 60_000] {
+        let (storage, arena) = (answering(64), buffers());
+        let mut dev = tenure(&storage, &arena, 8);
+        let before = records(&storage);
+        let id = answered(&storage, &mut dev, 1).unwrap();
+        dev.volume.page_waits(false);
+        let mut out = Vec::with_capacity(8);
+        let _ = dev.volume.poll_storage(1_000, &mut out);
+        dev.volume.poll_terminals(1_000, &out);
+        dev.control.tick(64);
+        let _ = dev.volume.poll_storage_prepared(1_000, &mut out);
+        assert_eq!(records(&storage), before, "premise: no try in that turn");
+        land_with(&mut dev, 1_000 + late);
+        assert_eq!(records(&storage), before + 1, "{late} us later");
+        assert_eq!(found(&storage, 1), Some(id), "{late} us later");
+        assert!(!dev.volume.pages_stand(), "{late} us later");
+    }
+}
+
+#[test]
+fn a_hit_with_no_row_reads_a_landed_page_while_its_insert_waits() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let (storage, arena) = (answering(0), buffers());
+    let mut dev = tenure(&storage, &arena, 8);
+    let id = answered(&storage, &mut dev, 1).unwrap();
+    let own = storage.pool().records()[id.slot_index()].locator();
+    let own = device_byte(&storage, own);
+    let page = storage.pool().tail_places().get(id.slot_index()).unwrap();
+    let mut reader = storage.register().unwrap();
+    let lease = lookup(&mut reader, &key(1), 4).unwrap();
+    let busy = storage.pool().capture_lock().unwrap();
+    end_pages(&mut dev);
+    assert!(dev.volume.pages_stand(), "premise: the INSERT waits");
+    dev.volume.tails.refuse_row(id);
+    assert_eq!(hit(&mut dev, &lease), [own, page_byte(&storage, page)]);
+    drop(busy);
+}
+
+#[test]
 fn a_release_beside_a_busy_mutex_takes_the_answered_object_out_of_the_index() {
     let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
     let (storage, arena) = (answering(64), buffers());
@@ -1932,6 +1973,59 @@ fn a_due_page_leaves_a_local_drive_while_each_later_run_waits_for_a_write_s_end(
     drive(&mut dev.volume, &dev.control);
     for fill in fills {
         assert_eq!(publish(&mut dev, fill), Ok(()));
+    }
+}
+
+/// The turn behind which the device answers sets how many runs are out as the first page fills.
+#[test]
+fn a_full_page_leaves_in_its_turn_beside_a_run_that_waits_and_a_page_that_gathers() {
+    const FULL: u8 = 40;
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    for answers_behind in 5..38 {
+        let storage = formed(storage_with_fills(48, |config| {
+            config.body_cap = 5 * IO_UNIT;
+            config.lease_limit = 128;
+            config.volume.write_join = 4 * UNIT as u32;
+            config.volume.shared_tails = true;
+        }));
+        let arena = arena_with(4, 100);
+        let (volume, control) = attach_shaped(&storage, &arena, 64, BUFFER).unwrap();
+        let mut dev = Device { volume, control };
+        let turn = |dev: &mut Device<'_, '_>, now: u64| {
+            let mut out = Vec::with_capacity(8);
+            dev.volume.begin_write_turn(8, now);
+            dev.volume.poll_terminals(now, &out);
+            let _ = dev.volume.poll_storage_prepared(now, &mut out);
+        };
+        dev.control.clear_capture();
+        turn(&mut dev, 1_000);
+        let mut fills = vec![sent(&storage, &mut dev, 1)];
+        let first = place(&storage, &fills[0]);
+        for n in 2..=FULL {
+            dev.volume.flush_writes();
+            if n == answers_behind {
+                dev.control.tick(64);
+                turn(&mut dev, 1_001);
+            }
+            fills.push(sent(&storage, &mut dev, n));
+            assert_eq!(place(&storage, fills.last().unwrap()), first, "fill {n}");
+        }
+        fills.push(sent(&storage, &mut dev, FULL + 1));
+        assert_ne!(place(&storage, fills.last().unwrap()), first, "premise");
+        let page = page_byte(&storage, first);
+        dev.volume.flush_writes();
+        turn(&mut dev, 1_001);
+        let sent = writes(&dev.control);
+        let left = |write: &(CommandToken, usize, usize)| {
+            (write.1..write.1 + write.2 * UNIT).contains(&page)
+        };
+        assert!(
+            sent.iter().any(left),
+            "answers behind fill {answers_behind}"
+        );
+        dev.volume.page_waits(false);
+        dev.volume.flush_writes();
+        drive(&mut dev.volume, &dev.control);
     }
 }
 
@@ -2133,7 +2227,10 @@ mod sealed {
         an_insert_that_meets_a_busy_mutex_is_tried_again,
         an_answered_object_whose_insert_stays_refused_leaves_the_index_at_its_bound,
         an_answered_object_past_its_bound_gets_no_insert_once_the_busy_mutex_is_free,
+        an_insert_whose_first_turn_comes_past_its_bound_is_tried_once,
+        a_hit_with_no_row_reads_a_landed_page_while_its_insert_waits,
         a_release_beside_a_busy_mutex_takes_the_answered_object_out_of_the_index,
+        a_full_page_leaves_in_its_turn_beside_a_run_that_waits_and_a_page_that_gathers,
         a_release_through_which_the_mutex_stays_held_ends_and_its_object_is_counted,
         a_due_page_leaves_a_local_drive_while_each_later_run_waits_for_a_write_s_end,
         a_fill_that_expires_ahead_of_its_open_page_returns_its_slot_and_leaves_the_page_its_unit,

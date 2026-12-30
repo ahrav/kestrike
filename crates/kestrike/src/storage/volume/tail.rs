@@ -478,15 +478,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let records = !self.closed && !self.lost;
         let now_us = self.tails.now_us;
+        if records {
+            self.record_landed(pool);
+        }
         for entry in &mut self.tails.answered {
             if let Fate::Landed { until_us } = entry.fate
                 && (!records || now_us >= until_us)
             {
                 entry.fate = Fate::Lost;
             }
-        }
-        if records {
-            self.record_landed(pool);
         }
         let (storage, places) = (self.storage, pool.tail_places());
         let mut dropped = 0;
