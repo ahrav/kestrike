@@ -211,11 +211,12 @@ use crate::storage::portable::{ProviderShape, StartReading};
 use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
     CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, Follows, HostGrant, HostShare,
-    HugepageSize, IO_UNIT, KeptBytes, KindFacts, LoadLimits, NextStart, NodeMask, PUTS_MAX,
-    PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, REPORT_SERVICE_US, RecordConfig,
-    RecoveryLimits, ReportShare, ReservationLimits, Rest, RunBounds, SMALL_EXTENT, SMALL_UNITS,
-    ServingClock, ShapeRefusal, Shaped, Slice, SpdkConfig, Storage, StorageCharges, StorageConfig,
-    TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig, VolumeWatermarks,
+    HugepageSize, IO_UNIT, KeptBytes, KindFacts, LoadLimits, NextStart, NodeMask, PUTS_ALL,
+    PUTS_MAX, PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, REPORT_SERVICE_US,
+    RecordConfig, RecoveryLimits, ReportShare, ReservationLimits, Rest, RunBounds, SMALL_EXTENT,
+    SMALL_UNITS, ServingClock, ShapeRefusal, Shaped, Slice, SpdkConfig, Storage, StorageCharges,
+    StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig,
+    VolumeWatermarks,
 };
 
 /// The three keys of the configuration that size the storage.
@@ -343,15 +344,31 @@ const OUTRUN: (u64, u64) = (
     Rest::OWNER_REMOVES / 2,
     Rest::OWNER_REMOVES * 2 * IO_UNIT as u64,
 );
+/// `OWNER_FILLS` models one owner's fill rate in fills per second.
+const OWNER_FILLS: u64 = 172_856;
+const FULL_UPLOADS: u32 = 2 * UPLOADS;
+const _: () = assert!(FULL_UPLOADS <= PUTS_ALL - PUTS_MAX);
+const FULL: (u64, u64) = (OWNER_FILLS, OWNER_FILLS * 2 * IO_UNIT as u64);
 
-const fn uploads(follows: Follows, operations: Option<u64>, bytes: Option<u64>) -> u32 {
-    match (follows, operations, bytes) {
-        (Follows::Stated, Some(operations), Some(bytes))
-            if operations >= OUTRUN.0 && bytes >= OUTRUN.1 =>
-        {
-            UPLOADS
-        }
-        _ => u32::MAX,
+/// When `follows` is `Follows::Stated`, both rates meet their [`FULL`] thresholds, and the largest object plus [`METADATA_CAP`] fits in one fragment, the upload limit is the clients' small put places, held between [`UPLOADS`] and [`FULL_UPLOADS`].
+fn uploads(
+    follows: Follows,
+    (operations, bytes): (Option<u64>, Option<u64>),
+    shaped: &Shaped,
+    (clients, object_bytes): (usize, u64),
+) -> u32 {
+    let (Follows::Stated, Some(operations), Some(bytes)) = (follows, operations, bytes) else {
+        return u32::MAX;
+    };
+    let one_fragment = object_bytes.saturating_add(METADATA_CAP as u64) <= u64::from(FRAGMENT_LEN);
+    if one_fragment && operations >= FULL.0 && bytes >= FULL.1 {
+        let clients = u32::try_from(clients.max(1)).unwrap_or(u32::MAX);
+        let places = shaped.small_puts / clients.max(2);
+        places.saturating_mul(clients).clamp(UPLOADS, FULL_UPLOADS)
+    } else if operations >= OUTRUN.0 && bytes >= OUTRUN.1 {
+        UPLOADS
+    } else {
+        u32::MAX
     }
 }
 const RECEIVE_WHOLE: (u32, u32) = (2_048, 1_056);
@@ -1455,8 +1472,9 @@ impl Plan {
         let shape = shaped.shape;
         let uploads = uploads(
             AttachShape::facts(kind).follows,
-            config.volume_iops,
-            config.volume_bytes_per_sec,
+            (config.volume_iops, config.volume_bytes_per_sec),
+            &shaped,
+            (config.clients.len(), config.object_bytes),
         );
         let requests = Requests::of(&shaped, config.clients.len(), uploads).map_err(|words| {
             let follow = counts_follow(AttachShape::follows_stated_rate(kind));
