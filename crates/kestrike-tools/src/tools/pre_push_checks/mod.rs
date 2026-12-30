@@ -179,7 +179,9 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 /// fails, `entered` returns the exit code of [`uncaught`] ahead of the signal record's installation,
 /// the read of standard input and every Git start. Where the first word of `args` is `-h` or `--help`,
 /// `entered` writes [`USAGE`] through [`fail`] and returns its code ahead of the same three steps: a
-/// person who asks the tool what it takes gives it no ref line, and the read would wait for one.
+/// person who asks the tool what it takes gives it no ref line, and the read would wait for one. The
+/// code is 2: the hook starts the tool with the remote's name as its one word, and status 0 passes the
+/// push.
 pub(crate) fn entered(top: &Path, args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
     if let Err(error) = catch() {
         return uncaught(&error);

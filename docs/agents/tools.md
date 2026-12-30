@@ -407,9 +407,11 @@ A person who meets a tool asks it what it takes, as `bash scripts/tool.sh <tool>
 hands the word to the tool as it stands. The case `first_contact` of the test target `tools` starts
 every name of `NAMES` with `-h` and with `--help` as its one word, in an empty working directory, with
 a `PATH` that holds no program and a standard input that stays open and gives nothing. Each tool ends,
-makes no entry there and prints its usage, on either stream and at the status its own contract gives a
-usage. The case's table `UNANSWERED` names the tools that print none, each with what it does with the
-word, and a new tool adds no row to it.
+makes no entry there and prints its usage. The rule for a help word as the one word is the usage on
+standard output at status 0. The case's table `NOT_AT_ZERO` names the tools whose usage stands on
+standard error or comes at a failing status, and its table `UNANSWERED` the tools that print none,
+each with what it does with the word. A row goes when its tool meets the rule, and a new tool adds no
+row to either table.
 
 On Linux with glibc, each process of `tools`, a case that is started again included, arranges two
 things before `main` (`crates/kestrike-tools/tests/tools.rs`). They hold for every case of the

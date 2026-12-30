@@ -27,6 +27,51 @@ const LIMIT: &str = "60";
 /// ends by SIGKILL, and `timeout` then ends by that signal, with no status.
 const CUT: i32 = 124;
 
+/// The tools whose usage for a help word stands on standard error or comes at a failing status,
+/// for one of the two words or for both. The rule for a help word as the one word is the usage on
+/// standard output at status 0, and a row goes when its tool meets it.
+const NOT_AT_ZERO: &[&str] = &[
+    "baseline-executor",
+    "cargo-config",
+    "chaos-judge-figure",
+    "chaos-judge-invariant",
+    "chaos-judge-ordering-validity",
+    "chaos-judge-reach",
+    "chaos-judge-reach-validity",
+    "chaos-judge-validity",
+    "chaos-reach-probe",
+    "chaos-run-scenario",
+    "fuzz-credit",
+    "genmc-record",
+    "hardware-gate",
+    "json-field",
+    "kind-receipt",
+    "lane-probe",
+    "lane-quarantine",
+    "lane-read",
+    "lane-summary",
+    "lane-supervise",
+    "measure-compare",
+    "measure-composed",
+    "measure-drive",
+    "measure-host",
+    "measure-judge",
+    "measure-pair",
+    "measure-raw",
+    "measure-raw-pair",
+    "measure-tape",
+    "measure-trace",
+    "native-install",
+    "peak-rss",
+    "plants-due",
+    // Status 0 of this tool passes a push: the hook starts it with the remote's name as its one
+    // word, so its usage for a help word ends 2.
+    "pre-push-checks",
+    "probe-fence",
+    "reach-measure",
+    "rename-noreplace",
+];
+
 /// The tools that print no usage for a help word, each with what it does with the word.
 const UNANSWERED: &[(&str, &str)] = &[
     (
@@ -41,12 +86,13 @@ const UNANSWERED: &[(&str, &str)] = &[
 
 struct Answer {
     code: Option<i32>,
-    text: String,
+    out: String,
+    err: String,
     made: Vec<String>,
 }
 
-/// `asked` starts `tool` with `word` as its one word and returns its status, its two streams joined,
-/// and the names it left in its working directory, which `asked` removes.
+/// `asked` starts `tool` with `word` as its one word and returns its status, its two streams and the
+/// names it left in its working directory, which `asked` removes.
 ///
 /// The tool runs in the empty directory `root/made`, with a `PATH` of the one empty directory
 /// `root/nowhere`, so a tool that takes the word as a name makes its entries where the case counts
@@ -84,10 +130,8 @@ fn asked(root: &Path, tool: &str, word: &str) -> Answer {
     }
     Answer {
         code: output.status.code(),
-        text: [output.stdout, output.stderr]
-            .iter()
-            .map(|stream| String::from_utf8_lossy(stream))
-            .collect(),
+        out: String::from_utf8_lossy(&output.stdout).into_owned(),
+        err: String::from_utf8_lossy(&output.stderr).into_owned(),
         made: names,
     }
 }
@@ -108,7 +152,9 @@ fn opening(text: &str) -> &str {
 
 /// Each tool, started with a help word as its one word, ends inside [`LIMIT`] with standard input
 /// held open and leaves its working directory empty. Each tool outside [`UNANSWERED`] prints its
-/// usage, and each tool of that table still prints none, so a row goes when its tool answers.
+/// usage, and each tool of that table still prints none, so a row goes when its tool answers. Each
+/// tool outside both tables prints the usage on standard output and ends 0 for both words, and each
+/// tool of [`NOT_AT_ZERO`] still does not.
 ///
 /// The case rejects three implementations that take a help word as an operand: one that makes a
 /// directory of the word's name and starts a fetch into it, one that hands the word to the build it
@@ -122,23 +168,27 @@ fn a_help_word_as_the_one_word_ends_promptly_makes_nothing_and_prints_the_usage(
     let unanswered = |tool: &str| UNANSWERED.iter().any(|(name, _)| *name == tool);
     let mut failures = Vec::new();
     for tool in NAMES {
+        let mut at_zero = true;
         for word in WORDS {
             let answer = asked(&scratch.0, tool, word);
             if answer.code.is_none_or(|code| code == CUT) {
                 failures.push(format!("{tool} {word}: no end inside {LIMIT} s"));
+                at_zero = false;
                 continue;
             }
+            at_zero &= answer.code == Some(0) && states_usage(&answer.out);
             if !answer.made.is_empty() {
                 failures.push(format!(
                     "{tool} {word}: made {:?} in its working directory",
                     answer.made
                 ));
             }
-            match (states_usage(&answer.text), unanswered(tool)) {
+            let usage = states_usage(&answer.out) || states_usage(&answer.err);
+            match (usage, unanswered(tool)) {
                 (false, false) => failures.push(format!(
                     "{tool} {word}: no usage, exit {:?}, and its first line reads {:?}",
                     answer.code,
-                    opening(&answer.text)
+                    opening(&[answer.out.as_str(), answer.err.as_str()].concat())
                 )),
                 (true, true) => failures.push(format!(
                     "{tool} {word}: prints a usage, so its row of UNANSWERED goes"
@@ -146,10 +196,20 @@ fn a_help_word_as_the_one_word_ends_promptly_makes_nothing_and_prints_the_usage(
                 _ => {}
             }
         }
+        match (at_zero, NOT_AT_ZERO.contains(tool), unanswered(tool)) {
+            (false, false, false) => failures.push(format!(
+                "{tool}: a help word's usage stands on standard error or comes at a failing status"
+            )),
+            (true, true, _) => failures.push(format!(
+                "{tool}: prints the usage on standard output at 0, so its row of NOT_AT_ZERO goes"
+            )),
+            _ => {}
+        }
     }
-    for (name, _) in UNANSWERED {
+    let listed = UNANSWERED.iter().map(|(name, _)| name).chain(NOT_AT_ZERO);
+    for name in listed {
         if !NAMES.contains(name) {
-            failures.push(format!("{name}: a row of UNANSWERED names no tool"));
+            failures.push(format!("{name}: a row of a table names no tool"));
         }
     }
     assert!(
