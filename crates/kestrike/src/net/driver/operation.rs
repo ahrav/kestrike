@@ -478,7 +478,7 @@ impl Operation {
     pub(super) fn rooms(&self) -> &'static [Room] {
         match self.request {
             Request::Get => &[Room::Receive, Room::Request],
-            Request::Put { .. } => &[Room::Request],
+            Request::Put { .. } => &[Room::Request, Room::Upload],
             Request::Invalidate { .. } => &[],
         }
     }
@@ -1050,7 +1050,13 @@ impl Operation {
                     supplied: 0,
                     starved: false,
                 })
-                .map_err(|cause| refused(cause, Offered::Waits(Room::Request))),
+                .map_err(|cause| {
+                    let room = match client.has_upload_share() {
+                        true => Room::Upload,
+                        false => Room::Request,
+                    };
+                    refused(cause, Offered::Waits(room))
+                }),
             // An invalidate takes no request slot and reserves no receive box, so its wait names no room: the engine left its INVALIDATE unsent.
             Request::Invalidate { low, high } => client
                 .invalidate_under(self.key, low, high)

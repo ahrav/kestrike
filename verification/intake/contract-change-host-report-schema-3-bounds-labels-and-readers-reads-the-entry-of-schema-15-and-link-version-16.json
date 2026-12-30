@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-report-schema-3-bounds-labels-and-readers-reads-the-entry-of-schema-15-and-link-version-16",
+  "kind": "contract-change",
+  "changed": "The invariant of host-report-schema-3-bounds-labels-and-readers stated the 611 bytes of a schema-14 entry for schema 15, a bound of 81,920 bytes and a link that reads versions 10 to 15. A schema-15 entry is now 697 bytes: connect_us, nine numbers of the owner's uploads and store calls, and 41 bytes of the volume's device stand behind the 611. A report of 128 such entries is 89,579 bytes, 533 within a bound of 90,112, which is inside one quarter of the store's item limit where the bound before was one fifth. The link reads version 16, a status with that entry, and writes version 15. No producer states a member.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-report-schema-3-bounds-labels-and-readers",
+    "reason": "A build that writes schema 14 and link version 15 reads the two later forms, so a wave between it and their writer stands. Three listed cases of form_tests hold the 86 bytes to values written by hand, each member at 0, at its most and unknown, and each refused flag, presence and value byte. a_status_of_link_version_16_seals_its_volume_at_schema_14_without_the_members_of_schema_15 holds the agent beside a later owner, and a_maximum_report_seals_and_accepts_at_max_len the longest report. Each of them fails under a codec without the members."
+  }
+}

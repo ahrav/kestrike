@@ -170,7 +170,7 @@ pub(crate) const STATUSES: [(u8, &str); 6] = [
     ),
     (
         UNSTOPPED,
-        "stop: the unit reads failed, or did not read inactive in 360 looks a quarter of a second apart",
+        "stop: the unit reads failed, or did not read inactive in 1240 looks a quarter of a second apart",
     ),
     (
         UNNOTED,
@@ -254,7 +254,7 @@ supervised-restart wait \
 with no bound of their own, and their caller's deadline ends them. The one step with a bound is a \
 request of the unit, or a look at it: systemctl is killed 30 s behind its start and its end awaited for \
 5 s more, so one such run returns inside 35 s. The 35 s cover one run of systemctl and no word: start \
-makes one request and then one look a wait, and stop one request and at the most 360 looks. A start \
+makes one request and then one look a wait, and stop one request and at the most 1240 looks. A start \
 that ends at status 1 there can leave the unit's \
 start queued.
 statuses:";
@@ -272,9 +272,9 @@ pub(crate) fn usage() -> String {
 pub(crate) const UNITS: &str = "/etc/kestrike-owner";
 /// The wait between two looks at the record or at the unit.
 const LOOK: Duration = Duration::from_millis(250);
-/// The most looks `stop` takes at its unit, 90 s of waits: the unit's stop timeout twice, which the
+/// The most looks `stop` takes at its unit, 310 s of waits: the unit's stop timeout twice, which the
 /// service manager can take to end a supervisor that does not end on its `SIGTERM`, and ten seconds.
-pub(crate) const STOP_LOOKS: u32 = 360;
+pub(crate) const STOP_LOOKS: u32 = 1240;
 /// The number of `SIGKILL`, as an `end` line of the supervisor's record states the signal that ended a
 /// child.
 const SIGKILL: i32 = 9;
