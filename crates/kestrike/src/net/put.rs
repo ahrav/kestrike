@@ -4493,9 +4493,7 @@ impl<'m> PutCore<'m> {
                 if held {
                     self.report.command_waits += 1;
                 }
-                if held
-                    || put.staged
-                    || (put.consumed == put.count() && (!moved || fill.holds_staged(volume)))
+                if held || put.staged || (put.consumed == put.count() && fill.holds_staged(volume))
                 {
                     let takes = self.lending || self.below_share(put.peer, volume) > 0;
                     if takes && put.consumed + put.held == put.count() {
