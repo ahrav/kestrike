@@ -775,6 +775,10 @@ mod formats {
     //! kestrike-inspect formats compare <listed file> <printed file>
     //! ```
     //!
+    //! A command line that is neither form is refused with its fault, the count of files a word was given,
+    //! a first word that is neither of the two or no word, ahead of the usage, which states each word's
+    //! report and the three statuses.
+    //!
     //! A file of sets holds sets, none, one or several, each a form line, a digest line and the family rows
     //! under them, as `kestrike::failover::rollout::print` states the lines. Both words read a file through
     //! that module's `entries`, which refuses three lines alone: one that is no line of an entry in its place,
@@ -823,8 +827,13 @@ mod formats {
     use kestrike::failover::zone_loop::directory::MAX_HOSTS;
     use kestrike::version;
 
-    const USAGE: &str =
-        "give formats listed <file> or formats compare <listed file> <printed file>";
+    const USAGE: &str = "give formats listed <file> or formats compare <listed file> <printed file>
+  each file is a regular file that holds sets as format-set prints them, none, one or several
+  listed prints each entry of its file
+  compare prints one line for each entry of the printed file, its digest line and a verdict: equal where each listed entry of that digest holds the entry's rows, absent where the listed file holds no entry of that digest, or differs with the first family that differs and the side that holds it, whose rows stand under the line
+  exit 0: listed printed its file; compare printed equal for each entry of a printed file that holds one or more
+  exit 1: compare printed absent or differs, or the printed file holds no entry
+  exit 2: a command line, a file that cannot be read, a file that holds a line its reader refuses, or a report that cannot be written";
 
     /// The most bytes of one file a word takes as text; it reads one byte more to tell a longer file. A release
     /// lists at most `MAX_HOSTS + 1` format sets, one for each host a directory lists and one for its target,
@@ -991,7 +1000,20 @@ mod formats {
         let verdict = match (word.as_deref().and_then(OsStr::to_str), paths.as_slice()) {
             (Some("listed"), [file]) => listed(file),
             (Some("compare"), [listed, printed]) => compare(listed, printed),
-            _ => Err(USAGE.to_owned()),
+            // A refused command line names its fault ahead of the usage: the count of files a word was
+            // given, a first word that is neither of the two, or no word.
+            (Some("listed"), given) => Err(format!(
+                "listed takes one file and was given {}; {USAGE}",
+                given.len()
+            )),
+            (Some("compare"), given) => Err(format!(
+                "compare takes two files, the listed one and then the printed one, and was given {}; {USAGE}",
+                given.len()
+            )),
+            _ => Err(match &word {
+                Some(other) => format!("{other:?} is neither listed nor compare; {USAGE}"),
+                None => format!("no word stands behind formats; {USAGE}"),
+            }),
         };
         // The report goes out through a buffered writer over a duplicate of standard output, whose write returns
         // the error the process's own handle hides for a descriptor open for reading alone. The duplicate is

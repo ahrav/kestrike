@@ -5240,6 +5240,21 @@ family=SuffixBound reads=1-2 writes=2-2
         (Some(2), String::new(), line)
     }
 
+    /// The usage of the two words as a refused command line prints it behind its fault, written out.
+    const USAGE: &str = "give formats listed <file> or formats compare <listed file> <printed file>
+  each file is a regular file that holds sets as format-set prints them, none, one or several
+  listed prints each entry of its file
+  compare prints one line for each entry of the printed file, its digest line and a verdict: equal where each listed entry of that digest holds the entry's rows, absent where the listed file holds no entry of that digest, or differs with the first family that differs and the side that holds it, whose rows stand under the line
+  exit 0: listed printed its file; compare printed equal for each entry of a printed file that holds one or more
+  exit 1: compare printed absent or differs, or the printed file holds no entry
+  exit 2: a command line, a file that cannot be read, a file that holds a line its reader refuses, or a report that cannot be written";
+
+    /// A run whose command line the word refused for `fault`: status 2, no report, and the fault ahead of
+    /// the usage on standard error.
+    fn misused(fault: &str) -> Said {
+        refused(&format!("{fault}; {USAGE}"))
+    }
+
     /// `compare` over a listed file and a printed file with these texts.
     fn compare(files: &Files, listed: &str, printed: &str) -> Said {
         let (listed, printed) = (
@@ -5726,8 +5741,7 @@ family=SuffixBound reads=1-2 writes=2-2
                 .spawn()
                 .unwrap()
         };
-        let usage =
-            refused("give formats listed <file> or formats compare <listed file> <printed file>");
+        let usage = misused("no word stands behind formats");
         assert_eq!(
             files.said(&[]),
             usage,
@@ -5768,8 +5782,11 @@ family=SuffixBound reads=1-2 writes=2-2
     }
 
     /// A command line that names neither of the two words, the word `compatible` among such lines, or gives
-    /// a word another count of files, ends 2 with
-    /// the usage and no verdict, and so does a file that cannot be read as text within the word's bound: an
+    /// a word another count of files, the four words of `format-compare`'s two options among such counts,
+    /// ends 2 with no verdict and names its fault ahead of the usage: no word, the word that is neither of
+    /// the two, or the count of files the word was given. A line that printed the usage alone would read the
+    /// same for each of the nine. So does
+    /// a file that cannot be read as text within the word's bound end 2: an
     /// absent file, a directory, which is no regular file, bytes that are no UTF-8 and a file one byte above
     /// the bound. A file that its user may read and not write, in a directory that user may not write, is no
     /// such file: each word reads it and gives its report, where a word that opened its file for writing as
@@ -5780,20 +5797,42 @@ family=SuffixBound reads=1-2 writes=2-2
     fn a_refused_command_line_and_an_unreadable_file_end_2() {
         let files = Files::new("usage");
         files.write("whole", &print(BUILD_A, ROWS));
-        let usage =
-            refused("give formats listed <file> or formats compare <listed file> <printed file>");
-        let lines: [&[&str]; 7] = [
-            &[],
-            &["listed"],
-            &["listed", "whole", "whole"],
-            &["compare", "whole"],
-            &["compatible", "whole", "whole"],
-            &["compatible", "a", "b"],
-            &["equal", "whole", "whole"],
+        let two = "compare takes two files, the listed one and then the printed one, and was given";
+        let lines: [(&[&str], String); 9] = [
+            (&[], "no word stands behind formats".to_owned()),
+            (
+                &["listed"],
+                "listed takes one file and was given 0".to_owned(),
+            ),
+            (
+                &["listed", "whole", "whole"],
+                "listed takes one file and was given 2".to_owned(),
+            ),
+            (&["compare", "whole"], format!("{two} 1")),
+            (
+                &["compare", "--present", "whole", "--target", "whole"],
+                format!("{two} 4"),
+            ),
+            (
+                &["compatible", "whole", "whole"],
+                "\"compatible\" is neither listed nor compare".to_owned(),
+            ),
+            (
+                &["compatible", "a", "b"],
+                "\"compatible\" is neither listed nor compare".to_owned(),
+            ),
+            (
+                &["equal", "whole", "whole"],
+                "\"equal\" is neither listed nor compare".to_owned(),
+            ),
+            (
+                &["list", "whole"],
+                "\"list\" is neither listed nor compare".to_owned(),
+            ),
         ];
-        for line in lines {
+        for (line, fault) in lines {
             let words: Vec<&OsStr> = line.iter().map(OsStr::new).collect();
-            assert_eq!(files.said(&words), usage, "{line:?}");
+            assert_eq!(files.said(&words), misused(&fault), "{line:?}");
         }
         fs::write(files.0.join("binary"), [0x62, 0x75, 0xff, 0x0a]).unwrap();
         fs::write(files.0.join("long"), vec![b'\n'; BOUND + 1]).unwrap();
