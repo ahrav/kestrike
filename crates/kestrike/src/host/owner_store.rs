@@ -188,17 +188,28 @@ pub(crate) struct Seed {
     pub(crate) keys: u64,
 }
 
-/// The fewest coverage pages of one cap, and that cap, that hold `intervals` intervals of each of `keys`
-/// keys and that the create of a shard's record admits (`ShardRecord::creation`): each page's cap inside the
-/// least of `limit` over the pages' numbers, the store's limit on each page's value; the count of pages
-/// inside the fence's span (`fence_fits`); and the entries the pages take in sum, the count of pages times
-/// one page's entries, at or under the coverage ceiling. `None` where no count of pages gives such pages.
+/// The fewest entries of a coverage page for each entry a key takes. A key's entries stand on one page, and
+/// the lead of the fullest page over the mean grows as a page takes fewer entries.
+const PAGE_FLOOR: usize = 426;
+
+/// The fewest coverage pages of one cap, and that cap, that a creator sizes for `intervals` intervals of
+/// each of `keys` keys and that the create of a shard's record admits (`ShardRecord::creation`). The
+/// creator's rule: the keys' entries stand at or under three quarters of the entries the pages take in sum,
+/// which leaves the fullest page its lead over an even spread, and a page takes [`PAGE_FLOOR`] entries or
+/// more for each of a key's intervals. The create's bounds: each page's cap inside the least of `limit`
+/// over the pages' numbers, the store's limit on each page's value; the count of pages inside the fence's
+/// span (`fence_fits`); and the entries the pages take in sum, the count of pages times one page's entries,
+/// at or under the coverage ceiling. `None` where no count of pages gives such pages.
 fn paged(
     keys: u64,
     intervals: usize,
     limit: impl Fn(u16) -> usize,
 ) -> Option<(NonZeroU16, NonZeroU32)> {
-    let entries = usize::try_from(keys).ok()?.checked_mul(intervals)?.max(1);
+    let entries = usize::try_from(keys).ok()?.checked_mul(intervals)?;
+    let (allowance, floor) = (
+        entries.checked_mul(4)?.div_ceil(3),
+        PAGE_FLOOR.checked_mul(intervals)?,
+    );
     let ceiling = usize::try_from(super::plan::coverage_ceiling()).unwrap_or(usize::MAX);
     let mut least = usize::MAX;
     for count in 1..=u16::MAX {
@@ -209,7 +220,7 @@ fn paged(
         least = least.min(limit(count - 1));
         let most = least.checked_sub(page_len(0))? / ENTRY_LEN;
         // One page's entries are held to the limit ahead of their length in bytes, which no check bounds.
-        let each = entries.div_ceil(usize::from(count));
+        let each = allowance.div_ceil(usize::from(count)).max(floor);
         if each <= most && each.checked_mul(usize::from(count))? <= ceiling {
             let cap = u32::try_from(page_len(each)).ok()?;
             return Some((pages, NonZeroU32::new(cap)?));

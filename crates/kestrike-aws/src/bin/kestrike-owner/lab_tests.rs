@@ -577,11 +577,12 @@ fn own_host() -> (OwnerHost, InstanceId) {
 
 /// The line of a seed over the lab host's volume: host 7 as the owner, and one coverage page for four
 /// intervals of each of 1,024 keys. The page's cap is worked by hand: a page's fixed part is 19 bytes, its
-/// four-byte magic, its two-byte version, its eight-byte fence, one byte and its four-byte count, and each
-/// of the 4,096 entries takes 48, so the cap is 19 + 196,608 = 196,627 bytes, inside the 409,600 the store
+/// four-byte magic, its two-byte version, its eight-byte fence, one byte and its four-byte count. The keys'
+/// 4,096 entries stand at three quarters of the page's, so the page takes 16,384 / 3 rounded up, 5,462
+/// entries of 48 bytes each, and the cap is 19 + 262,176 = 262,195 bytes, inside the 409,600 the store
 /// takes of one item.
 pub(crate) const SEEDED: &str = "shard 1 at version 1 names host 7 owner of volume vol-0123456789abcdef0; \
-                                 coverage pages: 1 of 196627 bytes";
+                                 coverage pages: 1 of 262195 bytes";
 
 /// The refusal of an open over a state directory that holds no watermark log.
 const UNSEEDED: &str = "owner store: the state directory holds no watermark log, and an open records none: a \
