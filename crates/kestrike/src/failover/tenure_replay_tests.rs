@@ -287,13 +287,25 @@ fn members<'a>(v: &'a Value, what: &str) -> Result<&'a Vec<Value>, String> {
     v["#set"].as_array().ok_or(format!("{what} is no set"))
 }
 
+/// The values of the ITF map `v` by their number. A row that is no pair of a number and a value, and a number that
+/// stands twice, refuse the map.
+fn rows<'a>(v: &'a Value, what: &str) -> Result<BTreeMap<u64, &'a Value>, String> {
+    let mut rows = BTreeMap::new();
+    for row in v["#map"].as_array().ok_or(format!("{what} is no map"))? {
+        let Some([key, value]) = row.as_array().map(Vec::as_slice) else {
+            return Err(format!("{what} holds a row that is no pair"));
+        };
+        let key = key.as_u64().ok_or(format!("a number of {what}"))?;
+        if rows.insert(key, value).is_some() {
+            return Err(format!("{what} holds {key} twice"));
+        }
+    }
+    Ok(rows)
+}
+
 /// The value the ITF map `v` holds under the number `key`.
 fn at<'a>(v: &'a Value, key: u64, what: &str) -> Result<Option<&'a Value>, String> {
-    let rows = v["#map"].as_array().ok_or(format!("{what} is no map"))?;
-    Ok(rows
-        .iter()
-        .find(|row| row[0].as_u64() == Some(key))
-        .map(|row| &row[1]))
+    Ok(rows(v, what)?.remove(&key))
 }
 
 /// Whether the ITF set `v` of numbers holds `key`.
@@ -324,12 +336,9 @@ struct Proc {
 }
 
 fn procs(st: &Value) -> Result<BTreeMap<u64, Proc>, String> {
-    let rows = var(st, "procs")["#map"]
-        .as_array()
-        .ok_or("procs is no map")?;
-    rows.iter()
-        .map(|row| {
-            let (id, q) = (row[0].as_u64().ok_or("a process number")?, &row[1]);
+    rows(var(st, "procs"), "procs")?
+        .into_iter()
+        .map(|(id, q)| {
             let text = |field: &str| q[field].as_str().ok_or(format!("process {id}'s {field}"));
             let registered = q["registered"].as_bool();
             Ok((
@@ -368,20 +377,15 @@ fn record(st: &Value) -> Result<(usize, u64, Option<usize>), String> {
 /// For each host, `fenced` returns the state of its newest `rc` attach entry and a boolean indicating the takeover
 /// fence's mark. An entry the takeover fence detaches keeps its pair and stays `ended` until the owner drops the pair.
 fn fenced(st: &Value) -> Result<Vec<(String, bool)>, String> {
-    let rows = var(st, "rc")["attaches"]["#map"]
-        .as_array()
-        .ok_or("rc.attaches is no map")?;
     let mut newest = BTreeMap::new();
-    for row in rows {
-        let i = row[0].as_u64().ok_or("an attach entry's number")?;
-        let h = host_of(row[1]["host"].as_str().ok_or("an attach entry's host")?)?;
-        if newest.get(&h).is_none_or(|(j, _)| *j < i) {
-            newest.insert(h, (i, &row[1]));
-        }
+    // The rows ascend by entry number, so the last insert for a host is its newest entry.
+    for a in rows(&var(st, "rc")["attaches"], "rc.attaches")?.into_values() {
+        let h = host_of(a["host"].as_str().ok_or("an attach entry's host")?)?;
+        newest.insert(h, a);
     }
     (0..3)
         .map(|h| {
-            let (_, a) = newest
+            let a = newest
                 .get(&h)
                 .ok_or(format!("host {h} has no attach entry"))?;
             let text = |field: &str| a[field].as_str().ok_or(format!("host {h}'s entry {field}"));
@@ -1536,7 +1540,8 @@ impl Replay {
         }
         for (id, q) in &procs {
             let attempt = &self.attempts[id];
-            let fb = at(var(st, "fb"), *id, "fb")?.is_some();
+            let reached = at(var(st, "fb"), *id, "fb")?.map(Value::as_u64);
+            let fb = reached.is_some_and(|turn| turn.is_some_and(|turn| turn <= self.turn.get()));
             let (stands, admitted) = (attempt.stands(), Self::phase(q, fb, attempt)?);
             if !admitted.contains(&stands.as_str()) {
                 let phase = &q.phase;
@@ -2059,7 +2064,8 @@ fn negative_control_an_altered_tenure_trace_fails_at_the_altered_state() {
 
 /// The transfer's steps are compared at the step that takes them. With the store's decision dropped the reply finds no
 /// outcome, and with the reply dropped the next step finds the job at its write. The record's owner at the commit, the
-/// decision and the phase of the acknowledged transfer, each altered alone, fail at the altered state.
+/// decision, the phase of the acknowledged transfer, and a row of `fb` cut to its key or written twice, each altered
+/// alone, fail at the altered state.
 #[test]
 fn negative_control_a_handoff_trace_with_a_step_dropped_or_altered_fails_the_tenure_replay() {
     let name = "handoff_target_reaches_fb";
@@ -2072,7 +2078,20 @@ fn negative_control_a_handoff_trace_with_a_step_dropped_or_altered_fails_the_ten
         "restartRecords at 4: attempt 1 stands at write, the model's transferred at [\"transferred\"]"
     );
     type Edit = fn(&mut Value);
-    let cases: [(Edit, &str); 3] = [
+    let cases: [(Edit, &str); 5] = [
+        (
+            |t| {
+                state(t, 1, "fb")["#map"][0].as_array_mut().unwrap().pop();
+            },
+            "planDrain at 1: fb holds a row that is no pair",
+        ),
+        (
+            |t| {
+                let rows = state(t, 1, "fb")["#map"].as_array_mut().unwrap();
+                rows.push(rows[0].clone());
+            },
+            "planDrain at 1: fb holds 1 twice",
+        ),
         (
             |t| state(t, 3, "rec")["owner"] = "h1".into(),
             "decide at 3: the store holds ",

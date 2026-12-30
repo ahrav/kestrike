@@ -226,10 +226,20 @@ struct State {
 }
 
 impl State {
-    /// State `state` of a trace, or the member that is missing or outside its type.
+    /// State `state` of a trace, or the member that is missing or outside its type or is a map that holds a key twice.
     fn read(state: &Value) -> Result<Self, String> {
         let st = itf::from_value(state[ST].clone());
         let st: Self = st.map_err(|error| format!("model state: {error}"))?;
+        for (map, keys) in [
+            ("img", st.img.len()),
+            ("meta", st.meta.len()),
+            ("live", st.live.len()),
+            ("cuts", st.cuts.len()),
+        ] {
+            if state[ST][map]["#map"].as_array().map(Vec::len) != Some(keys) {
+                return Err(format!("model state: {map} holds a key twice"));
+            }
+        }
         let refused = state[EV] == "refusedSlot";
         Ok(Self { refused, ..st })
     }
@@ -1212,7 +1222,8 @@ fn an_altered_preserve_trace_fails_at_the_state_it_changes() {
 
 /// A trace of another model text, one whose states are not one more than its recorded steps or its recipe's entries, one
 /// of another length than its run's, and one that records another action than its recipe's, also behind the driven
-/// steps, are refused by name, as is a driven entry whose arguments do not read or name a key the model lacks. A recipe
+/// steps, are refused by name, as is a driven entry whose arguments do not read or name a key the model lacks and a
+/// compared state whose map holds a key twice. A recipe
 /// entry that names its recorded action with another key, Publish or tombstone of the model reaches the driver and fails
 /// at that step.
 #[test]
@@ -1221,7 +1232,7 @@ fn a_preserve_trace_of_another_model_text_step_count_or_recipe_is_refused() {
         &mut trace["#meta"]["preserve"]["recipe"][at]
     }
     type Edit = fn(&mut Value);
-    let rows: [(&str, Edit); 14] = [
+    let rows: [(&str, Edit); 15] = [
         ("fixture model digest", |trace| {
             trace["#meta"]["preserve"]["model_sha256"] = "stale".into();
         }),
@@ -1258,6 +1269,10 @@ fn a_preserve_trace_of_another_model_text_step_count_or_recipe_is_refused() {
         }),
         ("state 1: recipe", |trace| {
             *recipe(trace, 0) = "fill(256)".into();
+        }),
+        ("state 1: model state: live holds a key twice", |trace| {
+            let rows = st(trace, 1, "live")["#map"].as_array_mut().unwrap();
+            rows.push(rows[0].clone());
         }),
         ("state 3: recipe", |trace| {
             *recipe(trace, 2) = "capture(0)".into();
