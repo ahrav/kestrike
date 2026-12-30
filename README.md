@@ -218,7 +218,13 @@ in the place of `check:record`, exits 0 as well and leaves no lock file in
 `DIR`. Its line on the error stream names the directory that breaks the rule
 and what `check` read there: the owner, the mode or the file system type. A
 directory that `mktemp -d` makes under `/tmp` is such a `DIR` where others
-may write `/tmp`.
+may write `/tmp`. So is the `DIR` of the commands above on a host whose home
+directory stands below one that reads as another user's: inside a user
+namespace that maps the calling user alone, a `/home` of root's reads as the
+overflow user's. There the `check:state` line is this section's second
+result, and the line of `check:record` needs a `DIR` at another place of the
+host, where each directory up to `/` meets the rule; a host need not have
+one.
 
 `check` takes the directory's lock, as a start and a
 bind do, and each taking removes whole or empty staging files of the
