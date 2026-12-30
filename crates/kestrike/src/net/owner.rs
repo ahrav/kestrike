@@ -4264,11 +4264,28 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         group: &mut [Option<(PacketLease<'m>, Received)>; DATA_GROUP],
         now_us: u64,
     ) {
-        let outcomes = self.accept_data(group, now_us);
+        // The lone-fragment branch limits each `accept_data` pass to one array slot.
+        match group {
+            [lone @ Some(_), None, None, None] => {
+                let outcomes = self.accept_data(&mut [lone.take()], now_us);
+                self.took_group(outcomes, now_us);
+            }
+            group => {
+                let outcomes = self.accept_data(group, now_us);
+                self.took_group(outcomes, now_us);
+            }
+        }
+    }
+
+    fn took_group<const N: usize>(
+        &mut self,
+        outcomes: [Option<Result<(), DropReason>>; N],
+        now_us: u64,
+    ) {
         for outcome in outcomes.into_iter().flatten() {
             self.tally(outcome);
         }
-        for at in 0..DATA_GROUP {
+        for at in 0..N {
             let Some(table) = self.offered[at].take() else {
                 continue;
             };
@@ -4618,15 +4635,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     /// `accept_data` returns outcomes at the corresponding indices in `group`, with `None` for absent datagrams. Header verification precedes [`PutCore::claim_place`]; [`settle_data`](Self::settle_data) checks frame tags for claimed and resent packets. A single-fragment upload qualifies for [`PutCore::claim_lone`] only after both tags, the body CRC, and session admission pass.
     #[inline(never)]
-    fn accept_data(
+    fn accept_data<const N: usize>(
         &mut self,
-        group: &mut [Option<(PacketLease<'m>, Received)>; DATA_GROUP],
+        group: &mut [Option<(PacketLease<'m>, Received)>; N],
         now_us: u64,
-    ) -> [Option<Result<(), DropReason>>; DATA_GROUP] {
-        let mut opened: [Option<Result<Opened, DropReason>>; DATA_GROUP] = [None; DATA_GROUP];
-        let mut lone: [Option<Place>; DATA_GROUP] = [None; DATA_GROUP];
+    ) -> [Option<Result<(), DropReason>>; N] {
+        let mut opened: [Option<Result<Opened, DropReason>>; N] = [None; N];
+        let mut lone: [Option<Place>; N] = [None; N];
         {
-            let mut parsed: [Option<(Frame<'_>, PeerId)>; DATA_GROUP] = [None; DATA_GROUP];
+            let mut parsed: [Option<(Frame<'_>, PeerId)>; N] = [None; N];
             for (at, received) in group.iter().enumerate() {
                 let Some((lease, meta)) = received else {
                     continue;
@@ -4650,8 +4667,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             self.pass_lone(&mut parsed, &opened, &mut lone);
         }
-        let mut outcomes = [None; DATA_GROUP];
-        let mut places = [None; DATA_GROUP];
+        let mut outcomes = [None; N];
+        let mut places = [None; N];
         let mut unsettled = false;
         for (at, received) in group.iter_mut().enumerate() {
             if let Some(place) = lone[at] {
@@ -4716,18 +4733,19 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
         }
         if unsettled {
-            self.settle_data(places, std::mem::take(group), &mut outcomes, now_us);
+            let resent = std::array::from_fn(|at| group[at].take());
+            self.settle_data(places, resent, &mut outcomes, now_us);
         }
         outcomes
     }
 
     /// Within a group, only the first candidate for a given [`Place`] reaches frame-tag verification. `pass_lone` keeps its `lone` entry only if the frame tag, body CRC, and session admission pass.
     #[inline]
-    fn pass_lone(
+    fn pass_lone<const N: usize>(
         &mut self,
-        parsed: &mut [Option<(Frame<'_>, PeerId)>; DATA_GROUP],
-        opened: &[Option<Result<Opened, DropReason>>; DATA_GROUP],
-        lone: &mut [Option<Place>; DATA_GROUP],
+        parsed: &mut [Option<(Frame<'_>, PeerId)>; N],
+        opened: &[Option<Result<Opened, DropReason>>; N],
+        lone: &mut [Option<Place>; N],
     ) {
         #[cfg(test)]
         if HELD_PLACES.with_borrow(Option::is_some) {
@@ -4736,7 +4754,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if self.volume.is_lost() {
             return;
         }
-        for at in 0..DATA_GROUP {
+        for at in 0..N {
             let place = match (&parsed[at], opened[at]) {
                 (Some((frame, _)), Some(Ok(opened))) => {
                     (self.put).lone_place(&mut self.requests, opened, &frame.header())
@@ -4799,9 +4817,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 self.copied_out += u32::from(place.copied());
                 continue;
             }
-            let mut outcomes = [None; DATA_GROUP];
-            let places = [Some(place), None, None, None];
-            self.settle_data(places, [None, None, None, None], &mut outcomes, now_us);
+            let mut outcomes = [None];
+            self.settle_data([Some(place)], [None], &mut outcomes, now_us);
             if let Some(Err(reason)) = outcomes[0] {
                 self.report.handled -= 1;
                 self.drop_as(reason, 1);
@@ -4947,9 +4964,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     pub(super) fn settle_held(&mut self, now_us: u64) -> Vec<Option<Result<(), DropReason>>> {
         let held = HELD_PLACES.with(|held| held.borrow_mut().as_mut().map(std::mem::take));
         let mut settle = |place| {
-            let mut outcomes = [None; DATA_GROUP];
-            let places = [Some(place), None, None, None];
-            self.settle_data(places, [None, None, None, None], &mut outcomes, now_us);
+            let mut outcomes = [None];
+            self.settle_data([Some(place)], [None], &mut outcomes, now_us);
             outcomes[0]
         };
         held.unwrap_or_default()
@@ -4977,9 +4993,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 self.offer_behind(place.table(), now_us);
                 continue;
             }
-            let mut outcomes = [None; DATA_GROUP];
-            let places = [Some(place), None, None, None];
-            self.settle_data(places, [None, None, None, None], &mut outcomes, now_us);
+            let mut outcomes = [None];
+            self.settle_data([Some(place)], [None], &mut outcomes, now_us);
             if let Some(Err(reason)) = outcomes[0] {
                 self.report.handled -= 1;
                 self.drop_as(reason, 1);
@@ -5019,17 +5034,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .map_err(|_| DropReason::Session)
     }
 
-    fn settle_data(
+    fn settle_data<const N: usize>(
         &mut self,
-        places: [Option<Place>; DATA_GROUP],
-        resent: [Option<(PacketLease<'m>, Received)>; DATA_GROUP],
-        outcomes: &mut [Option<Result<(), DropReason>>; DATA_GROUP],
+        places: [Option<Place>; N],
+        resent: [Option<(PacketLease<'m>, Received)>; N],
+        outcomes: &mut [Option<Result<(), DropReason>>; N],
         now_us: u64,
     ) {
         let lost = self.volume.is_lost();
-        let mut checked: [Option<Result<AdmittedData, Unsettled>>; DATA_GROUP] = [None; DATA_GROUP];
+        let mut checked: [Option<Result<AdmittedData, Unsettled>>; N] = [None; N];
         {
-            let parsed: [Option<(Frame<'_>, PeerId)>; DATA_GROUP] = std::array::from_fn(|at| {
+            let parsed: [Option<(Frame<'_>, PeerId)>; N] = std::array::from_fn(|at| {
                 let (bytes, peer) = match (&places[at], &resent[at]) {
                     (Some(place), _) => {
                         let (packet, peer) = self.put.placed(&self.requests, *place)?;
@@ -8320,13 +8335,12 @@ impl<'f, 'b: 'f> DataPass<'f, 'b> for BodyPass<'_> {
     }
 }
 
-fn in_groups<'f, 'b: 'f, V: DataPass<'f, 'b>>(
+fn in_groups<'f, 'b: 'f, V: DataPass<'f, 'b>, const N: usize>(
     pass: &V,
-    parsed: &'f [Option<(Frame<'b>, PeerId)>; DATA_GROUP],
-) -> [Option<Result<V::Verified, AuthError>>; DATA_GROUP] {
-    let mut verdicts: [Option<Result<V::Verified, AuthError>>; DATA_GROUP] =
-        std::array::from_fn(|_| None);
-    let mut pending = [0usize; DATA_GROUP];
+    parsed: &'f [Option<(Frame<'b>, PeerId)>; N],
+) -> [Option<Result<V::Verified, AuthError>>; N] {
+    let mut verdicts: [Option<Result<V::Verified, AuthError>>; N] = std::array::from_fn(|_| None);
+    let mut pending = [0usize; N];
     let mut count = 0;
     for (at, frame) in parsed.iter().enumerate() {
         if frame.is_some() {
@@ -8339,8 +8353,8 @@ fn in_groups<'f, 'b: 'f, V: DataPass<'f, 'b>>(
         (frame, *peer)
     };
     let mut next = 0;
-    if count == DATA_GROUP {
-        let verified = pass.verify::<DATA_GROUP>(std::array::from_fn(frame));
+    if count == N {
+        let verified = pass.verify::<N>(std::array::from_fn(frame));
         for (at, verdict) in pending.into_iter().zip(verified) {
             verdicts[at] = Some(verdict);
         }
