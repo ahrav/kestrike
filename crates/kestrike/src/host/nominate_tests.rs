@@ -1,6 +1,6 @@
-//! The cases of the lab nomination, over the store's test double under the test build's gate: the order of its
-//! writes, a stale target retried from a new read, a census refusal that ends it with no further write, and
-//! the same writes beside an owner that serves.
+//! The cases of the lab nomination, over the store's test double under the test build's gate: the six gated
+//! writes in their order, a stale target retried from a new read, a census refusal that ends it with no
+//! further write, and the same writes beside an owner that serves, which withdraws.
 
 use std::cell::{Cell, RefCell};
 
@@ -69,13 +69,14 @@ fn standby<'s>(peers: &'s [Peer], bounds: &'s Bounds) -> Standby<'s> {
     }
 }
 
-/// D's own enrollment, as its wait makes it once the records show its attach: under its own gate, through
-/// a client of its own, with the local record of the key its attach gives.
-fn enroll(store: &Shared, bounds: &Bounds) {
+/// D's own enrollment over `over`, as its wait makes it once the records show its attach: under its own
+/// gate, through a client of its own, with the local record of the key its attach gives.
+fn enroll<S: Store>(over: S, bounds: &Bounds) {
     let gate = StandbyGate::qualified();
     let holder = holder_of(d_host());
     let persist = |key: ReservationKey| Ok(successor_record(d_host(), key.encode(), 0x5d));
-    enroll_standby(&gate, shard(), &holder, bounds, &mut client(store), persist)
+    let mut own = Client::open(over, MemLog::default()).unwrap();
+    enroll_standby(&gate, shard(), &holder, bounds, &mut own, persist)
         .expect("the standby enrolls the pair of its recorded attach");
 }
 
@@ -101,34 +102,46 @@ enum Wrote {
     Witness,
 }
 
+/// The clock's reading at a nomination's start, and what each wait adds to it: 100 s, a third of the settle
+/// time of 300 s.
+const START_US: u64 = 1_000;
+const WAIT_US: u64 = 100_000_000;
+
 /// One nomination of D over `over`, a store that reaches `store`, with a standby that enrolls at the
-/// nomination's first wait and whose record shows service once a witness stands. `at` runs at each point
-/// the nomination hands control back: each wait, the enrollment behind the first, and each witness.
+/// nomination's first wait, through `traced` where one is given, and whose record shows service once
+/// `serves_at` witnesses stand. The listing it states names D's instance alone, as a lab standby's
+/// configuration does. `at` runs at each point the nomination hands control back: each wait, the enrollment
+/// behind the first, and each witness.
 fn nominated<S: Store>(
     store: &Shared,
     over: S,
-    traced: Option<&Recorder>,
+    (traced, serves_at): (Option<&Recorder>, usize),
     mut at: impl FnMut(&'static str),
 ) -> (Result<Option<Revalidated>, Unnominated>, Vec<Revalidated>) {
     let (gate, bounds) = (StandbyGate::qualified(), bounds_of(limits()));
     let peers = pair_of_hosts();
     let mut reconciler = Reconciler::new(Client::open(over, MemLog::default()).unwrap());
     let (enrolled, witnesses) = (Cell::new(false), RefCell::new(Vec::new()));
-    let at = RefCell::new(&mut at);
+    let (at, now) = (RefCell::new(&mut at), Cell::new(START_US));
     let ended = nominate(
         &gate,
         &mut reconciler,
         &standby(&peers, &bounds),
         Beside {
-            now_us: &mut || Some(1_000),
+            now_us: &mut || Some(now.get()),
             pause: &mut || {
+                now.set(now.get() + WAIT_US);
                 (*at.borrow_mut())("wait");
                 if !enrolled.replace(true) {
-                    enroll(store, &bounds);
+                    match traced {
+                        Some(traced) => enroll(traced.clone(), &bounds),
+                        None => enroll(store.clone(), &bounds),
+                    }
                     (*at.borrow_mut())("enrolled");
                 }
                 Ok(())
             },
+            listed: &mut || Ok(vec![instance_of(d_host()).as_str().to_owned()]),
             witness: &mut |witness| {
                 if let Some(traced) = traced {
                     traced.device("witness");
@@ -137,7 +150,7 @@ fn nominated<S: Store>(
                 (*at.borrow_mut())("witness");
                 Ok(())
             },
-            serves: &mut || Ok(!witnesses.borrow().is_empty()),
+            serves: &mut || Ok(witnesses.borrow().len() >= serves_at),
         },
     );
     (ended, witnesses.into_inner())
@@ -153,37 +166,53 @@ fn writes(traced: &Recorder) -> Vec<Wrote> {
     traced.take().into_iter().filter_map(wrote).collect()
 }
 
-/// The order the ticket states, as the store sees it: the attach record, which is a write of the volume's
-/// record and the write-back of the shard's behind it; the census slot; the designation, a write of the
-/// shard's record; and the witness last.
-fn ordered() -> [Wrote; 5] {
+/// The six gated writes in the order the zone loop makes them, as the store sees each: the attach record, a
+/// write of the volume's record and the write-back of the shard's behind it; the standby's enrollment, the
+/// same two; the census slot; the designation, a write of the shard's record; the end of the owner's attach
+/// entry, a write of the volume's record and the shard's write-back; the mark, a write of the volume's
+/// record; and the witness last.
+fn ordered() -> [Wrote; 10] {
+    let (volume, record) = (Key::Volume(volume_id()), Key::Shard(shard()));
     [
-        Wrote::Store(Key::Volume(volume_id())),
-        Wrote::Store(Key::Shard(shard())),
+        Wrote::Store(volume),
+        Wrote::Store(record),
+        Wrote::Store(volume),
+        Wrote::Store(record),
         Wrote::Store(Key::Standbys(ZONE)),
-        Wrote::Store(Key::Shard(shard())),
+        Wrote::Store(record),
+        Wrote::Store(volume),
+        Wrote::Store(record),
+        Wrote::Store(volume),
         Wrote::Witness,
     ]
 }
 
-/// A nomination writes the standby's attach record, then the census slot, then the designation, and the
-/// witness last, which names the `(g, owner, E)` the shard's record holds and expires four seconds behind
-/// the clock's reading of 1,000. The slot and the designation name the standby at that target. A
-/// nomination that wrote the witness ahead of the designation, or the designation ahead of the slot, fails
-/// the order; one that named another target than the record's fails the witness.
+/// The witness of a nomination that waits once for the pair and twice the settle time: the clock reads
+/// 1,000 at its start, 100 s more behind the wait for the pair, 300 s more at the first listing and 300 s
+/// more at the second, 700.001 s in all, and the witness expires four seconds behind that.
+fn witness(attempts: u32) -> Revalidated {
+    Revalidated {
+        shard: shard(),
+        target: target(attempts),
+        until_us: 704_001_000,
+    }
+}
+
+/// A nomination makes the six gated writes in the zone loop's order and writes the witness last: the
+/// attach, the standby's own enrollment, the slot, the designation, the end of the owner's attach entry
+/// and, behind two listings a settle time apart, its mark. The witness names the `(g, owner, E)` the
+/// shard's record holds and expires four seconds behind the second listing. The slot and the designation
+/// name the standby at that target, and the volume's record holds the owner's mark. A nomination that wrote
+/// the witness ahead of the designation or of the mark fails the order; one that stated its listings with
+/// no settle time between them fails the witness's expiry and leaves no mark.
 #[test]
-fn a_nomination_writes_the_attach_the_slot_and_the_designation_and_the_witness_last() {
+fn a_nomination_makes_the_six_gated_writes_in_their_order_and_the_witness_last() {
     let store = served();
     let traced = Recorder::new(&store);
-    let (ended, witnesses) = nominated(&store, traced.clone(), Some(&traced), |_| {});
-    let witness = Revalidated {
-        shard: shard(),
-        target: target(ATTEMPTS),
-        until_us: 1_000 + 4_000_000,
-    };
+    let (ended, witnesses) = nominated(&store, traced.clone(), (Some(&traced), 1), |_| {});
     assert_eq!(WITNESS_US, 4_000_000, "a witness lives four seconds");
-    assert_eq!(ended.ok(), Some(Some(witness)));
-    assert_eq!(witnesses, [witness]);
+    assert_eq!(ended.ok(), Some(Some(witness(ATTEMPTS))));
+    assert_eq!(witnesses, [witness(ATTEMPTS)]);
     assert_eq!(writes(&traced), ordered());
     let named = Entry {
         target: target(ATTEMPTS),
@@ -192,6 +221,8 @@ fn a_nomination_writes_the_attach_the_slot_and_the_designation_and_the_witness_l
     assert_eq!(slot(&store), Some(named));
     assert_eq!(shard_now(&store).standby, Some(d_host()));
     assert_eq!(Target::of(&shard_now(&store)), target(ATTEMPTS));
+    let marked = volume_now(&store).deposed(owner_host());
+    assert_eq!(marked, Some((0, instance_of(owner_host()))));
 }
 
 /// A target that moves under the reservation is retried from a new read: the owner's `E` rises from 4 to
@@ -209,14 +240,9 @@ fn a_stale_target_is_retried_from_a_new_read() {
         owner.bump(&read).expect("the owner's next attempt");
     };
     let over = hooked(&store, Key::Standbys(ZONE), Point::AfterRead, bump);
-    let (ended, witnesses) = nominated(&store, over, None, |_| {});
-    let witness = Revalidated {
-        shard: shard(),
-        target: target(ATTEMPTS + 1),
-        until_us: 1_000 + 4_000_000,
-    };
-    assert_eq!(ended.ok(), Some(Some(witness)));
-    assert_eq!(witnesses, [witness]);
+    let (ended, witnesses) = nominated(&store, over, (None, 1), |_| {});
+    assert_eq!(ended.ok(), Some(Some(witness(ATTEMPTS + 1))));
+    assert_eq!(witnesses, [witness(ATTEMPTS + 1)]);
     let named = Entry {
         target: target(ATTEMPTS + 1),
         host: d_host(),
@@ -227,9 +253,10 @@ fn a_stale_target_is_retried_from_a_new_read() {
 
 /// A census that refuses the candidate ends the nomination with the census's error and no further write:
 /// the census lists the shard's slot for host C, which the nomination does not call lost, so the
-/// reservation refuses `Taken`. Behind the attach record's two writes the nomination writes nothing: no
-/// slot, no designation and no witness. A nomination that designated or witnessed behind the refusal
-/// fails, and so does one that told the reservation that every other host is lost, which takes the slot.
+/// reservation refuses `Taken`. Behind the attach record and the standby's enrollment the nomination
+/// writes nothing: no slot, no designation and no witness. A nomination that designated or witnessed behind
+/// the refusal fails, and so does one that told the reservation that every other host is lost, which takes
+/// the slot. The reconciler refuses a fence with no designation, so no case holds one behind the refusal.
 #[test]
 fn a_census_refusal_ends_the_nomination_with_its_error_and_no_further_write() {
     let store = served();
@@ -240,14 +267,14 @@ fn a_census_refusal_ends_the_nomination_with_its_error_and_no_further_write() {
     (client(&store).create(Key::Standbys(ZONE), listing(ZONE, shard(), taken)))
         .expect("the census of the zone");
     let traced = Recorder::new(&store);
-    let (ended, witnesses) = nominated(&store, traced.clone(), Some(&traced), |_| {});
+    let (ended, witnesses) = nominated(&store, traced.clone(), (Some(&traced), 1), |_| {});
     let refused = ReconcileError::Population(Refusal::Taken);
     assert!(
         matches!(&ended, Err(Unnominated::Census(census)) if *census == refused),
         "{ended:?}"
     );
     assert_eq!(witnesses, []);
-    assert_eq!(writes(&traced), ordered()[..2]);
+    assert_eq!(writes(&traced), ordered()[..4]);
     assert_eq!(slot(&store), Some(taken));
     assert_eq!(shard_now(&store).standby, None);
 }
@@ -287,14 +314,16 @@ fn owner_polls(store: &Shared) -> Verdict {
     )
 }
 
-/// The nomination's writes are the same beside an owner whose status is `Serving`, and they leave that
-/// owner serving: its poll continues ahead of the nomination, behind the attach record, behind the
-/// standby's enrollment, and behind the designation, where the witness is written. The nomination is told
-/// nothing of that owner: its inputs hold the standby, the pair's instances and the store. A nomination
-/// whose attach record or designation made the serving owner's poll withdraw or ask for its retirement
-/// fails at that point, and one that wrote in another order fails the order.
+/// The nomination's writes are the same beside an owner whose status is `Serving`, and that owner reads its
+/// deposition and withdraws with no request. Its poll continues ahead of the nomination, behind the attach
+/// record and behind the standby's enrollment. Behind the end of its attach entry, at each of the six waits
+/// of the two settle times and at the witness, its poll withdraws: it stops its I/O and asks for no
+/// retirement. The nomination is told nothing of that owner: its inputs hold the standby, the pair's
+/// instances, the stated listing and the store. A nomination that ended no entry leaves the owner's poll
+/// continuing at the first settle wait; one whose writes made the owner ask for its retirement fails at that
+/// point; and one that wrote in another order fails the order.
 #[test]
-fn the_writes_beside_an_owner_at_serving_are_the_same_and_leave_it_serving() {
+fn the_writes_beside_an_owner_at_serving_are_the_same_and_it_withdraws_with_no_request() {
     let store = served();
     assert_eq!(
         owner_polls(&store),
@@ -303,18 +332,20 @@ fn the_writes_beside_an_owner_at_serving_are_the_same_and_leave_it_serving() {
     );
     let traced = Recorder::new(&store);
     let polled = RefCell::new(Vec::new());
-    let (ended, witnesses) = nominated(&store, traced.clone(), Some(&traced), |point| {
+    let (ended, witnesses) = nominated(&store, traced.clone(), (Some(&traced), 1), |point| {
         polled.borrow_mut().push((point, owner_polls(&store)));
     });
-    assert_eq!(witnesses.len(), 1, "{ended:?}");
-    // The wait stands behind the attach record and ahead of the enrollment, which the fixture's standby
-    // writes inside it; the witness stands behind the designation.
-    let serving = ["wait", "enrolled", "witness"].map(|point| (point, Verdict::Continue));
-    assert_eq!(polled.into_inner(), serving);
+    assert_eq!(witnesses, [witness(ATTEMPTS)], "{ended:?}");
+    // The first wait stands behind the attach record and ahead of the enrollment, which the fixture's
+    // standby writes inside it; the six waits behind it stand behind the end of the owner's entry.
+    let mut read = vec![("wait", Verdict::Continue), ("enrolled", Verdict::Continue)];
+    read.extend((0..6).map(|_| ("wait", Verdict::Withdraw)));
+    read.push(("witness", Verdict::Withdraw));
+    assert_eq!(polled.into_inner(), read);
     assert_eq!(writes(&traced), ordered());
     assert_eq!(
         owner_polls(&store),
-        Verdict::Continue,
+        Verdict::Withdraw,
         "behind the nomination"
     );
 }

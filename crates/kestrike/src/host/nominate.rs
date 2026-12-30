@@ -9,14 +9,28 @@
 //! - ORDER: one nomination makes, in this order: the standby's attach record
 //!   (`Reconciler::record_standby`); the wait for the pair that the standby's own wait enrolls, which the
 //!   nomination reads and never writes; a read of the shard's `(g, owner, E)`; the census slot of the
-//!   candidate at that target (`Reconciler::reserve`); the designation (`Reconciler::designate`); a second
-//!   read of the target; and the witness, which names that target and expires [`WITNESS_US`] behind a
-//!   reading of the clock its caller gives. Behind the witness it looks for the standby's service.
-//! - RECONCILER-WRITES: the three writes are the reconciler's, each under the standby gate the caller
-//!   passes, and the module calls no write of the store client: the designation is
-//!   `Reconciler::designate`, which holds the census slot, the tenure and the enrolled pair to its own
-//!   reads. The enrollment is the standby's, under that process's own gate and owner lock
-//!   (`enroll_standby` in the standby's wait).
+//!   candidate at that target (`Reconciler::reserve`); the designation (`Reconciler::designate`); the fence
+//!   of the owner that target names (FENCE-STATED); a second read of the target; and the witness, which
+//!   names that target and expires [`WITNESS_US`] behind a reading of the clock its caller gives. Behind
+//!   the witness it looks for the standby's service.
+//! - RECONCILER-WRITES: every store write is the reconciler's, under the standby gate the caller passes,
+//!   and the module calls no write of the store client: the designation is `Reconciler::designate`, which
+//!   holds the census slot, the tenure and the enrolled pair to its own reads. The enrollment is the
+//!   standby's, under that process's own gate and owner lock (`enroll_standby` in the standby's wait).
+//! - FENCE-STATED: a takeover's first step refuses until the volume's record holds the takeover fence's
+//!   mark of the owner it displaces, which the zone loop writes behind the control plane's detach of that
+//!   owner's instance. A lab pair has no such loop, so the nomination writes the fence through the
+//!   reconciler's functions in the loop's order ([`fenced`]): `Reconciler::deposition` and
+//!   `Reconciler::end_deposed`, which ends the owner's attach entry; two listings of the volume, each
+//!   stated behind a wait of the zone loop's settle time on the caller's clock, with the reading at which
+//!   it was stated; and `Reconciler::deposition` again and `Reconciler::mark_deposed`. The listings are the
+//!   caller's, from its configuration. The limit, in the words every record of a lab takeover states: the
+//!   fence's mark is a lab command's, written over two listings stated from the configuration; the former
+//!   owner's instance kept its attachment; no run under it is evidence for the fence or for a control
+//!   plane's detach; what stands between a former owner and the volume is its end, its lost processes or
+//!   its withdrawal behind the ended attach entry, and the device's reservation, which is the former
+//!   owner's own until the standby's next start preempts it. A mark that stands is written no second time,
+//!   and the waits are made only ahead of a mark to write.
 //! - STALE-RETRIES: a step that finds another `(g, owner, E)` than the one read ahead of it, a write that
 //!   lost its version condition, and a second read that shows another target each start again at the read
 //!   of the target. The census slot and the designation follow the record: a reservation over a slot of
@@ -26,7 +40,8 @@
 //!   census's refusal of the candidate among them.
 //! - NOTHING-OF-THE-OWNER: a nomination takes no status, record or report of the shard's owner and no
 //!   evidence that a host is gone: it tells the reservation that no host is lost. Its writes are the same
-//!   beside an owner that serves and beside one whose processes are lost.
+//!   beside an owner that serves and beside one whose processes are lost. An owner that serves reads the
+//!   end of its attach entry at its next poll and withdraws with no request.
 //! - WITNESS-RENEWED: where a witness expired with no service of the standby, the nomination reads the
 //!   shard's record again. While the record names the owner of the witnessed target, it starts again at
 //!   that read and writes the next witness. Once the record names the standby's host owner, the takeover's
@@ -49,17 +64,20 @@ use std::path::Path;
 
 use crate::bind::supervise::WITNESS_US;
 use crate::bind::{HeldDirectory, KEPT_ACT, KeptStaging};
-use crate::failover::attachments::Peer;
+use crate::failover::attachments::{Peer, Unlisted};
 use crate::failover::bounds::Bounds;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::poll::Holder;
-use crate::failover::reconcile::{Binding, ReconcileError, Reconciler, StandbyGate};
+use crate::failover::reconcile::{
+    Binding, Listing, ReconcileError, Reconciler, Settle, StandbyGate,
+};
 use crate::failover::records::{ERA, ShardRecord, VolumeRecord};
 use crate::failover::report::{
     BuildIdentity, Detector, Gauge, Headroom, HostReport, HostState, Members, SCHEMA, WriterId,
 };
 use crate::failover::retire::Target;
 use crate::failover::standbys::{Population, Zone};
+use crate::failover::zone_loop::config::DETACH_SETTLE_US;
 use crate::net::ownership::Shard;
 use crate::storage::store::{
     Client, FileLog, Key, Refusal, Store, StoreError, Watermark, WatermarkLog,
@@ -89,11 +107,13 @@ pub(crate) struct Standby<'s> {
 }
 
 /// What a nomination reads and does beside the store: the standby host's `CLOCK_BOOTTIME` in microseconds,
-/// `None` where the clock gives no reading; the wait between two looks; the write of a witness for the
-/// standby's owner; and whether the standby's record shows a child that serves.
+/// `None` where the clock gives no reading; the wait between two looks; the listing of the volume as the
+/// caller states it; the write of a witness for the standby's owner; and whether the standby's record shows
+/// a child that serves.
 pub(crate) struct Beside<'b> {
     pub(crate) now_us: &'b mut dyn FnMut() -> Option<u64>,
     pub(crate) pause: &'b mut dyn FnMut() -> io::Result<()>,
+    pub(crate) listed: &'b mut dyn FnMut() -> Result<Vec<String>, Unlisted>,
     pub(crate) witness: &'b mut dyn FnMut(&Revalidated) -> io::Result<()>,
     pub(crate) serves: &'b mut dyn FnMut() -> io::Result<bool>,
 }
@@ -108,6 +128,10 @@ pub(crate) enum Unnominated {
     /// The census's refusal of the candidate, or the reservation's store error.
     Census(ReconcileError),
     Designation(ReconcileError),
+    /// A refusal of the fence's end or of its mark.
+    Fence(ReconcileError),
+    /// The caller stated no listing of the volume.
+    Listing,
     /// The standby host's clock gave no reading, so a witness has no expiry.
     Clock,
     Witness(io::Error),
@@ -122,6 +146,8 @@ impl std::fmt::Display for Unnominated {
             Self::Records(error) => write!(f, "the records: {error:?}"),
             Self::Census(refused) => write!(f, "the census slot: {refused:?}"),
             Self::Designation(refused) => write!(f, "the designation: {refused:?}"),
+            Self::Fence(refused) => write!(f, "the fence of the former owner: {refused:?}"),
+            Self::Listing => f.write_str("the listing of the volume was not stated"),
             Self::Clock => f.write_str("the boot clock gave no reading"),
             Self::Witness(error) => write!(f, "the witness file: {error}"),
             Self::Look(error) => write!(f, "the look at the standby's record: {error}"),
@@ -176,6 +202,79 @@ fn moved(refused: &ReconcileError) -> bool {
     matches!(refused, ReconcileError::Stale) || *refused == lost
 }
 
+/// The clock, the wait and the listing of [`Beside`], as a fence takes them.
+type Stated<'f> = (
+    &'f mut dyn FnMut() -> Option<u64>,
+    &'f mut dyn FnMut() -> io::Result<()>,
+    &'f mut dyn FnMut() -> Result<Vec<String>, Unlisted>,
+);
+
+/// Writes the takeover fence of the owner that `target` names, for `standby` (FENCE-STATED): the end of that
+/// owner's attach entry, then, behind two listings a settle time apart, its mark. It writes nothing where
+/// the volume's record holds that owner's mark.
+///
+/// # Errors
+///
+/// [`Unnominated::Fence`] with the refusal of a deposition, of the end or of the mark, and the errors of the
+/// volume's read, of the listing, of the clock and of the wait.
+fn fenced<S: Store, L: WatermarkLog>(
+    gate: &StandbyGate,
+    reconciler: &mut Reconciler<S, L>,
+    standby: &Standby<'_>,
+    target: Target,
+    (now_us, pause, listed): Stated<'_>,
+) -> Result<(), Unnominated> {
+    let Standby {
+        shard,
+        holder,
+        peers,
+        ..
+    } = *standby;
+    let (host, former) = (holder.host, target.owner);
+    let held = reconciler.read::<VolumeRecord>(Key::Volume(holder.volume));
+    let held = held.map_err(Unnominated::Records)?;
+    if held.value().deposed(former).is_some() {
+        return Ok(());
+    }
+    let lookup = peers.iter().find(|peer| peer.host == former);
+    let lookup = lookup.map(|peer| peer.instance);
+    let mut now = || now_us().ok_or(Unnominated::Clock);
+    let mut stated = || listed().map_err(|Unlisted| Unnominated::Listing);
+    let shown = stated()?;
+    let ended = reconciler
+        .deposition(gate, shard, target, host, former, peers, &[])
+        .and_then(|deposed| {
+            reconciler.end_deposed(gate, &deposed, lookup, peers, &shown, (&[], &[]))
+        });
+    ended.map_err(Unnominated::Fence)?;
+    // The settle time runs from the end's return to the first listing, and from that listing to the second.
+    let requested = now()?;
+    let mut settled = |after: u64| -> Result<(u64, Vec<String>), Unnominated> {
+        while now()?.saturating_sub(after) < DETACH_SETTLE_US {
+            pause().map_err(Unnominated::Look)?;
+        }
+        let at = now()?;
+        Ok((at, stated()?))
+    };
+    let first = settled(requested)?;
+    let second = settled(first.0)?;
+    let listings = [&first, &second].map(|(at, rows)| Listing {
+        at: *at,
+        instances: rows,
+    });
+    let timing = Settle {
+        requested,
+        settle: DETACH_SETTLE_US,
+    };
+    let newest = || Ok(second.1.clone());
+    let marked = reconciler
+        .deposition(gate, shard, target, host, former, peers, &[])
+        .and_then(|deposed| {
+            reconciler.mark_deposed(gate, &deposed, peers, &listings, &[], timing, newest)
+        });
+    marked.map_err(Unnominated::Fence)
+}
+
 /// Nominates `standby` through `reconciler`, under `gate` (ORDER, RECONCILER-WRITES). Returns once
 /// `beside.serves` reads the standby's record as one whose newest child serves, with the last witness the
 /// nomination wrote, `None` where the shard's record named the standby's host owner ahead of every witness.
@@ -200,6 +299,7 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
     let Beside {
         now_us,
         pause,
+        listed,
         witness,
         serves,
     } = beside;
@@ -268,6 +368,17 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
             Err(refused) if moved(&refused) => continue,
             Err(refused) => return Err(Unnominated::Designation(refused)),
         }
+        match fenced(
+            gate,
+            reconciler,
+            standby,
+            read,
+            (&mut *now_us, &mut *pause, &mut *listed),
+        ) {
+            Ok(()) => {}
+            Err(Unnominated::Fence(refused)) if moved(&refused) => continue,
+            Err(refused) => return Err(refused),
+        }
         if target(reconciler)? != read {
             continue;
         }
@@ -317,27 +428,28 @@ pub(crate) fn session<S: Store>(state: &Path, store: S) -> Result<Client<S, File
 /// waiting owner: the nomination of `holder` over `store`, the store both owner hosts read, under the
 /// standby gate its caller built from the host's verified assignment. The witness goes to the witness file
 /// of the state directory `state` (`bind::supervise::witnessed`), with its expiry on this host's boot clock.
-/// `looks` holds the wait between two looks and the look at the standby's record, which answers whether its
-/// newest child serves.
+/// `standby` is the standby with the instance of each owner host of the pair, `plane` the configured listing
+/// of the volume, which the fence's two listings are stated from, and `looks` the wait between two looks and
+/// the look at the standby's record, which answers whether its newest child serves.
 ///
 /// # Errors
 ///
 /// Each as the text its caller prints to its operator: those of [`session`], and the nomination's refusal.
 #[cfg(kestrike_lab)]
-pub fn lab_nominate<S: Store>(
+pub fn lab_nominate<S: Store, K: crate::failover::attachments::ControlPlane>(
     gate: &StandbyGate,
     state: &Path,
     store: S,
-    holder: &Holder,
-    peers: &[Peer],
+    standby: (&Holder, &[Peer]),
     bounds: &Bounds,
+    plane: &mut K,
     looks: (
         &mut dyn FnMut() -> io::Result<()>,
         &mut dyn FnMut() -> io::Result<bool>,
     ),
 ) -> Result<Option<Revalidated>, String> {
     use crate::storage::{BootClock, ServingClock};
-    let (pause, serves) = looks;
+    let ((holder, peers), (pause, serves)) = (standby, looks);
     let mut reconciler = Reconciler::new(session(state, store)?);
     let mut clock = BootClock::default();
     // A reading the clock refuses behind a suspend is acknowledged and taken once more.
@@ -356,6 +468,7 @@ pub fn lab_nominate<S: Store>(
     let beside = Beside {
         now_us: &mut now_us,
         pause,
+        listed: &mut || plane.attachments(&holder.volume),
         witness: &mut |witness| crate::bind::supervise::witnessed(state, witness),
         serves,
     };
