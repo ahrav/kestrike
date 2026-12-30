@@ -2085,7 +2085,8 @@ under `part.volumes.unknown`, and the lost volume's shard reads
 shard's own volume reads available again: it withdraws that attempt and
 retires the created volume, and the second loss is decided once
 `loss_ticks` complete views follow the retirement. This service acts on
-nothing, so here the state stands until a person acts.
+nothing, so here the state stands until the volume lists a status value or a
+person acts.
 This service writes no receipt, so the decision lasts
 for its tick alone: the shard's row reads `Replacing` at `Open` on each tick
 that is the second or a later one of such a run, and `LossUnconfirmed` on

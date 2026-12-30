@@ -507,7 +507,8 @@ rehearse the release on a volume whose contents matter.
 `loss_ticks` (2) complete observations in a row (`failover/zone_loop/evidence.rs`). The row reads
 `RetirementRequested` first where the owner's entry requests retirement, and `LossUnconfirmed` while the zone's
 evidence leaves the loss undecided (`assess` in `failover/zone_loop/plan.rs`). With no other impaired or lost
-volume in the zone, `loss::decide` provisions a replacement for a shard record of shared reach without an
+volume in the zone, and with a health for each volume that the zone's records name
+([step A1](#step-a1-watch-the-replacement), its Deviation), `loss::decide` provisions a replacement for a shard record of shared reach without an
 operator (LOSS-NEEDS-EVIDENCE) and retains every record of single reach, whatever the other volumes and the
 generation read: while its owner's host answers, such a shard's row then reads
 `Protected`, with a blocker only where the owner's side gives one (`RestartHeld`, `RecordedHolderHold` or

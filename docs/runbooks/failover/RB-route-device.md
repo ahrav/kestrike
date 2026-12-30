@@ -146,7 +146,9 @@ refused writes none: its counts stand in `entries.retention` and in the owner's 
   | 11 | The record of a volume of S names a completed replacement as its active volume | The replacement takes that volume's place in S. |
   | 12 | None of rows 1, 2, 4 and 9 holds, every shard record reads and decodes, and every volume of S is listed in state `in-use` or `available` with a status of `ok`, or has left S by row 10 or 11 | Record the condition as ended. |
 
-  Row 12 is this page's one end. While a shard record cannot be read or decoded, no page reaches row 12: a
+  Row 12 is this page's one end. Take it only on a joined listing read behind the last shard record of this step:
+  list once more ahead of it, and judge rows 5 to 12 by that listing. An older one shows no volume that was lost
+  while the records were read. While a shard record cannot be read or decoded, no page reaches row 12: a
   volume of S in state `error` goes by row 5 where its status reads `ok`, `warning` or `impaired` and by row 6 where its status is
   missing or reads `insufficient-data`, and a listing with none goes by row 9, each to the escalation. A
   shard row whose read prints `no item` has no record where the decoded census `standbys#<zone>` holds no
