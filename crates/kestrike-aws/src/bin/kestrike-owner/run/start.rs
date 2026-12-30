@@ -285,7 +285,9 @@ pub(crate) fn first_records(
     (volume, layout): (&VolumeId, Layout),
     call_us: u64,
 ) -> Result<(), String> {
-    let store = LabRangesStore::open(lock, 1)?.paced(call_us);
+    let mapped = mappings.nvme.as_ref();
+    let mapped = mapped.ok_or("the mappings record no volume")?;
+    let store = LabRangesStore::of_one_owner(lock, mapped)?.paced(call_us);
     store.first_records(&[(volume.as_str(), layout)], mappings)
 }
 
