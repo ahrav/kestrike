@@ -3014,6 +3014,8 @@ fn unguarded(
 /// spelling. Each removal checks whether the name refers to the pinned file before unlinking. If the lookup
 /// finds a different file, the reset stops before unlinking the name. The lookup and the unlink are separate
 /// calls.
+/// `owners` holds the lock of each `owner.<k>` of a store that several owners share, in their order: the local records
+/// of each go by the same rules behind the locked directory's own, and an error there opens with the owner.
 /// Returns the count of entries removed.
 ///
 /// # Errors
@@ -3029,11 +3031,6 @@ fn unguarded(
 /// place, which a further reset removes; and an authority record's name that still links an entry, or that
 /// cannot be read, behind the record's removal, with what was retained for the record and the store's last
 /// entry in place: a directory that folds names in another way than ASCII case could leave such an entry.
-#[cfg(any(test, kestrike_lab))]
-pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Result<usize, String> {
-    emptied_with(lock, &[], kept)
-}
-
 #[cfg(any(test, kestrike_lab))]
 pub(crate) fn emptied_with(
     lock: &mut OwnerLock,
@@ -3161,6 +3158,11 @@ pub(crate) fn emptied_with(
     // reaches the sync an earlier one stopped ahead of.
     synced()?;
     Ok(removed)
+}
+
+#[cfg(test)]
+pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Result<usize, String> {
+    emptied_with(lock, &[], kept)
 }
 
 #[cfg(any(test, kestrike_lab))]

@@ -30,6 +30,8 @@
 //!   stood at the admission, another one under its name at the reset's first step is refused with nothing
 //!   removed, and so is an entry the reset would remove that is the configuration or the key file under
 //!   another name, by its device and inode.
+//!   Over the root of a drive that several owners share it takes each owner's lock behind the root's and removes the
+//!   local records of each `owner.<k>` as well.
 //!   It runs at the start of a lab cycle
 //!   alone: a restart and a takeover run none. It neither wipes nor reads the volume: the wipe of a volume
 //!   ahead of a cycle is its operator's, and no code checks it.
@@ -263,9 +265,12 @@ impl Lab<'_> {
             Ok(locked) => locked,
             Err(status) => return status,
         };
-        let ended = provision.reset(&mut lock);
+        let (ended, removed) = provision.reset(&mut lock);
         drop(lock);
         self.swept("reset", &swept, &config.state);
+        for (state, report) in &removed {
+            self.swept("reset", report, state);
+        }
         match ended {
             Ok(removed) => self.ended(DONE, format!("reset: {removed} entries removed")),
             Err(ended) => self.ended(FAILED, format!("reset: {ended}")),

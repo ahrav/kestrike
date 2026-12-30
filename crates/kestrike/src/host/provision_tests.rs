@@ -2983,3 +2983,36 @@ fn a_root_that_is_not_bound_for_each_owner_gets_no_file() {
         "{ended}"
     );
 }
+
+/// A reset over the root of two owners removes the local records of the root and of each `owner.<k>` and keeps every
+/// identity. One whose lock of an owner is held names that owner and removes nothing. Rejects a reset that empties the
+/// store alone, behind which each owner's record names a tenure of the ended cycle.
+#[test]
+fn a_reset_of_a_root_of_two_owners_removes_each_owner_s_local_records_or_nothing() {
+    let rig = Rig::shared(2);
+    rig.each(draws()).unwrap();
+    let identities = rig.all();
+    let retained = "authority-refused-0a1b";
+    let records = [
+        rig.state.path("authority"),
+        rig.owner(0, "authority"),
+        rig.owner(1, "authority"),
+        rig.owner(1, retained),
+    ];
+    for record in &records {
+        fs::write(record, b"a local record").unwrap();
+    }
+    let before = rig.all();
+    let held = OwnerLock::acquire(&rig.owner(1, "")).unwrap();
+    let dir = rig.state.path("owner.1");
+    let refused = format!(
+        "owner 1 in {}: the state directory's lock is held; nothing is removed",
+        dir.display()
+    );
+    assert_eq!(rig.provision().0.reset(&mut rig.lock()), Err(refused));
+    assert_eq!(rig.all(), before);
+    drop(held);
+    assert_eq!(rig.provision().0.reset(&mut rig.lock()), Ok(records.len()));
+    fs::remove_dir(rig.state.path("soak-store")).unwrap();
+    assert_eq!(rig.all(), identities);
+}

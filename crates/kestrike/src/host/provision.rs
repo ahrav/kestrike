@@ -186,7 +186,7 @@ use crate::failover::admission::{AdmissionError, admit};
 use crate::failover::assignment::{ASSIGNMENT_BYTES, Assignment, AssignmentError, Content, verify};
 use crate::failover::identity::{Generation, Incarnation, Split};
 use crate::net::KEY_LEN;
-use crate::soak::store::{STORE_DIR, emptied};
+use crate::soak::store::{STORE_DIR, emptied_with};
 
 /// The label [`lab_key`] hashes ahead of the principal.
 const KEY_LABEL: &[u8] = b"kestrike-lab-principal-key-v1";
@@ -508,7 +508,7 @@ fn removed_entry(path: &Path, places: &Places) -> io::Result<Option<PathBuf>> {
 /// second spelling by another rule, as one that keeps short aliases of long names or folds beyond ASCII does,
 /// can resolve an admitted name to an entry of the owner's, and the rule does not see it. A reset tells such
 /// a second name of a file that stands, by the file's device and inode numbers, ahead of its first removal
-/// ([`emptied`]); for a file that does not stand yet the state
+/// ([`emptied_with`]); for a file that does not stand yet the state
 /// directory stands on a file system with no such rule, and no code checks that. The path is split as the record
 /// writer splits it, the file's directory is held to a directory, and the file's own path to no mount of a
 /// `proc` file system and, behind the read of its resolution, to no link: the loader follows no final link,
@@ -809,6 +809,21 @@ fn linked(look: io::Result<std::fs::Metadata>) -> Option<bool> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Some(false),
         Err(_) => None,
     }
+}
+
+/// The lock of the owner's directory `state` below the one that `root` holds, with its sweep's report behind `swept`.
+///
+/// # Errors
+///
+/// The words on the lock's refusal.
+fn own_lock(root: &OwnerLock, state: &Path, swept: &mut Swept) -> Result<OwnerLock, String> {
+    let own = OwnerLock::acquire_below(root.directory(), state, true);
+    let mut own = own.map_err(|error| match error.kind() {
+        io::ErrorKind::WouldBlock => "the state directory's lock is held".to_owned(),
+        _ => format!("the state directory's lock: {error}"),
+    })?;
+    swept.push((state.to_owned(), own.take_kept()));
+    Ok(own)
 }
 
 /// ONE-WRITER and WHAT-STANDS for one file: `write` where the file is `absent`, and otherwise `sync`, the sync
@@ -1129,7 +1144,7 @@ impl Provision {
     }
 
     /// A reset under `lock`: the two comparisons, of the lock's directory ([`locked`](Self::locked)) and of
-    /// the store directory under it ([`stored`](Self::stored)), and behind them the removals of [`emptied`],
+    /// the store directory under it ([`stored`](Self::stored)), and behind them the removals of [`emptied_with`],
     /// which holds each entry it is about to remove against the configuration and the key file
     /// ([`kept`](Self::kept)) and removes nothing where an entry is one of them under another name. The two
     /// files' descriptors are held until the last removal has returned, so the numbers the entries are
@@ -1139,26 +1154,44 @@ impl Provision {
     /// regular file with one link that is neither the configuration nor the key file under another name, so
     /// a refusal there removes and empties nothing. The reset takes no lock of a supervisor, which is the
     /// state directory's: it runs under the owner lock, so with no owner over the directory.
+    /// Where the configuration names several owners it takes each owner's lock behind `lock`, in the owners' order,
+    /// and removes the local records of each `owner.<k>` behind the root's: the one store holds every owner's shard,
+    /// so a local record that stayed would name a tenure of the ended cycle.
     /// Returns the count of entries removed, which counts neither of the two record files.
     ///
     /// # Errors
     ///
-    /// The line of `Lock` or of `Store`, with nothing removed; a configuration that does not stand at its
+    /// The line of `Lock` or of `Store`, with nothing removed; an owner's lock that is refused, with nothing removed; a
+    /// configuration that does not stand at its
     /// path, or a kept file that cannot be read, with nothing removed; a record file of the supervisor that
     /// is no regular file, has more than one link or is a kept file under another name, with nothing
-    /// removed; then the failures of [`emptied`], and behind them a record file that did not empty.
-    fn reset(&self, lock: &mut OwnerLock) -> Result<usize, String> {
+    /// removed; then the failures of [`emptied_with`], and behind them a record file that did not empty.
+    fn reset_swept(&self, lock: &mut OwnerLock, swept: &mut Swept) -> Result<usize, String> {
         self.locked(lock).map_err(|other| other.to_string())?;
         self.stored(lock).map_err(|other| other.to_string())?;
+        let mut owners = Vec::with_capacity(self.owners.len());
+        for (owner, state) in self.owners.iter().enumerate() {
+            let own = own_lock(lock, state, swept);
+            owners.push(own.map_err(|why| {
+                let state = state.display();
+                format!("owner {owner} in {state}: {why}; nothing is removed")
+            })?);
+        }
+        let owners: Vec<&OwnerLock> = owners.iter().collect();
         let held = self.kept()?;
         let kept: Vec<(Identity, &str)> = (held.iter())
             .map(|(_, numbers, what)| (*numbers, *what))
             .collect();
         let records = reset_files(lock.directory(), &kept)?;
-        let ended =
-            emptied(lock, &kept).and_then(|removed| emptied_in_place(records).map(|()| removed));
+        let ended = emptied_with(lock, &owners, &kept)
+            .and_then(|removed| emptied_in_place(records).map(|()| removed));
         drop(held);
         ended
+    }
+
+    #[cfg(test)]
+    fn reset(&self, lock: &mut OwnerLock) -> Result<usize, String> {
+        self.reset_swept(lock, &mut Vec::new())
     }
 
     #[cfg(test)]
@@ -1458,12 +1491,8 @@ impl Provision {
             let entry = entry.map_err(|refused| short(&refused))?;
             let named = format!("owner {owner} of {} in {}", entry.volume, state.display());
             let refused = |why: &dyn fmt::Display| short(&format_args!("{named}: {why}"));
-            let own = OwnerLock::acquire_below(lock.directory(), state, true);
-            let mut own = own.map_err(|error| match error.kind() {
-                io::ErrorKind::WouldBlock => refused(&"the state directory's lock is held"),
-                _ => refused(&format_args!("the state directory's lock: {error}")),
-            })?;
-            let mut report = own.take_kept();
+            let own = own_lock(lock, state, swept).map_err(|why| refused(&why))?;
+            let mut report = Vec::new();
             let lent = own.lend_entry(entry).map_err(|unlent| match unlent {
                 Unlent::Mapped => refused(
                     &"the mappings record a volume, and an owner of a range has the drive's",
@@ -1642,7 +1671,7 @@ impl LabProvision {
     /// A lab cycle's reset under `lock`, the owner lock of the state directory whose places were admitted:
     /// the store's records, their watermark and the volume's local records go, the supervisor's record and
     /// the open file are emptied in place where they stand, the host's identity stays, and
-    /// nothing is seeded, as [`emptied`] states it; over a store with no shard record whose next open is
+    /// nothing is seeded, as [`emptied_with`] states it; over a store with no shard record whose next open is
     /// refused for an entry the reset would remove ahead of the local records, the reset refuses instead
     /// and removes nothing. The admitted places stood outside the store directory at
     /// the admission, so the reset removes neither the configuration nor its key file while the paths stay as
@@ -1664,18 +1693,24 @@ impl LabProvision {
     /// holds that to a compile error. A reset ends the store cycle. The store ties a value read through a
     /// client, and every witness built on such a value, to no cycle, and a record made behind a reset starts
     /// again at its first version, so the caller discards every such value ahead of the reset and uses none
-    /// behind it; no code holds a caller to that duty. Returns the count of entries
-    /// removed.
+    /// behind it; no code holds a caller to that duty. Where the configuration names several owners the reset takes
+    /// each owner's lock too and removes the local records of each `owner.<k>`. Returns the count of entries
+    /// removed, and what the lock of each owner's directory swept there, by the directory's path.
     ///
     /// # Errors
     ///
     /// As the text its caller prints to its operator: another directory's lock, with nothing removed; another
     /// store directory than the admitted one under the lock, with nothing removed; a configuration that no
-    /// longer stands at its path, with nothing removed; a record file of the supervisor that is no regular
+    /// longer stands at its path, with nothing removed; an owner's lock that is refused, with nothing removed; a
+    /// record file of the supervisor that is no regular
     /// file with one link, or is a kept file under another name, with nothing removed; then
-    /// the failures of [`emptied`], and behind them a record file that did not empty.
-    pub fn reset(self, lock: &mut OwnerLock) -> Result<usize, String> {
-        self.0.reset(lock)
+    /// the failures of [`emptied_with`], and behind them a record file that did not empty.
+    pub fn reset(
+        self,
+        lock: &mut OwnerLock,
+    ) -> (Result<usize, String>, Vec<(PathBuf, Vec<KeptStaging>)>) {
+        let mut swept = Vec::new();
+        (self.0.reset_swept(lock, &mut swept), swept)
     }
 }
 

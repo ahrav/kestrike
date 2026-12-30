@@ -1173,7 +1173,8 @@ fn init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte() {
 
 /// `init` over the root of a drive that two owners share writes the host key and an assignment in each `owner.<k>`,
 /// and its one line names each owner, its range and its directory. A staging file that it sweeps out of an owner's
-/// directory is named there. A second `init` keeps every file.
+/// directory is named there. A second `init` keeps every file, and a `reset` keeps them too and removes each owner's
+/// local records.
 #[test]
 fn init_over_a_root_of_two_owners_names_each_owner_s_files_in_its_one_line() {
     let _locks = locking();
@@ -1238,6 +1239,14 @@ fn init_over_a_root_of_two_owners_names_each_owner_s_files_in_its_one_line() {
         snapshot([&owners[0], &owners[1]]),
     ];
     assert_eq!(behind, before);
+    for owner in &owners {
+        std::fs::write(owner.join("authority"), b"a local record").expect("a local record");
+    }
+    let config = config.to_str().expect("a path of text");
+    let reset = invoked(&["reset", "--config", config], Some(INSTANCE));
+    let removed = "reset: 2 entries removed\n".to_owned();
+    assert_eq!(reset, (Some(DONE), removed, String::new()));
+    assert_eq!(snapshot([&owners[0], &owners[1]]), before[1]);
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
@@ -1767,9 +1776,8 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
         .expect("the configuration's places");
     let mut other = OwnerLock::acquire(&other_state).expect("the other host's lock");
     let before = snapshot([&state, &other_state]);
-    let refused = provision
-        .reset(&mut other)
-        .expect_err("another directory's lock");
+    let (refused, _) = provision.reset(&mut other);
+    let refused = refused.expect_err("another directory's lock");
     assert!(
         refused.starts_with("the owner lock is of another directory"),
         "{refused}"
