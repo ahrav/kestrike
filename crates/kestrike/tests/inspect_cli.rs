@@ -3305,7 +3305,7 @@ mod plan_word {
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
   --config stands alone and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind= and body_check_threads=, the checking threads that the plan asks; an owner whose driver keeps fewer commands runs lower bounds than these
   exit 0: the plan's figures are printed
-  exit 1: the plan refuses the sizing
+  exit 1: the plan refuses the values
   exit 2: an argument, or an answer that cannot be written";
 
     fn run(words: &[&OsStr]) -> (Option<i32>, String, String) {
@@ -3645,6 +3645,49 @@ mod plan_word {
         );
     }
 
+    fn stated(sizing: [&str; 3], rates: &[&str]) -> (Option<i32>, String, String) {
+        let [volume, keys, object] = sizing;
+        let words = ["--volume-bytes", volume, "--keys-max", keys];
+        let words = [&words[..], &["--object-bytes", object], rates].concat();
+        let words: Vec<&OsStr> = words.into_iter().map(OsStr::new).collect();
+        run(&words)
+    }
+
+    #[test]
+    fn plan_gives_a_new_volume_the_region_that_its_two_stated_rates_ask() {
+        let sizing = ["68719476736", "600000", "1024"];
+        let rates = [
+            "--volume-iops",
+            "256000",
+            "--volume-bytes-per-sec",
+            "4000000000",
+        ];
+        let printed = [&[][..], &rates].map(|rates| {
+            let (ended, printed, said) = stated(sizing, rates);
+            assert_eq!(
+                (ended, said.as_str()),
+                (Some(0), ""),
+                "{rates:?}: {printed}"
+            );
+            printed
+        });
+        let [bare, rated] = printed
+            .each_ref()
+            .map(|text| text.lines().collect::<Vec<_>>());
+        let asked = "sizing volume_bytes=68719476736 keys_max=600000 object_bytes=1024 engine_bytes=268435456";
+        assert_eq!(bare[0], asked);
+        assert_eq!(
+            rated[0],
+            format!("{asked} volume_iops=256000 volume_bytes_per_sec=4000000000")
+        );
+        assert_eq!(
+            (bare[1], rated[1]),
+            (
+                "layout units=75628 slots=4 slot_units=14808 entries=607080 delta_blocks=16387",
+                "layout units=321388 slots=4 slot_units=14808 entries=607080 delta_blocks=262147"
+            )
+        );
+    }
     #[test]
     fn plan_ends_2_for_a_command_line_outside_its_form_and_prints_no_line() {
         let refused = |sentence: &str| {
@@ -3726,6 +3769,25 @@ mod plan_word {
                 assert_eq!(
                     rated(["1073741824", "1024", "4096"], rates),
                     refused(&format!("{name} {count}")),
+                    "{name} {outside:?}"
+                );
+            }
+        }
+        for outside in ["0", "", "+1", "01"] {
+            let rates = [
+                "--volume-iops",
+                "3000",
+                "--volume-bytes-per-sec",
+                "125000000",
+            ];
+            for (at, name) in [(1, rates[0]), (3, rates[2])] {
+                let mut rates = rates;
+                rates[at] = outside;
+                assert_eq!(
+                    stated(["1073741824", "1024", "4096"], &rates),
+                    refused(&format!(
+                        "{name} needs a decimal count from 1 to 18446744073709551615"
+                    )),
                     "{name} {outside:?}"
                 );
             }

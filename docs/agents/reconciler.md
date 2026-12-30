@@ -2888,21 +2888,21 @@ A shard's `layout` is the layout of the shard's volumes: the `units`,
 `slots`, `slot_units` and `entries` of its owner's plan, which
 `kestrike-inspect plan` prints on its line `layout` for the owner's
 `volume_bytes`, `keys_max` and `object_bytes`, under the owner's
-`engine_bytes` where its file states one. That line is of an `ebs` volume.
-For an owner of kind `nvme` or `hdd` take `slots`, `slot_units` and
-`entries` from it, and work out `units`, which hold a longer delta region
+`engine_bytes` where its file states one and under its volume's two rates
+where its file states them. That line is of an `ebs` volume. For an owner of
+kind `nvme` or `hdd` take `slots`, `slot_units` and `entries` from it, and
+work out `units`, which hold the delta region of that kind
 ([The delta region of a volume](../sizing.md#the-delta-region-of-a-volume)):
-the line's `units` at a `keys_max` of 4,096 or fewer, four units more for
-each key above 4,096 up to 16,384 keys, and 49,152 units more from there on.
-On `nvme` it is 245,760 units more on a volume of 64 GiB or larger from
-1,437,356 keys on. An `ebs` owner whose file states both rates of its volume
-can take 49,152 or 245,760 units more in the same way.
-For 1,831,821 keys of 1,000 bytes on 16 GiB the line gives 195,124 units and
-the start of such an owner plans 244,276. A volume record made from the
-line's own `units` starts as well, on a quarter of the region from 16,384
-keys on, and no line of that start says so. In two runs of another session
-an owner of 10,004,096 keys under 1,000 changes a second published each
-11.62 s on that region and each 53.29 s on its own. For a volume whose record
+the line's `units` less its `delta_blocks`, and in their place 65,539 blocks
+from 16,384 keys on, and under that count four a key, at least 256, and three
+more. On `nvme` they are 262,147 on a volume of 64 GiB or larger from
+1,437,356 keys on. For
+1,000,000 keys of 1,024 bytes on 64 GiB the line gives 114,652 units with
+16,387 delta blocks, and the start of such an owner plans 163,804. A volume
+record made from the line's own `units` starts as well, on the line's region,
+and its start can print no line of it. In two runs of another session an owner
+of 10,004,096 keys under 1,000 changes a second published each 11.62 s on
+16,387 delta blocks and each 53.29 s on 65,539. For a volume whose record
 stands, take the record's `layout:` line
 (`kestrike-record 'volume#<volume id>'`). A start whose plan does not lay
 out its volume's record ends refused, and its line names the record's layout

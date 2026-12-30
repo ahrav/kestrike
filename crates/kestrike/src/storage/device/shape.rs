@@ -1209,8 +1209,8 @@ impl AttachShape {
         }
     }
 
-    pub(crate) fn passes() -> [(DeviceKind, (u64, u64)); 3] {
-        DeviceKind::ALL.map(|kind| (kind, Self::pass_share(kind)))
+    pub(crate) fn passes(bytes: Option<u64>) -> [(DeviceKind, (u64, u64)); 3] {
+        DeviceKind::ALL.map(|kind| (kind, Self::pass_share_stated(kind, bytes)))
     }
 
     /// [`pass_share`](Self::pass_share) of a volume that states `bytes` bytes a second: on `ebs` a pressed pass takes

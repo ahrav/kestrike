@@ -121,6 +121,56 @@ fn the_figures_follow_the_three_sizing_keys_under_another_configuration_of_an_ow
 }
 
 #[test]
+fn a_sizing_under_both_rates_counts_each_kind_over_the_region_that_a_start_on_that_kind_lays_out() {
+    let rates = (Some(256_000), Some(4_000_000_000));
+    let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
+    for (keys, regions) in [
+        (90_000, [16_387, 65_539, 65_539]),
+        (600_000, [262_147, 65_539, 65_539]),
+        (1_437_356, [262_147, 262_147, 65_539]),
+    ] {
+        let bare = configured(64 * GIB, keys, 1_024, 8 * ENGINE_BYTES).unwrap();
+        let rated = Config {
+            volume_iops: rates.0,
+            volume_bytes_per_sec: rates.1,
+            ..bare.clone()
+        };
+        let starts = kinds.map(|kind| {
+            let config = match kind {
+                DeviceKind::Ebs => &rated,
+                DeviceKind::Nvme | DeviceKind::Hdd => &bare,
+            };
+            mapped_plan(config, kind).layout()
+        });
+        let laid = starts.map(|layout| crate::failover::records::delta_blocks(&layout));
+        assert_eq!(laid, regions, "{keys} keys");
+        let sizing = Sizing::of(
+            64 * GIB,
+            keys,
+            1_024,
+            8 * ENGINE_BYTES,
+            rates.0.zip(rates.1),
+        );
+        let sizing = sizing.expect("the sizing plans");
+        assert_eq!(sizing.layout, starts[0], "{keys} keys");
+        let filled = |kind: usize, share: u64, unit_ns: u64| {
+            let slot = u64::from(starts[kind].slot_units);
+            regions[kind] / share * 1_000_000_000 / (slot * unit_ns)
+        };
+        assert_eq!(
+            sizing.journal,
+            [
+                ("ebs", filled(0, 4, 32_768) + filled(0, 4, 16_384)),
+                ("nvme", filled(1, 2, 20_480)),
+                ("hdd", filled(2, 2, 122_071)),
+            ],
+            "{keys} keys, by hand: 8,192 bytes a unit at an eighth of the stated bytes and at half of that, at 400 MB \
+             and at 64 MiB a second"
+        );
+    }
+}
+
+#[test]
 fn a_refused_sizing_returns_the_plan_s_own_refusal() {
     let past_budget = standing_sizing(20 * GIB, 1_830_648, 20_000).unwrap_err();
     assert_eq!(past_budget.keys, ENGINE);
@@ -459,6 +509,16 @@ fn the_sizing_page_states_the_plan_s_figures() {
         64 * GIB,
         most_keys(64 * GIB, 20_000)
     ));
+    let region = |rates| {
+        let sizing = Sizing::of(64 * GIB, 600_000, 1_024, ENGINE_BYTES, rates);
+        sizing.expect("the sizing plans").delta_blocks
+    };
+    let stated = Some((256_000, 4_000_000_000));
+    assert_eq!((region(None), region(stated)), (16_387, 262_147));
+    page.states(
+        "On 64 GiB, 600,000 keys of 1,024 bytes take 16,387 delta blocks with no rate stated and 262,147 at 256,000 \
+         operations and 4,000,000,000 bytes a second.",
+    );
     let unit = IO_UNIT as u64;
     let taken = objects.iter().map(|object| {
         let plan = planned(&configured(GIB, 1024, *object, ENGINE_BYTES).unwrap());
@@ -4069,34 +4129,45 @@ fn the_sizing_page_states_the_plan_s_figures() {
         local(4_097, hdd, false).layout(),
         local(4_097, hdd, true).layout()
     );
-    let small =
-        configured(16 * GIB, 1_831_821, 1_000, ENGINE_BYTES).expect("the sizing configures");
-    let line = sized(16 * GIB, 1_831_821, 1_000).layout;
-    for kind in [nvme, hdd] {
-        let mapped = crate::host::recover_reach_tests::mapped(kind);
-        let plan = Plan::of(&small, CpuSet::empty(), Some(&mapped)).expect("the sizing plans");
-        assert_eq!((line.units, plan.layout().units), (195_124, 244_276));
-        for (keys, more) in [
-            (4_096, 0),
-            (4_097, 4),
-            (16_383, 49_148),
-            (16_384, 49_152),
-            (million, 49_152),
-        ] {
-            let printed = sized(64 * GIB, keys, 1_024).layout;
-            let units = printed.units + more;
+    let line = |keys: u64| {
+        let sizing = Sizing::of(64 * GIB, keys, 1_024, 4 * GIB, None).expect("the sizing plans");
+        (sizing.layout, sizing.delta_blocks)
+    };
+    for (keys, printed, [on_nvme, on_hdd]) in [
+        (60, 259, [259, 259]),
+        (100, 403, [403, 403]),
+        (4_096, 16_387, [16_387, 16_387]),
+        (4_097, 16_387, [16_391, 16_391]),
+        (16_383, 16_387, [65_535, 65_535]),
+        (16_384, 16_387, [65_539, 65_539]),
+        (million, 16_387, [65_539, 65_539]),
+        (1_437_355, 16_387, [65_539, 65_539]),
+        (1_437_356, 16_387, [262_147, 65_539]),
+        (1_566_915, 65_539, [262_147, 65_539]),
+    ] {
+        let (layout, delta_blocks) = line(keys);
+        assert_eq!(delta_blocks, printed, "{keys} keys");
+        for (kind, region) in [(nvme, on_nvme), (hdd, on_hdd)] {
+            let units = layout.units - delta_blocks + region;
+            let started = mapped_plan(&configured(64 * GIB, keys, 1_024, 4 * GIB).unwrap(), kind);
             assert_eq!(
-                local(keys, kind, false).layout(),
-                Layout { units, ..printed }
+                started.layout(),
+                Layout { units, ..layout },
+                "{keys} keys on {kind}"
             );
         }
     }
+    let (layout, _) = line(million);
+    assert_eq!(
+        (layout.units, local(million, nvme, false).layout().units),
+        (114_652, 163_804)
+    );
     for sentence in [
-        "the line's `units` at a `keys_max` of 4,096 or fewer, four units more for each key above 4,096 up to \
-         16,384 keys, and 49,152 units more from there on. On `nvme` it is 245,760 units more on a volume of 64 GiB \
-         or larger from 1,437,356 keys on.",
-        "For 1,831,821 keys of 1,000 bytes on 16 GiB the line gives 195,124 units and the start of such an owner \
-         plans 244,276.",
+        "the line's `units` less its `delta_blocks`, and in their place 65,539 blocks from 16,384 keys on, and under \
+         that count four a key, at least 256, and three more. On `nvme` they are 262,147 on a volume of 64 GiB or \
+         larger from 1,437,356 keys on.",
+        "For 1,000,000 keys of 1,024 bytes on 64 GiB the line gives 114,652 units with 16,387 delta blocks, and the \
+         start of such an owner plans 163,804.",
     ] {
         assert!(
             guide.contains(sentence),
@@ -4314,8 +4385,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
          108,000 | none | 53,442 | 16.8 s |",
     );
     page.states(
-        "its 5,624 reads ended behind 2.9 s at 1 ms a command and 28.2 s at 10 ms. It held 1,215,786,238 bytes at the \
-         most of its allowance of 4,725,653,552.",
+        "its 5,624 reads ended behind 2.9 s at 1 ms a command and 28.2 s at 10 ms. Those are times of the reads alone, \
+         one run each, and no device ran. It held 1,215,786,238 bytes at the most of its allowance of 4,725,653,552.",
+    );
+    page.states(
+        "A second restart can find more than half of the region, and at the worst all of it.",
     );
     let sent = |blocks: u64| (blocks * unit).div_ceil(long);
     let longest = 262_147;

@@ -67,11 +67,12 @@ impl Sizing {
                 "the plan lacks an engine charge or watermarks".to_owned(),
             ));
         };
-        let journal = AttachShape::passes().map(|(kind, (paced, pressed))| {
+        let rates = (config.volume_iops, config.volume_bytes_per_sec);
+        let journal = AttachShape::passes(rates.1).map(|(kind, (paced, pressed))| {
             let interval = (unit_ns(paced), unit_ns(pressed));
             let pass_ns = pass_ns(config.keys_max, interval.1, AttachShape::pass_slot_ns(kind));
             let volume = config.volume_bytes;
-            let most = AttachShape::new_delta_region(kind, (None, None), pass_ns, volume);
+            let most = AttachShape::new_delta_region(kind, rates, pass_ns, volume);
             let layout = Plan::laid(
                 config,
                 Form {

@@ -1275,15 +1275,15 @@ mod plan_word {
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
   --config stands alone and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind= and body_check_threads=, the checking threads that the plan asks; an owner whose driver keeps fewer commands runs lower bounds than these
   exit 0: the plan's figures are printed
-  exit 1: the plan refuses the sizing
+  exit 1: the plan refuses the values
   exit 2: an argument, or an answer that cannot be written";
 
-    fn count(name: &str, value: &OsString) -> Result<u64, String> {
+    fn count(name: &str, value: &OsString, least: u64) -> Result<u64, String> {
         let given = text(name, value)?;
         let parsed = given.parse::<u64>().ok();
         parsed
-            .filter(|count| count.to_string() == given)
-            .ok_or_else(|| format!("{name} needs a decimal count from 0 to {}", u64::MAX))
+            .filter(|count| *count >= least && count.to_string() == given)
+            .ok_or_else(|| format!("{name} needs a decimal count from {least} to {}", u64::MAX))
     }
 
     fn figures(sizing: &Sizing) -> String {
@@ -1397,11 +1397,11 @@ mod plan_word {
                 ));
             }
         };
-        let counts = count(names[0], &volume).and_then(|volume| {
-            let (keys, object) = (count(names[1], &keys)?, count(names[2], &object)?);
-            let engine = engine.map_or(Ok(ENGINE_BYTES), |engine| count(names[3], &engine))?;
+        let counts = count(names[0], &volume, 0).and_then(|volume| {
+            let (keys, object) = (count(names[1], &keys, 0)?, count(names[2], &object, 0)?);
+            let engine = engine.map_or(Ok(ENGINE_BYTES), |engine| count(names[3], &engine, 0))?;
             let rates = rates.map(|(iops, bytes)| {
-                Ok::<_, String>((count(names[4], &iops)?, count(names[5], &bytes)?))
+                Ok::<_, String>((count(names[4], &iops, 1)?, count(names[5], &bytes, 1)?))
             });
             Ok((volume, keys, object, engine, rates.transpose()?))
         });
