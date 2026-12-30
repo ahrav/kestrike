@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 7 |
+| Revision | 8 |
 | Status | DRAFT |
 | Outcome | The operator knows which hosts suspect themselves and has opened the procedure its row names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `network`. |
@@ -49,7 +49,11 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   but for one whose attach the takeover fence has already ended: the host takes that shard over once
   the fence has marked every displaced host ([RB-blocker](RB-blocker.md#a-host-that-suspects-itself)).
 - **Timeout:** the arbiter's dwell.
-- **Deviation:** several partitions' hosts suspect themselves together: a zone network event; escalate to
+- **Deviation:** several partitions' hosts suspect themselves together: a zone network event is one possible cause.
+  Three lost hosts can give the same reading without a network fault if each observer's last accepted sync still
+  names them as owners or standbys and all three count as suspects on a tick at that observer. `detector.peers`
+  gives the suspected and tracked counts, not the peers' names; `detector.self_suspect_us` gives the dwell left
+  at the last tick. These fields do not distinguish the two causes. In either case escalate to
   `{escalation_network}`. While the partitions are unread, several hosts of the zone that suspect themselves
   together are escalated the same way, with the record that their partitions were not read.
 - **Retry or reconcile:** read the next report.
