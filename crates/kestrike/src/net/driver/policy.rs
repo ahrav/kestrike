@@ -160,6 +160,14 @@ impl Record {
         standing: Standing::Down { next_open_us: 0 },
     };
 
+    /// The record behind a rekey, which ended the peer's session and any opening in flight: as at the driver's first turn, down with an opening due at once and no failed one behind it, at the generation it held.
+    pub(super) fn anew(self) -> Self {
+        Self {
+            generation: self.generation,
+            ..Self::START
+        }
+    }
+
     /// The earliest time at which [`Signal::Tick`] alone changes the record: the next-open time, the abandonment of the opening in flight, or the silence deadline.
     pub(super) fn wake_us(&self, bounds: &Bounds) -> Option<u64> {
         match self.standing {
