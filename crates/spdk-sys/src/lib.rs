@@ -96,12 +96,6 @@
 //! regardless of the result. [`ENA_START_MARKED`] records whether the
 //! archive contains the mark.
 //!
-//! It reads nothing for `0011-eal-hold-each-page-ahead-of-its-frame-read.patch`
-//! and refuses no install for it. The shim reaches the setter that patch
-//! adds to the EAL through a weak reference, so an install without the
-//! patch links, and [`spdk_sys_page_hold_set`] answers `-ENOSYS` there. The
-//! main crate's start refuses on that answer on a host with no IOMMU.
-//!
 //! The build accepts a mismatch between `INSTALL_PATCHES` and
 //! `COMMIT_PATCHES` when all seven patch checks pass.
 //!
