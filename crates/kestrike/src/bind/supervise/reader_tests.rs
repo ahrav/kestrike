@@ -346,7 +346,13 @@ fn a_start_that_keeps_its_process_reads_a_phase_of_its_own_with_its_line_until_i
 /// parked; a custody line behind the `end` line is taken for no child, as every line behind an end is,
 /// where `read` takes it for the newest start again.
 /// Behind a whole `start` line that is no child, a custody line that names the child ahead of it is read
-/// for none, where `read` takes it for the start ahead. Of two children the first's line is not the
+/// for none by `runs`. What `read` does there turns on whether `read` takes that line as a start, and
+/// `read` asks less of a `start` line than `runs` does. A line that neither takes, as one whose process
+/// ID does not read, leaves `read` at the start ahead, and `read` takes the custody line for that start.
+/// A line that `read` takes and `runs` does not, as one whose process ID reads and whose start tick is
+/// neither `none` nor a number, is the newest start for `read`: `read` passes over a custody line that
+/// names the child ahead of it and takes one that names the new incarnation, while `runs` lists no child
+/// for that line and gives a line behind it to none. Of two children the first's line is not the
 /// second's, and a line that names the first
 /// behind the second's `start` line is neither's.
 #[test]
@@ -389,13 +395,32 @@ fn a_child_holds_its_custody_line_from_its_start_line_to_its_end_line_and_no_oth
         let read = |child: &Run| (child.custody, child.end.is_some());
         children.iter().map(read).collect()
     };
+    // The same of each child, beside the incarnation and the custody of the newest start that `read` takes.
+    let both = |record: String| {
+        let reading = read(record.as_bytes());
+        let newest = reading.start.as_ref().map(|start| start.incarnation.get());
+        (children(record), newest, reading.custody)
+    };
     let ended = "end volume=vol-0a incarnation=7 at_us=130 signal=9 label=none\n";
     assert_eq!(children(format!("{started}{kept}{ended}")), [(true, true)]);
-    assert_eq!(children(format!("{started}{ended}{kept}")), [(false, true)]);
+    assert_eq!(
+        both(format!("{started}{ended}{kept}")),
+        (vec![(false, true)], Some(7), true)
+    );
     let unread = "start volume=vol-0a incarnation=8 at_us=125 pid=x started=11 command=run\n";
     assert_eq!(
-        children(format!("{started}{unread}{kept}")),
-        [(false, false)]
+        both(format!("{started}{unread}{kept}")),
+        (vec![(false, false)], Some(7), true)
+    );
+    let unticked = "start volume=vol-0a incarnation=8 at_us=125 pid=43 started=soon command=run\n";
+    assert_eq!(
+        both(format!("{started}{unticked}{kept}")),
+        (vec![(false, false)], Some(8), false)
+    );
+    let newer = line("vol-0a", 8, said);
+    assert_eq!(
+        both(format!("{started}{unticked}{newer}")),
+        (vec![(false, false)], Some(8), true)
     );
     let next = "start volume=vol-0a incarnation=8 at_us=125 pid=43 started=11 command=run\n";
     assert_eq!(
