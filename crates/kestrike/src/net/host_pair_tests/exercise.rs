@@ -179,9 +179,12 @@
 //! `owner-supervised` and `owner-supervised-sigkill`. Each drives the lab build of the owner program by
 //! its words and binds the volume inside itself, so it is given no mappings file. The volume is one whose
 //! data may be lost, and `scripts/bind-holders.sh` showed no process that holds it right ahead of the
-//! case's start. In the first case one probe runs between that scan and the bind: the default build's
-//! `start`, which binds nothing and ends at status 2. Each case runs on a host that carries no other measured owner, no client of another
-//! run, no other job and no process whose memory matters. Behind a kill on a host with no IOMMU the mark
+//! case's start. In the first case one probe runs between that scan and the bind: the `start` of the
+//! program that `KESTRIKE_OWNER_DEFAULT_BINARY` names, which as a default build binds nothing and ends
+//! at status 2. Each case runs on a host that carries no other measured owner, no client of another
+//! run, no other job and no process whose memory matters. An owner lays the mark of the boot where its
+//! configuration sets `no_iommu` and its host reads no IOMMU that contains its devices. Behind a kill of
+//! an owner that laid it the mark
 //! of the boot and the pool's files are left, and that host is restored as the profiles' texts state: by
 //! the owner's next start under the mark, which proves its devices quiet and lifts the mark, or, where
 //! that start is refused, by what the hold-device runbook asks. No time and no rate taken on that host
@@ -225,13 +228,16 @@
 //! behind its reading that each names the volume and the incarnation of the readiness line: witnesses
 //! of another child's kill are printed by no run.
 //!
-//! Both cases run under a configuration that sets `no_iommu` as under any other. With that key set,
-//! whatever IOMMU the host has, each start of the owner lays the mark of the boot ahead of its bring-up
-//! and lifts it behind a stop that it proved; a killed owner lifts none. So behind the second case's
-//! kill the supervisor's next start runs under that mark: it proves its devices quiet, lifts the mark
+//! Both cases run under a configuration that sets `no_iommu` as under any other. An owner lays the mark
+//! of the boot ahead of its bring-up where that key is set and its host reads no IOMMU that contains its
+//! devices, and lifts it behind a stop that it proved; a killed owner lifts none. Where the killed owner
+//! had laid the mark, the supervisor's next start behind the second case's
+//! kill runs under that mark: it proves its devices quiet, lifts the mark
 //! and ends with status 10, and the start behind it serves. The restart's line can then name a successor
 //! two incarnations behind the killed one, with that successor's start and service as its times, so the
-//! time from the kill to the service holds the start that proved. The case holds the line to the killed
+//! time from the kill to the service holds the start that proved. Where the killed owner had laid no
+//! mark, under a configuration without the key or on a host whose IOMMU contains its devices, the
+//! supervisor's next child serves. The case holds the line to the killed
 //! child alone and to no number of the successor. Where the start under the mark is refused, it ends
 //! with status 10 as well and leaves the mark; the supervisor starts the next child behind it, and while
 //! each is refused `supervised-restart` waits, up to the lane's deadline of the case. The hold-device
@@ -259,14 +265,24 @@
 //! the child that the kill's note and the restart's line name.
 //!
 //! A case that ends short restores nothing, and what restores the host follows from the stage the case
-//! reached. A case that ended ahead of its `start`, at the default build's probe or on a mappings file
-//! that stood there, bound nothing: no unit is stopped and nothing is released for it, and such a file
-//! is an earlier run's. From its `start` on the volume can be bound and the unit started:
+//! reached. A case that ended ahead of its `start`, on a mappings file that stood there or at a probe of
+//! the default build that ended with status 2 and nothing on its standard output, bound nothing: no unit
+//! is stopped and nothing is released for it, and such a file
+//! is an earlier run's. One end ahead of the `start` is otherwise: the probe hands its program the words
+//! `start --config FILE --` and the bind program, so a program that did start there, which another
+//! status of the probe or a line on its standard output shows, may have bound; that end is restored as
+//! one from the `start` on. From its `start` on the volume can be bound and the unit started:
 //! `kestrike-owner stop --config` stops the unit, and
 //! `kestrike-bind --release --state-dir` of the state directory restores the devices its mappings file
-//! records. Under a mark of the running boot that release is refused: the owner's next start under the
-//! mark lifts it where its proofs pass, and where that start is refused the hold-device runbook restores
-//! the host. Behind the second case's kill the host first awaits the deployment owner's containment: a
+//! records. Under a mark of the running boot that release is refused, and with the unit stopped no
+//! supervisor starts an owner: a start of the supervisor's unit,
+//! `systemctl start kestrike-owner@<i>.service` for the configuration `<i>.conf`, makes the owner's next
+//! start under the mark, which lifts it where its proofs pass, and the unit's stop and the release
+//! follow it; where that start is refused the hold-device runbook restores
+//! the host. From the second case's readiness line on, the kill is taken as sent: the case prints its
+//! kill's line only behind a restart that ended at 0, so a transcript that ends at the readiness line
+//! does not show that no kill was sent. From that line on the host first awaits the deployment owner's
+//! containment and is restored as behind a kill: a
 //! failure behind the kill stops nothing and releases nothing. The lane's gate reads the deployment
 //! owner's abrupt-death evidence for a
 //! profile that runs, and a run by hand of the second case reads none, so whoever starts it holds that
