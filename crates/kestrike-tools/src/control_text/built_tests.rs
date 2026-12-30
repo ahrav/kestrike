@@ -600,6 +600,16 @@ fn includes() -> Vec<Made> {
     let files = [(LIB, &*root), ("src/other.rs", &*format!("5\n;\n{other}"))];
     let form = "an include in the place of a constant's value";
     rows.push(made(form, "m::t", &files));
+    let live = format!("const A: u8 = 0; {}", BUILT.replace("]\n", "] "));
+    let within = module("m", &format!("::core::include!(\"other.rs\");\n{live}"));
+    let root = format!("extern crate self as core;\nmod names;\n{within}");
+    let files = [
+        (LIB, &*root),
+        ("src/other.rs", DECOY),
+        ("src/names.rs", &*exported),
+    ];
+    let form = "an include of an inline module whose name an alias of the crate takes";
+    rows.push(made(form, "m::t", &files));
     rows
 }
 
@@ -648,12 +658,14 @@ fn literals() -> Vec<Made> {
             &[("tests/probe.rs", &*text)],
         ))
     });
-    let listed = format!("const L: [&str; 3] = [\"a\",\"r\",\"\\\" /* \"];\n{BUILT}// */ \"\n");
+    let listed = format!(
+        "const L: [&str; 3] = [\"a\",\"r\",\"\\\" /* \"];\nconst B: &[u8] = br\"\\\";\n{BUILT}// */ \"\n"
+    );
     rows.push(Made {
         strict: Strict::Built,
         lenient: Lenient::Built,
         ..made(
-            "a string that holds an `r` alone between two others",
+            "a string that holds an `r` alone between two others, ahead of a raw one",
             "t",
             &[(LIB, &*listed)],
         )
