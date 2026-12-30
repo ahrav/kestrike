@@ -1876,6 +1876,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if first && self.waiting.share() {
             return Err(Unsubmitted::Behind);
         }
+        let source = !ahead && self.rewrite_takes_tail(slot);
         let Some((_, record)) = self.reads.slot_mut(slot) else {
             return Err(Refusal::Closed.into());
         };
@@ -1922,10 +1923,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 let kept = self.storage.live_pool().map(|pool| pool.kept());
                 kept.and_then(|kept| {
                     let units_ahead = u32::try_from(u64::from(units - 1) * UNIT).ok()?;
-                    let object = (id.slot().0, units);
-                    let source = (self.touches.as_ref()).is_some_and(|touches| {
-                        touches.due_now(object, self.session, true, units_ahead)
-                    });
                     if source {
                         return None;
                     }

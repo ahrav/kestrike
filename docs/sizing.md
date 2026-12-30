@@ -1395,7 +1395,9 @@ Four kinds of hits stay without it and get the count alone:
   takes the end of its record from memory. A longer record whose
   last unit holds 128 bytes or fewer, as that of 8,192 bytes, is rewritten:
   the hit that finds its object at the bar reads that unit from the drive
-  too, one page more on one hit in some 40.
+  too where a rewrite could begin at that moment: one page more on one hit in
+  some 40. Where none could, as while the write slots are taken, each hit keeps
+  to the shorter read and a later one asks again.
 - A hit of a record that it read in more than two commands of 131,072 bytes,
   which is longer than any this plan places, and one whose second command had
   not left when the first came back.

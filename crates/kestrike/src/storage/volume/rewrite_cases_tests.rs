@@ -733,7 +733,7 @@ fn no_rewrite_is_decided_for_a_place_while_a_hit_waits_there() {
         3,
         "premise: the fourth hit waits"
     );
-    assert_eq!(dev.volume.rewrite_admits(lease.id(), 1), None);
+    assert_eq!(dev.volume.rewrite_admits(u32::MAX, lease.id(), 1), None);
     for token in &sent {
         dev.control.release(*token);
     }
@@ -742,7 +742,10 @@ fn no_rewrite_is_decided_for_a_place_while_a_hit_waits_there() {
     for op in reads {
         assert!(ends.complete(op, &payload), "{op:?}: {:?}", ends.done);
     }
-    assert_eq!(dev.volume.rewrite_admits(lease.id(), 1), Some(true));
+    assert_eq!(
+        dev.volume.rewrite_admits(u32::MAX, lease.id(), 1),
+        Some(true)
+    );
     drop(lease);
     settle(&mut dev.volume, &dev.control);
 }
@@ -805,6 +808,22 @@ fn a_hit_at_its_bar_reads_the_unit_kept_in_memory_too_and_is_a_source_but_for_a_
                 writes.is_empty() && found.past_bar > 0,
                 "a hit that reads one page stays out: {found:?}"
             ),
+        }
+        if units == 3 {
+            dev.volume.bound_open_writes(1);
+            dev.control.clear_capture();
+            for _ in 0..2 * bar {
+                assert_eq!(dev.read(&lease), bytes(len, 1));
+            }
+            let past = report(&dev).past_bar - found.past_bar;
+            assert!(past >= u64::from(bar), "premise: {past} hits at the bar");
+            let longer = (ranges(&dev).iter())
+                .filter(|(_, range)| range.byte_len() != short)
+                .count();
+            assert_eq!(longer, 0, "with no write slot free each hit stays short");
+            dev.volume.bound_open_writes(u32::MAX);
+            assert_eq!(dev.read(&lease), bytes(len, 1));
+            assert_eq!(report(&dev).rewrites, found.rewrites + 1);
         }
         drop(lease);
         settle(&mut dev.volume, &dev.control);

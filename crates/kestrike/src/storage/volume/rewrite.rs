@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use super::super::allocation::AllocationId;
 use super::super::device::{
-    AttachShape, Buffer, CommandToken, DeviceRange, Disk, Rejected, Terminal,
+    AttachShape, Buffer, CommandToken, DeviceRange, Disk, IO_UNIT, Rejected, Terminal,
 };
 use super::super::extent::ExtentLocator;
 use super::super::ledger::{EngineBudget, EngineBudgetExceeded};
@@ -224,8 +224,14 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             .then_some(1 + u32::from(two))
     }
 
-    pub(super) fn rewrite_admits(&self, object: AllocationId, parts: u32) -> Option<bool> {
+    pub(super) fn rewrite_admits(
+        &self,
+        asks: u32,
+        object: AllocationId,
+        parts: u32,
+    ) -> Option<bool> {
         let waits = (0..self.reads.high_water())
+            .filter(|slot| *slot != asks)
             .filter_map(|slot| self.reads.slot(slot))
             .any(|read| read.right == Some(object) && matches!(read.stage, Stage::Next));
         if waits || self.rewrites.names(object) {
@@ -239,6 +245,19 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 && self.rewrite_room(parts)
                 && listed(self.storage, object),
         )
+    }
+
+    pub(super) fn rewrite_takes_tail(&self, slot: u32) -> bool {
+        let Some((touches, record)) = self.touches.as_ref().zip(self.reads.slot(slot)) else {
+            return false;
+        };
+        let Some(id) = record.right.filter(|_| record.command.tail == Tail::Open) else {
+            return false;
+        };
+        let units = record.expected.len_units;
+        let ahead = units.saturating_sub(1).saturating_mul(IO_UNIT as u32);
+        touches.due_now((id.slot().0, units), self.session, true, ahead)
+            && self.rewrite_admits(slot, id, 1) == Some(true)
     }
 
     fn rewrite_room(&self, parts: u32) -> bool {

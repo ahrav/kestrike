@@ -468,7 +468,11 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     && let Some(parts) = self.rewrite_due(record)
                 {
                     two = parts == 2;
-                    verdict = Some(record.right.and_then(|id| self.rewrite_admits(id, parts)));
+                    verdict = Some(
+                        record
+                            .right
+                            .and_then(|id| self.rewrite_admits(slot, id, parts)),
+                    );
                 }
             }
             let Some((generation, record)) = self.reads.slot_mut(slot) else {
