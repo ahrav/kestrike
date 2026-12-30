@@ -110,7 +110,7 @@ fn configured(
         region: "sizing".to_owned(),
         host,
         store_request_deadline_us: periods.store_deadline_us(),
-        owners: vec![(host, attachment)],
+        hosts: vec![(host, attachment)],
     })
 }
 

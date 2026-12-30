@@ -170,7 +170,7 @@ fn configured(attachment: &str) -> Config {
         region: "us-east-1".to_owned(),
         host: OwnerHost::new(7).expect("a host number"),
         store_request_deadline_us: 4_000,
-        owners: vec![(
+        hosts: vec![(
             OwnerHost::new(7).expect("a host number"),
             InstanceId::new(attachment).expect("an instance ID"),
         )],
@@ -1056,7 +1056,7 @@ pub(crate) fn lab_host(
          listing_us=1000000\nstore_deadline_us=5000\nlisting_deadline_us=6000\n\
          volume_bytes=1073741824\nkeys_max=1024\nobject_bytes=253888\nattachment={INSTANCE}\n\
          table=kestrike-lab\nregion=us-east-1\nhost=7\nstore_request_deadline_us=4000\n\
-         owner.7={INSTANCE}\n",
+         host.7={INSTANCE}\n",
         state.display(),
         keys.display()
     );

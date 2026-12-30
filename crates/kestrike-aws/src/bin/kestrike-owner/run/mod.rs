@@ -96,7 +96,7 @@
 //!
 //! What this build leaves out: a link to a host agent (the statuses go to a supervisor's pipe alone, and the
 //! link's inbox takes no message), the standby's wait, and the retirement intake. The lookup of a peer's
-//! instance answers from the configuration's `owner.<n>` lines, and for a host with no such line it answers
+//! instance answers from the configuration's `host.<n>` lines, and for a host with no such line it answers
 //! none. The record files of the state directory are the supervisor's (the module `supervise`), which takes
 //! each open's line and each registrant line from this run's standard output, and reads this run's status
 //! against the table of `exits` (`exits::exited`).

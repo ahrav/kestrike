@@ -111,7 +111,7 @@ table=kestrike-lab
 region=us-east-1
 host=1
 store_request_deadline_us=4000
-owner.1=i-0123456789abcdef0
+host.1=i-0123456789abcdef0
 ";
 
 /// `text` with the line of `key` holding `value`, or without that line for no value.
@@ -412,45 +412,45 @@ fn rows() -> Vec<Row> {
             "10.0.0.13",
         ),
         row(
-            "an owner key with no number",
-            and("owner.first=i-0fedcba9876543210"),
+            "a host key with no number",
+            and("host.first=i-0fedcba9876543210"),
             ConfigError::Unknown(31),
             "first",
         ),
         row(
-            "an owner key whose number is no host's",
-            and("owner.0=i-0fedcba9876543210"),
+            "a host key whose number is no host's",
+            and("host.0=i-0fedcba9876543210"),
             ConfigError::Unknown(31),
             "0fedcba",
         ),
         row(
-            "a repeated owner",
-            and("owner.1=i-0fedcba9876543210"),
-            ConfigError::Repeated(Key::Owner(1)),
+            "a repeated host key",
+            and("host.1=i-0fedcba9876543210"),
+            ConfigError::Repeated(Key::Host(1)),
             "0fedcba",
         ),
         row(
-            "an owner outside its type",
-            and("owner.2=attach-2"),
-            ConfigError::Value(Key::Owner(2)),
+            "a host key's value outside its type",
+            and("host.2=attach-2"),
+            ConfigError::Value(Key::Host(2)),
             "attach-2",
         ),
         row(
-            "an own host with no owner line",
+            "an own host with no host line",
             with("host", "2"),
-            ConfigError::Missing(Key::Owner(2)),
+            ConfigError::Missing(Key::Host(2)),
             "",
         ),
         row(
-            "no owner line",
-            without("owner.1"),
-            ConfigError::Missing(Key::Owner(1)),
+            "no host line",
+            without("host.1"),
+            ConfigError::Missing(Key::Host(1)),
             "",
         ),
         row(
-            "an own host whose owner line names another instance than the attachment",
-            with("owner.1", "i-0fedcba9876543210"),
-            ConfigError::Own([Key::Owner(1), Key::Field("attachment")]),
+            "an own host whose host line names another instance than the attachment",
+            with("host.1", "i-0fedcba9876543210"),
+            ConfigError::Own([Key::Host(1), Key::Field("attachment")]),
             "0fedcba",
         ),
     ];
@@ -599,7 +599,7 @@ fn negative_control_a_loader_that_takes_an_unknown_field_fails_the_table() {
                         .strip_prefix("client.")
                         .is_some_and(|peer| peer.parse::<u32>().is_ok())
                     || key
-                        .strip_prefix("owner.")
+                        .strip_prefix("host.")
                         .is_some_and(|host| host.parse::<u64>().is_ok())
             })
         };
@@ -642,7 +642,7 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
         region: "us-east-1".to_owned(),
         host: Host::new(1).unwrap(),
         store_request_deadline_us: 4_000,
-        owners: vec![(
+        hosts: vec![(
             Host::new(1).unwrap(),
             InstanceId::new("i-0123456789abcdef0").unwrap(),
         )],
@@ -712,16 +712,12 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
     // no other host: here host 9 stands ahead of host 1 in the file, the own host is 9, and host 2 has no
     // line.
     let second = InstanceId::new("i-0fedcba9876543210").unwrap();
-    let paired =
-        without("owner.1") + "owner.+09=i-0fedcba9876543210\nowner.1=i-0123456789abcdef0\n";
+    let paired = without("host.1") + "host.+09=i-0fedcba9876543210\nhost.1=i-0123456789abcdef0\n";
     let paired = edited(&paired, "attachment", Some("i-0fedcba9876543210"));
     let paired = parse(&edited(&paired, "host", Some("9"))).unwrap();
     let (one, nine) = (Host::new(1).unwrap(), Host::new(9).unwrap());
     assert_eq!(paired.host, nine);
-    assert_eq!(
-        paired.owners,
-        [(one, expected_attachment()), (nine, second)]
-    );
+    assert_eq!(paired.hosts, [(one, expected_attachment()), (nine, second)]);
     assert_eq!(
         [1, 2, 9].map(|number| paired.instance(Host::new(number).unwrap())),
         [Some(expected_attachment()), None, Some(second)]
@@ -1318,7 +1314,7 @@ fn a_line_that_is_no_text_is_refused_by_its_key_or_its_line_behind_the_format_li
     assert_eq!(parse(cut), parse(VALID));
     assert_eq!(
         parse(&format!("{cut}\r")),
-        Err(ConfigError::Value(Key::Owner(1)))
+        Err(ConfigError::Value(Key::Host(1)))
     );
     // A path value takes the byte as its own: the file names another path than the one a line feed would end.
     let last = format!("{}keys=/etc/kestrike/owner-1.keys\r", without("keys"));

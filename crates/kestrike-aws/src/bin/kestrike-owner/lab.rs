@@ -41,7 +41,7 @@
 //!   that does not open each end it with nothing removed. Under the lock it runs the reset above and, behind
 //!   a reset that ran to its end, the seed (`lab_seed`), over the watermark log the reset recorded: the
 //!   volume's record with the plan's layout, and the record of shard 1 at its first generation with the
-//!   configuration's own host as the owner, that host's first attach bound to the instance its `owner.<n>`
+//!   configuration's own host as the owner, that host's first attach bound to the instance its `host.<n>`
 //!   line names. Its line states the entries removed and the seed's line. A table that already holds the
 //!   shard's record under the same owner, volume and pages is left as it is and the seed's line states that
 //!   record's version; one that holds it under another owner or volume refuses the seed, with the reset

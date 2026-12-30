@@ -126,7 +126,7 @@ pub(in crate::host) fn configured() -> Config {
         region: "us-east-1".to_owned(),
         host: crate::failover::records::Host::new(1).unwrap(),
         store_request_deadline_us: 4_000,
-        owners: vec![(
+        hosts: vec![(
             crate::failover::records::Host::new(1).unwrap(),
             InstanceId::new("i-0123456789abcdef0").unwrap(),
         )],
