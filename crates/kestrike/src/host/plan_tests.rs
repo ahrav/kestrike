@@ -12041,10 +12041,10 @@ fn on_threads<T: Send, R: Send, const N: usize>(
     })
 }
 
-/// The memory that the large cases of one test process share. A case of 240 MiB and more takes its part, so three of
-/// the lane's four test threads run cases below that beside one that holds the whole share: at most 720 MiB beside
-/// 3,300, under the lane's bound of 4,096 for the process.
-const SHARED_MIB: u32 = 3_300;
+/// The memory that the large cases of one test process share. When one test holds all of `SHARED_MIB`, the lane's other three
+/// threads can each run a case below 240 MiB, keeping their combined usage with the large test below the process limit of
+/// 4,096 MiB.
+const SHARED_MIB: u32 = 3_000;
 
 /// Waits until `mib` of [`SHARED_MIB`] stand free and takes them until the returned value drops. A case names its own
 /// peak, read alone in a process and rounded up, and binds the value ahead of all it builds. The drop then finds the
