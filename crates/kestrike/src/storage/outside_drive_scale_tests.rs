@@ -5,8 +5,9 @@ use crate::index::{IndexConfig, Key};
 use crate::storage::budget::WorkBudget;
 use crate::storage::config::StorageConfig;
 use crate::storage::lookup::LookupError;
+use crate::storage::os::{LinuxPlatform, Platform};
 use crate::storage::owner_fixture::{floor_marks, largest_charge, storage_from_configs};
-use crate::storage::publish_tests::{TRIES, index_config, storage_config};
+use crate::storage::publish_tests::{PAGE, TRIES, index_config, storage_config, storage_from};
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{MaintainReport, Maintained, VolumeWatermarks};
 
@@ -194,12 +195,12 @@ impl Stages {
     }
 }
 
-fn pool(
+fn configured(
     (keys, units, cap): (usize, usize, usize),
     budget: usize,
     marked: u32,
     allow: u64,
-) -> Storage<TestPlatform> {
+) -> StorageConfig {
     let slots = keys + 64;
     let record = if cap > 1_024 { 63 } else { 1 };
     let mut volume = crate::storage::test_volume(units * IO_UNIT, slots);
@@ -221,12 +222,87 @@ fn pool(
         min_free_slots: slots - keys,
         ..floor_marks(&config, marked, retired)
     });
-    let (limits, records) = ([slots], [FILLS]);
+    config
+}
+
+fn pool(
+    sizes: (usize, usize, usize),
+    budget: usize,
+    marked: u32,
+    allow: u64,
+) -> Storage<TestPlatform> {
+    let config = configured(sizes, budget, marked, allow);
+    let (limits, records) = ([sizes.0 + 64], [FILLS]);
     let index = IndexConfig {
         fills: &records,
         ..index_config(&limits, (1, 1), 2)
     };
     storage_from_configs(&config, &index)
+}
+
+fn pool_on<P: Platform>(sizes: (usize, usize, usize), budget: usize, platform: P) -> Storage<P> {
+    let config = configured(sizes, budget, 4, 0);
+    let (limits, records) = ([sizes.0 + 64], [FILLS]);
+    let index = IndexConfig {
+        fills: &records,
+        ..index_config(&limits, (1, 1), 2)
+    };
+    storage_from(&config, &index, platform)
+}
+
+fn started<P: Platform>(storage: Storage<P>, built: Instant, reports: u64) -> String {
+    let init_ns = built.elapsed().as_nanos() as u64;
+    let after = resident_bytes();
+    let domain = storage.domain_report().unwrap();
+    let mut clock = Clock::new();
+    for _ in 0..reports {
+        let at = Instant::now();
+        let read = storage.domain_report();
+        clock.add(at);
+        assert!(read.is_some(), "a live storage reports its domain");
+    }
+    let minimum = storage.maintain_minimum();
+    let at = Instant::now();
+    drop(storage);
+    let drop_ns = at.elapsed().as_nanos() as u64;
+    format!(
+        "init_ns={init_ns} drop_ns={drop_ns} minimum={minimum} members={} free_units={} \
+         free_slots={} after=[{after}] {}",
+        domain.members,
+        domain.free_units,
+        domain.free_slots,
+        clock.line("domain_report")
+    )
+}
+
+#[test]
+fn outside_a_start_s_tables_are_timed_at_a_count_of_keys() {
+    let Ok(scene) = std::env::var("OUTSIDE_START_TABLES") else {
+        return;
+    };
+    let mut parts = scene.split(',');
+    let mut number = || -> u64 {
+        let part = parts.next().expect("a number");
+        part.parse().expect("digits")
+    };
+    let (keys, budget_gib, native, reports) =
+        (number() as usize, number() as usize, number(), number());
+    let before = resident_bytes();
+    let built = Instant::now();
+    let line = if native == 1 {
+        let storage = pool_on((keys, keys, 1_024), budget_gib << 30, LinuxPlatform);
+        started(storage, built, reports)
+    } else {
+        let storage = pool_on(
+            (keys, keys, 1_024),
+            budget_gib << 30,
+            TestPlatform::heap(PAGE),
+        );
+        started(storage, built, reports)
+    };
+    println!(
+        "OUTSIDE_START keys={keys} budget_gib={budget_gib} native={native} before=[{before}] {line}"
+    );
 }
 
 fn key_of(index: u64) -> Key {
@@ -460,6 +536,14 @@ fn outside_each_call_of_a_full_volume_is_timed_at_a_count_of_residents() {
         }
     }
     let run_seconds = started.elapsed().as_secs_f64();
+    let mut reading = Clock::new();
+    for _ in 0..100_000 {
+        let at = Instant::now();
+        let read = storage.domain_report();
+        reading.add(at);
+        assert!(read.is_some(), "a live storage reports its domain");
+    }
+    println!("{} phase=full", reading.line("domain_report"));
     let (full, totals) = (storage.domain_report().unwrap(), storage.maintain_totals());
     println!(
         "OUTSIDE_SCALE keys={keys} budget_gib={budget_gib} seed={seed} asked={asked} \
