@@ -6,7 +6,7 @@ use std::path::Path;
 use super::super::tests::standing;
 use super::super::{BUDGET, INTERVALS, Plan, ROLL_LEAST_US, Refused, SUFFIX, coverage_ceiling};
 use super::{Sizing, configured, rest};
-use crate::bind::DeviceKind;
+use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::records::{Layout, UNIT_ENTRIES};
 use crate::failover::zone_loop::config::{
@@ -137,7 +137,7 @@ fn a_sizing_under_both_rates_counts_each_kind_over_the_region_that_a_start_on_th
         });
         let laid = starts.map(|layout| crate::failover::records::delta_blocks(&layout));
         assert_eq!(laid, regions, "{keys} keys");
-        let sizing = Sizing::stated(64 * GIB, keys, 1_024, 8 * ENGINE_BYTES, rates);
+        let sizing = Sizing::stated(64 * GIB, keys, 1_024, 8 * ENGINE_BYTES, rates, None);
         let sizing = sizing.expect("the sizing plans");
         assert_eq!(sizing.layout, starts[0], "{keys} keys");
         let filled = |kind: usize, share: u64, unit_ns: u64| {
@@ -155,6 +155,34 @@ fn a_sizing_under_both_rates_counts_each_kind_over_the_region_that_a_start_on_th
              and at 64 MiB a second"
         );
     }
+}
+
+#[test]
+fn a_sizing_of_a_kind_holds_the_figures_of_a_start_over_each_controller_of_that_kind() {
+    let sized = |kind: Option<&NvmeBinding>| {
+        let sizing = Sizing::stated(64 * GIB, 4_000_000, 1_024, GIB, (None, None), kind);
+        sizing.expect("the sizing plans")
+    };
+    let config = configured(64 * GIB, 4_000_000, 1_024, GIB).unwrap();
+    let recovery = CpuSet::from_cpus(&[1, 2, 3, 4, 5, 6]).unwrap();
+    let mut starts = 0;
+    for row in crate::bind::IDENTITIES {
+        let kind = NvmeBinding::of_kind(row.kind.name()).expect("the kind's word");
+        if row.kind == DeviceKind::Ebs {
+            assert_eq!(sized(Some(&kind)), sized(None));
+            continue;
+        }
+        let mapped = NvmeBinding {
+            pci: row.identity.pci,
+            ..crate::host::recover_reach_tests::mapped(row.kind)
+        };
+        let start = Plan::starting(&config, recovery, Some(&mapped));
+        let start = Sizing::planned(&config, start.expect("the start plans"));
+        assert_eq!(sized(Some(&kind)), start.unwrap(), "{row:?}");
+        starts += 1;
+    }
+    assert_eq!(starts, 3, "one controller of `nvme` and two of `hdd`");
+    assert_eq!(NvmeBinding::of_kind("ssd"), None);
 }
 
 #[test]
@@ -330,16 +358,23 @@ fn step_eight_of_the_activation_runbook_states_the_least_page_for_each_entry_a_k
 #[test]
 fn step_nine_of_the_activation_runbook_states_the_sum_of_an_owner_whose_file_states_its_rates() {
     let step = flat(&document("../../docs/runbooks/failover/RB-activation.md"));
-    let sum = |rates| {
-        let sizing = Sizing::stated(64 * GIB, 4_000_000, 1_024, GIB, rates);
+    let nvme = NvmeBinding::of_kind("nvme");
+    let sum = |rates, kind| {
+        let sizing = Sizing::stated(64 * GIB, 4_000_000, 1_024, GIB, rates, kind);
         grouped(sizing.expect("the sizing plans").budgets / 1_000_000)
     };
     let sentence = format!(
         "So 4,000,000 keys of 1,024 bytes on 64 GiB under an `engine_bytes` of {} sum to about {} MB at 64,000 \
          stated operations and 4,000,000,000 stated bytes a second, and to about {} MB with no rate stated.",
         grouped(GIB),
-        sum(RATES),
-        sum((None, None))
+        sum(RATES, None),
+        sum((None, None), None)
+    );
+    assert!(step.contains(&sentence), "step 9 states: {sentence}");
+    let sentence = format!(
+        "For an owner on `nvme` or `hdd` give `--kind` with that word: the command plans `ebs` without it, and the \
+         same keys on `nvme` sum to about {} MB.",
+        sum((None, None), nvme.as_ref())
     );
     assert!(step.contains(&sentence), "step 9 states: {sentence}");
 }
@@ -507,7 +542,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         most_keys(64 * GIB, 20_000)
     ));
     let region = |rates| {
-        let sizing = Sizing::stated(64 * GIB, 600_000, 1_024, ENGINE_BYTES, rates);
+        let sizing = Sizing::stated(64 * GIB, 600_000, 1_024, ENGINE_BYTES, rates, None);
         sizing.expect("the sizing plans").delta_blocks
     };
     let stated = (Some(256_000), Some(4_000_000_000));
@@ -591,7 +626,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let refused = standing_within(128 * GIB, many, 1024, ENGINE_BYTES).unwrap_err();
     assert_eq!(refused.keys, ENGINE);
     let large = |rates| {
-        let sizing = Sizing::stated(128 * GIB, many, 1024, raised, rates);
+        let sizing = Sizing::stated(128 * GIB, many, 1024, raised, rates, None);
         sizing.expect("the larger owner plans")
     };
     let (large, bare) = (large(RATES), large((None, None)));
@@ -3684,7 +3719,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(max * role),
         max * (example_backing / huge)
     ));
-    let rated = Sizing::stated(64 * GIB, example_keys, 20_000, ENGINE_BYTES, RATES);
+    let rated = Sizing::stated(64 * GIB, example_keys, 20_000, ENGINE_BYTES, RATES, None);
     page.states(&format!(
         "Where the owners' files state 64,000 operations and 4,000,000,000 bytes a second, the {max} roles take \
          about {} MB of memory",
@@ -3858,8 +3893,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         local(4_097, hdd, false).layout(),
         local(4_097, hdd, true).layout()
     );
-    let line = |keys: u64| {
-        let sizing = Sizing::of(64 * GIB, keys, 1_024, 4 * GIB).expect("the sizing plans");
+    let line = |keys: u64, kind: DeviceKind| {
+        let entry = NvmeBinding::of_kind(kind.name());
+        let sizing = Sizing::stated(64 * GIB, keys, 1_024, 4 * GIB, (None, None), entry.as_ref());
+        let sizing = sizing.expect("the sizing plans");
         (sizing.layout, sizing.delta_blocks)
     };
     for (keys, printed, [on_nvme, on_hdd]) in [
@@ -3874,35 +3911,25 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (1_437_356, 16_387, [262_147, 65_539]),
         (1_566_915, 65_539, [262_147, 65_539]),
     ] {
-        let (layout, delta_blocks) = line(keys);
-        assert_eq!(delta_blocks, printed, "{keys} keys");
-        for (kind, region) in [(nvme, on_nvme), (hdd, on_hdd)] {
-            let units = layout.units - delta_blocks + region;
+        for (kind, region) in [(DeviceKind::Ebs, printed), (nvme, on_nvme), (hdd, on_hdd)] {
             let started = mapped_plan(&configured(64 * GIB, keys, 1_024, 4 * GIB).unwrap(), kind);
             assert_eq!(
-                started.layout(),
-                Layout { units, ..layout },
+                line(keys, kind),
+                (started.layout(), region),
                 "{keys} keys on {kind}"
             );
         }
     }
-    let (layout, _) = line(million);
     assert_eq!(
-        (layout.units, local(million, nvme, false).layout().units),
-        (114_652, 163_804)
+        [DeviceKind::Ebs, nvme, hdd].map(|kind| line(million, kind).0.units),
+        [114_652, 163_804, 163_804]
     );
-    for sentence in [
-        "the line's `units` less its `delta_blocks`, and in their place 65,539 blocks from 16,384 keys on, and under \
-         that count four a key, at least 256, and three more. On `nvme` they are 262,147 on a volume of 64 GiB or \
-         larger from 1,437,356 keys on.",
-        "For 1,000,000 keys of 1,024 bytes on 64 GiB the line gives 114,652 units with 16,387 delta blocks, and the \
-         start of such an owner plans 163,804.",
-    ] {
-        assert!(
-            guide.contains(sentence),
-            "the reconciler's guide states: {sentence}"
-        );
-    }
+    let sentence = "For 1,000,000 keys of 1,024 bytes on 64 GiB the line gives 114,652 units with 16,387 delta \
+        blocks for `ebs` and 163,804 with 65,539 for the two others.";
+    assert!(
+        guide.contains(sentence),
+        "the reconciler's guide states: {sentence}"
+    );
     page.states(
         "A new volume lays out four delta blocks a key, at least 256, up to 16,384, 65,536 or 262,144 blocks: 16,387, \
          65,539 or 262,147 with the three by which the root's unit rounds its prefix up. On the kinds `nvme` and \

@@ -2750,17 +2750,13 @@ A shard's `layout` is the layout of the shard's volumes: the `units`,
 `kestrike-inspect plan` prints on its line `layout` for the owner's
 `volume_bytes`, `keys_max` and `object_bytes`, under the owner's
 `engine_bytes` where its file states one and under its volume's two rates
-where its file states them. That line is of an `ebs` volume. For an owner of
-kind `nvme` or `hdd` take `slots`, `slot_units` and `entries` from it, and
-work out `units`, which hold the delta region of that kind
-([The delta region of a volume](../sizing.md#the-delta-region-of-a-volume)):
-the line's `units` less its `delta_blocks`, and in their place 65,539 blocks
-from 16,384 keys on, and under that count four a key, at least 256, and three
-more. On `nvme` they are 262,147 on a volume of 64 GiB or larger from
-1,437,356 keys on. For
-1,000,000 keys of 1,024 bytes on 64 GiB the line gives 114,652 units with
-16,387 delta blocks, and the start of such an owner plans 163,804. A volume
-record made from the line's own `units` starts as well, on the line's region,
+where its file states them. For an owner of kind `nvme` or `hdd` give
+`--kind` with that word: the line is of an `ebs` volume without it, and
+`units` hold the delta region of the kind
+([The delta region of a volume](../sizing.md#the-delta-region-of-a-volume)).
+For 1,000,000 keys of 1,024 bytes on 64 GiB the line gives 114,652 units with
+16,387 delta blocks for `ebs` and 163,804 with 65,539 for the two others. A volume
+record of such an owner made from the `ebs` line starts as well, on that line's region,
 and its start can print no line of it. In two runs of another session an owner
 of 10,004,096 keys under 1,000 changes a second published each 11.62 s on
 16,387 delta blocks and each 53.29 s on 65,539. For a volume whose record

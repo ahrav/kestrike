@@ -112,11 +112,13 @@ volume of each kind carries over a full table of these keys, by the unit
 commands of its passes alone. For a sizing that the plan refuses it prints the plan's refusal and
 exits 1. It holds every other key of an owner's configuration at the values
 of an owner of one client, so its exit status 0 judges the three values
-alone. Its plan is of a volume of kind `ebs`, with no mapped device. An
-owner's start plans on the kind that its host's mappings file records
+alone. Without `--kind` its plan is of a volume of kind `ebs`, with no mapped
+device. An owner's start plans on the kind that its host's mappings file records
 (`Plan::of` in `crates/kestrike/src/host/plan.rs`), whose command table and
-queue pairs are that kind's, so for an owner of kind `nvme` or `hdd` the
-command prints the figures of `ebs`. The kind is its operator's statement of
+queue pairs are that kind's, so for an owner of kind `nvme` or `hdd` give
+`--kind` with that word: the command then prints the figures of a start on
+that kind, and refuses the volume's two rates, which such a start refuses as
+well. The kind is its operator's statement of
 the device, and an owner reads no volume type: `ebs` states an `io2` volume
 with Multi-Attach, `nvme` an instance drive, and `hdd` the instance's own
 rotating disk or, of the provider's volume types, an `st1` volume alone. A
