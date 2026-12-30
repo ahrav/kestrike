@@ -62,7 +62,7 @@ use super::super::cell::state;
 use super::clock::{self, Provider, Source};
 use super::endings;
 use super::ops::{Memory, Wire};
-use super::pass::Loaded;
+use super::pass::{Loaded, Named};
 use super::relay::Relayed;
 use super::sizing::{self, INTERVALS, Pattern, Sized, Wide};
 use super::successor::{Stated, Taking};
@@ -852,7 +852,7 @@ impl Scope<'_> {
 
     /// Writes the record of the checkpoint that the start's warm load was given, ahead of the open record: an
     /// accepted open stands beside it. An entry that stands at its name stays, and no open is accepted beside it.
-    fn loaded(&self, open: Opened, checkpoint: Option<NamedCheckpoint>) -> Result<(), String> {
+    fn loaded(&self, open: Opened, checkpoint: Option<Named>) -> Result<(), String> {
         if open == Opened::Warm && checkpoint.is_none() {
             return Err("loaded record: a warm open names no checkpoint".to_owned());
         }
@@ -1284,13 +1284,7 @@ type Accepted = (Opened, bool, (u64, u64));
 
 /// What the serving turn that read the tenure's first Publish hands the writer: its reading of the turn clock, the
 /// accepted open, the successor's line, the clock's members and the checkpoint that the warm load was given.
-type Submitted = (
-    u64,
-    Accepted,
-    Option<String>,
-    clock::Stated,
-    Option<NamedCheckpoint>,
-);
+type Submitted = (u64, Accepted, Option<String>, clock::Stated, Option<Named>);
 
 /// What a start's record states of its tenure's first Publish: a cause word and the turn that read it committed.
 /// The word classes the start by `named`, whether its store named a checkpoint as the start began, and observes
@@ -2480,7 +2474,8 @@ where
                                 let of = (open, fresh, session);
                                 let loaded =
                                     (open == Opened::Warm).then(|| duties.loaded_from(owner));
-                                let accepted = (now, of, line, stated, loaded.flatten());
+                                let loaded = loaded.flatten().map(Named::from);
+                                let accepted = (now, of, line, stated, loaded);
                                 *write = match submit.send(accepted) {
                                     Ok(()) => Write::Running,
                                     Err(_) => Write::Done(Err("open record writer".to_owned())),

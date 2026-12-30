@@ -41,21 +41,16 @@ fn given(vars: &[(&str, &str)]) -> Result<Given, String> {
 
 #[test]
 fn an_instant_is_one_of_eight_words_an_empty_word_is_none_and_another_word_is_refused() {
+    let pass = Instant::Pass;
     let words = [
         ("payload-write-outstanding", Instant::PayloadWrite),
         ("suffix-write-outstanding", Instant::SuffixWrite),
         ("streaming", Instant::Streaming),
-        ("walk-done", Instant::Pass(PassStage::WalkDone)),
-        ("unit-written", Instant::Pass(PassStage::UnitWritten)),
-        ("units-verified", Instant::Pass(PassStage::UnitsVerified)),
-        (
-            "publish-submitted",
-            Instant::Pass(PassStage::PublishSubmitted),
-        ),
-        (
-            "publish-committed",
-            Instant::Pass(PassStage::PublishCommitted),
-        ),
+        ("walk-done", pass(PassStage::WalkDone)),
+        ("unit-written", pass(PassStage::UnitWritten)),
+        ("units-verified", pass(PassStage::UnitsVerified)),
+        ("publish-submitted", pass(PassStage::PublishSubmitted)),
+        ("publish-committed", pass(PassStage::PublishCommitted)),
     ];
     for (word, instant) in words {
         assert_eq!(Instant::parse(word), Some(instant));
@@ -164,20 +159,22 @@ fn an_ordered_pass_that_ends_short_of_its_instant_is_the_last_of_its_tenure() {
     let idle = Some(Point::Idle);
     let empty = named_first().map(|named| NamedCheckpoint { units: 0, ..named });
     assert!(!hook(idle, None), "no checkpoint of the tenure is named");
-    assert!(
-        !hook(idle, empty),
-        "no Publish names a checkpoint of no unit"
-    );
+    assert!(!hook(idle, empty), "no Publish names no unit");
     assert!(!pass.ordered(Order::Start, 1), "the order stands");
     assert!(!hook(None, named_first()), "a pass that runs goes on");
     assert!(hook(idle, named_first()), "no pass starts without an order");
     assert!(pass.ordered(Order::Start, 1));
+    pass.answered(false);
+    assert!(hook(idle, named_first()), "an order whose answer failed");
+    assert!(pass.ordered(Order::Start, 2));
+    pass.answered(true);
     assert!(!hook(idle, named_first()), "the order lets a pass start");
     assert!(!hook(idle, named_first()), "no pass started yet");
     assert!(!hook(Some(Point::WalkDone), named_first()));
     assert!(!hook(None, None));
     assert!(hook(idle, named_first()), "the pass ended abandoned");
-    assert!(pass.ordered(Order::Start, 2));
+    assert!(pass.ordered(Order::Start, 3));
+    pass.answered(true);
     assert!(hook(idle, named_first()), "a tenure takes one order");
     assert_eq!(pass.unrecorded(), None);
     Pass::uproot();
@@ -192,6 +189,7 @@ fn a_lane_at_its_instant_unwinds_at_an_earlier_end_and_at_the_drop_of_the_pass_i
         let (hook, lane) = (PASS_HOOK.get().unwrap(), LANE_HOOK.get().unwrap());
         assert!(hook(Some(Point::Idle), named_first()));
         assert!(pass.ordered(Order::Start, 1));
+        pass.answered(true);
         assert!(!hook(None, named_first()), "the ordered pass runs");
         if ended_ahead {
             pass.end();
@@ -213,16 +211,11 @@ fn a_lane_at_its_instant_unwinds_at_an_earlier_end_and_at_the_drop_of_the_pass_i
     }
 }
 
-/// The watch of an armed tenure, turned by the case, with the seam's hook asked for the pass at `walk-done`.
+/// The watch of an armed tenure, turned by the case, with the seam's hook asked for the pass at `walk-done`. The
+/// word names what comes across the owner's answers.
 #[test]
 fn a_release_ends_a_recorded_hold_once_behind_its_published_answer_and_on_no_ending_turn() {
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    enum Fails {
-        Never,
-        AheadOfTheHold,
-        AtTheRelease,
-    }
-    for fails in [Fails::Never, Fails::AheadOfTheHold, Fails::AtTheRelease] {
+    for across in ["nothing", "an earlier failure", "a failure", "a stop"] {
         let setup = owner_setup();
         let (dir, base) = (setup.state.clone(), based(&setup.state));
         let storage = crate::storage::owner_fixture::storage(8);
@@ -232,15 +225,21 @@ fn a_release_ends_a_recorded_hold_once_behind_its_published_answer_and_on_no_end
         let _watching = watching(Watch::of(&dir, &base, (1, KEYS), instant, park).unwrap());
         let hook = PASS_HOOK.get().unwrap();
         let (now, failing, ending) = (Cell::new(0), Cell::new(false), Cell::new(false));
-        let publish = |name: &str, bytes: &[u8]| match failing.get() {
-            true => Err(std::io::Error::other("planted")),
-            false => super::super::cell::state::publish(&dir, name, bytes),
+        let (stops, stopping) = (Cell::new(false), Cell::new(false));
+        let stopped = || stopping.get();
+        let publish = |name: &str, bytes: &[u8]| {
+            stopping.set(stops.get());
+            match failing.get() {
+                true => Err(std::io::Error::other("planted")),
+                false => super::super::cell::state::publish(&dir, name, bytes),
+            }
         };
         let look = || {
             now.set(now.get() + ASK_PERIOD_US);
             turned(|| Turn {
                 now_us: now.get(),
                 ending: ending.get(),
+                stopped: &stopped,
                 dir: &dir,
                 publish: &publish,
                 ..still(&storage, Counts::default(), 0)
@@ -253,7 +252,7 @@ fn a_release_ends_a_recorded_hold_once_behind_its_published_answer_and_on_no_end
         let start = order(Order::Start);
         assert_eq!(look().ask, Some(start));
         assert!(!hook(Some(Point::Idle), named_first()));
-        if fails == Fails::AheadOfTheHold {
+        if across == "an earlier failure" {
             failing.set(true);
             order(Order::Release);
             look();
@@ -266,11 +265,7 @@ fn a_release_ends_a_recorded_hold_once_behind_its_published_answer_and_on_no_end
         }
         assert!(held());
         ending.set(true);
-        assert_eq!(
-            look().ask,
-            Some(start),
-            "no hold's record on an ending turn"
-        );
+        assert_eq!(look().ask, Some(start), "no record of a hold");
         ending.set(false);
         let early = order(Order::Release);
         assert_eq!(look().ask, None, "the hold's record");
@@ -278,23 +273,20 @@ fn a_release_ends_a_recorded_hold_once_behind_its_published_answer_and_on_no_end
         assert!(held(), "a release given ahead of the hold's record");
         let release = order(Order::Release);
         ending.set(true);
-        assert_eq!(
-            look().ask,
-            Some(early),
-            "no order is taken on an ending turn"
-        );
+        assert_eq!(look().ask, Some(early), "no order is taken");
         assert!(held());
         ending.set(false);
-        failing.set(fails == Fails::AtTheRelease);
+        failing.set(across == "a failure");
+        stops.set(across == "a stop");
         let record = look();
         failing.set(false);
         look();
-        let expected = match fails {
-            Fails::AtTheRelease => (Some(early), Some(PassStage::WalkDone), true),
-            _ => (Some(release), None, false),
+        let expected = match across {
+            "a failure" => (Some(early), Some(PassStage::WalkDone), true),
+            _ => (Some(release), None, across == "a stop"),
         };
         let stage = record.pass.expect("an armed tenure's record").stage;
-        assert_eq!((record.ask, stage, held()), expected, "{fails:?}");
+        assert_eq!((record.ask, stage, held()), expected, "{across}");
     }
 }
 
@@ -2196,11 +2188,7 @@ fn a_removal_is_persisted_from_the_prefix_that_covers_the_journal_as_the_owner_t
         log.append(1, &Change::Insert(wide(1, 1, 1))).unwrap();
         (opened, log.head())
     });
-    assert_eq!(
-        logged.ok(),
-        Some((true, 1)),
-        "a sealed block and an open one"
-    );
+    assert_eq!(logged.ok(), Some((true, 1)), "one block is sealed");
     let (fills, removes) = (Some(Op::Fill), Some(Op::Invalidate));
     let stated = |persisted: [bool; 3]| {
         persisted.map(|persisted| {
@@ -2216,22 +2204,8 @@ fn a_removal_is_persisted_from_the_prefix_that_covers_the_journal_as_the_owner_t
         vec![
             (fills, 0, 0, false, [None; 3], "a fill removes nothing"),
             (removes, 1, 1, false, [None; 3], "another one is held"),
-            (
-                removes,
-                1,
-                2,
-                true,
-                taken,
-                "the open block stands past the head",
-            ),
-            (
-                None,
-                1,
-                2,
-                false,
-                taken,
-                "the wire's flight ended unanswered",
-            ),
+            (removes, 1, 2, true, taken, "its block is open"),
+            (None, 1, 2, false, taken, "its flight ended unanswered"),
             (fills, 1, 2, false, taken, "another act flies"),
             (None, 2, 2, false, taken, "that act's acknowledgment"),
             (removes, 2, 2, false, taken, "the act is sent again"),
@@ -2239,25 +2213,11 @@ fn a_removal_is_persisted_from_the_prefix_that_covers_the_journal_as_the_owner_t
         ],
         vec![
             (removes, 0, 0, false, [None; 3], "the act is sent"),
-            (
-                None,
-                0,
-                1,
-                true,
-                taken,
-                "taken on the turn its flight ended",
-            ),
+            (None, 0, 1, true, taken, "taken as its flight ended"),
         ],
         vec![
             (removes, 0, 0, false, [None; 3], "the act is sent"),
-            (
-                None,
-                0,
-                0,
-                false,
-                [None; 3],
-                "its flight ended ahead of the take",
-            ),
+            (None, 0, 0, false, [None; 3], "its flight ends untaken"),
             (None, 0, 1, true, taken, "a frame of it is taken later"),
         ],
         vec![

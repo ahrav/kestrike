@@ -269,9 +269,12 @@ struct Sent {
 
 /// The last invalidation that the owner took, until an acknowledgment ends a flight of it. The pattern's sender
 /// sends no act behind one with no acknowledgment, so one stands. `end` is the journal's end at the first reading
-/// from the take on, and `Some(None)` where the record number had not risen: the take appended nothing. Where it
+/// from the take on, and `Some(None)` where the record number is not known to have risen: the take appended nothing,
+/// or no reading ahead of it succeeded. Where it
 /// rose, the owner appended the removal's record in the call that took the INVALIDATE, so the record lies below that
-/// end. A gated pool holds each key of its pattern, so no eviction's record raises the number in the take's place.
+/// end. An append for another cause on the take's turn would read as the removal's. The pattern makes none: no
+/// object of it expires inside a cycle, a gated pool holds each of its keys, and the sender sends nothing behind an
+/// unanswered act. A wrong `true` would fail a cycle over a hit that is right, and would hide no wrong one.
 struct Taken {
     act: (u64, u64),
     seq: Option<u64>,
@@ -290,8 +293,8 @@ pub(super) struct Pass {
     /// The number of the ask that stood as the hold's record was written. An order up to it was given ahead of the
     /// hold that the record shows.
     overtaken: u64,
-    /// The owner took a release, whose answer is not published yet.
-    releasing: bool,
+    /// The order that the owner took and whose answer is not published yet.
+    order: Option<Order>,
 }
 
 impl Drop for Pass {
@@ -315,7 +318,7 @@ impl Pass {
             acked: 0,
             recorded: None,
             overtaken: 0,
-            releasing: false,
+            order: None,
         }
     }
 
@@ -355,29 +358,33 @@ impl Pass {
 
     /// Takes the order of ask `number` and returns `true`, or `false` for a start ahead of the tenure's first named
     /// checkpoint, which stands for a later turn. A start behind another one changes nothing, and neither does a
-    /// release with no published record of the hold or one that was given ahead of that record. A release that it
-    /// takes ends the hold in [`Pass::answered`].
+    /// release with no published record of the hold or one that was given ahead of that record. An order that it
+    /// takes has its effect in [`Pass::answered`].
     pub(super) fn ordered(&mut self, order: Order, number: u64) -> bool {
-        let mut standing = self.gate.standing();
-        match (order, standing.step) {
+        let released = self.recorded == Some(true) && number > self.overtaken;
+        self.order = match (order, self.gate.standing().step) {
             (Order::Start, Step::First) => return false,
-            (Order::Start, Step::Waiting) => {
-                (standing.step, standing.ahead) = (Step::Ordered, standing.named);
-            }
-            (Order::Release, Step::Held) => {
-                self.releasing = self.recorded == Some(true) && number > self.overtaken;
-            }
-            _ => {}
-        }
+            (Order::Start, Step::Waiting) => Some(order),
+            (Order::Release, Step::Held) => released.then_some(order),
+            _ => None,
+        };
         true
     }
 
-    /// Ends the hold behind the `published` answer to the release that the owner took, so no record of the hold
-    /// stands beside a pass that moved on. Behind an answer that failed the hold stands to the tenure's end.
+    /// Gives the order that the owner took its effect behind its `published` answer, so no record of the hold, or
+    /// of the pass ahead of its start, stands beside a pass that moved on. Behind an answer that failed no pass
+    /// starts, and a hold stands to the tenure's end.
     pub(super) fn answered(&mut self, published: bool) {
-        if std::mem::take(&mut self.releasing) && published {
-            self.gate.standing().step = Step::Over;
-            self.gate.moved.notify_all();
+        let mut standing = self.gate.standing();
+        match self.order.take().filter(|_| published) {
+            Some(Order::Start) => {
+                (standing.step, standing.ahead) = (Step::Ordered, standing.named);
+            }
+            Some(Order::Release) => {
+                standing.step = Step::Over;
+                self.gate.moved.notify_all();
+            }
+            None => {}
         }
     }
 
@@ -446,9 +453,10 @@ impl Pass {
             persisted: taken.end.flatten().is_some_and(|end| end <= persisted),
         });
         let on_lane = standing.step == Step::Held && self.gate.armed.on_lane() && moved.is_none();
-        let point = standing.point.filter(|_| !self.releasing);
+        let releases = self.order == Some(Order::Release);
+        let point = standing.point.filter(|_| !releases);
         Passing {
-            stage: match on_lane && !self.releasing {
+            stage: match on_lane && !releases {
                 true => Some(self.gate.armed),
                 false => point.map(Stage::of),
             },
@@ -493,14 +501,14 @@ impl Loaded {
     /// The record's name and its text for start `ordinal` of `(run, cycle)`.
     pub(super) fn of(
         (run, cycle, ordinal): (&str, u64, u64),
-        checkpoint: Option<NamedCheckpoint>,
+        checkpoint: Option<Named>,
     ) -> (String, String) {
         let record = Self {
             form: FORM,
             run: run.to_owned(),
             cycle,
             ordinal,
-            checkpoint: checkpoint.map(Named::from),
+            checkpoint,
         };
         (record_name(Self::KIND, ordinal), line(&record))
     }

@@ -1623,9 +1623,10 @@ which the open record waits for. From then on no pass starts until an ask orders
 `cell-ask.<ordinal>`, and its member `order` is `start` or `release`; an ask for the record alone holds no such
 member. The owner takes one `start` a tenure, and one pass runs under it. The duties start no pass while the
 journal holds nothing behind the current checkpoint, so an order stands until a fill or an invalidation landed.
-`release` ends the hold: the pass goes on to its end. It goes behind the hold's record, and one that was given
-ahead of that record is answered and changes nothing. The owner publishes its answer first, which states no
-stage, and ends the hold behind it: where that answer fails, the hold stands to the tenure's end. An owner that
+`release` ends the hold: the pass goes on to its end. It goes behind the hold's record, and one that stood as
+the owner began that record is answered and changes nothing. An order has its effect behind the owner's
+published answer, and the answer to a release states no stage: where the answer fails, no pass starts and a hold
+stands to the tenure's end. An owner that
 is ending takes no order and leaves it unanswered. Behind the ordered pass's end, published or abandoned, no
 later pass starts. No case of this guide sends an order.
 
@@ -1653,12 +1654,12 @@ the owner's record counts every acknowledged act as owed, as it does with no ins
 `KESTRIKE_CELL_LEAVE=mutation` it sends the acts ahead of the fill of the last key, and leaves that fill and
 every act behind it unsent; its line `FILLED` counts the acts it sent. An unset or empty variable has it send
 the whole pattern, and another word exits 2, as `mutation` does beside `streaming`. No other case reads the
-variable. The pattern that a `fill`
-sends is one round, also where the ledger holds a former round's rows, so the leave word counts in that round.
+variable. The pattern that a `fill` sends is one round, also where the ledger holds a former round's rows, so the
+leave word counts in that round.
 
-**The check.** `gated::crash::check` gives no result for a cycle with an interrupted start that was armed at one
-of these words, the last one or an earlier one, unless `check:1` or `check:2` stands ahead of that rule. The
-other rules of that check read a parked owner.
+**The check.** `gated::crash::check` gives no result for a start that stands behind an interruption where one of
+the interrupted starts was armed at one of these words, the last one or an earlier one, unless `check:1` or
+`check:2` stands ahead of that rule. The other rules of that check read a parked owner.
 
 **The loaded checkpoint.** Ahead of each accepted open, armed or not, a gated owner writes
 `cell-loaded.<ordinal>`: the form, the run, the cycle, the ordinal and `checkpoint`, the checkpoint that the
@@ -1873,7 +1874,8 @@ On kind `ebs`, `prepare` lays the one record `authority` and reads no zone.
 One cycle is `wipe`, `prepare`, `start`, `fill`, `kill`, the host's restart where `kill` printed `CUSTODY`,
 `start`, `reuse`, `check` and `stop`. The crash's word is one of the three instants of
 `KESTRIKE_CELL_INSTANT` that `fill` relays or a point of `KESTRIKE_CELL_POINT`, set as "The crash exercise's cases" and "The
-point of a crash exercise's kill" state. A word of a state of the write path exits 2 at `start` and at
+point of a crash exercise's kill" state; `start` takes the five of "The instants of a capture pass" too, whose
+cycle has no result. A word of a state of the write path exits 2 at `start` and at
 `owner`: those states are read on the network disk alone.
 
 **A start behind a stop.** `stop` gives the disk back to the kernel's driver, which makes the disk's block

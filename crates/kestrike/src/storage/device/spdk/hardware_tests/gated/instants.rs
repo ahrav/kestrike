@@ -483,7 +483,7 @@ fn hooked(at: &'static std::thread::LocalKey<RefCell<Option<Listed>>>, reader: &
 /// open record and that is later than the start it would answer, or where it would answer none. An entry beside
 /// an open record of its start, and one of a start below the start the lookup answers, refuse nothing. A start
 /// that left no open record and no endings record is passed over, whatever other record of its owner stands: a
-/// tenure, took or end record is what an owner leaves that ended ahead of an accepted open.
+/// tenure, took, loaded or end record is what an owner leaves that ended ahead of an accepted open.
 ///
 /// The lookup lists the endings records first and the open records second, and runs the thread's [`BETWEEN`]
 /// hook between the two listings. A `start` reads the lookup under no lock that holds an owner off, and an owner
@@ -1337,8 +1337,9 @@ impl Watch {
     /// `asked` looks for an ask at most once in `ASK_PERIOD_US` and answers one whose number is above the last
     /// it answered. Where the try of the capture mutex fails, the ask stands for the next look. An answer is
     /// written and synced on the owner's thread, inside the turn, so a tenure that is asked pays one publication
-    /// of its record a look. The owner takes an ask's order for the pass ahead of its answer, once, whether or not
-    /// the answer is published, and a release ends the hold behind its published answer alone. Where the pass cannot
+    /// of its record a look. The owner takes an ask's order for the pass once, whether or not its answer is
+    /// published, and the order has its effect behind its published answer alone, where the tenure is not ending by
+    /// then. Where the pass cannot
     /// take the order yet, or the turn saw the tenure ending, the ask stands with no answer; a tenure armed at no
     /// instant of the pass answers and orders nothing.
     pub(super) fn asked(&mut self, turn: &Turn<'_>) {
@@ -1364,7 +1365,7 @@ impl Watch {
         let published = self.published(turn, Cause::Asked(ask.ask), journal);
         self.answered = ask.ask;
         if let Some(pass) = &mut self.pass {
-            pass.answered(published);
+            pass.answered(published && !(turn.stopped)());
         }
     }
 

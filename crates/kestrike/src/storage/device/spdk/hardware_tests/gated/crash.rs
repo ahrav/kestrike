@@ -2765,8 +2765,18 @@ fn judged(
         }
         _ => 0,
     };
+    // A record that states a pass shows an armed start, also where its armed record is gone.
+    let armed = Armed::read(dir, base, last).and_then(|armed| {
+        let passed = Record::read(dir, base, last).ok().flatten();
+        match armed.is_none() && passed.is_some_and(|record| record.pass.is_some()) {
+            true => Err(format!(
+                "start {last} states a pass and holds no armed record"
+            )),
+            false => Ok(armed),
+        }
+    });
     let history = match interruptions {
-        Ok(interrupted) if interrupted.is_empty() => match (Armed::read(dir, base, last), &met) {
+        Ok(interrupted) if interrupted.is_empty() => match (armed, &met) {
             (Ok(None), Ok(Carried::Misses(_))) if carried == 0 => return Ok(None),
             (Ok(None), Ok(Carried::Hit)) => Err(format!(
                 "start {last} stands behind no interrupted start, and the reuse record of a recovery of \

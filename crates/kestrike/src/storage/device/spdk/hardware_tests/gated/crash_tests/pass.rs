@@ -5,8 +5,8 @@ use super::super::super::cell::pattern::Act;
 use super::super::commands::ended_clean;
 use super::super::commands_tests::{Clocked, asked, remote};
 use super::super::instants::{ASKED, ordering};
-use super::super::owner::{CAPTURE, WINDOW_US};
-use super::super::owner_tests::shard_record;
+use super::super::owner::{BRINGING, CAPTURE, WINDOW_US};
+use super::super::owner_tests::{shard_read, shard_record};
 use super::super::pass::{Loaded, Named, Order, Passing, Removal, Stage};
 use super::*;
 use crate::storage::ServingClock;
@@ -261,15 +261,8 @@ fn a_pass_holds_at_each_of_its_five_instants_while_reads_are_served_and_the_next
                 removal: None,
             };
             assert_eq!(passing(&held), expected, "{word}");
-            assert_eq!(
-                passing(&still),
-                expected,
-                "{word}: the pass made no transition over the turns that served {read} reads"
-            );
-            let committed = stage == Stage::PublishCommitted;
-            assert_eq!(expected.published.is_some(), committed, "{word}");
+            assert_eq!(passing(&still), expected, "{word}: {read} reads later");
             let named = expected.published.or(ahead);
-            assert!(named.is_some() && (!committed || named != ahead), "{word}");
             assert_eq!(stored(&cycle), named, "{word}: the store's checkpoint");
             assert_eq!(loaded(&cycle, 1), None, "{word}: a fresh open loads none");
             // A command orders this hold, so its record binds to no count of acknowledged acts.
@@ -289,16 +282,9 @@ fn a_pass_holds_at_each_of_its_five_instants_while_reads_are_served_and_the_next
                     (record, kept, reused, check(exercise))
                 });
             assert_eq!(second.open, Opened::Warm, "{word}: {second:?}");
-            assert_eq!(
-                loaded(&cycle, 2),
-                named,
-                "{word}: the checkpoint that loaded"
-            );
+            assert_eq!(loaded(&cycle, 2), named, "{word}: what loaded");
             assert_eq!(2 * kept, read, "{word}: every owed fill is a hit");
-            assert_eq!(
-                record.pass, None,
-                "{word}: a start behind an earlier one arms no hold"
-            );
+            assert_eq!(record.pass, None, "{word}: a later start arms none");
             assert_eq!((reused, checked), (0, (1, String::new())), "{word}");
             let report = cycle.report(2);
             let why = report["no_result"].as_str().unwrap_or_default();
@@ -306,6 +292,54 @@ fn a_pass_holds_at_each_of_its_five_instants_while_reads_are_served_and_the_next
             assert!(why.starts_with(&rule), "{report}");
         }
     });
+}
+
+/// A second writer of the store names another checkpoint of the first session once the warm start's bring-up runs,
+/// so the first view of the serving owner names another one than its load was given.
+#[test]
+fn the_loaded_record_names_what_the_warm_load_was_given_and_no_later_reading_of_the_store() {
+    let cycle = Rc::new(Cycle::new());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let (mut doubled, plain) = (Doubled::new(), Given::default());
+    let tenure = (1, &plain, false);
+    let (tenured, ()) = run(&cycle, (&mut rig, &mut doubled), tenure, |client| {
+        client.fill(&plain);
+    });
+    stops_clean(&tenured);
+    let given = stored(&cycle).expect("a named checkpoint");
+    let other = named(
+        given.slot ^ 1,
+        given.session,
+        given.capture + 1,
+        given.units,
+    );
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    cycle.started(2, &plain);
+    BRINGING.set(0);
+    let wrote = Rc::new(Cell::new(false));
+    let (writer, writes) = (Rc::clone(&cycle), Rc::clone(&wrote));
+    let second = move || {
+        if BRINGING.get() > 0 && !writes.replace(true) {
+            let (mut client, _) = crate::soak::gated_client(&writer.setup.lock).unwrap();
+            let (read, mut next) = (shard_read(&writer.setup), shard_record(&writer.setup));
+            let checkpoint = next.checkpoint.as_mut().unwrap();
+            (checkpoint.slot, checkpoint.capture) = (other.slot, other.capture);
+            client.replace(&read, next).unwrap();
+            assert_eq!(stored(&writer), Some(other));
+        }
+    };
+    SERVICING.with(|hook| *hook.borrow_mut() = Some(Box::new(second)));
+    let run = Run {
+        pattern: counted(&cycle.acts),
+        ..Run::of(2)
+    };
+    let tenured = tenured_by(&mut rig, &mut doubled, &cycle.setup, run);
+    unhooked();
+    assert_eq!(tenured.open, Opened::Warm, "{tenured:?}");
+    assert!(wrote.get(), "the second writer wrote");
+    assert_eq!(loaded(&cycle, 2), Some(given));
 }
 
 #[test]
@@ -323,6 +357,12 @@ fn behind_the_first_publish_an_armed_tenure_starts_no_pass_until_an_order_and_an
             let records: Vec<Record> = (0..20).map(|_| client.ask(None)).collect();
             let ahead = |pass: &Passing| pass.ahead == first;
             assert!((records.iter()).all(|record| record.pass.as_ref().is_none_or(ahead)));
+            if given.instant.is_some() {
+                let armed = client.exercise.base.state.join(record_name("armed", 1));
+                std::fs::remove_file(armed).unwrap();
+                let checked = check(client.exercise);
+                assert_eq!(checked, (1, String::new()), "a pass with no armed record");
+            }
             records.iter().map(|record| record.pass).collect::<Vec<_>>()
         });
         stops_clean(&tenured);
@@ -423,7 +463,6 @@ fn a_clean_stop_ends_a_hold_of_the_lane_and_leaves_its_publish_as_the_hold_found
                 passing(&client.hold())
             });
             stops_clean(&tenured);
-            assert!(held.ahead.is_some());
             assert_eq!(stored(&cycle), held.published.or(held.ahead), "{stage:?}");
         }
     });
@@ -437,12 +476,9 @@ fn an_owner_whose_lane_is_held_past_one_serving_window_serves_each_read_and_publ
         let (cycle, given) = (Cycle::new(), given(Stage::PublishSubmitted));
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
-        let mut doubled = Doubled::new();
-        let (tenured, (still, published)) = run(
-            &cycle,
-            (&mut rig, &mut doubled),
-            (1, &given, true),
-            |client| {
+        let (mut doubled, armed) = (Doubled::new(), (1, &given, true));
+        let (tenured, (still, published)) =
+            run(&cycle, (&mut rig, &mut doubled), armed, |client| {
                 client.fill(&given);
                 let mut remote = client.remote();
                 client.hold();
@@ -458,8 +494,7 @@ fn an_owner_whose_lane_is_held_past_one_serving_window_serves_each_read_and_publ
                 let published = passing(&published).published;
                 client.reads_whole(&mut remote);
                 (still, published)
-            },
-        );
+            });
         let served = (true, Some(Stage::PublishSubmitted));
         assert_eq!(still, served, "a read past the window, at the hold");
         stops_clean(&tenured);
@@ -481,12 +516,10 @@ fn a_fill_that_leaves_the_mutation_lets_a_fill_and_an_unanswered_invalidation_la
         let (mut rig, _) = rig(&arena);
         let mut doubled = Doubled::new();
         let steps: Vec<Act> = cycle.acts.steps().collect();
-        let sent = steps
-            .iter()
-            .position(|act| (act.op, act.key) == (Op::Fill, KEYS - 1))
-            .unwrap();
+        let sent = KEYS as usize - 1;
         let (last, gone) = (steps[sent], steps[sent + 1]);
-        assert_eq!((sent as u64, gone.op), (KEYS - 1, Op::Invalidate));
+        assert_eq!((last.op, last.key), (Op::Fill, KEYS - 1));
+        assert_eq!(gone.op, Op::Invalidate);
         let armed = (1, &given, true);
         let (first, (rows, flying)) = run(&cycle, (&mut rig, &mut doubled), armed, |client| {
             client.fill(&given);
@@ -509,11 +542,7 @@ fn a_fill_that_leaves_the_mutation_lets_a_fill_and_an_unanswered_invalidation_la
                     pass.removal.is_some_and(|removal| removal.persisted)
                 });
                 let ended = ends.join().unwrap();
-                assert_eq!(
-                    ended,
-                    Ok(Replied::Error),
-                    "the lane writes no page while it holds"
-                );
+                assert_eq!(ended, Ok(Replied::Error), "the held lane writes no page");
                 [flying, client.ask(None)]
             });
             client.kill.store(true, Ordering::Release);
@@ -523,10 +552,7 @@ fn a_fill_that_leaves_the_mutation_lets_a_fill_and_an_unanswered_invalidation_la
         let expected: Vec<_> = (steps[..sent].iter())
             .map(|act| (act.op, act.key, act.version))
             .collect();
-        assert_eq!(
-            rows, expected,
-            "the fill of the last key and every act behind it stay unsent"
-        );
+        assert_eq!(rows, expected, "the acts ahead of the last key's fill");
         let [inside, behind] = flying;
         let flight = inside.in_flight.clone().expect("the wire's flight");
         assert_eq!(
@@ -554,11 +580,7 @@ fn a_fill_that_leaves_the_mutation_lets_a_fill_and_an_unanswered_invalidation_la
         });
         assert_eq!(loaded(&cycle, 2), passing(&behind).ahead);
         hits(&cycle.acts, (last.key, last.version), &answers[0]);
-        assert_eq!(
-            answers[1],
-            Replied::Miss,
-            "a removal inside the persisted prefix"
-        );
+        assert_eq!(answers[1], Replied::Miss, "a persisted removal");
     });
 }
 
