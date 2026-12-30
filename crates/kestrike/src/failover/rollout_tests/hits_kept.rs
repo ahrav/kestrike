@@ -366,7 +366,7 @@ fn goes_back(gate: &mut Gate, world: &mut World, id: u64, left: impl Fn(u32) -> 
 #[test]
 fn behind_a_rollback_the_shards_of_the_release_it_left_are_passed_over_once() {
     let left = |at| if at == 1 { LOST } else { SOUND };
-    for handed in [false, true] {
+    for (handed, third) in [(false, SOUND), (true, SOUND), (false, LOST)] {
         let (mut gate, mut world, commands) = wave();
         all_answer(&mut world, SOUND);
         let (order, last) = runs(&mut gate, &mut world, commands, |_| LOST);
@@ -384,9 +384,13 @@ fn behind_a_rollback_the_shards_of_the_release_it_left_are_passed_over_once() {
             4,
             |at| if at == 2 { SOUND } else { LOST },
         );
-        let sound = vec![start(A, listed(5, NEW))];
-        let (order, last) = runs(&mut gate, &mut world, sound, |_| SOUND);
-        assert_eq!((&order[..], last), (&[1, 5, 2][..], DONE));
+        let whole_host = vec![start(A, listed(5, NEW))];
+        let (order, last) = runs(&mut gate, &mut world, whole_host, |_| third);
+        let read = if third == LOST { HALTED } else { DONE };
+        assert_eq!((&order[..], last), (&[1, 5, 2][..], read), "host 1 whole");
+        if third == LOST {
+            continue;
+        }
         let next = vec![start(A, listed(6, FIX))];
         let (order, last) = runs(&mut gate, &mut world, next, |_| LOST);
         assert_eq!((&order[..], last), (&[1][..], HALTED), "read again");
