@@ -315,7 +315,7 @@ const FAMILIES: [(&str, usize); 6] = [
     ("cpu_model_read", 24),
     ("read", 17),
     ("device_identities", 29),
-    ("host_facts", 129),
+    ("host_facts", 128),
     ("device_identities_tree", 25),
 ];
 
@@ -397,7 +397,7 @@ fn each_recorded_host_gives_the_recorded_facts() {
         judged(row, found, &tree, key).map_err(|why| format!("{label}: {why}"))
     });
     assert!(failed.is_empty(), "{failed:#?}");
-    assert_eq!(rows.len(), 129);
+    assert_eq!(rows.len(), 128);
     assert_eq!(moded, 6);
     assert!(
         bypassed == 0 || bypassed == moded,
@@ -816,6 +816,23 @@ enum Parameter {
     Dangling,
 }
 
+/// A parameter of 64 bytes: `Y` and 63 line feeds.
+const PARAMETER_AT_BOUND: &str = concat!(
+    "Y\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+    "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+    "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+    "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+);
+
+/// A parameter of 65 bytes: [`PARAMETER_AT_BOUND`] and one line feed more.
+const PARAMETER_PAST_BOUND: &str = concat!(
+    "Y\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+    "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+    "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+    "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+    "\n",
+);
+
 /// A parameter that stands and was not read may hold `Y`, so `vfio` is `unreadable` for it, beside
 /// an IOMMU group and beside none, and `vfio_noiommu` is null. A directory and a FIFO at the
 /// parameter's name give no user a text. A file of mode 0 gives none to a user whom its mode bits
@@ -823,7 +840,10 @@ enum Parameter {
 /// link to `/proc/self/mem` opens for every user and gives none its first read. A chain of 41
 /// links that ends at a file holding `Y` gives the lookup `ELOOP`, as a link to itself does: the
 /// lookup read no parameter, and a reader that takes `ELOOP` for an absent path records `iommu`
-/// or `unavailable` there. The plain readers still give none for the chain. The control rows
+/// or `unavailable` there. The plain readers still give none for the chain. A parameter of 64
+/// bytes, `Y` and 63 line feeds, reads as `Y`; one byte longer it is no such parameter and
+/// stands unread, where a read with no bound strips the same text to `Y` and records `noiommu`.
+/// The control rows
 /// hold the facts of an absent parameter, of a link to nothing and of each text. A read that
 /// waited for the FIFO's
 /// writer fails the case at the bound.
@@ -831,8 +851,12 @@ enum Parameter {
 fn a_noiommu_parameter_that_stands_unread_makes_vfio_unreadable() {
     use Parameter::{Absent, Chained, Closed, Dangling, Directory, Failing, Fifo, Holds, Looped};
     // What stands, `vfio` beside an IOMMU group and beside none, and `vfio_noiommu`.
-    let rows: [(Parameter, [&str; 2], Option<&str>); 11] = [
+    let (at_bound, past_bound) = (PARAMETER_AT_BOUND, PARAMETER_PAST_BOUND);
+    assert_eq!((at_bound.len(), past_bound.len()), (64, 65));
+    let rows: [(Parameter, [&str; 2], Option<&str>); 13] = [
         (Directory, ["unreadable", "unreadable"], None),
+        (Holds(past_bound), ["unreadable", "unreadable"], None),
+        (Holds(at_bound), ["noiommu", "noiommu"], Some("Y")),
         (Fifo, ["unreadable", "unreadable"], None),
         (Closed, ["unreadable", "unreadable"], None),
         (Failing, ["unreadable", "unreadable"], None),
@@ -1262,4 +1286,47 @@ fn read_made_reads_a_path_only_where_it_holds_the_file_its_caller_holds_open() {
     assert_eq!(text(&made), Ok(None));
     fs::create_dir(&made).expect("a directory is made");
     assert_eq!(text(&made), Ok(None));
+}
+
+/// An entry of the IOMMU groups directory is a group only where it is a directory under a
+/// canonical decimal name. Beside the directories `0`, `7` and `12`, the directories `07`, `x`
+/// and `7a`, the regular files `3` and `4` and a link `5` to the directory `7` are none, so the
+/// count is 3 and `vfio` reads `iommu`. A count of every entry gives 9; of the names of digits
+/// among the directories 4; of the decimal names whatever stands under them 6; of the decimal
+/// directories behind their links 4; and of the names that start with no `0` it gives 2. With
+/// the three groups taken away the count is 0 and `vfio` reads `unavailable`, where a count of
+/// entries still reads `iommu`. The directory `3` beside the file `4` is the tree of the
+/// recorded row `iommu_groups filled`, whose script counted both.
+#[test]
+fn an_iommu_group_is_a_directory_under_a_canonical_decimal_name() {
+    let kernel = Kernel::new(
+        ["Linux", "node", "6.12.0", "#1 SMP", "aarch64"].map(Text::from),
+        Text::from("aarch64"),
+        4096,
+        [65536, 65536],
+    );
+    let tree = Scratch::new("host-groups");
+    let (proc, sys) = (tree.0.join("proc"), tree.0.join("sys"));
+    let groups = sys.join("kernel/iommu_groups");
+    for name in ["0", "7", "12", "07", "x", "7a"] {
+        fs::create_dir_all(groups.join(name)).expect("the directory is made");
+    }
+    for name in ["3", "4"] {
+        fs::write(groups.join(name), "").expect("the file is written");
+    }
+    symlink(groups.join("7"), groups.join("5")).expect("the link is made");
+    let read = || {
+        let facts = host_facts(&proc, &sys, &kernel, &Value::Null).expect("the facts are read");
+        let fact = |name: &str| facts.get(name).map(json::text);
+        (fact("iommu_groups"), fact("vfio"))
+    };
+    let counted = |count: &str, vfio: &str| (Some(count.to_owned()), Some(format!("\"{vfio}\"")));
+    assert_eq!(read(), counted("3", "iommu"));
+    for name in ["0", "7", "12"] {
+        fs::remove_dir(groups.join(name)).expect("the group is taken away");
+    }
+    assert_eq!(read(), counted("0", "unavailable"));
+    fs::remove_dir(groups.join("07")).expect("the directory is taken away");
+    fs::create_dir(groups.join("30")).expect("the directory is made");
+    assert_eq!(read(), counted("1", "iommu"));
 }

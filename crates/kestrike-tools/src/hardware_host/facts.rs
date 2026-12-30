@@ -237,6 +237,11 @@ pub fn read(path: &Path) -> Option<Text> {
 /// A file longer than the most bytes [`read_within`] may return.
 pub(crate) struct TooLong;
 
+/// The most bytes of the VFIO no-IOMMU parameter that [`host_facts`] reads. The kernel writes the
+/// parameter as `Y` or `N` and a line feed; 64 bytes stand well above that, and a longer file is
+/// no such parameter and is recorded as unread.
+const NOIOMMU_BYTES: usize = 64;
+
 /// `read_within` reads `path` as [`read`] does, through a read that stops one byte past `most`: it
 /// returns the text of a regular file of at most `most` bytes, and `Ok(None)` wherever `read`
 /// returns `None` for such a file.
@@ -425,15 +430,31 @@ fn found(path: &Path, member: &'static str) -> Result<Option<fs::Metadata>, Fact
     })
 }
 
-fn entries(path: &Path) -> Result<usize, FactsError> {
+/// The count of the IOMMU groups under `path`: its entries that are directories under a canonical
+/// decimal name, one or more ASCII digits with no leading zero but the name `0` itself, as the
+/// kernel names a group by its number. Every other entry, as a stray file or a directory of
+/// another name, is no group; an entry's own type decides, and a link is none.
+fn group_count(path: &Path) -> Result<usize, FactsError> {
     let listing = |error| FactsError::Listing {
         path: path.to_owned(),
         error,
     };
-    fs::read_dir(path)
-        .map_err(listing)?
-        .try_fold(0usize, |count, entry| entry.map(|_| count + 1))
-        .map_err(listing)
+    let mut count = 0;
+    for entry in fs::read_dir(path).map_err(listing)? {
+        let entry = entry.map_err(listing)?;
+        let name = entry.file_name();
+        let decimal = match name.as_bytes() {
+            [b'0'] => true,
+            [first, rest @ ..] => {
+                (b'1'..=b'9').contains(first) && rest.iter().all(u8::is_ascii_digit)
+            }
+            [] => false,
+        };
+        if decimal && entry.file_type().map_err(listing)?.is_dir() {
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 fn integer(value: i64) -> Integer {
@@ -462,10 +483,12 @@ fn optional(text: Option<Text>) -> Value {
 /// envelope or the devices are falsy. `cpu_family` and `cpu` also read the kernel's machine word, and
 /// `cpu` its processor word. `hugepage_size` is the stripped value of the first `Hugepagesize` line of
 /// `meminfo`, and `hugepages` every line that starts with `HugePages_` or `Hugepagesize`.
-/// `iommu_groups` counts the entries of `<sys>/kernel/iommu_groups` where it is a directory;
-/// `vfio` is read from `<sys>/module/vfio/parameters/enable_unsafe_noiommu_mode`: `noiommu` for a
+/// `iommu_groups` counts the groups of `<sys>/kernel/iommu_groups` where it is a directory: its
+/// entries that are directories under a canonical decimal name;
+/// `vfio` is read from `<sys>/module/vfio/parameters/enable_unsafe_noiommu_mode`, through a read of
+/// at most [`NOIOMMU_BYTES`] bytes: `noiommu` for a
 /// text of `Y`, else `unreadable` where that file could not be read and is not absent, as a
-/// missing entry or a link to nothing is, else `iommu` for a count above 0,
+/// missing entry or a link to nothing is, or is longer than that bound, else `iommu` for a count above 0,
 /// else `unavailable`. A lookup of the parameter that ends in `ELOOP` did not read it: a link to
 /// itself gives that error, and so does a chain of links past the kernel's bound that ends at a
 /// file. A null `vfio_noiommu` is an absent or an unread file, and `vfio` tells the
@@ -497,9 +520,9 @@ pub fn host_facts(
     let cpuinfo = read(&proc.join("cpuinfo")).unwrap_or_default();
     let flags = cpu_features(&cpuinfo);
     let parameter = sys.join("module/vfio/parameters/enable_unsafe_noiommu_mode");
-    let noiommu = text_within(&parameter, usize::MAX);
+    let noiommu = text_within(&parameter, NOIOMMU_BYTES);
     let members = match found(&groups, "iommu_groups")? {
-        Some(status) if status.is_dir() => entries(&groups)?,
+        Some(status) if status.is_dir() => group_count(&groups)?,
         _ => 0,
     };
     let lines = meminfo.splitlines();
