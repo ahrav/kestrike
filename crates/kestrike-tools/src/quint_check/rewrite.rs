@@ -76,9 +76,10 @@ const OPEN: &[&str] = &["submit(1)"];
 const GIVEN_UP: &[&str] = &["giveUp(1)"];
 const SENT: &[&str] = &["ask(1, 1)", HALF[0], DECIDED[0], OPEN[0]];
 const FIRST_HALF: &[&str] = &["land(1, 0)"];
-const DECIDED_IN_TWO: &[&str] = &["read(1, true, true, 2)"];
-const FIRST_SENT: &[&str] = &["ask(1, 1)", HALF[0], DECIDED_IN_TWO[0], OPEN[0]];
-const BOTH_SENT: &[&str] = &["ask(1, 1)", HALF[0], DECIDED_IN_TWO[0], OPEN[0], OPEN[0]];
+const GATHERING: &[&str] = &["read(1, false, true, 2)"];
+const GATHERED: &[&str] = &["read(1, true, false, 0)"];
+const FIRST_SENT: &[&str] = &["ask(1, 1)", GATHERING[0], GATHERED[0], OPEN[0]];
+const BOTH_SENT: &[&str] = &["ask(1, 1)", GATHERING[0], GATHERED[0], OPEN[0], OPEN[0]];
 const FIRST_WELL: &[&str] = &["land(1, 0)", "endWell(1, 0)"];
 const SECOND_WELL: &[&str] = &["land(1, 1)", "endWell(1, 1)"];
 const CUT: &[&str] = &["cut(1)"];
@@ -107,7 +108,7 @@ const STANDS: &str =
     "st.index == Set(FIRST, SECOND) and ListedObjectLiesWhole and st.doubted == Set()";
 
 #[rustfmt::skip]
-const RUNS: [(&str, Settings, Parts, &str); 33] = [
+const RUNS: [(&str, Settings, Parts, &str); 36] = [
     ("ends-well", &[], &[SENT, WELL],
      "st.index == Set(FIRST, SECOND) and st.ended == Set() and rewrite(1) == NO_REWRITE"),
     ("open-read-ends-first", &[],
@@ -177,6 +178,15 @@ const RUNS: [(&str, Settings, Parts, &str); 33] = [
     ("one-command-over-its-deadline", IN_TWO, &[BOTH_SENT, ASKED, FIRST_WELL, LATE, GONE, &["release(1)"]],
      "hit(1) == NO_HIT and rewrite(1).stage == \"overdue\" and rewrite(1).slots == 1 and st.index == Set(SECOND)"),
     ("reset-between-the-submits-then-warm", IN_TWO, &[FIRST_SENT, FIRST_HALF, RESET, WARM], STANDS),
+    ("new-hit-waits-through-the-second-read", IN_TWO,
+     &[ASKED, GATHERING, ASKED_TOO, GATHERED, OPEN, OPEN, FIRST_WELL, SECOND_WELL, &["release(2)"]],
+     "hit(2).stage == \"reading\" and st.ended == Set() and rewrite(1) == NO_REWRITE"),
+    ("second-read-fails-its-check-and-the-rewrite-goes", IN_TWO,
+     &[BOTH_SENT, KILL, OTHER_BYTES, WARM, ASKED, GATHERING, ASKED_TOO, GATHERED, GONE, &["release(2)"]],
+     "st.index == Set(SECOND) and st.failed == Set(1) and rewrite(1) == NO_REWRITE and hit(2) == NO_HIT"),
+    ("given-up-ahead-of-the-second-piece", IN_TWO,
+     &[ASKED, GATHERING, ASKED_TOO, GIVEN_UP, GATHERED, &["release(2)"]],
+     "hit(1) == NO_HIT and hit(2).stage == \"reading\" and rewrite(1) == NO_REWRITE and st.index.contains(FIRST)"),
 ];
 
 const BYTES: &str = "RewriteChangesNoByte";
@@ -194,7 +204,7 @@ const UNHELD: &str = "failed: s.failed";
 const OVERDUE: &str = "quiet({...lost(over, e), out:";
 const RULED: &str = "val ruled = st.lost == \"none\"";
 const GOES_ON: &str = "val goesOn = st.lost == \"none\"";
-const UNSENT: &str = "val waits = rewrite(p).stage == \"decided\"";
+const UNSENT: &str = "val waits = Set(\"gathering\", \"decided\").contains(rewrite(p).stage)";
 const LISTED: &str = "val listed = st.index.contains(e)";
 const STANDS_AGAIN: &str = "val stands = st.lost == \"none\" and st.index.contains(e)";
 const AT_THE_FIRST_END: forms::Mutation = ("val last = r.over == commands", "val last = true");
@@ -212,7 +222,7 @@ macro_rules! unread {
 }
 
 #[rustfmt::skip]
-const CONTROLS: [Control; 49] = [
+const CONTROLS: [Control; 51] = [
     ("source-read-in-part", BYTES, &[], &[ASKED, DECIDED, OPEN], &[("val whole = at == 1", "val whole = true")]),
     ("buffer-back-ahead-of-the-terminal", BYTES, &[], &[SENT, &["alter(1, 1, JUNK)"]],
      &[("val loose = false", "val loose = true")]),
@@ -252,7 +262,7 @@ const CONTROLS: [Control; 49] = [
     ("give-up-keeps-its-slot", "SlotGoesBack", &[], &[ASKED, HALF, DECIDED, GIVEN_UP],
      &[("val kept = 0", "val kept = rewrite(p).slots")]),
     ("given-up-behind-the-submit", ALONE, &[], &[SENT, GIVEN_UP, ASKED],
-     &[(UNSENT, "val waits = Set(\"decided\", \"open\").contains(rewrite(p).stage)")]),
+     &[(UNSENT, "val waits = Set(\"gathering\", \"decided\", \"open\").contains(rewrite(p).stage)")]),
     ("decided-again-while-a-hit-waits", "HitWaitsForOneRewrite", &[],
      &[SENT, ASKED, WELL, ASKED_TOO, &["read(2, false, false, 0)", "read(2, true, true, 1)"]],
      &[("val unawaited = waitsFor(e.place) == Set()", "val unawaited = true")]),
@@ -261,7 +271,7 @@ const CONTROLS: [Control; 49] = [
     ("submit-ahead-of-an-open-read-s-end", ALONE, &[], &[ASKED, ASKED_TOO, HALF, DECIDED, OPEN],
      &[("val alone = readsOf(p) == Set()", "val alone = true")]),
     ("hit-reads-beside-the-rewrite", ALONE, &[], &[SENT, ASKED],
-     &[("Set(\"decided\", \"open\", \"overdue\") else", "Set(\"decided\") else")]),
+     &[("Set(\"gathering\", \"decided\", \"open\", \"overdue\") else", "Set(\"decided\") else")]),
     ("submit-asks-no-close", AGAIN, &[], &[ASKED, HALF, DECIDED, &["lose(\"close\")"], OPEN],
      &[(RULED, unread!("ruled", "close"))]),
     ("submit-asks-no-authority", AGAIN, &[], &[ASKED, HALF, DECIDED, &["lose(\"authority\")"], OPEN],
@@ -305,12 +315,17 @@ const CONTROLS: [Control; 49] = [
     ("place-back-at-the-first-end", PLACE, IN_TWO, &[BOTH_SENT, FIRST_WELL, &["evict(FIRST)"], BACK], &[AT_THE_FIRST_END]),
     ("place-of-two-commands-lands-over-a-successor", WHOLE, IN_TWO_FILLED,
      &[BOTH_SENT, FIRST_WELL, &["evict(FIRST)"], BACK, FILLED_BEHIND, &["land(1, 1)"]], &[AT_THE_FIRST_END]),
-    ("second-submit-refused-behind-the-first", "NoCommandIsLeftBehind", IN_TWO, &[ASKED, HALF, DECIDED, OPEN, CUT],
+    ("second-submit-refused-behind-the-first", "NoCommandIsLeftBehind", IN_TWO, &[ASKED, &["read(1, false, true, 1)"], GATHERED, OPEN, CUT],
      &[("val decides = asks and room == COMMANDS", "val decides = asks and room > 0")]),
     ("first-command-s-error-forgotten", LEAVES, IN_TWO, &[BOTH_SENT, &["endBadly(1, 0, \"error\")"], SECOND_WELL],
      &[("val marks = r.bad and r.stage == \"open\"", "val marks = false")]),
-    ("first-buffer-back-ahead-of-the-decision", BYTES, IN_TWO, &[FIRST_SENT],
-     &[("else if (b < at) hit(h).first else JUNK", "else JUNK")]),
+    ("first-buffer-back-ahead-of-the-second-read", BYTES, IN_TWO, &[FIRST_SENT],
+     &[("bytes: rewrite(e.place).bytes.set(1, byte)}", "bytes: NO_REWRITE.bytes.set(1, byte)}")]),
+    ("second-piece-unchecked", BYTES, IN_TWO,
+     &[BOTH_SENT, KILL, OTHER_BYTES, WARM, ASKED, GATHERING, GATHERED, OPEN, OPEN],
+     &[("if (not(passes(e, at, byte)))", "if (not(passes(e, at, byte)) and not(source))")]),
+    ("new-hits-read-beside-the-second-read", "NoReadStartsBehindTheDecision", IN_TWO, &[ASKED, GATHERING, ASKED_TOO],
+     &[("Set(\"gathering\", \"decided\", \"open\", \"overdue\") else", "Set(\"decided\", \"open\", \"overdue\") else")]),
     ("second-submit-asks-no-authority", AGAIN, IN_TWO, &[FIRST_SENT, &["lose(\"authority\")"], OPEN],
      &[(RULED, "val ruled = st.lost == \"none\" or c > 0")]),
     ("second-submit-asks-no-revocation", AGAIN, IN_TWO, &[FIRST_SENT, &["invalidate(FIRST)"], OPEN],
@@ -389,12 +404,18 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         )
     })?;
     cases.push(forms::settled(starved, FROM_THE_SUBMIT_ON)?);
-    let unending = "val waits = rewrite(p).stage == \"decided\" and readsOf(p) == Set()";
+    let unending = "val waits = Set(\"gathering\", \"decided\").contains(rewrite(p).stage) and readsOf(p) == Set()";
     cases.push(Case::try_from(CaseFields {
         expected: Expected::Violation,
         mutations: vec![(UNSENT.into(), unending.into())],
         ..temporal("control-no-count-ends-the-hold", "holdEnds")
     })?);
+    let outlives = Case::try_from(CaseFields {
+        expected: Expected::Violation,
+        mutations: vec![("val drops = x.source".into(), "val drops = false".into())],
+        ..temporal("control-rewrite-outlives-its-second-read", "progress")
+    })?;
+    cases.push(forms::settled(outlives, &[TWO, ("HITS", "1")])?);
     let tied = "val counts = asker(p).stage == \"holding\"";
     let bound = Case::try_from(CaseFields {
         expected: Expected::Violation,

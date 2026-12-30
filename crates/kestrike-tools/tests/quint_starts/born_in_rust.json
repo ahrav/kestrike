@@ -5,7 +5,7 @@
     {"family": "siblings", "cases": 26, "models": ["siblings.qnt"]},
     {"family": "reopen", "cases": 12, "models": ["reopen.qnt"]},
     {"family": "payload", "cases": 121, "models": ["payload.qnt"]},
-    {"family": "rewrite", "cases": 106, "models": ["rewrite.qnt"]},
+    {"family": "rewrite", "cases": 112, "models": ["rewrite.qnt"]},
     {"family": "tail", "cases": 75, "models": ["tail.qnt"]},
     {"family": "displaced", "cases": 104, "models": ["displaced.qnt"]}
   ]

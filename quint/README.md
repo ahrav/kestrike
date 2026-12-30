@@ -14435,8 +14435,8 @@ pieces.
 [rewrite.qnt](rewrite.qnt) models one write that goes to the place of a published
 object. On a local drive an object that is much read is written once more at its
 own place, from the bytes that a hit just read and verified. The code of a rewrite
-in one command stands, switched off. A rewrite in two commands has no code yet, and
-the model states its rule ahead of it.
+in one command stands, switched off. The code of one in two commands comes behind this
+model.
 
 An instance has two keys, two places with one copy of each, and records of two
 blocks: the first holds the header, the second the last piece and the padding. At
@@ -14453,6 +14453,7 @@ the two.
 |---|---|
 | `ask`, `read` | A hit reads its record block by block. The first block has to name the object, and each has to match its checksum. A block that fails ends the hit as a miss, and that record is marked. |
 | `read` with `asks` and `room` | A hit that read the whole record leaves its buffer to a rewrite. The rewrite is decided with a slot of the drive's queue in hand for each of its commands, below the limit of the rewrites, while no fill waits for a slot and no hit waits for the place, and never on a place that a failed write or read marked. With a slot too few nothing is decided. |
+| `read` under a rewrite in two commands, `desert` | The rewrite is decided at the check of the first piece, and the hit reads the second one under it (`gathering`). Where that piece matches its checksum the rewrite holds both and goes on as decided. Where it does not, or where the hit leaves by a cancel or its own deadline, the rewrite is dropped with its slots and the held hits go on. |
 | `giveUp` | A decided rewrite is given up at any step ahead of its submit. This stands for the count of ticks that ends its wait for the open reads, and for a record or an owner's state that went. The slot goes back, the held hits go on, and nothing was sent. |
 | `submit` | Behind the open reads of the place, the owner's state and the record's listing are read again and the next command goes out: both blocks in one, or one block each in two steps. |
 | `cut` | The second command does not leave behind the first one, since the owner's state or the record's listing went or the first one ended badly. The rewrite then ends with the first one. |
@@ -14495,10 +14496,18 @@ each attempt up, and the next one would end the same way.
 
 ### A rewrite in two commands
 
-- **The source.** A hit that read the whole record, in the commands in which it was
-  written, and that holds the buffers of both. A buffer that went back behind its own
-  piece leaves other bytes in the first command
-  (`rewrite-control-first-buffer-back-ahead-of-the-decision`).
+- **The decision.** It falls at the check of the first piece, ahead of the hit's second
+  read. New hits of the place wait from there on, so no read of it starts beside that
+  read (`rewrite-control-new-hits-read-beside-the-second-read`). The count of ticks and a
+  give-up run from there as well.
+- **The source.** A hit that reads the whole record, in the commands in which it was
+  written. The rewrite keeps the buffer of the first piece while the second one is read.
+  A buffer that went back in between leaves other bytes in the first command
+  (`rewrite-control-first-buffer-back-ahead-of-the-second-read`), and a second piece that
+  no check matched puts them in the second (`rewrite-control-second-piece-unchecked`).
+- **The drop.** Where the second read fails its check, or its hit leaves, the rewrite goes
+  with it. One that stayed would wait for a piece that never comes, until the count of
+  ticks ends it (`rewrite-control-rewrite-outlives-its-second-read`).
 - **The queue.** Both commands have their slot at the decision. With one slot in hand
   the first command could leave and the second be refused, which would leave a
   published record half written for as long as the queue stays full
@@ -14542,7 +14551,7 @@ waits (`rewrite-control-deadline-goes-with-the-asking-hit`).
 | `NoHitWaitsForASlot`, `SlotGoesBack` | A rewrite that a hit waits for holds a slot for each command that has not ended, and behind a give-up or the last terminal it holds none. |
 | `NoCommandIsLeftBehind` | The second command follows the first one, or the owner's state or the record's listing went or the first one ended badly. |
 | `HitWaitsForOneRewrite` | A hit waits for one rewrite of its place. |
-| `NoReadStartsBehindTheDecision` | No read of the place starts between the decision and the give-up or the terminal. |
+| `NoReadStartsBehindTheDecision` | No read of the place starts between the decision and the give-up or the terminal, but for the second piece of the hit that asked. |
 | `AuthorityIsReadAgain` | The owner's state and the record's listing stood at each submit, where each held hit went on, and where the hit that asked handed its bytes out. |
 | `RewriteIsAlone` | No read of the place is open beside the write. |
 | `RewritesAreFew` | The rewrites that hold a slot stay within `LIMIT`. |
@@ -14588,7 +14597,7 @@ In all five every hit and every restart serves an object whole or misses it.
 ### The rewrite cases
 
 [The rewrite family](../crates/kestrike-tools/src/quint_check/rewrite.rs) declares
-106 cases. A case with no recipe binds `BOUND` to 0, where the model counts no step,
+112 cases. A case with no recipe binds `BOUND` to 0, where the model counts no step,
 so a search that passes held its property in every state of the instance and not up
 to a depth. T counts the tenures, F the fills, K the keys that hits ask for, and H
 the hits at one time. One rewrite is under way at a time but in
@@ -14596,42 +14605,42 @@ the hits at one time. One rewrite is under way at a time but in
 
 | Case | T, F, K, H | Outcome | Seconds |
 |---|---|---|---|
-| `rewrite-safety` | 2, 0, 1, 2 | `safety` holds in 417,424 distinct states. | 36 |
-| `rewrite-third-tenure-safety` | 3, 0, 1, 1 | `safety` holds in 183,400. The object of one tenure is written again in the next, and the third one opens over it. | 20 |
-| `rewrite-fill-safety` | 1, 1, 1, 1 | `safety` holds in 4,752,016. | 132 |
-| `rewrite-both-keys-safety` | 1, 0, 2, 1 | `safety` holds in 4,664,144. | 128 |
-| `rewrite-two-rewrites-safety` | 1, 0, 2, 1 | `safety` holds in 4,922,444. | 140 |
-| `rewrite-torn-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 425,792 where a cut leaves other bytes in a block. | 33 |
-| `rewrite-wide-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 434,160 where a cut leaves other bytes in a unit across two places. | 32 |
-| `rewrite-asking-hit-safety` | 2, 0, 1, 2 | `safety` holds in 828,560 with the hit that asked followed to its answer. | 22 |
-| `rewrite-asking-hit-third-tenure-safety` | 3, 0, 1, 1 | `safety` holds in 355,176, the same over three tenures. | 13 |
-| `rewrite-two-commands-safety` | 2, 0, 1, 2 | `safety` holds in 1,017,752 with a record in two commands and the hit that asked. | 28 |
-| `rewrite-two-commands-third-tenure-safety` | 3, 0, 1, 1 | `safety` holds in 247,204 with a record in two commands. | 21 |
-| `rewrite-two-commands-fill-safety` | 1, 1, 1, 1 | `safety` holds in 5,976,964, the same. | 114 |
-| `rewrite-two-commands-torn-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 501,176, the same. | 18 |
-| `rewrite-two-commands-wide-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 509,544, the same. | 18 |
-| `rewrite-progress` | 2, 0, 1, 2 | `progress` holds in 417,424. | 132 |
-| `rewrite-hold-ends` | 2, 0, 1, 2 | `holdEnds` holds in 417,424. | 118 |
-| `rewrite-two-commands-progress` | 2, 0, 1, 1 | `progress` holds in 319,708 with two commands and the hit that asked. | 36 |
-| `rewrite-two-commands-hold-ends` | 2, 0, 1, 1 | `holdEnds` holds in 319,708 with both. | 49 |
-| `rewrite-broad-third-tenure-safety` | 3, 1, 1, 1 | `safety` holds in 26,869,142. | 718 |
-| `rewrite-broad-both-keys-safety` | 2, 0, 2, 1 | `safety` holds in 13,295,532. | 409 |
+| `rewrite-safety` | 2, 0, 1, 2 | `safety` holds in 417,424 distinct states. | 15 |
+| `rewrite-third-tenure-safety` | 3, 0, 1, 1 | `safety` holds in 183,400. The object of one tenure is written again in the next, and the third one opens over it. | 10 |
+| `rewrite-fill-safety` | 1, 1, 1, 1 | `safety` holds in 4,752,016. | 76 |
+| `rewrite-both-keys-safety` | 1, 0, 2, 1 | `safety` holds in 4,664,144. | 76 |
+| `rewrite-two-rewrites-safety` | 1, 0, 2, 1 | `safety` holds in 4,922,444. | 83 |
+| `rewrite-torn-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 425,792 where a cut leaves other bytes in a block. | 16 |
+| `rewrite-wide-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 434,160 where a cut leaves other bytes in a unit across two places. | 15 |
+| `rewrite-asking-hit-safety` | 2, 0, 1, 2 | `safety` holds in 828,560 with the hit that asked followed to its answer. | 24 |
+| `rewrite-asking-hit-third-tenure-safety` | 3, 0, 1, 1 | `safety` holds in 355,176, the same over three tenures. | 14 |
+| `rewrite-two-commands-safety` | 2, 0, 1, 2 | `safety` holds in 1,037,464 with a record in two commands and the hit that asked. | 28 |
+| `rewrite-two-commands-third-tenure-safety` | 3, 0, 1, 1 | `safety` holds in 248,768 with a record in two commands. | 13 |
+| `rewrite-two-commands-fill-safety` | 1, 1, 1, 1 | `safety` holds in 5,993,680, the same. | 116 |
+| `rewrite-two-commands-torn-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 522,616, the same. | 19 |
+| `rewrite-two-commands-wide-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 536,776, the same. | 19 |
+| `rewrite-progress` | 2, 0, 1, 2 | `progress` holds in 417,424. | 49 |
+| `rewrite-hold-ends` | 2, 0, 1, 2 | `holdEnds` holds in 417,424. | 55 |
+| `rewrite-two-commands-progress` | 2, 0, 1, 1 | `progress` holds in 321,076 with two commands and the hit that asked. | 39 |
+| `rewrite-two-commands-hold-ends` | 2, 0, 1, 1 | `holdEnds` holds in 321,076 with both. | 51 |
+| `rewrite-broad-third-tenure-safety` | 3, 1, 1, 1 | `safety` holds in 26,869,142. | 447 |
+| `rewrite-broad-both-keys-safety` | 2, 0, 2, 1 | `safety` holds in 13,295,532. | 216 |
 
-The searches, the temporal cases and the directed runs that name neither two commands
-nor the hit that asked are the family as it stood ahead of them. The 32 cases that came
-with the two took 510 case-seconds at eight workers, one case at a time beside a
-build, on a 32-vCPU share of a Graviton4 host. The seconds of the other cases are of a
-run of four to six cases at a time there, so they stand above those of a case alone. Run
-every case but the two broad ones on every change of the model or of the family. The
-scheduled lane runs those with the rest.
+The seconds are of one run of the family, three or four cases at a time at eight or nine
+workers on a 32-vCPU share of a Graviton4 host, 2,053 case-seconds in all. The cases of a
+record in two commands and of the hit that asked are 38 of the 112 and took 540 of
+them. Run every case but the two broad ones on every change of the model or of the
+family. The scheduled lane runs those with the rest.
 
 A record in two commands is searched for one rewrite at a time: with two other hits over
 two tenures, with one over three, and with one beside a fill in one tenure. No case has
 it beside a second rewrite, with both keys read, or beside a fill with a later tenure
 behind it. One run of each of these three outside the cases held `safety`: in 8,702,876
 distinct states and 323 seconds, in 21,926,652 and 538, and in 34,260,314 and 830.
+They were of the form that decides behind the second piece, ahead of the step that
+reads it under the rewrite.
 
-Thirty-three directed runs reach what their names say, each behind `rewrite-reach-`:
+Thirty-six directed runs reach what their names say, each behind `rewrite-reach-`:
 `ends-well`, `open-read-ends-first`,
 `given-up-beside-an-open-read-then-the-held-hit-reads`,
 `decided-again-behind-a-give-up`, `held-hit-goes-on`,
@@ -14652,20 +14661,23 @@ Thirty-three directed runs reach what their names say, each behind `rewrite-reac
 `second-command-fails-and-the-first-lands-later`,
 `first-command-fails-ahead-of-the-second-s-submit`,
 `INVALIDATE-between-the-submits-then-the-place-used-again`,
-`authority-lost-between-the-submits`, `one-command-over-its-deadline` and
-`reset-between-the-submits-then-warm`.
+`authority-lost-between-the-submits`, `one-command-over-its-deadline`,
+`reset-between-the-submits-then-warm`, `new-hit-waits-through-the-second-read`,
+`second-read-fails-its-check-and-the-rewrite-goes` and
+`given-up-ahead-of-the-second-piece`.
 
 Each control changes one place of the model or one premise, and a recipe ends at the
 first state that breaks the property of its row. A search with no recipe on the
-control's instance ended in the same violation for each of the 49 that have a
-recipe. Each recipe was also run against the nineteen other properties. Five break
+control's instance ended in the same violation for each of the 51 that have a
+recipe. Each recipe was also run against the nineteen other properties. Six break
 another one at an earlier step: `failed-rewrite-lands-over-a-successor` breaks
 `FailedPlaceStaysHeld` where its place comes back, `deadline-taken-for-an-end` breaks
 `RewriteNamesNothingAnew` at the deadline, `rewrite-lands-over-a-successor` breaks
 `AuthorityIsReadAgain` at its submit, `record-s-identity-unasked` breaks
-`RestartServesWholeOrMisses` at the open, and
+`RestartServesWholeOrMisses` at the open,
 `place-of-two-commands-lands-over-a-successor` breaks `OpenPlaceGoesToNobody` where
-its place comes back. `hit-reads-beside-the-rewrite` breaks
+its place comes back, and `second-piece-unchecked` breaks `HitReturnsItsOwnBytes` at
+its second read. `hit-reads-beside-the-rewrite` breaks
 `NoReadStartsBehindTheDecision` at its last step as well. A control's name stands behind `rewrite-control-`.
 
 | Control | What a writer changed | Property that fails |
@@ -14707,7 +14719,10 @@ its place comes back. `hit-reads-beside-the-rewrite` breaks
 | `place-of-two-commands-lands-over-a-successor` | The same, and the other command lands on the next object of the place. | `ListedObjectLiesWhole` |
 | `second-submit-refused-behind-the-first` | The rewrite is decided with one slot for its two commands. | `NoCommandIsLeftBehind` |
 | `first-command-s-error-forgotten` | The last end alone is read, and it is a success. | `FailedRecordLeaves` |
-| `first-buffer-back-ahead-of-the-decision` | The hit keeps the buffer of its last command alone. | `RewriteChangesNoByte` |
+| `first-buffer-back-ahead-of-the-second-read` | The rewrite keeps the buffer of the last piece alone. | `RewriteChangesNoByte` |
+| `second-piece-unchecked` | The second piece goes into the rewrite whether or not it matches its checksum. | `RewriteChangesNoByte` |
+| `new-hits-read-beside-the-second-read` | New hits wait from the second piece on and not from the first check. | `NoReadStartsBehindTheDecision` |
+| `rewrite-outlives-its-second-read` | A hit that leaves ahead of its second piece leaves the rewrite behind. | `progress` |
 | `second-submit-asks-no-authority`, `-no-revocation` | The second submit leaves one reading out. | `AuthorityIsReadAgain` |
 | `writes-outlive-the-next-connect` | No change of the model: `DISABLE` is off, and the write lands on the next tenure's object. | `ListedObjectLiesWhole` |
 | `drive-tears-a-block`, `drive-updates-two-places-as-one` | No change of the model: `DRIVE` is `"torn"` or `"wide"`. | `ListedObjectLiesWhole` |
@@ -14715,8 +14730,9 @@ its place comes back. `hit-reads-beside-the-rewrite` breaks
 ### The functions at the model's steps of the rewrite
 
 No trace ties the model to code. The rows were filled by reading each function beside
-its step. The code writes a record in one command alone and starts with the act off.
-`cut`, and `COMMANDS` at 2 with it, have no code yet.
+its step. The code starts with the act off. The rows of a rewrite in two commands name
+the functions of the change that brings it, which lands behind this model: until it
+does, the code writes a record in one command alone.
 
 | Step | Function | What it does |
 |---|---|---|
@@ -14725,6 +14741,7 @@ its step. The code writes a record in one command alone and starts with the act 
 | `giveUp` | `rewrite_give_up`, with `REWRITE_WAIT` | The wait for the open reads ends at 2,000 ticks. The slot goes back, the held hits read, and nothing was sent. |
 | `submit` | `rewrite_step`, `rewrite_ready`, `listed` and `rewrite_submit`; the buffer by `ReadRecord::rewrite_buffer` of `crates/kestrike/src/storage/volume/read.rs` | One command from the read's own buffer over the range that it read, once no other read of the object has a command out. Loss, close, readiness and the authority are read ahead of it. |
 | `endWell`, `endBadly`, `maintain` | `apply_rewrite` and `rewrite_unwritten`, then `leave_stage` of `crates/kestrike/src/storage/maintain.rs` | Another terminal than a success records the units and the object as a read that failed twice does, and the next maintenance call takes that exact object out. Where the table of failed places has no free entry the code drops the mark and the model does not. |
+| `gathering`, `cut` | `ReadRecord::first_of_two` of `crates/kestrike/src/storage/volume/read.rs`; `verify` with `Checked::First` and `range_of` of `crates/kestrike/src/storage/volume/tick.rs`; `Rewrites::keep_first`, `gathering` and `gathered`, `rewrite_submit`, `apply_rewrite` and `rewrite_released` of `crates/kestrike/src/storage/volume/rewrite.rs` | A record that a hit read in two commands goes back in two over the ranges that it read. The first piece's buffer goes into the rewrite's table at its check. One call reads the owner's state and the listing and gives the driver both commands, so no `cut` has a step there but for a device that is lost between the two. |
 | `answer`, `leave` | the visit of a `Stage::Verified` read in `crates/kestrike/src/storage/volume/tick.rs`; `Volume::cancel_read` of `crates/kestrike/src/storage/volume/attach.rs` | The hit that gave its buffer asks the authority and the record's listing behind the terminal. A cancelled one ends, and its operation stays in the table until the write ends. |
 | `release` | the submit of a waiting read in `crates/kestrike/src/storage/volume/attach.rs`, refused as `Unsubmitted::Rewrite` while a rewrite names the object | The held hit asks the authority again and reads. It does not ask the record's listing, where the model does. |
 | `deadline` | `rewrite_step` | The deadline is the one of the hit that asked and counts whatever became of that hit. The write keeps the place and the buffer until its terminal, and the record is marked. |
