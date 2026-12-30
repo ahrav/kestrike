@@ -144,7 +144,9 @@
 //! - REPORTS-OR-NO-ZERO: each word's report is one line on standard output, and a word whose report that
 //!   stream refused does not end at 0.
 //! - RECORD-BY-ITS-END: the words read the supervisor's record through the kernel crate's reader, which
-//!   takes the record's last 16 MiB. A child whose `start` line stands ahead of them is seen by no word.
+//!   takes the record's last 16 MiB. Of a record longer than that, the reader passes over the first
+//!   line of those bytes, whole or cut, since it does not tell the two apart. So a child whose `start`
+//!   line stands ahead of those bytes, or is their first line in such a record, is seen by no word.
 //! - A-SENT-SIGNAL-IS-NO-STATUS-1: `kill` ends at status 1 only where it sent no signal. Such a kill
 //!   keeps an earlier kill's note where it is refused ahead of its removal of the kill file or at that
 //!   removal; one whose signal the kernel refused has removed it and writes none. Behind a signal
@@ -308,8 +310,9 @@ reads it: no end of it and no custody line of it in the record, its last status 
 reads of the phase Serving, \
 and its process running at that look.
 stop prints `stop unit=U state=inactive`.
-The words read the last 16 MiB of the supervisor's record: a child whose start line stands ahead of \
-them is not seen. They take the record's children as the reader lists them: a whole start line that \
+The words read the last 16 MiB of the supervisor's record, and of a longer record they pass over the \
+first line of those bytes, whole or cut: a child whose start line stands ahead of them, or is that \
+first line, is not seen. They take the record's children as the reader lists them: a whole start line that \
 does not read is no child. While such a line is the record's last whole start line, start and \
 supervised-restart read the child ahead of it, \
 supervised-restart behind a kill waits on where the noted child has no end, until its caller's \
@@ -503,7 +506,8 @@ fn serving<'r>(
 /// show it yet. The successor and the first status are of children of the note's volume: a child behind
 /// the noted one whose `start` line names another volume is passed over for both. A note that names no
 /// child of `runs` is read as none. It is an earlier cycle's, whose record a reset emptied, or its
-/// child's `start` line stands ahead of the record's last 16 MiB, which a look reads
+/// child's `start` line stands ahead of the record's last 16 MiB, which a look reads, or is the first
+/// line of those bytes in a longer record, which the reader passes over whole or cut
 /// (RECORD-BY-ITS-END). With such a note or with none the report is the child that serves, as [`serving`]
 /// reads it.
 ///
