@@ -451,13 +451,24 @@ pub fn unwritten(owner: usize) -> String {
     )
 }
 
-pub fn silent(owner: usize) -> String {
+fn quiet(owner: usize) -> String {
     format!(
-        "owner {owner} said no status for {} s and did not end within {} s of its stop: the drive closes, and \
-         every owner of this process stops with it",
+        "owner {owner} said no status for {} s and did not end within {} s of its stop",
         RESTART_GRACE_US / 1_000_000,
         DRAIN_BOUND_US / 1_000_000
     )
+}
+
+pub fn silent(owner: usize) -> String {
+    format!(
+        "{}: the drive closes, and every owner of this process stops with it",
+        quiet(owner)
+    )
+}
+
+/// The cause that a process's end line states where the loop closed the drive for the silence of `owner`.
+pub fn silenced(owner: usize) -> String {
+    format!("{}, so the drive closed", quiet(owner))
 }
 
 pub fn waited(owner: usize, seconds: u64) -> String {
