@@ -88,6 +88,11 @@ pub(crate) const WAITED: &str = "the enrollment ran in a first call of the produ
                                  second one, as a standby's process that was started again between the two";
 pub(crate) const WRITERS: &str = "one host at a time wrote the store: the former owner's directory was copied \
                                   and no two hosts wrote one store";
+/// What `writers` states in the place of [`WRITERS`] in the record of a start that takes over on a made mark. The former
+/// serves up to the fence and can still publish to its own directory while the second host writes the copy: the sentence
+/// claims one writer of each directory and no order of the two hosts' writes.
+pub(crate) const MADE_WRITERS: &str = "no two hosts wrote one store: the former owner's directory was copied while \
+                                       the former served";
 
 pub(crate) fn host() -> Host {
     Host::new(2).expect("a nonzero host")
@@ -884,7 +889,7 @@ impl Taking {
             value[DETACH] = NO_DETACH.into();
         }
         value["waits"] = WAITED.into();
-        value["writers"] = WRITERS.into();
+        value["writers"] = writers_of(self.made).into();
         format!("{value}\n")
     }
 }
@@ -894,12 +899,18 @@ fn mark_of(made: bool) -> &'static str {
     if made { MADE } else { PLAYED }
 }
 
+/// The sentence of a takeover's record on who wrote the store, which goes with the sentence of [`mark_of`].
+fn writers_of(made: bool) -> &'static str {
+    if made { MADE_WRITERS } else { WRITERS }
+}
+
 pub(crate) fn record_name(ordinal: u64) -> String {
     format!("cell-successor.{ordinal}")
 }
 
 /// `made` is whether a takeover's record states that the exercise made its mark. The reader takes it only as one whole
-/// pairing: the member [`DETACH`] with its one value beside [`MADE`], or no such member beside [`PLAYED`].
+/// pairing: the member [`DETACH`] with its one value beside [`MADE`] and [`MADE_WRITERS`], or no such member beside
+/// [`PLAYED`] and [`WRITERS`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Record {
     pub(crate) takeover: bool,
@@ -1123,7 +1134,7 @@ impl Record {
         for (name, sentence) in [
             ("zone_loop", mark_of(made)),
             ("waits", WAITED),
-            ("writers", WRITERS),
+            ("writers", writers_of(made)),
         ] {
             if word(name)? != sentence {
                 return Err(format!("{name} states another sentence"));

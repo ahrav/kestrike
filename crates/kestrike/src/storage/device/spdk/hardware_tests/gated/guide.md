@@ -373,8 +373,9 @@ zone loop's acts `end` and `mark` on them. The made words are a false word of th
 - The caller gives the five words: the cell's act that starts the second host's owner. No command here can tell made
   words from the provider's, so the word decides what the record says of them.
 
-The record `cell-successor.<ordinal>` of such a start says so, a refused one's too: its `zone_loop` holds a sentence of
-its own and its member `detach` reads `none`. [The successor's cases](#the-successors-cases) state both. The rule on one
+The record `cell-successor.<ordinal>` of such a start says so, a refused one's too: its `zone_loop` and its `writers`
+each hold a sentence of their own and its member `detach` reads `none`.
+[The successor's cases](#the-successors-cases) state them. The rule on one
 form a cycle holds the second host's starts to one another. Its directory holds no record of the former's form, so no
 command holds its word to the former's.
 
@@ -2937,9 +2938,11 @@ states, and `tries`, the count of start records with no tenure that stand betwee
 null where the restart was refused ahead of them. Each `at_us` is a reading of the
 host's Unix time in microseconds. The three sentences are fixed text that every takeover's record holds, a
 refused one among them. `zone_loop` has one text for a start with no form, a played mark behind the provider's
-detach, and another for a start armed `foreign` or `refused`, a made mark with no detach of the former behind it. The
-record of the second alone holds one member more, `detach`, whose one value is `none`. The record's reader takes the
-member and its sentence together or neither, and `successor_start` exits 1 where the record states another mark than
+detach, and another for a start armed `foreign` or `refused`, a made mark with no detach of the former behind it, and
+`writers` has a second text for such a start as well, which says that the former's directory was copied while the
+former served. The record of such a start alone holds one member more, `detach`, whose one value is `none`. The
+record's reader takes the member and those two sentences together or none of the three, and `successor_start` exits 1
+where the record states another mark than
 the start's word gives. The record's reader refuses a member that is missing or unknown in the record, in
 `successor`, `former` and `behind`, and in each Report, listing, act and carried file; it reads no member
 of a `pair` beyond `host_id` and `key` and no member of a row beyond what the Report's bytes give. It

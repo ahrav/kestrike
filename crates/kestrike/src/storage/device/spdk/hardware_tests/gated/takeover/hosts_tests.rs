@@ -410,6 +410,7 @@ fn the_second_host_s_successor_prints_no_line_beside_a_record_that_states_no_tak
                 1,
                 Some(|record| {
                     record["zone_loop"] = successor::PLAYED.into();
+                    record["writers"] = successor::WRITERS.into();
                     record.as_object_mut().unwrap().remove("detach");
                 }),
             ),
