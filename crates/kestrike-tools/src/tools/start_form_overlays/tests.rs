@@ -75,6 +75,16 @@ fn leaked(text: String) -> &'static str {
     Box::leak(text.into_boxed_str())
 }
 
+/// The two starts of Cargo for the build of `package`, as the stand-in records them: the pass
+/// with the test profile's debug assertions on, and then the pass with them off.
+fn pair(package: &str) -> String {
+    let check = format!(
+        "check --locked -p {package} --lib --profile test --message-format=json --config \
+         profile.test.debug-assertions="
+    );
+    format!("{check}true\n{check}false\n")
+}
+
 fn host_git() -> PathBuf {
     let path = std::env::var_os("PATH").expect("the test process has a PATH");
     std::env::split_paths(&path)
@@ -389,8 +399,9 @@ fn failing(messages: &[String]) -> String {
 }
 
 /// A row that compiles prints `ROW: compiles over START`, the run exits 0, and no directory and no
-/// worktree is left. The build is `cargo check` of the package's library test target at the test
-/// profile, with Cargo's JSON messages, under the supervisor and the limit, in a start tree that
+/// worktree is left. The build is two passes of `cargo check` over the package's library test
+/// target at the test profile, with the debug assertions on and then off and with Cargo's JSON
+/// messages, each under the supervisor and the limit, in a start tree that
 /// holds the overlay: the module's line ahead of the line the row names, the start form over the
 /// exchanged file, the patched file and the file laid beside the module. Cargo starts with its
 /// target directory, its build directory and its lock's path inside that tree. A warning in a
@@ -418,8 +429,7 @@ fn each_row_that_compiles_prints_one_line_and_leaves_no_tree() {
     let passed = format!("one: compiles over {start}\ntwo: compiles over {start}\n");
     assert_eq!(fixture.run(&rows), (0, passed, String::new()));
     assert_eq!(fixture.left(), (Vec::new(), 1), "nothing is left behind");
-    let checks = "check --locked -p one --lib --profile test --message-format=json\n\
-                  check --locked -p two --lib --profile test --message-format=json\n";
+    let checks = format!("{}{}", pair("one"), pair("two"));
     assert_eq!(fixture.recorded("cargo.args"), checks);
     let supervised = fixture.recorded("tools.args");
     let top = fixture.top.display();
@@ -434,7 +444,8 @@ fn each_row_that_compiles_prints_one_line_and_leaves_no_tree() {
     let trees: Vec<&str> = cwd.lines().collect();
     let under = format!("{}/kestrike-start-form-", fixture.tmp.display());
     let rowed = |tree: &&str| tree.starts_with(&under) && tree.ends_with("/tree");
-    assert!(trees.len() == 2 && trees.iter().all(rowed), "{trees:?}");
+    let twice = trees.len() == 4 && trees[0] == trees[1] && trees[2] == trees[3];
+    assert!(twice && trees.iter().all(rowed), "{trees:?}");
     let places: String = trees
         .iter()
         .map(|tree| format!("{tree}/target\n{tree}/target\n{tree}/Cargo.lock\n"))
@@ -459,7 +470,7 @@ fn a_row_whose_start_commit_the_checkout_lacks_gets_no_verdict_and_no_build() {
         fixture.start
     );
     assert_eq!(fixture.run(&rows), (NO_VERDICT, lines, String::new()));
-    let two = "check --locked -p two --lib --profile test --message-format=json\n";
+    let two = pair("two");
     assert_eq!(
         fixture.recorded("cargo.args"),
         two,
@@ -565,6 +576,61 @@ fn a_build_whose_messages_were_not_read_gets_no_verdict_whatever_its_exit() {
         (NO_VERDICT, format!("{line}{limit}"), String::new()),
         "a build at its limit"
     );
+    assert_eq!(fixture.left(), (Vec::new(), 1));
+}
+
+/// A row compiles where both of its passes do: the check with the test profile's debug
+/// assertions on, and then, in the same start tree and target directory, with them off, as the
+/// measured release build compiles. An error that the second pass alone gives, as a laid line
+/// that names an item compiled under debug assertions alone, is the row's line at exit 1, where
+/// one pass would print the row as compiling; an error of the first pass ends the row with no
+/// second pass, so a single pass with the assertions off would miss it; and a row that passes
+/// both prints one line. The stand-in for Cargo reads the pass from the last word it was
+/// started with.
+#[test]
+fn a_row_compiles_where_both_of_its_passes_do() {
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    let rows = [fixture.row("one")];
+    let check = "check --locked -p one --lib --profile test --message-format=json --config \
+                 profile.test.debug-assertions=";
+    let [on, off] = ["true", "false"].map(|value| format!("{check}{value}\n"));
+    let unasserted = message(
+        "E0425",
+        "cannot find function refuse_next",
+        Some(("src/kind/measure.rs", 4)),
+        None,
+    );
+    // A build that fails with that error in the pass whose last word ends with `value`.
+    let failing_at = |value: &str| {
+        let _ = fs::remove_file(fixture.root.join("bin/cargo.args"));
+        let plan = format!(
+            "case \"$(tail -n 1 \"$0.args\")\" in *={value})\n{}esac\n",
+            failing(std::slice::from_ref(&unasserted))
+        );
+        fixture.plan("one", &plan);
+        fixture.run(&rows)
+    };
+    let line = "one: src/kind/measure.rs:4: error[E0425]: cannot find function refuse_next\n";
+    let broken = (BROKEN, line.to_owned(), String::new());
+    assert_eq!(failing_at("false"), broken, "an error of the second pass");
+    assert_eq!(
+        fixture.recorded("cargo.args"),
+        format!("{on}{off}"),
+        "the second pass follows a first one that compiled"
+    );
+    assert_eq!(failing_at("true"), broken, "an error of the first pass");
+    assert_eq!(
+        fixture.recorded("cargo.args"),
+        on,
+        "no second pass behind a first one that failed"
+    );
+    fs::remove_file(fixture.root.join("bin/cargo.args")).unwrap();
+    fixture.plan("one", "");
+    let passed = format!("one: compiles over {}\n", fixture.start);
+    assert_eq!(fixture.run(&rows), (0, passed, String::new()), "both pass");
+    assert_eq!(fixture.recorded("cargo.args"), format!("{on}{off}"));
     assert_eq!(fixture.left(), (Vec::new(), 1));
 }
 
@@ -829,8 +895,7 @@ fn a_lock_that_cargo_adapts_by_adding_or_moving_a_package_refuses_the_row() {
     let passed = format!("one: compiles over {}\n", fixture.start);
     assert_eq!(fixture.run(&rows), (0, passed, String::new()));
     let ran = fixture.recorded("cargo.args");
-    let both = "metadata --format-version 1\n\
-                check --locked -p one --lib --profile test --message-format=json\n";
+    let both = format!("metadata --format-version 1\n{}", pair("one"));
     assert_eq!(
         ran, both,
         "the lock is adapted once, ahead of the locked build"
@@ -845,7 +910,7 @@ fn a_lock_that_cargo_adapts_by_adding_or_moving_a_package_refuses_the_row() {
     );
     assert_eq!(
         fixture.recorded("cargo.args").lines().count(),
-        3,
+        4,
         "no build of that row"
     );
     let more = cut.replace(
@@ -861,7 +926,7 @@ fn a_lock_that_cargo_adapts_by_adding_or_moving_a_package_refuses_the_row() {
     );
     assert_eq!(
         fixture.recorded("cargo.args").lines().count(),
-        4,
+        5,
         "no build of that row"
     );
     assert_eq!(fixture.left(), (Vec::new(), 1));
@@ -904,7 +969,7 @@ fn a_lock_with_an_unknown_table_or_with_no_package_refuses_the_row() {
         String::new(),
     );
     let metadata = "metadata --format-version 1\n";
-    let check = "check --locked -p one --lib --profile test --message-format=json\n";
+    let check = pair("one");
 
     adapt(&format!(
         "{kept}\n[[ package ]]\nname = \"added\"\nversion = \"3.0.0\"\n"
@@ -1323,7 +1388,7 @@ fn a_configured_build_target_of_another_platform_refuses_the_row_ahead_of_its_bu
         format!("one: compiles over {}\n", fixture.start),
         String::new(),
     );
-    let check = "check --locked -p one --lib --profile test --message-format=json\n";
+    let check = pair("one");
 
     set("\"other-platform\"");
     refused(&other, "another platform");
@@ -1348,7 +1413,7 @@ fn a_configured_build_target_of_another_platform_refuses_the_row_ahead_of_its_bu
         "no --target is added"
     );
     let cwd = fixture.recorded("cargo.cwd");
-    let tree = cwd.trim_end().to_owned();
+    let tree = cwd.lines().next().expect("the build started").to_owned();
     let both = [(tree.clone(), read.to_owned()), (tree, "-vV".to_owned())];
     assert_eq!(probes(), both, "both probes run in the start tree");
 
@@ -1523,7 +1588,7 @@ fn a_stop_of_the_build_that_is_not_confirmed_is_said_behind_the_removal_and_keep
     fixture.plan("one", "kill -KILL $$\n");
     let (exit, out, said) = fixture.run(&[fixture.row("one"), fixture.row("two")]);
     let both = format!("{}two: compiles over {}\n", unnamed(-9), fixture.start);
-    let line = unstopped(&tree(1), "signal 9 ended the supervisor");
+    let line = unstopped(&tree(2), "signal 9 ended the supervisor");
     assert_eq!(
         (exit, out, said),
         (NO_VERDICT, both, format!("\n{line}")),

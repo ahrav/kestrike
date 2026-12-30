@@ -4,7 +4,8 @@
 //! the start commit lacks compiles in the tree of `HEAD` and passes every other check, and this
 //! tool is the one that refuses it: for each row of its table (`table.rs`) it makes the start tree
 //! as a worktree in a scratch directory, lays `HEAD`'s blobs through the lay of the tool
-//! `baseline-executor`, and runs `cargo check` of the package's library test target there.
+//! `baseline-executor`, and runs `cargo check` of the package's library test target there, with
+//! the test profile's debug assertions on and then off.
 //!
 //! One line a row goes to standard output, `ROW: compiles over START`, or one line for each error:
 //! `ROW: FILE:LINE: ERROR` for an error in a laid file, with the file as `HEAD` names it, and
@@ -12,7 +13,7 @@
 //! compiles, 1 where a row has an error in a laid file, 3 where a row got no verdict and none has
 //! such an error, 2 behind its usage line, 128 plus the signal's number behind a recorded SIGINT,
 //! SIGTERM or SIGHUP, and 120 where standard output takes no line. A pass says that both library
-//! test targets compile: the tool generates no code, links nothing and runs no case.
+//! test targets compile in both passes: the tool generates no code, links nothing and runs no case.
 
 pub const NAME: &str = "start-form-overlays";
 

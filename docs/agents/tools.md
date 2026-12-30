@@ -4718,7 +4718,11 @@ each member does. An empty list is refused in words of its own, since Cargo comp
 The tool passes no `--target` itself, so a configured target of the host's own is built as Cargo
 builds it. It then readies the native install's record and, for the row `cell`, the lock, and starts its own
 image as `lane-supervise --drain 30m cargo check --locked -p kestrike --lib --profile test
---message-format=json` in the start tree. Each Cargo start of a row, the read of the configuration,
+--message-format=json --config profile.test.debug-assertions=true` in the start tree, and, behind a
+pass that compiled, once more with `--config profile.test.debug-assertions=false`, in the same target
+directory and with message files of its own. A row compiles where both passes do: the measured
+executable is a release build, and a laid line that names an item compiled under debug assertions
+alone passes the first and fails the second. The limit of 30 minutes is each pass's. Each Cargo start of a row, the read of the configuration,
 `cargo -vV`, `cargo metadata` for the lock and
 the check, runs with `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` at the tree's own `target` and
 `CARGO_RESOLVER_LOCKFILE_PATH` at the tree's own `Cargo.lock`, as the cell's recipe exports the three
@@ -4734,14 +4738,14 @@ One line a row goes to standard output, in the table's order, and each notice to
 
 | End | Line | Exit |
 | --- | --- | --- |
-| Each row compiles | `ROW: compiles over START` | 0 |
+| Each row compiles, in both passes | `ROW: compiles over START` | 0 |
 | An error in a laid file, one line for each | `ROW: FILE:LINE: ERROR`, with `FILE` as `HEAD` names it: an error in the start tree's `binding.rs` reads `binding_start.rs`, and one in its `cell_form.rs` reads `cell_form.start.rs` | 1 |
 | The start commit is absent, as in a clone of depth 1 | `ROW: no verdict: the start commit START is not in this checkout` | 3 |
 | No record of the start tree holds the install's header digest by `HEAD`'s rule, that digest reads differently at its second take, or the install's metadata does not read | `ROW: no verdict: no native install that HEAD's rule takes at DIR: REASON` | 3 |
 | An error in a file that is not laid | `ROW: no verdict: an error outside the laid files: FILE:LINE: ERROR`, or `ROW: no verdict: an error with no place: ERROR` | 3 |
-| The build passed its limit | `ROW: no verdict: the build passed its limit of 30m`, behind a line for each error the compiler had reported by then; an error in a laid file among them makes the row broken | 3, or 1 |
+| A pass of the build passed its limit | `ROW: no verdict: the build passed its limit of 30m`, behind a line for each error the compiler had reported by then; an error in a laid file among them makes the row broken | 3, or 1 |
 | The build failed with no compiler error | `ROW: no verdict: the build failed with no compiler error, Cargo's exit N`, behind the last 40 lines of Cargo's standard error | 3 |
-| The build's messages do not read | `ROW: no verdict: PATH: KIND`, with `PATH` the row's `messages.json` and `KIND` the read's error, whatever the build's exit; the limit's line follows it where the build passed its limit | 3 |
+| The build's messages do not read | `ROW: no verdict: PATH: KIND`, with `PATH` the row's `messages.json`, or `messages.unasserted.json` for the second pass, and `KIND` the read's error, whatever the build's exit; the limit's line follows it where the build passed its limit | 3 |
 | The Cargo configuration in effect for the start tree sets `build.target` to another platform than the host's | `ROW: no verdict: the Cargo configuration in effect for the start tree sets build.target to another platform than this host's, HOST`, with `HOST` the host's triple | 3 |
 | It sets `build.target` to a list with no member | `ROW: no verdict: the Cargo configuration in effect for the start tree sets build.target to an empty list, which names no platform, so Cargo compiles no unit` | 3 |
 | Cargo adds or moves a package in the lock it adapts | `ROW: no verdict: Cargo adds or moves the package NAME VERSION in the lock it adapts from HEAD's` | 3 |
@@ -4807,7 +4811,7 @@ What the tool asks of the host:
   admits gives the scratch rule no such directory to advise on. The rules say what stood when they
   read.
 - Memory for one compile of the kernel crate's library test target at a time, and the disk of one
-  check build: the tool builds its rows in turn, and each row's build directory goes with its tree.
+  row's two passes, which share one build directory: the tool builds its rows in turn, and each row's build directory goes with its tree.
 
 The tool reads `HEAD`'s blobs and no working file, but for the digest script and the files beside it
 under `crates/spdk-sys/native/`, which it holds to `HEAD` by the same read. A change that is not
@@ -4871,9 +4875,12 @@ What a pass does not show:
 - It reads a lock by its lines, as Cargo writes one: a package is a table `[[package]]` with its name,
   version, source and checksum each on a line of its own. A package stated in a form that is no table
   header, as an inline array, is compared with nothing; Cargo writes no such form.
-- It compiles with the test profile's debug assertions on, where the measured executable is a release
-  build. A line under `cfg(not(debug_assertions))` is read by no run of the check; neither directory
-  holds one.
+- It compiles each row twice at the check depth of the test profile, with debug assertions on and
+  then off, where the measured executable is a release build. The second pass reads each line that
+  `cfg(not(debug_assertions))` keeps and misses each item that stands under `cfg(debug_assertions)`
+  alone, as the release build does. It takes no other setting of the release profile and generates
+  no code: an error that only the release build's optimisation, its link or another `cfg` gives
+  passes both.
 - It judges `HEAD`, and only where someone runs it.
 - It resolves no link of a path the compiler names: a laid file that a message names through a link
   inside the start tree is read by the name the compiler wrote.
@@ -4886,9 +4893,11 @@ What a pass does not show:
 
 The cases of `cargo test -p kestrike-tools --lib -- tools::start_form_overlays::` run the tool's core,
 `checked` of `check.rs`, which takes its rows as a value, over a scratch checkout of two commits with
-stand-ins for Cargo and for the supervisor: a pass with what the build is started with and what the
+stand-ins for Cargo and for the supervisor: a pass with what the build is started with, in its two
+passes, and what the
 start tree holds, a start commit the checkout lacks, each cause of no verdict of a failed build and a
-limit behind an error, messages that were not read behind a failed build, behind a good one and at the
+limit behind an error, an error of the second pass alone, of the first alone and a row that passes
+both, messages that were not read behind a failed build, behind a good one and at the
 limit, a
 change that is not committed, an index mark and a status that Git warned beside, the exchanged file's
 name at `HEAD`, a macro's call site and two primary spans beside a row

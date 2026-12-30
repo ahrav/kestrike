@@ -9,8 +9,10 @@
 //! directory, with the start tree inside it, laid by `overlay::laid` from `HEAD`'s blobs; then the
 //! refusal of a configured build target of another platform than the host's; then the
 //! install's digest in the scratch tree's record, the lock where the start commit tracks none, and
-//! one `cargo check` of the package's library test target under the supervisor, whose JSON
-//! messages give the row's lines.
+//! two passes of `cargo check` over the package's library test target under the supervisor, the
+//! first with the test profile's debug assertions on and the second, behind a first that compiled,
+//! with them off, as the measured release build compiles. The JSON messages of the first pass
+//! that does not compile give the row's lines.
 //!
 //! The directory goes on every way out of a row but one: the worktree by `git worktree remove`, then the
 //! directory with the build's files and its target directory. Where the supervisor's end does not
@@ -91,7 +93,7 @@ pub(super) struct Run<'a> {
     pub(super) caller: &'a Environ,
     /// The executable image the build's supervisor is started from.
     pub(super) image: &'a OsStr,
-    /// The limit of one row's build, in the supervisor's form.
+    /// The limit of one pass of a row's build, in the supervisor's form.
     pub(super) limit: &'a str,
     /// The record of the signals the tool handles.
     pub(super) interrupt: &'a Interrupt,
@@ -99,8 +101,9 @@ pub(super) struct Run<'a> {
     pub(super) stop: Duration,
 }
 
-/// The limit of one row's build, several times what a cold build of a row takes on a host of few
-/// processors: a build that passes it is stopped and gets no verdict.
+/// The limit of one pass of a row's build, several times what a cold build of a row takes on a
+/// host of few processors: a pass that passes it is stopped and gets no verdict. A row makes two
+/// passes, each under this limit.
 pub(super) const LIMIT: &str = "30m";
 
 /// How long the tool looks for a supervisor's end behind its SIGTERM: the supervisor's grace for
@@ -412,9 +415,59 @@ pub(super) fn unconfirmed(ended: &io::Result<io::Result<ExitStatus>>) -> Option<
     }
 }
 
-/// `compiled` builds the library's test target of the row's package in the start tree, at the
-/// check depth, under the supervisor and the run's limit, and reads Cargo's messages. Cargo's
-/// standard output goes to `messages.json` and its standard error to `cargo.log`, both in the
+/// One pass of a row's build: whether the test profile's debug assertions are on, and the names
+/// of the two files in the row's directory that take Cargo's messages and its standard error.
+struct Pass {
+    assertions: bool,
+    messages: &'static str,
+    log: &'static str,
+}
+
+/// The two passes of a row's build, in their order. The first states the debug assertions as on,
+/// so that a profile of the caller's Cargo configuration cannot turn them off; the second turns
+/// them off, as the measured release build compiles.
+const PASSES: [Pass; 2] = [
+    Pass {
+        assertions: true,
+        messages: "messages.json",
+        log: "cargo.log",
+    },
+    Pass {
+        assertions: false,
+        messages: "messages.unasserted.json",
+        log: "cargo.unasserted.log",
+    },
+];
+
+/// `compiled` makes the two passes of [`PASSES`] over the row's start tree and returns the
+/// row's outcome: the row compiles where both passes do, and the first pass that does not gives
+/// the row its lines. The second pass starts only behind a first one that compiled, and behind a
+/// read of the record of signals: a signal recorded by then ends the row. A line that names an
+/// item compiled under debug assertions alone passes the first and fails the second, as it fails
+/// the release build. `stop` is the one [`pass`] takes.
+fn compiled(
+    run: &Run<'_>,
+    row: &Row<'_>,
+    place: &RowTree,
+    cargo: &Environ,
+    said: &mut dyn Write,
+    stop: &mut Option<Unstopped>,
+) -> Outcome {
+    let [first, second] = &PASSES;
+    let outcome = pass(first, run, row, place, cargo, said, stop);
+    if !matches!(outcome, Outcome::Compiles) {
+        return outcome;
+    }
+    if run.interrupt.recorded().is_some() {
+        return no_verdict("a signal ended the row");
+    }
+    pass(second, run, row, place, cargo, said, stop)
+}
+
+/// `pass` builds the library's test target of the row's package in the start tree, at the
+/// check depth, under the supervisor and the run's limit, with the debug assertions as `which`
+/// states them, and reads Cargo's messages. Cargo's
+/// standard output and its standard error go to the two files of `which`, both in the
 /// row's directory. `cargo` is the environment of [`pinned`]. A build that the supervisor stopped
 /// at its limit always gets the limit's line, behind each error the compiler had reported by then.
 /// A row whose messages do not read gets no verdict with the messages' path and the error's kind,
@@ -424,7 +477,8 @@ pub(super) fn unconfirmed(ended: &io::Result<io::Result<ExitStatus>>) -> Option<
 /// tool's SIGTERM ([`Waited::Running`]), `stop` takes that cause with the mark that the tree
 /// stays, and the function returns with no read of the build's files, which the build can still
 /// write.
-fn compiled(
+fn pass(
+    which: &Pass,
     run: &Run<'_>,
     row: &Row<'_>,
     place: &RowTree,
@@ -432,7 +486,8 @@ fn compiled(
     said: &mut dyn Write,
     stop: &mut Option<Unstopped>,
 ) -> Outcome {
-    let [messages, log] = ["messages.json", "cargo.log"].map(|name| place.directory.join(name));
+    let [messages, log] = [which.messages, which.log].map(|name| place.directory.join(name));
+    let assertions = format!("profile.test.debug-assertions={}", which.assertions);
     let opened = File::create(&messages).and_then(|taken| Ok((taken, File::create(&log)?)));
     let (taken, kept) = match opened {
         Ok(files) => files,
@@ -443,6 +498,7 @@ fn compiled(
         supervisor.args([lane_supervise::NAME, "--drain", run.limit]);
         supervisor.args(["cargo", "check", "--locked", "-p", row.package]);
         supervisor.args(["--lib", "--profile", "test", "--message-format=json"]);
+        supervisor.args(["--config", &assertions]);
         supervisor.current_dir(&place.tree).stdin(Stdio::null());
         supervisor
             .stdout(taken.try_clone()?)
