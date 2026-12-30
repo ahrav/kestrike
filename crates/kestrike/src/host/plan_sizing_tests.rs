@@ -3795,6 +3795,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(asked),
         grouped(run * 4_096)
     ));
+    let ebs = AttachShape::facts(DeviceKind::Ebs);
+    assert!(ebs.read_parts > 1 && ebs.side_by_side);
+    page.states(
+        "so a read's commands take read commands that stand free. On `ebs` a read that finds fewer free than it has \
+         commands waits until it finds them all, the reads that come later wait behind it, and its commands leave one \
+         behind another.",
+    );
     let (rate, left) = (2_400_u64, 4_600_u64);
     page.states(&format!(
         "On a simulated volume of 2.2 ms a unit command an owner of {} objects that wrote {} blocks a second had some \
