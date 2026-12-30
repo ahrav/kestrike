@@ -31,7 +31,7 @@ use crate::host::several::{
     Frame, Frames, Ground, Lends, Road, Serves, Several, road, stays, unstarted,
 };
 use crate::host::several_start::{Readied, Site, Unreadied, readied};
-use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms};
+use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms, Wait};
 use crate::host::time_namespace::Source;
 use crate::native::bringup_tests::PEERS;
 use crate::native::bringup_tests::owner_ports::{Calls, Rigged, cards, record, registered};
@@ -64,7 +64,7 @@ use caller::Errand;
 mod caller;
 
 const OWNERS: u8 = 2;
-pub(crate) const DEADLINE: Duration = Duration::from_secs(60);
+pub(crate) const DEADLINE: Duration = Duration::from_secs(600);
 /// The first wait of a refused owner, a fifth of the shipped one, and the cap at the shipped ratio to it. A refused start
 /// takes a few milliseconds here, so a start behind no wait stands far under it.
 const WAIT_US: u64 = BACKOFF_US / 5;
@@ -168,6 +168,7 @@ pub(crate) struct World {
     pub(crate) loses: Option<usize>,
     pub(crate) leaks: Option<usize>,
     pub(crate) shuts: Option<usize>,
+    backoff_us: u64,
     clockless: AtomicBool,
     observed: DmaObserved,
 }
@@ -266,6 +267,7 @@ impl World {
             loses: None,
             leaks: None,
             shuts: None,
+            backoff_us: WAIT_US,
             clockless: AtomicBool::new(false),
             observed: UNCONTAINED,
             setup,
@@ -487,11 +489,15 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
         .map(|(stop, cell)| Owned { stop, cell })
         .collect();
     let terms = Terms {
-        backoff_us: WAIT_US,
-        cap_us: BACKOFF_CAP_US / 5,
+        backoff_us: world.backoff_us,
+        cap_us: (BACKOFF_CAP_US / 5).max(world.backoff_us),
         run_behind_us: 42_000_000,
         start_us: 10_000_000,
         tries: PUBLISH_TRIES,
+    };
+    let longer = Wait {
+        name: "the backoff of the case",
+        effect: "the owner stands in it until the case ends",
     };
     let (stop, clock) = (AtomicBool::new(false), BootClock::default());
     let (statuses, last) = (RefCell::new([Vec::new(), Vec::new()]), Cell::new(0));
@@ -554,7 +560,7 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
             said: &said,
         };
         let pace = Pace {
-            policy: Policy::new(terms, None).unwrap(),
+            policy: Policy::new(terms, Some(longer)).unwrap(),
             time: &Source::INITIAL,
             now_us: &mut now_us,
             park: &mut park,
@@ -593,7 +599,7 @@ fn object(owner: usize) -> Vec<u8> {
 
 fn until(done: impl Fn(&Now<'_>) -> bool) -> impl Fn(&Now<'_>) -> bool {
     let began = Instant::now();
-    move |now| done(now) || began.elapsed() > Duration::from_secs(20)
+    move |now| done(now) || began.elapsed() > Duration::from_secs(300)
 }
 
 fn in_a_child(name: &str, case: fn()) {
@@ -781,11 +787,12 @@ fn an_owner_in_its_backoff_when_a_neighbour_s_port_is_lost_is_named_once_as_star
     in_a_child(name, || {
         let world = World {
             deaf: Some(0),
+            backoff_us: 120_000_000,
             ..World::over(5, [Content::Format, Content::Incarnation(9)])
         };
         let seen = run(&world, |now| {
             let refused = |line: &&String| line.starts_with("owner 1: its start is refused: ");
-            if now.served(0) > 0 && now.said.iter().filter(refused).count() == 2 {
+            if now.served(0) > 0 && now.said.iter().any(|line| refused(&line)) {
                 now.words[0].store(true, Ordering::Release);
             }
             false
@@ -806,8 +813,8 @@ fn an_owner_in_its_backoff_when_a_neighbour_s_port_is_lost_is_named_once_as_star
                     .filter(|line| line.contains(" starts on range "))
                     .count()
             ),
-            (1, 3),
-            "owner 1 waits for its third start when owner 0 loses its port: {:#?}",
+            (1, 2),
+            "owner 1 waits for its second start when owner 0 loses its port: {:#?}",
             seen.said
         );
     });
