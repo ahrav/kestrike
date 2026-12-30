@@ -1043,7 +1043,7 @@
       "model": "tla/Recovery.tla", "kind": "action", "name": "Recover",
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::RecoveryMutation => \"recovery-mutation\","},
-        {"path": "crates/kestrike/src/storage/recovery/delta_replay.rs", "quote": "fn apply(", "digest": "058c5689a9a639d46269cd339aa8ead643601c38aa9079157ad22f2b967b3abf"},
+        {"path": "crates/kestrike/src/storage/recovery/delta_replay.rs", "quote": "fn apply(", "digest": "2bf0cf7ccde17f38be9bca50c6a369624821ef9f92d6e3fbde3b5c4268f2546e"},
         {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted", "digest": "682b5b6b39876025f2b28e6e339c191956f3d480e6c3235a22dd4206aa73b406"},
         {"path": "crates/kestrike/src/storage/portable/recovery.rs", "quote": "pub(crate) fn retained(&self, pair: (u64, u32)) -> Result<u32, Withheld>", "digest": "bc3a0360395f22627b8f884d866483315c4ba64d9dc97b50c13cd9b17923fd71"},
         {"path": "crates/kestrike/src/storage/publish.rs", "quote": "fn publish_from<P: Platform, B: Binding>(", "digest": "5a77ab942b8647810c43961f8d59c50fdee3dc032e10f1eade284a31fdb95585"},

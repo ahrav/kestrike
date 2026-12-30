@@ -300,22 +300,29 @@ impl Exclusions {
         self.short.is_empty() && self.whole.is_empty()
     }
 
-    fn beside(&self, slots: &[u32]) -> Vec<u32> {
+    fn beside(&self, slots: &[u32]) -> Box<[u32]> {
         let short = self.short.iter().map(|name| slot_of(name.0));
         let whole = self.whole.iter().map(|whole| slot_of(whole.0.0));
         let most = slots.len() + self.short.len() + self.whole.len();
         let mut named = Vec::with_capacity(most);
         named.extend(merged((slots.iter().copied(), short, whole)));
-        named.shrink_to_fit();
-        named
+        named.into_boxed_slice()
     }
 
     fn holds(&self, seek: &mut Seek, entry: &Identity) -> bool {
         let name = name_of(entry);
         let short = seek.short.from(&self.short, |name| *name, name);
+        if short.first() == Some(&name) {
+            seek.short.pass();
+            return true;
+        }
         let whole = seek.whole.from(&self.whole, |whole| whole.0, name);
         let mut whole = whole.iter().take_while(|whole| whole.0 == name);
-        short.first() == Some(&name) || whole.any(|whole| whole.1 == (entry.key, entry.version))
+        let held = whole.any(|whole| whole.1 == (entry.key, entry.version));
+        if held {
+            seek.whole.pass();
+        }
+        held
     }
 }
 
@@ -325,7 +332,7 @@ pub struct Patch {
     excluded: Exclusions,
     keys: Bucketed<Key>,
     slots: Vec<u32>,
-    named: Vec<u32>,
+    named: Box<[u32]>,
     spans: Vec<(u64, u64)>,
     /// The end of every [`STRIDE`]th span, which a span search reads before the spans themselves.
     ends: Vec<u64>,
@@ -373,7 +380,7 @@ impl<T: Ord + Copy> Walk<T> {
             LOADS.set(LOADS.get() + 1);
             of(held) < asked
         };
-        if self.below.is_none_or(|last| asked < last) {
+        if self.below.is_none_or(|last| asked <= last) {
             self.at = list.partition_point(below);
         }
         let ahead = &list[self.at..];
@@ -381,10 +388,14 @@ impl<T: Ord + Copy> Walk<T> {
         while ahead.get(reach - 1).is_some_and(below) {
             reach *= 2;
         }
-        let last = &ahead[reach / 2..reach.min(ahead.len())];
+        let last = &ahead[reach / 2..(reach - 1).min(ahead.len())];
         self.at += reach / 2 + last.partition_point(below);
         self.below = Some(asked);
         &list[self.at..]
+    }
+
+    fn pass(&mut self) {
+        self.at += 1;
     }
 }
 
@@ -607,7 +618,7 @@ struct Open {
     first: Option<FirstHole>,
     began: Option<u64>,
     range: Option<(u64, u64)>,
-    waiting: Waiting,
+    waiting: Option<Box<Waiting>>,
 }
 
 #[derive(Debug, Default)]
@@ -925,7 +936,8 @@ impl Fold {
                     self.open.range = Some((lsn, lsn));
                 }
                 first.damaged = true;
-                for gone in std::mem::take(&mut self.open.waiting).removed() {
+                let waiting = self.open.waiting.take();
+                for gone in waiting.into_iter().flat_map(|waiting| waiting.removed()) {
                     self.exclude(lsn, &gone);
                 }
             }
@@ -970,7 +982,7 @@ impl Fold {
                 #[cfg(test)]
                 let waits = waits && !planted(Plant::ExcludeBehindHole);
                 match waits {
-                    true => self.open.waiting.push(gone),
+                    true => self.open.waiting.get_or_insert_default().push(gone),
                     false => self.exclude(lsn, &gone),
                 }
             }
