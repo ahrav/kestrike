@@ -106,10 +106,12 @@
  * `<object>:<endpoint>:<nonce>:<generation>.<epoch>`, the owner boot nonce as
  * 32 hexadecimal digits and `-` for a value that was not read; and
  * `first_hit_us`, the microseconds from the service's taking of a `put` that
- * met an owner change, a put published by another endpoint, under another
- * owner boot nonce or under another tenure than the put before it, to the end
- * of the first complete get of the `get` step behind it, which the next `put`
- * clears. Once the start saw such a change, its `get` passes a miss of an
+ * met an owner change to the end of the first complete get of the `get`
+ * step behind it, which the next `put` clears. A put meets an owner change
+ * where it was published at another endpoint than the put before it,
+ * whatever was read of the two sessions, or under another owner boot nonce
+ * or another tenure, each session read. Once the start saw such a change,
+ * its `get` passes a miss of an
  * object put ahead of the change, the fill set among them, and of no object
  * that a `put` published from the change on. Behind those facts stands the
  * fact `peers`: the
@@ -758,7 +760,7 @@ static struct publisher published_by(const struct ended *ended, const struct row
  * last attempt's ending, with the owner that published it in `by` where it
  * ended published, counts the attempts, each one call of `settled`, in
  * `attempts`, and leaves in `refused` the owner's status of the latest
- * attempt that ended failed, or -1 where none did or that one gave none.
+ * attempt that ended failed with one, or -1 where none did.
  */
 static struct ended put_again(kestrike_handle_token handle, struct object object,
 			      uint64_t deadline_us, struct publisher *by, uint32_t *attempts,
@@ -777,8 +779,8 @@ static struct ended put_again(kestrike_handle_token handle, struct object object
 			*by = published_by(&ended, &ahead, &behind);
 			return ended;
 		}
-		if (ended.outcome == KESTRIKE_OUTCOME_FAILED)
-			*refused = ended.status_read ? (int)ended.status : -1;
+		if (ended.outcome == KESTRIKE_OUTCOME_FAILED && ended.status_read)
+			*refused = ended.status;
 		if (ended.outcome == 0 || ended.outcome == KESTRIKE_OUTCOME_STOPPED ||
 		    ended.outcome == KESTRIKE_OUTCOME_CONTAINED ||
 		    !again(handle, deadline_us, REST_US))
@@ -789,20 +791,24 @@ static struct ended put_again(kestrike_handle_token handle, struct object object
 /*
  * Keeps `object`, which a put of this start published at `by`, the put's step
  * taken at `took_us`: the object joins the published ones and the last two
- * puts the fact `session` states. Where `by` is another endpoint, another
- * owner boot nonce or another tenure than the owner that published the put
- * before it, this object is the first put from an owner change on, and the
- * time to the first hit counts from `took_us`. A put whose owner was not read
- * whole, or that follows such a put, shows no change.
+ * puts the fact `session` states. Where `by` shows an owner change against
+ * the owner that published the put before it, this object is the first put
+ * from an owner change on, and the time to the first hit counts from
+ * `took_us`. A change is two endpoints that were both read and differ,
+ * whatever was read of their sessions, or two sessions that were both read
+ * and differ in owner boot nonce or tenure. A restart whose session was not
+ * read stays unseen: its endpoint does not differ.
  */
 static void keep(struct object object, const struct publisher *by, uint64_t took_us)
 {
 	const struct publisher *was = lasts > 0 ? &last[lasts - 1].by : NULL;
 	unsigned at, byte;
 
-	if (was != NULL && was->session_read && by->session_read &&
-	    (was->endpoint != by->endpoint || was->generation != by->generation ||
-	     was->epoch != by->epoch || memcmp(was->nonce, by->nonce, sizeof by->nonce) != 0)) {
+	if (was != NULL &&
+	    ((was->endpoint_read && by->endpoint_read && was->endpoint != by->endpoint) ||
+	     (was->session_read && by->session_read &&
+	      (was->generation != by->generation || was->epoch != by->epoch ||
+	       memcmp(was->nonce, by->nonce, sizeof by->nonce) != 0)))) {
 		changed = (int)publishes;
 		met_us = took_us;
 		met = 1;

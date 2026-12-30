@@ -1541,10 +1541,16 @@ mod program {
     /// saw. Last, the first put's object is put again behind a change, and
     /// the stand-in's act `gets` makes its first get miss where its second
     /// reads it: the get fails, since an object put from the change on is
-    /// one the owner holds.
+    /// one the owner holds. A put at another endpoint than the put before
+    /// it shows a change though its own session was not read alike twice:
+    /// behind a takeover under the act `moved` the status states that put
+    /// with no session, the get behind it passes every miss of what stood
+    /// ahead of it, and `first_hit_us` is 20,000.
     ///
     /// The case rejects a session read behind the completion alone, a
-    /// change read against an owner that was not read, on either side, a
+    /// change read against an owner that was not read, on either side, at
+    /// one endpoint, a change that asks both sessions read where the
+    /// endpoints differ, a
     /// change read from the nonce or the endpoint alone, a get that passes
     /// a miss with no change seen, the miss of a put from the change on, or
     /// the miss of an object by its first place alone, a `first_hit_us`
@@ -1688,6 +1694,28 @@ mod program {
                     "failed code=check:get get={emptied},{} us={}",
                     read(0),
                     us(12)
+                ),
+            ),
+            said("!takeover moved", String::new()),
+            published(8, 2),
+            said(
+                get,
+                format!(
+                    "ok get={missed},{},100.9:Missing:-,{} us={}",
+                    missing(7),
+                    read(8),
+                    us(13)
+                ),
+            ),
+            said(
+                "status",
+                format!(
+                    "ok {stored} first_hit_us=20000 get={missed},{},100.9:Missing:-,{} miss=255.7:Failed {},100.9:Published,108.9:Published session=100.9:1:{took}:4.1,108.9:0:-:- peers={},{}",
+                    missing(7),
+                    read(8),
+                    puts(7),
+                    serving(0, 5, 2, 5, 2),
+                    sessionless(3, 4)
                 ),
             ),
         ];
