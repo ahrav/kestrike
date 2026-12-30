@@ -250,6 +250,8 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_command_line_of_another_form_ends_with_the_usage_and_status_2
   run::tests::the_status_descriptor_s_words_read_behind_the_one_form_alone
   run::tests::a_status_descriptor_that_is_no_status_pipe_s_write_end_ends_the_run_with_status_2
+  run::tests::a_run_on_a_host_that_did_not_build_it_ends_with_status_2_ahead_of_the_owner_lock
+  run::tests::the_environment_of_the_running_host_names_no_builder
   run::tests::a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owner_lock
   run::tests::a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted
   run::tests::a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_handoffs

@@ -12,8 +12,12 @@ memory that answers behind a stated time, and a listing of the volume's attachme
 
 ```sh
 RUSTFLAGS="--cfg kestrike_lab -C target-feature=+lse" KESTRIKE_LAB_SETTER=<your name> \
+  KESTRIKE_LAB_INSTANCE="$(cat /sys/devices/virtual/dmi/id/board_asset_tag)" \
   cargo build --release -p kestrike --features measure --bin kestrike-measure
 ```
+
+Build it on the host that runs it. The program keeps the instance that the build named, and with `KESTRIKE_CELL_OWNER=product` it
+refuses another host, and a build that named none, ahead of the device.
 
 Leave the target feature out on x86-64. On aarch64 the variable takes the place of the flags in `.cargo/config.toml`, so
 it carries them itself.
