@@ -788,3 +788,55 @@ fn a_patient_tenure_s_report_given_up_behind_one_answered_at_its_patience_leaves
     assert_eq!(tenure.volume.authority_report_counts().given_up, 1);
     tenure.volume.close();
 }
+
+/// The attach gate keeps the Report deadline under patient bounds: its Report is awaited ahead of the fencing
+/// boundary, where no window stands for a late answer to renew.
+#[test]
+fn a_patient_tenure_s_gate_report_is_given_up_at_its_deadline() {
+    let storage = storage_with(|_| {});
+    let arena = arena();
+    let bounds = bounds_with(limits(), WINDOW, 0).patient(0);
+    assert_eq!(bounds.report_patience(), PATIENCE);
+    let session = crate::storage::next_session();
+    let time = Rc::new(Cell::new(START));
+    let authority = super::ServingAuthority::new(
+        bounds,
+        Machine::issued(bounds, &session, own()),
+        Box::new(Clock(Rc::clone(&time))),
+        session,
+    );
+    let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+    // The driver answers the gate's Register and Acquire and holds its Report.
+    registry.borrow_mut().budget = Some(2);
+    ticks(&mut volume, &control, 8);
+    assert_eq!(
+        (
+            registry.borrow().log.len(),
+            volume.authority.report.map(|(_, _, at)| at),
+            volume.authority_state(),
+        ),
+        (3, Some(START), State::PreBoundary),
+        "premise: the gate's Report, submitted at START, is out ahead of the fencing boundary"
+    );
+
+    time.set(START + DEADLINE);
+    ticks(&mut volume, &control, 1);
+    assert_eq!(
+        volume.authority_report_counts().given_up,
+        0,
+        "at its deadline the gate's Report is still out"
+    );
+    time.set(START + DEADLINE + 1);
+    ticks(&mut volume, &control, 1);
+    assert_eq!(
+        (
+            volume.authority_report_counts().given_up,
+            volume.authority_report().refusal,
+        ),
+        (1, Some(AuthorityRefusal::ReportTimeout)),
+        "one unit behind its deadline the pass gave the gate's Report up, far ahead of the patience"
+    );
+    registry.borrow_mut().budget = None;
+    ticks(&mut volume, &control, 4);
+    volume.close();
+}
