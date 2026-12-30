@@ -529,6 +529,22 @@ fn a_binder_s_refusal_is_told_from_a_binder_that_gives_no_answer() {
 }
 
 #[test]
+fn a_binder_s_line_that_was_cut_is_no_answer_on_the_drive() {
+    let cell = seated("measure-raw-cut-answer");
+    let cut = "kestrike-bind: identity: namespaces count=";
+    cell.write("binder-behavior", &format!("printf '{cut}' >&2; exit 1\n"));
+    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+    let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("a cut line");
+    let expected = format!(
+        "kestrike-bind gives no answer on the drive: exit status: 1: the last write is cut: {cut}"
+    );
+    assert_eq!(refusal, expected);
+    let record = cell.record();
+    assert_eq!(*of(&record, "drives.0.spdk.refused"), Value::Null);
+    assert_eq!(*of(&record, "drives.0.spdk.stands"), text("kernel"));
+}
+
+#[test]
 fn a_point_of_more_queues_than_the_drive_grants_is_refused_ahead_of_any_act() {
     for (drives, short) in [(1, 0), (2, 0), (2, 1)] {
         let cell = seated("measure-raw-queues");
