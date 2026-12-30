@@ -5258,13 +5258,14 @@ block packing, sequence continuity, the record codec, the slot half of the
 one-owner rule and the admission bounds are checked by the Rust tests of
 `storage::recovery::delta`, `delta_replay` and `suffix`. A released payload
 unit is held until its tombstone's block completes and is then reusable by
-the same tenure. That release is the product's own rule (`reusable` of
+the same tenure. The product also permits reuse within the tenure, under a
+different rule (`reusable` of
 `crates/kestrike/src/storage/recovery/durable.rs`): while admission is open,
 service may free the units of a retired slot once no right is left on it and,
 where it waits on a removal record, once the block of the newest removal
 recorded when it retired lies below both the durable prefix and the certified
 end that the store acknowledged; a slot that waits on no record returns by its
-last right alone. The product holds no such unit in quarantine, and
+last right alone. Service adds no stale-attempt quarantine to units it frees, and
 the model has no quarantine for a stale payload attempt.
 The preservation model ends an earlier attempt, under its premise END, at a
 barrier inside a tenure or at a successor's fence, and frees such a unit at that
