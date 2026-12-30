@@ -4093,3 +4093,155 @@ fn the_units_of_systemd_read_a_unit_s_launch_from_the_environment_systemctl_show
     assert!(read.is_some() && read < request, "{ended}");
     assert_eq!(ended.matches("units.stop(").count(), 1, "{ended}");
 }
+
+/// The name of the variable under which a case that cannot run its body fails where it would print its skip.
+const REQUIRE_BODY: &str = "KESTRIKE_REQUIRE_BODY";
+
+/// The stand-in owner of the case under a real service manager: a shell that appends one line to `signals` at
+/// each stop signal and runs on until the file `go` stands in its directory or the directory is gone. It then
+/// writes `ended` and exits by itself, which a process that takes signal 9 does not.
+const STANDING_SHELL: &str = "d=$1\n\
+    trap 'echo term >> \"$d/signals\"' TERM\n\
+    echo $$ > \"$d/pid\"\n\
+    until [ -e \"$d/go\" ] || [ ! -d \"$d\" ]; do sleep 0.2; done\n\
+    echo ended > \"$d/ended\"\n";
+
+/// `Ending` lets the stand-in shell of a case end by itself when the case ends, behind a failed assertion too.
+struct Ending<'d>(&'d Path);
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::write(self.0.join("go"), "");
+    }
+}
+
+/// `unmanaged` is the premise this host does not give a case that starts a unit of the system's service manager,
+/// or `None` where it gives each: root, the manager's two tools, a manager that answers, and a shell.
+fn unmanaged() -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    if super::commands::own_euid() != 0 {
+        let root = "the case starts a unit of the system's service manager, which takes root";
+        return Some(root.to_owned());
+    }
+    for tool in ["systemd-run", "systemctl"] {
+        if let Err(absent) = system_tool(tool) {
+            return Some(absent);
+        }
+    }
+    let version = ["show", "--property=Version", "--value"].map(str::to_owned);
+    match Systemd::new(5).ran("systemctl", &version, (true, u64::MAX)) {
+        Ok((status, text)) if status.success() && !text.trim().is_empty() => {}
+        Ok((status, _)) => {
+            return Some(format!(
+                "the service manager does not answer: systemctl show: {status}"
+            ));
+        }
+        Err(why) => return Some(format!("the service manager does not answer: {why}")),
+    }
+    let shell = std::fs::metadata("/bin/sh");
+    let runs = shell.is_ok_and(|meta| meta.is_file() && meta.mode() & 0o111 != 0);
+    (!runs).then(|| "no /bin/sh".to_owned())
+}
+
+/// Under a real service manager the cell's stop of a unit whose main process takes the stop signal and runs on
+/// fails at the command's limit and leaves the process as it is: the unit was launched under the launch's own
+/// options and properties, the stop is the cell's own, the manager sent the stop signal once and no kill, the
+/// unit's row still reads live, and nothing was released. A launch that states a finite stop timeout and no
+/// word on the kill fails the case at its first assertion: the manager kills the shell, and the stop reads an
+/// end.
+///
+/// Where the host gives no such manager the case prints `skipped: ` and the premise and asserts nothing, and it
+/// fails with that line where `KESTRIKE_REQUIRE_BODY` is set.
+#[test]
+fn a_shell_that_takes_the_stop_signal_and_runs_on_outlives_the_cell_s_stop_under_the_service_manager()
+ {
+    use super::commands::Unstopped;
+    use super::subcommands::Started;
+    use super::units::{cased_words, prefix, shown_words};
+    use std::os::unix::fs::MetadataExt;
+    if let Some(premise) = unmanaged() {
+        let required = std::env::var_os(REQUIRE_BODY).is_some();
+        assert!(!required, "skipped: {premise}");
+        eprintln!("skipped: {premise}");
+        return;
+    }
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let mut base = base(dir);
+    base.run = format!("kestrike-case-{}", std::process::id());
+    base.limit_s = 3;
+    let unit = unit_name(&base, 1);
+    let meta = std::fs::metadata(dir).unwrap();
+    let state = (meta.dev(), meta.ino());
+    // The cell's stop asks a unit for the state directory it was launched over, so the stand-in states one.
+    let stated = (
+        super::inputs::Reader::name("STATE_ID"),
+        format!("{}:{}", state.0, state.1),
+    );
+    let lane = (OWNER_CASE, Started::Case);
+    let launch = cased_words(&unit, (&[stated], &[]), "/bin/sh", lane).unwrap();
+    let ahead = launch.iter().position(|word| word == "/bin/sh").unwrap();
+    let mut words = launch[..ahead].to_vec();
+    let script = ["/bin/sh", "-c", STANDING_SHELL, "sh", dir.to_str().unwrap()];
+    words.extend(script.map(str::to_owned));
+    let mut units = Systemd::new(base.limit_s);
+    if let Err(unlaunched) = units.run(&words) {
+        panic!("the manager refused the launch's words: {unlaunched}");
+    }
+    let _ending = Ending(dir);
+    let patience = Duration::from_secs(10);
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+    let began = Instant::now();
+    while read("pid").trim().is_empty() {
+        assert!(began.elapsed() < patience, "the shell wrote no process ID");
+        std::thread::sleep(POLL);
+    }
+    let pid: u32 = read("pid").trim().parse().unwrap();
+
+    let mut released = false;
+    let release = |_| {
+        released = true;
+        (true, None)
+    };
+    let began = Instant::now();
+    let stopped = super::commands::stopped(&base, state, &mut units, &mut clock_us, release);
+    let took = began.elapsed();
+    let Err(Unstopped::Unended(unended)) = &stopped else {
+        panic!("the stop of a unit whose main process runs on ended with {stopped:?}");
+    };
+    assert_eq!(
+        unended.remains,
+        Remains::Running(vec![unit.clone()]),
+        "{unended}"
+    );
+    let limit = Duration::from_secs(base.limit_s);
+    assert!(
+        took < limit + Duration::from_secs(2),
+        "the stop took {took:?}"
+    );
+    assert!(!released, "no release behind a unit that may run");
+    let soon = || clock_us().unwrap() + 5_000_000;
+    let live = units.active(&prefix(&base), soon()).unwrap();
+    let stopping = Live {
+        unit: unit.clone(),
+        state: Some("deactivating".to_owned()),
+        named: true,
+    };
+    assert_eq!(live, [stopping], "the unit's row behind the failed stop");
+    let main = units.ran("systemctl", &shown_words(&unit, "MainPID"), (true, soon()));
+    let (_, main) = main.unwrap();
+    assert_eq!(main.trim(), pid.to_string(), "the unit's main process");
+    assert!(
+        Path::new(&format!("/proc/{pid}")).exists(),
+        "the shell runs on"
+    );
+    assert_eq!(read("signals"), "term\n", "the stop signal, once");
+
+    std::fs::write(dir.join("go"), "").unwrap();
+    let began = Instant::now();
+    while !units.active(&prefix(&base), soon()).unwrap().is_empty() {
+        assert!(began.elapsed() < patience, "the unit's row stayed");
+        std::thread::sleep(POLL);
+    }
+    assert_eq!(read("ended"), "ended\n", "the shell ended by itself");
+}
