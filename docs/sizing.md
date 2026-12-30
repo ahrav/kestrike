@@ -3661,32 +3661,27 @@ time (`{wave_hosts}` 1) each owner takes the longer of two times:
 
 The first checkpoint of a new tenure comes on top, about 63 s at this plan's
 capture ceiling, once behind the first restart of the wave and once at the end
-of each color. At a `tick_us` of 10 s, a window of 10 s and two colors:
-
-| Zone, 4 owners a host | An owner dark for 5 s | An owner dark for 60 s |
-| --- | --- | --- |
-| 24 hosts | 42 to 46 minutes | 2.2 hours |
-| 96 hosts | 2.7 to 2.8 hours | 8.6 hours |
-
-A `{wave_hosts}` of `c` divides the restarts' part by up to `c`, down to one
-tick an owner: with 2 hosts at a time 96 hosts took 1.5 hours with owners dark
-for 5 s and 4.4 hours with 60 s. A window or a spacing above those times takes
-their place: a window of 300 s makes it 32 hours.
+of each color. So a deploy takes that longer time once for each
+owner of the zone, and those checkpoints. A `{wave_hosts}` of `c` divides the
+owners' part by at most `c`, and never below one tick an owner. The spacing
+between two restarts of one host (`{wave_spacing_us}`) takes the place of both
+times where it is longer.
 
 **Keep `{wave_hosts}` at 2 or under, and at 1 while a host of the zone reports
 itself unhealthy.** Three hosts that report themselves unhealthy at once stop
 every takeover that rests on such a report (`SELF_SUSPECT` in
 `crates/kestrike/src/host/agent.rs`). A build that fails behind its first
 restart at 3 hosts a time then leaves each shard it reached with no owner until
-a person acts, and at 2 each such shard moves to its standby in about 12
-minutes. More hosts at a time took 69 minutes at the best.
+a person acts.
 
 What a bad day adds:
 
-- **A lost host** holds the wave for about 13 minutes at a `detach_settle_us`
-  of 300 s, and then until a person retires that host in the directory. Where
-  the lost host still owed a restart, the wave needs a new release id, which
-  restarts every owner of each color that it names.
+- **A lost host** holds the wave until a person retires that host in the
+  directory, since the gate admits no restart while a host of the zone has no
+  fresh report (`Gate::unknown_build` in
+  `crates/kestrike/src/failover/rollout/gate.rs`). Where the lost host still
+  owed a restart, the wave needs a new release id, which restarts every owner of
+  each color that it names.
 - **A rollback** carries a new release id as well, so it takes as long as the
   whole of each color that the wave has begun, whatever share of it had moved.
 - **The zone's own rolls** take no place under `{wave_hosts}`, but each holds the
@@ -3694,9 +3689,10 @@ What a bad day adds:
   96 hosts at one host a time took 2.7 to 3.8 hours at tenures of 600 s or
   more, and 8.2 hours at 300 s.
 
-These figures are of the zone loop and its gate over simulated hosts, volumes
-and store, on a simulated clock. No deploy of a real zone was timed, and no
-document gives the time in which an owner is dark across a restart.
+The times of the rolls are of the zone loop and its gate over simulated hosts,
+volumes and store, on a simulated clock; the rest is counted by the gate's
+rules. No deploy of a real zone was timed, and no document gives the time in
+which an owner is dark across a restart.
 
 ## What a zone cannot do
 
