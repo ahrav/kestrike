@@ -140,6 +140,8 @@ pub(crate) fn bare(name: &str, role: RecordedRole) -> VolumeEntry {
         store_silent: None,
         exceeded: None,
         grown_bytes: None,
+        unanswered: None,
+        get_refusals: GetRefusals::UNAVAILABLE,
     }
 }
 
@@ -1535,6 +1537,7 @@ fn fields_and_fixtures() {
             sealed_at_us: SEALED,
             host,
             entries: entries.clone(),
+            second_owners: Vec::new(),
         };
         assert_eq!(report, expected, "{name} decodes to its value");
         assert_eq!(view(&report), case["report"], "{name}'s view");
@@ -2435,6 +2438,7 @@ mod field_by_field {
                 unstarted_owners: None,
             },
             entries,
+            second_owners: Vec::new(),
         })
     }
     fn take_entry(r: &mut Bytes<'_>) -> Result<VolumeEntry, ReportError> {
@@ -2752,6 +2756,8 @@ mod field_by_field {
             store_silent: None,
             exceeded: None,
             grown_bytes: None,
+            unanswered: None,
+            get_refusals: GetRefusals::UNAVAILABLE,
         })
     }
     fn take_exit(r: &mut Bytes<'_>) -> Result<Option<Exit>, ReportError> {
@@ -4496,6 +4502,8 @@ fn largest(at: usize) -> VolumeEntry {
         store_silent: None,
         exceeded: None,
         grown_bytes: None,
+        unanswered: None,
+        get_refusals: GetRefusals::UNAVAILABLE,
     }
 }
 
@@ -4583,6 +4591,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
             ..host
         },
         entries: entries.clone(),
+        second_owners: Vec::new(),
     };
     assert_eq!(report, expected);
     let widest: Vec<VolumeEntry> = (entries.iter())

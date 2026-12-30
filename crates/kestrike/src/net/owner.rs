@@ -3358,6 +3358,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             store_silent: None,
             exceeded: None,
             grown_bytes: None,
+            unanswered: None,
+            get_refusals: crate::failover::report::GetRefusals::UNAVAILABLE,
         })
     }
 

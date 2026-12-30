@@ -464,6 +464,7 @@ impl World {
                 ..unobserved(build, headroom)
             },
             entries,
+            second_owners: Vec::new(),
         }
     }
 
