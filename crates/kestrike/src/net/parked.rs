@@ -215,18 +215,22 @@
 //!
 //! - A GET parks when its lookup proves its key missing and the join that
 //!   follows finds a joinable fill of the key. While it is parked it holds
-//!   one place in each of the three follower counts. Three visits release
-//!   them: one that detaches its ended request's follower, one that ends
-//!   the request where it stands, with the owner's admission status, its
-//!   deadline or the observation's refusal, and a
-//!   wake's, which
-//!   takes the follower of an ended fill for the acquisition: that binds a
-//!   read of the published version, leaves the GET to wait for a read
-//!   seat, or ends the request with the producer's
-//!   recorded failure, with `Missing` where the fill left neither, or with
-//!   a lasting refusal of its own; an
-//!   acquisition that a busy gate or a short budget turns back parks the
-//!   follower again. Its wire slot's binding has a release of its own,
+//!   one place in each of the three follower counts. Two visits release all
+//!   three, since both drop the follower: one that detaches its ended
+//!   request's follower, and one that ends the request where it stands,
+//!   with the owner's admission status, its deadline or the observation's
+//!   refusal. A wake's visit takes the follower of an ended fill out of the
+//!   table for the acquisition, which lowers the owner's and the peer's
+//!   counts and not yet the fill's count of observers. The acquisition
+//!   binds a read of the published version, leaves the GET to wait for a
+//!   read seat, or ends the request with the producer's recorded failure,
+//!   with `Missing` where the fill left neither, or with a lasting refusal
+//!   of its own. The fill's count falls once the acquisition has counted
+//!   its right on the version, or with the follower's drop where the
+//!   acquisition ends the request. An acquisition that a busy gate or a
+//!   short budget turns back parks the same follower again, which raises
+//!   the owner's and the peer's counts once more, with its place in the
+//!   fill's count held throughout. Its wire slot's binding has a release of its own,
 //!   ahead of the drain: the send of the ERROR it ends with unbinds the
 //!   slot, and so does a GET, a CANCEL or a PUT BEGIN of a later generation
 //!   on that slot. Its request-table entry and one request of its
