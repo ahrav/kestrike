@@ -448,7 +448,6 @@ pub struct Shaped {
     pub write_buffers: u32,
     /// GETs the owner holds at once.
     pub gets: u32,
-    /// `get_bytes` caps the total record bytes across an owner's concurrent GETs.
     pub get_bytes: Option<u64>,
     /// PUTs the owner holds at once.
     pub puts: u32,

@@ -1422,8 +1422,8 @@ open until it holds four pages or 25 us have passed since it opened, and then
 sends it, so one slow write does not hold the owner's later pages back.
 
 The gets of this kind are counted by bytes. A get reads once its record's
-bytes fit under the 7,300,000 bytes of records that the owner's reads hold out
-at once, and while fewer than 168 reads are out. The kind's row holds the
+bytes fit under the 7,300,000 bytes of records that the drive reads for the
+owner at once, and while fewer than 168 gets hold a read. The kind's row holds the
 7,300,000 bytes for the drive, and the rule divides them among the owners that
 share the drive: 3,650,000 for each of two, 2,433,333 for each of three and
 1,460,000 for each of five. One drive of this kind, shared by three owners,
@@ -1432,12 +1432,17 @@ it read 827 with 72 gets an owner. A get
 that fits no more keeps its request slot and waits with its deadline running,
 a get of at most 16,384 bytes of record in one list and a larger one in
 another, each list in order of arrival. It starts when the reads that end
-leave it room, and a get whose record passes the whole limit starts when no
-read is out. The table's 96 commands beyond the 96 of one queue pair are read
-commands, so the 23 writes and the 23 puts are those of a table of 96. A get
-of one read command keeps one read buffer and a get of more keeps up to 3,
-and the 288 buffers hold the 168 gets with the 55 of more than one command
-that 7,300,000 bytes hold. The 32 read buffers above the 256 of the earlier
+leave it room, and a get whose record passes the whole limit starts when the
+drive reads no record. A get gives its bytes back when the drive has delivered
+its record. It keeps its place and its read buffers until its client's receipt,
+up to 500 microseconds behind the last fragment where its client is not held
+up. So a client that answers late holds places and buffers of the owner and
+none of the drive's bytes. The table's 96 commands beyond the 96 of one queue
+pair are read commands, so the 23 writes and the 23 puts are those of a table of 96. A get
+of one read command keeps one read buffer and a get of more keeps up to 3. The
+largest object is read in two commands, and the 288 buffers hold 168 gets of
+which 120 read two. A get that finds too few buffers free waits in its list as
+one that finds no bytes does. The 32 read buffers above the 256 of the earlier
 plan add 4,194,304 bytes to an owner's arena, and 12,582,912 to those of three
 owners of one drive.
 

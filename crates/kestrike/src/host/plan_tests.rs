@@ -5262,6 +5262,9 @@ mod small_first;
 #[path = "plan_get_window_tests.rs"]
 mod get_window;
 
+#[path = "plan_bytes_back_tests.rs"]
+mod bytes_back;
+
 #[path = "plan_clients_tests.rs"]
 mod clients;
 
