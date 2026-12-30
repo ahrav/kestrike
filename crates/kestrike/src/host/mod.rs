@@ -64,8 +64,9 @@
 //!   (HELD-RESTART-LATCH in [`agent`]) clears on that `Starting` status when the exit label is absent or differs
 //!   from `held`. The restart grace begins when the agent first accepts a `Starting` status labelled `held`
 //!   or a notice of a later incarnation whose statuses its caller does not read (`Inputs::unread` in
-//!   [`agent`]): the latch persists until the grace expires or a later volume status or sync clears the
-//!   latch, so a report can carry the earlier latch past the new incarnation's bump.
+//!   [`agent`]): the latch persists until the grace expires, a later volume status or sync clears the
+//!   latch, or the agent's caller says that the volume's store was erased (`Agent::erased`), so a report
+//!   can carry the earlier latch past the new incarnation's bump.
 //! - ONE-EXIT: an incarnation's recovery attempt ends through exactly one [`Exit`]. The exits that park keep the
 //!   process running with no device while it rereads its role, and the process leaves the park through
 //!   `Rerun::RoleChanged` with no second attempt; the others end the process, and its next incarnation derives its
