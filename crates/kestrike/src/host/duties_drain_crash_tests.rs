@@ -22,7 +22,7 @@ use std::sync::atomic::Ordering;
 use super::super::capture::Pass;
 use super::super::capture_tests::{GetRun, policy_every};
 use super::super::read_fault_tests::{
-    Bad, Mutations, Plan, ReadFault, Rest, Tap, damage, journal_unit, tapped,
+    Bad, Class, Mutations, Plan, ReadFault, Rest, Tap, class_of, damage, journal_unit, tapped,
 };
 use super::super::roll_tests::{deadline, reset, resumed_reason};
 use super::super::step_tests::power_cut_tests::{copied_media, copied_store};
@@ -36,6 +36,7 @@ use super::{
 };
 use crate::failover::planned::State;
 use crate::failover::records::{NamedCheckpoint, ShardRecord, Suffix};
+use crate::failover::serving::{Cause, State as Authority};
 use crate::host::fencer_tests::shared_table;
 use crate::host::link::Link;
 use crate::host::recover_tests::Identity;
@@ -43,10 +44,11 @@ use crate::host::serve::Custody;
 use crate::host::serve::loop_tests::{TestOwner, settled, staged_over_on, staged_unsettled_as};
 use crate::host::serve::tests::inline;
 use crate::host::{Exit, Rerun};
-use crate::net::Outcome;
+use crate::net::{DrainStage, Handoff, Outcome};
 use crate::storage::device::Operation;
 use crate::storage::device::sim::{Captured, SimControl};
 use crate::storage::gate_fixture::Control;
+use crate::storage::owner_fixture::residents;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{object_key, storage};
 use crate::storage::{
@@ -69,7 +71,7 @@ enum Point {
     K4b,
     /// The store committed the certify, and the exit has yet to adopt it.
     K5,
-    /// The authority is withdrawn, and the transfer write was lost ahead of its commit.
+    /// The authority is withdrawn, and the transfer write to the standby was lost ahead of its commit.
     K6a,
     /// The store committed the transfer, and the exit has yet to adopt it.
     K6b,
@@ -109,9 +111,9 @@ enum Harm {
 enum Ending {
     /// It serves the cell's one membership.
     Serves,
-    /// Its load refuses `StaleWrite` and counts a damaged suffix.
+    /// Its load refuses `StaleWrite` and counts one damaged suffix.
     Damage,
-    /// Its load refuses `Unreadable` and counts an unread block.
+    /// Its load refuses `Unreadable` and names the harmed block as the one unread block.
     Unread,
 }
 
@@ -161,6 +163,7 @@ enum Kind {
 }
 
 /// The acknowledged state behind one mutation.
+#[derive(PartialEq, Eq)]
 struct Acknowledged {
     /// The journal block that holds the last byte of the mutation's record.
     lsn: u64,
@@ -197,9 +200,9 @@ struct Crash {
     record: ShardRecord,
     /// The crashed tenure's suffix as the record holds it.
     own: Suffix,
-    /// The LSN behind the last block of that suffix that the device executed.
+    /// The LSN behind the last journal block of the tenure that the device executed, which no Publish raises.
     executed: u64,
-    /// The first LSN of the last write command that the device executed over that suffix.
+    /// The first LSN of the last journal write that the device executed.
     command: u64,
     /// The LSN behind the journal write that the device accepted and has not executed.
     waits: Option<u64>,
@@ -229,33 +232,40 @@ fn table(registry: &Control) -> Control {
     table
 }
 
-/// The write commands that `control`'s device accepted over the journal blocks `start..head`, in order, each with
-/// its first LSN, the LSN behind it and whether the device executed it.
-fn journal_writes(control: &SimControl, (start, head): (u64, u64)) -> Vec<(u64, u64, bool)> {
-    let capture = control.capture();
-    assert!(
-        !capture.overflow,
-        "premise: the capture holds every command"
-    );
-    let held = control.held();
-    let write = |event: &Captured| match *event {
-        Captured::Submitted {
+/// The journal writes that `control`'s device accepted since the tenure opened its log at the LSN `next`, in order,
+/// each with its first LSN, the LSN behind it and whether the device executed it. The log has one write out at a time
+/// and starts it behind the one before, so the commands alone place each block.
+fn journal_writes(control: &SimControl, mut next: u64) -> Result<Vec<(u64, u64, bool)>, String> {
+    let (capture, held) = (control.capture(), control.held());
+    if capture.overflow {
+        return Err("premise: the capture holds every command".to_owned());
+    }
+    let mut writes = Vec::new();
+    for event in &capture.events {
+        let Captured::Submitted {
             operation: Operation::Write,
             device,
             ordinal,
             ..
-        } => {
-            let first = device.start() / IO_UNIT as u64;
-            let lsn = (start..head).find(|lsn| journal_unit(*lsn) == first)?;
-            let end = lsn + u64::from(device.byte_len()) / IO_UNIT as u64;
-            let waits = held
-                .iter()
-                .any(|held| held.ordinal == ordinal && !held.moved);
-            Some((lsn, end, !waits))
+        } = *event
+        else {
+            continue;
+        };
+        let unit = device.start() / IO_UNIT as u64;
+        if class_of(unit) != Class::Journal {
+            continue;
         }
-        _ => None,
-    };
-    capture.events.iter().filter_map(write).collect()
+        if unit != journal_unit(next) {
+            return Err(format!(
+                "premise: a journal write starts at unit {unit} where block {next} comes next"
+            ));
+        }
+        let end = next + u64::from(device.byte_len()) / IO_UNIT as u64;
+        let waits = (held.iter()).any(|held| held.ordinal == ordinal && !held.moved);
+        writes.push((next, end, !waits));
+        next = end;
+    }
+    Ok(writes)
 }
 
 /// What the tenure has published, or publishes, when its request arrives, as the seed draws it.
@@ -274,7 +284,11 @@ struct Outgoing<'w> {
     control: SimControl,
     volume: Volume,
     registry: Control,
+    /// The store's answer to the transfer write, until that write takes it.
+    answer: Rc<Cell<Option<Answer>>>,
     session: u64,
+    /// The LSN at which the tenure opened its log.
+    start: Option<u64>,
     ahead: Ahead,
     /// The mutations ahead of the request at the least.
     least: usize,
@@ -342,51 +356,68 @@ impl<'w> Outgoing<'w> {
         }
     }
 
-    /// The history as it stands, over the log's open LSN `head`.
-    fn crash(&self, head: u64) -> Result<Crash, String> {
-        let (record, own) = self.record()?;
-        let writes = journal_writes(&self.control, (own.start, head));
-        let executed = writes.iter().rfind(|(.., executed)| *executed);
-        let waits = writes.iter().rfind(|(.., executed)| !executed);
-        Ok(Crash {
+    /// Copies the history once for the points that hold now for the first time. The exit's machine says where the
+    /// drain stands, and the owner has to stand there too; a point ahead of an adoption holds only while the exit
+    /// waits for that reply.
+    fn copy(&mut self, owner: &TestOwner<'w>) -> Result<(), String> {
+        let (Some(state), Some(_)) = (self.duties.planned_state(), self.asked) else {
+            return Ok(());
+        };
+        let (stopped, sealed) = (state == State::FillsStopped, state == State::Sealed);
+        let stage = owner.draining();
+        if stopped && stage != Some(DrainStage::Fills)
+            || sealed && stage != Some(DrainStage::Mutations)
+        {
+            return Err(format!(
+                "the exit reads {state:?} where the owner's drain reads {stage:?}"
+            ));
+        }
+        let (log, (record, own)) = (self.log()?, self.record()?);
+        let start = self.start.ok_or("premise: the tenure opened its log")?;
+        let writes = journal_writes(&self.control, start)?;
+        let last = writes.iter().take_while(|(.., executed)| *executed).last();
+        let (command, executed) = last.map_or((start, start), |&(first, end, _)| (first, end));
+        let waits = (writes.iter().find(|(.., executed)| !executed)).map(|write| write.1);
+        let publishes = (self.duties.capture.as_ref()).is_some_and(|capture| {
+            let named = record.checkpoint.map(|named| (named.session, named.capture));
+            matches!(capture.pass, Pass::Publishing { counter } if named == Some((self.session, counter)))
+        });
+        let (certifies, certified) = (self.duties.roll_certifying(), own.certified == log.head);
+        let (authority, target) = (owner.authority_report(), Identity::standby().host);
+        let transfers = state == State::Withdrawn
+            && (authority.state, authority.withdrawal)
+                == (Authority::Withdrawn, Some(Cause::Planned))
+            && owner.transfer() == Some(Handoff::Outstanding { target })
+            && self.answer.get().is_none();
+        let holds = |point: &Point| match point {
+            Point::K1 => stopped,
+            Point::K2 => stopped && publishes,
+            Point::K3 => sealed,
+            Point::K4a => sealed && log.clear && waits == Some(log.head),
+            Point::K4b => sealed && log.idle && executed == log.head && !certified && !certifies,
+            Point::K5 => sealed && log.idle && certified && certifies,
+            Point::K6a => transfers && self.loses && record.owner != target,
+            Point::K6b => transfers && !self.loses && record.owner == target,
+        };
+        let mut points = POINTS.to_vec();
+        points.retain(|point| !self.crashes.contains_key(point) && holds(point));
+        if points.is_empty() {
+            return Ok(());
+        }
+        if points.contains(&Point::K1) {
+            self.ran = self.running();
+        }
+        let crash = Crash {
             volume: (copied_store(&self.volume.0), copied_media(&self.volume.1)),
             registry: table(&self.registry),
             record,
             own,
-            executed: executed.map_or(own.start, |write| write.1),
-            command: executed.map_or(own.start, |write| write.0),
-            waits: waits.map(|write| write.1),
-            head,
-        })
-    }
-
-    /// Copies the history at each point that holds now for the first time.
-    fn copy(&mut self) -> Result<(), String> {
-        let (Some(state), Some((asked, _))) = (self.duties.planned_state(), self.asked) else {
-            return Ok(());
+            executed,
+            command,
+            waits,
+            head: log.head,
         };
-        let log = self.log()?;
-        let crash = self.crash(log.head)?;
-        let (stopped, sealed) = (state == State::FillsStopped, state == State::Sealed);
-        let certified = crash.own.certified == log.head;
-        for point in POINTS {
-            let holds = match point {
-                Point::K1 => stopped,
-                Point::K2 => stopped && crash.record.checkpoint != asked,
-                Point::K3 => sealed,
-                Point::K4a => sealed && log.clear && crash.waits == Some(log.head),
-                Point::K4b => sealed && log.idle && !certified,
-                Point::K5 => sealed && log.idle && certified,
-                Point::K6a => state == State::Withdrawn && self.loses,
-                Point::K6b => state == State::Withdrawn && !self.loses,
-            };
-            if holds && !self.crashes.contains_key(&point) {
-                self.crashes.insert(point, crash.clone());
-                if point == Point::K1 {
-                    self.ran = self.running();
-                }
-            }
-        }
+        (self.crashes).extend(points.into_iter().map(|point| (point, crash.clone())));
         Ok(())
     }
 
@@ -400,9 +431,9 @@ impl<'w> Outgoing<'w> {
                 "the tenure stalled past {TURNS} turns behind {made} mutations"
             ));
         }
-        self.copy()?;
+        self.copy(owner)?;
         let exit = self.duties.turn(owner, now);
-        self.copy()?;
+        self.copy(owner)?;
         if exit.is_some() {
             return Ok(exit);
         }
@@ -418,6 +449,9 @@ impl<'w> Outgoing<'w> {
             None => match resumed_reason() {
                 Some(reason) => return Err(format!("premise: the exit resumed {reason:?}")),
                 None if self.duties.open() == super::super::Open::Opened => {
+                    if self.start.is_none() {
+                        self.start = Some(self.log()?.head);
+                    }
                     self.mutate(owner)?;
                     self.ask(owner, now)?;
                 }
@@ -518,6 +552,13 @@ impl<'w> Outgoing<'w> {
         let (first, last) = (self.crashes.get(&Point::K1), self.crashes.values().last());
         let (first, last) = first.zip(last).ok_or("premise: fills never stopped")?;
         let handed = last.record.checkpoint;
+        let published = self.crashes.get(&Point::K2);
+        if let Some(crash) = published.filter(|crash| crash.record.checkpoint != handed) {
+            return Err(format!(
+                "the exit handed over {handed:?} behind the Publish of {:?}",
+                crash.record.checkpoint
+            ));
+        }
         let abandoned = self
             .duties
             .capture
@@ -577,6 +618,7 @@ fn history(seed: u64, loses: bool) -> Result<History, String> {
                 inner: stage.store.clone(),
                 answer: Rc::new(Cell::new(Some(answer))),
             };
+            let answer = Rc::clone(&answering.answer);
             let policy = Some(policy_every(NEVER));
             let mut duties = step_duties_on(&stage, answering, policy, 2 * STEP_US)
                 .requesting(key(), deadline());
@@ -596,6 +638,8 @@ fn history(seed: u64, loses: bool) -> Result<History, String> {
                 control: stage.rounds.control.clone(),
                 volume,
                 registry: stage.registry.clone(),
+                answer,
+                start: None,
                 session: stage.owner.as_ref().expect("a live owner").tenure().get(),
                 ahead,
                 least: 4 + choices.next(8) as usize,
@@ -647,6 +691,9 @@ struct Restarted {
     /// The answers to the GETs of [`KEYS`] in order, or how the bring-up ended short of `Live`.
     ended: Result<Vec<Got>, (Exit, Option<MetadataOutcome>)>,
     recovery: RecoveryReport,
+    /// The residents of the pool at the refusal or ahead of the GETs, `None` where the restart ended with the driver
+    /// alone in its custody.
+    residents: Option<usize>,
     /// The reads of the harmed block that the load made, and those that failed.
     reads: Option<usize>,
     failed: u64,
@@ -683,24 +730,29 @@ fn restarted(crash: &Crash, harm: Harm, harmed: Option<u64>) -> Restarted {
     let keys: Vec<u8> = KEYS.collect();
     let link = Link::default();
     let world = (volume.clone(), registry.clone());
-    let (ended, recovery) = tapped(&tap, || {
+    let (ended, recovery, residents) = tapped(&tap, || {
         staged_unsettled_as(hosts.0, world, &link, |staged| match staged {
             Ok(mut stage) => {
                 let owner = stage.owner.as_ref().expect("a live owner");
-                let recovery = owner.recovery_report();
+                let (recovery, held) = (owner.recovery_report(), residents(stage.storage));
                 let mut gets = GetRun::new(&keys);
                 stage.serve_until(
                     |rounds, _, stop| stop.store(gets.turn(rounds), Ordering::Release),
                     |_, _| None,
                 );
-                (Ok(gets.done), recovery)
+                (Ok(gets.done), recovery, Some(held))
             }
             Err(shorted) => {
-                let recovery = match &shorted.unbrought.custody {
-                    Custody::Owner(owner) => owner.recovery_report(),
-                    Custody::Driver { .. } | Custody::Volume { .. } => RecoveryReport::default(),
+                let (recovery, held) = match &shorted.unbrought.custody {
+                    Custody::Owner(owner) => {
+                        (owner.recovery_report(), Some(residents(owner.storage())))
+                    }
+                    Custody::Volume { volume, .. } => {
+                        (RecoveryReport::default(), Some(residents(volume.storage())))
+                    }
+                    Custody::Driver { .. } => (RecoveryReport::default(), None),
                 };
-                (Err(settled(shorted)), recovery)
+                (Err(settled(shorted)), recovery, held)
             }
         })
     });
@@ -709,6 +761,7 @@ fn restarted(crash: &Crash, harm: Harm, harmed: Option<u64>) -> Restarted {
     Restarted {
         ended,
         recovery,
+        residents,
         reads: unit.map(|unit| tap.reads.iter().filter(|&&read| read == unit).count()),
         failed: tap.applied,
         volume,
@@ -718,42 +771,56 @@ fn restarted(crash: &Crash, harm: Harm, harmed: Option<u64>) -> Restarted {
 }
 
 impl Restarted {
-    /// Judges the restart against `ending`, by equality with the objects `expected` where it serves.
-    fn ends(&self, ending: Ending, expected: &Held) -> Result<(), String> {
-        let warm = &self.recovery.warm;
-        let counts = (warm.suffix_damage, warm.suffix_unread, warm.installed);
-        let (refusal, counted) = match (ending, &self.ended) {
-            (Ending::Serves, Ok(got)) => {
-                (got.iter().cloned()).try_for_each(|got| judged(expected, got))?;
-                let whole = got.len() == KEYS.count() && (counts.0, counts.1) == (0, 0);
-                return whole.then_some(()).ok_or(format!(
-                    "the restart answered {} GETs over a load that counts {counts:?}",
-                    got.len()
-                ));
-            }
-            (Ending::Serves, Err(ended)) => {
-                return Err(format!(
-                    "the restart ended {ended:?} over counts {counts:?} where the cell serves"
-                ));
-            }
-            (Ending::Damage, _) => (LoadRefusal::StaleWrite, counts.0 > 0),
-            (Ending::Unread, _) => (LoadRefusal::Unreadable, counts.1 > 0),
+    /// Judges the restart against `ending`. Where it serves, its answers equal the objects `expected`, and its load
+    /// installed those alone. Where it refuses, its load names the one block of `harm` at `block` and installed
+    /// nothing. The report and the pool each count what stands installed.
+    fn ends(
+        &self,
+        ending: Ending,
+        (harm, block): (Harm, Option<u64>),
+        expected: &Held,
+    ) -> Result<(), String> {
+        // An unread last block has nothing behind it that shows damage; any other hole of these cells is damage.
+        let damaged = u32::from(harm != Harm::Unread(Block::Last));
+        let (refusal, suffix, installed) = match ending {
+            Ending::Serves => (None, (0, 0, None), expected.len()),
+            Ending::Damage => (Some(LoadRefusal::StaleWrite), (1, 0, None), 0),
+            Ending::Unread => (Some(LoadRefusal::Unreadable), (damaged, 1, block), 0),
         };
-        match &self.ended {
-            Ok(_) => Err(format!(
-                "the restart reached Live where the cell states the refusal {refusal:?}"
-            )),
-            Err((_, outcome))
-                if *outcome == Some(MetadataOutcome::Unloadable(refusal))
-                    && counted
-                    && counts.2 == 0 =>
-            {
-                Ok(())
+        match (&self.ended, refusal) {
+            (Ok(got), None) => {
+                (got.iter().cloned()).try_for_each(|got| judged(expected, got))?;
+                if got.len() != KEYS.count() {
+                    return Err(format!("the restart answered {} GETs", got.len()));
+                }
             }
-            Err(ended) => Err(format!(
-                "the restart ended {ended:?} over counts {counts:?} where the cell states {refusal:?}"
-            )),
+            (Ok(_), Some(refusal)) => {
+                return Err(format!(
+                    "the restart reached Live where the cell states the refusal {refusal:?}"
+                ));
+            }
+            (Err((_, outcome)), Some(refusal))
+                if *outcome == Some(MetadataOutcome::Unloadable(refusal)) => {}
+            (Err(ended), refusal) => {
+                return Err(format!(
+                    "the restart ended {ended:?} where the cell states the refusal {refusal:?}"
+                ));
+            }
         }
+        let warm = &self.recovery.warm;
+        let read = (
+            (
+                warm.suffix_damage,
+                warm.suffix_unread,
+                warm.first_unread_lsn,
+            ),
+            (warm.installed, self.residents),
+        );
+        let wanted = (suffix, (installed as u64, Some(installed)));
+        (read == wanted).then_some(()).ok_or(format!(
+            "the load's damaged and unread blocks and its installed objects read {read:?} where the cell states \
+             {wanted:?}"
+        ))
     }
 
     /// ONE-RESTART over what the restart left.
@@ -762,10 +829,10 @@ impl Restarted {
         let (exit, commands) = restart_of(&self.volume, &self.registry, self.hosts.1);
         let medium = self.registry.borrow().medium - before;
         match (&exit, commands, medium) {
-            (Some(Exit::Deposed), 0, 0) => Ok(()),
+            (Some((Exit::Deposed, true)), 0, 0) => Ok(()),
             _ => Err(format!(
-                "the other host's restart ended {exit:?} with {commands} reservation commands and {medium} medium \
-                 commands"
+                "the other host's restart, and whether its device stayed unconnected, read {exit:?} with {commands} \
+                 reservation commands and {medium} medium commands"
             )),
         }
     }
@@ -776,7 +843,7 @@ impl Restarted {
 enum Unheld {
     /// The exit takes a checkpoint that stands, so its drain has no Publish.
     NoPublish,
-    /// The copied suffix holds no executed block of the class.
+    /// The copy holds no block of the class that the harm can meet.
     NoBlock,
     /// The device holds no journal write to drop.
     NoWrite,
@@ -795,7 +862,9 @@ impl History {
         let block = match harm {
             Harm::Dropped(Block::Below) => return Err(Unheld::Lies),
             Harm::Dropped(_) if crash.waits.is_none() => return Err(Unheld::NoWrite),
-            Harm::Nothing | Harm::Dropped(_) => return Ok((crash, None)),
+            // The log has one write out at a time, so no executed command lies behind a dropped one.
+            Harm::Dropped(Block::Middle) => return Err(Unheld::NoBlock),
+            Harm::Nothing | Harm::Dropped(Block::Last) => return Ok((crash, None)),
             Harm::Corrupt(block) | Harm::Unread(block) => block,
         };
         let blocks = crash.blocks(block);
@@ -824,14 +893,15 @@ impl History {
             Err(unheld) => return Ok(Some(unheld)),
             Ok(met) => met,
         };
-        let served = match (harm, block) {
-            (Harm::Corrupt(Block::Last), Some(lsn)) => lsn,
-            _ => crash.executed,
+        let expected = match (harm, block) {
+            (Harm::Corrupt(Block::Last), Some(lsn)) => self.ledger.at(lsn),
+            (Harm::Nothing, _) if point >= Point::K4b => self.ledger.last(),
+            _ => self.ledger.at(crash.executed),
         };
-        let expected = self.ledger.at(served);
+        let met = (harm, block);
         let harm = if armed { harm } else { Harm::Nothing };
         let restarted = restarted(crash, harm, block);
-        restarted.ends(ending, &expected)?;
+        restarted.ends(ending, met, &expected)?;
         restarted.leaves_the_other_deposed()?;
         let removed = (self.ledger.0.last()).is_some_and(|state| state.lsn < crash.executed);
         let premises = [
@@ -865,7 +935,7 @@ impl History {
     /// the stop of mutations. A drain on a checkpoint that stands holds a FILL between its cut and the stop of fills.
     fn unharmed(&self) -> Result<(), String> {
         let restarted = restarted(&self.left, Harm::Nothing, None);
-        restarted.ends(Ending::Serves, &self.ledger.last())?;
+        restarted.ends(Ending::Serves, (Harm::Nothing, None), &self.ledger.last())?;
         restarted.leaves_the_other_deposed()?;
         let standing = matches!(self.kind, Kind::Standing { .. });
         match () {
@@ -884,11 +954,9 @@ impl History {
 /// that write.
 fn histories(seed: u64) -> Result<[History; 2], String> {
     let [handed, lost] = [history(seed, false)?, history(seed, true)?];
-    let acts = |history: &History| {
-        let blocks: Vec<u64> = history.ledger.0.iter().map(|state| state.lsn).collect();
-        (history.kind, blocks, history.ledger.last())
-    };
-    match acts(&handed) == acts(&lost) {
+    let alike = (handed.kind, handed.removed) == (lost.kind, lost.removed)
+        && handed.ledger.0 == lost.ledger.0;
+    match alike {
         true => Ok([handed, lost]),
         false => Err("premise: the two tenures of the seed differ".to_owned()),
     }

@@ -5212,7 +5212,7 @@ fn a_parked_transfer_write_leaves_one_serving_host_on_either_side_of_the_owner_s
                 let (exit, issued) = restart_of(owner);
                 assert_eq!(
                     (exit, issued),
-                    (Some(Exit::Deposed), 0),
+                    (Some((Exit::Deposed, true)), 0),
                     "the outgoing owner reads itself deposed"
                 );
             }
@@ -5237,7 +5237,7 @@ fn a_parked_transfer_write_leaves_one_serving_host_on_either_side_of_the_owner_s
                 let (exit, issued) = restart_of(Identity::standby());
                 assert_eq!(
                     (exit, issued),
-                    (Some(Exit::Deposed), 0),
+                    (Some((Exit::Deposed, true)), 0),
                     "the target reads another owner and issues no command"
                 );
                 let mut held = warm_objects();
@@ -5252,13 +5252,14 @@ fn a_parked_transfer_write_leaves_one_serving_host_on_either_side_of_the_owner_s
     }
 }
 
-/// The restart of `identity` over `volume` and the reservation table `registry`: the exit it ended with, or `None`
-/// where it acquired a tenure, and the reservation commands it issued.
+/// The restart of `identity` over `volume` and the reservation table `registry`: the exit it ended with and whether
+/// its device stayed unconnected, or `None` where it acquired a tenure, and the reservation commands it issued.
 fn restart_of(
     volume: &Volume,
     registry: &crate::storage::gate_fixture::Control,
     identity: crate::host::recover_tests::Identity,
-) -> (Option<Exit>, usize) {
+) -> (Option<(Exit, bool)>, usize) {
+    use crate::host::fencer::Release;
     use crate::host::recover::Recovery;
     let commands = crate::host::fencer_tests::commands(registry).len();
     let (disk, _control) = crate::host::serve::tests::host_over(registry, &volume.1, identity.pair);
@@ -5271,7 +5272,7 @@ fn restart_of(
         Box::new(crate::storage::gate_fixture::ZeroClock),
     );
     let exit = match recovery {
-        Recovery::Ended(ended) => Some(ended.exit),
+        Recovery::Ended(ended) => Some((ended.exit, matches!(ended.device, Release::Unconnected))),
         Recovery::Tenure(_) => None,
         Recovery::Waits => panic!("a restart role waits"),
     };

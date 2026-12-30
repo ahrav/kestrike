@@ -39,14 +39,14 @@ type Served = BTreeMap<u8, Option<Vec<u8>>>;
 const UNIT: u64 = IO_UNIT as u64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Class {
+pub(super) enum Class {
     Root,
     Unit,
     Journal,
     Payload,
 }
 
-fn class_of(unit: u64) -> Class {
+pub(super) fn class_of(unit: u64) -> Class {
     let units = layout().units;
     if unit < FIRST_SLOT_UNIT {
         Class::Root
