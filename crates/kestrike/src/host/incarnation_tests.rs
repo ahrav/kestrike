@@ -365,6 +365,11 @@ struct Drive<'d> {
     closing: Box<dyn FnMut()>,
     /// The attach error the connect returns in place of the driver.
     refused: Option<SpdkAttachError>,
+    /// `connect` advances the step clock by `connect_us` microseconds; a drive with a nonzero `connect_us`
+    /// starts that clock at [`STEPS_BASE_US`]. When `refused` is `None` and
+    /// `connect_us >= ADMIN_LIMIT_US`, `connect` returns its driver unready with
+    /// [`SpdkAttachError::HostIdUnconfirmed`].
+    connect_us: u64,
     /// Closes the storage ahead of the incarnation, so the volume's attach refuses.
     closed: bool,
     /// Issues the storage's facade ahead of the incarnation, so a tenure's start-up is refused ahead of the
@@ -505,6 +510,7 @@ impl Drive<'_> {
             stopping: Box::new(|| {}),
             closing: Box::new(|| {}),
             refused: None,
+            connect_us: 0,
             closed: false,
             issued: false,
             crowded: false,
@@ -600,6 +606,18 @@ struct Ran {
     /// reading and the incarnation's end, respectively. The third is true where the first such call follows
     /// the arena's last map or populate call.
     locks: (usize, usize, bool),
+}
+
+const ADMIN_LIMIT_US: u64 = 30_000_000;
+/// Where the step clock of a drive with a `connect_us` starts, so a wait differs from a reading.
+const STEPS_BASE_US: u64 = 1 << 40;
+
+struct StepsAhead<'c>(&'c dyn ServingClock, &'c Cell<u64>);
+
+impl ServingClock for StepsAhead<'_> {
+    fn now_us(&self) -> Option<u64> {
+        Some(self.0.now_us()? + self.1.get())
+    }
 }
 
 /// The custody a caller's stop was handed.
@@ -806,6 +824,7 @@ fn incarnation_over(
         mut stopping,
         mut closing,
         refused,
+        connect_us,
         closed,
         issued,
         crowded,
@@ -876,6 +895,8 @@ fn incarnation_over(
         Some(_) => Box::new(Ticking::default()),
         None => Box::new(Driving::new(&control, [])),
     };
+    let ahead = Cell::new(if connect_us == 0 { 0 } else { STEPS_BASE_US });
+    let steps = StepsAhead(&*steps, &ahead);
     let mut recorder = Recorder::new(&world.store);
     recorder.request_us = request_us;
     let client = Client::open(recorder.clone(), log).unwrap();
@@ -956,10 +977,15 @@ fn incarnation_over(
         resolves.then(|| instance_of(host))
     };
     let halting = stop;
+    let waited = &ahead;
     let connect = move || {
         connecting();
         halting.store(stop_at_connect, Ordering::Release);
-        match (refused, unready) {
+        waited.set(waited.get() + connect_us);
+        let late = (connect_us >= ADMIN_LIMIT_US).then_some(SpdkAttachError::HostIdUnconfirmed(
+            crate::storage::HostIdFailure::Timeout,
+        ));
+        match (refused, unready.or(late)) {
             (Some(error), _) => Err(ConnectError::Attach(error)),
             (None, Some(error)) => {
                 let install = crate::storage::device::connect::Unready::Install(error);
@@ -988,7 +1014,7 @@ fn incarnation_over(
         device: Device {
             connect,
             arena,
-            clock: &*steps,
+            clock: &steps,
             single: None,
         },
         clock,
@@ -2987,11 +3013,13 @@ fn a_bring_up_held_on_a_clock_refusal_writes_its_line_to_the_sink_and_nothing_to
     let calls = ran.order.iter().filter(|entry| traced.contains(entry));
     assert_eq!(
         calls.collect::<Vec<_>>(),
-        [&"sink", &"told"],
-        "the trace holds the sink's one call ahead of the report, and no call of the record writer"
+        [&"sink", &"sink", &"told"],
+        "the trace holds the sink's two calls ahead of the report, and no call of the record writer"
     );
     let (record, sink) = ran.lines;
-    let line = String::from_utf8(sink).expect("the line is text");
+    let lines = String::from_utf8(sink).expect("the lines are text");
+    let (wait, line) = lines.split_once('\n').expect("two lines");
+    assert!(wait.starts_with("line=connect-wait "), "{wait}");
     assert!(
         line.ends_with(" cause=Clock reason=MissingInput sub_reason=Missing\n"),
         "{line}"

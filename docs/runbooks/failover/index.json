@@ -1413,6 +1413,11 @@
      "path": "crates/kestrike/src/host/owners.rs",
      "symbol": "pub struct Ending",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "pub fn incarnate",
+     "sha256": null
     }
    ],
    "alarms": [
