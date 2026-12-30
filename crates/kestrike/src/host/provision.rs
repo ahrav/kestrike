@@ -682,6 +682,8 @@ struct Provision {
     text: Vec<u8>,
     principals: Vec<u32>,
     put: Vec<u32>,
+    /// The incarnation the host's assignment is signed with ([`lab_assignment`]).
+    incarnation: Incarnation,
 }
 
 /// What a lab host's assignment is signed for beside the volume of its mappings: the host's instance and
@@ -694,10 +696,18 @@ struct Signs<'a> {
 }
 
 /// The lab assignment of the host `signs` names for `volume`: the instance as its own owner, its zone, a
-/// volume that outlasts its instance, as admission asks of a shared volume, and every other field a constant.
+/// volume that outlasts its instance, as admission asks of a shared volume, the attachment's `incarnation`,
+/// and every other field a constant.
 /// That the volume outlasts its instance is the lab's word and no observation: the provision reads no
 /// attachment, and a lab volume that is deleted with its instance is its operator's to exclude.
-fn lab_assignment(signs: Signs<'_>, volume: String) -> Assignment {
+///
+/// The incarnation is the configuration's word in the place of an issuer's numbering of a volume's
+/// attachments: one above the count of owner hosts the configuration lists below the host's own number
+/// (`Config::owners_below`). A host's local record carries its assignment's incarnation in its key, and a
+/// volume's attach entries are keyed in their order from 1, so on a lab of fixed hosts the lowest-numbered
+/// owner host is the one whose attach entry stands first: the host a cycle's seed names owner. The next
+/// host's attach, the standby's, is the second entry.
+fn lab_assignment(signs: Signs<'_>, volume: String, incarnation: Incarnation) -> Assignment {
     Assignment {
         id: ID,
         generation: Generation(1),
@@ -710,7 +720,7 @@ fn lab_assignment(signs: Signs<'_>, volume: String) -> Assignment {
         partition: LAB.into(),
         color: LAB.into(),
         attachment: LAB.into(),
-        incarnation: Incarnation::new(1).expect("incarnation 1"),
+        incarnation,
         content: Content::Format,
         delete_on_termination: Some(false),
         rollout: Generation(1),
@@ -808,6 +818,10 @@ impl Provision {
             text,
             principals,
             put: config.put.clone(),
+            incarnation: u32::try_from(config.owners_below())
+                .ok()
+                .and_then(|below| Incarnation::new(below.checked_add(1)?).ok())
+                .expect("a configuration file holds fewer owner lines than an incarnation counts"),
         })
     }
 
@@ -1104,6 +1118,11 @@ impl Provision {
                     other => other,
                 })
             })?;
+            // An assignment under another incarnation than the configuration gives the host is one whose
+            // key the host's own records refuse, as an owner's or as a standby's.
+            if verified.fields().incarnation != self.incarnation {
+                return Err(Unprovisioned::KeptAssignment(AdmissionError::Key));
+            }
         }
         // Every byte the writes need is made ahead of the first write, so a refusal leaves no file written.
         let mut key = [0; 32];
@@ -1118,7 +1137,7 @@ impl Provision {
                 .ok_or(Unprovisioned::HostKey)?;
         }
         let signed = match unassigned {
-            true => lab_assignment(signs, volume).sign(&key),
+            true => lab_assignment(signs, volume, self.incarnation).sign(&key),
             false => Ok(Vec::new()),
         }
         .map_err(Unprovisioned::Assignment)?;

@@ -792,6 +792,13 @@ impl Config {
         })
     }
 
+    /// How many owner hosts the configuration lists under a number below its own host's (OWN-HOST-LISTED):
+    /// 0 for the lowest-numbered owner host.
+    pub fn owners_below(&self) -> usize {
+        let below = |(number, _): &&(Host, InstanceId)| *number < self.host;
+        self.owners.iter().filter(below).count()
+    }
+
     /// The instance the file names for the owner host `host`, the lookup of a peer's instance; `None` for a
     /// host with no `owner.<n>` line.
     pub fn instance(&self, host: Host) -> Option<InstanceId> {

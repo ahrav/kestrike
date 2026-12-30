@@ -2015,6 +2015,48 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     }
 }
 
+/// `reset --config FILE fresh` on a host that is not the configuration's lowest-numbered owner host is
+/// refused by name at status 2, ahead of the table's open and of the owner lock, with no entry removed and
+/// no record written: the host is number 7, and the configuration lists host 3 as an owner beside it. A
+/// seed word that went on would name host 7 the shard's owner under the first attach entry's key, which is
+/// not the key its assignment gives it. Under a held lock the line is still the seed's, and `reset` with
+/// no word behind its file runs on that host as on every other.
+#[test]
+fn reset_fresh_on_a_host_with_an_owner_host_numbered_below_it_is_refused_by_name() {
+    let _locks = locking();
+    let (files, state, path) = lab_host("later-seed", None);
+    let text = std::fs::read_to_string(&path).expect("the configuration");
+    let own = format!("owner.7={INSTANCE}\n");
+    let listed = text.replacen(&own, &format!("owner.3=i-0aaaaaaaaaaaaaaa0\n{own}"), 1);
+    assert_ne!(listed, text, "the configuration holds its own owner line");
+    std::fs::write(&path, listed).expect("the configuration with a second owner host");
+    let config = path.to_str().expect("a path of text");
+    let table = tabled(&state);
+    let (status, ..) = invoked(&["init", "--config", config], Some(INSTANCE));
+    assert_eq!(status, Some(DONE), "init");
+    std::fs::write(state.join("authority"), b"a local record").expect("the local record");
+    let before = snapshot([&files, &state]);
+    let later = "kestrike-owner: reset: the configuration is refused for a fresh seed: it lists 1 of its \
+                 owner hosts under a number below its own host 7, and a seed is the lowest-numbered owner \
+                 host's\n";
+    let refused = (Some(REFUSED), String::new(), later.to_owned());
+    let fresh = || invoked(&["reset", "--config", config, "fresh"], Some(INSTANCE));
+    assert_eq!(fresh(), refused);
+    let held = OwnerLock::acquire(&state).expect("the owner lock");
+    assert_eq!(fresh(), refused, "ahead of the owner lock");
+    drop(held);
+    assert_eq!((table.opens(), table.calls()), (0, (0, 0)));
+    assert_eq!(snapshot([&files, &state]), before, "nothing is removed");
+    let (status, out, _) = invoked(&["reset", "--config", config], Some(INSTANCE));
+    assert_eq!(
+        (status, out.as_str()),
+        (Some(DONE), "reset: 1 entries removed\n")
+    );
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
 const SERVED: &str = "vol-0123456789abcdef0";
 const MADE: &str = "vol-0a";
 const STRAY: &str = "vol-0b";

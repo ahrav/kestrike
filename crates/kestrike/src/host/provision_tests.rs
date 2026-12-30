@@ -21,6 +21,7 @@ use crate::entropy::EntropyError;
 use crate::exact_child::{self, ExactChild, Outcome};
 use crate::failover::admission::{AdmissionError, admit};
 use crate::failover::assignment::{Assignment, AssignmentError};
+use crate::failover::identity::Incarnation;
 use crate::failover::records::Reach;
 use crate::host::config::Config;
 use crate::host::config::tests::{Scratch, VALID, edited};
@@ -355,6 +356,41 @@ fn an_assignment_that_stands_and_does_not_verify_ends_the_provision_with_nothing
     assert_eq!(rig.entries(), before, "nothing is written");
 }
 
+/// The assignment a provision signs carries, as its incarnation, one above the count of owner hosts that
+/// the configuration lists below the host's own number: 1 on the lowest-numbered owner host, and 2 on a
+/// host with one owner line below its own. An assignment that stands on that second host under
+/// incarnation 1, as a provision that signed 1 on every host left it, is one the host's own records
+/// refuse, so it is not kept: the provision ends `Key` ahead of its first write. The second host is number 5
+/// between the hosts 1 and 9: a provision that signed the host's number signs 5 there, and one that counted
+/// every owner line, or every other owner line, signs 3.
+#[test]
+fn the_assignment_s_incarnation_is_one_above_the_owner_hosts_numbered_below_the_host() {
+    let owners = "i-0aaaaaaaaaaaaaaa0\nowner.5=i-0123456789abcdef0\nowner.9=i-0bbbbbbbbbbbbbbb0";
+    let later = [("host", "5"), ("owner.1", owners)];
+    for (lines, signed) in [(&[][..], 1), (&later[..], 2)] {
+        let rig = Rig::new();
+        let keys = rig.files.path("principals.1");
+        let (path, config) = rig.configured("owner.conf", &keys, lines);
+        let provision = Provision::admitted(&path, &config, &Host::system()).expect("the places");
+        let lock = rig.lock();
+        assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
+        let verified = lock.verified_assignment().expect("the assignment verifies");
+        assert_eq!(verified.fields().incarnation.get(), signed, "{lines:?}");
+        if signed == 1 {
+            continue;
+        }
+        let key = fs::read(rig.state.path("host.key")).unwrap();
+        let key: [u8; 32] = key.try_into().expect("a host key of 32 bytes");
+        let first = lab_assignment(HOST, VOLUME.into(), Incarnation::new(1).unwrap());
+        let first = first.sign(&key).expect("the signer takes the fields");
+        fs::write(rig.state.path("assignment"), first).unwrap();
+        let before = rig.entries();
+        let refused = Unprovisioned::KeptAssignment(AdmissionError::Key);
+        assert_eq!(provision.written(&lock, HOST, no_draw), Err(refused));
+        assert_eq!(rig.entries(), before, "nothing is written");
+    }
+}
+
 /// KEPT-LOADS: an assignment that stands is held to the admission a start runs over it. One signed under the
 /// host key that stands for this host's instance, volume and zone, whose deletion observation is absent or
 /// reads that the volume is deleted with its instance, verifies and is one no start admits for a shared
@@ -373,7 +409,7 @@ fn an_assignment_that_stands_with_a_deletion_observation_no_start_admits_is_not_
     let stand = |observed: Option<bool>| {
         let assignment = Assignment {
             delete_on_termination: observed,
-            ..lab_assignment(HOST, VOLUME.into())
+            ..lab_assignment(HOST, VOLUME.into(), Incarnation::new(1).unwrap())
         };
         let signed = assignment.sign(&key).expect("the signer takes the fields");
         fs::write(rig.state.path("assignment"), signed).unwrap();

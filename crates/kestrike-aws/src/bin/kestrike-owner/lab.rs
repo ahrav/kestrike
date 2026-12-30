@@ -9,7 +9,10 @@
 //!   writes, each only where absent, the
 //!   principal key file, the host key and the assignment the host signs for its own instance, its zone and the
 //!   volume of
-//!   its mappings. The instance and the boot are read as the binder stamps its record and as a start compares
+//!   its mappings, under the incarnation its owner lines give the host: one above the count of owner hosts
+//!   the configuration lists below the host's own number, so 1 on the lowest-numbered owner host, which a
+//!   cycle's seed names owner, and 2 on the next, a pair's standby. An assignment that stands under another
+//!   incarnation is not kept. The instance and the boot are read as the binder stamps its record and as a start compares
 //!   it (`Host::shown_instance_and_boot`): each is the kernel's text only where no mount covers its file, so a
 //!   host on which a mount shows another text there is refused as one whose identity cannot be read, ahead
 //!   of the lock. A host whose zone cannot be read is refused ahead of the lock, and nothing is written. A
@@ -35,7 +38,10 @@
 //!   It runs at the start of a lab cycle
 //!   alone: a restart and a takeover run none. It neither wipes nor reads the volume: the wipe of a volume
 //!   ahead of a cycle is its operator's, and no code checks it.
-//! - `reset --config FILE fresh`, the seed of a fresh volume's records: ahead of the owner lock it reads the
+//! - `reset --config FILE fresh`, the seed of a fresh volume's records, on the configuration's
+//!   lowest-numbered owner host alone: on a host with an owner host numbered below it the word ends by
+//!   name ahead of every read, since the seed names its host owner under the first attach entry's key and
+//!   such a host's assignment carries another. Ahead of the owner lock it reads the
 //!   mapped volume, plans the configuration for it as a start does for a volume with no record, and opens
 //!   the configuration's table, so a configuration the plan refuses, mappings that do not read and a table
 //!   that does not open each end it with nothing removed. Under the lock it runs the reset above and, behind
@@ -55,7 +61,8 @@
 //! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a command line of
 //! `init` or `reset` that is not one of the three forms above and for a configuration that the loader refuses,
 //! whose places are not
-//! admitted, a host whose user or mount table the admission cannot read among them, or that a seed's plan
+//! admitted, a host whose user or mount table the admission cannot read among them, or that a seed's host
+//! number or its plan
 //! refuses, and for a `format-set`
 //! whose executable could not be read or whose set could not be written; [`FAILED`] for a command that
 //! ended short behind a configuration it accepted, a seed that the table refused behind its reset among
@@ -286,6 +293,17 @@ impl<S: Store + Send> Lab<'_, S> {
     /// `config` for that volume, which is the layout the seed's record holds and a later `run` reads, the
     /// configuration's own host with its instance, and the opened store.
     fn seed(&mut self, config: &Config) -> Result<Seed<S>, u8> {
+        // The seed names its host the shard's owner under the first attach entry, whose key carries
+        // incarnation 1: the incarnation `init` signs on the lowest-numbered owner host alone.
+        let below = config.owners_below();
+        if below != 0 {
+            let later = format!(
+                "reset: the configuration is refused for a fresh seed: it lists {below} of its owner hosts \
+                 under a number below its own host {}, and a seed is the lowest-numbered owner host's",
+                config.host.get()
+            );
+            return Err(self.ended(REFUSED, later));
+        }
         let nvme = crate::run::mapped(&config.state)
             .map_err(|failed| self.ended(FAILED, format!("reset: {failed}")))?;
         let plan = Plan::starting(config, CpuSet::empty(), Some(&nvme)).map_err(|refused| {
