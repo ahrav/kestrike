@@ -81,8 +81,11 @@ pub(super) fn open_upload(scene: &mut Scene<'_, '_>) -> (RequestId, Vec<u8>) {
     open_upload_for(scene, 30_000_000)
 }
 
-/// [`open_upload`] with the upload's own wait at `wait_us`, so the upload
-/// ends `TimedOut` that long behind its start unless it publishes first.
+/// [`open_upload`] with the upload's own wait at `wait_us`. Where the
+/// upload has not published by then, the owner ends its fill `TimedOut` at
+/// the deadline which that wait gives it there, and the uploader reads
+/// `Failed(TimedOut)` once the owner's PUT ERROR has arrived; at its own
+/// deadline alone a handed upload reads `Unknown`.
 pub(super) fn open_upload_for(scene: &mut Scene<'_, '_>, wait_us: u64) -> (RequestId, Vec<u8>) {
     let object = payload(2 * FRAGMENT, 61);
     let id = upload(scene, NAME, &object, wait_us);
