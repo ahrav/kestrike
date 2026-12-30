@@ -943,14 +943,17 @@ fn held_state(exercise: &Exercise, owner: u32) -> Result<(std::fs::File, Exercis
 /// `powered` takes the header and the arming line by one reading of the record's prefix
 /// ([`super::hold::standing_armed`]).
 ///
-/// It does not where no open record or no writes record stands, behind the open record of another owner, for a
-/// writes record of another run, cycle or start, and for one that a point of a crash or another state armed.
+/// `powered` returns `Ok(false)` if either record is absent or the open record belongs to another owner.
+/// `powered` returns `Ok(false)` if the writes header's run or cycle differs from `base` or its ordinal is below
+/// `last`, or if another state or a crash point armed the hold.
 ///
 /// # Errors
 ///
 /// The reason, where the records leave open what the last start armed: an open record or a writes record that
 /// does not read, a header that states `last` by another start record than the one that stands, and an arming
 /// line that is not whole or names another instant than the header.
+/// When the header matches the run and cycle of `base` but states a start above `last`, the records disagree
+/// about which start was last.
 /// A whole arming line matches the serialization of its parsed value byte for byte and contains exactly one
 /// key, `armed` ([`super::hold::standing_armed`]).
 pub(super) fn powered(state: State, (dir, base, last): At<'_>) -> Result<bool, String> {
@@ -966,9 +969,14 @@ pub(super) fn powered(state: State, (dir, base, last): At<'_>) -> Result<bool, S
     let Some((header, armed)) = super::hold::standing_armed(dir)? else {
         return Ok(false);
     };
-    let stated = (header.run.as_str(), header.cycle, header.ordinal);
-    if stated != (base.run.as_str(), base.cycle, last) {
+    let writer = header.ordinal;
+    if (header.run.as_str(), header.cycle) != (base.run.as_str(), base.cycle) || writer < last {
         return Ok(false);
+    }
+    if writer > last {
+        return Err(format!(
+            "{WRITES} states the start {writer}, above the last start {last}"
+        ));
     }
     header.created(dir)?;
     match armed {

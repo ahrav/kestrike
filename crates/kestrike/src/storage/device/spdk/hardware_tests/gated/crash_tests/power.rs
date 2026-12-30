@@ -1244,6 +1244,8 @@ fn a_successor_s_start_reads_the_hold_that_the_start_it_wraps_arms() {
 /// whole arming line, and one whose start record is another than the one that stands. The records as the tenure left
 /// them select the relay.
 /// A whole arming line must match the serialization of its parsed value byte for byte, with `armed` as its one key.
+/// When the header's start ordinal (2) exceeds the last start ordinal (1), the fill exits with status 2 before
+/// connecting.
 #[test]
 fn a_fill_exits_2_ahead_of_its_connection_where_the_records_leave_open_what_the_last_start_armed() {
     let state = State::SegmentWrite;
@@ -1273,6 +1275,10 @@ fn a_fill_exits_2_ahead_of_its_connection_where_the_records_leave_open_what_the_
     let spaced = armed.replacen("\"armed\":", "\"armed\": ", 1);
     assert_ne!(spaced, armed, "premise: the arming line's member");
     let unwhole = Some("cell-writes holds no whole arming line");
+    // The first line remains a valid header, but its ordinal (2) exceeds the last start (1).
+    let above = writes.replacen("\"ordinal\":1,", "\"ordinal\":2,", 1);
+    assert_ne!(above, writes, "premise: the header states its start");
+    let later = Some("cell-writes states the start 2, above the last start 1");
     let other = start_record(base, 1, FIRST_BOOT, (3_000_000, None, None), true);
     assert_ne!(other, start, "premise: another start record");
     let rows = [
@@ -1314,6 +1320,7 @@ fn a_fill_exits_2_ahead_of_its_connection_where_the_records_leave_open_what_the_
             &start,
             unwhole,
         ),
+        ("a writer above the last start", above, &start, later),
         ("another start record", writes.clone(), &other, None),
     ];
     for (name, record, started, refusal) in rows {
@@ -1365,6 +1372,9 @@ fn a_look_at_what_the_last_start_armed_opens_the_writes_record_once() {
 /// came to stand in between, it refuses there, with no connection made. Under a word that the start did not arm the
 /// connection is made. The whole command then exits 1 with nothing written: the refusal is the error of the plain
 /// fill's connection, where the first look's refusals exit 2.
+/// When the writes header's start ordinal (2) exceeds the last start ordinal (1), the callback returned by `held_fill`
+/// returns the ordinal-mismatch error for both `segment-write` and `header-write` before invoking the supplied
+/// `connect`.
 #[test]
 fn a_plain_fill_refuses_at_its_connection_where_the_armed_open_came_to_stand_behind_the_first_look()
 {
@@ -1379,8 +1389,17 @@ fn a_plain_fill_refuses_at_its_connection_where_the_armed_open_came_to_stand_beh
     let name = record_name("open", 1);
     let open = state::read(dir, &name).unwrap().unwrap();
     let opening = Opening::parse(&open).unwrap();
+    let writes = state::read(dir, WRITES).unwrap().unwrap();
+    let above = writes.replacen("\"ordinal\":1,", "\"ordinal\":2,", 1);
+    assert_ne!(above, writes, "premise: the header states its start");
     let armed = "start 1 armed segment-write behind this fill's first look: the fill sent no act";
-    for (word, made, reason) in [("segment-write", 0, armed), ("header-write", 1, "no owner")] {
+    let later = "cell-writes states the start 2, above the last start 1";
+    for (word, record, made, reason) in [
+        ("segment-write", &writes, 0, armed),
+        ("header-write", &writes, 1, "no owner"),
+        ("segment-write", &above, 0, later),
+        ("header-write", &above, 0, later),
+    ] {
         std::fs::remove_file(dir.join(&name)).unwrap();
         let asked = Cell::new(0);
         let connect = |_: &Exercise, _: &Acts, _: &Opening| {
@@ -1394,8 +1413,10 @@ fn a_plain_fill_refuses_at_its_connection_where_the_armed_open_came_to_stand_beh
             panic!("{word}: with no open record the plain fill is due");
         };
         state::publish(dir, &name, open.as_bytes()).unwrap();
+        state::publish(dir, WRITES, record.as_bytes()).unwrap();
         let why = connect(exercise, &cycle.acts, &opening).err().unwrap();
         assert_eq!((asked.get(), why.as_str()), (made, reason), "{word}");
+        state::publish(dir, WRITES, writes.as_bytes()).unwrap();
     }
     // The whole command: the open record comes to stand at the second read of the instant's variable, the plain
     // fill's first, behind the one read of the relay's first look.
@@ -1486,6 +1507,16 @@ fn a_fill_under_another_word_or_behind_another_arming_is_handed_back_as_the_plai
     state::publish(dir, &record_name("open", 2), later.as_bytes()).unwrap();
     assert_eq!(powers(state, 2), Ok(false), "a later start than the writer");
     assert_eq!(powers(state, 1), Ok(true), "the writer's own ordinal still");
+    let writes = state::read(dir, WRITES).unwrap().unwrap();
+    let (own, next) = (format!("\"cycle\":{CYCLE},"), CYCLE + 1);
+    let cycled = writes.replacen(&own, &format!("\"cycle\":{next},"), 1);
+    assert_ne!(cycled, writes, "premise: the header states its cycle");
+    for stated in ["\"ordinal\":1,", "\"ordinal\":2,"] {
+        let record = cycled.replacen("\"ordinal\":1,", stated, 1);
+        state::publish(dir, WRITES, record.as_bytes()).unwrap();
+        let look = powers(state, 1);
+        assert_eq!(look, Ok(false), "another cycle's record, {stated}");
+    }
     let pointed = Cycle::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut second, _) = super::rig(&arena);
