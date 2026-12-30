@@ -241,6 +241,8 @@ mod host_loss_recovery_tests;
 mod hot_cold_tests;
 #[cfg(test)]
 mod late_chunk_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod late_write_tests;
 #[cfg(test)]
 mod left_tests;
 #[cfg(test)]

@@ -40,7 +40,7 @@ use super::test_platform::TestPlatform;
 use super::volume_fixture::{
     BUFFER, DEPTH, Device, ample_io, arena_with, attach_sized, read_back, settle, step,
 };
-use super::writable_tests::{RESERVED_BIT, admit, bytes, charge, receive_plain};
+use super::writable_tests::{RESERVED_BIT, admit, bytes, charge, receive_plain, whole};
 use super::{
     Admitted, FillAttempt, FillPublishError, PlacingFill, ReadStatus, ReceiveError, WorkBudget,
     WritableFill,
@@ -223,7 +223,6 @@ fn a_verified_input_across_an_extent_end_reads_back_exactly() {
     let storage = storage();
     let buffers = arena_with(4, 4);
     let mut dev = Device::new(&storage, &buffers);
-    let crc = super::record::Crc32c::detect();
     let end = EXTENT_PAYLOAD as usize;
     for (n, (before, after)) in [(4000, 2000), (2000, 4000)].into_iter().enumerate() {
         let payload = bytes(end + 6000, 30 + n as u64);
@@ -239,7 +238,7 @@ fn a_verified_input_across_an_extent_end_reads_back_exactly() {
         );
         let input = &payload[end - before..end + after];
         assert_eq!(
-            fill.receive_verified(&mut dev.volume, input, crc.checksum(input), &mut ample_io()),
+            fill.receive_verified(&mut dev.volume, input, whole(input), &mut ample_io()),
             Ok(input.len())
         );
         assert_eq!(

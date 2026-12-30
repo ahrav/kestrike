@@ -21,9 +21,9 @@ use crate::storage::CacheVersion;
 use crate::storage::page_coverage::Fencing;
 use crate::storage::{
     BeginError, Decision, Disk, EngineBudget, EngineBudgetExceeded, FillAttempt, FillFailure,
-    FillPublishError, FillReserveError, IO_UNIT, Ineligible, Kept, NicHold, PlacingFill, Platform,
-    PutClass, ReceiveError, SMALL_EXTENT, SuffixShort, Volume, WorkBudget, WorkKind, WritableFill,
-    expired,
+    FillPublishError, FillReserveError, IO_UNIT, Ineligible, Kept, NicHold, Part, PlacingFill,
+    Platform, PutClass, ReceiveError, SMALL_EXTENT, SuffixShort, Volume, WorkBudget, WorkKind,
+    WritableFill, expired,
 };
 
 use super::data_hash::DataHash;
@@ -624,9 +624,8 @@ impl<'m> Lane<'m> {
     }
 }
 
-/// `Copied` carries a CRC32C when the caller has verified it against the offered bytes. `Lent` carries a whole fragment and its verified CRC32C.
 enum Piece<'b, 'a> {
-    Copied(&'b [u8], Option<u32>),
+    Copied(&'b [u8], Option<Part>),
     Lent(NicHold<'a>, u32),
     Offered(
         &'b mut dyn Iterator<Item = (NicHold<'a>, u32)>,
@@ -3636,9 +3635,7 @@ impl<'m> PutCore<'m> {
         let joined = volume.joined_segments();
         let offered = piece.len();
         let result = self.funded(commands, |call| match piece {
-            Piece::Copied(bytes, Some(checksum)) => {
-                fill.receive_verified(volume, bytes, checksum, call)
-            }
+            Piece::Copied(bytes, Some(part)) => fill.receive_verified(volume, bytes, part, call),
             Piece::Copied(bytes, None) => fill.receive(volume, bytes, call),
             Piece::Offered(mut pieces, taken) => match fill.lend_offer(volume, &mut pieces, call) {
                 Ok(count) => {
@@ -3886,9 +3883,12 @@ impl<'m> PutCore<'m> {
                 self.receive(put, volume, commands, Piece::Lent(piece, checksum))
             } else {
                 let rest = &held.bytes()[body_at + put.offset..][..room];
-                // The ring holds only frames whose body passed its crc check, and a lease holds its buffer alone from that check to this copy, so the header's field is the checksum of the payload as it stands; it covers the whole payload, so it serves only a fragment the copy budget takes whole.
-                let checksum = (room == len).then(|| raw_body_crc(held.bytes()));
-                self.receive(put, volume, commands, Piece::Copied(rest, checksum))
+                let part = Part {
+                    checksum: raw_body_crc(held.bytes()),
+                    taken: put.offset,
+                    behind: charged - room,
+                };
+                self.receive(put, volume, commands, Piece::Copied(rest, Some(part)))
             };
             match result {
                 Ok((taken, wait)) if put.offset + taken == len => {

@@ -1455,7 +1455,7 @@ pub(crate) use volume::{TEST_CLOCK, TEST_FEED, TEST_METADATA_UNITS, test_recover
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use window::PASS as WINDOW_PASS;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub use writable::{FillReserveError, PlacingFill, ReceiveError, WritableFill};
+pub use writable::{FillReserveError, Part, PlacingFill, ReceiveError, WritableFill};
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::fault_plant;
