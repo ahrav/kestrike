@@ -2027,15 +2027,25 @@ fn a_contained_panic_of_an_owner_whose_port_is_not_known_stopped_reads_a_lost_po
 
     let (drive, _registration) = leased_drive("several-unwinds-bare");
     let quiet = Quiet::new(true, false).unwinding().bare();
-    let ran = looped(drive, &quiet, |stop| {
-        let unwound = !quiet.said.lock().unwrap().is_empty();
-        stop.store(unwound, Ordering::Release);
+    let lines = || quiet.said.lock().unwrap().len();
+    let said = |line: String| {
+        quiet.said.lock().unwrap().push(line);
+        let bound = std::time::Instant::now() + Duration::from_secs(5);
+        while lines() < 2 && std::time::Instant::now() < bound {
+            std::thread::yield_now();
+        }
+    };
+    let turn = |stop: &AtomicBool| stop.store(lines() > 0, Ordering::Release);
+    let starting = || quiet.begun().contains(&0);
+    let ran = looped_by(drive, turn, starting, |owners| {
+        crate::host::several::bodies(owners, &quiet, GROUND, &said)
+            .expect("the initial time namespace is admitted")
     });
     assert_eq!(ran.held, [1]);
     assert_eq!(
         *quiet.said.lock().unwrap(),
         [unwound(1, 2, GROUND), unstarted(0, 1)],
-        "the neighbour's end names the port of the owner that unwound"
+        "the neighbour ends while the owner that unwound still says its line, and names that owner's port"
     );
 }
 
