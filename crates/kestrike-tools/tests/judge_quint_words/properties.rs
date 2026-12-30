@@ -238,6 +238,7 @@ const MODELS: [(&str, &[&str]); 59] = [
         "joins.qnt",
         &[
             "AcksAgree",
+            "CoveredExcluded",
             "DropCovered",
             "ExclusionCovered",
             "FloorBelowReachable",

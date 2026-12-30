@@ -1497,13 +1497,17 @@ struct Sampled {
 /// ([`Storage::await_suffix`](super::Storage::await_suffix)), which outlasts the owner thread's copy of one unit command's
 /// bytes under it. A wait that ends with the mutex held is a lost try and is counted in `lost` under its kind: a lost sample returns `read`
 /// with `None` for the signals, and behind a lost apply the step goes on and returns as it does behind a landed
-/// one. A committed end whose apply lost its try misses the log until a later step's apply lands. The log's ends
-/// then stand at or below the store's, so no path admits past what the store records: a stale end costs a fill or
-/// a logical removal refused that the store's record would take, a publication's signal at least one step late,
-/// and a later step's write to the store again. A later step works from its own sample: it writes to the store the
-/// ends that sample makes due, which repeat or pass the stale ones, and its apply raises the log's certified end no
-/// further than the log's durable prefix, so behind a lost continuation that end stays below the cut the store
-/// holds until the cut's blocks are written. No time bounds that stretch, since each later wait can end so too.
+/// one. A committed end whose apply lost its try misses the log until a later apply lands: a later step's, or one
+/// that the step's caller makes from the read this step returns. A step that returns a refusal behind a lost apply
+/// returns no read: its caller makes that apply from the next read of the shard record that it fetches and takes
+/// for its own. The log's ends then stand at or below the store's, so no path admits past what the store records:
+/// a stale end costs a fill or a logical removal refused that the store's record would take, a publication's
+/// signal at least one step late, and a later step's write to the store again. A later step works from its own
+/// sample: it writes to the store the ends that sample makes due, which repeat or pass the stale ones, and its
+/// apply raises the log's certified end no further than the log's durable prefix, so behind a lost continuation
+/// that end stays below the cut the store holds until the cut's blocks are written. The step makes no second wait
+/// for its sample or for an apply, and its caller's apply is one try of the mutex a turn of the owner thread, with
+/// no wait, so no time bounds a run of lost tries.
 ///
 /// Behind the test of the pair and ahead of every change of the log and every store request, the step returns
 /// `WriteRefused::Layout` with `None` for the signals where `storage.admits_layout(possible.layout())` is `false`,
