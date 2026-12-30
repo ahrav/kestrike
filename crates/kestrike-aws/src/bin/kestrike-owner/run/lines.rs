@@ -181,6 +181,42 @@ impl std::fmt::Display for Under {
     }
 }
 
+/// What a tenure counted over its serving, for the one line behind its end. A record of a measured run takes
+/// from it how often the owner read its records, how old its latest read grew, and which device reads and
+/// fills no client can count.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Counted {
+    /// The views of the shard and volume records that the duties submitted.
+    pub(crate) views: u64,
+    /// The greatest age, on the serving clock, of the latest view that named the tenure, from its submission.
+    pub(crate) view_age_us: Option<u64>,
+    /// The reads the owner sends on its own behind a short GET.
+    pub(crate) following_reads: u64,
+    /// The read commands that took a record's last bytes from the engine's memory.
+    pub(crate) kept_reads: u64,
+    /// The published fills that the physical clock gave no durable deadline.
+    pub(crate) undated_fills: u64,
+}
+
+impl Counted {
+    /// Takes the counts of `now` and keeps the greatest age.
+    pub(crate) fn take(&mut self, now: Self) {
+        let view_age_us = self.view_age_us.max(now.view_age_us);
+        *self = Self { view_age_us, ..now };
+    }
+}
+
+impl std::fmt::Display for Counted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let age = (self.view_age_us).map_or("none".to_owned(), |age| age.to_string());
+        write!(
+            f,
+            "tenure: views={} view_age_most_us={age} following_reads={} kept_reads={} undated_fills={}",
+            self.views, self.following_reads, self.kept_reads, self.undated_fills
+        )
+    }
+}
+
 /// If `out.write` fails, `told` stays unchanged, so a later call with the same `named` and `told` retries the line.
 pub(crate) fn tell(out: &Handoff, told: &mut Option<NamedVersion>, named: Option<NamedVersion>) {
     let changed = |named: &NamedVersion| told.is_none_or(|told| !told.covers(named));

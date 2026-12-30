@@ -72,7 +72,7 @@ use kestrike::storage::{
 use super::clock::{Clocks, clocks};
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
-use super::lines::{Lines, Under, kept_panic, offered, panicked, quiet_panics, tell};
+use super::lines::{Counted, Lines, Under, kept_panic, offered, panicked, quiet_panics, tell};
 use super::start::{
     Seated, Start, Words, cleaned, closed, finished, guarded, held_under, left, mapped, on,
     permits_format,
@@ -3373,6 +3373,35 @@ fn the_shape_line_states_the_bounds_the_checking_threads_and_each_rate_or_that_i
     let stated = "body_check_threads=1 volume_iops=256000 volume_bytes_per_sec=4194304000";
     let rated = line(1, Some(256_000), Some(4_194_304_000));
     assert_eq!(rated, format!("{shape} {stated}\n"));
+}
+
+/// A tenure's one line gives the counts of its last sample and the greatest view age of all of them, with `none`
+/// for a tenure whose views never named it. A line that gave the last age, or whose age fell back to `none` at a
+/// sample with no reading of the clock, hides the gap that a record of a measured run asks for.
+#[test]
+fn the_tenure_s_line_gives_its_last_counts_and_the_greatest_age_that_its_view_reached() {
+    let mut counted = Counted::default();
+    let bare =
+        "tenure: views=0 view_age_most_us=none following_reads=0 kept_reads=0 undated_fills=0";
+    assert_eq!(counted.to_string(), bare);
+    for (views, age) in [
+        (3, Some(990_000)),
+        (5, Some(1_420_000)),
+        (6, None),
+        (7, Some(8_000)),
+    ] {
+        counted.take(Counted {
+            views,
+            view_age_us: age,
+            following_reads: views * 10,
+            kept_reads: views * 100,
+            undated_fills: views - 3,
+        });
+    }
+    assert_eq!(
+        counted.to_string(),
+        "tenure: views=7 view_age_most_us=1420000 following_reads=70 kept_reads=700 undated_fills=4"
+    );
 }
 
 /// The panic a process kept is named where a line of the run is written ([`panicking`]): by the run's end,
