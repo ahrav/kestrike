@@ -928,6 +928,12 @@ mark of the boot, which refuses each start until a start's proofs lift it or
 the host reboots. The model covers neither, so `Reopens` says nothing of that
 program until such a start or reboot.
 
+A device can hold two whole roots of two format IDs. Under a committed label that
+names the ID of the higher root, the code takes the other root as stale and goes on
+(`under` of `crates/kestrike/src/storage/recovery/root.rs`). `Inspect` forbids that:
+it parks each start that sees an ID other than the record's. No step of the reopen
+mode makes such a pair, so no result of the mode speaks for that start.
+
 `Advance` models the usable child taking its next recovery step: acquisition
 returns, polling and completions advance bootstrap, and the feed completes
 any warm replay. `PollPark` models the two role reads of a scheduled parked

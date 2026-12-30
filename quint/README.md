@@ -2002,7 +2002,10 @@ commit of the later ask alone. The action takes an attempt whose read held an
 ask. The model holds no deadline and no pause between two asks.
 
 The restart schedule alone steps `again`. Its six searches report 9,841,869
-distinct states with the step. The other schedules' counts stand.
+distinct states with the step. The other schedules' counts stand. In the code
+a restart can send that further ask while a standby takes over, a reconciler
+reclaims or a handoff runs. The schedules of those three forbid it, and no
+result of them speaks for it.
 
 [The table](../crates/kestrike-tools/src/quint_check/tenure/again.rs) declares
 four cases, which the family lists directly ahead of the cases of a pause:
@@ -2209,7 +2212,12 @@ Rust.
   detach is requested. That cutoff is a premise: a request that lands after
   its entry's detach is outside the model. `reclaim-late-land-after-detach`
   drops the cutoff, and the instance, listed again after its gone mark,
-  retires the volume at the next poll.
+  retires the volume at the next poll. The zone loop also sends the request
+  again for the enrolled entry of the named standby where a whole listing
+  omits its instance beside a live owner (LISTED-STANDBY of
+  `crates/kestrike/src/failover/zone_loop/actuate.rs`). The model forbids that
+  request: it asks once for an entry, and a landed one leaves the listing by
+  a detach or a fence mark alone. No result of it speaks for that request.
 - `enroll(i)` records the pair of a live, landed entry, and refuses an ended
   one (`enrollRefused`). `nameStandby(h)` names any host whose newest entry is
   live and enrolled (D16). `rc.grants` records an enrollment of an entry whose
@@ -2300,8 +2308,12 @@ Rust.
   (`reattachedUnenrolledRefuses`; `reclaim-takeover-ignores-enrollment` drops
   the pair), and Report #2 grants no FB to an ended attach.
 - The owner's poll reads the listing first (`readListing`) and the record
-  after it (`pollEntries`), and gives the first verdict of this order that
-  applies. It retires on a listing with an instance outside the owner and
+  after it (`pollEntries`). It holds one listing at a time (`poller`). The
+  code asks for the next listing on a thread of its own while a view that
+  holds the last one is out (`Duties::list` and `Duties::view` of
+  `crates/kestrike/src/host/duties.rs`). The model forbids that overlap, and
+  no result of it speaks for the overlap. The poll gives the first verdict of
+  this order that applies. It retires on a listing with an instance outside the owner and
   the instances of retained entries, live or ended. It withdraws with no
   retirement when the record shows the owner's own entry ended or gone
   (`pollWithdrawn`), whether or not the listing holds the owner:
@@ -5509,6 +5521,11 @@ one step can change the record and leave no end owed.
 | Second store write | `openSuffix`; it waits until no end is owed. | `reserve_suffix`, which `open_checked` calls behind the first write |
 | All three with no stop between | `recover`, whose fence ends every attempt | the same calls |
 
+A journal command of the code holds up to 16 blocks, or 256 on `hdd`. Where nothing
+ends the writes of a lost tenure ahead of a successor's load, several blocks of one
+command can land behind it. The scheduler forbids that: it gives `load` one late block
+at most, and no search speaks for more. The code's roads end those writes first.
+
 The table speaks of an opening that succeeds, with the host lost at one of the two
 points between its steps. The code has further ends that the model leaves out: a
 reservation refused for its range or for the length of the chain, a store write
@@ -6301,7 +6318,11 @@ What the saturation model does not say:
 - The queue holds one block, so a command of several blocks is no state, and
   `written` gives the room of each block by itself.
 - The `prefixSaturation` projection takes no `stray`: it joins the prefix
-  model's Publishes with a log whose ring turns and never stops.
+  model's Publishes with a log whose ring turns and never stops. It forbids a
+  suffix step's success between two unit writes of one capture as well, since
+  the prefix model's `capture` writes the units and submits the Publish in one
+  action. The code takes such a success, and no result of the projection
+  speaks for it.
 
 ## Cross-model joins
 
@@ -6467,6 +6488,13 @@ module's text:
 | `supersede` | none | own: `away` takes disk 1's image, `P::st` a blank one with the record one version and one tenure on, and the label is cleared; both pages stay |
 | `open` | `P::fence` once the tenure fenced both pages and the label admits the disk | the label names the disk |
 | `openOld` | none | own: disk 1's attach ends the device commands of the tenure that runs on from it, and the open is refused. An admitted one, which only the mutants `generation-write-keeps-the-label` and `label-compare-admits-any-disk` reach, swaps the images and takes the tenure, the version and the checkpoint from the record |
+
+The code writes page 0 at a replacement that has a seal: the page's fence rises to
+the new generation and names no session (`Reconciler::seal` of
+`crates/kestrike/src/failover/reconcile.rs`). `supersede` forbids that write, since it
+leaves both pages as they are and a page's fence here is a tenure's number. No result
+of this projection speaks for it. [unfenced.qnt](unfenced.qnt) holds the seal of one
+page.
 
 State map: preservation key `k` is coverage key `k + 1` at version 1 on page
 `k`; a preservation tenure is the coverage tenure of its number, and the
@@ -13826,6 +13854,11 @@ Abstractions:
 - The file has 64 slots and the model six, with three keys, so a raise with
   no free slot is not reached. A failing log write, which the client answers
   with `StoreError::Log` and its withdrawal, is outside the model.
+- The log also writes a shard record's slot again where the record's
+  checkpoint presence changed and its version did not (PRESENCE-KEPT,
+  `note_presence`). The model forbids that write: `read` writes for a raised
+  version alone, and a slot is a key and a version. No result of it speaks
+  for that write or for a crash inside it.
 - `acked`, `before`, `after` and `ev` are history the invariants and
   witnesses read.
 
@@ -14544,7 +14577,11 @@ host agent that takes from it. The supervisor steps as the core of
 tries and a backoff of one tick at every end. It restates the clause that a
 hand-over is finished or abandoned before the next `Starting` status, so a
 final status never replaces a successor's untaken one in the cell, and
-claims nothing of the backoff's length or of the restart grace.
+claims nothing of the backoff's length or of the restart grace. In the code
+a planned end of a child that ran `ROLL_LEAST_US` or longer has no backoff,
+and the tick at that end's reading starts the next incarnation
+(BACKOFF-FIRST). The model forbids that start, since one tick passes behind
+every end, and no result of it speaks for it.
 
 The finite instance has one volume and clock advances of 0 or 1 tick.
 `tick` advances the clock and gives the supervisor its reading: an idle
