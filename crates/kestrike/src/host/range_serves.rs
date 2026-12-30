@@ -795,4 +795,4 @@ where
 
 #[cfg(test)]
 #[path = "range_serves_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -8,7 +8,7 @@ use std::time::Duration;
 use super::{Given, RangeServes};
 use crate::bind::authority_tests::{Placement, Setup, private};
 use crate::bind::mappings_tests::eni;
-use crate::bind::{DEVICE_LOCKS, DeviceKind, HeldStart, Mappings, Marks, Seating};
+use crate::bind::{DEVICE_LOCKS, DeviceKind, HeldStart, Mappings, Marks, OwnerLock, Seating};
 use crate::failover::assignment::{Assignment, AuthenticatedAssignment, Content};
 use crate::failover::assignment_tests::{HOST_KEY, sample};
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
@@ -22,21 +22,21 @@ use crate::host::keys::EPOCH;
 use crate::host::lane::Plane;
 use crate::host::link::{Status, StatusCell};
 use crate::host::owner_body::Tenure;
-use crate::host::owners::{Over, Owned, Owners, Ran};
+use crate::host::owners::{Over, Owned};
 use crate::host::plan::INTERVALS;
 use crate::host::plan::tests::{cpus, shared_by};
+use crate::host::range_process::{Finished, Pace, Process, Way, driven};
 use crate::host::several::{
-    Frame, Frames, Ground, Lends, Parts, Places, Ranged, Road, Serves, Several, close, guarded,
-    road, stays, unstarted,
+    Frame, Frames, Ground, Lends, Road, Serves, Several, road, stays, unstarted,
 };
-use crate::host::several_start::Cards;
+use crate::host::several_start::{Site, readied};
 use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms};
 use crate::host::time_namespace::Source;
 use crate::native::bringup_tests::PEERS;
 use crate::native::bringup_tests::owner_ports::{Rigged, cards, record, registered};
+use crate::native::bringup_tests::several::{Raise, raised};
 use crate::native::{
-    ArenaRegistration, DmaPolicy, DriveStage, Environment, Handoff, Registrations, Watchdog,
-    registration_tests,
+    ArenaRegistration, DmaPolicy, Handoff, Registrations, Stage, Watchdog, registration_tests,
 };
 use crate::net::ownership::ShardGeneration;
 use crate::net::{KeyEntry, Keys};
@@ -44,14 +44,16 @@ use crate::soak::STORE_DIR;
 use crate::soak::store::RangesStore;
 use crate::storage::device::held::HeldDrive;
 use crate::storage::device::held::tests::{DRIVE, NVME, rig};
-use crate::storage::device::{Scripted, Sectors, assume_supplies, scripted_media, scripted_range};
+use crate::storage::device::{
+    Scripted, Sectors, assume_supplies, scripted_loss, scripted_media, scripted_range,
+};
 use crate::storage::page_coverage::page_len;
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{BootClock, BufferArena, EngineBudget, ServingClock, ValidatedBufferConfig};
 
 const OWNERS: u8 = 2;
-const DEADLINE: Duration = Duration::from_secs(60);
+pub(crate) const DEADLINE: Duration = Duration::from_secs(60);
 const KEY: [u8; 32] = [0x5a; 32];
 
 struct Listing(String);
@@ -130,14 +132,17 @@ where
     }
 }
 
-struct World {
+pub(crate) struct World {
     setup: Setup,
     several: Several,
     locks: PathBuf,
     media: Vec<Mutex<Sectors>>,
     sector: usize,
-    slot: u8,
-    deaf: Option<usize>,
+    drive: Mappings,
+    cards: [Mappings; 2],
+    pub(crate) deaf: Option<usize>,
+    pub(crate) fails: Option<Stage>,
+    pub(crate) loses: Option<usize>,
 }
 
 fn made(dir: &Path) {
@@ -147,12 +152,12 @@ fn made(dir: &Path) {
 }
 
 impl World {
-    fn new(slot: u8) -> Self {
+    pub(crate) fn new(slot: u8) -> Self {
         Self::over(slot, [Content::Format; 2])
     }
 
     fn over(slot: u8, contents: [Content; 2]) -> Self {
-        let setup = rig(NVME, &format!("0000:e8:{slot:02x}.0"), DRIVE);
+        let mut setup = rig(NVME, &format!("0000:e8:{slot:02x}.0"), DRIVE);
         let drive = setup.lock.mappings().unwrap();
         let entry = drive.nvme.clone().unwrap();
         let (address, port) = PEERS[0];
@@ -166,16 +171,19 @@ impl World {
             put: vec![11],
             ..shared_by(OWNERS)
         };
+        let cards = [0, 1].map(|owner| record(0x70 + slot, owner));
         let several = match road(&config, cpus(), &entry) {
             Ok(Road::Ranges(several)) => several,
             other => panic!("two owners plan the ranges of the scripted drive: {other:?}"),
         };
-        for (planned, content) in several.owners().iter().zip(contents) {
+        for ((card, planned), content) in cards.iter().zip(several.owners()).zip(contents) {
             let state = &planned.config.state;
             made(state);
+            let mut function = eni(0);
+            function.eni.bdf = card.eni.as_ref().unwrap().eni.bdf.clone();
             let own = Mappings {
                 nvme: None,
-                eni: Some(eni(0)),
+                eni: Some(function),
                 marks: Marks::default(),
                 ..drive.clone()
             };
@@ -196,69 +204,90 @@ impl World {
         let pool = host.sys.join(pool);
         std::fs::create_dir_all(&pool).unwrap();
         std::fs::write(pool.join("free_hugepages"), "1000").unwrap();
+        let locks = host.under_root(Path::new(DEVICE_LOCKS));
+        provisioned(&several, &RangesStore::open(&setup.lock, OWNERS).unwrap());
+        let aside = setup.state.with_file_name("aside");
+        made(&aside);
+        setup.lock = OwnerLock::acquire(&aside).unwrap();
         Self {
             several,
-            locks: host.under_root(Path::new(DEVICE_LOCKS)),
+            locks,
             media: (0..OWNERS).map(|_| Mutex::default()).collect(),
             sector: entry.sector_size as usize,
-            slot: 0x70 + slot,
+            drive,
+            cards,
             deaf: None,
+            fails: None,
+            loses: None,
             setup,
-        }
-    }
-
-    fn provisioned(&self, store: &RangesStore<'_>) {
-        for (owner, planned) in (0..OWNERS).zip(self.several.owners()) {
-            let (client, (shard, host, namespace)) = store.client(owner).unwrap();
-            let page_cap = u32::try_from(page_len(INTERVALS)).unwrap();
-            let record = ShardRecord {
-                shard,
-                generation: ShardGeneration::new(1).unwrap(),
-                active: VolumeId::new(&planned.range).unwrap(),
-                owner: host,
-                attempts: 0,
-                spare: None,
-                checkpoint: None,
-                cut: 0,
-                pages: NonZeroU16::MIN,
-                page_cap: NonZeroU32::new(page_cap).unwrap(),
-                namespace,
-                ancestry: Ancestry::default(),
-                standby: None,
-                reach: Reach::Instance,
-                label: None,
-                binding: None,
-            };
-            let (layout, instance) = (planned.plan.layout(), InstanceId::new(&sample().instance));
-            let created = Reconciler::new(client).create_first(record, layout, ERA, instance);
-            created.unwrap_or_else(|_| panic!("the first records of range {owner}"));
         }
     }
 }
 
-struct Seen {
-    over: Over,
-    held: Vec<usize>,
-    said: Vec<String>,
+impl World {
+    pub(crate) fn relocked(&self) {
+        let free = OwnerLock::acquire(&self.setup.state);
+        free.expect("the ended start gave the drive's lock back");
+    }
+}
+
+fn provisioned(several: &Several, store: &RangesStore<'_>) {
+    for (owner, planned) in (0..OWNERS).zip(several.owners()) {
+        let (client, (shard, host, namespace)) = store.client(owner).unwrap();
+        let page_cap = u32::try_from(page_len(INTERVALS)).unwrap();
+        let record = ShardRecord {
+            shard,
+            generation: ShardGeneration::new(1).unwrap(),
+            active: VolumeId::new(&planned.range).unwrap(),
+            owner: host,
+            attempts: 0,
+            spare: None,
+            checkpoint: None,
+            cut: 0,
+            pages: NonZeroU16::MIN,
+            page_cap: NonZeroU32::new(page_cap).unwrap(),
+            namespace,
+            ancestry: Ancestry::default(),
+            standby: None,
+            reach: Reach::Instance,
+            label: None,
+            binding: None,
+        };
+        let (layout, instance) = (planned.plan.layout(), InstanceId::new(&sample().instance));
+        let created = Reconciler::new(client).create_first(record, layout, ERA, instance);
+        created.unwrap_or_else(|_| panic!("the first records of range {owner}"));
+    }
+}
+
+pub(crate) struct Seen {
+    pub(crate) over: Over,
+    pub(crate) held: Vec<usize>,
+    pub(crate) said: Vec<String>,
     statuses: [Vec<Status>; 2],
-    released: bool,
-    cycle: bool,
+    pub(crate) finished: Finished,
 }
 
 impl Seen {
     fn served(&self, owner: usize) -> bool {
         self.statuses[owner].iter().any(Status::served)
     }
+
+    fn proven(&self) -> Option<Way> {
+        match &self.finished {
+            Finished::Proven { way, .. } => Some(*way),
+            Finished::Unproven { .. } => None,
+        }
+    }
 }
 
-struct Now<'n> {
+pub(crate) struct Now<'n> {
     statuses: &'n [Vec<Status>; 2],
     said: &'n [String],
     words: &'n [AtomicBool],
 }
 
 impl Now<'_> {
-    fn served(&self, owner: usize) -> usize {
+    pub(crate) fn served(&self, owner: usize) -> usize {
         let served = self.statuses[owner].iter().filter(|status| status.served());
         served.count()
     }
@@ -270,38 +299,42 @@ impl Now<'_> {
     }
 }
 
-fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
-    let (setup, several) = (&world.setup, &world.several);
-    let (host, root) = (setup.host(), &setup.lock);
-    let inventory = root.mappings().unwrap();
-    let store = RangesStore::open(root, OWNERS).unwrap();
-    world.provisioned(&store);
-    let env = Environment::detached();
-    let first = &several.owners()[0].plan;
-    let arena = registration_tests::new_arena();
-    let mut registration = registration_tests::registered(&env, &arena);
-    let places = (host, root, &inventory);
-    let mut stage = HeldDrive::<Scripted>::new(places, first.spdk(), OWNERS, first.layout().units);
-    let staged: &mut dyn DriveStage<'_, TestPlatform, Scripted, Error = _> = &mut stage;
-    staged.claim().unwrap();
-    staged.attach(&mut registration).unwrap();
-    registration.map().unwrap();
-    registration.verify().unwrap();
-    let drive = staged.split(&registration, &arena);
-    let drive = drive.unwrap_or_else(|refused| panic!("the drive splits: {refused:?}"));
-
+pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
+    let several = &world.several;
+    let host = world.setup.host();
     let lines: Mutex<Vec<String>> = Mutex::default();
+    let loses = world.loses;
     let said = |line: String| {
         eprintln!("{line}");
+        if loses.is_some_and(|at| line == format!("owner {at}: phase Serving")) {
+            scripted_loss();
+        }
         lines.lock().unwrap().push(line);
     };
-    let shown = Some((&*inventory.instance, &*inventory.boot));
-    let read = Cards::read(several, root, shown).unwrap();
-    let records = [0, 1].map(|owner| record(world.slot, owner));
-    let ports: Rigged<'_> = cards(env.registrations(), &records, first.dataplane());
-    if let Some(deaf) = world.deaf {
-        ports.deafen(deaf);
-    }
+    let bind = |_: u32| Ok(None);
+    let permitted: Vec<u32> = (0..12).collect();
+    let site = Site {
+        host,
+        root: &world.setup.state,
+        mapped: world.drive.nvme.as_ref().unwrap(),
+        locks: &world.locks,
+        seating: Seating {
+            permitted: &permitted,
+            standing: 64,
+            controller: None,
+            arena: 0,
+            checks: 0,
+            bind: &bind,
+        },
+        pool: Path::new("/dev/hugepages"),
+        shown: Some((&*world.drive.instance, &*world.drive.boot)),
+        rings: Ok(()),
+        gate: Ok(()),
+    };
+    let ready = readied(several, site, |_| Ok(()));
+    let ready = ready.unwrap_or_else(|refused| panic!("the start is readied: {refused:?}"));
+    let store = RangesStore::open(ready.lock(), OWNERS).unwrap();
+    let first = &several.owners()[0].plan;
     let cells: Vec<StatusCell> = (0..OWNERS).map(|_| StatusCell::default()).collect();
     let words: Vec<AtomicBool> = (0..OWNERS).map(|_| AtomicBool::new(false)).collect();
     let entries = [KeyEntry {
@@ -317,7 +350,7 @@ fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
     };
     let handoff = |name| Handoff::over(std::io::stderr(), name, 256, 4096).unwrap();
     let (out, err) = (handoff("opens"), handoff("lines"));
-    let instance = inventory.instance.clone();
+    let instance = world.drive.instance.clone();
     let gates = |_: &AuthenticatedAssignment| (HostGate::serving(), StandbyGate::qualified());
     let plane = |_: &Config, _: VolumeId| Plane(Box::new(Listing(instance.clone())));
     let platform = || TestPlatform::heap(4096);
@@ -343,34 +376,6 @@ fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
         media: &world.media,
         sector: world.sector,
     };
-    let bind = |_: u32| Ok(None);
-    let permitted: Vec<u32> = (0..12).collect();
-    let seating = Seating {
-        permitted: &permitted,
-        standing: 64,
-        controller: None,
-        arena: 0,
-        checks: 0,
-        bind: &bind,
-    };
-    let admitted = several.admitted(host, &world.locks, &seating, Ok(()));
-    let admitted = admitted.unwrap_or_else(|unfit| panic!("the host holds two owners: {unfit}"));
-    let places = Places::new(host, &world.locks, usize::from(OWNERS));
-    let frames = Heap(env.registrations());
-    let ranged = Ranged::new(Parts {
-        several,
-        cards: &read,
-        places: &places,
-        permitted: &permitted,
-        standing: 64,
-        controller: None,
-        bind: &bind,
-        frames: &frames,
-        held: None,
-        ports: &ports,
-        serves: &serves,
-        said: &said,
-    });
     let ranges: Vec<Owned<'_>> = (words.iter().zip(&cells))
         .map(|(stop, cell)| Owned { stop, cell })
         .collect();
@@ -402,48 +407,69 @@ fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
         stop.fetch_or(asked, Ordering::AcqRel);
         std::thread::sleep(Duration::from_micros(200));
     };
-    let ran = several.run(
-        &admitted,
-        Owners {
-            holder: guarded(drive, ranged.serial(), &said),
+    let places = (host, ready.lock(), ready.drive());
+    let mut stage = HeldDrive::<Scripted>::new(places, first.spdk(), OWNERS, first.layout().units);
+    let raise = Raise {
+        host,
+        ready: &ready,
+        lines: &err,
+        fails: world.fails,
+    };
+    let held = Cell::new(None);
+    let ended = raised(&raise, &mut stage, |lent| {
+        let ports: Rigged<'_> = cards(lent.registrations, &world.cards, first.dataplane());
+        if let Some(deaf) = world.deaf {
+            ports.deafen(deaf);
+        }
+        let frames = Heap(lent.registrations);
+        let process = Process {
+            several,
+            ready: &ready,
+            host,
+            locks: &world.locks,
+            permitted: &permitted,
+            standing: 64,
+            controller: None,
+            bind: &bind,
+            frames: &frames,
+            ports: &ports,
+            serves: &serves,
             ranges: &ranges,
+            stop: &stop,
+            said: &said,
+        };
+        let pace = Pace {
             policy: Policy::new(terms, None).unwrap(),
             time: &Source::INITIAL,
-            stop: &stop,
             now_us: &mut now_us,
             park: &mut park,
-        },
-        &ranged,
-        &said,
-    );
-    let ran = ran.unwrap_or_else(|unstarted| panic!("the counts agree: {unstarted:?}"));
+        };
+        let ran = driven(&process, pace, lent.drive);
+        let (ran, over) = ran.unwrap_or_else(|refused| panic!("the counts agree: {refused:?}"));
+        held.set(Some((over, ran.held.clone())));
+        (ran, over)
+    });
     took();
-    let (over, held) = (ran.over, ran.held.clone());
-    let ran = Ran {
-        over: ran.over,
-        held: ran.held,
-        holder: ran.holder.into_inner(),
-    };
-    let watchdog = registration_tests::watchdog();
-    let closed = close(ran, || Ok(()), registration, &watchdog, None);
-    let released = closed.released();
-    if !released {
-        std::mem::forget(closed);
+    let finished = Finished::of(ended, serves.inner.cycle_ended());
+    if matches!(finished, Finished::Unproven { .. }) {
+        std::mem::forget(stage);
     }
-    let cycle = serves.inner.cycle_ended();
+    let (over, held) = held.take().unwrap_or((Over::Closed, Vec::new()));
     Seen {
         over,
         held,
         said: lines.lock().unwrap().clone(),
         statuses: statuses.into_inner(),
-        released,
-        cycle,
+        finished,
     }
 }
 
 fn in_a_child(name: &str, case: fn()) {
-    let id = format!("host::range_serves::tests::{name}");
-    crate::exact_child::run(&id, DEADLINE, case);
+    crate::exact_child::run(
+        &format!("host::range_serves::tests::{name}"),
+        DEADLINE,
+        case,
+    );
 }
 
 #[test]
@@ -453,8 +479,8 @@ fn two_owners_of_one_drive_each_come_to_live_and_a_stop_of_all_ends_both_clean()
         let world = World::new(1);
         let seen = run(&world, |now| now.served(0) > 0 && now.served(1) > 0);
         assert_eq!(
-            (seen.over, &seen.held[..], seen.released, seen.cycle),
-            (Over::Requested, &[][..], true, false),
+            (seen.over, &seen.held[..], seen.proven()),
+            (Over::Requested, &[][..], Some(Way::Asked)),
             "{:#?}",
             seen.said
         );
@@ -495,8 +521,8 @@ fn a_range_that_may_not_be_formatted_is_refused_and_asked_again_behind_its_backo
             beside.get().is_some_and(|at| now.served(0) >= at + 2)
         });
         assert_eq!(
-            (seen.over, &seen.held[..], seen.released, seen.cycle),
-            (Over::Requested, &[][..], true, false),
+            (seen.over, &seen.held[..], seen.proven()),
+            (Over::Requested, &[][..], Some(Way::Asked)),
             "{:#?}",
             seen.said
         );
@@ -550,8 +576,8 @@ fn an_owner_whose_card_shows_no_reset_ends_held_and_its_neighbour_serves_on() {
             beside.get().is_some_and(|at| now.served(0) >= at + 2)
         });
         assert_eq!(
-            (seen.over, &seen.held[..], seen.released, seen.cycle),
-            (Over::Requested, &[1][..], false, false),
+            (seen.over, &seen.held[..], seen.proven()),
+            (Over::Requested, &[1][..], None),
             "{:#?}",
             seen.said
         );
@@ -599,8 +625,8 @@ fn an_owner_whose_store_cycle_is_not_whole_starts_no_more_and_its_neighbour_serv
             beside.get().is_some_and(|at| now.served(0) >= at + 3)
         });
         assert_eq!(
-            (seen.over, &seen.held[..], seen.released, seen.cycle),
-            (Over::Requested, &[][..], true, true),
+            (seen.over, &seen.held[..], seen.proven()),
+            (Over::Requested, &[][..], Some(Way::Reset)),
             "{:#?}",
             seen.said
         );
@@ -643,8 +669,8 @@ fn an_owner_in_its_backoff_when_a_neighbour_s_port_is_lost_is_named_once_as_star
             false
         });
         assert_eq!(
-            (seen.over, &seen.held[..], seen.released),
-            (Over::Done, &[0][..], false),
+            (seen.over, &seen.held[..], seen.proven()),
+            (Over::Done, &[0][..], None),
             "{:#?}",
             seen.said
         );

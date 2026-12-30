@@ -83,6 +83,10 @@ impl Readied {
         self.held.as_ref()
     }
 
+    pub fn admitted(&self) -> &Admitted {
+        &self.admitted
+    }
+
     pub(crate) fn given(&self) -> Given<'_> {
         Given {
             lock: &self.lock,

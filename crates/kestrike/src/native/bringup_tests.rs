@@ -73,7 +73,7 @@ mod frame_held;
 pub(crate) mod owner_ports;
 mod pin_order;
 mod runner;
-mod several;
+pub(crate) mod several;
 
 /// The bytes of one page the made library takes.
 const LIBRARY_PAGE: usize = 2 << 20;

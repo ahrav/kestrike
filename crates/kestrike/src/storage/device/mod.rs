@@ -247,10 +247,11 @@ pub(crate) use spdk::{
     AbortOnUnwind, Call, Live, NextOwner, Scripted, ScriptedAdmin, Sectors, bind_driver, calls,
     cell_cpus_of, grant_transfer, granted_transfer, isolated, on_detach, pause, recorded_attach,
     recorded_serving_attach, refuse_submit_as_gone, scripted_answers, scripted_attached,
-    scripted_connect_host_id, scripted_device_commanded, scripted_freed, scripted_media,
-    scripted_medium, scripted_park, scripted_qpair_requests, scripted_range, scripted_registers,
-    scripted_registrants, scripted_reservations, scripted_reserving, scripted_silent,
-    scripted_silent_over, scripted_table, scripted_writes, statistics_page, withdraw_with,
+    scripted_connect_host_id, scripted_device_commanded, scripted_freed, scripted_loss,
+    scripted_media, scripted_medium, scripted_park, scripted_qpair_requests, scripted_range,
+    scripted_registers, scripted_registrants, scripted_reservations, scripted_reserving,
+    scripted_silent, scripted_silent_over, scripted_table, scripted_writes, statistics_page,
+    withdraw_with,
 };
 pub use spdk::{
     DRAIN_BOUND_US, DeviceClaim, DeviceNotes, Drive, EbsCounters, EbsStatistics, Grown, HeadRead,

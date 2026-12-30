@@ -388,6 +388,10 @@ pub(crate) fn scripted_media() -> Sectors {
     SCRIPT.with_borrow_mut(|script| std::mem::take(&mut script.media))
 }
 
+pub(crate) fn scripted_loss() {
+    SCRIPT.with_borrow_mut(|script| script.poll.push_back((-libc::ENXIO, false)));
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Notices {
     pub(super) served: u32,
