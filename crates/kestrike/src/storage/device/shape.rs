@@ -44,7 +44,9 @@ use super::config::{PoolKind, PoolSpec};
 use super::disk::Disk;
 use super::geometry::{DeviceGeometry, ValidDeviceGeometry};
 use super::identify::{AttachFacts, ReadShare};
+use super::parts::{self, Shares};
 use super::reservation::ReservationLimits;
+use super::spdk::{LONG_PARTS, completion_cap};
 use super::table::{TableError, check_geometry};
 use crate::bind::DeviceKind;
 use crate::failover::records::UNIT_ENTRIES;
@@ -213,11 +215,26 @@ pub(crate) struct ShapeHeld {
 /// Each kind's row states its own count ([`KindFacts::puts`]).
 pub const PUTS_MAX: u32 = 48;
 
+/// The most PUTs of both classes together that any kind's row admits.
+pub(crate) const PUTS_MOST: u32 = {
+    let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
+    let (mut most, mut at) = (0, 0);
+    while at < kinds.len() {
+        let facts = AttachShape::facts(kinds[at]);
+        let all = match facts.puts_all {
+            Some(all) if all > facts.puts => all,
+            _ => facts.puts,
+        };
+        if all > most {
+            most = all;
+        }
+        at += 1;
+    }
+    most
+};
+
 /// The free object slots a plan budgets for each PUT of either class.
 pub const SLOTS_A_PUT: u32 = 2;
-
-/// `PUTS_ALL` bounds the sum of a result's `puts` and `small_puts`.
-pub const PUTS_ALL: u32 = 256;
 
 /// `SMALL_EXTENT` is the maximum record length in bytes for [`PutClass::Small`].
 pub const SMALL_EXTENT: u32 = 16_384;
@@ -285,7 +302,8 @@ pub(crate) struct KindFacts {
     pub(crate) lends_large: bool,
     /// When `whole_unit` is true, a read of a one-unit extent covers the full unit.
     pub(crate) whole_unit: bool,
-    pub(crate) classes: bool,
+    /// `Some(limit)` caps the sum of `puts` and `small_puts` at `limit`; `None` yields `small_puts = 0`.
+    pub(crate) puts_all: Option<u32>,
     pub(crate) one_copy: bool,
     pub(crate) kept_bytes: KeptBytes,
     /// `bodies_out` sets the drive-wide limit, in bytes, on GET records read at once across all owners.
@@ -418,6 +436,25 @@ impl HostGrant {
         }
     }
 
+    /// An `ebs` grant with an operations rate of at least [`FAST_OPERATIONS`] supports [`FAST_WRITES`] write commands
+    /// alongside [`PUTS_MAX`] PUTs.
+    pub(crate) fn stated(kind: DeviceKind, operations: Option<u64>, bytes: Option<u64>) -> Self {
+        let planned = Self::planned(kind);
+        let fast = AttachShape::takes_rate(kind)
+            && operations.is_some_and(|operations| operations >= FAST_OPERATIONS);
+        Self {
+            operations,
+            bytes,
+            write_bytes: match fast {
+                true => {
+                    u64::from(PUTS_MAX + FAST_WRITES) * u64::from(AttachShape::expected_grant(kind))
+                }
+                false => planned.write_bytes,
+            },
+            ..planned
+        }
+    }
+
     /// Whether both rates of the owner's volume are stated.
     pub(crate) const fn states_rates(&self) -> bool {
         self.operations.is_some() && self.bytes.is_some()
@@ -538,6 +575,10 @@ fn report_bound(deadline_us: u64, rate: u64) -> u32 {
 }
 
 pub const RATE_NEED_US: u64 = 6_000;
+
+const FAST_OPERATIONS: u64 = 172_856;
+
+const FAST_WRITES: u32 = 61;
 
 fn rate_need(operations: u64) -> u32 {
     let commands = u128::from(operations) * u128::from(RATE_NEED_US) / 1_000_000;
@@ -785,7 +826,7 @@ impl AttachShape {
                 page_wait_us: 0,
                 lends_large: true,
                 whole_unit: false,
-                classes: true,
+                puts_all: Some(256),
                 one_copy: false,
                 kept_bytes: KeptBytes::of(176),
                 bodies_out: None,
@@ -812,7 +853,7 @@ impl AttachShape {
                 page_wait_us: 250,
                 lends_large: false,
                 whole_unit: true,
-                classes: false,
+                puts_all: None,
                 one_copy: true,
                 kept_bytes: KeptBytes::of(128),
                 bodies_out: Some(7_300_000),
@@ -839,7 +880,7 @@ impl AttachShape {
                 page_wait_us: 0,
                 lends_large: false,
                 whole_unit: false,
-                classes: true,
+                puts_all: Some(384),
                 one_copy: true,
                 kept_bytes: KeptBytes::NONE,
                 bodies_out: None,
@@ -940,6 +981,34 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const fn write_part_bytes(kind: DeviceKind) -> Option<u32> {
+        Self::part_bytes(kind)
+    }
+
+    pub(crate) const fn read_part_bytes(kind: DeviceKind) -> Option<u32> {
+        match kind {
+            DeviceKind::Hdd => Some(32_768),
+            DeviceKind::Nvme | DeviceKind::Ebs => None,
+        }
+    }
+
+    pub(crate) fn reads_out(kind: DeviceKind) -> u32 {
+        Self::facts(kind).reads.map_or(0, |gets| gets + 1)
+    }
+
+    pub(crate) fn queue_commands(kind: DeviceKind) -> Option<u32> {
+        let each = parts::count(Self::expected_grant(kind), Self::part_bytes(kind)?);
+        parts::of_table(Self::asked(kind), each, LONG_PARTS)
+    }
+
+    fn writes_beside_reads(kind: DeviceKind) -> Option<u32> {
+        let each = |part| parts::count(Self::expected_grant(kind), part);
+        let read = each(Self::read_part_bytes(kind)?);
+        let write = each(Self::write_part_bytes(kind)?);
+        let kept = Self::reads_out(kind) * read + LONG_PARTS.max(write);
+        Some(Self::queue_commands(kind)?.saturating_sub(kept) / write)
+    }
+
     /// The bytes of writes a second from which on a volume of `kind` and `capacity` bytes is near its full rate:
     /// three quarters of it. An `st1` volume carries 40 MiB a second for each TiB, and 500 MiB at the most.
     pub(crate) const fn near_full_rate(kind: DeviceKind, capacity: u64) -> Option<u64> {
@@ -952,6 +1021,23 @@ impl AttachShape {
             DeviceKind::Nvme | DeviceKind::Ebs => None,
         }
     }
+
+    pub(crate) fn shares(kind: DeviceKind, commands: u32) -> Option<Shares> {
+        let facts = Self::facts(kind);
+        let (part, gets) = Self::part_bytes(kind).zip(facts.reads)?;
+        let each = parts::count(facts.transfer, part);
+        match commands < Self::queue_commands(kind)? {
+            true => Shares::of(commands, (gets, each), LONG_PARTS),
+            false => None,
+        }
+    }
+
+    pub(crate) fn short_open_writes(kind: DeviceKind) -> Option<u32> {
+        let commands = Self::SHORT_ENTRIES - completion_cap(Self::SHORT_ENTRIES);
+        Self::shares(kind, commands).map(|shares| shares.writes)
+    }
+
+    pub const SHORT_ENTRIES: u32 = 64;
 
     pub(crate) const fn grant_bytes(kind: DeviceKind) -> (u64, u64) {
         match kind {
@@ -1440,7 +1526,10 @@ impl AttachShape {
             None => today,
         };
         // The caller's bound holds every result, the kind's shape of today among them.
-        let open_writes = shaped.open_writes.min(host.open_writes.unwrap_or(u32::MAX));
+        let beside = kind.and_then(Self::writes_beside_reads);
+        let open_writes = (shaped.open_writes)
+            .min(host.open_writes.unwrap_or(u32::MAX))
+            .min(beside.unwrap_or(u32::MAX));
         if open_writes == 0 {
             return Err(ShapeRefusal::BelowToday {
                 member: ShapeMember::OpenWrites,
@@ -1448,9 +1537,9 @@ impl AttachShape {
                 today: 1,
             });
         }
-        let small_puts = match (facts, host.free_slots) {
-            (Some(facts), Some(free)) if facts.classes => {
-                let room = PUTS_ALL - shaped.puts.min(PUTS_ALL);
+        let small_puts = match (facts.and_then(|facts| facts.puts_all), host.free_slots) {
+            (Some(all), Some(free)) => {
+                let room = all.saturating_sub(shaped.puts);
                 // Large PUTs have priority. Small PUTs use the free slots above both the spare slots and the
                 // large PUTs' slots.
                 let large = HostGrant::SPARE_SLOTS.max(shaped.puts.saturating_mul(SLOTS_A_PUT));
@@ -1665,7 +1754,14 @@ impl AttachShape {
         let held = ShapeHeld::of(storage, arena);
         let kind = disk.attach_facts().map(|facts| facts.kind);
         let granted = (disk.geometry(), disk.reservation_limits());
-        Self::admit_derived(&held, granted, kind, depth, host)
+        let shaped = Self::admit_derived(&held, granted, kind, depth, host)?;
+        let most = disk
+            .attach_facts()
+            .map_or(u32::MAX, AttachFacts::open_writes);
+        Ok(Shaped {
+            open_writes: shaped.open_writes.min(most),
+            ..shaped
+        })
     }
 
     /// The comparison of `held` and `depth` with the shape a start asks, member for member, and the shape it

@@ -8,8 +8,9 @@
 //! - A TURN VISITS THE REQUESTS IT DRIVES: beside its record for each entry of the table, by which a cancel finds its start, the polling side lists the entries whose requests it drives, each once, in entry order. A start the driver took joins the list at its entry's place, and one the driver refused never does. The starts of one turn move fewer places of the list than the table has entries: a turn whose starts would move as many or more lists what it drives anew in one read of its records, so a burst of starts costs a turn's list no more than that read beside those moves and one search of the list for each start it lists. A turn's pass reads the records of the listed entries and of no other entry, so its work follows the requests outstanding and not the table's entries. The pass takes an entry off the list in place where it reports the entry's retirement, and the rest keep their order. So a turn's reports stand as a pass over every entry leaves them: across entries in entry order, whatever the order of the starts, and one entry's in the order admitted, ended, retired. The table takes a turn's reports in that order, so the entries those retirements free go free in entry order: the ones whose terminal was taken and returned, or discarded by a cancel. An entry whose completion is unread or held goes free when its caller returns it.
 //! - ONE ANSWER A START, UNDER THE START'S KEY: the table hands each start out with its key, the entry, the entry's generation and the number of that dispatch, and the polling side reports the admission, the terminal and the retirement of that start under that key, each once, in that order, and each terminal over the buffer its start came with, which the driver moves and never copies. Pairing each report with its own start's key is the polling side's to keep, and the table cannot check it for every report. What the table refuses is an admission, a terminal or a retirement whose key names no start its entry holds or that its entry does not owe, a second terminal or retirement among them, and a terminal over another buffer than its start's, which it hands back. An admission or a retirement under the live key of another request that is with the polling side it takes as that request's. The turn adds the count of what the table refused to the shell's, which reads zero while this invariant holds; a count of zero does not show that each report bore its own start's key. A start the driver does not take goes back to the table under its key, to wait in its entry again; one the table then refuses is counted with the refused reports. A cancel reaches the driver only for the start whose key it carries.
 //! - A REFUSED REPORT ENDS WITH ITS TURN: the polling side reports a start under the one key it holds for it, so it has no other key to report a refused report under and reports it no second time. The turn counts the report and drops it outside the table's lock, a terminal with the buffer it carries and a start the table would not take back whole. What that costs is bounded. At the most, the request the report answered for gets no answer of the driver's, so its ticket reads the table's own `Expired` at its deadline, or the stop's outcome or a containment's, and its entry stays occupied until a proven stop discharges it, since the table frees an entry only behind the terminal and the retirement it took. The runtime goes on serving every other entry. No call of a service brings a refusal about: the count reads zero while ONE ANSWER A START holds.
-//! - NO LOCK ACROSS A TURN OR A STOP: a turn takes the table's lock for its first section, where the lock's word tells it of work in the table, and for its last, where it has a report to publish, and calls the driver between them; the stop ends the requests behind the thread's join.
+//! - NO LOCK ACROSS A TURN OR A STOP: a turn takes the table's lock for its first section, where the lock's word tells it of work in the table, and for its last, where it has a report to publish, and calls the driver between them; a turn that decides a rekey takes it once more between the two, for the decision's own section; the stop ends the requests behind the thread's join.
 //! - A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: a turn records the engine's counters as it left them and, where it could have changed one, each endpoint's row, in one report, before it publishes what the driver decided; a turn that could have changed no row keeps the rows the report holds, which are then its own. So a caller that holds a completion the driver decided reads counters and rows that hold its turn, and never those of a turn before it. A terminal the table wrote itself, in a turn's first section, at a take or a wait at the deadline, or at the stop or a containment, stands behind no such record.
+//! - A REKEY IS DECIDED IN THE TURN THAT CLAIMS IT: a turn hands the rekey its drain claimed to the driver at the rekey's place among the turn's work, behind each start queued ahead of it and ahead of each later one, with the configuration's one principal and boot nonces from the start's fill. So the turn was handed each of the earlier requests ahead of the rekey, and starts the later ones behind the decision. That its driver holds each earlier request that has not ended rests on a premise, that the driver takes each start the table hands the turn: [`serve`] builds the driver's table with the completion table's count of entries under the table's own limits, so a start finds room there, and a start the driver refuses all the same goes back to its entry and is none of the driver's operations when the rekey is decided. The turn writes the decision behind its report and ahead of its publication, so a caller that reads its answer reads the counters and the rows of the turn that decided it. An error inside the driver's commit leaves the clients under two keys and is a defect: it unwinds the turn, which contains the runtime by A TURN'S UNWIND IS CAUGHT, and the rekey's caller reads `Unknown`.
 //! - THE TRANSPORT IS ON LOAN: the body keeps the transport by a mutable borrow, [`OnLoan`], and the driver's transport is a shared borrow of that loan, so the port returns to the bring-up's ordered release whatever the driver's construction answers and whatever the driver holds when the runtime stops. The driver's closing call, or its drop behind a turn's unwind, gives that shared borrow back and no more, and the body hands the port back.
 //! - THE STOP CLOSES THE DRIVER ONCE, AHEAD OF THE PORT'S STOP: behind the turn that finds admission closed, which is the loop's last, and ahead of its own return, the body closes the driver once, by [`Driver::close`] at the shell's clock. The engine's client ends each get it has not decided and hands that get's CANCEL to the transport, with each frame of an earlier give-up that it still holds due, the CANCEL that a turn queued for a get it ended and the CANCEL or PUT CANCEL of a request it gave up while its owner may still hold it, in one pass for each endpoint, which receives nothing, waits for no reply, offers no CANCEL twice and ends, for that endpoint alone, where the transport refuses a send; a CANCEL whose session ended or has no send sequence left is dropped unsent. Admission is closed by then, so no request is admitted behind the close. The port's hand-back and the release's stop of the port stand behind the body's return, so a send the transport refuses delays neither that stop's proof nor a release, and the report of the close's sends goes nowhere. A frame of the close that the port's burst set aside, as one its device may have taken, counts in the prefix that send returns, so the close's report reads it as sent. It has no service behind it: it is settled where the burst hands its port back, behind a proven stop of the port alone and where no recovery's watchdog expired, and stays charged to its pools otherwise. The close runs no turn, writes no terminal and changes none: the stop ends each request that has no terminal, as it does with no close. A turn's unwind is no path of the stop and reaches no close: the body returns there with its driver dropped as the turn left it, so no turn and no close of the engine runs over that driver and no frame leaves for it (A TURN'S UNWIND IS CAUGHT).
 //! - NO FRAME OF THE CLOSE REACHES A CONTAINED PORT: a recovery of the port that asked the supervisor to contain, by its watchdog's expiry or by the port's own stop that is not proven, leaves the burst's link lost before the body reaches the close, and the burst refuses each send on a link that is not up before it builds a frame. That check is the one owner of the rule for the close, which runs behind a containment as on every path of the stop and counts each CANCEL as lost; a port whose due recovery a closed admission held back is refused the close's frames by the burst's own test of a recovery that is due, with its link up (NO RECOVERY BEHIND A CLOSED ADMISSION); no turn of the driver runs there, since a containment closes admission and the turn that finds it closed returns ahead of the driver's call. Under the parking supervisor the containment holds the polling thread for good, so the body never reaches the close. A port's own stop that is not proven asks the supervisor on the polling thread itself: the parking supervisor parks that thread, and the controller supervisor holds it until the controller's acknowledgement, behind which the body goes on to the close. A watchdog's expiry asks it on the watchdog's worker, which the supervisor parks or holds in the same way; the expiry interrupts no native step, so the polling thread stands in the recovery's step under way until that returns, and from there in the join of that worker.
@@ -75,15 +76,17 @@ use super::worded::{Worded, short_of};
 use crate::bind::{
     BootMarkRefusal, MAPPINGS_NAME, Mappings, MappingsError, OtherDirectory, OwnerLock,
 };
+use crate::net::driver::rekey_slot::{Decided, Rekey};
 use crate::net::driver::table::{Started, Work};
 use crate::net::driver::{
-    self, Driver, DriverConfig, DriverError, DriverMemory, OperationId, PeerMemory, routes_needed,
+    self, Driver, DriverConfig, DriverError, DriverMemory, OperationId, PeerMemory, RekeyFailed,
+    RekeyRefused, routes_needed,
 };
 #[cfg(test)]
 use crate::net::{ClientRequests, FetchCore};
 use crate::net::{
-    DatagramError, Datagrams, EntropyError, KeyEntry, Outgoing, PacketLease, PacketPool, Received,
-    Releases, ShardRoutes, SourcesError, sources,
+    DatagramError, Datagrams, EntropyError, KeyEntry, KeyError, Outgoing, PacketLease, PacketPool,
+    Received, RekeyError, Releases, ShardRoutes, SourcesError, sources,
 };
 use crate::storage::device::connect::hold_once;
 use crate::storage::{
@@ -301,7 +304,7 @@ impl Runtime {
         self.shell.charged_bytes()
     }
 
-    /// Stops the runtime: closes admission, so every later `lend`, `get`, `invalidate` and `put` is refused `Stopped`; lets the polling thread close its driver once, which hands the transport the CANCEL of each get the engine had not decided and each frame of an earlier give-up it still held due, best effort and with no wait, and then leave the bring-up call, whose ordered release runs with the port handed back; joins the thread; and, where the port's stop was proven, ends each request that has no terminal `Stopped`, or `NotStarted` for a put that still waits in its entry, and discharges what the polling thread owed for each request its driver took, so that no such entry stays counted in use behind its completion. Completions stay readable through every handle, and a loan held across the stop stays valid, its put refused.
+    /// Stops the runtime: closes admission, so every later `lend`, `get`, `invalidate`, `put` and `rekey` is refused `Stopped`; lets the polling thread close its driver once, which hands the transport the CANCEL of each get the engine had not decided and each frame of an earlier give-up it still held due, best effort and with no wait, and then leave the bring-up call, whose ordered release runs with the port handed back; joins the thread; and, where the port's stop was proven, ends each request that has no terminal `Stopped`, or `NotStarted` for a put that still waits in its entry, and discharges what the polling thread owed for each request its driver took, so that no such entry stays counted in use behind its completion. Completions stay readable through every handle, and a loan held across the stop stays valid, its put refused.
     ///
     /// The call returns behind the release, or on the notice of a containment, whichever comes first. A release that shows no proven stop of the port contains the runtime: each request that has no terminal ends `Contained`, every later call is refused `Contained`, and the report holds that outcome with the release. Where the port's stop stays unproven the port asks the supervisor to contain, and so does the teardown watchdog where a step of the release passed its deadline, which can stand behind a proven stop of the port, and the recovery's watchdog where a recovery of the port in place passed its own. The runtime tells the containment ahead of the supervisor's call, so this call returns on that notice with the outcome `Contained` and no release, and joins no thread: the supervisor may hold the polling thread, or the watchdog's thread that the polling thread waits on, for the life of the process. It returns the same way where the release shows no proven stop of the port and the clear of the network function's bus mastering that the polling thread then makes is not shown, or leaves a request of the function's own pending: that thread contains the runtime and parks for good. On a runtime that was contained before, by a containment while it served or by a turn that unwound, the call returns at once with that report.
     ///
@@ -311,7 +314,7 @@ impl Runtime {
     ///
     /// # Panics
     ///
-    /// With the polling thread's own panic, where it unwound outside a turn of the request driver, whose unwind the thread catches. For a start over the native stages the panic shows this of the network function: the port was started, and the port's stop has cleared the function's bus mastering and read the clear back; a port that is still started as the thread's frames go runs that stop in its drop. Where the clear fails or does not read back, a request of the function's own stays pending behind it, or the driver's stop fails, the port asks the supervisor to contain, and this call returns its contained report in the panic's place.
+    /// With the polling thread's own panic, where it unwound outside a turn of the request driver, whose unwind the thread catches. For a start over the native stages the panic shows this of the network function: the port was started, and the port's stop has cleared the function's bus mastering and read the clear back; a port that is still started as the thread's frames go runs that stop in its drop. Where the clear fails or does not read back, a request of the function's own stays pending behind it, or the driver's stop fails, the port asks the supervisor to contain, and this call returns its contained report in the panic's place. A stop of the port can itself panic ahead of its request to contain. The stop's two pauses are such roads: the one in its wait for the function's pending request, and the one in its reset of the function, behind the reset's write. Each is the standard library's sleep, which panics on a host whose system call policy refuses it. On a thread that unwinds, the port's drop catches that panic and asks the supervisor in the stop's place, once, so this call returns its contained report there as well. Where the port drops on a thread that does not unwind, such a panic leaves the drop with no supervisor asked and no containment's notice, and this call resumes it: the panic then shows the clear read back and does not show a request of the function's own gone, and the port keeps its lease, so the arena stays registered and mapped while the process lives. A service keeps its process alive behind such a panic until the host or the device is confirmed contained from outside. The panic names no such road, so a service that cannot rule it out keeps its process alive behind every panic this call resumes, until that confirmation.
     #[must_use = "the report tells whether the process may end: behind a report with no release the device is not shown stopped, and the process is to stay alive"]
     pub fn stop(mut self) -> StopReport {
         match self.end() {
@@ -1729,7 +1732,7 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     transport: OnLoan<'_, D>,
     parts: Parts<'m, P>,
     budget: &mut EngineBudget,
-    nonce: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
+    mut nonce: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
     lent: impl FnOnce(),
     mut between: impl FnMut(u64),
 ) -> Result<(), (Stage, Failure)> {
@@ -1779,9 +1782,20 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
         config.key_epoch,
         budget,
         // The driver draws one boot nonce for each client it builds, each from the start's fill, and refuses a fill that hands two of its clients one nonce.
-        nonce,
+        &mut nonce,
     )
     .map_err(|refused| (Stage::Driver, Failure::Driver(refused)))?;
+    // A rekey names the configuration's one principal and draws its boot nonces from the start's fill.
+    let mut rekey = |driver: &mut Driver<'m, _>, asked: Rekey| {
+        let keys = [KeyEntry {
+            principal: config.principal,
+            key: asked.key(),
+        }];
+        let answered = driver.rekey(&keys, asked.key_epoch(), &mut nonce);
+        #[cfg(test)]
+        let answered = answered.and_then(|()| torn());
+        decided(answered)
+    };
     #[cfg(test)]
     if planted(Plant::AwaitsReady) {
         // The planted wait's turns make their reclaims as the loop's do.
@@ -1792,7 +1806,7 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
             }
             between(until_us);
         };
-        polling.await_ready(&mut driver, shell, board.as_ref(), &mut between)?;
+        polling.await_ready(&mut driver, shell, board.as_ref(), &mut rekey, &mut between)?;
     }
     // A case's witness of the bytes the start charged: the budget's use behind the driver's build, the start's last charge, noted ahead of what the body tells its starter.
     #[cfg(test)]
@@ -1802,7 +1816,7 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     let unwound = Cell::new(false);
     let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         while let Some(until_us) = marked(&unwound, || {
-            polling.turn(&mut driver, shell, board.as_ref())
+            polling.turn(&mut driver, shell, board.as_ref(), &mut rekey)
         }) {
             // AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the turn has published what it decided and holds no lock of the table's, so the reclaim its polls asked for runs here, once, ahead of the thread's wait. NO RECOVERY BEHIND A CLOSED ADMISSION: the call reads admission where a recovery is due, and begins none where it reads admission closed.
             transport.reclaim_owed(|| shell.lock.closed());
@@ -1861,6 +1875,44 @@ fn marked<R>(unwound: &Cell<bool>, turn: impl FnOnce() -> R) -> R {
     turned
 }
 
+/// The polling side's decision of a rekey behind the driver's answer.
+///
+/// # Panics
+///
+/// For an error inside the commit, which leaves the clients under two keys, and for a refusal of a key set that one principal and one key of 32 bytes cannot draw. Each is a defect. The panic unwinds the turn, so the serving loop contains the runtime and runs no further turn, and the rekey's caller reads `Unknown`.
+fn decided(answered: Result<(), RekeyFailed>) -> Decided {
+    let refused = match answered {
+        Ok(()) => return Decided::Done,
+        Err(RekeyFailed::Refused(refused)) => refused,
+        Err(RekeyFailed::Torn { endpoint, error }) => {
+            panic!("endpoint {endpoint} refused the rekey its check passed: {error:?}")
+        }
+    };
+    match refused {
+        RekeyRefused::Busy { live } => Decided::Live(live),
+        RekeyRefused::Draw(error) => Decided::Draw(error),
+        RekeyRefused::Client { endpoint, error } => match error {
+            RekeyError::Busy { census } => Decided::Live(census.live()),
+            RekeyError::Keys(KeyError::SameEpoch { .. }) => Decided::SameEpoch,
+            RekeyError::Keys(error) => {
+                panic!("endpoint {endpoint} refused one principal's key: {error:?}")
+            }
+        },
+    }
+}
+
+/// The driver's answer to a rekey that committed or, under the planted defect, the answer of a commit its first client refused.
+#[cfg(test)]
+fn torn() -> Result<(), RekeyFailed> {
+    match planted(Plant::RekeyTorn) {
+        false => Ok(()),
+        true => Err(RekeyFailed::Torn {
+            endpoint: 0,
+            error: RekeyError::Keys(KeyError::SameEpoch { epoch: 0 }),
+        }),
+    }
+}
+
 /// A deliberate defect a negative control plants in the polling side, one at a time on the polling thread.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1891,6 +1943,8 @@ pub(crate) enum Plant {
     Unmarked,
     /// A turn of the serving loop panics behind its starts, ahead of the driver's turn.
     TurnPanics,
+    /// The driver's rekey answers a commit with the error of one its first client refused.
+    RekeyTorn,
     /// The shell's supervisor asks the rig's supervisor with no containment told: no request is ended and no caller woken.
     OmitsTheWake,
 }
@@ -2050,7 +2104,7 @@ impl Polling {
             + self.reports.capacity() * size_of::<Report>()
     }
 
-    /// One turn: takes the table's work under the lock, submits each started request to `driver` and passes each cancel on, takes the note a call of the counters left where the lent transport has a port and so a `board`, reading the clock there where it took one, turns the driver at the turn's time with the lock released, records the driver's counters as the turn left them and, where the turn could have changed one, each endpoint's row, in a report that counts the turn, publishes under the lock what the turn decided, each admission, each terminal and each retirement under its start's key, and then adds the count of the reports the table refused. Returns the time the thread waits to at the latest, or `None` once admission is closed.
+    /// One turn: takes the table's work under the lock, submits each started request to `driver` and passes each cancel on, has `driver` decide the rekey the drain claimed at its place among them, takes the note a call of the counters left where the lent transport has a port and so a `board`, reading the clock there where it took one, turns the driver at the turn's time with the lock released, records the driver's counters as the turn left them and, where the turn could have changed one, each endpoint's row, in a report that counts the turn, writes a decided rekey's decision in a section of its own, publishes under the lock what the turn decided, each admission, each terminal and each retirement under its start's key, and then adds the count of the reports the table refused. Returns the time the thread waits to at the latest, or `None` once admission is closed.
     ///
     /// THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: the returned time is the earlier of the driver's own returned time and this turn's time plus the thread's period, [`OUTSTANDING_PERIOD_US`] while the driver holds an operation and the idle period while it holds none. The driver's time alone is no bound: it sees no datagram behind a receive that returned none and no buffer the device returned.
     pub(crate) fn turn<'m, D: Datagrams<'m>>(
@@ -2058,6 +2112,7 @@ impl Polling {
         driver: &mut Driver<'m, D>,
         shell: &Shell,
         board: Option<&PortBoard<'_>>,
+        rekey: &mut dyn FnMut(&mut Driver<'m, D>, Rekey) -> Decided,
     ) -> Option<u64> {
         let (now_us, closed) = shell.lock.drain(&mut self.work);
         if closed {
@@ -2068,6 +2123,8 @@ impl Polling {
             return None;
         }
         let mut unreturned = 0;
+        // The decision of the rekey this turn claimed.
+        let mut rekeyed = None;
         // The places of the list this turn's starts have moved.
         let mut moved = 0;
         for work in self.work.drain(..) {
@@ -2136,6 +2193,8 @@ impl Polling {
                 }
                 // The table wrote the expiry and woke its waiters inside the drain.
                 Work::Expired { .. } => {}
+                // ORDERED WITH THE SUBMITS: the driver holds each earlier request that has not ended and none of the later ones, which this turn hands it behind the decision.
+                Work::Rekey(asked) => rekeyed = Some(rekey(driver, asked)),
             }
         }
         #[cfg(test)]
@@ -2210,6 +2269,10 @@ impl Polling {
         let mut rows = changed.then_some(rows);
         let rows = (rows.as_mut()).map(|rows| rows as &mut dyn Iterator<Item = driver::PeerRow>);
         shell.report(driver.counters(), rows, unreturned);
+        // A rekey's caller that reads its answer reads the counters and the rows of the turn that decided it, and so does the caller of a request this turn ends.
+        if let Some(decided) = rekeyed {
+            shell.lock.decide_rekey(decided);
+        }
         // ONE ANSWER A START, UNDER THE START'S KEY: the table refuses none of a turn that reports each start once, and takes back every start this turn returned.
         let refused = shell.lock.publish(&mut self.reports);
         // A REFUSED REPORT ENDS WITH ITS TURN: the table handed each refused report back whole. This side reported it under its start's key and holds no other key to report it under, so the count is its record and the report is dropped here, outside the lock; its request ends at its deadline by the table's own write, and its entry stays occupied until a proven stop discharges it.
@@ -2257,13 +2320,14 @@ impl Polling {
         driver: &mut Driver<'m, D>,
         shell: &Shell,
         board: Option<&PortBoard<'_>>,
+        rekey: &mut dyn FnMut(&mut Driver<'m, D>, Rekey) -> Decided,
         between: &mut impl FnMut(u64),
     ) -> Result<(), (Stage, Failure)> {
         for _ in 0..2_000 {
             if driver.session_generation(0) > 0 {
                 return Ok(());
             }
-            if let Some(until_us) = self.turn(driver, shell, board) {
+            if let Some(until_us) = self.turn(driver, shell, board, rekey) {
                 between(until_us);
             }
         }

@@ -140,6 +140,8 @@ pub(crate) fn bare(name: &str, role: RecordedRole) -> VolumeEntry {
         store_silent: None,
         exceeded: None,
         grown_bytes: None,
+        unanswered: None,
+        get_refusals: GetRefusals::UNAVAILABLE,
     }
 }
 
@@ -1551,6 +1553,7 @@ fn fields_and_fixtures() {
     let contract = contract();
     let nullable = contract["nullable"].as_array().unwrap();
     assert_eq!(contract["schema"], json!(SCHEMA));
+    assert_eq!(contract["reads"], json!([READS.0, READS.1]));
     let layout = &contract["layout"];
     for (name, value) in [
         ("header", HEADER_LEN),
@@ -1591,6 +1594,7 @@ fn fields_and_fixtures() {
             sealed_at_us: SEALED,
             host,
             entries: entries.clone(),
+            second_owners: Vec::new(),
         };
         assert_eq!(report, expected, "{name} decodes to its value");
         assert_eq!(view(&report), case["report"], "{name}'s view");
@@ -2502,6 +2506,7 @@ mod field_by_field {
                 unstarted_owners,
             },
             entries,
+            second_owners: Vec::new(),
         })
     }
     fn take_entry(r: &mut Bytes<'_>) -> Result<VolumeEntry, ReportError> {
@@ -2859,6 +2864,8 @@ mod field_by_field {
             store_silent,
             exceeded,
             grown_bytes,
+            unanswered: None,
+            get_refusals: GetRefusals::UNAVAILABLE,
         })
     }
     fn take_exit(r: &mut Bytes<'_>) -> Result<Option<Exit>, ReportError> {
@@ -3767,6 +3774,7 @@ fn status_readers(sources: &[(String, String)]) -> Vec<String> {
 /// reconciler's `viewers.rs`, which holds the word `sealed`: a planted second caller is found.
 #[test]
 fn no_production_source_outside_the_status_module_reads_a_status() {
+    let _memory = crate::host::plan::tests::holding_mib(350);
     let sources = crate::oracle::guard_tests::workspace();
     let codec = "crates/kestrike/src/failover/report/status/codec.rs";
     assert!(
@@ -4597,6 +4605,8 @@ fn largest(at: usize) -> VolumeEntry {
         store_silent: None,
         exceeded: None,
         grown_bytes: None,
+        unanswered: None,
+        get_refusals: GetRefusals::UNAVAILABLE,
     }
 }
 
@@ -4681,6 +4691,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
         sealed_at_us: u64::MAX,
         host,
         entries: entries.clone(),
+        second_owners: Vec::new(),
     };
     assert_eq!(report, expected);
     let widest: Vec<VolumeEntry> = (entries.iter())
@@ -4717,6 +4728,15 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
                 instance_throughput_us: u64::MAX,
             }),
             grown_bytes: Some(u64::MAX),
+            unanswered: Some(COUNT_MOST),
+            get_refusals: GetRefusals {
+                busy: Some(COUNT_MOST),
+                peer: Some(COUNT_MOST),
+                table: Some(COUNT_MOST),
+                reads: Some(COUNT_MOST),
+                deadline: Some(COUNT_MOST),
+                followers: Some(COUNT_MOST),
+            },
             ..*entry
         })
         .collect();
@@ -4726,6 +4746,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
         (13, RecoveryCheck::Window),
         (14, RecoveryCheck::GeometryMismatch),
         (15, RecoveryCheck::GeometryMismatch),
+        (16, RecoveryCheck::GeometryMismatch),
     ] {
         let widest: Vec<VolumeEntry> = (widest.iter())
             .map(|entry| VolumeEntry {
@@ -4739,13 +4760,14 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
         let slot = (u64::MAX - 1, u64::MAX);
         use super::form_tests::sealed_as;
         let (sealed, len) = match schema {
-            15 => (sealed_as::<ENTRY_15>(15, id, &host, &widest, slot), MAX_LEN),
+            16 => (sealed_as::<ENTRY_16>(16, id, &host, &widest, slot), MAX_LEN),
+            15 => (sealed_as::<ENTRY_15>(15, id, &host, &widest, slot), 89_579),
             _ => (
                 sealed_as::<ENTRY_13>(schema, id, &host, &widest, slot),
                 78_562,
             ),
         };
-        assert_eq!((sealed.len(), MAX_LEN), (len, 89_579), "schema {schema}");
+        assert_eq!((sealed.len(), MAX_LEN), (len, 93_163), "schema {schema}");
         let report = Reader::default().accept(&sealed, key_of).unwrap();
         let expected = HostReport {
             schema,
@@ -4754,7 +4776,10 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
                 ..host
             },
             entries: match schema {
-                15 => widest,
+                16 => widest,
+                15 => (widest.into_iter())
+                    .map(super::form_tests::fifteenth)
+                    .collect(),
                 _ => (widest.into_iter())
                     .map(super::form_tests::fourteenth)
                     .collect(),
@@ -5948,7 +5973,7 @@ fn exit_status_and_build_identity() {
     tracker.refused(k, Stale::Target);
     assert_eq!(tracker.last(), Some(resumed), "after a refusal");
 
-    let build = BuildIdentity::running();
+    let running = std::thread::spawn(BuildIdentity::running);
     let mut exe =
         std::io::BufReader::new(std::fs::File::open(std::env::current_exe().unwrap()).unwrap());
     let mut hash = Sha256::new();
@@ -5962,6 +5987,7 @@ fn exit_status_and_build_identity() {
         std::io::BufRead::consume(&mut exe, read);
     }
     let digest: [u8; 32] = hash.finalize().into();
+    let build = running.join().expect("the build reads its own executable");
     assert_eq!(
         build,
         BuildIdentity {
@@ -7291,7 +7317,7 @@ fn answers() -> (String, [usize; 3]) {
 
 const ANSWERS: (u16, u16, u16, &str) = (
     15,
-    15,
+    16,
     16,
     "cfa52b78ff7711194a8d99d67230d5db66a59e0d5580986df9fc0229452f1d0c",
 );
@@ -7395,36 +7421,35 @@ fn the_label_tables_and_the_wire_table_change_only_with_the_schema() {
     );
 }
 
-/// `HELD` pins each contract label table in seven columns, one per schema from 9 through 15.
 /// A pin holds the table's label count and the first eight bytes of the SHA-256 of its label names in code order.
 /// In the SHA-256 input, one line feed follows each name.
 #[rustfmt::skip]
-const HELD: [(&str, [(usize, &str); 7]); 25] = [
-    ("role", [(4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837")]),
-    ("volume_state", [(5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6")]),
-    ("serving", [(5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947")]),
-    ("withdrawal", [(18, "c520ec7fd1287cad"), (18, "c520ec7fd1287cad"), (19, "982c94f2389d701c"), (19, "982c94f2389d701c"), (19, "982c94f2389d701c"), (19, "982c94f2389d701c"), (19, "982c94f2389d701c")]),
-    ("refusal", [(11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005")]),
-    ("enumeration", [(6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424")]),
-    ("watermark", [(6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8")]),
-    ("exit", [(15, "f9499377ca779dfa"), (16, "e46a93d4c76480c3"), (16, "e46a93d4c76480c3"), (17, "5a6056551e9ba34a"), (17, "5a6056551e9ba34a"), (17, "5a6056551e9ba34a"), (17, "5a6056551e9ba34a")]),
-    ("registrants", [(10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c")]),
-    ("hold", [(4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d")]),
-    ("readiness", [(7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317")]),
-    ("metadata", [(16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067")]),
-    ("load_refusal", [(12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b")]),
-    ("load_cause", [(3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799")]),
-    ("clock_class", [(4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f")]),
-    ("recovery.kind", [(4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f")]),
-    ("recovery.outcome", [(3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76")]),
-    ("recovery.check", [(48, "fb8350552233cde3"), (48, "fb8350552233cde3"), (48, "fb8350552233cde3"), (48, "fb8350552233cde3"), (48, "fb8350552233cde3"), (49, "346eda700a7e53b2"), (49, "346eda700a7e53b2")]),
-    ("recovery.next", [(4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb")]),
-    ("recovery.store", [(13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff")]),
-    ("phase", [(8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7")]),
-    ("ended", [(8, "968a224afc16ccd7"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea")]),
-    ("retention.first_damage", [(5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d")]),
-    ("health", [(2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9")]),
-    ("clock", [(2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4")]),
+const HELD: [(&str, [(usize, &str); 8]); 25] = [
+    ("role", [(4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837")]),
+    ("volume_state", [(5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6")]),
+    ("serving", [(5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947")]),
+    ("withdrawal", [(18, "c520ec7fd1287cad"), (18, "c520ec7fd1287cad"), (19, "982c94f2389d701c"), (19, "982c94f2389d701c"), (19, "982c94f2389d701c"), (19, "982c94f2389d701c"), (19, "982c94f2389d701c"), (19, "982c94f2389d701c")]),
+    ("refusal", [(11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005")]),
+    ("enumeration", [(6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424")]),
+    ("watermark", [(6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8")]),
+    ("exit", [(15, "f9499377ca779dfa"), (16, "e46a93d4c76480c3"), (16, "e46a93d4c76480c3"), (17, "5a6056551e9ba34a"), (17, "5a6056551e9ba34a"), (17, "5a6056551e9ba34a"), (17, "5a6056551e9ba34a"), (17, "5a6056551e9ba34a")]),
+    ("registrants", [(10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c")]),
+    ("hold", [(4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d")]),
+    ("readiness", [(7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317")]),
+    ("metadata", [(16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067")]),
+    ("load_refusal", [(12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b")]),
+    ("load_cause", [(3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799")]),
+    ("clock_class", [(4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f")]),
+    ("recovery.kind", [(4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f")]),
+    ("recovery.outcome", [(3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76")]),
+    ("recovery.check", [(48, "fb8350552233cde3"), (48, "fb8350552233cde3"), (48, "fb8350552233cde3"), (48, "fb8350552233cde3"), (48, "fb8350552233cde3"), (49, "346eda700a7e53b2"), (49, "346eda700a7e53b2"), (49, "346eda700a7e53b2")]),
+    ("recovery.next", [(4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb")]),
+    ("recovery.store", [(13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff")]),
+    ("phase", [(8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7")]),
+    ("ended", [(8, "968a224afc16ccd7"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea")]),
+    ("retention.first_damage", [(5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d")]),
+    ("health", [(2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9")]),
+    ("clock", [(2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4")]),
 ];
 
 /// `label_digest` returns the digest that [`HELD`] pins for `names`.
@@ -7491,8 +7516,8 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
     let contract = contract();
     assert_eq!(
         (READS, SCHEMA, link::READS, link::VERSION),
-        ((9, 15), 15, (10, 16), 16),
-        "HELD states schemas 9 to 15, which statuses of link versions 10 to 16 carry"
+        ((9, 16), 15, (10, 17), 16),
+        "HELD states schemas 9 to 16, which statuses of link versions 10 to 17 carry"
     );
     let listed = contract["labels"].as_object().unwrap().keys();
     assert_eq!(
@@ -7539,7 +7564,8 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
             11 => sealed_as::<ENTRY_11>(form.0, form.1, form.2, form.3, form.4),
             12 => sealed_as::<ENTRY_12>(form.0, form.1, form.2, form.3, form.4),
             13 | 14 => sealed_as::<ENTRY_13>(form.0, form.1, form.2, form.3, form.4),
-            _ => sealed_as::<ENTRY_15>(form.0, form.1, form.2, form.3, form.4),
+            15 => sealed_as::<ENTRY_15>(form.0, form.1, form.2, form.3, form.4),
+            _ => sealed_as::<ENTRY_16>(form.0, form.1, form.2, form.3, form.4),
         };
         let first = HEADER_LEN + host_len(schema).unwrap();
         let host = first.min(ENTRY);
@@ -7620,7 +7646,7 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
         let (held, found) = (pins[6].0, pins[6].0 + 1);
         let refusal = format!(
             "`{table}` lists {found} labels where schema 15 holds {held}; a label joins a table under a new number \
-             alone: the report takes schema 16 and the link version 17, and `Tables::at` and `HELD` state each \
+             alone: the report takes schema 17 and the link version 18, and `Tables::at` and `HELD` state each \
              table at that schema"
         );
         assert_eq!(pinned(&planted), Err(refusal));

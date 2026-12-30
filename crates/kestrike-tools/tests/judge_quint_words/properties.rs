@@ -614,6 +614,7 @@ const MODELS: [(&str, &[&str]); 60] = [
             "ClosedReturnUntaken",
             "ColdOpenIsEmpty",
             "DamageFromFault",
+            "DrainLossAccountsDamage",
             "DrainedEntryRetained",
             "DroppedNeverReturns",
             "HandoffCutIsExact",

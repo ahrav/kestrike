@@ -65,6 +65,9 @@ mod caller;
 
 const OWNERS: u8 = 2;
 pub(crate) const DEADLINE: Duration = Duration::from_secs(60);
+/// The first wait of a refused owner, a fifth of the shipped one, and the cap at the shipped ratio to it. A refused start
+/// takes a few milliseconds here, so a start behind no wait stands far under it.
+const WAIT_US: u64 = BACKOFF_US / 5;
 
 struct Listing(String);
 
@@ -484,8 +487,8 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
         .map(|(stop, cell)| Owned { stop, cell })
         .collect();
     let terms = Terms {
-        backoff_us: BACKOFF_US,
-        cap_us: BACKOFF_CAP_US,
+        backoff_us: WAIT_US,
+        cap_us: BACKOFF_CAP_US / 5,
         run_behind_us: 42_000_000,
         start_us: 10_000_000,
         tries: PUBLISH_TRIES,
@@ -670,7 +673,7 @@ fn a_range_that_may_not_be_formatted_is_refused_and_asked_again_behind_its_backo
             .collect();
         let gaps: Vec<u64> = at.windows(2).map(|pair| pair[1] - pair[0]).collect();
         assert!(
-            gaps[0] >= BACKOFF_US && gaps[1] >= 2 * BACKOFF_US,
+            gaps[0] >= WAIT_US && gaps[1] >= 2 * WAIT_US,
             "each next start waits longer: {gaps:?}"
         );
     });

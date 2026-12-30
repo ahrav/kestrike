@@ -18,6 +18,14 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'_, 'a, '_, P, D, T> {
         self.volume.writes_of(peer.0)
     }
 
+    pub(crate) fn uploads_writing(&self) -> u32 {
+        self.volume.uploads_writing()
+    }
+
+    pub(crate) fn assert_writes_counted(&self) {
+        self.volume.assert_writes_counted();
+    }
+
     pub(crate) fn write_ends(&self) -> u64 {
         self.volume.write_ends()
     }

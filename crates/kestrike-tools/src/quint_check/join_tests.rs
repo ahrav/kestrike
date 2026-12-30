@@ -338,31 +338,31 @@ const PUBLICATION: [(&str, &str, Replaced, &str); 7] = [
         "safety",
         "safety",
         None,
-        "e5b71bc92574c415335b9401a4469bc2ac5da0bbb218d1c1fd46aab999f0ad96",
+        "997ef445ad4db4ac5003bb9eff2885ffe9c39d9653329acbff093b9aefd87c88",
     ),
     (
         "reach-witnessLostBeforeCommit",
         "witnessLostBeforeCommit",
         None,
-        "03b33fb627c6c1c26bdb407d465c0a937b5141b8f75205eba69d58b7b2a098fb",
+        "45b066cf5776426924c8610e55a427d0feec8ce9f4bb58f0013f33a0b97a1424",
     ),
     (
         "reach-witnessUnknownPublishRecovered",
         "witnessUnknownPublishRecovered",
         None,
-        "890c240b4e8051665c6155d3c935104e99705b56b33abec6c749bc73a5499675",
+        "19ccdc3d8160bd50f1a6d7eccf262df9a9ad3bc54273cd4e9f1637550bf35c40",
     ),
     (
         "reach-witnessLostAfterCommit",
         "witnessLostAfterCommit",
         None,
-        "325bb8f6ea3b0d4df24f95a9676cbefdfe527156461b1aca408ac686fccaabee",
+        "f13ae4e1316631c0e93149379d9e7a20a757419d15534cfe4a59e012167d09dc",
     ),
     (
         "reach-witnessAppliedBehindLoss",
         "witnessAppliedBehindLoss",
         None,
-        "d99e8fdfa94a2cc4416874e8114bc227543810d8322c7432a36171ae5bf981f1",
+        "2008efe04e6e71202d4da82fad6c9ebafa6b0450234d5141ae5995c4f98a32d7",
     ),
     (
         "mutant-publish-before-read-back",
@@ -371,7 +371,7 @@ const PUBLICATION: [(&str, &str, Replaced, &str); 7] = [
             "pub == 0, back == STAGE, joint(\"submit\"),",
             "pub == 0, joint(\"submit\"),",
         )),
-        "62827419de6e66bd6d99ddebcb6afd5800d1aaf2bf3a1e8557a15939354bc65c",
+        "85e3dfdd9107664239dbd04a86c7f1af1f5568b8c57f4bc1f3627c3c287a6e2a",
     ),
     (
         "mutant-replay-from-earlier-cut",
@@ -380,7 +380,7 @@ const PUBLICATION: [(&str, &str, Replaced, &str); 7] = [
             "if (not(commits)) keepS else if (waits) S::publishPass else S::landAsked,",
             "keepS,",
         )),
-        "cf575913bb4a71e5a3b658745af2dbb25c7fb2cb44300a8e8d9293c812b50484",
+        "8021315faa7dfd8d7c6e31f4ffbb2fbbb7a670f7446aaf16a1b80ebcf4d42e60",
     ),
 ];
 

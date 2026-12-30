@@ -2224,7 +2224,9 @@ fn a_hundred_invalidates_a_second_with_one_page_write_in_a_hundred_of_unknown_ou
 fn sixty_four_invalidates_in_flight_over_1024_pages_keep_1400_a_second_at_one_page_write_in_a_hundred_throttled_and_1200_at_one_in_ten()
  {
     let run_us = 30_000_000;
-    for (share, floor) in [(10, 1_400), (100, 1_200)] {
+    let rows = [(10, 1_400), (100, 1_200)];
+    crate::storage::warm_sim::on_case_threads(rows.len(), |at| {
+        let (share, floor) = rows[at];
         let throttled = Answers::Throttled { share };
         let paced = paced(1024, throttled, Load::Scattered(64), run_us);
         let acknowledged = paced.waits.len() as u64;
@@ -2232,7 +2234,7 @@ fn sixty_four_invalidates_in_flight_over_1024_pages_keep_1400_a_second_at_one_pa
             acknowledged >= floor * run_us / 1_000_000,
             "{acknowledged} acknowledged in 30 s with {share} page writes in 1,000 throttled"
         );
-    }
+    });
 }
 
 #[test]

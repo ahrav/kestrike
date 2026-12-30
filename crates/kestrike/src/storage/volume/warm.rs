@@ -65,6 +65,8 @@
 //!   Every later loader omits each entry whose stored pair is [`PortableExpiry::ABSENT`], whatever lifetime it
 //!   could assign: a checkpoint stays readable after a later fill reuses the units it names.
 //!   Incarnation 0 in a kept checkpoint entry indicates corrupt saved data.
+//!   [`convert`] omits a member of a shared tail page for which [`ReadPlaces::of`] gives no place below the job's
+//!   `tail_bound`, and counts it in `uncounted`.
 //!   Every other admitted entry restores, or the attempt refuses before any table write:
 //!   a sequence entry, a record length or session the tenure does not admit, a malformed pair other than the absent
 //!   one, a pair the clock withholds, or an entry the slot decode or the suffix withheld, whatever its expiry or
@@ -594,6 +596,9 @@ thread_local! {
     /// Each `spread` this thread calls returns `None` for its first share, the result of a worker the OS refused to
     /// start, for the containment tests and the cases of a bring-up held on that ending.
     pub(crate) static SPAWN_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Each `spread` this thread calls runs every share on this thread, for the cases of many tenures over a small table, whose
+    /// loads would start a thread for each destination of each tick.
+    pub(crate) static ONE_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Each `Volume::mark` this thread calls folds its shares as collided, the result of two restored keys of one
     /// destination that share a fingerprint, for the cases of a bring-up held on that ending.
     pub(crate) static COLLIDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1277,6 +1282,8 @@ pub(super) fn spread<I: Send, T: Send>(
     cpus: &super::CpuSet,
     work: impl Fn(usize, I) -> T + Sync,
 ) -> Vec<Option<T>> {
+    #[cfg(test)]
+    let busy = |k| busy(k) && !ONE_THREAD.with(std::cell::Cell::get);
     std::thread::scope(|scope| {
         let work = &work;
         let mut results: Vec<Option<T>> = Vec::with_capacity(inputs.len());

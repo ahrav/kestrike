@@ -18,7 +18,7 @@ use super::put::{
     GRANTS_AT, OFFERED_PIECES, OFFERS, Offers, PutConfig, take_fill_reads, take_granted,
 };
 use super::put_ahead_tests::set_of;
-use super::put_ebs_checks_tests::{JOINING, check_on};
+use super::put_ebs_checks_tests::{JOINING, check_on, checked};
 use super::put_tests::{
     Scene, cancel, lending_storage, prepare, replay_window, request, scene_roomy,
     scene_roomy_capped, scene_roomy_on, scene_roomy_over, scene_with,
@@ -27,9 +27,10 @@ use super::serve::ServeConfig;
 use super::session::Caps;
 use crate::storage::Operation;
 use crate::storage::device::sim::Event;
+use crate::storage::maintain_tests::start_at_headroom;
 use crate::storage::owner_fixture::{
-    Shape, sequence_storage_for_puts, sequence_storage_retiring, storage_filling_allowed,
-    storage_filling_watched,
+    Shape, TestPlatform, ask_sweep, sequence_storage_for_puts, sequence_storage_retiring,
+    set_clock, storage_filling_allowed, storage_filling_watched, sweep_from_a_resident, sweep_owed,
 };
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{ENDED_AT, ENDED_SETS, WorkBudget};
@@ -308,8 +309,7 @@ fn two_fills_that_end_in_one_poll_take_a_look_for_offers_between_their_publishes
     }
 }
 
-#[test]
-fn a_look_between_two_publishes_leaves_a_fragment_sent_ahead_to_the_batch_behind_its_prepare() {
+fn look_at_a_prepare_and_its_fragment(named: bool) {
     let acting = OwnerConfig {
         put: PutConfig {
             ahead: 1,
@@ -327,6 +327,8 @@ fn a_look_between_two_publishes_leaves_a_fragment_sent_ahead_to_the_batch_behind
                 payload(12_000, 4207),
                 payload(1_000, 4208),
             );
+            let at = request(0, 1);
+            let serial = if named { scene.begin(PEER, at, 7) } else { 0 };
             let (one, count) = ready(&mut scene, PEER, request(1, 1), 5, &first);
             let (two, _) = ready(&mut scene, OTHER, request(1, 1), 6, &second);
             upload_held(&mut scene, one, &first, count);
@@ -334,21 +336,21 @@ fn a_look_between_two_publishes_leaves_a_fragment_sent_ahead_to_the_batch_behind
             assert_eq!(writes_out(&scene), 2, "one write of each fill stays out");
             scene.replies(PEER);
             scene.replies(OTHER);
-            let at = request(0, 1);
-            let begin = scene.frame(PEER, Kind::PutBegin, at, 7, |_| {});
+            if !named {
+                let begin = scene.frame(PEER, Kind::PutBegin, at, 7, |_| {});
+                scene.inject(PEER, &begin);
+            }
+            let flags = if named { 0 } else { PUT_AHEAD };
             let lengths = scene.frame(PEER, Kind::PutPrepare, at, 7, |header| {
-                prepare(0, third.len() as u32, 60_000)(header);
-                header.flags = PUT_AHEAD;
+                prepare(serial, third.len() as u32, 60_000)(header);
+                header.flags = flags;
                 header.grant = 1;
             });
-            let (data, body) = scene.fragment_from(PEER, at, 0, 7, &third, 0);
-            let data = Header {
-                flags: PUT_AHEAD,
-                ..data
-            };
-            scene.inject(PEER, &begin);
+            let (data, body) = scene.fragment_from(PEER, at, serial, 7, &third, 0);
+            let data = Header { flags, ..data };
             scene.inject(PEER, &lengths);
             scene.inject_edited(PEER, &data, &body, |_| {});
+            let dropped = scene.owner.report().dropped;
             record();
             scene.turns(1);
             let steps = recorded();
@@ -363,12 +365,23 @@ fn a_look_between_two_publishes_leaves_a_fragment_sent_ahead_to_the_batch_behind
                 (0, 0, 3),
                 "the fragment that came with its PREPARE is taken at that PREPARE's grant, with no second copy"
             );
+            assert_eq!(scene.owner.report().dropped, dropped);
             assert!(
                 scene.visible(7),
                 "the upload whose fragment the look left publishes"
             );
         },
     );
+}
+
+#[test]
+fn a_look_between_two_publishes_leaves_a_fragment_sent_ahead_to_the_batch_behind_its_prepare() {
+    look_at_a_prepare_and_its_fragment(false);
+}
+
+#[test]
+fn a_look_leaves_a_fragment_that_names_its_serial_behind_the_prepare_it_came_with() {
+    look_at_a_prepare_and_its_fragment(true);
 }
 
 #[test]
@@ -392,9 +405,9 @@ fn a_look_leaves_an_offer_one_replay_window_above_a_frame_it_left_before() {
             let again = scene.frame(
                 PEER,
                 Kind::PutPrepare,
-                late.at,
-                7,
-                prepare(late.serial, third.len() as u32, 60_000),
+                one.at,
+                5,
+                prepare(one.serial, first.len() as u32, 60_000),
             );
             let (data, body) = piece(&mut scene, late, &third, 0);
             let data = Header {
@@ -1302,6 +1315,7 @@ fn turn_at(scene: &mut Scene<'_, '_>, now_us: u64) {
     }
     scene.control.tick(64);
     scene.owner.poll(now_us);
+    scene.owner.assert_writes_counted();
     scene.turn += 1;
 }
 
@@ -2921,17 +2935,6 @@ fn poll_with(
     )
 }
 
-/// Waits until the checking threads have answered every fragment handed to them.
-fn checked(scene: &Scene<'_, '_>) {
-    for _ in 0..200_000 {
-        if scene.owner.checks_answered() {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_micros(50));
-    }
-    panic!("the checking threads left a fragment unanswered for ten seconds");
-}
-
 /// Longer than the rest of the maintenance stage, so a call is due in each turn.
 const DUE_US: u64 = 2_000;
 
@@ -3034,8 +3037,8 @@ fn a_fragment_in_every_turn_leaves_the_verdicts_and_the_maintenance_call_four_tu
                 "{threads} threads: the turns that take verdicts"
             );
             for _ in 0..200 {
+                checked(&scene);
                 scene.turns(1);
-                std::thread::sleep(std::time::Duration::from_micros(200));
             }
             assert_eq!(scene.owner.put_report().published, 1);
             scene.reopen(OTHER);
@@ -3408,9 +3411,19 @@ const FULL_FREE: usize = 32;
 /// Runs `body` over a volume at its marks, whose retired allowance holds more than its passes can claim: uploads of one page publish until the owner has evicted three objects.
 fn full(body: impl FnOnce(Scene<'_, '_>)) {
     let storage = storage_filling_allowed(6, FULL_SLOTS, FULL_FREE, 16);
-    scene_roomy_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+    full_over(storage, OWNER, |_, _| {}, body);
+}
+
+fn full_over(
+    storage: crate::storage::Storage<TestPlatform>,
+    config: OwnerConfig,
+    behind: impl Fn(&Scene<'_, '_>, u8),
+    body: impl FnOnce(Scene<'_, '_>),
+) {
+    scene_roomy_over(storage, config, &PRINCIPALS, |mut scene| {
         for n in 1..=FULL_SLOTS as u8 {
             put_page(&mut scene, n.into(), 10 + n);
+            behind(&scene, n);
             if scene.owner.report().maintenance_evicted >= 3 {
                 return body(scene);
             }
@@ -3567,6 +3580,60 @@ fn an_invalidate_a_cancel_a_drain_and_a_withdrawal_each_reach_a_full_volume_s_ma
             }
             turn_at(&mut scene, now);
             assert_eq!(scene.owner.maintain_passed(), passed, "{of:?}");
+        });
+    }
+}
+
+#[test]
+fn the_turn_behind_a_full_volume_s_call_that_removed_an_expired_object_or_left_its_sweep_unfinished_calls_again()
+ {
+    const SECOND: u64 = 1_000_000_000;
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Sweep {
+        NotAsked,
+        Unfinished,
+        Removes,
+    }
+    let rows = [
+        (Sweep::NotAsked, (0, false), 1),
+        (Sweep::Unfinished, (0, true), 0),
+        (Sweep::Removes, (1, false), 0),
+    ];
+    for (sweep, ended, passed) in rows {
+        let storage = storage_filling_allowed(6, 160, 128, 16);
+        let config = OwnerConfig {
+            maintain_work: storage.maintain_minimum() + 40,
+            ..OWNER
+        };
+        set_clock(&storage, &[Some(SECOND)]);
+        let behind = |scene: &Scene<'_, '_>, n: u8| {
+            if n == 3 {
+                set_clock(scene.storage, &[Some(31 * SECOND)]);
+            }
+        };
+        full_over(storage, config, behind, |mut scene| {
+            for first in 11..=13 {
+                let named = super::owner_tests::key(first);
+                let budget = &mut WorkBudget::new(1 << 12);
+                assert!(scene.storage.invalidate(&named, 4, budget).is_ok());
+            }
+            let seconds = if sweep == Sweep::Removes { 92 } else { 62 };
+            set_clock(scene.storage, &[Some(seconds * SECOND)]);
+            sweep_from_a_resident(scene.storage);
+            if sweep != Sweep::NotAsked {
+                ask_sweep(scene.storage);
+            }
+            start_at_headroom(scene.storage);
+            let mut now = scene.turn * 100 + MAINTAIN_REST_US;
+            let expired = scene.storage.maintain_totals().expired;
+            turn_at(&mut scene, now);
+            assert_eq!(scene.owner.maintain_passed(), 0, "premise, {sweep:?}");
+            let removed = scene.storage.maintain_totals().expired - expired;
+            let owes = sweep_owed(scene.storage) != 0;
+            assert_eq!((removed, owes), ended, "premise, {sweep:?}");
+            now += 1;
+            turn_at(&mut scene, now);
+            assert_eq!(scene.owner.maintain_passed(), passed, "{sweep:?}");
         });
     }
 }
@@ -3843,5 +3910,40 @@ fn a_receipt_shows_no_loss_of_a_fragment_that_the_drive_took_ahead_of_its_verdic
         assert_eq!(scene.owner.put_report().published, 1);
         scene.reopen(OTHER);
         assert_eq!(scene.fetch(5), object);
+    });
+}
+
+#[test]
+fn a_turn_behind_a_copied_fragment_s_verdict_leaves_the_verdicts_of_a_stream_again() {
+    scene_roomy_on(JOINING, OWNER, &PRINCIPALS, |mut scene| {
+        scene.owner.lend_ahead(true);
+        check_on(&mut scene, 1);
+        let (object, short) = (payload(253_888, 4520), payload(12_000, 4521));
+        let (stream, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        let (small, count) = ready(&mut scene, PEER, request(1, 1), 6, &short);
+        assert_eq!(count, 2, "premise: the small body is two fragments");
+        inject(&mut scene, small, &short, 0..count);
+        let now = scene.turn * 100;
+        let sent = poll_with(&mut scene, None, now).0;
+        assert_eq!(
+            sent, 0,
+            "premise: the owner copies this body, so its write waits for its checks"
+        );
+        checked(&scene);
+        let (sent, taken, _) = poll_with(&mut scene, Some((stream, &object[..], 0)), now + 1);
+        assert!(
+            sent >= 1 && taken >= 2,
+            "premise: the turn takes the copied fragments' verdicts and sends their write: {sent} {taken}"
+        );
+        let left = [1, 2].map(|index| {
+            checked(&scene);
+            let piece = Some((stream, &object[..], index));
+            poll_with(&mut scene, piece, now + 1 + u64::from(index)).1
+        });
+        assert_eq!(
+            left,
+            [0, 0],
+            "no copied fragment's verdict is out, so each turn that takes a fragment of the stream leaves the verdicts"
+        );
     });
 }

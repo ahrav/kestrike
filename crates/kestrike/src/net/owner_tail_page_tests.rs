@@ -1,4 +1,6 @@
+use super::datagram::PeerId;
 use super::frame::{Header, Kind};
+use super::geometry::FRAGMENT_LEN;
 use super::owner_drain_tests::{fenced, invalidated, wire_invalidate_over};
 use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
 use super::put_tests::suffix_log::{LIMITS, REGION, open, seal};
@@ -6,7 +8,7 @@ use super::put_tests::{Scene, ready_upload_from, request, scene_over};
 use crate::bind::DeviceKind;
 use crate::storage::device::{CommandToken, DeviceStatus};
 use crate::storage::owner_fixture::{Fault, TestPlatform, storage_sharing_tails, write_tokens};
-use crate::storage::volume_fixture::OfKind;
+use crate::storage::volume_fixture::{BUFFER, OfKind};
 use crate::storage::{AllocationId, Storage, WorkBudget};
 
 const NAME: u8 = 5;
@@ -24,17 +26,27 @@ fn page_scene_of(object_rights: usize, body: impl FnOnce(Scene<'_, '_>)) {
     });
 }
 
+const THREE_BUFFERS: usize = 2 * BUFFER as usize + 4096;
+
 fn upload(scene: &mut Scene<'_, '_>, generation: u64) -> CommandToken {
-    let body = payload(4096, generation);
+    upload_of(scene, generation, 4096)[0]
+}
+
+fn upload_of(scene: &mut Scene<'_, '_>, generation: u64, len: usize) -> Vec<CommandToken> {
+    let body = payload(len, generation);
     let at = request(1, generation);
     let serial = ready_upload_from(scene, 1, at, NAME, &body);
     let before = write_tokens(&scene.control).len();
-    let (header, bytes) = scene.fragment_from(1, at, serial, NAME, &body, 0);
-    scene.inject_edited(1, &header, &bytes, |_| {});
-    scene.polls(1);
+    let last = len.div_ceil(FRAGMENT_LEN as usize) as u32 - 1;
+    for index in 0..=last {
+        let (header, bytes) = scene.fragment_from(1, at, serial, NAME, &body, index);
+        scene.inject_edited(1, &header, &bytes, |_| {});
+        scene.polls(if index == last { 1 } else { 3 });
+    }
     let sent = write_tokens(&scene.control).split_off(before);
-    assert_eq!(sent.len(), 1, "premise: the page waits");
-    sent[0]
+    let writes = len.div_ceil(BUFFER as usize);
+    assert_eq!(sent.len(), writes, "premise: the page waits");
+    sent
 }
 
 fn results(scene: &mut Scene<'_, '_>) -> usize {
@@ -177,16 +189,22 @@ fn an_invalidate_of_an_answered_upload_is_acknowledged_beside_the_open_page_and_
 
 #[test]
 fn a_failed_page_leaves_a_miss_and_no_record_for_an_answered_upload() {
-    page_scene(|mut scene| {
-        let own = upload(&mut scene, 1);
-        let before = records(&scene);
-        answer(&mut scene, own);
-        let page = hold_page(&mut scene);
-        let status = DeviceStatus::Kernel(-5);
-        scene.control.fault(page, Fault::Status(status));
-        land_page(&mut scene, page);
-        assert_eq!((found(&scene), records(&scene)), (None, before));
-    });
+    for len in [4096, THREE_BUFFERS] {
+        page_scene(|mut scene| {
+            let own = upload_of(&mut scene, 1, len);
+            let before = records(&scene);
+            for &own in &own[1..] {
+                scene.control.execute(own);
+                scene.control.post(own);
+            }
+            answer(&mut scene, own[0]);
+            let page = hold_page(&mut scene);
+            let status = DeviceStatus::Kernel(-5);
+            scene.control.fault(page, Fault::Status(status));
+            land_page(&mut scene, page);
+            assert_eq!((found(&scene), records(&scene)), (None, before));
+        });
+    }
 }
 
 #[test]
@@ -213,6 +231,39 @@ fn every_request_slot_reads_an_answered_object_beside_its_open_page() {
     }
 }
 
+#[test]
+fn an_upload_s_client_and_the_count_of_writing_uploads_hold_its_page_until_the_page_ends_or_the_answer()
+ {
+    let lens = [4096, THREE_BUFFERS].map(|len| [(len, false), (len, true)]);
+    for (len, page_first) in lens.into_iter().flatten() {
+        page_scene(|mut scene| {
+            let held = |scene: &Scene<'_, '_>| {
+                let commands = scene.owner.put_peer_commands(PeerId(1));
+                (commands, scene.owner.uploads_writing())
+            };
+            let own = upload_of(&mut scene, 1, len);
+            let writes = own.len() as u32;
+            assert_eq!(held(&scene), (writes + 1, 1), "its writes and the page");
+            if page_first {
+                let page = hold_page(&mut scene);
+                scene.control.release(page);
+                scene.control.execute(page);
+                scene.control.post(page);
+                scene.polls(1);
+                assert_eq!(held(&scene), (writes, 1), "its writes");
+                assert_eq!(results(&mut scene), 0);
+            }
+            for own in own {
+                scene.control.execute(own);
+                scene.control.post(own);
+            }
+            scene.polls(1);
+            assert_eq!(results(&mut scene), 1);
+            assert_eq!(held(&scene), (0, 0), "page first: {page_first}");
+        });
+    }
+}
+
 mod sealed {
     crate::storage::volume_fixture::sealed_too! {
         an_answered_upload_enters_the_suffix_and_a_capture_pass_only_behind_its_page,
@@ -221,5 +272,6 @@ mod sealed {
         an_invalidate_of_an_answered_upload_is_acknowledged_beside_the_open_page_and_drops_its_insert,
         a_failed_page_leaves_a_miss_and_no_record_for_an_answered_upload,
         every_request_slot_reads_an_answered_object_beside_its_open_page,
+        an_upload_s_client_and_the_count_of_writing_uploads_hold_its_page_until_the_page_ends_or_the_answer,
     }
 }

@@ -209,11 +209,12 @@ fn funded_maintenance_recovers_a_full_volume() {
 
 #[test]
 fn a_least_call_over_shared_pages_does_the_work_of_a_call_over_none_when_no_slot_has_a_page() {
-    let calls = |shares: bool, multiple: usize| {
+    let calls = |shares: bool, multiple: usize, keys: u64| {
         let mut volume = crate::storage::test_volume(UNITS * crate::storage::IO_UNIT, SLOTS);
         volume.maintenance = Some(watermarks(8, 1));
         volume.shared_tails = shares;
-        let storage = storage_over(volume, storage_config(SLOTS).body_cap, 1, SLOTS);
+        let mut storage = storage_over(volume, storage_config(SLOTS).body_cap, 1, SLOTS);
+        storage.install_hasher(crate::index::KeyHasher::with_key_pair(keys, !keys));
         let mut next = fill_big(&storage).len() as u8;
         let funded = storage.maintain_steps(multiple);
         let calls: Vec<_> = (0..120)
@@ -232,13 +233,16 @@ fn a_least_call_over_shared_pages_does_the_work_of_a_call_over_none_when_no_slot
         let (work, steps): (Vec<_>, Vec<_>) = calls.into_iter().unzip();
         (funded, work, steps.into_iter().max())
     };
-    for multiple in [1, 4] {
-        let (least, off, _) = calls(false, multiple);
-        let (over, on, most) = calls(true, multiple);
+    for (multiple, keys) in [1, 4]
+        .into_iter()
+        .flat_map(|of| (0..8).map(move |keys| (of, keys)))
+    {
+        let (least, off, _) = calls(false, multiple, keys);
+        let (over, on, most) = calls(true, multiple, keys);
         assert!(least < over, "premise: the least holds a page's return");
         let evicted: usize = off.iter().map(|call| call.0).sum();
         assert!(evicted > 16, "premise: the calls evict: {evicted}");
-        assert_eq!(on, off);
+        assert_eq!(on, off, "keys {keys}");
         assert!(
             most <= Some(least),
             "{most:?} steps in one call over {least}"
@@ -444,6 +448,12 @@ thread_local! {
 
 /// Bounds outside the storage module use this count because `MaintainStage::ALL` is private.
 pub(crate) const MAINTAIN_STAGES: usize = MaintainStage::ALL.len();
+
+/// The next maintenance call starts at `MaintainStage::Headroom`.
+pub(crate) fn start_at_headroom(storage: &Storage<TestPlatform>) {
+    let stage = MaintainStage::Headroom as usize;
+    (storage.maintain.stage).store(stage, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// While `f` runs, maintenance calls on this thread reset `storage`'s saved stage cursor to `MaintainStage::Expiry` before `MaintainStage::Reclaim`.
 /// The hook and the storage reference clear when `f` returns or unwinds.
@@ -792,6 +802,35 @@ fn a_refused_run_stays_noted_behind_a_shorter_and_an_empty_note_until_a_maintena
         let kept = storage.domain_report().unwrap().kept_run;
         assert_eq!(kept, 2, "a note of {later} units behind one of 2");
     }
+}
+
+/// The Headroom stage of a call takes the word of an upload that found no run of two units, and the free units of this
+/// volume above its marks lie apart. The sweep ahead of that stage reports itself done, and the call still lets no turn
+/// pass. The call before it, with no such word, lets turns pass.
+#[test]
+fn a_call_that_takes_a_refused_run_s_word_lets_no_turn_pass_though_its_sweep_is_done() {
+    let storage = storage_capped(UNITS, Some(watermarks(3, 1)), crate::storage::IO_UNIT + 1);
+    for n in 1..UNITS as u8 {
+        publish_big(&storage, n);
+    }
+    for n in [2, 4, 6, 8] {
+        let removed = storage.invalidate(&key(n), 4, &mut generous()).unwrap();
+        assert!(removed.removed.is_some(), "premise");
+    }
+    let quiet = (0..8)
+        .map(|_| maintain(&storage))
+        .find(MaintainReport::lets_turns_pass)
+        .expect("a call with nothing to work for");
+    let domain = quiet.domain.unwrap();
+    assert_eq!(
+        (domain.kept_run, domain.longest_run, quiet.evicted),
+        (0, 1, 0)
+    );
+    storage.await_runs(0, 2, 1);
+    let told = maintain(&storage);
+    assert!(told.expiry.ran && told.expiry.done && told.expired == 0);
+    assert_eq!(told.domain.unwrap().kept_run, 2);
+    assert!(!told.lets_turns_pass(), "{told:?}");
 }
 
 /// With members present and zero in-flight units, the headroom step evicts one member at `low_units - 1` free

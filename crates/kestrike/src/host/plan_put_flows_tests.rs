@@ -44,6 +44,15 @@ impl Uploaded {
 /// loses each of its datagrams, and the first send of each fragment of `lost` is lost. The client polls until it has
 /// sent every datagram that is due in a round.
 fn uploaded(body: usize, lag: [u64; 8], dead: Option<u16>, lost: std::ops::Range<u32>) -> Uploaded {
+    uploaded_behind(false, body, lag, (dead, lost))
+}
+
+fn uploaded_behind(
+    authority: bool,
+    body: usize,
+    lag: [u64; 8],
+    (dead, lost): (Option<u16>, std::ops::Range<u32>),
+) -> Uploaded {
     let config = Config {
         endpoint: crate::net::owner_tests::OWNER.endpoint,
         volume_iops: Some(32_000),
@@ -79,8 +88,12 @@ fn uploaded(body: usize, lag: [u64; 8], dead: Option<u16>, lost: std::ops::Range
         }
         let id = id.expect("the upload began");
         for _ in 0..8 {
+            let named = client
+                .put_receipt(id)
+                .is_some_and(|(serial, ..)| serial != 0);
             if !prepared {
-                prepared = client.prepare(id, 0, body as u32, 60_000).is_ok();
+                prepared =
+                    (named || !authority) && client.prepare(id, 0, body as u32, 60_000).is_ok();
             } else if let Some(first) = client.put_first(id) {
                 let total = body as u64;
                 while u64::from(supplied) < FragmentGeometry::cut_fragments(first, total) {
@@ -194,16 +207,20 @@ fn a_lost_fragment_goes_again_alone() {
 #[test]
 fn a_first_window_meets_its_prepare_whatever_the_order_of_the_flows() {
     let mut draws = SplitMix64::new(17);
-    for body in [15_743, 241_011] {
-        for _ in 0..16 {
-            let lag = std::array::from_fn(|_| draws.next_u64() % 6);
-            let seen = uploaded(body, lag, None, 0..0);
-            assert_eq!(seen.outcome, Some(UploadOutcome::Published), "{lag:?}");
-            assert_eq!(
-                seen.dropped, 0,
-                "{body} bytes under {lag:?}: {:?}",
-                seen.left
-            );
+    for (body, count) in [(15_743, 2), (241_011, 30)] {
+        for authority in [false, true] {
+            for _ in 0..16 {
+                let lag = std::array::from_fn(|_| draws.next_u64() % 6);
+                let seen = uploaded_behind(authority, body, lag, (None, 0..0));
+                let told = (body, authority, lag);
+                assert_eq!(seen.outcome, Some(UploadOutcome::Published), "{told:?}");
+                let data = seen.left.iter().filter(|left| left.0 == Kind::PutData);
+                assert_eq!(data.count(), count as usize, "{told:?}: {:?}", seen.left);
+                for index in 0..AHEAD.min(count) {
+                    assert_eq!(seen.ports(index), [0], "fragment {index} of {told:?}");
+                }
+                assert_eq!(seen.dropped, 0, "{told:?}: {:?}", seen.left);
+            }
         }
     }
 }

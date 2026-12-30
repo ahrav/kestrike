@@ -58,9 +58,76 @@ pub(crate) fn share(len: u32, most: u32) -> u32 {
         .next_multiple_of(IO_UNIT as u32)
 }
 
+/// [`fine`](Self::fine) keeps each piece of a split read at least seven eighths of `part`, since an `st1` volume
+/// charges a read of 15 KB as a whole operation.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Cut {
+    pub(crate) parts: u32,
+    one: Option<u32>,
+}
+
+impl Cut {
+    pub(crate) fn at_most(len: u32, most: u32) -> Self {
+        Self {
+            parts: count(len, most),
+            one: Some(share(len, most)),
+        }
+    }
+
+    pub(crate) fn fine(len: u32, part: u32) -> Self {
+        let least = part - part / 8;
+        Self {
+            parts: count(len, part).min(len / least).max(1),
+            one: None,
+        }
+    }
+
+    pub(crate) fn next(self, rest: u32, left: u32) -> u32 {
+        let pages = rest / left / IO_UNIT as u32 * IO_UNIT as u32;
+        match (self.one, left) {
+            (Some(one), _) => one.min(rest),
+            (None, 1) => rest,
+            (None, _) => pages,
+        }
+    }
+}
+
 pub(crate) fn of_table(commands: u32, each: u32, long: u32) -> Option<u32> {
     let rest = commands.checked_sub(1)?;
     rest.checked_mul(each)?.checked_add(long.max(each))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shares {
+    pub reads: u32,
+    pub writes: u32,
+    gets: u32,
+    each: u32,
+}
+
+impl Shares {
+    const WRITES: u32 = 16;
+
+    /// `of` budgets `each` slots per read across `gets` reads and reserves `long + 1` slots before dividing the
+    /// remaining capacity. It returns `None` when the read share is at most `gets` slots.
+    pub(crate) fn of(commands: u32, (gets, each): (u32, u32), long: u32) -> Option<Self> {
+        let left = commands.checked_sub(long + 1)?;
+        let writes = left.saturating_sub(gets * each).max(Self::WRITES);
+        let reads = left.saturating_sub(writes);
+        (reads > gets).then_some(Self {
+            reads,
+            writes,
+            gets,
+            each,
+        })
+    }
+
+    pub(crate) fn most(self, len: u32, part: u32, (out, free): (u32, u32)) -> u32 {
+        let later = self.gets.saturating_sub(out.div_ceil(self.each) + 1);
+        let room = self.reads.saturating_sub(out + later).min(free).max(1);
+        let one = len.div_ceil(room).next_multiple_of(IO_UNIT as u32);
+        one.max(part)
+    }
 }
 
 impl Parts {

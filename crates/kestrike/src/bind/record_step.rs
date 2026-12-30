@@ -23,7 +23,7 @@ use std::io::{self, Write};
 /// unnamed file in the record's directory (`Create`), writes it, syncs it,
 /// links it at the staging name, renames it onto the record's path, and
 /// opens and syncs the directory holding that path. A create-only write
-/// (`Mappings::create_bytes`, `Mappings::create_bytes_in`) takes the same
+/// (`Mappings::create_bytes_in`) takes the same
 /// steps, and its [`RecordStep::Rename`] is a rename that leaves an entry
 /// standing under the record's name. Its removal
 /// ([`Mappings::remove_in`](super::Mappings::remove_in),

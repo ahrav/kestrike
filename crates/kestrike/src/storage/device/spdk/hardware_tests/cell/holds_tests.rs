@@ -1259,7 +1259,7 @@ fn fill_and_check_hold_the_word_to_the_six_behind_a_fixture_open_and_leave_it_un
 fn gated_noted(stood: &Stood, ordinal: u64) {
     let base = &stood.exercise.base;
     let noted = serde_json::json!({
-        "form": 2,
+        "form": 3,
         "run": base.run,
         "cycle": base.cycle,
         "ordinal": ordinal,
@@ -1272,6 +1272,8 @@ fn gated_noted(stood: &Stood, ordinal: u64) {
         "seed": SEED,
         "keys": KEYS,
         "queue": null,
+        "ceiling_ns": 1_000_000,
+        "recovery": null,
     });
     stood.put("gated", ordinal, &format!("{noted}\n"));
 }

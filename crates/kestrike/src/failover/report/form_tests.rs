@@ -101,6 +101,7 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let fifteen = writer.seal(&counted, &[counting], 0, 0).unwrap();
     let fourteen = sealed_as::<ENTRY_13>(14, id, &counted, &[counting], (1, 0));
+    let sixteen = sealed_as::<ENTRY_16>(16, id, &counted, &[counting], (1, 0));
     assert_eq!(
         (
             nine.len(),
@@ -109,7 +110,8 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
             twelve.len(),
             thirteen.len(),
             fourteen.len(),
-            fifteen.len()
+            fifteen.len(),
+            sixteen.len()
         ),
         (
             336 + 518,
@@ -118,7 +120,8 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
             354 + 573,
             354 + 611,
             354 + 611,
-            363 + 697
+            363 + 697,
+            363 + 725
         )
     );
     let sixth = Reader::default().accept(&fourteen, key).unwrap();
@@ -126,6 +129,11 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let seventh = Reader::default().accept(&fifteen, key).unwrap();
     assert_eq!((seventh.schema, seventh.host), (15, counted));
     assert_eq!(seventh.entries, vec![counting]);
+    let eighth = Reader::default().accept(&sixteen, key).unwrap();
+    assert_eq!((eighth.schema, eighth.host), (16, counted));
+    assert_eq!(eighth.entries, vec![counting]);
+    let whole = 6..fifteen.len() - TAG_LEN;
+    assert_eq!(sixteen[whole.clone()], fifteen[whole]);
     let behind = 48 + 274;
     assert_eq!(fifteen[6..behind], fourteen[6..behind]);
     assert_eq!(fifteen[behind..behind + 9], [0; 9]);
@@ -200,13 +208,13 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let part = &eleven[eleven.len() - TAG_LEN - 30..eleven.len() - TAG_LEN];
     assert_eq!(part, expected);
     assert_eq!(eleven[48 + 256..48 + 265], [1, 0, 0, 0, 0, 0, 0, 0, 7]);
-    for found in [8_u16, 16] {
+    for found in [8_u16, 17] {
         let mut other = eleven.clone();
         other[4..6].copy_from_slice(&found.to_be_bytes());
         let refused = Reader::default().accept(&other, key);
         assert_eq!(refused, Err(ReportError::Schema { found }));
     }
-    for found in [9_u16, 10, 12, 13, 14, 15] {
+    for found in [9_u16, 10, 12, 13, 14, 15, 16] {
         let mut other = eleven.clone();
         other[4..6].copy_from_slice(&found.to_be_bytes());
         let refused = Reader::default().accept(&other, key);
@@ -746,9 +754,9 @@ fn a_full_schema_12_report_is_max_len_bytes_inside_the_bound_and_accepts_to_its_
         48 + 265 + 9 + 128 * (548 + 9 + 9 + 5 + 1 + 1) + 32
     );
     assert_eq!(
-        (22 * 4_096 - bytes.len(), 22 * 4_096 - MAX_LEN),
-        (16_414, 533),
-        "REPORT-BOUNDED's 90,112 bytes"
+        (23 * 4_096 - bytes.len(), 23 * 4_096 - MAX_LEN),
+        (20_510, 1_045),
+        "REPORT-BOUNDED's 94,208 bytes"
     );
     let report = Reader::default().accept(&bytes, key).unwrap();
     assert_eq!((report.schema, &report.entries), (12, &entries));
@@ -1124,6 +1132,14 @@ pub(crate) fn fourteenth(entry: VolumeEntry) -> VolumeEntry {
         store_silent: None,
         exceeded: None,
         grown_bytes: None,
+        ..fifteenth(entry)
+    }
+}
+
+pub(crate) fn fifteenth(entry: VolumeEntry) -> VolumeEntry {
+    VolumeEntry {
+        unanswered: None,
+        get_refusals: GetRefusals::UNAVAILABLE,
         ..entry
     }
 }
@@ -1277,6 +1293,233 @@ fn an_entry_s_last_41_bytes_are_the_volume_s_four_exceeded_times_its_grown_capac
             );
         }
     }
+}
+
+#[test]
+fn a_schema_16_entry_carries_the_device_s_unanswered_commands_behind_the_697_bytes_of_schema_15() {
+    let plain = kept(Some(5), Some(3), Some(3));
+    let id = (host(1), &KEY, [9; 16]);
+    let fifteen = sealed_as::<ENTRY_15>(15, id, &state(), &[plain], (1, 0));
+    let read = |member: [u8; 4]| {
+        let bytes = behind_an_entry(&fifteen, 16, &[], &[&member[..], &[255; 24]].concat());
+        assert_eq!(bytes.len(), 363 + 725);
+        let report = Reader::default().accept(&bytes, key).unwrap();
+        assert_eq!((report.schema, report.entries.len()), (16, 1));
+        let again = sealed_as::<ENTRY_16>(16, id, &state(), &report.entries, (1, 0));
+        assert_eq!(again, bytes);
+        report.entries[0]
+    };
+    for (member, unanswered) in [
+        ([255; 4], None),
+        ([0; 4], Some(0)),
+        ([0, 0, 1, 2], Some(258)),
+        ([255, 255, 255, 254], Some(4_294_967_294)),
+    ] {
+        let stated = VolumeEntry {
+            unanswered,
+            ..plain
+        };
+        assert_eq!(read(member), stated, "{member:?}");
+        assert_eq!(
+            sealed_as::<ENTRY_15>(15, id, &state(), &[stated], (1, 0)),
+            fifteen
+        );
+        let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
+        assert_eq!(writer.seal(&state(), &[stated], 0, 0).unwrap(), fifteen);
+    }
+    let over = VolumeEntry {
+        unanswered: Some(u32::MAX),
+        ..plain
+    };
+    let bytes = over.encode_as::<ENTRY_16>().unwrap();
+    assert_eq!(bytes[697..701], [255, 255, 255, 254]);
+}
+
+#[test]
+fn a_schema_16_entry_s_last_24_bytes_are_the_refused_gets_by_six_causes_and_each_reads_zero_its_most_and_unknown()
+ {
+    let plain = kept(Some(5), Some(3), Some(3));
+    let id = (host(1), &KEY, [9; 16]);
+    let fifteen = sealed_as::<ENTRY_15>(15, id, &state(), &[plain], (1, 0));
+    let read = |counts: &[u8]| {
+        let bytes = behind_an_entry(&fifteen, 16, &[], &[&[255; 4], counts].concat());
+        let report = Reader::default().accept(&bytes, key).unwrap();
+        assert_eq!((report.schema, report.entries.len()), (16, 1));
+        let again = sealed_as::<ENTRY_16>(16, id, &state(), &report.entries, (1, 0));
+        assert_eq!(again, bytes);
+        report.entries[0]
+    };
+    let counted = VolumeEntry {
+        get_refusals: GetRefusals {
+            busy: Some(0x0101),
+            peer: Some(0x0102),
+            table: Some(0x0103),
+            reads: Some(0x0104),
+            deadline: Some(0x0105),
+            followers: Some(0x0106),
+        },
+        ..plain
+    };
+    let counts: Vec<u8> = (1..=6).flat_map(|at| [0, 0, 1, at]).collect();
+    assert_eq!(read(&counts), counted);
+    assert_eq!(read(&[255; 24]), plain);
+    for at in 0..6 {
+        for (bytes, value) in [([0; 4], 0), ([255, 255, 255, 254], 4_294_967_294)] {
+            let mut one = [255; 24];
+            one[4 * at..4 * at + 4].copy_from_slice(&bytes);
+            let mut expected = [None; 6];
+            expected[at] = Some(value);
+            let g = read(&one).get_refusals;
+            let stated = [g.busy, g.peer, g.table, g.reads, g.deadline, g.followers];
+            assert_eq!(stated, expected, "count {at}");
+        }
+    }
+    let over = VolumeEntry {
+        get_refusals: GetRefusals {
+            followers: Some(u32::MAX),
+            ..GetRefusals::UNAVAILABLE
+        },
+        ..plain
+    };
+    let bytes = over.encode_as::<ENTRY_16>().unwrap();
+    assert_eq!(bytes[721..], [255, 255, 255, 254]);
+    let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
+    assert_eq!(writer.seal(&state(), &[counted], 0, 0).unwrap(), fifteen);
+}
+
+fn beside(entries: &[VolumeEntry], seconds: &[(u8, u8, u8, VolumeEntry)]) -> Vec<u8> {
+    let id = (host(1), &KEY, [9; 16]);
+    let sealed = sealed_as::<ENTRY_16>(16, id, &state(), entries, (1, 0));
+    let mut body = sealed[..sealed.len() - TAG_LEN].to_vec();
+    body[47] = seconds.len() as u8;
+    for (entry, ranges, index, reading) in seconds {
+        body.extend([*entry, *ranges, *index]);
+        body.extend(&reading.encode_as::<ENTRY_16>().unwrap()[22..]);
+    }
+    let tag = sha256::tag(&ReportKey::derive(&KEY).0, DOMAIN, &body);
+    body.extend_from_slice(&tag);
+    body
+}
+
+fn on_volume(at: usize, shard: u32) -> VolumeEntry {
+    VolumeEntry {
+        shard: Shard::new(shard).unwrap(),
+        ..bare(&format!("vol-{at:04x}"), RecordedRole::Owner)
+    }
+}
+
+#[test]
+fn a_schema_16_report_states_each_second_owner_behind_its_entries_beside_the_volume_of_one() {
+    let entries = [on_volume(0, 1), on_volume(1, 2), on_volume(2, 3)];
+    let reading = |at: usize, shard: u32| VolumeEntry {
+        served: Some(u64::from(shard)),
+        unanswered: Some(0x0201),
+        get_refusals: GetRefusals {
+            followers: Some(9),
+            ..GetRefusals::UNAVAILABLE
+        },
+        ..on_volume(at, shard)
+    };
+    let elsewhere = |shard: u32| reading(9, shard);
+    for (seconds, places) in [
+        (vec![], vec![]),
+        (vec![(1, 2, 1, elsewhere(4))], vec![(1, 4)]),
+        (
+            vec![(0, 2, 1, elsewhere(5)), (2, 2, 1, elsewhere(4))],
+            vec![(0, 5), (2, 4)],
+        ),
+    ] {
+        let bytes = beside(&entries, &seconds);
+        assert_eq!(bytes.len(), 363 + 3 * 725 + seconds.len() * 706);
+        let report = Reader::default().accept(&bytes, key).unwrap();
+        assert_eq!((report.schema, &report.entries[..]), (16, &entries[..]));
+        let expected: Vec<SecondOwner> = (places.iter())
+            .map(|&(entry, shard)| SecondOwner {
+                entry,
+                ranges: 2,
+                index: 1,
+                reading: reading(entry.into(), shard),
+            })
+            .collect();
+        assert_eq!(report.second_owners, expected);
+    }
+}
+
+#[test]
+fn a_reader_refuses_by_name_a_second_owner_that_no_volume_of_two_owners_has() {
+    use SecondOwnerRefusal::{Entry, Index, Order, Ranges, Shard as Taken};
+    let entries = [on_volume(0, 1), on_volume(1, 2), on_volume(2, 3)];
+    let second = |entry: u8, shard: u32| (entry, 2, 1, on_volume(9, shard));
+    let named = |ranges: u8, index: u8| (0, ranges, index, on_volume(9, 4));
+    let read = |entries: &[VolumeEntry], seconds: &[_]| {
+        let accepted = Reader::default().accept(&beside(entries, seconds), key);
+        accepted.map(|report| report.second_owners.len())
+    };
+    assert_eq!(read(&entries, &[second(1, 4), second(2, 5)]), Ok(2));
+    for (seconds, refusal) in [
+        (vec![second(3, 4)], Entry),
+        (vec![second(255, 4)], Entry),
+        (vec![second(1, 4), second(1, 5)], Order),
+        (vec![second(1, 4), second(0, 5)], Order),
+        (vec![named(0, 1)], Ranges),
+        (vec![named(1, 1)], Ranges),
+        (vec![named(3, 1)], Ranges),
+        (vec![named(2, 0)], Index),
+        (vec![named(2, 2)], Index),
+        (vec![second(0, 1)], Taken),
+        (vec![second(0, 3)], Taken),
+        (vec![second(0, 4), second(1, 4)], Taken),
+    ] {
+        let refused = Err(ReportError::SecondOwner(refusal));
+        assert_eq!(read(&entries, &seconds), refused, "{seconds:?}");
+    }
+    assert_eq!(
+        read(&[], &[second(0, 4)]),
+        Err(ReportError::SecondOwner(Entry))
+    );
+    let mut labelled = beside(&entries, &[second(1, 4)]);
+    let role = labelled.len() - TAG_LEN - 706 + 3 + 4;
+    labelled[role] = 200;
+    labelled.truncate(labelled.len() - TAG_LEN);
+    let tag = sha256::tag(&ReportKey::derive(&KEY).0, DOMAIN, &labelled);
+    labelled.extend_from_slice(&tag);
+    let refused = Reader::default().accept(&labelled, key);
+    assert_eq!(refused, Err(ReportError::Flag), "a label of the reading");
+}
+
+#[test]
+fn entries_and_second_owners_are_at_most_128_together_and_an_earlier_schema_s_last_header_byte_is_0()
+ {
+    let entries: Vec<VolumeEntry> = (0..128).map(|at| on_volume(at, 1 + at as u32)).collect();
+    let seconds: Vec<_> = (0..65)
+        .map(|at| (at, 2, 1, on_volume(999, 200 + u32::from(at))))
+        .collect();
+    let read = |volumes: usize, second: usize| {
+        let bytes = beside(&entries[..volumes], &seconds[..second]);
+        let report = Reader::default().accept(&bytes, key);
+        let counts = report.map(|report| (report.entries.len(), report.second_owners.len()));
+        (bytes.len(), counts)
+    };
+    assert_eq!(read(128, 0), (93_163, Ok((128, 0))));
+    assert_eq!(read(127, 1), (93_144, Ok((127, 1))));
+    assert_eq!(read(64, 64), (91_947, Ok((64, 64))));
+    assert_eq!(read(128, 1).1, Err(ReportError::Length));
+    assert_eq!(read(64, 65).1, Err(ReportError::Length));
+    let id = (host(1), &KEY, [9; 16]);
+    let marked = |mut sealed: Vec<u8>, count: u8| {
+        sealed.truncate(sealed.len() - TAG_LEN);
+        assert_eq!(std::mem::replace(&mut sealed[47], count), 0);
+        let tag = sha256::tag(&ReportKey::derive(&KEY).0, DOMAIN, &sealed);
+        sealed.extend_from_slice(&tag);
+        Reader::default().accept(&sealed, key).map(drop)
+    };
+    let one = &entries[..1];
+    let fifteen = sealed_as::<ENTRY_15>(15, id, &state(), one, (1, 0));
+    assert_eq!(marked(fifteen, 1), Err(ReportError::Flag));
+    let nine = sealed_as::<ENTRY_9>(9, id, &state(), one, (1, 0));
+    assert_eq!(marked(nine, 1), Err(ReportError::Flag));
+    let sixteen = sealed_as::<ENTRY_16>(16, id, &state(), one, (1, 0));
+    assert_eq!(marked(sixteen, 1), Err(ReportError::Length));
 }
 
 const FORMER: &str = include_str!("../fixtures/report-schema-9-cases.json");

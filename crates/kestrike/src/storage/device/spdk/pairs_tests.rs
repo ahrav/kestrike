@@ -117,6 +117,15 @@ pub(super) fn of_kind(
     disk
 }
 
+/// One reaping pick into an output of `room`: its answer, the count of the entries its polls took, and the
+/// tokens it delivered.
+fn take(disk: &mut SpdkDisk<'_, Scripted>, room: usize) -> (usize, Vec<u64>) {
+    let mut out: Vec<Completion> = Vec::with_capacity(room);
+    let taken = disk.pick_arrived(&mut CompletionSink::new(&mut out, room));
+    let tokens = out.iter().map(|completion| completion.token.raw());
+    (taken, tokens.collect())
+}
+
 fn reached() -> Vec<(bool, u64)> {
     let sectors = (PAGE / 512) as u64;
     SCRIPT.with_borrow(|script| {
@@ -617,6 +626,78 @@ fn a_pick_with_room_for_one_polls_one_pair_and_the_next_pick_starts_at_the_other
     assert!(pick(&mut disk, 1).is_empty(), "nothing is left");
 }
 
+/// A ring behind a reaping pick polls each pair that holds an entry written since its last ordinary poll and
+/// counts those entries. Three writes go to the first pair and a read to the second, and an ordinary pick that
+/// takes nothing rings all four. Three more writes go to the first pair and wait for their doorbell. A reaping
+/// pick then takes two of the first pair's rung commands and rings nothing, so that pair holds four commands:
+/// one rung, three not. The ring polls the first pair alone and answers 3, the writes behind the ordinary pick.
+/// A reaping poll that counted every command it left on the pair as rung would make the ring answer 0 with no
+/// poll, and one that left the pair's count of rung entries alone would make it answer 1, the three less the
+/// two terminals the reaping pick took.
+#[test]
+fn a_ring_behind_a_reaping_pick_polls_the_pair_it_left_entries_unrung_on_and_counts_them() {
+    for kind in [DeviceKind::Nvme, DeviceKind::Ebs] {
+        let mut pages = vec![0u8; 8 * PAGE];
+        let case = format!("scripted:pairs-ring-behind-take-{kind}");
+        let disk = driver(&case, limits_of(8, 10, 2), 2, &mut pages);
+        let mut disk = of_kind(disk, kind);
+        for token in 0..3 {
+            assert_eq!(submit(&mut disk, Kind::Write, token, &mut pages), Ok(()));
+        }
+        assert_eq!(submit(&mut disk, Kind::Read, 3, &mut pages), Ok(()));
+        SCRIPT.with_borrow_mut(|script| script.finished.extend([0, 0]));
+        let mark = calls().len();
+        assert!(
+            pick(&mut disk, 8).is_empty(),
+            "{kind}: nothing has finished"
+        );
+        assert_eq!(
+            (placed(), polled_from(mark)),
+            (vec![0, 0, 0, 1], vec![0, 1]),
+            "{kind}: the ordinary pick rings the three writes of the first pair and the read of the second"
+        );
+        for token in 4..7 {
+            assert_eq!(submit(&mut disk, Kind::Write, token, &mut pages), Ok(()));
+        }
+        assert_eq!(
+            placed()[4..],
+            [0; 3],
+            "{kind}: three writes more wait unrung"
+        );
+        SCRIPT.with_borrow_mut(|script| script.finished.extend([0, 2]));
+        let mark = calls().len();
+        assert_eq!(
+            (take(&mut disk, 8), named_from(Call::Reap, mark)),
+            ((2, vec![0, 1]), vec![1, 0]),
+            "{kind}: the reaping pick takes the two oldest writes, which the ordinary pick rang"
+        );
+        assert!(
+            polled_from(mark).is_empty(),
+            "{kind}: it makes no ordinary poll"
+        );
+        SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
+        let mark = calls().len();
+        assert_eq!(
+            (disk.ring(), polled_from(mark)),
+            (3, vec![0]),
+            "{kind}: the ring polls the first pair once, for the three writes behind the ordinary pick"
+        );
+        let mark = calls().len();
+        assert_eq!(
+            (disk.ring(), calls().len()),
+            (0, mark),
+            "{kind}: a second ring makes no native call"
+        );
+        let mut left = pick(&mut disk, 8);
+        left.sort_unstable();
+        assert_eq!(
+            left,
+            [2, 3, 4, 5, 6],
+            "{kind}: each command is reported once"
+        );
+    }
+}
+
 #[test]
 fn a_failed_poll_of_the_second_pair_turns_the_driver_gone_behind_the_first_pair_s_delivery() {
     let mut pages = vec![0u8; 4 * PAGE];
@@ -714,50 +795,75 @@ fn a_failed_poll_of_the_pair_polled_first_leaves_the_other_pair_unpolled() {
     assert!(!disk.drained(), "a pair with a command out went unpolled");
 }
 
-/// If a poll runs another qpair's callback, the driver enters the lost state and retains both terminals.
+/// If a poll runs another qpair's callback, the driver enters the lost state and retains both terminals. The
+/// case runs over both picks, which expand one body: the ordinary pick, and the reaping pick, whose answer
+/// counts the one entry its poll took from the polled pair's queue and nothing for the other pair's callback.
 #[test]
 fn a_completion_inside_another_pair_s_poll_turns_the_driver_gone_and_delivers_nothing() {
-    let mut pages = vec![0u8; 4 * PAGE];
-    let mut disk = driver("scripted:pairs-crossed", limits_of(8, 10, 2), 2, &mut pages);
-    for token in 0..2 {
-        assert_eq!(submit(&mut disk, Kind::Read, token, &mut pages), Ok(()));
+    for reaping in [false, true] {
+        let mut pages = vec![0u8; 4 * PAGE];
+        let address = format!("scripted:pairs-crossed-{reaping}");
+        let mut disk = driver(&address, limits_of(8, 10, 2), 2, &mut pages);
+        // One pick of the kind under test: the reaping pick's answer, `None` for the ordinary pick, and the
+        // tokens delivered.
+        let picked = |disk: &mut SpdkDisk<'_, Scripted>| match reaping {
+            true => {
+                let (taken, tokens) = take(disk, 8);
+                (Some(taken), tokens)
+            }
+            false => (None, pick(disk, 8)),
+        };
+        let poll = if reaping { Call::Reap } else { Call::Poll };
+        for token in 0..2 {
+            assert_eq!(submit(&mut disk, Kind::Read, token, &mut pages), Ok(()));
+        }
+        assert_eq!(placed(), [0, 1]);
+        SCRIPT.with_borrow_mut(|script| script.finished.extend([0, 0]));
+        let mark = calls().len();
+        assert_eq!(
+            picked(&mut disk),
+            (reaping.then_some(0), vec![]),
+            "reaping {reaping}: the device finished neither"
+        );
+        assert_eq!(
+            named_from(poll, mark),
+            [0, 1],
+            "reaping {reaping}: the next pick starts at the second pair"
+        );
+        SCRIPT.with_borrow_mut(|script| {
+            script.queued.retain(|&submission| submission != 0);
+            script.replay.push_back((0, Some(0)));
+        });
+        let mark = calls().len();
+        assert_eq!(
+            picked(&mut disk),
+            (reaping.then_some(1), vec![]),
+            "reaping {reaping}: the second pair's poll ran the first pair's callback, so neither terminal is \
+             delivered"
+        );
+        assert_eq!(
+            named_from(poll, mark),
+            [1],
+            "reaping {reaping}: the first pair's command has ended, so its pair is not polled"
+        );
+        assert!(disk.lost(), "reaping {reaping}");
+        assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
+        assert!(!disk.drained(), "reaping {reaping}");
+        let mark = calls().len();
+        assert_eq!(
+            picked(&mut disk),
+            (reaping.then_some(0), vec![]),
+            "reaping {reaping}: the held terminals stay with the driver"
+        );
+        assert!(
+            named_from(poll, mark).is_empty(),
+            "reaping {reaping}: a gone driver polls no pair"
+        );
+        assert_eq!(
+            submit(&mut disk, Kind::Read, 2, &mut pages),
+            Err(RefusalReason::DeviceGone)
+        );
     }
-    assert_eq!(placed(), [0, 1]);
-    SCRIPT.with_borrow_mut(|script| script.finished.extend([0, 0]));
-    let mark = calls().len();
-    assert!(pick(&mut disk, 8).is_empty(), "the device finished neither");
-    assert_eq!(
-        polled_from(mark),
-        [0, 1],
-        "the next pick starts at the second pair"
-    );
-    SCRIPT.with_borrow_mut(|script| {
-        script.queued.retain(|&submission| submission != 0);
-        script.replay.push_back((0, Some(0)));
-    });
-    let mark = calls().len();
-    assert!(
-        pick(&mut disk, 8).is_empty(),
-        "the second pair's poll ran the first pair's callback, so neither terminal is delivered"
-    );
-    assert_eq!(
-        polled_from(mark),
-        [1],
-        "the first pair's command has ended, so its pair is not polled"
-    );
-    assert!(disk.lost());
-    assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
-    assert!(!disk.drained());
-    let mark = calls().len();
-    assert!(
-        pick(&mut disk, 8).is_empty(),
-        "the held terminals stay with the driver"
-    );
-    assert!(polled_from(mark).is_empty(), "a gone driver polls no pair");
-    assert_eq!(
-        submit(&mut disk, Kind::Read, 2, &mut pages),
-        Err(RefusalReason::DeviceGone)
-    );
 }
 
 #[test]
@@ -1482,4 +1588,113 @@ fn a_tenure_on_the_simulated_hdd_in_parts_of_65_536_bytes_reads_each_body_back_w
         parts += reads.iter().filter(|&&(_, len)| len > part / 2).count();
     }
     assert!(parts >= 24, "premise: the reads left in parts: {parts}");
+}
+
+#[test]
+fn a_hit_in_eight_parts_ends_as_one_in_four_at_every_fault_of_a_part_and_hands_out_no_byte_of_that_part()
+ {
+    use crate::storage::device::sim::{Fault, Omission};
+    use crate::storage::owner_fixture::storage_of_extents;
+    use crate::storage::publish_tests::{TRIES, budget, key};
+    use crate::storage::test_platform::TestPlatform;
+    use crate::storage::volume_fixture::{Device, OfKind, maintenance_len, pools_on};
+    use crate::storage::{AttachFacts, AttachShape, DeviceStatus, ReadEvent, ReadStatus};
+    use crate::storage::{RefusalReason, SubmitRefusal};
+    const BODY: usize = 241_011;
+    const HEADER: usize = 232;
+    let shape = AttachShape::expected(DeviceKind::Hdd, crate::storage::owner_fixture::CHUNK_LEN);
+    let buffer = shape.buffer_bytes;
+    let part = AttachShape::part_bytes(DeviceKind::Hdd).unwrap();
+    let fine = AttachShape::read_part_bytes(DeviceKind::Hdd).unwrap();
+    assert_eq!((part, fine), (65_536, 32_768));
+    let hit = |word: u32, place: usize, fault: Option<Fault>| {
+        let storage = storage_of_extents(shape);
+        let arena = pools_on(
+            TestPlatform::heap(4096),
+            (16, buffer),
+            (16, buffer),
+            maintenance_len(),
+        );
+        let hdd: fn(&mut AttachFacts) = |facts| facts.kind = DeviceKind::Hdd;
+        let kind = OfKind::hold(hdd);
+        let mut device = Device::shaped(&storage, &arena, shape);
+        drop(kind);
+        device.control.set_part(part);
+        device.control.set_fine((word, part));
+        let payload = crate::storage::writable_tests::bytes(BODY, 1);
+        let mut fill = crate::storage::writable_tests::reserve(&storage, &key(1), 0, BODY)
+            .expect("premise: the storage admits the object");
+        device.fill(&mut fill, &payload);
+        let lease = fill
+            .publish(&mut device.volume, u64::MAX, TRIES, &mut budget())
+            .expect("premise: the filled object publishes");
+        let mut ends = Vec::new();
+        for faulty in [true, false] {
+            if faulty && fault.is_none() {
+                let full = SubmitRefusal {
+                    reason: RefusalReason::QueueFull,
+                    code: None,
+                };
+                device.control.refuse_part(place as u32 - 1, full);
+            }
+            let op = (device.volume)
+                .read(lease.duplicate(), u64::MAX)
+                .expect("premise: the volume admits the read");
+            let (mut read, mut ended, mut out) = (Vec::new(), None, Vec::with_capacity(8));
+            let mut waits = fault.filter(|_| faulty);
+            for _ in 0..256 {
+                let _ = device.volume.poll_storage(0, &mut out);
+                if let Some(parts) = device.control.long_parts().first()
+                    && let Some(fault) = waits.take()
+                {
+                    assert_eq!(parts.len(), if word == fine { 8 } else { 4 });
+                    device.control.fault(parts[place - 1], fault);
+                }
+                device.control.tick(1);
+                for event in out.drain(..) {
+                    match event {
+                        ReadEvent::Chunk { chunk, .. } => {
+                            let _ = device.volume.grant_read(op);
+                            read.extend_from_slice(chunk.bytes());
+                        }
+                        ReadEvent::Done { status, .. } => ended = Some(status),
+                    }
+                }
+            }
+            assert!(waits.is_none(), "premise: the read left in parts");
+            assert!(payload.starts_with(&read), "{word}: {fault:?} at {place}");
+            ends.push((ended, read.len()));
+        }
+        assert_eq!(ends[1], (Some(ReadStatus::Complete), BODY), "read again");
+        ends[0]
+    };
+    let places = [(1, 0), (4, 86_016), (8, 208_896)];
+    let rows = (places
+        .map(|(place, start)| (fine, place, start))
+        .into_iter())
+    .chain([(part, 1, 0), (part, 4, 184_320)]);
+    for (word, place, start) in rows {
+        let row = format!("{word} bytes a part, part {place}");
+        let failed = Fault::Status(DeviceStatus::Kernel(-5));
+        let ended = hit(word, place, Some(failed));
+        assert_eq!(ended, (Some(ReadStatus::DeviceError), 0), "{row}");
+        let ended = hit(word, place, Some(Fault::Short { units: 1 }));
+        assert_eq!(ended, (Some(ReadStatus::Short), 0), "{row}");
+        let silent = Fault::Omit(Omission::Episode);
+        assert_eq!(hit(word, place, Some(silent)), (None, 0), "{row}");
+        let (ended, read) = hit(word, place, None);
+        let refused = match place {
+            1 => (Some(ReadStatus::Complete), BODY),
+            _ => (Some(ReadStatus::DeviceError), 0),
+        };
+        assert_eq!((ended, read), refused, "{row}: refused by the device");
+        let (ended, read) = hit(word, place, Some(Fault::CorruptSuccess));
+        let mismatch = match place {
+            1 => matches!(ended, Some(ReadStatus::HeaderMismatch(_))),
+            _ => matches!(ended, Some(ReadStatus::ChunkMismatch { .. })),
+        };
+        assert!(mismatch, "{row}: {ended:?}");
+        let ahead = usize::saturating_sub(start - start % 8_192, HEADER);
+        assert_eq!(read, ahead, "{row}: the bytes ahead of the bad part");
+    }
 }

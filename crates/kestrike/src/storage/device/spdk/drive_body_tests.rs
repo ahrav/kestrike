@@ -656,6 +656,14 @@ impl Quiet {
         self
     }
 
+    fn works(&self, asked: bool) -> bool {
+        let begun = self.begun();
+        let ends = self.ends.lock().unwrap();
+        let ended = |owner: usize| ends.iter().filter(|(by, _)| *by == owner).count() as u64;
+        let ends = |owner: usize| !(self.deaf && owner == 1) && ended(owner) < begun[owner];
+        begun.contains(&0) || (asked && [0, 1].into_iter().any(ends))
+    }
+
     fn begun(&self) -> [u64; 2] {
         [0, 1].map(|owner| self.began[owner].load(Ordering::Acquire))
     }
@@ -869,19 +877,21 @@ where
     H: crate::host::owners::Holding<Seat = Seat<Scripted>>,
 {
     let said = |line: String| quiet.said.lock().unwrap().push(line);
-    let starting = || quiet.begun().contains(&0);
-    looped_by(holder, turn, starting, |owners| {
-        crate::host::several::bodies(owners, quiet, GROUND, &said)
-            .expect("the initial time namespace is admitted")
-    })
+    looped_by(
+        holder,
+        turn,
+        |asked| quiet.works(asked),
+        |owners| {
+            crate::host::several::bodies(owners, quiet, GROUND, &said)
+                .expect("the initial time namespace is admitted")
+        },
+    )
 }
 
-/// A turn takes 1 us of the loop's clock while `starting` answers `true` and 100 ms otherwise, so the time that
-/// a thread takes to start on this host passes no bound of the loop.
 fn looped_by<H>(
     holder: H,
     mut turn: impl FnMut(&AtomicBool),
-    starting: impl Fn() -> bool,
+    works: impl Fn(bool) -> bool,
     run: impl FnOnce(crate::host::owners::Owners<'_, H>) -> crate::host::owners::Ran<H>,
 ) -> crate::host::owners::Ran<H>
 where
@@ -905,7 +915,8 @@ where
         tries: PUBLISH_TRIES,
     };
     let mut now_us = || {
-        clock.set(clock.get() + if starting() { 1 } else { 100_000 });
+        let asked = stop.load(Ordering::Acquire);
+        clock.set(clock.get() + if works(asked) { 1 } else { 100_000 });
         clock.get()
     };
     let mut park = || {
@@ -1073,11 +1084,11 @@ fn a_controller_s_loss_ends_every_owner_and_the_mark_is_handed_back_behind_a_pro
         let setup = crate::bind::authority_tests::Setup::new();
         let laid = setup.lock.lay_boot_mark(BOOT).unwrap();
         let (drive, registration) = leased_drive(&format!("several-loss-{proven}"));
-        if !proven {
-            SCRIPT.with_borrow_mut(|script| script.registers.extend([(1, 1); 4_000]));
-        }
         let (quiet, lost) = (Quiet::new(false, false), AtomicBool::new(false));
         let ran = looped(Losing(drive.marked(laid), &lost), &quiet, |_| {
+            if !proven {
+                SCRIPT.with_borrow_mut(|script| script.registers.push_back((1, 1)));
+            }
             lost.store(quiet.begun() == [1, 1], Ordering::Release);
         });
         let crate::host::owners::Ran { over, holder, held } = ran;
@@ -1265,7 +1276,8 @@ fn under_its_body_an_owner_whose_fill_failed_ends_the_drive_for_both_owners_and_
 #[derive(Default)]
 struct Heap {
     overdue: Option<usize>,
-    inside: std::sync::atomic::AtomicBool,
+    inside: AtomicBool,
+    turned: AtomicBool,
     asked: std::sync::Arc<crate::native::Asked>,
 }
 
@@ -1315,7 +1327,9 @@ impl crate::host::several::Frames for Heap {
             return Ok(registration_tests::watchdog());
         }
         self.inside.store(true, Ordering::Release);
-        std::thread::sleep(Duration::from_millis(50));
+        while !self.turned.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
         let asked: std::sync::Arc<dyn crate::native::Supervisor> = self.asked.clone();
         let overdue = Watchdog::arm(Duration::ZERO, asked);
         overdue.map_err(|error| error.to_string())
@@ -1382,6 +1396,7 @@ struct Waits {
     silent: Option<Silent>,
     clock: AtomicU64,
     gave: AtomicU64,
+    given: AtomicBool,
     asks: bool,
     quits: Option<usize>,
     carried: std::sync::Mutex<Vec<(usize, Option<usize>)>>,
@@ -1417,7 +1432,10 @@ impl Waits {
         let key = Key::decode((1 << 32) | 1).unwrap();
         let record = LocalRecord::fresh(binding, key, || Some([7; 16])).unwrap();
         let now_us = || self.clock.load(Ordering::Acquire);
-        let pause = || std::thread::sleep(Duration::from_micros(200));
+        let pause = || {
+            self.given.store(true, Ordering::Release);
+            std::thread::sleep(Duration::from_micros(200));
+        };
         let leased =
             crate::storage::device::Leased::new(frame.seat, frame.lock, frame.registration);
         let lending = Lending::new(leased, (frame.owner, frame.serial), &now_us, &pause);
@@ -1436,6 +1454,7 @@ impl Waits {
         let (proof, stuck) = match how {
             Silent::Drops => {
                 drop(disk);
+                self.given.store(true, Ordering::Release);
                 let cause = Some("its last close: Draining { outstanding: 1 }".to_owned());
                 let place = Place::Volume;
                 (None, vec![Stuck { place, cause }])
@@ -1686,15 +1705,25 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
     let stopped = || [0, 1].map(|owner| owner_body::Owner::port_stopped(&ranged, owner));
     let (up, under, passed) = (Cell::new(false), Cell::new(false), Cell::new(0));
     let behind = [Cell::new(None::<u64>), Cell::new(None)];
+    let works = || {
+        let gives = ground.silent.is_some() && !serves.given.load(Ordering::Acquire);
+        gives || begun().contains(&0)
+    };
     let ran = looped_by(
         crate::host::several::guarded(drive, ranged.serial(), &said),
         |stop| {
             let inside = frames.inside.load(Ordering::Acquire);
             let held = ground.overdue.is_some() && ranged.serial().holder() == ground.overdue;
             under.set(under.get() || (inside && held));
+            frames.turned.store(inside, Ordering::Release);
             let serving = begun().iter().all(|began| *began > 0);
+            let step = match (works(), behind[0].get()) {
+                (true, _) => 1,
+                (false, None) => 100_000,
+                (false, Some(_)) => 0,
+            };
             let now = match serving {
-                true => serves.clock.fetch_add(100_000, Ordering::AcqRel),
+                true => step + serves.clock.fetch_add(step, Ordering::AcqRel),
                 false => 0,
             };
             let gave = serves.gave.load(Ordering::Acquire);
@@ -1725,7 +1754,7 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
             let asks = serving && (again || !ground.again) && ground.silent.is_none();
             stop.store(asks, Ordering::Release);
         },
-        || begun().contains(&0),
+        |_| works(),
         |owners| {
             let ran = several.run(&admitted, owners, &ranged, &said);
             ran.unwrap_or_else(|unstarted| panic!("the counts agree: {unstarted:?}"))
@@ -2261,11 +2290,15 @@ fn a_contained_panic_of_an_owner_whose_port_is_not_known_stopped_reads_a_lost_po
         }
     };
     let turn = |stop: &AtomicBool| stop.store(lines() > 0, Ordering::Release);
-    let starting = || quiet.begun().contains(&0);
-    let ran = looped_by(drive, turn, starting, |owners| {
-        crate::host::several::bodies(owners, &quiet, GROUND, &said)
-            .expect("the initial time namespace is admitted")
-    });
+    let ran = looped_by(
+        drive,
+        turn,
+        |asked| quiet.works(asked),
+        |owners| {
+            crate::host::several::bodies(owners, &quiet, GROUND, &said)
+                .expect("the initial time namespace is admitted")
+        },
+    );
     assert_eq!(ran.held, [1]);
     assert_eq!(
         *quiet.said.lock().unwrap(),
@@ -2284,16 +2317,13 @@ fn an_owner_whose_thread_does_not_end_is_named_four_drain_bounds_behind_the_stop
 
     let (drive, _registration) = leased_drive("several-deaf");
     let quiet = Quiet::new(false, false).deaf();
-    let (mut turns, mut asked) = (0_u32, None);
+    let mut since = 0_u32;
     let ran = looped(drive, &quiet, |stop| {
-        turns += 1;
-        if quiet.begun() == [1, 1] && asked.is_none() {
-            asked = Some(turns);
-            stop.store(true, Ordering::Release);
-        }
-        let Some(since) = asked.map(|asked| turns - asked) else {
+        stop.store(quiet.begun() == [1, 1], Ordering::Release);
+        if quiet.ends.lock().unwrap().is_empty() {
             return;
-        };
+        }
+        since += 1;
         let said = quiet.said.lock().unwrap().clone();
         match since {
             1_100 => assert_eq!(
@@ -2336,8 +2366,8 @@ fn a_first_start_that_maps_no_arena_is_named_120_s_behind_its_turn_and_its_neigh
         quiet.released.store(turns > 1_201, Ordering::Release);
         stop.store(quiet.begun() == [1, 1], Ordering::Release);
     };
-    let starting = || counts.get().1 > 0 && quiet.begun() != [1, 1];
-    let ran = looped_by(Counted(drive, &counts), turn, starting, |owners| {
+    let works = |asked| counts.get().1 > 0 && quiet.works(asked);
+    let ran = looped_by(Counted(drive, &counts), turn, works, |owners| {
         crate::host::several::bodies(owners, &quiet, GROUND, &said)
             .expect("the initial time namespace is admitted")
     });

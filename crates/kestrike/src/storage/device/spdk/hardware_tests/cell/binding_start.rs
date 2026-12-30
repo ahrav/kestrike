@@ -330,6 +330,22 @@ pub(crate) fn watermarks(
     }
 }
 
+/// The limits of a suffix log that a case opens: the four values given, which are the members the start commit's limits hold, with `flush_ns` in that type's `u64`.
+#[cfg(test)]
+pub(crate) fn suffix_limits(
+    flush_ns: u32,
+    queue_blocks: usize,
+    oldest_ns: u64,
+    uncertified: u64,
+) -> crate::storage::recovery::suffix::SuffixLimits {
+    crate::storage::recovery::suffix::SuffixLimits {
+        flush_ns: u64::from(flush_ns),
+        queue_blocks,
+        oldest_ns,
+        uncertified,
+    }
+}
+
 pub(crate) fn checkpoint_run<P: crate::storage::Platform, D: crate::storage::Disk>(
     volume: &crate::storage::Volume<'_, '_, P, D>,
 ) -> u32 {
@@ -362,6 +378,23 @@ macro_rules! forward_single_reach {
     () => {};
 }
 pub(crate) use forward_single_reach;
+
+/// `Capped`'s `Disk` impl in `cell/cap.rs` invokes `forward_write_list!`.
+macro_rules! forward_write_list {
+    () => {};
+}
+pub(crate) use forward_write_list;
+
+/// `Dry`'s `Disk` impl in `cell/shape.rs` invokes `dry_ring!`.
+macro_rules! dry_ring {
+    () => {};
+}
+pub(crate) use dry_ring;
+
+macro_rules! forward_reaping_pick {
+    () => {};
+}
+pub(crate) use forward_reaping_pick;
 
 #[cfg(test)]
 macro_rules! refusal_cases {
@@ -2780,3 +2813,224 @@ pub(crate) fn shard_held(lock: &bind::OwnerLock) -> Result<super::replace::Held,
 #[cfg(test)]
 pub(crate) const PARKS: &str =
     "storage::device::spdk::hardware_tests::cell::binding::kinds::gated_owner";
+
+/// The config the bind step is asked at a table of `depth`, the one [`asked_of`] gives for no pairs: the start commit's config holds a queue depth and two timeouts alone, so the start form reads no record through the lock.
+pub(crate) fn asked(depth: u16, _lock: &OwnerLock) -> SpdkConfig {
+    super::device::asked_of(depth, None)
+}
+
+/// The queue grant as the start form names it, for the `part` that `cell/device.rs` reads off a grant. The start commit's identify data states no grant, so [`queue_granted`] makes no value of it.
+#[derive(Clone, Copy)]
+pub(crate) struct Ungranted {
+    pub(crate) part: u32,
+}
+
+/// No grant, for all facts: the start commit's attach facts state no kind and its identify data no queue grant.
+pub(crate) fn queue_granted(_facts: Option<&AttachFacts>) -> Option<(u32, Ungranted)> {
+    None
+}
+
+/// Writes the member `queue` of `io` as null and answers `false`: the start commit states no grant, so no attach falls short of one.
+pub(crate) fn queue_noted(
+    mut io: serde_json::Value,
+    _granted: Option<(u32, Ungranted)>,
+) -> (serde_json::Value, bool) {
+    io["queue"] = serde_json::Value::Null;
+    (io, false)
+}
+
+/// Locks nothing and says nothing: the start commit's platform holds no lock of the program's pages.
+pub(crate) fn lock_program(_arena: &crate::storage::BufferArena<TestPlatform>) {}
+
+/// [`OwnerLock::acquire`] on `held`, under the retry of [`once_free`].
+#[cfg(test)]
+pub(super) fn acquired_once_free(held: &Path) -> io::Result<OwnerLock> {
+    once_free(|| OwnerLock::acquire(held))
+}
+
+/// The lifecycle lock of `dir`, under the retry of [`once_free`].
+#[cfg(test)]
+pub(super) fn lifecycle_once_free(dir: &Path) -> io::Result<File> {
+    once_free(|| super::commands::lifecycle(dir))
+}
+
+/// `once_free` calls `ask` at least once and returns its answer, unless that answer is `WouldBlock` and less than ten seconds have passed since the first call: it then sleeps 1 ms and asks again. The bound waits out a child process that another case of this test process started and that keeps its inherited copy of a released lock's descriptor until its `exec`.
+#[cfg(test)]
+fn once_free<T>(mut ask: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let first = Instant::now();
+    loop {
+        let answer = ask();
+        let busy = (answer.as_ref()).is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock);
+        if !busy || first.elapsed() >= Duration::from_secs(10) {
+            return answer;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The start form's own read of the two roads by which a kernel moves a huge page by itself, since the start commit's crate reads neither: the words by which a start refuses `host`, which open `registration: Frames:` and name each road the read does not show closed. It leaves the roads unread only where the posture rules out a physical address for a device: under a guest IOMMU that reads present, or with VFIO's no-IOMMU mode read as off. Under every other reading, one that did not read among them, it reads both: the start commit's registration reads the posture again and holds no such check, so a reading that failed here and reads there would hand a device a page's physical address with no road read. A contiguous memory area is closed where `CmaTotal` of `meminfo` reads 0, or where the text holds no line of the areas and one `Hugepagesize` line; either field is a count of kibibytes whose bytes fit a `u64`. Soft offlining is closed where `vm.enable_soft_offline` reads 0, or where the kernel has neither that switch nor `vm.memory_failure_recovery`. A file or a value of the roads that does not read shows no closed road. Each file is read through the cell's checked reader, `shown_or_absent` of `cell/measure.rs`: the entry is pinned with no link followed and nothing opened for data, its type is read on the pin, and a regular file alone is read, with no wait, where it stands on the mount of its root. `sys/vm` is held as a directory of that mount ahead of the lookup of its two entries, so only a name missing from the held directory is the kernel's own absence. A road opened behind the read is not seen. It reads nothing where `early`, the caller's allowance of a start with no IOMMU, is clear: the start commit's registration refuses a posture it does not admit at its own mode step.
+pub(crate) fn posture_refused(host: &Host, early: bool) -> Option<String> {
+    if !early {
+        return None;
+    }
+    let (guest, mode) = (host.0.guest_iommu(), vfio_no_iommu(&host.0.sys));
+    if guest == Some(true) || mode == Some(false) {
+        return None;
+    }
+    let roads = [contiguous_road(&host.0.proc), offline_road(&host.0.proc)];
+    let roads: Vec<String> = roads.into_iter().flatten().collect();
+    let opening = "registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a device addresses";
+    (!roads.is_empty()).then(|| format!("{opening}: {}", roads.join("; and ")))
+}
+
+/// The most bytes a read of the roads takes of one file.
+const FRAME_BYTES: usize = 1 << 16;
+
+/// The directory that `names` lead to below `root`, held by its descriptor. `root` and then each name are opened as directories with no link followed, each name through the descriptor of the directory ahead of it, and each must stand on the mount of `root` (`held_directory` of `cell/measure.rs`). `Ok(None)` where a name is absent from the directory held ahead of it, which is the kernel's own absence. A link at a name, an entry of another type and a directory of another mount are errors.
+fn frame_directory(root: &Path, own: libc::c_long, names: &[&str]) -> io::Result<Option<File>> {
+    let mut held = super::measure::held_directory(root, own, root)?;
+    for name in names {
+        let named = super::commands::within(&held).join(name);
+        held = match super::measure::held_directory(root, own, &named) {
+            Ok(next) => next,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+    }
+    Ok(Some(held))
+}
+
+/// VFIO's no-IOMMU mode as its module parameter under `sys` reads: on for a first byte `Y` and off for another byte. Each directory of the parameter's path is held on the mount of `sys` ahead of the next lookup, so a name that is absent there, a directory's or the parameter's, is the kernel's own absence and reads as the mode off, as the pinned DPDK reads an absent parameter. No reading where a directory of the path or the parameter is refused by the reader, a link or a cover at one of them among those, or where the parameter gives no byte.
+fn vfio_no_iommu(sys: &Path) -> Option<bool> {
+    let own = libc::SYSFS_MAGIC;
+    let parameters = match frame_directory(sys, own, &["module", "vfio", "parameters"]) {
+        Ok(Some(parameters)) => parameters,
+        Ok(None) => return Some(false),
+        Err(_) => return None,
+    };
+    let parameter = super::commands::within(&parameters).join("enable_unsafe_noiommu_mode");
+    match super::measure::shown_or_absent(sys, own, &parameter, FRAME_BYTES) {
+        Ok(Some(text)) => text.first().map(|&first| first == b'Y'),
+        Ok(None) => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// The text of the regular file at `path` under `root`, read through the cell's checked reader: `Ok(None)` where no entry stands at the path's last name, and an error for a text above [`FRAME_BYTES`] bytes or outside UTF-8 and for each entry the reader refuses.
+fn frame_text(root: &Path, own: libc::c_long, path: &Path) -> io::Result<Option<String>> {
+    let Some(bytes) = super::measure::shown_or_absent(root, own, path, FRAME_BYTES)? else {
+        return Ok(None);
+    };
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok(Some(text)),
+        Err(_) => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
+/// The road of a contiguous memory area as the text of `meminfo` under `proc` shows it, in the refusal's words: `None` where it reads closed.
+fn contiguous_road(proc: &Path) -> Option<String> {
+    let unread = "CmaTotal of /proc/meminfo gives no reading, and a start needs it at 0";
+    let meminfo = frame_text(proc, libc::PROC_SUPER_MAGIC, &proc.join("meminfo"));
+    let Ok(Some(text)) = meminfo else {
+        return Some(unread.to_owned());
+    };
+    // A field is one line of its name, a colon, spaces, decimal digits and ` kB`: a count of kibibytes whose bytes fit a `u64`.
+    let kibibytes = |name: &str| {
+        let mut values =
+            (text.lines()).filter_map(|line| line.strip_prefix(name)?.strip_prefix(':'));
+        let (value, None) = (values.next()?, values.next()) else {
+            return None;
+        };
+        let count = value.strip_suffix(" kB")?.trim_start_matches(' ');
+        let digits = !count.is_empty() && count.bytes().all(|digit| digit.is_ascii_digit());
+        let fits = |count: &u64| digits && count.checked_mul(1024).is_some();
+        count.parse::<u64>().ok().filter(fits)
+    };
+    let total = match text.lines().any(|line| line.starts_with("Cma")) {
+        true => kibibytes("CmaTotal"),
+        false => kibibytes("Hugepagesize").map(|_| 0),
+    };
+    match total {
+        Some(0) => None,
+        Some(total) => Some(format!(
+            "CmaTotal: {total} kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the host"
+        )),
+        None => Some(unread.to_owned()),
+    }
+}
+
+/// The road of soft offlining as the two entries of `sys/vm` under `proc` show it, in the refusal's words: `None` where it reads closed. `vm` is held ahead of both lookups. The entry of the handling is judged by its metadata alone, with no open: a regular file on the device of the held `vm` is the handling present, no entry at its name is the handling absent, and anything else is no reading.
+fn offline_road(proc: &Path) -> Option<String> {
+    let unread = "vm.enable_soft_offline gives no reading, and a start needs it at 0";
+    let own = libc::PROC_SUPER_MAGIC;
+    let Ok(Some(held)) = frame_directory(proc, own, &["sys", "vm"]) else {
+        return Some(unread.to_owned());
+    };
+    let vm = super::commands::within(&held);
+    match frame_text(proc, own, &vm.join("enable_soft_offline")) {
+        Ok(Some(text)) => match text.strip_suffix('\n').unwrap_or(&text) {
+            "0" => None,
+            "1" => Some("vm.enable_soft_offline = 1: set vm.enable_soft_offline=0".to_owned()),
+            _ => Some(unread.to_owned()),
+        },
+        Ok(None) => {
+            let handling = fs::symlink_metadata(vm.join("memory_failure_recovery"));
+            match (handling, held.metadata()) {
+                (Err(error), _) if error.kind() == io::ErrorKind::NotFound => None,
+                (Ok(entry), Ok(holder)) if entry.is_file() && entry.dev() == holder.dev() => Some(
+                    "a kernel that offlines pages softly and has no vm.enable_soft_offline: boot a kernel that has it and set vm.enable_soft_offline=0"
+                        .to_owned(),
+                ),
+                _ => Some(unread.to_owned()),
+            }
+        }
+        Err(_) => Some(unread.to_owned()),
+    }
+}
+
+/// The config a bind step is asked at a table of `depth`: the queue depth that `queue_depth` of `cell/device.rs` gives and no word of `_pairs`, since the start commit's config holds a queue depth and two timeouts alone.
+pub(crate) fn asked_of(depth: u16, _pairs: Option<u32>) -> SpdkConfig {
+    SpdkConfig {
+        queue_depth: super::device::queue_depth(depth),
+        ..super::super::CONFIG
+    }
+}
+
+/// No run, for every volume: the start commit's volume joins no writes into runs, so none waits for a flush.
+#[inline]
+pub(crate) fn waiting_runs<D: crate::storage::Disk>(
+    _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> u32 {
+    0
+}
+
+/// Nothing: the start commit's `VolumeConfig` holds neither switch. Both act on joined writes alone, and the start form's plan refuses every join: the start commit's volume places a record at the best fit of its free-run index and holds no run.
+pub(crate) fn fitted(
+    _volume: &mut crate::storage::VolumeConfig,
+    _best_fit: bool,
+    _hold_full: bool,
+) {
+}
+
+/// Nothing: the start commit's `VolumeConfig` holds no `payload_parts`. The start form's plan selects no shape and its `parts` answers 1 for every kind, so the one value that could reach this call is the one part the start commit's volume lays its payload in.
+pub(crate) fn parted(_volume: &mut crate::storage::VolumeConfig, _parts: u32) {}
+
+/// Neither switch, for every kind: the start commit holds no attach shape, so no row states one.
+pub(crate) fn fit(_kind: &str) -> (bool, bool) {
+    (false, false)
+}
+
+/// `none` as given, for every kind: the start commit holds no attach shape, so no row states the bytes of a kept tail. It holds no type of those bytes either, so the function takes and returns any type.
+pub(crate) fn kept_bytes<T>(_kind: &str, none: T) -> T {
+    none
+}
+
+/// `validated` as given: the start commit holds no host plan and its volume keeps no tails.
+pub(crate) fn kept(
+    _config: crate::storage::StorageConfig,
+    validated: crate::storage::ValidatedConfig,
+    _index: &crate::index::ValidatedIndex,
+    _total: usize,
+) -> crate::storage::ValidatedConfig {
+    validated
+}
