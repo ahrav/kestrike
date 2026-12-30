@@ -517,7 +517,9 @@ fn ended_preempt() -> ReservationCommand {
 /// A status that deposes the owner ends the stream in the pick that brings it, also on a command of the cache: here on
 /// one that ends beside a write of the disk, whose extent then takes no refill, and an ask that comes behind it begins
 /// no other stream. The terminal of the cache's Preempt of an ended key is no verdict. The driver's loss ends the
-/// stream as a deposition does. A deposing terminal of the disk's own write stands in
+/// stream as a deposition does, and the record states that end with the four writes still out: a disk that stated the
+/// end behind a deposition alone would leave the record of a running stream over a lost driver. A deposing terminal
+/// of the disk's own write stands in
 /// [`the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes`].
 #[test]
 fn no_write_of_the_stream_follows_a_status_that_deposes_or_the_driver_s_loss() {
@@ -586,16 +588,21 @@ fn no_write_of_the_stream_follows_a_status_that_deposes_or_the_driver_s_loss() {
     control.set_gone();
     asks(&setup.state, 2);
     turned(&mut disk, 8);
+    // The device keeps what it accepted ahead of its loss and ends none of it here.
+    let record = standing(&setup).unwrap();
+    let ended = json!({"submitted": 4, "terminals": [], "outstanding": 4});
     assert_eq!(
-        (written(), standing(&setup).unwrap()["ask"].clone()),
-        (4, json!(1))
+        (written(), &record["ask"], &record["ended"]),
+        (4, &json!(1), &ended)
     );
     drop(disk.returned());
 }
 
 /// The first request for the driver's stop ends the stream, whatever the driver answers it: an ask that comes behind
 /// gets no answer of a running stream while the four writes are out, and no extent is written again as its write ends.
-/// A disk that waited for a proven stop would go on behind a request that stays unproven.
+/// A disk that waited for a proven stop would go on behind a request that stays unproven. The record states the end at
+/// the request, with the four writes out: a disk that stated the end behind a deposition alone would leave the record
+/// of a running stream while the driver stops.
 #[test]
 fn the_first_request_for_the_driver_s_stop_ends_the_stream_whatever_its_answer() {
     for answer in [
@@ -618,8 +625,15 @@ fn the_first_request_for_the_driver_s_stop_ends_the_stream_whatever_its_answer()
         inner.ends(inner.own(0)[0], LANDED);
         turned(&mut disk, 8);
         assert_eq!(inner.own(EXTENTS), [], "{answer:?}");
-        let asked = standing(&setup).unwrap()["ask"].clone();
-        assert_eq!(asked, json!(1), "{answer:?}");
+        // The record on file is the one stated at the request. The terminal that came since is counted for the
+        // closing record.
+        let record = standing(&setup).unwrap();
+        let ended = json!({"submitted": 4, "terminals": [], "outstanding": 4});
+        assert_eq!(
+            (&record["ask"], &record["ended"]),
+            (&json!(1), &ended),
+            "{answer:?}"
+        );
     }
 }
 
@@ -1549,6 +1563,8 @@ fn a_record_whose_directory_sync_failed_is_the_disk_s_last() {
 /// publishes nothing behind the failure: where its first record failed, the name stays empty once the entry that
 /// stood there is gone, and a disk that went on would leave its closing record there. The entry that failed the
 /// closing record stays. Nothing reaches the worker behind the record that failed, a look as little as a record.
+/// The failure ends the stream as well: the device takes no write of the disk behind it. A disk that read the
+/// failure for the tenure's end alone would go on writing its extents under a record that it could not confirm.
 #[test]
 fn a_tenure_whose_disk_confirms_no_record_ends_with_that_cause() {
     for first in [true, false] {
@@ -1558,11 +1574,25 @@ fn a_tenure_whose_disk_confirms_no_record_ends_with_that_cause() {
         let (dir, exercise) = (cycle.dir(), &cycle.exercise);
         let record = dir.join("cell-pending.1");
         let reached = noting();
-        let failed = &*Box::leak(Box::new(AtomicBool::new(false)));
-        let device: Device = Box::new(|_| {
-            let unconfirmed = TURNS
+        // The services of the device that came behind the one that first saw the failure, and the writes of the disk
+        // that the device took since that one. A write is pending at the service ahead of the tick that executes it.
+        let (behind, written) = (
+            &*Box::leak(Box::new(AtomicU64::new(0))),
+            &*Box::leak(Box::new(AtomicU64::new(0))),
+        );
+        let (mut failed, mut newest) = (false, None::<u64>);
+        let device: Device = Box::new(move |control| {
+            let seen = failed;
+            failed |= TURNS
                 .with_borrow(|desk| desk.as_ref().is_some_and(|desk| desk.borrow().unconfirmed));
-            failed.fetch_or(unconfirmed, Ordering::AcqRel);
+            let taken = control.held().into_iter().filter(|held| own(held.token));
+            let ordinals = taken.map(|held| held.ordinal);
+            let fresh: Vec<u64> = ordinals.filter(|ordinal| Some(*ordinal) > newest).collect();
+            newest = newest.max(fresh.iter().copied().max());
+            if seen {
+                behind.fetch_add(1, Ordering::AcqRel);
+                written.fetch_add(fresh.len() as u64, Ordering::AcqRel);
+            }
         });
         let commands = |_: &AtomicBool| {
             assert_eq!(fill(exercise, &OWN), (0, String::new()));
@@ -1571,7 +1601,9 @@ fn a_tenure_whose_disk_confirms_no_record_ends_with_that_cause() {
                 let (open, _) = opening(dir, 1, &exercise.base).unwrap().unwrap();
                 asks_as(dir, 1, open.session.unwrap());
                 let begun = std::time::Instant::now();
-                while !failed.load(Ordering::Acquire) && begun.elapsed() < Duration::from_secs(20) {
+                while behind.load(Ordering::Acquire) <= 100
+                    && begun.elapsed() < Duration::from_secs(20)
+                {
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 std::fs::remove_dir(&record).unwrap();
@@ -1599,6 +1631,18 @@ fn a_tenure_whose_disk_confirms_no_record_ends_with_that_cause() {
             "{first}: {tenured:?}"
         );
         assert_eq!(record.exists(), !first, "{first}");
+        let (behind, written) = (
+            behind.load(Ordering::Acquire),
+            written.load(Ordering::Acquire),
+        );
+        assert!(
+            !first || behind > 100,
+            "{behind} services of the device behind the failure"
+        );
+        assert_eq!(
+            written, 0,
+            "{first}: writes of the disk that the device took behind the failure"
+        );
         let reached = reached.lock().unwrap();
         let records = reached.iter().filter(|piece| **piece == RECORD).count();
         let last = reached.last().copied();

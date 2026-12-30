@@ -15,8 +15,9 @@
 //! - OWN-RANGE: each command of the disk covers one named extent whole. The extents are the units directly below the cap
 //!   of the driver the disk stands on, which refuses a range that ends past it.
 //! - ONE-STREAM: the first status that deposes the owner, on a command of the disk or of the cache, ends the stream for
-//!   the rest of the tenure, and so does the driver's loss, a pick of the driver that unwinds, or the first request for
-//!   its stop, whatever the driver answers it. No later ask begins another.
+//!   the rest of the tenure, and so does the driver's loss, a pick of the driver that unwinds, the first request for
+//!   its stop, whatever the driver answers it, or a record of the disk that its worker could not confirm, from the
+//!   owner's turn that takes the worker's answer. No later ask begins another.
 //! - COUNTED: a stream that ended still counts each terminal of its writes, once, until the last one or the driver's
 //!   hand-back. A write that its record states as outstanding had no terminal that the disk counted. It may have
 //!   landed: neither an unwound pick nor a stop is a terminal.
@@ -166,9 +167,10 @@ impl<'a, D: Disk> Recorder<'a, D> {
         }
     }
 
-    /// `ceased` is whether the tenure takes no further write of a stream (ONE-STREAM).
+    /// `ceased` is whether the tenure takes no further write of a stream (ONE-STREAM). It reads the desk, which no
+    /// caller holds borrowed across the call.
     fn ceased(&self) -> bool {
-        self.deposed || self.halted || self.disk.lost()
+        self.deposed || self.halted || self.desk.borrow().unconfirmed || self.disk.lost()
     }
 
     /// `picked` makes each pick of the driver that the disk makes, for as many completions as `sink` still holds, and
@@ -427,11 +429,12 @@ impl<'a, D: Disk> Recorder<'a, D> {
     /// `returned` gives the driver up for the rig's stop, behind the tenure's last pick and last turn. It has the
     /// worker publish the stream's end, submits nothing more, takes the terminals of the disk's own commands that come
     /// inside the armed patience, and has the worker publish the closing record. It waits for the worker's answer to each
-    /// record it handed over, a wait that their count bounds and no clock. A write that the disk's last turn submitted can
-    /// still wait in the driver: the first pick here then rings its doorbell, so it reaches the device behind the
-    /// tenure's last turn. The cache's table released the driver idle or stopped, so no completion it picks here is one
-    /// the cache waits for. A pick of the driver that unwinds here is the last: its payload comes back beside the driver,
-    /// which the rig still has to stop. A stream that ended ahead of the hand-back states here what it counted since.
+    /// record it hands over and to the one look that can be out, a wait that their count bounds and no clock. A write
+    /// that the disk's last turn submitted can still wait in the driver: the first pick here then rings its doorbell, so
+    /// it reaches the device behind the tenure's last turn. The cache's table released the driver idle or stopped, so no
+    /// completion it picks here is one the cache waits for. A pick of the driver that unwinds here is the last: its
+    /// payload comes back beside the driver, which the rig still has to stop. A stream that ended ahead of the hand-back
+    /// states here what it counted since.
     pub(super) fn returned(mut self) -> (D, thread::Result<()>) {
         self.ceasing();
         self.desk.borrow_mut().settled();

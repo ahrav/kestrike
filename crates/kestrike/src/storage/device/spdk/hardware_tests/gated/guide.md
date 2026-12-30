@@ -406,7 +406,8 @@ thread of the armed tenure does both for it. The owner's turn hands the worker o
 or a record to publish, and takes the answer at a later turn. So the disk's own file work holds up no pick and no
 Report, however slow the state directory is, and delays an ask's answer. The hook of the instant still reads and
 writes its own records there on the owner's thread, inside the turn. Two looks start at least 10 ms apart. At the
-hand-back of the driver the owner waits for the worker's answer to each record it handed over. The disk takes
+hand-back of the driver the owner waits for the worker's answer to each record it hands over and to the one look
+that can be out: their count bounds the wait, and no clock does. The disk takes
 an ask of the session that the start's accepted open record states, and of no other.
 
 `pending` runs behind the fill, on the host of the former, with the fill's `KESTRIKE_CELL_KEYS`. It waits until the
@@ -417,7 +418,8 @@ write submitted for each named extent, and prints `PENDING <record>` once four w
 together, behind a pick that offered them to the device. It exits 1 with
 no line where the journal or the record does not come inside `KESTRIKE_CELL_LIMIT_S`, which bounds each of the two
 waits by itself, and at once behind a refused open, where the record of its ask states a stream that has ended, another session or other extents, and where it cannot sync the state
-directory ahead of its line. It exits 2 where
+directory ahead of its line. A `pending` that exits 1 at its limit leaves its ask in the state directory, and the
+disk can begin the stream for that ask behind the command's end. It exits 2 where
 `KESTRIKE_CELL_TAKEOVER`
 is unset or names another form than the start it asks was given, and for a workload that lies in the state
 directory.
@@ -430,12 +432,13 @@ directory.
 | `session`, `ask` | the tenure's session and the number of the ask it answers |
 | `extents` | the four named extents as `[start, end)`, in bytes of the device |
 | `first` | the sequence number of the stream's first write |
-| `ended` | `null` while the disk may still submit, and for good where the owner was killed or the disk could not confirm the closing record. Behind an end that the disk saw: `submitted`, the count of the writes, one whose submit unwound among them; `terminals`, how many ended with each raw status, each entry a `status` (`{"nvme": n}` or `{"kernel": n}`) and its `count`; `outstanding`, the writes with no terminal that the disk counted. Each of those may have landed, and may still land until the driver's stop is proven: neither that stop nor a pick of the driver that unwound is a terminal. The disk states the end at once, with each write still out as outstanding. It goes on counting, and states the end once more behind the last terminal or the hand-back's wait, also behind a pick that unwound. |
+| `ended` | `null` while the disk may still submit, and for good where the owner was killed, where its driver was never handed back or where the disk could not confirm the closing record. Behind an end that the disk saw: `submitted`, the count of the writes, one whose submit unwound among them; `terminals`, how many ended with each raw status, each entry a `status` (`{"nvme": n}` or `{"kernel": n}`) and its `count`; `outstanding`, the writes with no terminal that the disk counted. Each of those may have landed, and may still land until the driver's stop is proven: neither that stop nor a pick of the driver that unwound is a terminal. The disk states the end on its desk at once, with each write still out as outstanding; that record is on file at the owner's next turn that finds the worker free, or at the hand-back. It goes on counting, and states the end once more behind the last terminal or the hand-back's wait, also behind a pick that unwound. |
 
 A block repeats one word of 32 bytes: `pending` and a zero byte, then the session, the extent's index and the
 write's sequence number, each a little-endian number of eight bytes. The stream ends for the tenure at the first
 status that deposes the owner, on a write of the disk or on a command of the cache, at the driver's loss, at the
-first request for the driver's stop, at a pick of the driver that unwinds and at the tenure's hand-back. No later
+first request for the driver's stop, at a pick of the driver that unwinds, at the owner's turn that takes the
+worker's word of a record it could not confirm, and at the tenure's hand-back. No later
 ask begins another. A record whose publication fails ends the tenure with `takeover-record`, so its owner leaves no
 clean end. The worker ends with that failure: it publishes no record behind it and looks for no ask. A pick of the
 driver that unwinds at the hand-back ends the tenure with `takeover-pick`, behind the rig's stop of that driver, and
