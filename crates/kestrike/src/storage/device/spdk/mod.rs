@@ -176,11 +176,11 @@ pub(crate) use disk_tests::{
     Call, Scripted, calls, pause, refuse_submit_as_gone, scripted_answers, scripted_freed,
     scripted_medium, scripted_registrants, scripted_reservations, scripted_writes,
 };
-#[cfg(test)]
-pub(crate) use hardware_tests::cpus_of as cell_cpus_of;
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
 pub use hardware_tests::measure;
+#[cfg(test)]
+pub(crate) use hardware_tests::{AbortOnUnwind, cpus_of as cell_cpus_of};
 pub use holder::SeatPhase;
 pub(crate) use limits::MAX_COMMAND;
 pub use limits::{LimitsError, Slice};
