@@ -783,6 +783,54 @@ mod pmull {
             )
         };
     }
+    macro_rules! crc_one {
+        (setup) => {
+            ""
+        };
+        (first) => {
+            concat!(
+                crc_one!(pair, "-512"),
+                crc_one!(pair, "-496"),
+            )
+        };
+        (front, low, $off:literal) => {
+            crc_one!(pair, "2*", $off, "-512")
+        };
+        (front, high, $off:literal) => {
+            crc_one!(pair, "2*", $off, "-480")
+        };
+        (pair, $($at:literal),+) => {
+            concat!(
+                "ldp {a}, {b}, [{half}, #",
+                $($at,)+
+                "]\n",
+                "crc32cx {crc:w}, {crc:w}, {a}\n",
+                "crc32cx {crc:w}, {crc:w}, {b}\n",
+            )
+        };
+        ($multiply:ident, $sums:literal, low, $off:literal) => {
+            $multiply!($sums, crc_one!(pair, "2*", $off, "-496"))
+        };
+        ($multiply:ident, $sums:literal, high, "480") => {
+            $multiply!(
+                $sums,
+                concat!(
+                    crc_pair!(short),
+                    crc_one!(pair, "2*", "480", "-464"),
+                    "3:\n",
+                )
+            )
+        };
+        ($multiply:ident, $sums:literal, high, $off:literal) => {
+            $multiply!($sums, crc_one!(pair, "2*", $off, "-464"))
+        };
+        ($multiply:ident, $sums:literal) => {
+            $multiply!(
+                $sums,
+                "add {half}, {half}, #1024\n"
+            )
+        };
+    }
     // `steps_eor3`, `steps_eor3_crc` and `steps_eor3_crc_copy` share the loop. After each pair's loads, `$crc!` receives the slot's position within the step.
     macro_rules! steps_asm {
         ($crc:ident, $($named:tt)*) => {
@@ -984,12 +1032,11 @@ mod pmull {
     ) -> u32 {
         let before = u128::from_le_bytes(*sum);
         let (low, high): (u64, u64);
-        let (first, second): (u32, u32);
-        let mut slot = 0u32;
+        let folded: u32;
         // SAFETY: The caller supplies `count` readable 1,024-byte steps at `steps`. The digest uses the `steps_eor3` load bounds, with `last` inside the final step. The CRC loads read the windows from `steps + lead`: each 16-byte load starts at an offset from 0 through 496 within a window's 512-byte half, and the two 8-byte loads read 16 bytes at offset 128. With `lead` zero the windows are the steps. Otherwise the last pass skips its load at offset 496 of the second half, so every CRC load ends `16 - lead` bytes ahead of the steps' end or earlier. The store writes four bytes to `slot`. The assembly declares every register it writes as an output or clobber and preserves the stack pointer.
         unsafe {
             steps_asm!(
-                crc_pair,
+                crc_one,
                 low = inout(reg) before as u64 => low,
                 high = inout(reg) (before >> 64) as u64 => high,
                 data = inout(reg) steps => _,
@@ -1000,19 +1047,14 @@ mod pmull {
                 count = inout(reg) count => _,
                 p1 = in(reg) P1,
                 half = inout(reg) steps.wrapping_add(lead + STEP_LEN / 2) => _,
-                lo = inout(reg) 0u32 => first,
-                hi = inout(reg) crc => second,
-                slot = in(reg) &raw mut slot,
-                k = in(reg) u64::from(RunningCrc::word_shift(HALF_WORDS + 17)),
+                crc = inout(reg) crc => folded,
                 a = out(reg) _,
                 b = out(reg) _,
                 options(nostack),
-                out("v14") _, out("v15") _,
             );
         }
         *sum = (u128::from(low) | u128::from(high) << 64).to_le_bytes();
-        // A last pass that stopped short leaves `second` two words ahead of its half's end.
-        RunningCrc::past_words(first, HALF_WORDS - 2 * usize::from(lead != 0)) ^ second
+        folded
     }
 
     /// The result matches [`steps_eor3_crc`]. The loop writes to `to` the bytes its CRC covers, each at its place in the `count` steps: those from `lead` on, less the last `16 - lead` when `lead` is not zero.
