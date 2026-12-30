@@ -287,6 +287,56 @@ fn a_start_of_two_owners_holds_the_drive_on_a_processor_of_its_own_and_ends_with
 }
 
 #[test]
+fn a_start_behind_no_record_makes_each_range_s_first_records_ahead_of_the_drive_and_a_store_of_another_split_is_refused()
+ {
+    let _locks = locking();
+    let mut world = World::new("run-ranges-records");
+    let store = world.state.join("soak-store");
+    let raised = "kestrike-owner: run: the start of the owners is refused: Inventory(";
+    let made = |world: &World| {
+        let (status, lines, ..) = world.ran(true);
+        let last = lines.lines().last().unwrap_or_default().to_owned();
+        world.given_back();
+        assert_eq!(status, 1, "{lines}");
+        last
+    };
+    let first = made(&world);
+    assert!(first.starts_with(raised), "{first}");
+    let records = || {
+        let read = |name: &str| std::fs::read(store.join(name)).ok();
+        let volume = |index| format!("volume-vol-0123456789abcd2{index}");
+        [
+            read("shard-1"),
+            read("shard-2"),
+            read(&volume(0)),
+            read(&volume(1)),
+        ]
+    };
+    let stands = records();
+    assert!(stands.iter().all(Option::is_some), "{stands:?}");
+    let second = made(&world);
+    assert!(second.starts_with(raised), "{second}");
+    assert_eq!(records(), stands, "the second start writes no record");
+    world.drive.volume = "vol-0123456789abce".into();
+    record(&world.state, Some(&world.drive));
+    let other = made(&world);
+    let named = "kestrike-owner: run: soak store: shard 1 names vol-0123456789abcd20, not vol-0123456789abce20; ";
+    assert!(other.starts_with(named), "{other}");
+    world.drive.volume = "vol-0123456789abcd".into();
+    record(&world.state, Some(&world.drive));
+    std::fs::remove_file(store.join("shard-2")).expect("the lost record");
+    let lost = made(&world);
+    let named =
+        "kestrike-owner: run: soak store: shard 2 is absent while the watermark holds its mark; ";
+    assert!(lost.starts_with(named), "{lost}");
+    assert!(
+        !store.join("shard-2").exists(),
+        "no start makes a lost record again"
+    );
+    world.removed();
+}
+
+#[test]
 fn a_run_that_stands_on_the_processor_of_another_owner_is_refused_by_that_processor_s_number() {
     let _locks = locking();
     let world = World::new("run-ranges-taken");

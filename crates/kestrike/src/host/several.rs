@@ -24,7 +24,7 @@ use crate::bind::{
     BootMark, BudgetsRefusal, Held as HeldFiles, HeldRanges, HeldStart, Host, NvmeBinding,
     OWNER_PROCESSORS, OwnerBudgets, OwnerLock, Seat, Seating,
 };
-use crate::failover::records::delta_blocks;
+use crate::failover::records::{Layout, delta_blocks};
 use crate::failover::report::Ended;
 use crate::native::{
     ArenaRegistration, Dataplane, DeviceStopped, DmaObserved, RegistrationError, Retained,
@@ -190,6 +190,14 @@ impl Cost {
 }
 
 impl Several {
+    /// Each range's name and layout, in the order of the owners.
+    pub fn ranges(&self) -> Vec<(&str, Layout)> {
+        let owners = self.owners.iter();
+        owners
+            .map(|planned| (planned.range.as_str(), planned.plan.layout()))
+            .collect()
+    }
+
     pub fn owners(&self) -> &[Planned] {
         &self.owners
     }
