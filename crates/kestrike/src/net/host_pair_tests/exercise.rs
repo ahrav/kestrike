@@ -95,7 +95,10 @@
 //! runner's fallback stop behind a body that unwound. A `SIGTERM` during
 //! the bring-up or the opening of the session ends the load ahead of its first PUT, behind the same close
 //! and stop, and a `SIGTERM` anywhere in that span, a second one among them, sets the flag and ends
-//! nothing by itself. Under its port a client case writes nothing to its standard streams, since a write
+//! nothing by itself. `check` runs its runner in the same frame, under the same handler, from its
+//! bring-up until the runner has returned or unwound. It reads no flag: a `SIGTERM` during `check` sets
+//! the flag and ends nothing, and the case's one pass ends by its own bounds, behind its port's stop.
+//! Under its port a client case writes nothing to its standard streams, since a write
 //! that no reader takes would wait with the port up: `fill` keeps the count of its passes that published
 //! whole, the close report and the closing line, `check` the close report and the `RESULT` line, and
 //! each writes them behind its runner's return, a failed case among them. What `fill` keeps is the same
@@ -103,9 +106,11 @@
 //! fails there too, so a failed fill has run the
 //! runner's release. A `SIGKILL`, as every other end that the handler does not serve, is a kill of a
 //! process that holds a card's queues: the card can go on writing into memory that was the process's and
-//! can send such memory to the other host. So `fill` runs on a host that carries no other measured owner,
+//! can send such memory to the other host. So `fill` and `check` each run on a host that carries no
+//! other measured owner,
 //! no other job and no process whose memory matters, and no counted run is taken on that host behind such
-//! an end ahead of a reboot of the host by a platform reset; a kexec is none. A process whose port's
+//! an end of either ahead of a reboot of the host by a platform reset; a kexec is none. A process of
+//! either case whose port's
 //! stop has not returned inside the case's patience is
 //! ended by no signal either: the plan of its run names a stop of the run there, the host is held, and
 //! its restoration is that reboot, by the request of the hold-device runbook's step M1 for a program
@@ -928,7 +933,8 @@ fn fill() {
 }
 
 /// Runs `run`, a client case's work with its runner, under the load's handler of `SIGTERM`, and gives
-/// what `run` returned or the panic it unwound with. The handler is installed ahead of `run` and stands
+/// what `run` returned or the panic it unwound with. `fill` and `check` both run their runner here. The
+/// handler is installed ahead of `run` and stands
 /// in this frame until `run` has returned or unwound, so it stands through the runner's own stop of the
 /// port, its fallback stop behind a body that unwound among them: a guard that the body held would be
 /// dropped by that unwind, ahead of the fallback stop, and a `SIGTERM` there would end a process whose
@@ -1008,7 +1014,9 @@ fn check() {
     eprintln!("check: {load:?}");
     let owner = [(peer(), OWNER_PORT)];
     let (mut kept, mut ended) = (Vec::new(), None);
-    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    // The handler stands across the runner as in `fill`; `check` reads no flag, so a `SIGTERM` ends
+    // nothing and the one pass ends by its own bounds, behind the port's stop.
+    let ran = under_the_handler(|| {
         served_alone(&mappings, lock, (CLIENT_PORT, &owner), |dataplane| {
             let carried = (who, line.as_ref());
             let (port, found, stopped) =
@@ -1016,8 +1024,9 @@ fn check() {
             ended = Some((found, stopped));
             port
         });
-    }));
-    // Behind the runner's return or its unwind no port of this case is up: the close report and the
+    });
+    // Behind the runner's return or its unwind no port of this case is up, and the signal's earlier
+    // action is back: the close report and the
     // `RESULT` line are written now, whether or not the port's stop was proven, ahead of the case's
     // failure for a stop that was not.
     for line in &kept {
@@ -2248,7 +2257,8 @@ fn sigterm_action() -> libc::sighandler_t {
     }
 }
 
-/// The frame of `fill` holds the load's handler across its runner ([`under_the_handler`]). In a process
+/// The frame of `fill` and of `check` holds the load's handler across its runner
+/// ([`under_the_handler`]). In a process
 /// that runs this case alone, a stand-in for the runner calls a body that unwinds, catches the unwind as
 /// the runner does, reads the action of `SIGTERM` where the runner makes its fallback stop, and lets the
 /// unwind go on. The action there is the handler's and not the one the process had; behind the frame
