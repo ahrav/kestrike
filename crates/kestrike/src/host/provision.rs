@@ -703,7 +703,7 @@ struct Signs<'a> {
 ///
 /// The incarnation is the configuration's word in the place of an issuer's numbering of a volume's
 /// attachments: one above the count of owner hosts the configuration lists below the host's own number
-/// (`Config::owners_below`). A host's local record carries its assignment's incarnation in its key, and a
+/// (`Config::hosts_below`). A host's local record carries its assignment's incarnation in its key, and a
 /// volume's attach entries are keyed in their order from 1, so on a lab of fixed hosts the lowest-numbered
 /// owner host is the one whose attach entry stands first: the host a cycle's seed names owner. The next
 /// host's attach, the standby's, is the second entry.
@@ -818,10 +818,10 @@ impl Provision {
             text,
             principals,
             put: config.put.clone(),
-            incarnation: u32::try_from(config.owners_below())
+            incarnation: u32::try_from(config.hosts_below())
                 .ok()
                 .and_then(|below| Incarnation::new(below.checked_add(1)?).ok())
-                .expect("a configuration file holds fewer owner lines than an incarnation counts"),
+                .expect("a configuration file holds fewer host lines than an incarnation counts"),
         })
     }
 
@@ -1283,8 +1283,9 @@ impl LabProvision {
 
     /// A lab cycle's reset under `lock`, the owner lock of the state directory whose places were admitted:
     /// the store's records, their watermark and the volume's local records go, the supervisor's record, the
-    /// open file and the registrant file are emptied in place where they stand, the host's identity stays, and
-    /// nothing is seeded, as [`emptied`] states it; over a store with no shard record whose next open is
+    /// open file and the registrant file are emptied in place where they stand, the host's identity stays,
+    /// no record of a store is seeded, as [`emptied`] states it, and last the store session's watermark log
+    /// takes its first record; over a store with no shard record whose next open is
     /// refused for an entry the reset would remove ahead of the local records, the reset refuses instead
     /// and removes nothing. The admitted places stood outside the store directory at
     /// the admission, so the reset removes neither the configuration nor its key file while the paths stay as

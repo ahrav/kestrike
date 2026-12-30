@@ -26,7 +26,7 @@
 //!   group of requests under one deadline, so a file this rule accepts states a client whose requests end
 //!   inside the store call's deadline. The watermark log's write behind a raised mark counts against the
 //!   same deadline, and no rule of the loader measures it.
-//! - OWN-HOST-LISTED: the file names each owner host by an `owner.<n>` line, its number with its instance,
+//! - OWN-HOST-LISTED: the file names each owner host by a `host.<n>` line, its number with its instance,
 //!   and the own number, `host`, has such a line, which names the instance of `attachment`: the own host's
 //!   instance stands in the file twice, and a seed's record of the own host's first attach and the
 //!   configured listing name one instance.
@@ -246,12 +246,12 @@ fn admit(owner: u32, mode: u32, len: u64, user: u32) -> Result<(), FileError> {
 }
 
 /// A key of the file: a field of the format's table, `client.<n>`, whose number is one of 32 bits, the width
-/// of a principal, or `owner.<n>`, whose number is an owner host's.
+/// of a principal, or `host.<n>`, whose number is an owner host's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Field(&'static str),
     Client(u32),
-    Owner(u64),
+    Host(u64),
 }
 
 /// Why a configuration was refused.
@@ -288,7 +288,7 @@ pub enum ConfigError {
     /// The deadline of one request of the store client, the first key's, is above the deadline of one store
     /// call, the second's (REQUEST-WITHIN-CALL).
     Request([Key; 2]),
-    /// The own host's `owner.<n>` line, the first key's, names another instance than the second's,
+    /// The own host's `host.<n>` line, the first key's, names another instance than the second's,
     /// `attachment` (OWN-HOST-LISTED).
     Own([Key; 2]),
 }
@@ -364,7 +364,7 @@ pub struct Config {
     /// The deadline of one request of the store client, in microseconds (REQUEST-WITHIN-CALL).
     pub store_request_deadline_us: u64,
     /// Each owner host's number with its instance, by number, the own host's among them (OWN-HOST-LISTED).
-    pub owners: Vec<(Host, InstanceId)>,
+    pub hosts: Vec<(Host, InstanceId)>,
 }
 
 /// The keys of the format in the order [`Config::parse`] reads them, `client.<n>` apart.
@@ -522,7 +522,7 @@ fn agreed(limits: ReservationLimits, bounds: &Bounds) -> Result<(), ConfigError>
 }
 
 /// The value of each field of [`FIELDS`], of each field of [`DEFAULTED`], of each field of [`OPTIONAL`], of
-/// each `client.<n>` and of each `owner.<n>` the file holds.
+/// each `client.<n>` and of each `host.<n>` the file holds.
 type Lines<'t> = (
     [Option<&'t str>; FIELDS.len()],
     [Option<&'t str>; DEFAULTED.len()],
@@ -539,7 +539,7 @@ enum Slot {
     Defaulted(usize),
     Optional(usize),
     Client(u32),
-    Owner(Host),
+    Host(Host),
 }
 
 /// The slot the bytes ahead of a line's `=` name, `None` for bytes that are no key of the format. A client's
@@ -547,8 +547,8 @@ enum Slot {
 /// each such number, and a number that does not fit them is no key.
 fn slot(key: &[u8]) -> Option<Slot> {
     let key = std::str::from_utf8(key).ok()?;
-    if let Some(number) = key.strip_prefix("owner.") {
-        return number.parse().ok().and_then(Host::new).map(Slot::Owner);
+    if let Some(number) = key.strip_prefix("host.") {
+        return number.parse().ok().and_then(Host::new).map(Slot::Host);
     }
     match key.strip_prefix("client.") {
         Some(peer) => peer.parse().ok().map(Slot::Client),
@@ -580,7 +580,7 @@ fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
     let mut defaulted = [None; DEFAULTED.len()];
     let mut optional = [None; OPTIONAL.len()];
     let mut clients = BTreeMap::new();
-    let mut owners = BTreeMap::new();
+    let mut hosts = BTreeMap::new();
     for (at, line) in lines {
         let cut = line.iter().position(|byte| *byte == b'=');
         let cut = cut.ok_or(ConfigError::Line(at + 1))?;
@@ -594,7 +594,7 @@ fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
                 return Err(ConfigError::Clients(Key::Client(peer)));
             }
             Slot::Client(peer) => Key::Client(peer),
-            Slot::Owner(host) => Key::Owner(host.get()),
+            Slot::Host(host) => Key::Host(host.get()),
         };
         let value = std::str::from_utf8(&line[cut + 1..]).map_err(|_| ConfigError::Value(key))?;
         let repeated = match slot {
@@ -602,13 +602,13 @@ fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
             Slot::Defaulted(index) => defaulted[index].replace(value).is_some(),
             Slot::Optional(index) => optional[index].replace(value).is_some(),
             Slot::Client(peer) => clients.insert(peer, value).is_some(),
-            Slot::Owner(host) => owners.insert(host, value).is_some(),
+            Slot::Host(host) => hosts.insert(host, value).is_some(),
         };
         if repeated {
             return Err(ConfigError::Repeated(key));
         }
     }
-    Ok((fields, defaulted, optional, clients, owners))
+    Ok((fields, defaulted, optional, clients, hosts))
 }
 
 /// The clients in peer order: `client.0` and each next number with no gap.
@@ -644,7 +644,7 @@ impl Config {
     }
 
     fn parse(bytes: &[u8]) -> Result<Self, ConfigError> {
-        let (fields, [engine_bytes], optional, clients, owners) = lines(bytes)?;
+        let (fields, [engine_bytes], optional, clients, hosts) = lines(bytes)?;
         let [
             _,
             state,
@@ -711,18 +711,18 @@ impl Config {
         let store_request_deadline_us = typed(store_request_deadline_us, |text| {
             text.parse().ok().filter(|us| *us > 0)
         })?;
-        let owners = owners
+        let hosts = hosts
             .into_iter()
             .map(|(number, value)| {
                 let instance = InstanceId::new(value);
                 Ok((
                     number,
-                    instance.ok_or(ConfigError::Value(Key::Owner(number.get())))?,
+                    instance.ok_or(ConfigError::Value(Key::Host(number.get())))?,
                 ))
             })
             .collect::<Result<Vec<_>, ConfigError>>()?;
-        let own = Key::Owner(host.get());
-        match owners.iter().find(|(number, _)| *number == host) {
+        let own = Key::Host(host.get());
+        match hosts.iter().find(|(number, _)| *number == host) {
             None => return Err(ConfigError::Missing(own)),
             Some((_, instance)) if *instance != attachment => {
                 return Err(ConfigError::Own([own, Key::Field("attachment")]));
@@ -788,21 +788,21 @@ impl Config {
             region,
             host,
             store_request_deadline_us,
-            owners,
+            hosts,
         })
     }
 
     /// How many owner hosts the configuration lists under a number below its own host's (OWN-HOST-LISTED):
     /// 0 for the lowest-numbered owner host.
-    pub fn owners_below(&self) -> usize {
+    pub fn hosts_below(&self) -> usize {
         let below = |(number, _): &&(Host, InstanceId)| *number < self.host;
-        self.owners.iter().filter(below).count()
+        self.hosts.iter().filter(below).count()
     }
 
     /// The instance the file names for the owner host `host`, the lookup of a peer's instance; `None` for a
-    /// host with no `owner.<n>` line.
+    /// host with no `host.<n>` line.
     pub fn instance(&self, host: Host) -> Option<InstanceId> {
-        let listed = self.owners.iter().find(|(number, _)| *number == host);
+        let listed = self.hosts.iter().find(|(number, _)| *number == host);
         listed.map(|(_, instance)| *instance)
     }
 

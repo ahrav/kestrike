@@ -365,8 +365,8 @@ fn an_assignment_that_stands_and_does_not_verify_ends_the_provision_with_nothing
 /// every owner line, or every other owner line, signs 3.
 #[test]
 fn the_assignment_s_incarnation_is_one_above_the_owner_hosts_numbered_below_the_host() {
-    let owners = "i-0aaaaaaaaaaaaaaa0\nowner.5=i-0123456789abcdef0\nowner.9=i-0bbbbbbbbbbbbbbb0";
-    let later = [("host", "5"), ("owner.1", owners)];
+    let hosts = "i-0aaaaaaaaaaaaaaa0\nhost.5=i-0123456789abcdef0\nhost.9=i-0bbbbbbbbbbbbbbb0";
+    let later = [("host", "5"), ("host.1", hosts)];
     for (lines, signed) in [(&[][..], 1), (&later[..], 2)] {
         let rig = Rig::new();
         let keys = rig.files.path("principals.1");

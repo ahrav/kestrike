@@ -9,7 +9,7 @@
 //!   writes, each only where absent, the
 //!   principal key file, the host key and the assignment the host signs for its own instance, its zone and the
 //!   volume of
-//!   its mappings, under the incarnation its owner lines give the host: one above the count of owner hosts
+//!   its mappings, under the incarnation its `host.<n>` lines give the host: one above the count of owner hosts
 //!   the configuration lists below the host's own number, so 1 on the lowest-numbered owner host, which a
 //!   cycle's seed names owner, and 2 on the next, a pair's standby. An assignment that stands under another
 //!   incarnation is not kept. The instance and the boot are read as the binder stamps its record and as a start compares
@@ -47,7 +47,7 @@
 //!   that does not open each end it with nothing removed. Under the lock it runs the reset above and, behind
 //!   a reset that ran to its end, the seed (`lab_seed`), over the watermark log the reset recorded: the
 //!   volume's record with the plan's layout, and the record of shard 1 at its first generation with the
-//!   configuration's own host as the owner, that host's first attach bound to the instance its `owner.<n>`
+//!   configuration's own host as the owner, that host's first attach bound to the instance its `host.<n>`
 //!   line names. Its line states the entries removed and the seed's line. A table that already holds the
 //!   shard's record under the same owner, volume and pages is left as it is and the seed's line states that
 //!   record's version; one that holds it under another owner or volume refuses the seed, with the reset
@@ -295,7 +295,7 @@ impl<S: Store + Send> Lab<'_, S> {
     fn seed(&mut self, config: &Config) -> Result<Seed<S>, u8> {
         // The seed names its host the shard's owner under the first attach entry, whose key carries
         // incarnation 1: the incarnation `init` signs on the lowest-numbered owner host alone.
-        let below = config.owners_below();
+        let below = config.hosts_below();
         if below != 0 {
             let later = format!(
                 "reset: the configuration is refused for a fresh seed: it lists {below} of its owner hosts \
