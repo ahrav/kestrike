@@ -50,4 +50,4 @@ frozen_paths:
   - scripts/tool.sh
   - verification/checkpoint-recovery/findings-policy.md
   - verification/checkpoint-recovery/project.yaml
-freeze: the full id of the commit of main that names the first freeze, once the first rows stand open
+freeze: driver-commit
