@@ -470,7 +470,8 @@ fn a_joined_run_waits_sealed_while_a_read_command_stands() {
 #[test]
 fn a_run_that_the_count_holds_stays_open_where_a_read_command_stands_and_goes_out_behind_a_terminal()
  {
-    use super::write::{HOLD_WRITES, RunState};
+    use super::pace::HOLD_WRITES;
+    use super::write::RunState;
     for reading in [false, true] {
         let storage = storage_changed(2, |config| {
             config.write_join = BUFFER;
@@ -545,7 +546,8 @@ fn a_run_that_the_count_holds_stays_open_where_a_read_command_stands_and_goes_ou
 
 #[test]
 fn a_flush_that_a_read_command_stops_at_an_older_run_leaves_the_newest_run_open() {
-    use super::write::{HOLD_WRITES, RunState};
+    use super::pace::HOLD_WRITES;
+    use super::write::RunState;
     let storage = storage_changed(2, |config| {
         config.write_join = BUFFER;
         config.slot_count = 2 * HOLD_WRITES as usize + 6;

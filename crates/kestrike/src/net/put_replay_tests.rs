@@ -33,6 +33,13 @@
 //! payload to the fill; a fragment behind a missing one is credited and
 //! acknowledged like any other. The traces `revoked_behind_base` and
 //! `revoked_behind_base_failed` hold that schedule.
+//!
+//! The model's `endRevoked` is the end of an upload that an invalidation
+//! revoked ahead of its READY. The replay sends the upload's PREPARE, which
+//! meets the revoked record, and requires the `Contended` error and no write
+//! command. The traces `revoked_ahead` and `revoked_ahead_successor` hold
+//! that schedule, the second beside a successor that begins while the
+//! revoked upload still stands.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -61,7 +68,7 @@ const STAGES: [&str; 5] = ["idle", "authority", "ready", "draining", "ended"];
 /// The values of the model's `succ`.
 const SUCCESSORS: [&str; 4] = ["none", "writing", "published", "failed"];
 
-const FIXTURES: [(&str, &str); 17] = fixtures!["put_replay_fixtures";
+const FIXTURES: [(&str, &str); 19] = fixtures!["put_replay_fixtures";
     "published",
     "out_of_order",
     "successor",
@@ -76,6 +83,8 @@ const FIXTURES: [(&str, &str); 17] = fixtures!["put_replay_fixtures";
     "revoked_at_completion",
     "revoked_behind_base",
     "revoked_behind_base_failed",
+    "revoked_ahead",
+    "revoked_ahead_successor",
     "step_a",
     "step_b",
     "step_c",
@@ -422,7 +431,8 @@ impl Replay {
                 self.serial = reply.allocation;
                 return Ok([vec!["AUTHORITY".into()], sent(scene, 0)]);
             }
-            "prepare" => {
+            // A revoked upload ends ahead of its READY where its PREPARE meets the revoked record.
+            "prepare" | "endRevoked" => {
                 let header = scene.frame(
                     1,
                     Kind::PutPrepare,
@@ -700,7 +710,7 @@ fn committed_put_traces_replay_and_reach_every_step_choice() {
             replay(json, Driver::Faithful).unwrap_or_else(|error| panic!("{name}: {error}")),
         );
     }
-    // `init` and every choice of the model's `step`.
+    // `init`, every choice of the model's `step`, and `endRevoked` of `stepWaits`, which two recipes take.
     assert!(
         std::str::from_utf8(MODEL).unwrap().contains(
             "    any {begin, prepare, data(i), differ(i), cancel, invalidate, terminal(w, ok), sbegin, sterminal(ok)}\n"
@@ -715,6 +725,7 @@ fn committed_put_traces_replay_and_reach_every_step_choice() {
             "cancel",
             "data",
             "differ",
+            "endRevoked",
             "init",
             "invalidate",
             "prepare",
@@ -731,6 +742,7 @@ fn committed_put_traces_replay_and_reach_every_step_choice() {
         ("data", "Contended"),
         ("differ", "ConflictingData"),
         ("cancel", "Cancelled"),
+        ("endRevoked", "Contended"),
         ("sterminal", "RESULT"),
         ("sterminal", "DeviceError"),
     ] {

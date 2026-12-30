@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-payload-joins-stay-within-the-join-and-fail-every-member-beside-an-upload-that-waits",
+  "kind": "contract-change",
+  "changed": "The invariant of payload-joins-stay-within-the-join-and-fail-every-member says when a volume with hold_full keeps its newest run open. It named a run that adjoins the segment ahead of it at no write room alone, and left out the 25 microseconds that stood in the code. It now names both, holds them to a turn in which a live upload has no write command in flight, and adds 1,000 microseconds from the opening turn for any run beside an upload that waits for a write command. Items that rows of verification/models/links.json cite changed as well: held_run of crates/kestrike/src/storage/volume/write.rs reads what the owner's turn told the volume, and end of crates/kestrike/src/net/put.rs marks an upload that ends with its write in flight. The rows of OSubmit, OFail and SBegin of tla/Lifecycle.tla, of End of tla/Identity.tla and of Fill of tla/Recovery.tla keep their pairing, the note of Fill states the new hold, and the digests are recorded again.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "payload-joins-stay-within-the-join-and-fail-every-member",
+    "reason": "Its invariant states the hold in the clause that begins \"except that a scheduled flush keeps the newest one open\". Of the three cases that its tests list gains, the first keeps a run that adjoins none at 999 microseconds and sends it at 1,000 with what joined it, the second sends such a run at the first flush behind the last wait or the last terminal, and the third sends a run that adjoins, with write room and with none, where no upload is to come."
+  }
+}

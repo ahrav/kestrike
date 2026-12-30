@@ -35,6 +35,14 @@ pub const RECLAIM_INVARIANTS: [&str; 10] = [
     "EndedHoldsNoRole", "HistoryBound", "AttachAfterGone", "EndedOwnerServesNothing", "EndedOwnerKeepsNothing",
 ];
 
+/// The definition of `reclaimSafety`, the conjunction of [`RECLAIM_INVARIANTS`], for a case's `extra`.
+pub fn reclaim_safety() -> String {
+    format!(
+        "  val reclaimSafety = {}\n",
+        RECLAIM_INVARIANTS.join(" and ")
+    )
+}
+
 /// `p` is the process number of host `h`'s takeover.
 #[rustfmt::skip]
 pub fn r_takeover(h: &str, p: u64) -> Vec<String> {

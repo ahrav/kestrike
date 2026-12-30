@@ -809,13 +809,13 @@ fn sweep(seeds: std::ops::Range<u64>) {
 
 #[test]
 fn drawn_histories_give_no_witness_that_breaks_the_rule() {
-    sweep(NEW..NEW + 3_000);
+    sweep(NEW..NEW + 1_000);
 }
 
 #[test]
 #[ignore = "two hundred thousand drawn histories take minutes"]
 fn many_drawn_histories_give_no_witness_that_breaks_the_rule() {
-    sweep(NEW + 3_000..NEW + 203_000);
+    sweep(NEW + 1_000..NEW + 203_000);
 }
 
 fn fixed(sizes: &[u64], roles: Vec<(u64, u64)>, events: Vec<Event>, seed: u64) -> Drawn {
