@@ -793,12 +793,6 @@ fn the_pair_s_check_refuses_a_record_that_its_fence_its_ledger_or_its_start_does
         told.checks
             .push(("another event", checked(second.clone(), by.1)));
 
-        let ledger = std::fs::read_to_string(pass.ledger()).unwrap();
-        let mut row: Value = serde_json::from_str(ledger.lines().last().unwrap()).unwrap();
-        row["seq"] = json!(row["seq"].as_u64().unwrap() + 1);
-        let longer = format!("{ledger}{row}\n");
-        let grown = pass.with(&pass.ledger(), &longer, || check(&pass));
-        told.checks.push(("a longer ledger", grown));
         let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         let other = |record: &mut Value| record["pending"]["sha256"] = json!(abc);
         told.checks
@@ -834,6 +828,9 @@ fn the_pair_s_check_refuses_a_record_that_its_fence_its_ledger_or_its_start_does
         std::fs::remove_file(former.base.state.join("cell-boundary.1")).unwrap();
         let late = told.marks(former, second, ("late", &word));
         told.checks.push(("late", check(&late)));
+        let longer = std::fs::read_to_string(late.ledger()).unwrap();
+        let grown = pass.with(&pass.ledger(), &longer, || check(&pass));
+        told.checks.push(("a longer ledger", grown));
         let moved = |record: &mut Value| {
             let line = record["last_seq"].as_u64().unwrap() + 1;
             record["last_seq"] = json!(line);

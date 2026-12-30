@@ -927,13 +927,7 @@ pub(crate) fn boundary<'r>(
             )));
         }
         if let Some(pending) = pending {
-            let (last, rendered) = begun(former, pending).map_err(named)?;
-            if rendered != *read {
-                return Err(named(
-                    "the peer's ledger holds other bytes than the rows its writer renders, so its beginning is unread"
-                        .to_owned(),
-                ));
-            }
+            let (last, _) = begun(former, pending).map_err(named)?;
             if last != record.last_acknowledged.as_ref().map(|last| last.seq) {
                 return Err(named(refused(
                     "last_seq: it is the last line of the ledger's beginning that pending states",

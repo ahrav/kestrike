@@ -213,6 +213,16 @@ impl Hosting<'_> {
     };
 }
 
+/// The turn clock of a hosted tenure: [`Hosting::turn`] runs ahead of each reading.
+struct Turned<'h>(&'h dyn Fn(), PacedTicks);
+
+impl Turned<'_> {
+    fn read(&self) -> Option<u64> {
+        (self.0)();
+        self.1.read()
+    }
+}
+
 /// `tenure_as` is [`tenure_over`] for the host of `hosting`.
 pub(super) fn tenure_as<T: Send>(
     cycle: &Cycle,
@@ -256,8 +266,8 @@ pub(super) fn tenure_as<T: Send>(
             }
             commands(&kill)
         });
-        let turns = PacedTicks::default();
-        let (first, plain) = (ordinal == 1 && hosting.taking.is_none(), Run::of(ordinal));
+        let turns = Turned(hosting.turn, PacedTicks::default());
+        let first = ordinal == 1 && hosting.taking.is_none();
         let run = Run {
             pattern: counted(&cycle.acts).refilling(refills).unwrap(),
             keys: KEYS,
@@ -266,10 +276,7 @@ pub(super) fn tenure_as<T: Send>(
             stops_at_open: false,
             patience_us: if first { 200_000 } else { 10_000_000 },
             serving_clock: &Paced::open,
-            ticks_ns: &|| {
-                (hosting.turn)();
-                turns.read()
-            },
+            ticks_ns: &|| turns.read(),
             shape: takeover::shortened(shape(), given.takeover).unwrap(),
             local: hosting
                 .taking
@@ -277,8 +284,8 @@ pub(super) fn tenure_as<T: Send>(
             successor: hosting.taking.map(|(taking, _)| taking),
             pair: hosting
                 .taking
-                .map_or(plain.pair, |(_, record)| record.pair()),
-            ..plain
+                .map_or(Run::of(ordinal).pair, |(_, record)| record.pair()),
+            ..Run::of(ordinal)
         };
         let inside = doubled.again();
         let armed = given.takeover.map(|form| takeover::Armed {
