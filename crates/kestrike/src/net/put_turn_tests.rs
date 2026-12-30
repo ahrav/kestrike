@@ -5,7 +5,7 @@ use std::ops::Range;
 use super::body_check::Held as HeldPacket;
 use super::datagram::HEADER_LEN;
 use super::frame::{FLAGS_AT, Header, Kind, PUT_AHEAD, Status};
-use super::geometry::FRAGMENT_LEN;
+use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::owner::{
     DrainStage, DropReason, HAND_OVER_AT, HOLD_VERDICTS, MAINTAIN_PASS_PREPARES,
     MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US, MAINTAIN_REST_US, OwnerConfig, Step, TURN_STEPS,
@@ -23,6 +23,7 @@ use super::put_tests::{
     Scene, cancel, lending_storage, prepare, replay_window, request, scene_roomy,
     scene_roomy_capped, scene_roomy_on, scene_roomy_over, scene_with,
 };
+use super::put_window_tests::LENT;
 use super::serve::ServeConfig;
 use super::session::Caps;
 use crate::storage::Operation;
@@ -1982,10 +1983,23 @@ fn a_burst_s_offers_stand_ahead_of_its_one_hand_over() {
     });
 }
 
+fn offered(
+    scene: &mut Scene<'_, '_>,
+    upload: Upload,
+    object: &[u8],
+    index: u32,
+) -> (Header, Vec<u8>) {
+    let (mut header, body) = piece(scene, upload, object, index);
+    if upload.serial == 0 {
+        header.flags = PUT_AHEAD;
+    }
+    (header, body)
+}
+
 /// Sends `pieces` with no owner turn between them.
 fn inject(scene: &mut Scene<'_, '_>, upload: Upload, object: &[u8], pieces: std::ops::Range<u32>) {
     for index in pieces {
-        let (header, body) = piece(scene, upload, object, index);
+        let (header, body) = offered(scene, upload, object, index);
         scene.inject_edited(upload.peer, &header, &body, |_| {});
     }
 }
@@ -2334,24 +2348,33 @@ fn a_run_judges_each_of_its_fragments_by_its_own_header() {
             }),
         ),
     ];
-    let turns = [false, true].map(|beside_a_get| faults.map(|fault| (beside_a_get, fault)));
-    for (beside_a_get, (what, reason, fault)) in turns.into_iter().flatten() {
+    let rows = [(false, false), (true, false), (false, true), (true, true)].map(|row| {
+        let named = move |fault: &(&str, DropReason, Fault)| !row.1 || fault.0 != "another attempt";
+        faults
+            .into_iter()
+            .filter(named)
+            .map(move |fault| (row, fault))
+    });
+    for ((beside_a_get, ahead), (what, reason, fault)) in rows.into_iter().flatten() {
+        let what = format!("{what}, beside a GET {beside_a_get}, sent ahead of READY {ahead},");
         for at in [4..5, 5..6, 6..7, 7..8, 4..8] {
-            let what = format!("{what}, beside a GET {beside_a_get},");
-            scene_of_sixteen(|mut scene| {
+            scene_of_window(taking_ahead(8), |mut scene| {
                 let object = payload(82_000, 4_340);
                 let packets = free(&scene);
-                let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+                let (upload, count) = match ahead {
+                    true => asked_ahead(&mut scene, &object, 8),
+                    false => ready(&mut scene, OTHER, request(1, 1), 5, &object),
+                };
                 assert_eq!(count, 11, "premise");
                 inject(&mut scene, upload, &object, 0..3);
-                let (accepted, body) = piece(&mut scene, upload, &object, 3);
+                let (accepted, body) = offered(&mut scene, upload, &object, 3);
                 let sent = scene.sealed(OTHER, &accepted, &body, |_| {});
                 scene.nets[OTHER].borrow_mut().inject(1, &sent);
                 scene.turns(6);
                 let before = scene.owner.report();
                 ask_too(&mut scene, beside_a_get);
                 for index in 4..8 {
-                    let (mut header, body) = piece(&mut scene, upload, &object, index);
+                    let (mut header, body) = offered(&mut scene, upload, &object, index);
                     let (faulty, mut link) = (at.contains(&index), OTHER);
                     if let (true, Fault::Edit(edit)) = (faulty, fault) {
                         edit(&mut header, accepted.sequence);
@@ -2374,7 +2397,11 @@ fn a_run_judges_each_of_its_fragments_by_its_own_header() {
                 let sent = 4 + u64::from(beside_a_get);
                 assert_eq!(handled, sent, "{what} at {at:?}: each datagram counts once");
                 inject(&mut scene, upload, &object, at.clone());
-                inject(&mut scene, upload, &object, 8..11);
+                let rest = match ahead {
+                    true => named(&mut scene, upload),
+                    false => upload,
+                };
+                inject(&mut scene, rest, &object, 8..11);
                 scene.turns(10);
                 assert_eq!(scene.owner.put_report().published, 1, "{what} at {at:?}");
                 assert_eq!(scene.owner.report().dropped_by, dropped, "{what} at {at:?}");
@@ -2391,6 +2418,82 @@ fn a_run_judges_each_of_its_fragments_by_its_own_header() {
             });
         }
     }
+}
+
+fn taking_ahead(most: u32) -> OwnerConfig {
+    OwnerConfig {
+        put: PutConfig {
+            ahead: 1,
+            ahead_large: most,
+            ..SIXTEEN.put
+        },
+        ..SIXTEEN
+    }
+}
+
+fn asked_ahead(scene: &mut Scene<'_, '_>, object: &[u8], most: u32) -> (Upload, u32) {
+    let (at, name, len) = (request(1, 1), 5, object.len() as u32);
+    let first = FragmentGeometry::ahead_first(LENT, u64::from(len)).expect("a cut");
+    let count = FragmentGeometry::cut_fragments(first, u64::from(len)) as u32;
+    let begin = scene.frame(OTHER, Kind::PutBegin, at, name, |_| {});
+    let asks = scene.frame(OTHER, Kind::PutPrepare, at, name, |header| {
+        prepare(0, len, 60_000)(header);
+        (header.flags, header.grant) = (PUT_AHEAD, most);
+        (header.count, header.offset) = (count, u64::from(8192 - first));
+    });
+    scene.inject(OTHER, &begin);
+    scene.inject(OTHER, &asks);
+    let upload = Upload {
+        peer: OTHER,
+        at,
+        serial: 0,
+        name,
+        first: first as usize,
+    };
+    (upload, count)
+}
+
+fn named(scene: &mut Scene<'_, '_>, upload: Upload) -> Upload {
+    let replies = scene.replies(upload.peer);
+    let serial = replies.iter().map(|reply| reply.allocation).max();
+    Upload {
+        serial: serial.filter(|serial| *serial != 0).expect("the attempt"),
+        ..upload
+    }
+}
+
+#[test]
+fn a_run_sent_ahead_of_ready_claims_no_fragment_past_the_count_the_owner_takes_so() {
+    scene_of_window(taking_ahead(6), |mut scene| {
+        let object = payload(82_000, 4_342);
+        let (upload, count) = asked_ahead(&mut scene, &object, 6);
+        assert_eq!(count, 11, "premise");
+        let before = scene.owner.report();
+        inject(&mut scene, upload, &object, 0..8);
+        scene.turns(1);
+        let after = scene.owner.report();
+        let declined = DropReason::Declined as usize;
+        assert_eq!(
+            (
+                after.handled - before.handled,
+                after.dropped_by[declined] - before.dropped_by[declined]
+            ),
+            (2 + 6, 2),
+            "the BEGIN, the PREPARE and six fragments, and the two past the count"
+        );
+        let by_run = after.run_fragments - before.run_fragments;
+        assert_eq!(
+            by_run, 6,
+            "a run of four, and the two of the next below the count"
+        );
+        scene.turns(4);
+        let rest = named(&mut scene, upload);
+        inject(&mut scene, rest, &object, 6..11);
+        scene.turns(10);
+        assert_eq!(scene.owner.put_report().published, 1);
+        scene.reopen(OTHER);
+        assert!(scene.fetch(5) == object);
+    });
 }
 
 #[test]

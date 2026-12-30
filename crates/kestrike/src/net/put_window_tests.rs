@@ -23,7 +23,7 @@ use super::upload::UploadOutcome;
 const PEER: usize = 1;
 const NAME: u8 = 5;
 const DECLINED: usize = DropReason::Declined as usize;
-const LENT: u16 = 4 << 13 | 112;
+pub(super) const LENT: u16 = 4 << 13 | 112;
 const BODY: usize = 20_000;
 const FIRST: usize = 8_068;
 
