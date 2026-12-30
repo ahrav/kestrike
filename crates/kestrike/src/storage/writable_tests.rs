@@ -7760,3 +7760,6 @@ fn the_largest_record_lends_from_a_pool_of_32_packets_and_returns_each_at_its_te
     drop(lease);
     retire_all(&storage, &[k]);
 }
+
+#[path = "writable_parts_tests.rs"]
+mod parts;

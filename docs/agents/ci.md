@@ -2267,14 +2267,14 @@ when the step's test selection or the nightly pin changes.
   each (an m7i.8xlarge) both met the former 360-minute deadline with no
   failed case and 34 and 11 cases left, which are about 3 minutes and
   1 minute of work there by the seconds of the first host.
-  The registry of 3,647 cases comes to 38,214 case-seconds in shard 0, with
-  1,816 cases, and to 34,138 in shard 1, with 1,831, at eight workers on
-  32-vCPU Graviton4 hosts beside other runs. 2,660 of the cases ran there. The
+  The registry of 3,672 cases comes to 38,452 case-seconds in shard 0, with
+  1,828 cases, and to 34,860 in shard 1, with 1,844, at eight workers on
+  32-vCPU Graviton4 hosts beside other runs. 2,685 of the cases ran there. The
   other 987 are reckoned, at 12,858 seconds in all, by the medians of 6.8
   seconds a case and 32.6 seconds a million distinct states. The 3,053 cases of
   `b047608e677d` came to 27,239 and 24,877 by the seconds of an earlier registry
   of 3,463 cases, so a minute there stands for 0.83 on the 16-core host, and the
-  shards come to about 531 and 475 minutes on it. The longer one ends at 89
+  shards come to about 535 and 485 minutes on it. The longer one ends at 89
   percent of the deadline. No shard of this registry has run on that host.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
@@ -2458,11 +2458,11 @@ when the step's test selection or the nightly pin changes.
   share of a Graviton4 host under the same versions,
   `rewrite-broad-third-tenure-safety` 465 seconds for 26,869,142 distinct states
   and `rewrite-broad-both-keys-safety` 220 for 13,295,532,
-  the 50 tail cases, which took 938 case-seconds at eight workers on eight CPUs,
+  the 75 tail cases, which took 1,898 case-seconds at eight workers on eight CPUs,
   one case at a time beside three such runs on the other CPUs of a 32-vCPU share
   of a Graviton4 host under the same versions,
-  `tail-broad-any-role-two-fills-safety` 213 seconds for 6,566,507 distinct states
-  and `tail-broad-any-role-third-tenure-safety` 143 for 4,555,416,
+  `tail-broad-any-role-two-fills-safety` 285 seconds for 6,566,507 distinct states
+  and `tail-broad-later-version-third-tenure-safety` 270 for 6,780,217,
   the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
   runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
   8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of
@@ -2960,6 +2960,15 @@ the cases that ThreadSanitizer's runtime ended, failed or reported on, under
   seconds at the end of its case for the soak's output threads and joins
   the finished ones.
 
+One case reads nothing in the step for a reason that is none of the four:
+the runtime's allocator stands in the C library's place, so `mallinfo2`
+counts none of a thread's blocks. Under `cfg(kestrike_tsan)` the case
+`a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle`
+of `storage::device::spdk::connect_tests`, which compares two readings of
+`mallinfo2`, prints `not run` and returns ahead of its child. The test
+harness keeps the output of a passing case, so the step's `run.txt` shows
+the case as `ok` with no line of its skip.
+
 A clean run judges only the schedules that ran. The sanitizer derives no edge
 from a fence and sees no access made by inline assembly, by the uninstrumented
 native library, by a device, or by the kernel outside an intercepted call. It
@@ -3158,6 +3167,14 @@ campaign file's fields and the schedule, statistics, pacing, recovery and
 campaign safety rules. `bash scripts/tool.sh hit-gate check` lists what keeps
 the committed protocol from passing. A campaign on an unsupported row is
 research evidence and credits no obligation.
+
+A row of the product's own owner on one device is measured by hand, with the
+binary `kestrike-measure` under `KESTRIKE_CELL_OWNER=product`.
+[The cell's guide](../../crates/kestrike/src/storage/device/spdk/hardware_tests/cell/shipped-guide.md)
+states the build, the two steps, the words, what a failed phase says and what
+the record leaves out. The build carries the feature `measure` and the lab cfg
+together, and no lane or script makes it. The run's record credits no
+obligation.
 
 The manifest's `packages` object defines the controller-reset package (CR-1)
 and the process-kill control of the reboot package (PK-1) over the

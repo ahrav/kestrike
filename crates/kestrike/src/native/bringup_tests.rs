@@ -26,14 +26,14 @@ use super::bringup::{
 use super::burst::{Burst, BurstError, BurstRefusal, BurstReport, Link, Port, Unproven};
 use super::dataplane::{
     DataplaneError, SOURCE_PORTS, StartupReport, Stop, Unstopped, allowed_devices, claim, controls,
-    current, stations, stop_functions, stop_port,
+    current, owners_devices, stations, stop_functions, stop_port,
 };
 use super::dataplane_tests::{COVERS, MOUNTS, UNSHOWN, bound, host, mappings};
 use super::dma::{DmaObserved, DmaPolicy, DmaReport, IovaMode};
 use super::ena::{EnaPort, Llq, PortError, PortReading, Unclosed};
 use super::ena_reset::tests::Card;
 use super::ena_reset_log_tests::dpdk_lines_leave_standard_error;
-use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
+use super::env::{EnvConfig, EnvError, Environment, PciAddress, Reservation, Unfinished};
 use super::frame_held_tests;
 use super::handoff::Handoff;
 use super::handoff::tests::{DEADLINE, Kept, tally};
@@ -70,6 +70,7 @@ mod card;
 mod frame_held;
 mod pin_order;
 mod runner;
+mod several;
 
 /// The bytes of one page the made library takes.
 const LIBRARY_PAGE: usize = 2 << 20;
@@ -373,6 +374,15 @@ pub(super) struct Script {
     pub(super) at_refused_stop: RefCell<Option<Box<dyn FnMut()>>>,
     pub(super) card: Rc<Card>,
     unported: Cell<bool>,
+    listed: RefCell<Vec<Listed>>,
+    listing: RefCell<Option<Vec<PciAddress>>>,
+    asked: RefCell<Vec<String>>,
+}
+
+struct Listed {
+    bdf: String,
+    dir: Dir,
+    card: Rc<Card>,
 }
 
 impl Script {
@@ -386,6 +396,9 @@ impl Script {
     /// Records the release `stage` and tells whether the script refuses it.
     fn down(&self, stage: ReleaseStage) -> bool {
         self.card.released(stage);
+        for listed in self.listed.borrow().iter() {
+            listed.card.released(stage);
+        }
         self.log.borrow_mut().push(Step::Down(stage));
         self.counted.downs.fetch_add(1, Ordering::SeqCst);
         self.plants(Plant::Refuse(stage)) || self.plants(Plant::Late(stage))
@@ -500,6 +513,23 @@ impl Scripted {
     }
 }
 
+impl Scripted {
+    fn stop_listed(&self, record: &Mappings) -> Result<(), Unstopped> {
+        let interface = record
+            .eni
+            .as_ref()
+            .expect("an owner's record names its function");
+        let bdf = &interface.eni.bdf;
+        self.script.asked.borrow_mut().push(bdf.clone());
+        let listed = self.script.listed.borrow();
+        let listed = listed.iter().find(|listed| listed.bdf == *bdf);
+        let Listed { dir, card, .. } = listed.expect("the start lists the device");
+        let stop = Stop::Reset(Rc::clone(card));
+        let command = Command::file_backed(&dir.0).unwrap();
+        stop_functions([(bdf.as_str(), Ok((command, stop)))]).map_err(Unstopped::Unproven)
+    }
+}
+
 impl Drop for Scripted {
     fn drop(&mut self) {
         // The function's directory stands until this value's fields drop, behind this body.
@@ -585,6 +615,16 @@ impl Stages<TestPlatform> for Scripted {
         current(&self.host.0, mappings)
     }
 
+    fn several(
+        &mut self,
+        drive: &Mappings,
+        owners: &[Mappings],
+    ) -> Result<Vec<PciAddress>, DataplaneError> {
+        let listed = owners_devices(&self.host.0, drive, owners)?;
+        *self.script.listing.borrow_mut() = Some(listed.clone());
+        Ok(listed)
+    }
+
     fn reserve(&mut self) -> Option<Reservation<'static>> {
         Reservation::of(self.latch)
     }
@@ -664,8 +704,9 @@ impl Stages<TestPlatform> for Scripted {
     ) -> Result<Environment, EnvError> {
         assert_eq!(config.core, CORE, "the environment's core is the caller's");
         assert_eq!(config.hugepage_dir, self::config().hugepage_dir);
-        let inventory = mappings(self.script.volume.get());
-        assert_eq!(config.allowed, allowed_devices(&inventory));
+        let allowed = self.script.listing.borrow().clone();
+        let inventory = || allowed_devices(&mappings(self.script.volume.get()));
+        assert_eq!(config.allowed, allowed.unwrap_or_else(inventory));
         let refused = self.script.up(Stage::Environment);
         if let Some(command) = self.script.function.get() {
             self.pci.set_command(command);
@@ -706,6 +747,9 @@ impl Stages<TestPlatform> for Scripted {
             return Err(EnvError::Init(-libc::ENOMEM));
         }
         self.script.card.probed();
+        for listed in self.script.listed.borrow().iter() {
+            listed.card.probed();
+        }
         Ok(Environment::detached())
     }
 
@@ -1006,6 +1050,9 @@ impl Stages<TestPlatform> for Scripted {
     }
 
     fn stop_allowed(&mut self, _: &Environment, mappings: &Mappings) -> Result<(), Unstopped> {
+        if self.script.listing.borrow().is_some() {
+            return self.stop_listed(mappings);
+        }
         // The call is recorded first, so a case reads from the script's log whether the release called the stop at all.
         let refused = self.script.down(ReleaseStage::PortStop);
         self.script.allowed.set(true);
@@ -1391,7 +1438,7 @@ const POOLS: [PoolSpec; 3] = [
     },
     PoolSpec {
         kind: PoolKind::PacketReceive,
-        count: 18,
+        count: 34,
         buffer_len: 16384,
     },
     PoolSpec {
@@ -1411,7 +1458,7 @@ pub(super) fn config() -> DataplaneConfig<'static> {
             nodes: NodeMask::from_nodes(&[0]).unwrap(),
             pools: &POOLS,
         },
-        receive: 18,
+        receive: 34,
         reserve: 2,
         descriptors: 6,
         batch: 4,

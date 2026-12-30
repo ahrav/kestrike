@@ -20,7 +20,10 @@ const EBS: AttachShape = AttachShape {
     write_join: 0,
 };
 
-const NVME: AttachShape = below(131_072);
+const NVME: AttachShape = AttachShape {
+    write_join: 131_072,
+    ..below(131_072)
+};
 
 const fn below(buffer_bytes: u32) -> AttachShape {
     AttachShape {
@@ -225,6 +228,7 @@ fn the_rule_gives_the_rows_of_an_io2_and_a_gp3_volume_that_are_worked_by_hand() 
         },
         read_buffers: 256,
         read_buffer_bytes: 262_144,
+        open_writes: 5,
         ..gp3
     };
     assert_eq!(
@@ -474,7 +478,7 @@ fn the_rows_of_nvme_and_hdd_stand_member_for_member_at_every_count_of_free_slots
             buffer_bytes: 131_072,
             table_depth: 96,
             metadata_commands: 1,
-            write_join: 0,
+            write_join: 131_072,
         },
         write_commands: 23,
         read_buffers: 288,
@@ -541,7 +545,10 @@ fn a_report_keeps_5_ms_of_half_its_deadline_so_1_000_commands_a_second_hold_45_c
          are 64 for each buffer of the bytes, so a read holds three commands ahead; a \
          bound with the constant left out gives 50"
     );
-    assert_eq!(slow.open_writes, 10);
+    assert_eq!(
+        slow.open_writes, 11,
+        "10 PUTs of four commands each ask 40, and the 10 write slots and the metadata slot are 11"
+    );
     let io2 = Shaped {
         shape: AttachShape {
             read_ops: 128,
@@ -929,7 +936,9 @@ fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_where_its_row_do
 
 /// The open writes of a result, lent read slots counted, each worked by hand. A PUT of one extent writes one
 /// command of 262,144 bytes, so the io2 row's 32 PUTs hold 32 writes open of the 189 its lending would give
-/// them, and the gp3 row's 5 PUTs hold 5 of 22. A caller's bound of 20 holds 20 and changes no other member.
+/// them. The gp3 row states both rates and writes a large object in four commands, so its 5 PUTs ask 20 and hold
+/// the 5 write slots and the metadata slot, and at 256,000 operations 32 PUTs ask 128 and hold 61 and one. Neither
+/// holds a read slot. A caller's bound of 20 holds 20 and changes no other member.
 /// With no rate stated the `ebs` shape keeps the 13 its lending gives, a bound of 6 holds 6 and one of 46
 /// leaves 13. A bound of zero is refused, since a PUT needs one write. A local drive writes an extent in two
 /// commands of 131,072 bytes and keeps its read slots.
@@ -938,7 +947,8 @@ fn the_open_writes_are_the_puts_commands_under_what_the_lending_gives_and_the_ca
     let open = |host: &HostGrant| ebs(192, host).map(|shaped| shaped.open_writes);
     let io2 = host(Some(64_000), None);
     assert_eq!(open(&io2), Ok(32));
-    assert_eq!(open(&host(Some(4_000), Some(125 * MIB))), Ok(5));
+    assert_eq!(open(&host(Some(4_000), Some(125 * MIB))), Ok(6));
+    assert_eq!(open(&host(Some(256_000), Some(4_000 * MIB))), Ok(62));
     let capped = |host: HostGrant, most| HostGrant {
         open_writes: Some(most),
         ..host
@@ -1127,6 +1137,7 @@ fn under_every_shorter_queue_the_gate_s_result_holds_no_count_above_the_one_it_a
             receive_buffer: shape.buffer_bytes,
             metadata_commands: shape.metadata_commands,
             write_join: shape.write_join,
+            write_cut: 0,
             chunk: CHUNK,
         };
         let geometry = DeviceGeometry {
@@ -1365,6 +1376,9 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
         // An object writes the commands of one extent for each of its extents.
         let commands = (262_144 / shape.buffer_bytes) * host.extents.max(1);
         let put = shaped.puts.saturating_mul(commands);
+        // Several commands a large object take the slots of the write and metadata shares, and no read slot.
+        let shares = shaped.write_commands + shape.metadata_commands;
+        let put = put.max(put.saturating_mul(parts).min(shares));
         assert!(
             (1..=lending.min(most).min(put)).contains(&shaped.open_writes),
             "{context}"
@@ -1373,6 +1387,7 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
         let (join, reads) = match (kind, floor.buffer_bytes) {
             (DeviceKind::Hdd, 262_144) => (262_144, 8),
             (DeviceKind::Ebs, 262_144) => (262_144, u32::MAX),
+            (DeviceKind::Nvme, 131_072) => (131_072, u32::MAX),
             _ => (0, u32::MAX),
         };
         assert!(shape.read_commands <= reads, "{context}");
@@ -1653,7 +1668,7 @@ fn the_gate_holds_an_arena_s_read_buffers_to_the_length_the_stated_rates_give_a_
         let asked = AttachShape::derive(Some(DeviceKind::Ebs), &row, CHUNK, &host);
         let asked = asked.expect("the rates plan");
         let shape = asked.shape;
-        let gate = |read_buffer| {
+        let gate = |read_buffer, write_cut| {
             let held = ShapeHeld {
                 read_ops: shape.read_ops,
                 read_commands: shape.read_commands,
@@ -1662,6 +1677,7 @@ fn the_gate_holds_an_arena_s_read_buffers_to_the_length_the_stated_rates_give_a_
                 receive_buffer: shape.buffer_bytes,
                 metadata_commands: shape.metadata_commands,
                 write_join: shape.write_join,
+                write_cut,
                 chunk: CHUNK,
             };
             let granted = (geometry, None);
@@ -1673,16 +1689,30 @@ fn the_gate_holds_an_arena_s_read_buffers_to_the_length_the_stated_rates_give_a_
                 &host,
             )
         };
-        assert_eq!(gate(part), Ok(asked), "{operations} operations a second");
-        let departs = ShapeRefusal::Departs {
-            member: ShapeMember::ReadBuffer,
-            held: other,
-            shape: part,
+        let whole = if part == 262_144 { 0 } else { part };
+        for cut in [part, whole] {
+            assert_eq!(
+                gate(part, cut),
+                Ok(asked),
+                "{operations} operations a second"
+            );
+        }
+        let departs = |member| {
+            Err(ShapeRefusal::Departs {
+                member,
+                held: other,
+                shape: part,
+            })
         };
         assert_eq!(
-            gate(other),
-            Err(departs),
+            gate(other, part),
+            departs(ShapeMember::ReadBuffer),
             "{operations} operations a second"
+        );
+        assert_eq!(
+            gate(part, other),
+            departs(ShapeMember::WriteCut),
+            "{operations} operations a second: the write commands of a large record have the read commands' length"
         );
     }
 }

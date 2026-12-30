@@ -20,7 +20,7 @@ use crate::failover::report::{
     Backlog, Captures, ClockClass, Damage, ENTRY_12, ENTRY_13, Ended, EndedExit, Enumeration,
     Envelope, Exit, ExitOperation, ExitStatus, Gauge, Holdings, HostState, LoadRefusal, Members,
     Metadata, Phase, Reader, RecordedRole, Recovery, RecoveryCheck, RecoveryKind, RecoveryNext,
-    RecoveryOutcome, Registrants, ReportKey, Restart, Retention, StoreClass, VolumeEntry,
+    RecoveryOutcome, Refusal, Registrants, ReportKey, Restart, Retention, StoreClass, VolumeEntry,
     Watermark, Withdrawal, Writer, WriterId, command_errors,
 };
 use crate::failover::rollout::{Reason as GateReason, State as GateState};
@@ -507,6 +507,11 @@ pub(crate) fn volume_unnamed() -> Twin<Option<u64>> {
     }
 }
 
+/// The fault and clean controls set `zones.volumes.unknown` to 1 and 0, respectively.
+pub(crate) fn volume_unjudged() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
 /// The tag refusals of two successive statuses: one forged report between them, and none.
 pub(crate) fn report_forged() -> Twin<[u32; 2]> {
     Twin {
@@ -907,6 +912,14 @@ pub(crate) fn record_uncompletable() -> Twin<Recovery> {
     }
 }
 
+/// The two causes for which a coverage page withdraws the owner's authority: a store regression and a newer fence.
+pub(crate) fn withdrawn_regression() -> Twin<Option<Withdrawal>> {
+    Twin {
+        fault: Some(Withdrawal::Regression),
+        clean: Some(Withdrawal::NewerFence),
+    }
+}
+
 /// One record of a history.
 #[derive(Debug, Clone)]
 pub(crate) enum Step {
@@ -1037,7 +1050,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 105] = [
+    let rows: [(&'static str, Build); 108] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1116,6 +1129,11 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("owner_report_stale", |row, f| {
             let age = number(row, "value") + u64::from(f);
             entries(span(row), |_, e| e.report_age_us = Some(age))
+        }),
+        ("serving_window_closed", |row, f| {
+            entries(span(row), |_, e| {
+                e.refusal = f.then_some(Refusal::ReportTimeout)
+            })
         }),
         ("chain_at_cap", |row, f| {
             entries(span(row), |_, e| {
@@ -1317,6 +1335,13 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                 (z.flags.volumes, z.unnamed_volumes) = (true, unnamed)
             })
         }),
+        ("volume_unjudged", |row, f| {
+            let unknown = volume_unjudged().pick(f);
+            zones(span(row), |_, z| {
+                (z.flags.reports, z.flags.instances, z.flags.volumes) = (true, true, true);
+                z.volumes[status::health_at(None)] = unknown;
+            })
+        }),
         ("report_forged", |row, f| {
             let counts = report_forged().pick(f);
             zones(span(row), |at, z| {
@@ -1345,6 +1370,7 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("shard_blocked", |row, f| {
             let blocked = shard_blocked().pick(f);
             zones(span(row), |_, z| {
+                z.flags.volumes = true;
                 z.classes[slot(CLASSES, Class::Blocked)] = blocked
             })
         }),
@@ -1699,6 +1725,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                         ..VolumeEntry::unobserved(e.volume, e.shard)
                     };
                 }
+            })
+        }),
+        ("withdrawn_regression", |row, f| {
+            entries(span(row), |_, e| {
+                e.serving = Some(State::Withdrawn);
+                e.withdrawal = withdrawn_regression().pick(f);
             })
         }),
     ];

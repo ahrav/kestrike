@@ -64,6 +64,7 @@ struct Model {
     /// Each taken extent's length by its first unit.
     taken: BTreeMap<u64, u64>,
     next: usize,
+    group: (u64, u64),
 }
 
 impl Model {
@@ -73,7 +74,27 @@ impl Model {
             begins: begins(units, asked),
             taken: BTreeMap::new(),
             next: 0,
+            group: (0, 0),
         }
+    }
+
+    fn free(&self, unit: u64) -> bool {
+        let below = self.taken.range(..=unit).next_back();
+        unit < self.units && below.is_none_or(|(&at, &len)| at + len <= unit)
+    }
+
+    fn take(&mut self, start: u64, n: u64) {
+        if n == 1 && self.begins.len() > 1 {
+            let (next, left) = self.group;
+            let part_end = self.begins.get(self.part(start) + 1);
+            let room = part_end.unwrap_or(&self.units) - start;
+            self.group = match left > 0 && start == next {
+                true => (next + 1, left - 1),
+                false => (start + 1, room.min(32) - 1),
+            };
+        }
+        self.taken.insert(start, n);
+        self.next = (self.part(start) + 1) % self.begins.len();
     }
 
     fn part(&self, unit: u64) -> usize {
@@ -100,7 +121,16 @@ impl Model {
     }
 
     fn fits(&self, n: u64) -> Vec<u64> {
+        let (next, left) = self.group;
+        if n == 1 && left > 0 && self.free(next) && !self.free(next - 1) {
+            return vec![next];
+        }
         let runs = self.runs();
+        let longest = runs.iter().map(|run| run.1).max().unwrap_or(0);
+        let n = match n == 1 && self.begins.len() > 1 {
+            true => longest.clamp(1, 8),
+            false => n,
+        };
         let best = |part: Option<usize>| {
             let short = runs.iter().filter(|run| run.1 >= n && run.1 < 256);
             let short = short.filter(|run| part.is_none_or(|part| self.part(run.0) == part));
@@ -197,8 +227,7 @@ fn counted_history(
             let below = model.taken.range(..=last).next_back();
             let clear = below.is_none_or(|(&at, &len)| at + len <= start);
             assert!(clear, "step {step}: the placement takes free units");
-            model.taken.insert(start, u64::from(n));
-            model.next = (model.part(start) + 1) % model.begins.len();
+            model.take(start, u64::from(n));
             held.push((start, n));
         } else {
             let (start, n) = held.swap_remove(rng.below(held.len() as u64) as usize);
@@ -1435,4 +1464,88 @@ fn the_kept_longest_run_is_the_walk_s_and_the_model_s_behind_every_fill_eviction
             );
         }
     }
+}
+
+fn stretches(starts: &[u64]) -> Vec<usize> {
+    let mut lengths: Vec<usize> = Vec::new();
+    for (at, start) in starts.iter().enumerate() {
+        match lengths.last_mut() {
+            Some(length) if starts[at - 1] + 1 == *start => *length += 1,
+            _ => lengths.push(1),
+        }
+    }
+    lengths
+}
+
+#[test]
+fn records_of_one_unit_take_32_adjoining_units_of_a_part_and_the_next_32_another_part() {
+    let mut tables = Tables::new(UNITS, 4096);
+    let mut allocator = tables.parted(8);
+    let mut place = |n| {
+        let start = reserve(&mut allocator, n).expect("a fresh volume");
+        allocator.record_out(start);
+        start
+    };
+    let ones: Vec<u64> = (0..256).map(|_| place(1)).collect();
+    assert_eq!(stretches(&ones), [32; 8]);
+    let part = |start: u64| (start + 3) / STRIDE;
+    let mut parts: Vec<u64> = ones.iter().step_by(32).map(|&start| part(start)).collect();
+    parts.sort_unstable();
+    assert_eq!(parts, [0, 1, 2, 3, 4, 5, 6, 7]);
+    let twos: Vec<u64> = (0..8).map(|_| part(place(2))).collect();
+    assert!(twos.windows(2).all(|pair| pair[0] != pair[1]), "{twos:?}");
+}
+
+#[test]
+fn a_group_goes_on_past_a_larger_record_only_where_its_next_unit_is_free_behind_a_taken_one() {
+    let mut tables = Tables::new(UNITS, 4096);
+    let mut allocator = tables.parted(8);
+    let place =
+        |allocator: &mut ExtentAllocator<'_>, n| reserve(allocator, n).expect("a volume with room");
+    let first = place(&mut allocator, 1);
+    assert_ne!(place(&mut allocator, 2), first + 1, "premise: another part");
+    assert_eq!(place(&mut allocator, 1), first + 1);
+
+    let taken = (0..8).any(|_| place(&mut allocator, 2) == first + 2);
+    assert!(
+        taken,
+        "premise: a larger record takes the group's next unit"
+    );
+    let opened = place(&mut allocator, 1);
+    assert_ne!(opened, first + 2);
+    assert_eq!(place(&mut allocator, 1), opened + 1);
+
+    release(&mut allocator, opened + 1, 1);
+    let behind = place(&mut allocator, 1);
+    assert_ne!(behind, opened + 2, "the unit below it is free");
+    allocator.check(METADATA_UNITS);
+}
+
+#[test]
+fn a_full_volume_whose_oldest_go_first_gives_each_group_32_adjoining_units_again() {
+    const EACH: u64 = 1_024;
+    let free: Vec<(u64, u64)> = (begins(UNITS, 8).iter())
+        .map(|&begin| (begin + 1_000, EACH))
+        .collect();
+    let mut tables = Tables::new(UNITS, 16_384);
+    tables.parted(8);
+    let mut allocator = tables.restored(&held_around(UNITS, &free));
+    let mut queue = std::collections::VecDeque::new();
+    let mut lap = |allocator: &mut ExtentAllocator<'_>| {
+        let starts: Vec<u64> = (0..8 * EACH)
+            .map(|_| {
+                if queue.len() as u64 > 8 * EACH - 256 {
+                    release(allocator, queue.pop_front().expect("a resident"), 1);
+                }
+                let start = reserve(allocator, 1).expect("256 units are free");
+                queue.push_back(start);
+                start
+            })
+            .collect();
+        8 * EACH as usize / stretches(&starts).len()
+    };
+    for turn in 0..4 {
+        assert!(lap(&mut allocator) >= 31, "lap {turn}");
+    }
+    allocator.check(METADATA_UNITS);
 }

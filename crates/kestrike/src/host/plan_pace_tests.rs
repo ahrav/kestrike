@@ -2,7 +2,7 @@ use std::sync::atomic::Ordering;
 
 use super::{
     BEGUN, ENGINE_BYTES, LAB, LIMITS, Round, STORE_US, SlotRun, Stage, Stepping, Volume,
-    WHOLE_SLOT, alone_at_a_gigabyte, configured, opened, planned, tenure_under,
+    WHOLE_SLOT, configured, holding_mib, opened, planned, tenure_under,
 };
 use crate::failover::records::{FIRST_SLOT_UNIT, UNIT_ENTRIES, delta_blocks};
 use crate::host::Exit;
@@ -17,17 +17,17 @@ const SLOTS: u32 = 968_000;
 const UNITS: u32 = 23_611;
 const REGION: u64 = 16_387;
 const BLOCKS_A_SECOND: u64 = 2_440;
-const FILLS_A_BLOCK: u64 = 6;
-const SPAN_US: u64 = 60_000_000;
+const SPAN_US: u64 = 30_000_000;
+const MINUTE_US: u64 = 60_000_000;
 
-type Steps = &'static [(u64, u64)];
+pub(super) type Steps = &'static [(u64, u64)];
 
 fn at(steps: Steps, now: u64) -> u64 {
     let step = steps.iter().rev().find(|(from_us, _)| *from_us <= now);
     step.map_or(0, |(_, value)| *value)
 }
 
-fn sum(steps: Steps, now: u64) -> u64 {
+pub(super) fn sum(steps: Steps, now: u64) -> u64 {
     let ends = steps.iter().skip(1).map(|step| step.0).chain([u64::MAX]);
     (steps.iter().zip(ends))
         .map(|((from_us, rate), end_us)| now.min(end_us).saturating_sub(*from_us) * rate)
@@ -46,8 +46,12 @@ struct Table {
     members: u64,
     walk_slots: Option<u32>,
     unit_us: Option<u64>,
-    /// The first unit command of the minute's second half takes this much longer.
+    /// The first unit command of the span's second half takes this much longer.
     stall_us: Option<u64>,
+    /// The fills go on for this long behind the first block.
+    span_us: u64,
+    /// The peak of a tenure over the table, read alone in a process.
+    mib: u32,
 }
 
 const WHOLE: Table = Table {
@@ -61,6 +65,8 @@ const WHOLE: Table = Table {
     walk_slots: None,
     unit_us: None,
     stall_us: None,
+    span_us: SPAN_US,
+    mib: 830,
 };
 
 const LARGE: Table = Table {
@@ -74,6 +80,8 @@ const LARGE: Table = Table {
     walk_slots: Some(410),
     unit_us: None,
     stall_us: None,
+    span_us: SPAN_US,
+    mib: 990,
 };
 
 const SLOW: Table = Table {
@@ -87,6 +95,8 @@ const SLOW: Table = Table {
     walk_slots: Some(4_100),
     unit_us: Some(2_000),
     stall_us: None,
+    span_us: SPAN_US,
+    mib: 990,
 };
 
 const HUGE: Table = Table {
@@ -100,10 +110,12 @@ const HUGE: Table = Table {
     walk_slots: Some(410),
     unit_us: Some(2_200),
     stall_us: None,
+    span_us: SPAN_US,
+    mib: 1_780,
 };
 
 #[derive(Debug, Default)]
-struct UnitCommands {
+pub(super) struct UnitCommands {
     stall_us: Option<u64>,
     open: Vec<(u64, bool, u64)>,
     most_open: usize,
@@ -114,7 +126,7 @@ struct UnitCommands {
 }
 
 impl UnitCommands {
-    fn answer(&mut self, round: &Round<'_, '_>, unit_us: u64, late: bool) {
+    pub(super) fn answer(&mut self, round: &Round<'_, '_>, unit_us: u64, late: bool) {
         let (now, control) = (round.now, round.control);
         control.advance_to(now);
         self.open.retain(|(until, ..)| *until >= now);
@@ -159,7 +171,7 @@ struct Turned {
     commands: UnitCommands,
 }
 
-struct Projected;
+pub(super) struct Projected;
 
 impl Drop for Projected {
     fn drop(&mut self) {
@@ -172,7 +184,7 @@ impl Drop for Projected {
 }
 
 fn turned(table: &Table, store_us: Steps, blocks_a_second: Steps) -> Turned {
-    let _alone = alone_at_a_gigabyte();
+    let _memory = holding_mib(table.mib);
     let config = Config {
         endpoint: OWNER.endpoint,
         volume_bytes: table.volume_bytes,
@@ -202,7 +214,7 @@ fn turned(table: &Table, store_us: Steps, blocks_a_second: Steps) -> Turned {
     WHOLE_SLOT.set(Some((units, each)));
     let (mut open, mut rounds) = (false, 0_u64);
     let mut began = None::<(u64, u64)>;
-    let (mut offered, mut taken, mut capacity, mut other) = (0_u64, 0_u64, 0_u64, 0_u64);
+    let (mut taken, mut capacity, mut other) = (0_u64, 0_u64, 0_u64);
     let (mut blocks, mut least_left) = (0_u64, u64::MAX);
     let mut commands = UnitCommands {
         stall_us: table.stall_us,
@@ -210,7 +222,7 @@ fn turned(table: &Table, store_us: Steps, blocks_a_second: Steps) -> Turned {
     };
     let script = &mut |round: &mut Round<'_, '_>| {
         if let Some(unit_us) = table.unit_us {
-            let late = began.is_some_and(|(from, _)| round.now - from >= SPAN_US / 2);
+            let late = began.is_some_and(|(from, _)| round.now - from >= table.span_us / 2);
             commands.answer(round, unit_us, late);
         }
         if round.stop.load(Ordering::Relaxed) {
@@ -233,17 +245,24 @@ fn turned(table: &Table, store_us: Steps, blocks_a_second: Steps) -> Turned {
         let elapsed = now - from;
         (blocks, least_left) = (head - first, least_left.min(left));
         STORE_US.set(Some(at(store_us, elapsed)));
-        while offered < sum(blocks_a_second, elapsed) {
-            offered += 1;
-            for _ in 0..FILLS_A_BLOCK {
-                match round.storage.probe_fill(now * 1_000) {
-                    Some(Ok(_)) => taken += 1,
-                    Some(Err(SuffixRefusal::Capacity)) => capacity += 1,
-                    Some(Err(_)) | None => other += 1,
+        while blocks < sum(blocks_a_second, elapsed) {
+            match round.storage.probe_fill(now * 1_000) {
+                Some(Ok(_)) => {
+                    taken += 1;
+                    let head = round.storage.with_suffix(|log| log.head());
+                    blocks = head.expect("the log took a record") - first;
+                }
+                Some(Err(SuffixRefusal::Capacity)) => {
+                    capacity += 1;
+                    break;
+                }
+                Some(Err(_)) | None => {
+                    other += 1;
+                    break;
                 }
             }
         }
-        if elapsed >= SPAN_US {
+        if elapsed >= table.span_us {
             round.stop.store(true, Ordering::Relaxed);
         }
     };
@@ -281,35 +300,24 @@ fn turned(table: &Table, store_us: Steps, blocks_a_second: Steps) -> Turned {
 }
 
 #[test]
-fn an_owner_of_968_000_slots_that_states_no_rate_fills_2_440_journal_blocks_a_second_for_a_minute_and_none_is_refused_by_capacity()
+fn an_owner_of_968_000_slots_that_states_no_rate_fills_2_440_journal_blocks_a_second_for_thirty_seconds_and_none_is_refused_by_capacity()
  {
-    let runs: Vec<(u64, Turned)> = std::thread::scope(|scope| {
-        let stores: [Steps; 2] = [&[(0, 4_000)], &[(0, 20_000)]];
-        let runs: Vec<_> = (stores.into_iter())
-            .map(|store_us| {
-                (
-                    store_us[0].1,
-                    scope.spawn(move || turned(&WHOLE, store_us, &[(0, BLOCKS_A_SECOND)])),
-                )
-            })
-            .collect();
-        (runs.into_iter())
-            .map(|(store_us, run)| (store_us, run.join().expect("the tenure ends")))
-            .collect()
-    });
+    let stores: [Steps; 2] = [&[(0, 4_000)], &[(0, 20_000)]];
+    let load: Steps = &[(0, BLOCKS_A_SECOND)];
+    let runs = stores.map(|store_us| (store_us[0].1, turned(&WHOLE, store_us, load)));
     for (store_us, run) in runs {
         assert_eq!(run.exit, Exit::Stopped, "a store of {store_us} us: {run:?}");
-        let fills = SPAN_US / 1_000_000 * BLOCKS_A_SECOND * FILLS_A_BLOCK;
         assert!(
-            run.blocks >= SPAN_US / 1_000_000 * BLOCKS_A_SECOND - 16 && run.passes >= 8,
-            "premise, a store of {store_us} us: the journal took a block for each offer and turned its region \
-             under passes of the whole table: {run:?}"
+            run.blocks >= SPAN_US / 1_000_000 * BLOCKS_A_SECOND - 16
+                && run.taken >= 23 * run.blocks
+                && run.passes >= 8,
+            "premise, a store of {store_us} us: the journal sealed the blocks of the rate, each as full with 23 \
+             fills, and turned its region under passes of the whole table: {run:?}"
         );
         assert_eq!(
-            (run.capacity, run.other, run.taken),
-            (0, 0, fills),
-            "a store of {store_us} us: each fill's two records are taken and none is refused, by the capacity \
-             or otherwise: {run:?}"
+            (run.capacity, run.other),
+            (0, 0),
+            "a store of {store_us} us: no fill is refused, by the capacity or otherwise: {run:?}"
         );
     }
 }
@@ -317,17 +325,29 @@ fn an_owner_of_968_000_slots_that_states_no_rate_fills_2_440_journal_blocks_a_se
 #[test]
 fn an_owner_of_1_500_000_objects_starts_each_pass_at_half_its_region_under_3_500_journal_blocks_a_second_and_refuses_no_fill()
  {
-    const STEP_US: u64 = SPAN_US / 2;
-    let rows: [(Steps, Steps, u64); 4] = [
-        (&[(0, 20_000)], &[(0, 3_500)], 0),
-        (&[(0, 0)], &[(0, 3_500)], 0),
-        (&[(0, 20_000)], &[(0, 1_000), (STEP_US, 3_500)], STEP_US),
-        (&[(0, 0), (STEP_US, 20_000)], &[(0, 3_500)], 0),
+    const STEP_US: u64 = 30_000_000;
+    const STEPPED: Table = Table {
+        span_us: STEP_US + 20_000_000,
+        ..LARGE
+    };
+    let rows: [(&'static Table, Steps, Steps, u64); 4] = [
+        (&LARGE, &[(0, 20_000)], &[(0, 3_500)], 0),
+        (&LARGE, &[(0, 0)], &[(0, 3_500)], 0),
+        (
+            &STEPPED,
+            &[(0, 20_000)],
+            &[(0, 1_000), (STEP_US, 3_500)],
+            STEP_US,
+        ),
+        (
+            &LARGE,
+            &[(0, 0), (LARGE.span_us / 2, 20_000)],
+            &[(0, 3_500)],
+            0,
+        ),
     ];
-    let runs =
-        rows.map(|(store_us, load, _)| std::thread::spawn(move || turned(&LARGE, store_us, load)));
-    for ((store_us, load, loaded_us), run) in rows.into_iter().zip(runs) {
-        let run = run.join().expect("the tenure ends");
+    let runs = rows.map(|(table, store_us, load, _)| turned(table, store_us, load));
+    for ((_, store_us, load, loaded_us), run) in rows.into_iter().zip(runs) {
         let row = format!("a store of {store_us:?} us under {load:?} blocks a second");
         assert_eq!(run.exit, Exit::Stopped, "{row}: {run:?}");
         let (rest, loaded): (Vec<_>, Vec<_>) =
@@ -343,8 +363,8 @@ fn an_owner_of_1_500_000_objects_starts_each_pass_at_half_its_region_under_3_500
              at the margin of 1,024, and one reckoned at its pressed share at some 7,300: {run:?}"
         );
         assert_eq!(
-            (run.capacity, run.other, run.taken),
-            (0, 0, sum(load, SPAN_US) * FILLS_A_BLOCK),
+            (run.capacity, run.other),
+            (0, 0),
             "{row}: no fill is refused. A walk of 410 slots a turn takes 0.4 s, the fixture's own: {run:?}"
         );
     }
@@ -353,7 +373,11 @@ fn an_owner_of_1_500_000_objects_starts_each_pass_at_half_its_region_under_3_500
 #[test]
 fn an_owner_of_1_500_000_objects_at_1_000_journal_blocks_a_second_starts_its_timed_passes_by_the_blocks_they_let_in()
  {
-    let run = turned(&LARGE, &[(0, 20_000)], &[(0, 1_000)]);
+    const MINUTE: Table = Table {
+        span_us: MINUTE_US,
+        ..LARGE
+    };
+    let run = turned(&MINUTE, &[(0, 20_000)], &[(0, 1_000)]);
     let [_, timed @ ..] = &run.begun[..] else {
         panic!("premise: the minute holds a pass: {run:?}");
     };
@@ -385,23 +409,24 @@ fn whole((table, pass): (&Table, u64), run: &Turned, row: &str) {
 fn an_owner_of_1_532_000_objects_whose_unit_commands_take_2_2_ms_each_refuses_no_fill_at_3_036_and_at_3_400_journal_blocks_a_second()
  {
     let rows: [Steps; 2] = [&[(0, 3_036)], &[(0, 3_400)]];
-    let runs = rows.map(|load| std::thread::spawn(move || turned(&SLOW, &[(0, 20_000)], load)));
+    let runs = rows.map(|load| turned(&SLOW, &[(0, 20_000)], load));
     let runs = rows.map(|load| load[0].1).into_iter().zip(runs);
-    let runs = runs.map(|(rate, run)| (rate, run.join().expect("the tenure ends")));
     let mut refused = Vec::new();
     for (rate, run) in runs {
         let row = format!("{rate} blocks a second");
         assert_eq!(run.exit, Exit::Stopped, "{row}: {run:?}");
-        assert!(run.passes >= 15, "premise, {row}: {run:?}");
+        assert!(run.passes >= 8, "premise, {row}: {run:?}");
         whole((&SLOW, 37_367), &run, &row);
-        let offered = SPAN_US / 1_000_000 * rate * FILLS_A_BLOCK;
-        assert_eq!(run.taken + run.capacity, offered, "{row}: {run:?}");
+        assert!(
+            run.blocks >= SPAN_US / 1_000_000 * rate - 16 && run.other == 0,
+            "premise, {row}: the journal sealed the blocks of the rate: {run:?}"
+        );
         refused.push((rate, run.capacity));
     }
     assert_eq!(
         refused,
         [(3_036, 0), (3_400, 0)],
-        "the fills refused for the journal's room in a minute. One command at a time, each 2 ms at the device and a \
+        "the fills refused for the journal's room in 30 seconds. One command at a time, each 2 ms at the device and a \
          turn of the owner on either side, the 1,168 commands of a pass take 2.57 s, and the region of 16,387 \
          blocks carries some 2,900 a second under them"
     );
@@ -414,11 +439,15 @@ fn a_step_from_900_to_3_000_journal_blocks_a_second_beside_a_pass_over_1_532_000
     let steps_us = [33_250_000_u64, 33_500_000, 34_500_000];
     let runs = steps_us.map(|at_us| {
         let load = vec![(0, 900), (at_us, 3_000), (at_us + LASTS_US, 900)];
-        std::thread::spawn(move || turned(&SLOW, &[(0, 20_000)], Vec::leak(load)))
+        // Two seconds behind the load's fall, longer than a pass takes, the case has read all it asks.
+        let table = Table {
+            span_us: at_us + LASTS_US + 2_000_000,
+            ..SLOW
+        };
+        turned(&table, &[(0, 20_000)], Vec::leak(load))
     });
     let mut refused = Vec::new();
     for (at_us, run) in steps_us.into_iter().zip(runs) {
-        let run = run.join().expect("the tenure ends");
         let row = format!("a step at {at_us} us");
         assert_eq!(run.exit, Exit::Stopped, "{row}: {run:?}");
         assert!(
@@ -442,11 +471,14 @@ fn a_step_from_900_to_3_000_journal_blocks_a_second_beside_a_pass_over_1_532_000
 #[test]
 fn an_owner_of_1_532_000_objects_starts_five_passes_in_a_minute_at_1_000_journal_blocks_a_second_and_one_at_rest()
  {
-    let loaded = std::thread::spawn(|| turned(&SLOW, &[(0, 20_000)], &[(0, 1_000)]));
-    let rest = turned(&SLOW, &[(0, 20_000)], &[(0, 0)]);
-    let loaded = loaded.join().expect("the tenure ends");
-    whole((&SLOW, 37_367), &loaded, "1,000 blocks a second");
-    whole((&SLOW, 37_367), &rest, "at rest");
+    const MINUTE: Table = Table {
+        span_us: MINUTE_US,
+        ..SLOW
+    };
+    let loaded = turned(&MINUTE, &[(0, 20_000)], &[(0, 1_000)]);
+    let rest = turned(&MINUTE, &[(0, 20_000)], &[(0, 0)]);
+    whole((&MINUTE, 37_367), &loaded, "1,000 blocks a second");
+    whole((&MINUTE, 37_367), &rest, "at rest");
     let begun: Vec<u64> = loaded.begun.iter().map(|(_, left)| *left).collect();
     assert!(
         begun.len() == 5 && begun[1..].iter().all(|left| (5_900..6_050).contains(left)),
@@ -466,18 +498,39 @@ fn an_owner_of_3_000_000_objects_whose_unit_commands_take_2_2_ms_each_refuses_no
  {
     const RATE: u64 = 2_000;
     let run = turned(&HUGE, &[(0, 20_000)], &[(0, RATE)]);
-    assert!(run.passes >= 9, "premise: {run:?}");
+    assert!(
+        run.blocks >= SPAN_US / 1_000_000 * RATE - 16 && run.passes >= 6,
+        "premise: the journal sealed the blocks of the rate: {run:?}"
+    );
     whole((&HUGE, 73_172), &run, "2,000 blocks a second");
     assert_eq!(
-        (run.exit, run.taken, run.capacity, run.other),
-        (
-            Exit::Stopped,
-            SPAN_US / 1_000_000 * RATE * FILLS_A_BLOCK,
-            0,
-            0
-        ),
-        "the fills of a minute, and those refused for the journal's room or otherwise. One command at a time, a \
+        (run.exit, run.capacity, run.other),
+        (Exit::Stopped, 0, 0),
+        "the fills of 30 seconds that are refused for the journal's room or otherwise. One command at a time, a \
          pass takes over 5 s, and the region of 16,387 blocks carries under 1,300 a second"
+    );
+}
+
+#[test]
+fn an_owner_of_3_000_000_objects_on_a_volume_that_states_4_gb_a_second_refuses_no_fill_at_3_200_journal_blocks_a_second()
+ {
+    const RATE: u64 = 3_200;
+    let table = Table {
+        stated: Some((256_000, 4_194_304_000)),
+        unit_us: Some(500),
+        ..HUGE
+    };
+    let run = turned(&table, &[(0, 20_000)], &[(0, RATE)]);
+    assert!(
+        run.blocks >= SPAN_US / 1_000_000 * RATE - 16 && run.passes >= 6,
+        "premise: the journal sealed the blocks of the rate: {run:?}"
+    );
+    whole((&table, 73_172), &run, "3,200 blocks a second");
+    assert_eq!(
+        (run.exit, run.capacity, run.other),
+        (Exit::Stopped, 0, 0),
+        "the fills of 30 seconds that are refused for the journal's room or otherwise. An eighth of the stated bytes \
+         writes and reads back the 73,172 units in 1.2 s, and the 256 MiB of a volume that states none in 2.3 s"
     );
 }
 
@@ -493,9 +546,8 @@ fn an_owner_of_1_532_000_objects_starts_one_pass_for_each_half_of_its_region_at_
     let rows = [(&SLOW, 4_400..4_900), (&STALLED, 2_000..2_600)];
     let runs = rows
         .each_ref()
-        .map(|&(table, _)| std::thread::spawn(move || turned(table, &[(0, 20_000)], &[(0, RATE)])));
+        .map(|&(table, _)| turned(table, &[(0, 20_000)], &[(0, RATE)]));
     for ((table, least), run) in rows.into_iter().zip(runs) {
-        let run = run.join().expect("the tenure ends");
         let row = format!("a stall of {:?} us", table.stall_us);
         whole((table, 37_367), &run, &row);
         let halves = SPAN_US / 1_000_000 * RATE / (REGION / 2);
@@ -503,7 +555,7 @@ fn an_owner_of_1_532_000_objects_starts_one_pass_for_each_half_of_its_region_at_
             (halves..=halves + 1).contains(&(run.begun.len() as u64))
                 && run.begun.iter().all(|(_, left)| *left <= REGION / 2),
             "{row}: a pass that its paced share lets in over half the region begins at that half. One that begins \
-             with all that it lets in left follows the pass ahead of it at once, 32 in the minute: {run:?}"
+             with all that it lets in left follows the pass ahead of it at once, twice as many in the span: {run:?}"
         );
         assert_eq!((run.capacity, run.other), (0, 0), "{row}: {run:?}");
         assert!(
@@ -515,6 +567,7 @@ fn an_owner_of_1_532_000_objects_starts_one_pass_for_each_half_of_its_region_at_
 }
 
 const STATED: Table = Table {
+    mib: 1_010,
     stated: Some((256_000, 4_000_000_000)),
     engine_bytes: 2 * ENGINE_BYTES,
     ..SLOW
@@ -528,7 +581,11 @@ fn a_step_from_900_to_3_960_journal_blocks_a_second_on_a_volume_that_states_its_
     let mut refused = Vec::new();
     for at_us in steps_us {
         let load = vec![(0, 900), (at_us, 3_960), (at_us + LASTS_US, 900)];
-        let run = turned(&STATED, &[(0, 20_000)], Vec::leak(load));
+        let table = Table {
+            span_us: at_us + LASTS_US + 2_000_000,
+            ..STATED
+        };
+        let run = turned(&table, &[(0, 20_000)], Vec::leak(load));
         let row = format!("a step at {at_us} us");
         assert_eq!(run.exit, Exit::Stopped, "{row}: {run:?}");
         whole((&STATED, 37_367), &run, &row);
@@ -546,7 +603,11 @@ fn a_step_from_900_to_3_960_journal_blocks_a_second_on_a_volume_that_states_its_
 #[test]
 fn an_owner_on_a_volume_that_states_its_rates_starts_each_pass_with_half_its_region_left_at_900_journal_blocks_a_second_and_none_at_rest()
  {
-    let run = turned(&STATED, &[(0, 20_000)], &[(0, 900)]);
+    const MINUTE: Table = Table {
+        span_us: MINUTE_US,
+        ..STATED
+    };
+    let run = turned(&MINUTE, &[(0, 20_000)], &[(0, 900)]);
     assert!(
         run.begun.len() == 6
             && run
@@ -607,11 +668,20 @@ fn the_plan_states_the_journal_blocks_a_second_that_a_pressed_pass_of_its_whole_
             "{kind:?}: a slot of 5,052 units"
         );
     }
-    for kind in [crate::bind::DeviceKind::Nvme, crate::bind::DeviceKind::Hdd] {
-        let (_, _, rate) = pressed(200_000, Some(kind));
+    let half = 65_539 / 2 * 1_000_000_000_u64;
+    assert_eq!(
+        (half / (5_052 * 20_480), half / (5_052 * 122_071)),
+        (316_715, 53_135)
+    );
+    for (kind, rate) in [
+        (crate::bind::DeviceKind::Nvme, 316_715),
+        (crate::bind::DeviceKind::Hdd, 53_135),
+    ] {
         assert_eq!(
-            rate, None,
-            "{kind}: a policy with no interval between its paced and its fast one"
+            pressed(200_000, Some(kind)),
+            (65_539, 5_052, Some(rate)),
+            "{kind}: half of the region over 5,052 units at the kind's pressed interval, 8,192 bytes at 400 MB and \
+             at 64 MiB a second"
         );
     }
 }

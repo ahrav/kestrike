@@ -731,7 +731,9 @@ Exit status, each with what stands behind it:
      this stop the run recorded the failure` and that failure behind it,
      and no cause line and no act: start no run, release, bind or zeroing
      on the volume, and escalate with the line and the receipt. A stop that
-     is refused behind an error of the run prints the stop's error alone.
+     is refused behind an error of the run prints one line as well, the
+     stop's error with `ahead of this stop the run ended with:` and that
+     error behind it.
      In the device
      acceptance mode the status is a usage or composition error, or a stop
      or teardown error behind a printed record or refusal; the mode opens
@@ -769,8 +771,10 @@ behind that second Report. The pair of the state directory is the measure:
 a clean end also takes away the registration that an earlier run from the
 same state directory left, and it ends no registration under another host
 ID or another key. A run from a new state directory removes the old pair
-in no end, and the old pair then stays until the steps of RB-bind-volume
-remove it. Any other answer leaves the stop and the teardown as they are
+in no end, and the old pair then stays until a clean end of a run from its
+own state directory removes it; where that directory is gone, the steps of
+RB-bind-volume end in an escalation. Any other answer leaves the stop and
+the teardown as they are
 and ends the run with exit status 2 behind one line that names the host ID
 and the key and says what this run sent and read. The line starts
 `kestrike-soak: release: the run sent no unregister: ` where the
@@ -809,8 +813,11 @@ cause, or that it recorded none, and then the park's own act. The driver's
 parks print the same ahead of their notice: a controller whose stop stays
 unproven or gives no proof, a refused attach that keeps its controller, a
 run that panics between its attach and its proven stop, and a teardown that
-outlasts its watchdog. A run that ended on an error names
-that error in the failure's place. The notice is two lines, `kestrike:
+outlasts its watchdog. So do the release's two parks, where
+its command table stays unquiesced or still owns a command. At the
+release's parks and the driver's, a run that ended on an error names that
+error in the failure's place, and the line of the release is such an
+error. The notice is two lines, `kestrike:
 <reason>; custody stays held until the host is contained` and `kestrike:
 SIGKILL, another fatal signal or a unit's stop timeout ends this custody,
 and none of them proves the device contained`; the notice is attempted

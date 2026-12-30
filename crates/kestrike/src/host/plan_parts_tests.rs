@@ -216,3 +216,65 @@ fn small_hits_beside_large_ones_share_the_128_read_commands_and_each_reads_its_o
         }
     );
 }
+
+/// Each of two clients sends `each` PUTs of the `LARGE` object to a device that ends nothing for 300 rounds. The first result lists the held write commands above one unit by length, ascending, each with its count; the second counts the published objects behind the hold.
+fn uploads_at_once(config: &Config, each: usize) -> (Vec<(u32, usize)>, usize) {
+    let plan = planned(config).expect("the configuration plans");
+    SLOTS.set(Some(2 * each as u32 + 1));
+    LIMITS.set(Some(config.limits));
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0xC3_u8; LARGE];
+    type Lane = (Upload, Option<UploadOutcome>);
+    let mut lanes: [Vec<Lane>; 2] =
+        std::array::from_fn(|_| (0..each).map(|_| (None, None)).collect());
+    let (mut held, mut writes) = (0_u64, Vec::new());
+    let script = &mut |round: &mut Round<'_, '_>| {
+        round.pace.set(if held < 300 { u64::MAX } else { 1 });
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            for (lane, (upload, end)) in lanes[peer].iter_mut().enumerate() {
+                if end.is_none() {
+                    let key = object_key((peer * each + lane) as u8 + 1);
+                    *end = put(client, upload, (key, 0), &object, round.now).0;
+                }
+            }
+        }
+        held += 1;
+        if held == 300 {
+            let mut lens: Vec<u32> = (round.control.held().iter())
+                .filter(|command| command.operation == Operation::Write && command.len > 4_096)
+                .map(|command| command.len)
+                .collect();
+            lens.sort_unstable();
+            writes = lens
+                .chunk_by(|a, b| a == b)
+                .map(|run| (run[0], run.len()))
+                .collect();
+        }
+        if lanes.iter().flatten().all(|(_, end)| end.is_some()) {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, false), script);
+    SLOTS.set(None);
+    LIMITS.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    let ended = lanes.iter().flatten().map(|(_, end)| *end);
+    let published = ended.filter(|end| *end == Some(UploadOutcome::Published));
+    (writes, published.count())
+}
+
+/// A record of 63 units is three commands of 65,536 bytes and one of 61,440 where the stated rates afford four, and one of 258,048 where they afford one. The 61 write slots and the one metadata slot hold every part, so 62 of the 64 parts of 16 uploads stand at the device and the 128 read slots stay with the hits.
+#[test]
+fn uploads_of_the_largest_object_stand_at_the_device_in_the_commands_the_stated_rates_afford() {
+    let four = stated(256_000, 4_000_000_000);
+    assert_eq!(
+        uploads_at_once(&four, 4),
+        (vec![(61_440, 8), (65_536, 24)], 8)
+    );
+    let (writes, published) = uploads_at_once(&four, 8);
+    let commands: usize = writes.iter().map(|(_, count)| count).sum();
+    assert_eq!((commands, published), (62, 16), "{writes:?}");
+    let one = stated(16_000, 4_000_000_000);
+    assert_eq!(uploads_at_once(&one, 4), (vec![(258_048, 8)], 8));
+}
