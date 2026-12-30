@@ -23,7 +23,7 @@ const INTERVAL_US: u64 = 2_000;
 const STALL_US: u64 = 3_000;
 const CUTS: u64 = 40;
 /// One cut holds 102 MiB.
-const AT_ONCE: usize = 5;
+const AT_ONCE: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Beside {
@@ -286,7 +286,7 @@ fn arm_of(arm: Arm) -> Vec<Lost> {
 /// judge finds a fill 7.9 ms old at 1.0 ms a write.
 #[test]
 fn no_cut_loses_a_change_older_than_the_interval_and_two_writes_at_16_blocks() {
-    let _memory = holding_mib(740);
+    let _memory = holding_mib(1_110);
     let mut oldest = Vec::new();
     for write_us in [400, 1_000] {
         for beside in [Beside::Load, Beside::Pass, Beside::Stall, Beside::Wrap] {

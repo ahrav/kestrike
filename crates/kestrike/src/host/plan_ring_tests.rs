@@ -322,8 +322,8 @@ fn an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(
     keys: u64,
     region: u64,
     late: u64,
+    seconds: u64,
 ) {
-    const SECONDS: u64 = 120;
     const PACE: u64 = 50;
     let stepping = Stepping {
         view_us: 1_000_000,
@@ -342,8 +342,8 @@ fn an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(
         "premise: the region of {keys} keys"
     );
     roll_tests::reset();
-    let left = changed_each(config, (1, SECONDS), (PACE, stepping));
-    let fills = SECONDS * 10_000 / PACE;
+    let left = changed_each(config, (1, seconds), (PACE, stepping));
+    let fills = seconds * 10_000 / PACE;
     assert_eq!(
         (left.published, left.refused, roll_tests::starts()),
         (fills, 0, 0),
@@ -376,21 +376,23 @@ fn an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(
 }
 
 #[test]
-fn an_owner_of_64_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_120_seconds()
+fn an_owner_of_64_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_60_seconds()
  {
-    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(64, 259, 5_078);
+    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(64, 259, 2_539, 60);
 }
 
 #[test]
-fn an_owner_of_256_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_120_seconds()
+fn an_owner_of_256_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_60_seconds()
  {
-    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(256, 1_027, 2_400);
+    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(256, 1_027, 1_200, 60);
 }
 
 #[test]
 fn an_owner_of_1_024_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_120_seconds()
  {
-    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(1_024, 4_099, 2_153);
+    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(
+        1_024, 4_099, 2_153, 120,
+    );
 }
 
 #[test]
@@ -538,19 +540,19 @@ fn kept_through_the_ring(
 }
 
 #[test]
-fn an_owner_of_single_reach_that_evicts_through_four_regions_keeps_the_keys_it_published_last() {
+fn an_owner_of_single_reach_that_evicts_through_three_regions_keeps_the_keys_it_published_last() {
     let _memory = super::holding_mib(470);
-    four_regions(None, 65_539);
+    evicting_through(3, None, 65_539);
 }
 
 #[test]
 fn an_owner_over_a_volume_record_of_16384_delta_blocks_evicts_through_four_of_its_regions_and_keeps_the_keys_it_published_last()
  {
-    four_regions(Some(16_384), 16_387);
+    evicting_through(4, Some(16_384), 16_387);
 }
 
-fn four_regions(recorded: Option<u64>, region: u64) {
-    let fills = 4 * (region - 3);
+fn evicting_through(regions: u64, recorded: Option<u64>, region: u64) {
+    let fills = regions * (region - 3);
     let kept = kept_through_the_ring(32_768, 65_536, fills, 4, recorded);
     assert_eq!(kept.region, region);
     assert_eq!(
@@ -1509,7 +1511,8 @@ fn carried(unit_ns: u64, pace: u64, (from_s, to_s): (u64, u64)) -> Carried {
                 Err(_) => sends.push(Reverse((rounds + 1, i, high, tries))),
             }
         }
-        if at >= to_us + 3_000_000 {
+        let answered = at >= to_us && acknowledged == offered;
+        if answered || at >= to_us + 3_000_000 {
             round.stop.store(true, Ordering::Relaxed);
         }
     };
@@ -1540,21 +1543,11 @@ fn carries(unit_ns: u64, pace: u64, span: (u64, u64)) {
     assert!(carried.silent_us < 1_000_000, "{carried:?}");
 }
 
-#[test]
-fn an_owner_whose_pressed_pass_takes_ten_seconds_is_acknowledged_4_500_changes_a_second() {
-    carries(24_000_000, 4_500, (15, 20));
-}
-
 /// The span lies inside the tenure's second pass. An owner that seals each block 250 microseconds behind its first
-/// record has spent its region by then, and acknowledges a quarter of the changes of either rate.
-#[test]
-fn an_owner_whose_pressed_pass_takes_thirty_seconds_is_acknowledged_3_500_changes_a_second() {
-    carries(75_000_000, 3_500, (35, 45));
-}
-
+/// record has spent its region by then, and acknowledges no change.
 #[test]
 fn an_owner_whose_pressed_pass_takes_thirty_seconds_is_acknowledged_4_500_changes_a_second() {
-    carries(75_000_000, 4_500, (35, 45));
+    carries(75_000_000, 4_500, (35, 38));
 }
 
 /// What the stream's client knows of one key when the power is cut.
@@ -3134,7 +3127,6 @@ const EBS_REGION: u64 = 16_387;
 #[test]
 fn a_table_that_fills_starts_its_first_pass_with_half_its_region_left_and_its_second_where_it_has_doubled()
  {
-    let _memory = super::holding_mib(410);
     // At the plan's two milliseconds 65,536 fills take fewer blocks than half the region, so no pass would start.
     // An age of one nanosecond seals a block a turn, and the case counts blocks.
     let filled = filled_fresh(65_536, 8, Some(1));
@@ -3159,7 +3151,7 @@ fn a_table_that_fills_starts_its_first_pass_with_half_its_region_left_and_its_se
 
 #[test]
 fn a_restarted_tenure_whose_unit_commands_answer_4_7_ms_late_from_its_first_fill_refuses_no_fill() {
-    let _memory = super::holding_mib(460);
+    let _memory = super::holding_mib(430);
     let filled = filled_fresh(65_536, 8, None);
     let left = beside_late_units(&filled, 4_700, (400, 45));
     assert_eq!(

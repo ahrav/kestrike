@@ -58,9 +58,9 @@ impl Drop for Set {
 #[test]
 fn an_ebs_owner_at_100_000_small_puts_a_second_beside_a_store_of_20_milliseconds_keeps_a_slot_free()
 {
-    let _memory = super::holding_mib(1_380);
+    let _memory = super::holding_mib(1_070);
     const RATE: u64 = 100_000;
-    const SPAN_US: u64 = 2_000_000;
+    const SPAN_US: u64 = 1_200_000;
     let config = rated(256_000, 4_194_304_000);
     let plan = planned(&config).expect("the configuration plans");
     let small = plan.shaped().small_puts as usize;
@@ -135,7 +135,7 @@ fn an_ebs_owner_at_100_000_small_puts_a_second_beside_a_store_of_20_milliseconds
     let (exit, _) = tenure_under(&plan, config.volume_bytes, fresh, served, script);
     assert_eq!(exit, Exit::Stopped);
     let puts = PUTS.get().expect("the owner's report");
-    let load = SPAN_US / 1_000_000 * RATE;
+    let load = SPAN_US * RATE / 1_000_000;
     assert!(
         u64::from(offered) == load && evicted >= load,
         "premise: the whole load was offered to a full table: {offered} offered, {evicted} evicted"

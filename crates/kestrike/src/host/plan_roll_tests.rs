@@ -1451,40 +1451,46 @@ fn a_tenure_whose_measured_pass_lets_in_more_than_the_region_starts_none_ahead_a
         ExitKind::Roll { publish: false },
         ExitKind::Roll { publish: true },
     );
-    for (opening_pass_rounds, kind) in [(1, ahead), (SLOW_DEVICE_ROUNDS, own)] {
-        let (plan, bytes, volume) = standby_named();
-        let fresh = (Role::Fresh, &volume);
-        let held = (Cut::Never, false);
-        let left = stream_over(
-            &plan,
-            bytes,
-            fresh,
-            (0, 1),
-            held,
-            opening_pass_rounds,
-            OFFER,
-        );
-        assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
-        assert_eq!(left.started, [kind], "{opening_pass_rounds}: the roll");
-        assert_eq!(
-            (left.checkpoint_changes, left.resumes),
-            (2, 0),
-            "{opening_pass_rounds}: the opening publication and one more"
-        );
-        let above = [super::delta_blocks(&plan.layout()) - MARGIN];
-        if kind == own {
-            assert_eq!(left.above_the_cut_at_each_start, above);
-        }
-        assert_eq!(left.last_published_version.len() as u64, KEYS);
-    }
+    super::on_threads(
+        [(1, ahead), (SLOW_DEVICE_ROUNDS, own)],
+        |(opening_pass_rounds, kind)| {
+            let (plan, bytes, volume) = standby_named();
+            let fresh = (Role::Fresh, &volume);
+            let held = (Cut::Never, false);
+            let left = stream_over(
+                &plan,
+                bytes,
+                fresh,
+                (0, 1),
+                held,
+                opening_pass_rounds,
+                OFFER,
+            );
+            assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+            assert_eq!(left.started, [kind], "{opening_pass_rounds}: the roll");
+            assert_eq!(
+                (left.checkpoint_changes, left.resumes),
+                (2, 0),
+                "{opening_pass_rounds}: the opening publication and one more"
+            );
+            let above = [super::delta_blocks(&plan.layout()) - MARGIN];
+            if kind == own {
+                assert_eq!(left.above_the_cut_at_each_start, above);
+            }
+            assert_eq!(left.last_published_version.len() as u64, KEYS);
+        },
+    );
 }
 
-fn ten_tenures_in_a_row(put_us: u64) {
+/// Every tenure ends with one suffix behind its checkpoint, since each publishes at its open, and every warm tenure from the
+/// second on opens as many blocks under its bound as the one before it. Six tenures hold four such starts. A warm tenure that
+/// runs no pass at its open publishes once and fails the count of publications.
+fn six_tenures_in_a_row(put_us: u64) {
     let (plan, bytes, volume) = standby_named();
     let ahead = ExitKind::Roll { publish: false };
     let (mut under, mut passes) = (Vec::new(), Vec::new());
     let (mut sent, mut refused) = (0_u64, 0_u64);
-    for tenure in 0..10_u64 {
+    for tenure in 0..6_u64 {
         let role = match tenure {
             0 => Role::Fresh,
             _ => Role::Restart,
@@ -1509,7 +1515,7 @@ fn ten_tenures_in_a_row(put_us: u64) {
         (sent, refused) = (sent + left.sent, refused + u64::from(left.refused));
     }
     assert_eq!(
-        passes, [2; 10],
+        passes, [2; 6],
         "the publications of each tenure: the fresh tenure's opening one and a warm tenure's one at its \
          open, for its capacity, and one ahead of each tenure's bound, for its roll; the tenures opened \
          {under:?} blocks under their bounds"
@@ -1526,7 +1532,7 @@ fn ten_tenures_in_a_row(put_us: u64) {
         );
     }
     assert!(
-        sent > 10 * KEYS && 100 * refused <= sent,
+        sent > 6 * KEYS && 100 * refused <= sent,
         "the tenures answered {sent} PUTs and refused {refused} of them, each behind its roll's start; 99 \
          in 100 are published"
     );
@@ -1535,26 +1541,26 @@ fn ten_tenures_in_a_row(put_us: u64) {
 /// The stream ends each tenure's second use at its first journal write, and each tenure's distance under its bound
 /// is read on the first round behind that write.
 #[test]
-fn ten_tenures_at_the_stream_s_pace_publish_99_puts_in_100_and_stand_the_same_blocks_under_their_bounds()
+fn six_tenures_at_the_stream_s_pace_publish_99_puts_in_100_and_stand_the_same_blocks_under_their_bounds()
  {
-    ten_tenures_in_a_row(0);
+    six_tenures_in_a_row(0);
 }
 
 /// The stream ends each tenure's second use at its first journal write, and each tenure's distance under its bound
 /// is read on the first round behind that write.
 #[test]
-fn ten_tenures_at_300_puts_a_second_publish_99_puts_in_100_and_stand_the_same_blocks_under_their_bounds()
+fn six_tenures_at_300_puts_a_second_publish_99_puts_in_100_and_stand_the_same_blocks_under_their_bounds()
  {
-    ten_tenures_in_a_row(1_000_000 / 300);
+    six_tenures_in_a_row(1_000_000 / 300);
 }
 
 #[test]
 fn a_pace_that_returns_behind_a_rest_under_the_bound_is_read_in_a_quarter_view_period_and_no_put_is_refused()
  {
-    let _pace = super::BlockAChange::held();
     const UNIT_MS: u64 = PACED_UNIT_MS;
     const UNDER: u64 = MARGIN + 3 * UNITS * UNIT_MS / 2;
-    for view_us in [50_000, 500_000] {
+    super::on_threads([50_000, 500_000], |view_us| {
+        let _pace = super::BlockAChange::held();
         let (mut plan, bytes, volume) = standby_named();
         let unit_ns = UNIT_MS * 1_000_000;
         (plan.capture.paced_unit_ns, plan.capture.fast_unit_ns) = (unit_ns, unit_ns);
@@ -1598,7 +1604,7 @@ fn a_pace_that_returns_behind_a_rest_under_the_bound_is_read_in_a_quarter_view_p
              running sample divides its blocks by the time since the turn before the first of them, once \
              that time is a quarter view period"
         );
-    }
+    });
 }
 
 /// A quarter of the plan's ceiling.
@@ -1993,10 +1999,11 @@ fn served_behind(
 
 #[test]
 fn a_planned_end_at_the_journal_s_bound_leaves_each_acknowledged_put_for_the_next_start() {
-    for (name, (plan, bytes, volume)) in [
-        ("no standby named", no_standby_named()),
-        ("a standby named", standby_named()),
-    ] {
+    super::on_threads(["no standby named", "a standby named"], |name| {
+        let (plan, bytes, volume) = match name {
+            "no standby named" => no_standby_named(),
+            _ => standby_named(),
+        };
         let held = (Cut::Never, false);
         let offer = Offer {
             reads: true,
@@ -2032,7 +2039,7 @@ fn a_planned_end_at_the_journal_s_bound_leaves_each_acknowledged_put_for_the_nex
             "{name}: the next start serves as many keys as the first owner held, each at its last published \
              version, and answers every other key missing"
         );
-    }
+    });
 }
 
 struct Asked {

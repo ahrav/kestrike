@@ -29222,7 +29222,7 @@
         "host::plan::tests::ring::a_tenure_of_single_reach_takes_200_changes_a_second_through_three_regions_of_256_keys",
         "host::plan::tests::ring::a_tenure_of_single_reach_takes_200_changes_a_second_past_one_region_of_1_024_keys",
         "host::plan::tests::ring::a_tenure_whose_store_answers_in_10_ms_starts_one_pass_for_each_cut_its_capacity_counts",
-        "host::plan::tests::ring::an_owner_of_single_reach_that_evicts_through_four_regions_keeps_the_keys_it_published_last"
+        "host::plan::tests::ring::an_owner_of_single_reach_that_evicts_through_three_regions_keeps_the_keys_it_published_last"
       ],
       "controls": [
         {

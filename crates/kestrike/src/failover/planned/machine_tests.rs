@@ -7,6 +7,7 @@ use crate::failover::planned::request::{
 };
 use crate::failover::records::{Ancestry, Reach, Record, Suffix};
 use crate::failover::report::ExitOperation;
+use crate::failover::sim::on_threads;
 use crate::net::ownership::ShardGeneration;
 use crate::storage::session_at;
 use crate::storage::store_tests::record;
@@ -3076,7 +3077,8 @@ const ORDERED: u32 = 5;
 
 #[test]
 fn every_order_of_inputs_behind_the_certify_withdraws_a_transfer_with_its_writes_ended_alone() {
-    for kind in kinds() {
+    on_threads(kinds().len(), |at| {
+        let kind = kinds()[at];
         let seen = orders(kind);
         assert!(seen.withdrew > 0, "{kind:?}: an order withdraws");
         assert!(
@@ -3085,13 +3087,14 @@ fn every_order_of_inputs_behind_the_certify_withdraws_a_transfer_with_its_writes
         );
         assert_eq!(seen.broken.first(), None, "{kind:?}");
         assert_eq!(seen.unended.first(), None, "{kind:?}: an order ends");
-    }
+    });
 }
 
 #[test]
 fn control_a_deadline_ignored_leaves_an_order_with_a_write_open_that_never_ends() {
-    let _memory = crate::host::plan::tests::holding_mib(500);
-    for kind in kinds() {
+    let _memory = crate::host::plan::tests::holding_mib(1_040);
+    on_threads(kinds().len(), |at| {
+        let kind = kinds()[at];
         let seen = with_plant(Plant::DeadlineIgnored, || orders(kind));
         let open = |trace: &Trace| {
             left_at(trace).is_none() && trace[trace.len() - 2].0 == Input::Writes(Writes::Open)
@@ -3101,12 +3104,13 @@ fn control_a_deadline_ignored_leaves_an_order_with_a_write_open_that_never_ends(
             "W6: {kind:?} waits past the deadline"
         );
         assert_eq!(seen.held_to_the_deadline, 0, "W6: {kind:?}");
-    }
+    });
 }
 
 #[test]
 fn control_a_withdrawal_beside_an_open_write_fails_the_transfer_alone() {
-    for kind in kinds() {
+    on_threads(kinds().len(), |at| {
+        let kind = kinds()[at];
         let Orders { broken, .. } = with_plant(Plant::OpenWriteIgnored, || orders(kind));
         let open = broken.iter().any(|trace| {
             let at = (trace.iter()).position(|(_, step)| matches!(step, Step::Withdraw(_)));
@@ -3118,7 +3122,7 @@ fn control_a_withdrawal_beside_an_open_write_fails_the_transfer_alone() {
             (transfers, !transfers),
             "W7: {kind:?} withdraws with a write open"
         );
-    }
+    });
 }
 
 #[test]
