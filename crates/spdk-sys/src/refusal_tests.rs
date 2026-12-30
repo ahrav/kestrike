@@ -1,0 +1,108 @@
+//! The texts of the build's two refusals of an install by its record, each held whole to words
+//! written out here.
+
+use std::path::Path;
+use std::string::{String, ToString};
+
+use crate::refusal::{other_headers, unrecorded};
+
+/// The build of the portable install as each refusal names it.
+const PORTABLE: &str = "crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2 \
+                        into a new, empty PREFIX";
+
+/// An install that no record names is sent to a regeneration on its host. On x86-64, and there
+/// alone, the refusal also names the portable build and the variable that selects its install.
+#[test]
+fn an_install_no_record_names_is_sent_to_a_regeneration_and_on_x86_64_to_the_portable_build() {
+    let arm = "Target: aarch64-unknown-linux-gnu. Flags: -I<includedir> -include rte_config.h \
+               -mcpu=neoverse-n1 -Inative";
+    let held = "Target: aarch64-unknown-linux-gnu. Flags: -I/usr/local/include -include \
+                rte_config.h -mcpu=neoverse-v1 -Inative"
+        .to_string();
+    assert_eq!(
+        unrecorded(arm, "aarch64-unknown-linux-gnu", &[&held]),
+        "no install record names `Target: aarch64-unknown-linux-gnu. Flags: -I<includedir> \
+         -include rte_config.h -mcpu=neoverse-n1 -Inative` (recorded for \
+         aarch64-unknown-linux-gnu: [\"Target: aarch64-unknown-linux-gnu. Flags: \
+         -I/usr/local/include -include rte_config.h -mcpu=neoverse-v1 -Inative\"]); run \
+         crates/spdk-sys/regenerate.sh on a host with this install"
+    );
+    let x86 = "Target: x86_64-unknown-linux-gnu. Flags: -I<includedir> -include rte_config.h \
+               -march=x86-64-v3 -mrtm -Inative";
+    assert_eq!(
+        unrecorded(x86, "x86_64-unknown-linux-gnu", &[]),
+        std::format!(
+            "no install record names `Target: x86_64-unknown-linux-gnu. Flags: -I<includedir> \
+             -include rte_config.h -march=x86-64-v3 -mrtm -Inative` (recorded for \
+             x86_64-unknown-linux-gnu: []); run crates/spdk-sys/regenerate.sh on a host with \
+             this install, or build the portable install, whose record the portable install of \
+             every x86-64 host selects, with {PORTABLE}, and set SPDK_PKG_CONFIG_PATH to \
+             PREFIX/lib/pkgconfig"
+        )
+    );
+}
+
+/// The words of the refusal by the header digest behind the record's name, for every target.
+pub(crate) const ROUTES: &str = " records; read what DPDK's configuration found on the host that built \
+                      the install, the `found` and `Has header` lines of that build's output, \
+                      against the install's rte_build_config.h: a library that a build host's \
+                      discovery finds or misses changes a line of that header. Two routes go on: \
+                      build the install again on a host that holds the development files of the \
+                      record's host, with crates/spdk-sys/native/install.sh build PREFIX into a \
+                      new, empty PREFIX, and set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; \
+                      or, in a private checkout on a host that crates/spdk-sys/regenerate.sh \
+                      serves, run that script against this install and then \
+                      crates/spdk-sys/native/install.sh record with the install's prefix";
+
+/// An install whose headers digest otherwise than its record's is told the record, the header
+/// that holds what the build host's library discovery found, and both routes on. The portable
+/// build is named for an x86-64 record of a `-march=native` install alone: the portable
+/// record's install and an AArch64 install have no such second cause.
+#[test]
+fn an_install_of_other_headers_is_sent_to_the_build_host_s_lookups_and_both_routes() {
+    let digest = "1".repeat(64);
+    let opening = std::format!("the installed headers (digest {digest}) differ from the ones ");
+    let native = std::format!(
+        ". On x86-64 a -march=native install of another CPU than the record's digests otherwise \
+         as well: {PORTABLE} builds the portable install"
+    );
+    let line = |target: &str, core: &str| -> String {
+        std::format!(
+            "Target: {target}. Flags: -I/usr/local/include -include rte_config.h {core} -Inative"
+        )
+    };
+    let (arm, x86) = ("aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu");
+    for (record, recorded, named) in [
+        (
+            "src/generated/installs/aarch64-unknown-linux-gnu-neoverse-v2",
+            line(arm, "-mcpu=neoverse-v2"),
+            "",
+        ),
+        (
+            "src/generated/installs/x86_64-unknown-linux-gnu-native",
+            line(x86, "-march=native -mrtm"),
+            native.as_str(),
+        ),
+        (
+            "src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2",
+            line(x86, "-march=x86-64-v2 -mrtm"),
+            "",
+        ),
+        (
+            "src/generated/installs/aarch64-unknown-linux-gnu-native",
+            line(arm, "-march=native"),
+            "",
+        ),
+        (
+            "src/generated/installs/x86_64-unknown-linux-gnu-native-tuned",
+            line(x86, "-march=native-tuned -mrtm"),
+            "",
+        ),
+    ] {
+        assert_eq!(
+            other_headers(&digest, Path::new(record), &recorded),
+            std::format!("{opening}{record}{ROUTES}{named}"),
+            "{record}"
+        );
+    }
+}

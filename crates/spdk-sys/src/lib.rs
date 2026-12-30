@@ -629,6 +629,13 @@ mod metadata;
 mod metadata_tests;
 
 #[cfg(test)]
+#[path = "../native/refusal.rs"]
+mod refusal;
+
+#[cfg(test)]
+mod refusal_tests;
+
+#[cfg(test)]
 mod registry_tests;
 
 #[cfg(test)]
