@@ -27,7 +27,7 @@ use crate::storage::{
 };
 
 use super::data_hash::DataHash;
-use super::datagram::{HEADER_LEN, HEADER_TAG_LEN, MAX_DATAGRAM, PeerId};
+use super::datagram::{HEADER_LEN, HEADER_TAG_LEN, MAX_DATAGRAM, PeerId, Received};
 use super::fetch::FetchConfig;
 use super::frame::{
     DATA_DIGEST_LEN, Header, Kind, MAX_WINDOW, PUT_AHEAD, Status, put_body_at, put_placed,
@@ -356,6 +356,7 @@ impl<P: Platform> Put<'_, '_, P> {
         asked_until.min(self.deadline_us.saturating_sub(ANSWER_WAY_US))
     }
 
+    #[inline(always)]
     fn takes(&self, epoch: u64, header: &Header) -> bool {
         let manifest = self.fingerprint.manifest();
         self.epoch == epoch
@@ -370,6 +371,7 @@ impl<P: Platform> Put<'_, '_, P> {
             && self.cuts(header)
     }
 
+    #[inline(always)]
     fn names(&self, header: &Header) -> bool {
         if header.flags & PUT_AHEAD == 0 {
             return header.allocation == self.fingerprint.serial;
@@ -405,6 +407,7 @@ impl<P: Platform> Put<'_, '_, P> {
         }
     }
 
+    #[inline(always)]
     fn holds(&self, epoch: u64, header: &Header) -> bool {
         let waits = matches!(
             self.stage,
@@ -428,6 +431,7 @@ impl<P: Platform> Put<'_, '_, P> {
         FragmentGeometry::cut_fragments(self.first, self.fingerprint.manifest().total()) as u32
     }
 
+    #[inline(always)]
     fn cuts(&self, header: &Header) -> bool {
         put_placed(header.offset).is_some_and(|(first, _)| first == self.first)
     }
@@ -608,12 +612,12 @@ impl Place {
     }
 }
 
-pub(super) enum Claim<'m> {
+pub(super) enum Claim {
     /// The lane holds the frame's packet in its fragment's place, with the body's check owed.
     Claimed(Place),
-    /// [`PutCore::claim_place`] returns the packet and preserves the lane's state.
-    Resent(PacketLease<'m>),
-    /// [`PutCore::claim_place`] releases the packet and preserves the lane's state.
+    /// [`PutCore::claim_place`] leaves the packet with its caller and preserves the lane's state.
+    Resent,
+    /// [`PutCore::claim_place`] leaves the packet with its caller and preserves the lane's state.
     Dropped,
     Held,
 }
@@ -644,6 +648,12 @@ impl<'m> Lane<'m> {
     #[inline]
     fn checked(&self, at: usize, consumed: u32) -> Option<&PacketLease<'m>> {
         self.waiting(at, consumed).filter(|_| !self.owes(at))
+    }
+
+    #[inline(always)]
+    fn keep(&mut self, at: usize, received: &mut Option<(PacketLease<'m>, Received)>) {
+        self.ring[at] = received.take().map(|(lease, _)| lease);
+        self.owed[at / 64] |= 1 << (at % 64);
     }
 
     fn let_go(&mut self, at: usize, consumed: u32, key: &ResendKey) -> bool {
@@ -2805,27 +2815,37 @@ impl<'m> PutCore<'m> {
         false
     }
 
-    pub(super) fn claim_place<C, P: Platform>(
+    #[inline(always)]
+    pub(super) fn claim_place<'a, C, P: Platform>(
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
-        (opened, header): (Opened, &Header),
-        lease: PacketLease<'m>,
+        receive: &PacketPool<'a>,
+        opened: (Opened, &Header),
+        received: &mut Option<(PacketLease<'m>, Received)>,
+        keep: &mut Option<(Place, NicHold<'a>, PeerId)>,
         now_us: u64,
-    ) -> Claim<'m> {
-        let claim = self.claim_frame(requests, (opened, header), lease, now_us);
+    ) -> Claim {
+        let header = opened.1;
+        let claim = self.claim_frame(requests, receive, opened, received, keep, now_us);
         if header.flags & PUT_AHEAD != 0 && matches!(claim, Claim::Dropped) {
             self.report.ahead_dropped += 1;
         }
         claim
     }
 
-    fn claim_frame<C, P: Platform>(
+    #[inline(always)]
+    fn claim_frame<'a, C, P: Platform>(
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
+        receive: &PacketPool<'a>,
         (opened, header): (Opened, &Header),
-        mut lease: PacketLease<'m>,
+        received: &mut Option<(PacketLease<'m>, Received)>,
+        keep: &mut Option<(Place, NicHold<'a>, PeerId)>,
         now_us: u64,
-    ) -> Claim<'m> {
+    ) -> Claim {
+        let Some((lease, _)) = received else {
+            return Claim::Dropped;
+        };
         let id = RequestId::from_wire(header.request);
         let Route::Same {
             active: Some(table),
@@ -2846,8 +2866,7 @@ impl<'m> PutCore<'m> {
                 return Claim::Dropped;
             }
             if open && lease.retain_as_data().is_ok() {
-                lane.ring[at] = Some(lease);
-                lane.owed[at / 64] |= 1 << (at % 64);
+                lane.keep(at, received);
                 put.held += 1;
                 self.report.ahead_held += 1;
                 return Claim::Held;
@@ -2866,29 +2885,33 @@ impl<'m> PutCore<'m> {
             return if header.index >= put.base {
                 Claim::Dropped
             } else {
-                Claim::Resent(lease)
+                Claim::Resent
             };
         }
         if lane.waiting(at, consumed).is_some() {
-            return Claim::Resent(lease);
+            return Claim::Resent;
         }
-        lane.let_go(at, consumed, &self.key);
-        if lease.retain_as_data().is_err() && !self.retained_after_release(requests, &mut lease) {
+        if lane.ring[at].is_some() {
+            lane.let_go(at, consumed, &self.key);
+        }
+        if lease.retain_as_data().is_err() && !self.retained_after_release(requests, lease) {
             return Claim::Dropped;
         }
         let Some(put) = requests.put_mut(table) else {
             return Claim::Dropped;
         };
-        let lane = &mut self.lanes[usize::from(put.lane)];
-        lane.ring[at] = Some(lease);
-        lane.owed[at / 64] |= 1 << (at % 64);
+        let place = Place {
+            table,
+            index: header.index,
+        };
+        let body = put_body_at(lease.bytes())..lease.len();
+        let hold = receive.hold_inner(lease, body);
+        *keep = hold.ok().map(|hold| (place, hold, opened.peer));
+        self.lanes[usize::from(put.lane)].keep(at, received);
         put.held += 1;
         #[cfg(test)]
         OFFERS.with_borrow_mut(|offers| offers.iter_mut().for_each(|offers| offers.claimed += 1));
-        Claim::Claimed(Place {
-            table,
-            index: header.index,
-        })
+        Claim::Claimed(place)
     }
 
     pub(super) fn placed<C, P: Platform>(

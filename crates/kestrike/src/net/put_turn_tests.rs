@@ -1822,20 +1822,20 @@ fn every_call_that_keeps_a_place_stands_in_a_loop_that_hands_over_at_its_end() {
     };
     let count = |text: &str, call: &str| text.matches(call).count();
     let (receive, look) = (method("receive_batch"), method("look"));
-    let (keep, hand) = (method("keep_place"), method("hand_over"));
+    let (next, hand) = (method("next_handed"), method("hand_over"));
     let groups = [receive, look, method("take_aged")];
     let groups = groups.map(|body| count(body, "self.take_group("));
     for (call, within) in [
         ("self.checks.push(", count(hand, "self.checks.push(")),
         ("self.checks.publish(", count(hand, "self.checks.publish(")),
-        ("self.hand_over(", 2 + count(keep, "self.hand_over(")),
+        ("self.hand_over(", 2 + count(next, "self.hand_over(")),
         (
             "self.handing[",
-            count(keep, "self.handing[") + count(hand, "self.handing["),
+            count(method("accept_data"), "self.handing[") + count(hand, "self.handing["),
         ),
         (
-            "self.keep_place(",
-            count(method("accept_data"), "self.keep_place("),
+            "self.next_handed(",
+            count(method("accept_data"), "self.next_handed("),
         ),
         (
             "self.accept_data(",
@@ -1935,7 +1935,7 @@ fn a_body_s_fragments_of_one_batch_are_lent_in_one_offer() {
         let object = payload(253_888, 4315);
         let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
         assert_eq!(count, 32, "premise: the body is two windows of sixteen");
-        for (batch, pieces) in [(0..10, 9), (10..16, 6), (16..32, 16)] {
+        for (batch, pieces) in [(0..10, 9), (10..20, 10), (20..32, 12)] {
             OFFERED_PIECES.set(0);
             inject(&mut scene, upload, &object, batch);
             record();
@@ -1950,6 +1950,119 @@ fn a_body_s_fragments_of_one_batch_are_lent_in_one_offer() {
         scene.reopen(OTHER);
         assert_eq!(scene.fetch(5), object);
     });
+}
+
+type Sent = (usize, u32, bool);
+
+/// `lent` counts fragments after each body's first fragment that the batch's turn lends. `declined` counts datagrams the scene drops as declined by its end.
+struct Run {
+    what: &'static str,
+    uploads: &'static [usize],
+    sent: Vec<Sent>,
+    lent: usize,
+    declined: u64,
+}
+
+#[test]
+fn a_batch_lends_the_fragments_that_follow_one_another_and_leaves_the_others_to_their_own_checks() {
+    let genuine = |from: u32, to: u32| (from..to).map(|index| (0, index, false));
+    let turns = (0..8).flat_map(|index| [(0, index, false), (1, index, false)]);
+    let rows = [
+        Run {
+            what: "a whole run",
+            uploads: &[82_000],
+            sent: genuine(0, 11).collect(),
+            lent: 10,
+            declined: 0,
+        },
+        Run {
+            what: "a run with a hole",
+            uploads: &[82_000],
+            sent: genuine(0, 5).chain(genuine(6, 11)).collect(),
+            lent: 4,
+            declined: 0,
+        },
+        Run {
+            what: "a fragment twice in one group",
+            uploads: &[82_000],
+            sent: genuine(0, 6).chain(genuine(5, 11)).collect(),
+            lent: 10,
+            declined: 1,
+        },
+        Run {
+            what: "a fragment of another attempt in its own one's place",
+            uploads: &[82_000],
+            sent: (genuine(0, 5).chain([(0, 5, true)]))
+                .chain(genuine(6, 11))
+                .collect(),
+            lent: 4,
+            declined: 1,
+        },
+        Run {
+            what: "the short last fragment ahead of the run",
+            uploads: &[82_000],
+            sent: genuine(10, 11).chain(genuine(0, 10)).collect(),
+            lent: 10,
+            declined: 0,
+        },
+        Run {
+            what: "two bodies by turns",
+            uploads: &[65_000, 64_000],
+            sent: turns.collect(),
+            lent: 14,
+            declined: 0,
+        },
+    ];
+    for row in rows {
+        let what = row.what;
+        scene_of_sixteen(|mut scene| {
+            let (packets, dropped) = (free(&scene), scene.owner.report().dropped);
+            let declined = |scene: &Scene<'_, '_>| {
+                scene.owner.report().dropped_by[DropReason::Declined as usize]
+            };
+            let before = declined(&scene);
+            let bodies: Vec<_> = (row.uploads.iter().zip(5..))
+                .map(|(len, name)| (payload(*len, 4_330 + u64::from(name)), name))
+                .collect();
+            let uploads: Vec<_> = (bodies.iter().zip(0..))
+                .map(|((body, name), slot)| ready(&mut scene, OTHER, request(slot, 1), *name, body))
+                .collect();
+            OFFERED_PIECES.set(0);
+            for (of, index, other) in &row.sent {
+                let (upload, object) = (uploads[*of].0, &bodies[*of].0);
+                let (mut header, body) = piece(&mut scene, upload, object, *index);
+                header.allocation += u64::from(*other);
+                scene.inject_edited(OTHER, &header, &body, |_| {});
+            }
+            scene.turns(1);
+            assert_eq!(OFFERED_PIECES.get(), row.lent, "{what}");
+            scene.turns(3);
+            for (of, (upload, count)) in uploads.iter().enumerate() {
+                for index in (0..*count).filter(|index| !row.sent.contains(&(of, *index, false))) {
+                    inject(&mut scene, *upload, &bodies[of].0, index..index + 1);
+                }
+            }
+            scene.turns(10);
+            assert_eq!(
+                scene.owner.put_report().published,
+                row.uploads.len() as u64,
+                "{what}"
+            );
+            assert_eq!(
+                (
+                    declined(&scene) - before,
+                    scene.owner.report().dropped - dropped
+                ),
+                (row.declined, row.declined),
+                "{what}"
+            );
+            assert_eq!(free(&scene), packets, "{what}: every packet is back");
+            scene.reopen(OTHER);
+            for (body, name) in &bodies {
+                assert!(scene.fetch(*name) == *body, "{what}: the stored bytes");
+            }
+        });
+    }
 }
 
 #[test]

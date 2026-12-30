@@ -70,8 +70,9 @@ use super::datagram::{
 };
 use super::frame::{
     AUTHENTICATED_LEN, DATA_DIGEST_LEN, Direction, FLAGS_AT, Foreign, Frame, Header, KIND_AT, Kind,
-    MAX_SLOT_CAP, MAX_WINDOW, MacInput, PUT_AHEAD, Status, encode, encode_with_body_crc, parse,
-    principal_and_key_epoch, put_body_at, put_data_header, raw_count_and_flags, raw_sequence, seal,
+    MAX_SLOT_CAP, MAX_WINDOW, MacInput, PUT_AHEAD, Status, canonical_put_data, encode,
+    encode_with_body_crc, parse, principal_and_key_epoch, put_data_header, raw_count_and_flags,
+    raw_sequence, seal,
 };
 use super::geometry::{
     BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs, gets_backed,
@@ -3695,6 +3696,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         for at in 0..end {
             let here = ordinal;
             let meta = self.meta[at];
+            let slot = &mut self.scratch[at];
+            if (slot.as_ref()).is_some_and(|lease| is_put_data(lease.bytes())) {
+                group[count] = slot.take().map(|lease| (lease, meta));
+                count += 1;
+                ordinal += 1;
+                if count == DATA_GROUP {
+                    self.take_group(&mut group, now_us);
+                    count = 0;
+                }
+                continue;
+            }
             let packed = packed_gets(self.scratch[at].as_ref(), meta);
             ordinal += packed.map_or(1, |(frames, _)| frames);
             let mut early_tag = ahead.take();
@@ -3776,15 +3788,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 self.drop_as(DropReason::Vacant, 1);
                 continue;
             };
-            if is_put_data(lease.bytes()) {
-                group[count] = Some((lease, meta));
-                count += 1;
-                if count == DATA_GROUP {
-                    self.take_group(&mut group, now_us);
-                    count = 0;
-                }
-                continue;
-            }
             self.take_aged(&mut group, &mut count, lease.bytes(), meta, now_us);
             let entry = run.contains(&here).then(|| self.window_entry(&run, here));
             let (prepared, tag) = match &entry {
@@ -4029,7 +4032,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         group: &mut [Option<(PacketLease<'m>, Received)>; DATA_GROUP],
         now_us: u64,
     ) {
-        let outcomes = self.accept_data(std::mem::take(group), now_us);
+        let outcomes = self.accept_data(group, now_us);
         for outcome in outcomes.into_iter().flatten() {
             self.tally(outcome);
         }
@@ -4240,17 +4243,27 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     #[inline(never)]
     fn accept_data(
         &mut self,
-        group: [Option<(PacketLease<'m>, Received)>; DATA_GROUP],
+        group: &mut [Option<(PacketLease<'m>, Received)>; DATA_GROUP],
         now_us: u64,
     ) -> [Option<Result<(), DropReason>>; DATA_GROUP] {
         let mut opened: [Option<Result<Opened, DropReason>>; DATA_GROUP] = [None; DATA_GROUP];
         {
-            let parsed: [Option<(Frame<'_>, PeerId)>; DATA_GROUP] = std::array::from_fn(|at| {
-                let (lease, meta) = group[at].as_ref()?;
-                parsed_put_data(self.crc, lease, *meta)
-                    .inspect_err(|reason| opened[at] = Some(Err(*reason)))
-                    .ok()
-            });
+            let mut parsed: [Option<(Frame<'_>, PeerId)>; DATA_GROUP] = [None; DATA_GROUP];
+            for (at, received) in group.iter().enumerate() {
+                let Some((lease, meta)) = received else {
+                    continue;
+                };
+                if let Some(peer) = meta.peer
+                    && let Some(frame) = canonical_put_data(self.crc, lease.bytes(), meta.truncated)
+                {
+                    parsed[at] = Some((frame, peer));
+                    continue;
+                }
+                match parsed_put_data(self.crc, lease, *meta) {
+                    Ok(frame) => parsed[at] = Some(frame),
+                    Err(reason) => opened[at] = Some(Err(reason)),
+                }
+            }
             let pass = HeaderPass(&self.ring, self.config.endpoint);
             for (at, verdict) in in_groups(&pass, &parsed).into_iter().enumerate() {
                 if let Some(verdict) = verdict {
@@ -4260,65 +4273,67 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         let mut outcomes = [None; DATA_GROUP];
         let mut places = [None; DATA_GROUP];
-        let mut resent: [Option<(PacketLease<'m>, Received)>; DATA_GROUP] =
-            [None, None, None, None];
-        for (at, entry) in group.into_iter().enumerate() {
-            let (Some((mut lease, meta)), Some(opened)) = (entry, opened[at]) else {
+        let mut unsettled = false;
+        for (at, received) in group.iter_mut().enumerate() {
+            let (Some((lease, meta)), Some(opened)) = (&*received, opened[at]) else {
                 continue;
             };
             let session = match opened {
                 Err(reason) => {
                     if reason == DropReason::Version {
-                        self.note_foreign(lease.bytes(), meta, now_us);
+                        self.note_foreign(lease.bytes(), *meta, now_us);
                     }
                     outcomes[at] = Some(Err(reason));
+                    *received = None;
                     continue;
                 }
                 Ok(session) => session,
             };
             let header = put_data_header(lease.bytes());
-            let len = lease.len();
-            let body_at = put_body_at(lease.bytes());
-            let hold = self.receive.hold_inner(&mut lease, body_at..len).ok();
-            let claim =
-                (self.put).claim_place(&mut self.requests, (session, &header), lease, now_us);
+            let keep = self.next_handed(now_us);
+            let claim = self.put.claim_place(
+                &mut self.requests,
+                self.receive,
+                (session, &header),
+                received,
+                &mut self.handing[keep],
+                now_us,
+            );
             match claim {
                 Claim::Claimed(place) => {
                     self.offered[at] = Some(place.table());
                     #[cfg(test)]
-                    let held = HELD_PLACES.with(|held| match held.borrow_mut().as_mut() {
-                        Some(held) => {
-                            held.push(place);
-                            true
-                        }
-                        None => false,
-                    });
-                    #[cfg(test)]
-                    if held {
+                    if HELD_PLACES.with_borrow_mut(|held| {
+                        held.as_mut().map(|held| held.push(place)).is_some()
+                    }) {
+                        self.handing[keep] = None;
                         continue;
                     }
-                    match hold {
-                        Some(hold) => {
-                            self.keep_place(place, hold, session.peer, now_us);
-                            outcomes[at] = Some(Ok(()));
-                        }
-                        None => places[at] = Some(place),
+                    if self.handing[keep].is_some() {
+                        self.handed = keep + 1;
+                        outcomes[at] = Some(Ok(()));
+                    } else {
+                        places[at] = Some(place);
+                        unsettled = true;
                     }
                 }
-                Claim::Resent(lease) => resent[at] = Some((lease, meta)),
-                Claim::Dropped => outcomes[at] = Some(Err(DropReason::Declined)),
+                Claim::Resent => unsettled = true,
+                Claim::Dropped => {
+                    outcomes[at] = Some(Err(DropReason::Declined));
+                    *received = None;
+                }
                 Claim::Held => outcomes[at] = Some(Ok(())),
             }
         }
-        if places.iter().any(Option::is_some) || resent.iter().any(Option::is_some) {
-            self.settle_data(places, resent, &mut outcomes, now_us);
+        if unsettled {
+            self.settle_data(places, std::mem::take(group), &mut outcomes, now_us);
         }
         outcomes
     }
 
-    /// Keeps `place` and its packet's `hold` for the hand over at the batch's end, behind one hand over of the places kept so far where no slot is left.
-    #[inline]
-    fn keep_place(&mut self, place: Place, hold: NicHold<'a>, peer: PeerId, now_us: u64) {
+    /// When `handing` reaches the handover threshold, `next_handed` hands it over before returning the next free index.
+    #[inline(always)]
+    fn next_handed(&mut self, now_us: u64) -> usize {
         #[cfg(not(test))]
         let full = HAND_OVER;
         #[cfg(test)]
@@ -4326,8 +4341,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if self.handed == full {
             self.hand_over(now_us);
         }
-        self.handing[self.handed] = Some((place, hold, peer));
-        self.handed += 1;
+        self.handed
     }
 
     /// `hand_over` processes pending fragments in reverse insertion order.
@@ -7921,7 +7935,8 @@ fn parse_received<'l>(
     Ok((frame, peer))
 }
 
-#[inline]
+#[cold]
+#[inline(never)]
 fn parsed_put_data<'l>(
     crc: crate::storage::Crc32c,
     lease: &'l PacketLease<'_>,

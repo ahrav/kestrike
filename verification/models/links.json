@@ -319,7 +319,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OData",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn claim_place<C, P: Platform>(", "digest": "71817b461f24c4b2252568f73618341599863acfab39de024fa291051e8f6d20"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn claim_place<'a, C, P: Platform>(", "digest": "d175e4a452f62e1285d212d5c33e6683a505e2f0484028cb57055658e0a7e24d"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn settle_place<C, P: Platform>(", "digest": "f9f8eadf902ca50a4ccb771604773b9bf7ac3232653b4abbf3eeac6fb0a87efd"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn resent<C, P: Platform>(", "digest": "e20f9137c74f3b9f029ff30a74984a76f659d0ef52bb56daee3a70394fea03e1"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn acknowledge<C, P: Platform>(", "digest": "0547b23c518d4b46dbd56152d29da15dda39a58fedab13c0d9afd81f293635fa"},
@@ -657,7 +657,7 @@
     {
       "model": "tla/Identity.tla", "kind": "action", "name": "Stale",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn claim_place<C, P: Platform>(", "digest": "71817b461f24c4b2252568f73618341599863acfab39de024fa291051e8f6d20"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "pub(super) fn claim_place<'a, C, P: Platform>(", "digest": "d175e4a452f62e1285d212d5c33e6683a505e2f0484028cb57055658e0a7e24d"},
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "pub fn lookup(&self, peer: PeerId, wire: RequestId, operation: Operation) -> Route<T>", "digest": "7220a41584024aaba427e8b88fad9eb12a7ed80a80842a01244c89bc76eb395d"}
       ],
       "note": "`PutCore::claim_place` acts only on `Route::Same` with a live request; DATA of an older generation routes `Older` and is dropped. The model counts the drop; the code returns `Claim::Dropped` and counts nothing here."

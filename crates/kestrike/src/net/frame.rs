@@ -637,6 +637,18 @@ pub(crate) fn parse_apart<'b>(
 }
 
 #[inline(always)]
+pub(super) fn canonical_put_data(crc: Crc32c, bytes: &[u8], truncated: bool) -> Option<Frame<'_>> {
+    let kind = Kind::PutData;
+    let (head, rest) = bytes.split_first_chunk::<HEADER_LEN>()?;
+    if truncated || head[KIND_AT] != kind as u8 {
+        return None;
+    }
+    let fold = header_fold(crc, head);
+    let holds = canonical_as(kind, head, rest) && fold() == be32(head, HEADER_CRC_AT);
+    holds.then_some(Frame { kind, head, rest })
+}
+
+#[inline(always)]
 pub(super) fn principal_and_key_epoch(header: &[u8; AUTHENTICATED_LEN]) -> (u32, u32) {
     (be32(header, PRINCIPAL_AT), be32(header, KEY_EPOCH_AT))
 }
@@ -680,16 +692,23 @@ pub(super) fn raw_count_and_flags(bytes: &[u8]) -> Option<(u32, u8)> {
 /// It tests the constraints of the fixed-field checks and of [`check_kind`] in one combined pass, combining each kind's zero fields into one value, so a canonical header costs few branches. It accepts only what those checks accept; `None` sends the datagram to [`checked`], which names the failure.
 #[inline(always)]
 pub(super) fn canonical(head: &[u8; HEADER_LEN], rest: &[u8]) -> Option<Kind> {
+    let kind = Kind::from_wire(head[KIND_AT])?;
+    canonical_as(kind, head, rest).then_some(kind)
+}
+
+#[inline(always)]
+fn canonical_as(kind: Kind, head: &[u8; HEADER_LEN], rest: &[u8]) -> bool {
     // Read little-endian, each word keeps its fields' bytes in place: a 4-byte field at word offset 0 is the low half, and a word is zero exactly when every field in it is.
     let word = |at: usize| u64::from_le_bytes(array(head, at));
     // The word at 8 holds the version in bytes 0 and 1, the kind in byte 2, the flags in byte 3, the header length in bytes 4 and 5 and the reserved field in bytes 6 and 7.
-    let kind = Kind::from_wire(head[KIND_AT])?;
     let [high, low] = VERSION.to_be_bytes();
     let fixed = u64::from_le_bytes([high, low, 0, 0, 0, HEADER_LEN as u8, 0, 0]);
     let cut = if kind == Kind::Ready { 0xFFFF << 48 } else { 0 };
     let hello = kind == Kind::Hello;
     let datagram = be32(head, DATAGRAM_AT);
-    let body = rest.get(lead_len(kind, head)..)?;
+    let Some(body) = rest.get(lead_len(kind, head)..) else {
+        return false;
+    };
     let common = word(0) == u64::from_le_bytes(MAGIC)
         && word(VERSION_AT) & !(0xFF << 16 | u64::from(PUT_AHEAD) << 24 | cut) == fixed
         && usize::try_from(datagram).is_ok_and(|len| len == body.len())
@@ -701,7 +720,7 @@ pub(super) fn canonical(head: &[u8; HEADER_LEN], rest: &[u8]) -> Option<Kind> {
         // The status word's bytes 2 and 3 are the reserved field after the status.
         && (word(STATUS_AT) & 0xFFFF_0000 == 0 || kind == Kind::Ready);
     if !common {
-        return None;
+        return false;
     }
     // Each field is read where an arm tests it, so the match carries the kind alone across its arms.
     let status = || be16(head, STATUS_AT);
@@ -824,7 +843,7 @@ pub(super) fn canonical(head: &[u8; HEADER_LEN], rest: &[u8]) -> Option<Kind> {
         }
     };
     let flag = !flagged || matches!(kind, Kind::PutPrepare | Kind::PutReady | Kind::PutData);
-    (holds && flag).then_some(kind)
+    holds && flag
 }
 
 /// The header fields of `head`, read at their offsets.
@@ -918,6 +937,7 @@ fn lead_len(kind: Kind, head: &[u8; HEADER_LEN]) -> usize {
 /// # Panics
 ///
 /// - If `bytes` ends before the header does.
+#[inline]
 pub(super) fn put_body_at(bytes: &[u8]) -> usize {
     let head = bytes
         .first_chunk()
@@ -1942,12 +1962,11 @@ impl HeaderTagInput<'_> {
     /// The header tag's domain block encodes the owner endpoint, direction and peer session epoch, with [`HEADER_TAG_LABEL`] in byte 13.
     #[inline(always)]
     pub fn domain(&self) -> [u8; 16] {
-        let mut block = [0; 16];
-        block[..4].copy_from_slice(&self.endpoint.to_be_bytes());
-        block[4] = self.direction as u8;
-        block[5..13].copy_from_slice(&self.header[EPOCH_AT..EPOCH_AT + 8]);
-        block[13] = HEADER_TAG_LABEL;
-        block
+        let epoch = u64::from_le_bytes(array(self.header, EPOCH_AT));
+        let start = u64::from(self.endpoint.swap_bytes()) | (self.direction as u64) << 32;
+        let low = start | epoch << 40;
+        let high = epoch >> 24 | u64::from(HEADER_TAG_LABEL) << 40;
+        (u128::from(high) << 64 | u128::from(low)).to_le_bytes()
     }
 
     /// The first MAC input block holds the domain block followed by header bytes `[8, 56)`. The second concatenates header bytes `[56, 72)`, `[88, 96)`, `[104, 112)`, `[164, 168)` and `[176, 192)`.
