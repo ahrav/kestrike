@@ -1463,16 +1463,23 @@ pub(super) const TURNED_AWAY: [&str; 15] = [
     "put_failed_other",
 ];
 
-fn unread(value: &Value, path: &str) -> Option<String> {
+fn unread(value: &Value, path: &str, at_work: Option<&Value>) -> Option<String> {
     match value {
+        Value::Null if at_work.is_some_and(|end| std::ptr::eq(end, value)) => None,
         Value::Null => Some(path.to_owned()),
         Value::Array(entries) => (entries.iter().enumerate())
-            .find_map(|(at, entry)| unread(entry, &format!("{path}[{at}]"))),
-        Value::Object(members) => {
-            (members.iter()).find_map(|(name, member)| unread(member, &format!("{path}.{name}")))
-        }
+            .find_map(|(at, entry)| unread(entry, &format!("{path}[{at}]"), at_work)),
+        Value::Object(members) => (members.iter())
+            .find_map(|(name, member)| unread(member, &format!("{path}.{name}"), at_work)),
         _ => None,
     }
+}
+
+/// When `at_the_end` is `a pass at work`, the final `each` pair's null end marks a pass still open at phase close. `unread` accepts only that null.
+fn at_work(phase: &Value) -> Option<&Value> {
+    let working = phase.get("at_the_end").and_then(Value::as_str) == Some("a pass at work");
+    let last = phase.get("each")?.as_array()?.last()?;
+    last.get(1).filter(|end| working && end.is_null())
 }
 
 pub(super) const CONDITIONED: &str = "once, at the begin of the boot";
@@ -1607,7 +1614,12 @@ pub(super) fn record(
         turned_away.ok_or("the owner's report states no count for each cause in owner_refused")?;
     let (passes, stood, commands) = (phased("passes")?, phased("stood")?, phased("commands")?);
     for name in ["plan", "ran", "owner_refused", "passes", "stood"] {
-        if let Some(path) = unread(&stated[name], name) {
+        let path = match name {
+            "passes" => (passes.iter().enumerate())
+                .find_map(|(at, phase)| unread(phase, &format!("passes[{at}]"), at_work(phase))),
+            _ => unread(&stated[name], name, None),
+        };
+        if let Some(path) = path {
             return Err(format!("the owner's report could not read {path}"));
         }
     }
