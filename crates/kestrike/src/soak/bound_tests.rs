@@ -498,7 +498,7 @@ fn a_park_of_the_driver_prints_the_failure_its_run_recorded_and_the_park_s_act_a
                         let _ = parked.send(why.to_owned());
                     })));
                     let failed = Err("volume: a refused attach".to_owned());
-                    super::bound::parks_behind(&failed, park_words());
+                    super::bound::parks_behind(&failed, true, park_words());
                     hold(why)
                 });
                 let held = park.recv_timeout(Duration::from_secs(60));
@@ -7143,6 +7143,50 @@ impl<'l> Attaching<'l, TestPlatform, crate::storage::device::Scripted> for Singl
     }
 }
 
+/// A 200 ms run under `config` of the shipped attach over the scripted controller that `setup` recorded at `bdf`, a
+/// device of reach `single`: the run's outcome where its stop succeeded, and its receipt.
+fn on_single_reach(
+    setup: &mut crate::bind::authority_tests::Setup,
+    bdf: &'static str,
+    single: crate::failover::records::Reach,
+    config: SoakConfig,
+) -> (Result<Result<Option<SoakFailure>, String>, String>, String) {
+    let host = setup.host().clone();
+    let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+    let (nvme, reach, prepared, claim) =
+        super::bound::store_prepared(&host, &mut setup.lock, nvme).unwrap();
+    assert_eq!(reach, single, "premise: a store of single reach");
+    let claim = claim.expect("premise: the open of a single-reach store takes the claim");
+    let mut steps = SingleReach {
+        shipped: shipped_under(setup, &nvme, (None, claim)),
+        built: Steps::new(bdf, &[], &Log::default()),
+    };
+    let built = super::bound::first_build(&mut steps).expect("the first build");
+    let (mut client, mut written) = (None, Vec::new());
+    let env = Environment::detached();
+    let line = |session, _: &AttachShape| format!("{{\"tenure_session\": {session}}}");
+    let bound = BoundConfig {
+        run: Duration::from_millis(200),
+        ..QUICK_BOUND
+    };
+    let wide = Bounds::new(3, 1, 1 << 40, 10, 1 << 20, 0).unwrap();
+    let outcome = super::bound::attach_and_bump(
+        &env,
+        built,
+        &mut steps,
+        config,
+        (wide, prepared, &mut client, line),
+        &bound,
+        &mut written,
+    )
+    .map(|(outcome, _watchdog, arena)| {
+        assert_eq!(release(arena), Ok(()));
+        outcome
+    });
+    let written = String::from_utf8(written).expect("a receipt of text");
+    (outcome, written)
+}
+
 #[test]
 fn a_run_on_single_reach_takes_its_store_handle_from_the_bump_to_its_loop_whose_record_read_opens_the_medium()
  {
@@ -7159,39 +7203,7 @@ fn a_run_on_single_reach_takes_its_store_handle_from_the_bump_to_its_loop_whose_
             ];
             for (row, bdf, single) in rows {
                 let mut setup = recorded_attach(row, Live::Recorded, bdf);
-                let host = setup.host().clone();
-                let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
-                let (nvme, reach, prepared, claim) =
-                    super::bound::store_prepared(&host, &mut setup.lock, nvme).unwrap();
-                assert_eq!(reach, single, "premise: a store of single reach");
-                let claim =
-                    claim.expect("premise: the open of a single-reach store takes the claim");
-                let mut steps = SingleReach {
-                    shipped: shipped_under(&setup, &nvme, (None, claim)),
-                    built: Steps::new(bdf, &[], &Log::default()),
-                };
-                let built = super::bound::first_build(&mut steps).expect("the first build");
-                let (mut client, mut written) = (None, Vec::new());
-                let env = Environment::detached();
-                let line = |session, _: &AttachShape| format!("{{\"tenure_session\": {session}}}");
-                let bound = BoundConfig {
-                    run: Duration::from_millis(200),
-                    ..QUICK_BOUND
-                };
-                let wide = Bounds::new(3, 1, 1 << 40, 10, 1 << 20, 0).unwrap();
-                let outcome = super::bound::attach_and_bump(
-                    &env,
-                    built,
-                    &mut steps,
-                    PATIENT,
-                    (wide, prepared, &mut client, line),
-                    &bound,
-                    &mut written,
-                )
-                .map(|(outcome, _watchdog, arena)| {
-                    assert_eq!(release(arena), Ok(()));
-                    outcome
-                });
+                let (outcome, written) = on_single_reach(&mut setup, bdf, single, PATIENT);
                 assert_eq!(
                     outcome,
                     Ok(Ok(Some(SoakFailure::NeverServing))),
@@ -7203,7 +7215,6 @@ fn a_run_on_single_reach_takes_its_store_handle_from_the_bump_to_its_loop_whose_
                     (1, 1),
                     "{single:?}: the persisted bump"
                 );
-                let written = String::from_utf8(written).expect("a receipt of text");
                 assert_eq!(
                     written.lines().next(),
                     Some("{\"tenure_session\": 4294967298}"),
@@ -7226,6 +7237,53 @@ fn a_run_on_single_reach_takes_its_store_handle_from_the_bump_to_its_loop_whose_
                 );
                 assert!(!scripted_attached(bdf), "{single:?}: the driver detached");
             }
+        },
+    );
+}
+
+#[test]
+fn a_clean_run_on_single_reach_and_a_run_that_failed_leave_a_park_no_word_on_a_registration() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_clean_run_on_single_reach_and_a_run_that_failed_leave_a_park_no_word_on_a_registration",
+        Duration::from_secs(120),
+        || {
+            use crate::failover::records::Reach;
+            use crate::storage::device::connect::ahead_of_a_park;
+            use crate::storage::device::{Live, recorded_attach, scripted_medium};
+            let small = SoakConfig {
+                patience: PATIENT.patience,
+                ..SMALL_BODIES
+            };
+            for (row, bdf, single) in [
+                (1, "0000:5d:12.2", Reach::Instance),
+                (3, "0000:5d:12.3", Reach::Attached),
+            ] {
+                let mut setup = recorded_attach(row, Live::Recorded, bdf);
+                scripted_medium();
+                let (outcome, written) = on_single_reach(&mut setup, bdf, single, small);
+                assert_eq!(
+                    (outcome, ahead_of_a_park(None)),
+                    (
+                        Ok(Ok(None)),
+                        Some(format!(
+                            "kestrike-soak: the soak recorded no failure ahead of this park\n{PARK_ACT}"
+                        ))
+                    ),
+                    "{single:?}: (the outcome, the lines ahead of the stop): {written}"
+                );
+            }
+            assert_eq!(
+                (silent_gate_outcome(PATIENT), ahead_of_a_park(None)),
+                (
+                    Ok(Some(SoakFailure::NeverServing)),
+                    Some(format!(
+                        "kestrike-soak: NeverServing\n\
+                         kestrike-soak: cause: the serving authority never reached Serving, so the volume admitted no fill and no read\n\
+                         {PARK_ACT}"
+                    ))
+                ),
+                "a run that failed on a shared reach"
+            );
         },
     );
 }

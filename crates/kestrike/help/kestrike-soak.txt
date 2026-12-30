@@ -796,8 +796,9 @@ write with no answer among them, sends none of these commands and leaves
 what it registered, and a run on a single reach sends none. A failure
 behind the second Report leaves the registration removed: a refused stop,
 unregistration or detach then ends with exit status 2 and says so in its
-error, and a receipt that refuses its last line ends with exit status 1
-behind a line that says so. RB-bind-volume states
+error, a receipt that refuses its last line ends with exit status 1
+behind a line that says so, and a park of the release or of the driver
+says so ahead of its notice. RB-bind-volume states
 the steps under "What the run leaves on the volume".
 
 A stop that stays unproven keeps the process parked with its mappings and
@@ -818,7 +819,11 @@ outlasts its watchdog. So do the release's two parks, where
 its command table stays unquiesced or still owns a command. At the
 release's parks and the driver's, a run that ended on an error names that
 error in the failure's place, and the line of the release is such an
-error. The notice is two lines, `kestrike:
+error. At the same parks, a run on a shared reach that recorded no failure
+and whose second Report lacked its registration says as well that a Report
+showed the registration removed: its line reads `kestrike-soak: the soak
+recorded no failure ahead of this park, and a Report showed the run's
+registration removed`. The notice is two lines, `kestrike:
 <reason>; custody stays held until the host is contained` and `kestrike:
 SIGKILL, another fatal signal or a unit's stop timeout ends this custody,
 and none of them proves the device contained`; the notice is attempted
