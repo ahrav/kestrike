@@ -440,13 +440,25 @@
 //!   and bytes as a new write, while that leaves time ahead of the step's
 //!   deadline. It ends at the first `Published` or at that limit, with the
 //!   last attempt's ending as its answer, and its reply states the count
-//!   of its attempts as `attempts`. The first attempt behind an owner
-//!   change goes out on a session no owner holds, and the session the
-//!   client then opens serves a later one. An owner publishes such a put
-//!   again where an earlier attempt had published unseen: the key, the
-//!   version and the bytes are the word's own, so the object is the same.
-//!   Behind a put it published the service reads the put's deciding
-//!   endpoint and that endpoint's session, for `status`.
+//!   of its attempts as `attempts` and, where the last attempt ended
+//!   `Failed`, the owner's status of it as `refused`. An attempt is one
+//!   request the word waited out to its ending: a submit the table refused
+//!   for want of a free entry, and a request that ended with nothing sent,
+//!   are offered again after 1 ms inside the attempt and counted with it,
+//!   and the word rests 5 ms between two attempts. Where the client still
+//!   holds the session of an owner that is gone, the first attempt behind
+//!   the change goes out on that session and ends undecided, and a later
+//!   one is served once the client holds a session of the owner that
+//!   serves. Where an earlier attempt had published and the client did not
+//!   read it so, the owner can publish the later attempt as well, a second
+//!   write of the same object, since the key, the version and the bytes
+//!   are the word's own; it can also refuse it, as while the earlier
+//!   attempt stands open at it.
+//!   For a put it published the service reads the put's deciding
+//!   endpoint and that endpoint's session, for `status`. It reads the
+//!   session ahead of the attempt and behind its reply and states it only
+//!   where both reads hold the same one: a session that came between the
+//!   two is one that need not have published the put.
 //! - `get` reads the fill set and each object a `put` of this start
 //!   published, writes nothing, and passes where each get ended `Complete`
 //!   with the object's exact bytes. It starts no read at or behind the
@@ -456,7 +468,9 @@
 //!   before it, a get of an object put ahead of that change, the fill set
 //!   among them, passes as `Missing` as well: a cold owner holds nothing
 //!   an earlier tenure held. Each object put from the change on must read
-//!   exact, and every other ending, and other bytes, fail the step.
+//!   exact at each place of the walk it stands at, a place of before the
+//!   change among them, and every other ending, and other bytes, fail the
+//!   step.
 //! - `miss` reads the key no step puts and passes only where its get ended
 //!   `Missing`, which the owner decided: an expiry, a refusal and a failure
 //!   are no miss.
@@ -476,8 +490,9 @@
 //!   published, the later one last, each as
 //!   `<object>:<endpoint>:<nonce>:<generation>.<epoch>`: the put's
 //!   deciding endpoint, and the owner boot nonce, 32 hexadecimal digits,
-//!   and the tenure of that endpoint's session as its row read behind the
-//!   put, with `-` for a value that was not read; and `first_hit_us`, the
+//!   and the tenure of that endpoint's session as its row read on both
+//!   sides of the put's attempt, with `-` for a value that was not read,
+//!   as a session is where the two reads differ; and `first_hit_us`, the
 //!   microseconds from the service's taking of a `put` word that met an
 //!   owner change to the end of the first `Complete` get of the `get` step
 //!   behind it, which the next `put` clears. It makes no
@@ -544,8 +559,9 @@
 //! four puts read `Published`, the start's put fact holds one put or more
 //! and each of its puts is of the generation that seed and cycle give,
 //! their sum, and reads
-//! `Published`, the gets of all of them read `Complete` with the digest of
-//! the bytes the seed gives, the miss names the seed's absent key and reads
+//! `Published`, under `control` the gets of all of them read `Complete` with the digest of
+//! the bytes the seed gives, where an event arm asks of the gets what the
+//! next paragraph states, the miss names the seed's absent key and reads
 //! `Missing`, and `--gets` gets
 //! from `--threads` threads read `Complete` with their objects' digests.
 //! It takes `--threads` and `--gets` as `concurrent-gets` does and exits 2
@@ -555,8 +571,13 @@
 //! `restart` or `takeover`; a check that names no arm is a control's, and
 //! an arm of another name exits 2. The arm is held to the status's
 //! `session`, the owners of the start's last two puts. Under `control` two
-//! owners that were both read and differ in endpoint, owner boot nonce or
-//! tenure fail the check: a run that met an owner change is no control.
+//! endpoints that were both read and differ fail the check, whatever was
+//! read of their sessions, and so do two owners read whole that differ in
+//! owner boot nonce or
+//! tenure: a run that met an owner change is no control. A control
+//! compares the last two puts alone: a check belongs directly behind the
+//! put that stands behind an act, and a pass says nothing of a change
+//! ahead of the put before the last.
 //! A status that states no owner, or one put's, passes a control, as the
 //! status of a service that reads no owner does. `restart` and `takeover`
 //! ask two puts or more of the put fact, the put behind the change beside
@@ -565,7 +586,8 @@
 //! endpoint under another owner boot nonce, under `takeover` another
 //! endpoint, and under both the later tenure above the earlier one,
 //! generation first and then epoch. Of the gets they ask what a cold
-//! owner gives: the last put's object `Complete` with its digest, and each
+//! owner gives: the last put's object `Complete` with its digest at each
+//! place it stands in the get fact, and each
 //! other object so or `Missing`. So under an event arm `ok` is true only
 //! where the start's last put was published by the owner the arm names,
 //! under a tenure above that of the put before it, and a get returned

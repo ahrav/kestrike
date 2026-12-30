@@ -3001,7 +3001,7 @@ mod words {
 
     /// Record `b-program-words`, the arms of `check requests` over scripted statuses: under `restart` and `takeover` the line reads `ok` true only where the status states the owners of the start's last two puts as the arm asks them, the later tenure above the earlier one, and the last put's object read whole; `open` reads the fill set's gets and `first_hit_ms` the status's `first_hit_us`, in whole milliseconds, rounded up. Each status is formed here for seed 7 and cycle 2, with digests from the content generator and SHA-256 and with owner boot nonces, endpoints and tenures written out.
     ///
-    /// The rows that pass: a restart over a cold owner, which misses every object but the last put's; a restart over a warm one; a takeover by endpoint 1; a restart from tenure 1.9 to 1.10 and one to 2.0, which stand above 1.9 as numbers and of which the first stands below it as text; and three controls, over one put with no owner stated, with a call that names no arm, and over two puts of one owner. The rows that fail name the fact: `check:session` for a restart whose later put bears the boot nonce of before the act, every byte exact, for a takeover that the same endpoint decided, for an event arm over a status that states no owner or the owners of other puts, and for a control over two owners that differ, every byte exact; `check:tenure` for a restart and for a takeover at an equal and at a lower tenure; `check:put` for an event arm over one put; `check:get` for a last put that read `Missing`, for an older object one digit of whose digest differs, and for a control over a missed and over a refused fill set; and `check:status` for a first hit that is no number.
+    /// The rows that pass: a restart over a cold owner, which misses every object but the last put's; a restart over a warm one; a takeover by endpoint 1, and one by an endpoint whose session bears the boot nonce of before the act; a restart from tenure 1.8 to 1.10 and one to 2.2, which stand above 1.8 as numbers and of which the first stands below it as text; a restart whose two puts are of one place, read whole at both places of the walk; and four controls, over one put with no owner stated, with a call that names no arm, over two puts of one owner, and over two puts of one endpoint whose sessions were not read. The rows that fail name the fact: `check:session` for a restart whose later put bears the boot nonce of before the act, every byte exact, for a restart that another endpoint decided, for a takeover that the same endpoint decided, for an event arm over a status that states no owner or the owners of other puts, for a control over two owners that differ, every byte exact, for one over two owners that differ in their tenure alone, and for a control over two endpoints that differ with a session, or both, not read; `check:tenure` for a restart and for a takeover at an equal and at a lower tenure; `check:put` for an event arm over one put; `check:get` for a last put that read `Missing`, for an older object one digit of whose digest differs, for a place put twice that read `Missing` and then whole, and for a control over a missed and over a refused fill set; and `check:status` for a first hit that is no number.
     #[test]
     fn check_requests_under_an_arm_holds_the_owners_of_the_last_two_puts_and_their_tenures() {
         let dir = scratch("armed");
@@ -3057,12 +3057,12 @@ mod words {
             ),
             (
                 Some("restart"),
-                status(&warm, two, &session((0, &was, "1.9"), (0, &new, "1.10"))),
+                status(&warm, two, &session((0, &was, "1.8"), (0, &new, "1.10"))),
                 stated(true, warm_open, "null", "null"),
             ),
             (
                 Some("restart"),
-                status(&warm, two, &session((0, &was, "1.9"), (0, &new, "2.0"))),
+                status(&warm, two, &session((0, &was, "1.8"), (0, &new, "2.2"))),
                 stated(true, warm_open, "null", "null"),
             ),
             (
@@ -3126,7 +3126,7 @@ mod words {
             ),
             (
                 Some("restart"),
-                status(&warm, two, &session((0, &was, "1.2"), (0, &new, "1.0"))),
+                status(&warm, two, &session((0, &was, "1.4"), (0, &new, "1.2"))),
                 stated(false, warm_open, "\"check:tenure\"", "null"),
             ),
             (
@@ -3180,6 +3180,57 @@ mod words {
                 Some("restart"),
                 status(&cold, two, &format!(" first_hit_us=soon{restarted}")),
                 stated(false, "null", "\"check:status\"", "null"),
+            ),
+            // One place put ahead of the change and again behind it stands twice in the walk: its object reads whole at both places, or the check fails.
+            (
+                Some("restart"),
+                status(
+                    &format!("{},{first},{first}", fill.join(",")),
+                    "100.9:Published,100.9:Published",
+                    &restarted.replace("101.9:", "100.9:"),
+                ),
+                stated(true, warm_open, "null", "null"),
+            ),
+            (
+                Some("restart"),
+                status(
+                    &format!("{},100.9:Missing:-,{first}", fill.join(",")),
+                    "100.9:Published,100.9:Published",
+                    &restarted.replace("101.9:", "100.9:"),
+                ),
+                stated(false, warm_open, "\"check:get\"", "null"),
+            ),
+            // A control over two endpoints that were read and differ, whatever was read of their sessions; and over one endpoint with no session read.
+            (
+                Some("control"),
+                status(&warm, two, &session((0, "-", "-"), (1, "-", "-"))),
+                stated(false, warm_open, "\"check:session\"", "null"),
+            ),
+            (
+                Some("control"),
+                status(&warm, two, &session((0, &was, "1.2"), (1, "-", "-"))),
+                stated(false, warm_open, "\"check:session\"", "null"),
+            ),
+            (
+                Some("control"),
+                status(&warm, two, &session((0, "-", "-"), (0, "-", "-"))),
+                stated(true, warm_open, "null", "null"),
+            ),
+            // A restart that another endpoint decided; a control over two owners that differ in their tenure alone; and a takeover by an endpoint whose session bears the boot nonce of before the act.
+            (
+                Some("restart"),
+                status(&warm, two, &taken),
+                stated(false, warm_open, "\"check:session\"", "null"),
+            ),
+            (
+                Some("control"),
+                status(&warm, two, &session((0, &was, "1.2"), (0, &was, "2.2"))),
+                stated(false, warm_open, "\"check:session\"", "null"),
+            ),
+            (
+                Some("takeover"),
+                status(&warm, two, &session((0, &was, "1.2"), (1, &was, "2.2"))),
+                stated(true, warm_open, "null", "null"),
             ),
         ];
         let words = [

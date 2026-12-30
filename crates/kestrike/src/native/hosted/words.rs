@@ -3,9 +3,9 @@
 //! Invariants owned by this module:
 //!
 //! - ONE LINE EACH WAY: a connection to the state directory's socket carries one request frame and one reply frame, in the containment channel's framing and through that channel's one reader, [`read_frame`]. A request's line is the words of its step, as the command line gave them, and the service reads them with the program's own reader of words, so the channel has no grammar of its own. A reply's line is `ok` or `failed` and then `key=value` pairs, as a record's line; a failed reply's first pair is `code`, `check:` with the name of the fact that did not hold. A reply that would pass the frame is answered by a failed one whose code is `check:frame`, and a step whose asker closed its end ahead of it is not run. The frame bounds what a start keeps as well: once the puts it keeps stand at the frame's length, every status reads `check:frame`, and a `put` is then refused ahead of its submit with that code, so neither the kept fact nor the objects it published grow further. A frame has one bound for all its reads or writes: at the service a request's frame from its accept and a reply's line from its first write, and on the asking side one bound for the whole exchange, the connect, the request's line and the reply. A word connects only to an entry it read through the directory it holds, with no link followed, that is a socket of root's or of its own user's and that neither its group nor others can write; and it takes a reply as passed only where its first word is `ok`, whole.
-//! - THE WORDS HOLD NO REQUEST LOGIC: every request is a call of the public [`Handle`], and the request driver behind it decides each outcome. A step submits, waits on the ticket and reads the completion. It submits again only what the contract says did not start: a call the table refused `Busy`, and a request that ended `OwnerUnavailable`, of which nothing was sent, each until the step's limit. The word `put` is beside that a caller that puts again by its own decision, as a service does behind an owner change: behind an attempt that ended otherwise than `Published`, `Stopped` or `Contained` it rests [`REST`] and submits the same key, version and bytes as a new write, until one attempt ends `Published` or the step's limit leaves no time for a further one ([`again`]). Neither the driver nor the handle sends a put again. The service is the one writer of its keys and sends the same bytes each time, so its new write has no other writer to be ordered with.
-//! - WHAT A STEP PASSES ON: a put passes only as `Published`, a get only as `Complete` with the object's exact bytes and metadata length, and a miss only as `Missing`, which the owner decided. Every other ending fails its step: an expiry, a refusal and a failure are no miss. One `Missing` passes a `get`: once the service saw an owner change, a put published by another endpoint, under another owner boot nonce or under another tenure than the put before it, the step passes where each object put from that change on reads exact and each object put ahead of it, the fill set among them, reads exact or `Missing`. A cache's owner that starts cold holds nothing an earlier tenure held, and such a miss costs a read of the origin and loses nothing; every other ending, and other bytes, fail the step as before.
-//! - THE SEED GIVES EVERY BYTE: an object's key and its bytes are the content generator's bytes for the object's number and generation ([`crate::soak::content`]), and the generation is the seed's, for a `put` the seed plus the cycle. A step and `check requests` each derive them from their own words, so the check holds the service's reads to bytes it formed itself. The set of puts a start made is no word of the check: it takes that set from the status and holds each put to the generation its seed and cycle give. The owner behind a put is no word of the check either: the service reads it behind each put it published, from the put's deciding endpoint and that endpoint's row, and its status states it for the last two such puts, which the check under an event arm holds to the owner change its arm names.
+//! - THE WORDS HOLD NO REQUEST LOGIC: every request is a call of the public [`Handle`], and the request driver behind it decides each outcome. A step submits, waits on the ticket and reads the completion. It submits again only what the contract says did not start: a call the table refused `Busy`, and a request that ended `OwnerUnavailable`, of which nothing was sent, each until the step's limit. The word `put` is beside that a caller that puts again by its own decision, as a service does behind an owner change: behind an attempt that ended otherwise than `Published`, `Stopped` or `Contained` it rests [`REST`] and submits the same key, version and bytes as a new write, until one attempt ends `Published` or the step's limit leaves no time for a further one ([`again`]). An attempt is one call of [`settled`], which offers again every [`AGAIN`] what did not start, and the word rests between two attempts. Neither the driver nor the handle sends a put again. The service is the one writer of its keys and sends the same bytes each time, so its new write has no other writer to be ordered with.
+//! - WHAT A STEP PASSES ON: a put passes only as `Published`, a get only as `Complete` with the object's exact bytes and metadata length, and a miss only as `Missing`, which the owner decided. Every other ending fails its step: an expiry, a refusal and a failure are no miss. One `Missing` passes a `get`: once the service saw an owner change, a put published by another endpoint, under another owner boot nonce or under another tenure than the put before it, the step passes where each object put from that change on reads exact, at each place of the walk it stands at, and each other object, the fill set among them, reads exact or `Missing`. A cache's owner that starts cold holds nothing an earlier tenure held, and such a miss costs a read of the origin and loses nothing; every other ending, and other bytes, fail the step as before.
+//! - THE SEED GIVES EVERY BYTE: an object's key and its bytes are the content generator's bytes for the object's number and generation ([`crate::soak::content`]), and the generation is the seed's, for a `put` the seed plus the cycle. A step and `check requests` each derive them from their own words, so the check holds the service's reads to bytes it formed itself. The set of puts a start made is no word of the check: it takes that set from the status and holds each put to the generation its seed and cycle give. The owner behind a put is no word of the check either: the service reads it for each put it published, from the put's deciding endpoint and that endpoint's row on both sides of the put's attempt, and its status states it for the last two such puts, which the check under an event arm holds to the owner change its arm names.
 //! - A LOADED STOP REPLIES BEHIND THE END RECORD: the word `loaded-stop` publishes one object for its gets to read, then submits its load, one put and then its gets, keeps their tickets, waits for no terminal of the load, and hands the tickets to the start, which stops its runtime by the one stop. The reply goes out once the release ran and the start made its attempt at the end record, with each request's outcome, whether its admission was published, and the three counts the start took; where the engine had not counted each get's first send ahead of the stop, the reply fails with `check:sent`, and where that attempt published no record, or the record's verdict is not `ok`, it fails with `check:end`. Where the stop returned on a containment's notice with no release, as where the port's stop stays unproven and the start's supervisor is asked, the start attempts no end record: the reply is the contained one, and it goes out ahead of the starter's park with no attempt at that record ahead of it. Where the stop joined its polling thread and its release shows no proven stop, the runtime is contained as well: the reply is the contained one, behind the start's attempt at its end record. Where the network function also stayed in reach there, the starter parks behind that attempt and ahead of the reply. One input takes the reply of a stop that returned on the notice away as well: a turn that unwound contained the runtime while the `serve` was up, and the release behind that unwind left the function read in reach, so the polling thread armed the starter's half of the hold. The loaded stop's stop then returns on the containment's notice, and the starter parks inside it with that half's notice, so the asker reads no reply.
 //! - A CONTAINED RUNTIME ANSWERS ONE ERROR: once the runtime is contained, every step's reply, `status` among them, is `failed` with the one code `check:contained` and no other pair, whatever the step's requests read: each of them ended `Contained` or was refused so, and no fact of a contained runtime is passed on as a step's own. The service reads the containment through its handle, behind the step, and submits nothing for the reading.
 
@@ -27,6 +27,7 @@ use super::{
     Completion, Handle, HeldDirectory, Outcome, Record, Refused, Submitted, TOLD, TURN, Taken,
     Ticket, Trusted, Words, above, count_of, less, lower, number, owned,
 };
+use crate::net::ActiveSession;
 use crate::net::driver::Refusal;
 
 #[cfg(test)]
@@ -35,6 +36,8 @@ thread_local! {
     pub(super) static UNSTARTED: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     /// What a case gives the service on the calling thread for its next accepts, in their order and ahead of its listener's own: the seam through which a case makes an accept fail.
     pub(crate) static ACCEPTS: std::cell::RefCell<std::collections::VecDeque<std::io::Result<UnixStream>>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    /// What a case runs on the calling thread behind the next attempt of the word `put` that ended `Published`, ahead of the word's second read of the rows: the seam through which a case lets a session's activation fall between a put's reply and that read.
+    pub(super) static PUBLISHED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The state directory's entry a served start listens at.
@@ -346,23 +349,45 @@ fn again(outcome: Outcome) -> bool {
     }
 }
 
-/// The word `put`: puts `object` through [`settled`], and behind each attempt whose ending [`again`] names rests [`REST`] and puts it again, the same key, version and bytes under the step's one deadline, while that leaves time ahead of `deadline_us`. Returns the last attempt's ending, the first `Published` where one came, and the count of attempts. A submit the table refused for another cause than `Busy` ends the word, as it ends a step.
-fn put_again(handle: &Handle, object: Object, deadline_us: u64) -> (Ended, u32) {
+/// What an endpoint's row holds of its session, as the last finished turn left it: the count of the activating READYs the endpoint's client accepted, and its active session.
+type Seen = (u64, Option<ActiveSession>);
+
+/// What each endpoint's row holds of its session at this call, in endpoint order.
+fn sessions(handle: &Handle) -> Vec<Seen> {
+    let seen = |row: &crate::net::driver::PeerRow| (row.session.activations, row.session.active);
+    handle.peers_with(|rows| rows.iter().map(seen).collect())
+}
+
+/// The word `put`: puts `object` through [`settled`], and behind each attempt whose ending [`again`] names rests [`REST`] and puts it again, the same key, version and bytes under the step's one deadline, while that leaves time ahead of `deadline_us`. Returns the last attempt's ending, the first `Published` where one came, with the owner that published it, and the count of attempts, each one call of [`settled`]. A submit the table refused for another cause than `Busy` ends the word, as it ends a step.
+///
+/// The rows are read on both sides of each attempt, ahead of its submit and behind a `Published` completion, and [`Publisher::of`] states a session only where both reads hold the same one: a row read behind the reply alone can be of a later session than the one that published.
+fn put_again(handle: &Handle, object: Object, deadline_us: u64) -> (Ended, Option<Publisher>, u32) {
     let rest_us = u64::try_from(REST.as_micros()).unwrap_or(u64::MAX);
     let mut attempts = 0_u32;
     loop {
         attempts = attempts.saturating_add(1);
+        let ahead = sessions(handle);
         let ended = settled(handle, deadline_us, || {
             lend_put(handle, object, deadline_us)
         });
+        if let Some(Ok(published)) = &ended
+            && published.outcome() == Outcome::Published
+        {
+            #[cfg(test)]
+            if let Some(act) = PUBLISHED.take() {
+                act();
+            }
+            let publisher = Publisher::of(published, &ahead, &sessions(handle));
+            return (ended, Some(publisher), attempts);
+        }
         let more = matches!(&ended, Some(Ok(completion)) if again(completion.outcome()));
         if !more || handle.now_us().saturating_add(rest_us) >= deadline_us {
-            return (ended, attempts);
+            return (ended, None, attempts);
         }
         std::thread::sleep(REST);
         // A sleep that ran late gives no leave to submit at or behind the deadline.
         if handle.now_us() >= deadline_us {
-            return (ended, attempts);
+            return (ended, None, attempts);
         }
     }
 }
@@ -471,13 +496,14 @@ struct Publisher {
 }
 
 impl Publisher {
-    /// The owner behind `published`, the completion of a put that ended `Published`: the endpoint whose reply decided the put, and that endpoint's row as the last finished turn left it. A turn writes the rows ahead of the terminals it decided, so the row is of the completion's turn or of a later one.
-    fn of(handle: &Handle, published: &Completion) -> Self {
+    /// The owner behind `published`, the completion of a put that ended `Published`: the endpoint whose reply decided the put, and that endpoint's session as its row held it on both sides of the put's attempt, `ahead` of its submit and `behind` its completion. A turn writes the rows ahead of the terminals it decided, so the row behind is of the completion's turn or of a later one, and a later one can hold the session of a successor that published nothing of this put. So the session is stated only where the endpoint's count of activations and its active session are the same at both reads; where they differ, or a read holds no row of the endpoint, the session was not read.
+    fn of(published: &Completion, ahead: &[Seen], behind: &[Seen]) -> Self {
         let endpoint = published.endpoint();
-        let active = endpoint.and_then(|endpoint| {
-            let row = |rows: &[crate::net::driver::PeerRow]| rows.get(endpoint as usize).copied();
-            handle.peers_with(row)?.session.active
-        });
+        let row = |rows: &[Seen]| rows.get(endpoint? as usize).copied();
+        let active = match (row(ahead), row(behind)) {
+            (Some(ahead), Some(behind)) if ahead == behind => behind.1,
+            _ => None,
+        };
         let session = active.map(|active| {
             let tenure = (active.tenure.generation.get(), active.tenure.epoch.get());
             (u128::from_be_bytes(active.owner_nonce), tenure)
@@ -527,15 +553,15 @@ impl Publisher {
     }
 }
 
-/// What a served start keeps of the steps it answered: each step's fact as its last run left it, a cycle's puts in one fact, and the objects those puts published, in their order. The puts' fact stands below the frame's length and one put's entry, and the published objects number no more than that fact names: ONE LINE EACH WAY refuses a put behind that length. Beside them it keeps what an owner change is read from: the last two puts it published, each with the owner that published it, which its status states as the pair `session`; how many of the objects a `get` walks stood ahead of the latest change it saw; and the instant it took the `put` word that met that change, from which the next `get` step states the time to its first hit as the pair `first_hit_us`.
+/// What a served start keeps of the steps it answered: each step's fact as its last run left it, a cycle's puts in one fact, and the objects those puts published, in their order. The puts' fact stands below the frame's length and one put's entry, and the published objects number no more than that fact names: ONE LINE EACH WAY refuses a put behind that length. Beside them it keeps what an owner change is read from: the last two puts it published, each with the owner that published it, which its status states as the pair `session`; the first of its published objects that was put from the latest change it saw on; and the instant it took the `put` word that met that change, from which the next `get` step states the time to its first hit as the pair `first_hit_us`.
 #[derive(Default)]
 pub(crate) struct Service {
     facts: BTreeMap<&'static str, String>,
     published: Vec<Object>,
     /// The last two published puts, the later one last.
     last: Vec<(Object, Publisher)>,
-    /// The objects at the head of a `get`'s walk, the fill set and then the published ones, that were put ahead of the latest owner change the service saw: none while it saw no change.
-    ahead: usize,
+    /// The place in `published` of the first object put from the latest owner change the service saw on: `None` while it saw no change.
+    changed: Option<usize>,
     /// The instant, on the runtime's clock, at which the service took the `put` word that met an owner change; the next `get` step takes it, and the next `put` clears it.
     met_us: Option<u64>,
 }
@@ -565,14 +591,14 @@ impl Service {
         (passed, Record::default().with(fact, text).with("us", us))
     }
 
-    /// Keeps `object`, which a put of this service published at `publisher`, the put's word taken at `took_us`: the object joins the published ones and the last two puts the status states, and where `publisher` is another endpoint, another owner boot nonce or another tenure than the one that published the put before it, each object published ahead of this one counts as put ahead of an owner change and the time to the first hit counts from `took_us`. A put whose owner was not read whole, or that follows such a put, shows no change.
+    /// Keeps `object`, which a put of this service published at `publisher`, the put's word taken at `took_us`: the object joins the published ones and the last two puts the status states, and where `publisher` is another endpoint, another owner boot nonce or another tenure than the one that published the put before it, this object is the first put from an owner change on and the time to the first hit counts from `took_us`. A put whose owner was not read whole, or that follows such a put, shows no change.
     fn kept(&mut self, object: Object, publisher: Publisher, took_us: u64) {
         let before = self.last.last().and_then(|(_, before)| before.whole());
         if before
             .zip(publisher.whole())
             .is_some_and(|(before, now)| before != now)
         {
-            self.ahead = FILL.len() + self.published.len();
+            self.changed = Some(self.published.len());
             self.met_us = Some(took_us);
         }
         self.published.push(object);
@@ -627,14 +653,22 @@ impl Service {
                 // A first hit is of the `get` behind the put that met a change, and this put is a later one.
                 self.facts.remove("first_hit_us");
                 self.met_us = None;
-                let (ended, attempts) = put_again(handle, object, deadline_us);
-                if let Some(Ok(published)) = &ended
-                    && published.outcome() == Outcome::Published
-                {
-                    self.kept(object, Publisher::of(handle, published), took_us);
+                let (ended, publisher, attempts) = put_again(handle, object, deadline_us);
+                if let Some(publisher) = publisher {
+                    self.kept(object, publisher, took_us);
                 }
+                // The owner's status of a last attempt that ended `Failed`, which the put fact does not hold.
+                let refused = match &ended {
+                    Some(Ok(last)) if last.outcome() == Outcome::Failed => last.status(),
+                    _ => None,
+                };
                 let (passed, pairs) = self.wrote("put", &[(object, ended)]);
-                reply(passed, "put", pairs.with("attempts", attempts))
+                let pairs = pairs.with("attempts", attempts);
+                let pairs = match refused {
+                    Some(status) => pairs.with("refused", status),
+                    None => pairs,
+                };
+                reply(passed, "put", pairs)
             }
             Ask::Get { seed, limit } => {
                 let deadline_us = deadline(handle, limit);
@@ -657,9 +691,15 @@ impl Service {
                     (self.facts).insert("first_hit_us", first_hit_us.to_string());
                 }
                 let whole = reads.len() == count;
-                // WHAT A STEP PASSES ON: an object put ahead of the latest owner change may read `Missing`.
+                // WHAT A STEP PASSES ON: behind an owner change the fill set may read `Missing`, and so may a published object that [`spared`] names.
+                let missable = |at: usize| {
+                    let put = at.checked_sub(fill.len());
+                    self.changed.is_some_and(|changed| {
+                        put.is_none_or(|put| spared(&self.published, changed, put))
+                    })
+                };
                 let passes =
-                    |(at, read): (usize, &Got)| read.exact || (at < self.ahead && read.missing);
+                    |(at, read): (usize, &Got)| read.exact || (read.missing && missable(at));
                 let passed = whole && reads.iter().enumerate().all(passes);
                 reply(
                     passed,
@@ -1241,9 +1281,14 @@ fn empty(read: &str, object: &Object, outcome: Outcome) -> bool {
     read == format!("{}:{outcome:?}:-", object.name())
 }
 
+/// Whether a get of `puts[at]` may end `Missing` behind an owner change: the object was put ahead of `changed`, the first of `puts` that was put from the change on, and at no place from there on. A cold owner misses what an earlier tenure held alone: an object put again from the change on is one it holds, so its get returns the bytes at each place the object stands.
+fn spared(puts: &[Object], changed: usize, at: usize) -> bool {
+    at < changed && !puts[changed..].contains(&puts[at])
+}
+
 /// Whether the pair `session` holds under `arm` over a status whose put fact names `puts`, and whether its two tenures do. The pair names the last two puts a start published, the later one last, each with the owner that published it ([`Publisher::text`]).
 ///
-/// A control holds a status that states no owner, one that states one put's, and one whose two owners are the same or were not both read whole: two owners that differ in endpoint, owner boot nonce or tenure are an owner change, and a run that met one is no control. An event arm holds only a pair that names the last two puts of `puts`, in their order, each with its owner read whole: under `restart` the same endpoint under another owner boot nonce, under `takeover` another endpoint, and under both the later tenure above the earlier one, generation first and then epoch. A pair of another form holds under no arm.
+/// A control holds a status that states no owner, one that states one put's, and one whose two owners show no change: two endpoints that were both read and differ are an owner change, whatever was read of their sessions, and so are two owners read whole that differ in owner boot nonce or tenure, and a run that met one is no control. An event arm holds only a pair that names the last two puts of `puts`, in their order, each with its owner read whole: under `restart` the same endpoint under another owner boot nonce, under `takeover` another endpoint, and under both the later tenure above the earlier one, generation first and then epoch. A pair of another form holds under no arm. Each arm compares the last two puts alone: a check belongs directly behind the put that stands behind an owner change, and a control that holds says nothing of a change ahead of the put before the last.
 fn owners(session: Option<&str>, puts: &[Object], arm: Arm) -> (bool, bool) {
     // What a status that shows no owner change holds: a control, and no event arm.
     let control = (arm == Arm::Control, true);
@@ -1261,7 +1306,9 @@ fn owners(session: Option<&str>, puts: &[Object], arm: Arm) -> (bool, bool) {
         _ => return (false, true),
     };
     let Some((was, now)) = before.1.whole().zip(later.1.whole()) else {
-        return control;
+        let endpoints = before.1.endpoint.zip(later.1.endpoint);
+        let moved = endpoints.is_some_and(|(was, now)| was != now);
+        return (arm == Arm::Control && !moved, true);
     };
     let named = puts.len() >= 2 && {
         let last = puts[puts.len() - 2..].iter().map(|put| put.name());
@@ -1282,7 +1329,7 @@ fn owners(session: Option<&str>, puts: &[Object], arm: Arm) -> (bool, bool) {
 ///
 /// The facts in order: `status`, a reply whose first word is `ok` and whose every other word is a pair of a key, not empty, given once, with a `first_hit_us` that is a number where it holds one; `fill`, the fill set's four puts, each `Published`; `put`, one put or more, each `Published` and each of an object of the generation this seed and cycle give, so a put of another seed and cycle with the same sum reads as one of these; `session` and `tenure`, the owners of the start's last two puts as `arm` asks them ([`owners`]); `get`, the fill set and each of those objects, each `Complete` with the digest of its bytes; `miss`, the seed's absent key by its name with `Missing`; `concurrent`, `gets` gets from `threads` threads, each `Complete` with its object's digest.
 ///
-/// An event arm, `restart` or `takeover`, asks two puts or more of the put fact, the put behind the change beside the one ahead of it, and asks of the gets what a cold owner gives: the last put's object `Complete` with its digest, and each other object so or `Missing` with no object. So `None` under an event arm says that the start's last put was published by the owner the arm names, under a tenure above that of the put before it, and that a get returned that put's bytes.
+/// An event arm, `restart` or `takeover`, asks two puts or more of the put fact, the put behind the change beside the one ahead of it, and asks of the gets what a cold owner gives: the last put's object `Complete` with its digest at each place it stands, and each other object so or `Missing` with no object. So `None` under an event arm says that the start's last put was published by the owner the arm names, under a tenure above that of the put before it, and that a get returned that put's bytes.
 pub(crate) fn check(
     status: Option<&str>,
     seed: u32,
@@ -1312,8 +1359,11 @@ pub(crate) fn check(
         let objects: Vec<&Object> = fill.iter().chain(puts).collect();
         let listed: Vec<&str> =
             (facts.get("get")).map_or(Vec::new(), |get| get.split(',').collect());
-        // The last put is the one put behind an event arm's change: every object ahead of it may be one a cold owner misses.
-        let cold = |at: usize| arm != Arm::Control && at + 1 < objects.len();
+        // The last put is the one put behind an event arm's change: a cold owner may miss the fill set and each put that [`spared`] names.
+        let cold = |at: usize| {
+            let put = at.checked_sub(fill.len());
+            arm != Arm::Control && put.is_none_or(|put| spared(puts, puts.len() - 1, put))
+        };
         let read = |(at, (object, read)): (usize, (&&Object, &&str))| {
             **read == complete(object) || (cold(at) && empty(read, object, Outcome::Missing))
         };
