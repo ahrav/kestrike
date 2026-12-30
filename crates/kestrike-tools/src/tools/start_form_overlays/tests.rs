@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::check::{BROKEN, NO_VERDICT, Run, UNWRITTEN, checked, unconfirmed};
+use super::check::{BROKEN, NO_VERDICT, Run, STOP, UNWRITTEN, checked, unanswered, unconfirmed};
 use super::lock::packages;
 use super::table::{CELL, IO2_ROW, Install, Lock, ROWS, Row};
 use crate::environ::{Environ, set};
@@ -307,6 +307,7 @@ impl Fixture {
             image: image.as_os_str(),
             limit: LIMIT,
             interrupt,
+            stop: STOP,
         };
         let mut said = Vec::new();
         let exit = checked(&run, out, &mut said);
@@ -1602,7 +1603,9 @@ fn a_stop_of_the_build_that_is_not_confirmed_is_said_behind_the_removal_and_keep
 /// What each end of the supervisor says of the build's stop, from supplied results. A supervisor
 /// that did not start ran no build, so its error names no process that can still run, where a
 /// wait that failed behind a start does; the exit 125 and an end by a signal confirm no stop, and
-/// every other exit confirms it.
+/// every other exit confirms it. A supervisor that still runs behind the tool's SIGTERM is named
+/// by its process id with what happened: the bound that ran out, or the send that failed, each
+/// by words of its own.
 #[test]
 fn the_supervisor_s_end_confirms_the_build_s_stop_or_names_why_not() {
     use std::os::unix::process::ExitStatusExt;
@@ -1628,6 +1631,16 @@ fn the_supervisor_s_end_confirms_the_build_s_stop_or_names_why_not() {
     for code in [0, 101, 124, 143] {
         assert_eq!(unconfirmed(&exited(code)), None, "exit {code}");
     }
+    let bound = std::time::Duration::from_secs(45);
+    assert_eq!(
+        unanswered(4242, &Ok(()), bound),
+        "its supervisor, process 4242, did not end within 45 s of SIGTERM"
+    );
+    let refused = Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    assert_eq!(
+        unanswered(4242, &refused, bound),
+        "its supervisor, process 4242, was sent no SIGTERM: PermissionDenied"
+    );
 }
 
 fn checkout() -> PathBuf {
@@ -1819,13 +1832,18 @@ const RUNNING: &str = "#!/bin/sh\n\
     while [ \"$n\" -lt 1200 ]; do sleep 0.05; n=$((n + 1)); done\n";
 
 /// The role of a process that runs the tool's core over the fixture another process made, with
-/// the tool's own signal handlers, and exits with the core's exit.
+/// the tool's own signal handlers, and exits with the core's exit. It writes the tool's standard
+/// error on its own, and takes the bound of the tool's wait behind a SIGTERM from the case's
+/// variable, in milliseconds, where the case sets one.
 fn signal_role() -> ! {
     let root = PathBuf::from(std::env::var_os(SIGNAL_ROOT).expect("the role is given its root"));
     let fixture = Fixture::over(root);
     install_handlers().expect("the role installs the tool's handlers");
     let image = fixture.root.join("bin/tools");
     let rows = [fixture.row("one")];
+    let stop = std::env::var(SIGNAL_STOP).map_or(STOP, |bound| {
+        std::time::Duration::from_millis(bound.parse().expect("the bound is a count"))
+    });
     let run = Run {
         rows: &rows,
         top: &fixture.top,
@@ -1833,8 +1851,9 @@ fn signal_role() -> ! {
         image: image.as_os_str(),
         limit: LIMIT,
         interrupt: &INTERRUPT,
+        stop,
     };
-    let exit = exempt(|| checked(&run, &mut Vec::new(), &mut Vec::new()));
+    let exit = exempt(|| checked(&run, &mut Vec::new(), &mut io::stderr()));
     std::process::exit(i32::from(exit));
 }
 
@@ -1847,6 +1866,167 @@ fn stands_within(path: &Path, limit: std::time::Duration) -> bool {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     path.exists()
+}
+
+const SIGNAL_STOP: &str = "KESTRIKE_START_FORM_SIGNAL_STOP_MS";
+
+/// The stand-in for a supervisor that takes no SIGTERM: it ignores the signal, records its
+/// working directory, which is the start tree, and its process id, and ends once the file
+/// `tools.release` stands beside it, or by itself behind a minute, so a case that does not
+/// release it leaves no process.
+const DEAF: &str = "#!/bin/sh\n\
+    trap '' TERM\n\
+    pwd > \"$0.cwd\"\n\
+    echo $$ > \"$0.pid\"\n\
+    n=0\n\
+    while [ \"$n\" -lt 1200 ] && [ ! -f \"$0.release\" ]; do sleep 0.05; n=$((n + 1)); done\n";
+
+/// The file that releases a stand-in, put on every way out of the case that holds this value.
+struct Released(PathBuf);
+
+impl Drop for Released {
+    fn drop(&mut self) {
+        let _ = fs::write(&self.0, "");
+    }
+}
+
+/// `role_of` starts the test executable again as the case `name`, whose first lines take the role
+/// of [`signal_role`] over `fixture`: through `env` with the options `signals`, with `variables`
+/// beside the role's root, and with its standard error in the file `said`.
+fn role_of(
+    name: &str,
+    fixture: &Fixture,
+    signals: &[&str],
+    variables: &[(&str, &str)],
+    said: &Path,
+) -> (std::process::Child, Start) {
+    let mut role = Command::new("env");
+    role.args(signals)
+        .arg(std::env::current_exe().expect("the test executable is named"))
+        .args([
+            "--exact",
+            &case_id(module_path!(), name),
+            "--test-threads=1",
+        ])
+        .env(SIGNAL_ROOT, &fixture.root)
+        .envs(variables.iter().copied())
+        .env("LLVM_PROFILE_FILE", "/dev/null")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(fs::File::create(said).expect("the role's standard error has a file"));
+    let start = Start::of(&mut role, SIGNAL_START);
+    (role.spawn().expect("the role starts"), start)
+}
+
+/// `ended_within` waits for the role's end for `limit`. A role that still runs then is ended
+/// through its handle and gives `None`, so a case fails at its assertion and leaves no role.
+fn ended_within(
+    role: &mut std::process::Child,
+    limit: std::time::Duration,
+) -> Option<std::process::ExitStatus> {
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(ended) = role.try_wait().expect("the role's state reads") {
+            return Some(ended);
+        }
+        if start.elapsed() >= limit {
+            let _ = role.kill();
+            let _ = role.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Behind a recorded signal the tool sends the supervisor SIGTERM once and looks for its end for
+/// the run's bound. A supervisor that takes no SIGTERM is left as it stands: the tool's wait
+/// ends at the bound, it removes nothing, names the tree with the supervisor's process id and
+/// the bound on standard error, and exits with 128 plus the signal's number; a wait with no end,
+/// a removal beside a build that can still write, and a SIGKILL of the supervisor, which would
+/// leave the build with nothing to stop it, each fail the first row. The supervisor starts with
+/// SIGTERM at its default action, so in the second row a tool that was started with that signal
+/// ignored still stops its build: the stand-in, a shell that cannot trap a signal ignored at its
+/// start, takes the SIGTERM and the tree goes. The file that releases the first row's stand-in
+/// stands outside the scratch directory and is put on every way out; the case reads `/proc` for
+/// the stand-in's process and sends no signal to an id it read from a file.
+#[test]
+fn a_supervisor_that_does_not_end_at_the_tool_s_sigterm_keeps_the_tree() {
+    const NAME: &str = "a_supervisor_that_does_not_end_at_the_tool_s_sigterm_keeps_the_tree";
+    if started_again(SIGNAL_START).is_some() {
+        signal_role();
+    }
+    let limit = std::time::Duration::from_secs(60);
+    let interrupted = |role: &mut std::process::Child, pid: &Path| {
+        let started = stands_within(pid, limit);
+        let sent = Command::new("kill")
+            .args(["-s", "INT", &role.id().to_string()])
+            .status();
+        let ended = ended_within(role, limit);
+        assert!(started, "the role started the build's supervisor");
+        assert!(sent.is_ok_and(|sent| sent.success()), "SIGINT is sent");
+        ended
+    };
+
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    installed(&fixture.root.join("bin/tools"), DEAF);
+    let released = Released(fixture.root.join("bin/tools.release"));
+    let said = fixture.root.join("role.stderr");
+    let defaults = ["--default-signal=INT,HUP,TERM"];
+    let bound = [(SIGNAL_STOP, "2000")];
+    let (mut role, start) = role_of(NAME, &fixture, &defaults, &bound, &said);
+    let ended = interrupted(&mut role, &fixture.root.join("bin/tools.pid"));
+    start.expect_taken();
+    let ended = ended.expect("the tool's wait for the supervisor has a bound");
+    assert_eq!(ended.code(), Some(130), "128 plus SIGINT's number");
+    let pid = fixture.recorded("tools.pid");
+    let (pid, tree) = (pid.trim_end(), fixture.recorded("tools.cwd"));
+    let line = format!(
+        "start-form-overlays: {} stays: the build's stop is not confirmed (its supervisor, \
+         process {pid}, did not end within 2 s of SIGTERM), so a process of it can still run and \
+         write there\nstart-form-overlays: signal 2\n",
+        tree.trim_end()
+    );
+    assert_eq!(fs::read_to_string(&said).unwrap(), line);
+    let (left, trees) = fixture.left();
+    assert_eq!(
+        (left.len(), trees),
+        (1, 2),
+        "the tree and the worktree stand"
+    );
+    let process = Path::new("/proc").join(pid);
+    assert!(process.exists(), "the supervisor was sent no SIGKILL");
+    drop(released);
+    let start = std::time::Instant::now();
+    while process.exists() && start.elapsed() < limit {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!process.exists(), "the released stand-in ends");
+
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    installed(&fixture.root.join("bin/tools"), RUNNING);
+    let said = fixture.root.join("role.stderr");
+    let ignored = ["--ignore-signal=TERM", "--default-signal=INT,HUP"];
+    let (mut role, start) = role_of(NAME, &fixture, &ignored, &bound, &said);
+    let ended = interrupted(&mut role, &fixture.root.join("bin/tools.pid"));
+    start.expect_taken();
+    let ended = ended.expect("the role ends");
+    assert_eq!(ended.code(), Some(130), "128 plus SIGINT's number");
+    assert_eq!(
+        fixture.recorded("tools.signal"),
+        "TERM\n",
+        "the supervisor of a tool that ignores SIGTERM takes the tool's SIGTERM"
+    );
+    // The stopped build's standard error is empty, so its tail is one empty line ahead of the
+    // tool's line.
+    assert_eq!(
+        fs::read_to_string(&said).unwrap(),
+        "\nstart-form-overlays: signal 2\n"
+    );
+    assert_eq!(fixture.left(), (Vec::new(), 1), "nothing is left");
 }
 
 /// SIGINT, SIGHUP and SIGTERM, each sent while the build runs, end the build through its

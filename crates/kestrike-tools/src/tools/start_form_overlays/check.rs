@@ -12,14 +12,20 @@
 //! one `cargo check` of the package's library test target under the supervisor, whose JSON
 //! messages give the row's lines.
 //!
-//! The directory goes on every way out of a row: the worktree by `git worktree remove`, then the
+//! The directory goes on every way out of a row but one: the worktree by `git worktree remove`, then the
 //! directory with the build's files and its target directory. Where the supervisor's end does not
 //! confirm the build's stop, by its exit 125, by a signal that ended it or by a wait that failed
 //! behind its start, the removal is made all the same and the tree is then named on standard
 //! error, since a process of the build can still run and write there. A recorded SIGINT, SIGTERM
 //! or SIGHUP ends the build through the supervisor, which takes SIGTERM and stops its process
 //! group, and
-//! then takes the same way out. The kernel sends the supervisor SIGTERM when the tool's process
+//! then takes the same way out. The tool looks for the supervisor's end for [`STOP`] behind that
+//! SIGTERM. A supervisor that has not ended by then, and one the signal could not be sent to, is
+//! the one way out on which the directory stays: the tool sends the supervisor no SIGKILL, since
+//! the build runs in a session of its own and would go on with nothing to stop it, removes
+//! nothing, and names the tree on standard error. The supervisor starts with SIGTERM at its
+//! default action, so a tool that was started with that signal ignored still stops its build.
+//! The kernel sends the supervisor SIGTERM when the tool's process
 //! ends, so a SIGKILL of the tool while the build runs reaches the supervisor as that signal, and
 //! the directory then stays. The delivery confirms no stop: a supervisor that did not end the
 //! build at the tool's own SIGTERM is sent the same signal again. The steps ahead of the build,
@@ -46,9 +52,9 @@
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use super::NAME;
@@ -84,11 +90,18 @@ pub(super) struct Run<'a> {
     pub(super) limit: &'a str,
     /// The record of the signals the tool handles.
     pub(super) interrupt: &'a Interrupt,
+    /// How long the tool looks for a supervisor's end behind the SIGTERM it sends it.
+    pub(super) stop: Duration,
 }
 
 /// The limit of one row's build, several times what a cold build of a row takes on a host of few
 /// processors: a build that passes it is stopped and gets no verdict.
 pub(super) const LIMIT: &str = "30m";
+
+/// How long the tool looks for a supervisor's end behind its SIGTERM: the supervisor's grace for
+/// the build's process group, its reap behind the SIGKILL that follows, and 5 seconds.
+pub(super) const STOP: Duration =
+    Duration::from_secs(lane_supervise::GRACE.as_secs() + lane_supervise::REAP.as_secs() + 5);
 
 /// The exit for a row with an error in a laid file.
 pub(super) const BROKEN: u8 = 1;
@@ -285,23 +298,92 @@ fn uncommitted(run: &Run<'_>, row: &Row<'_>, children: &Environ) -> Result<Optio
     }))
 }
 
+/// What the tool's wait for a supervisor gave.
+enum Waited {
+    /// The supervisor's end, or the error of the wait for it.
+    Ended(io::Result<ExitStatus>),
+    /// The supervisor still runs behind the tool's SIGTERM, or took none: the cause, by
+    /// [`unanswered`].
+    Running(String),
+}
+
+/// `unanswered` words why the supervisor `process` still runs behind a recorded signal: it did
+/// not end within `bound` of the SIGTERM that was sent, or the send failed, each by words of its
+/// own, so a failed send never reads as a bound that ran out.
+pub(super) fn unanswered(process: u32, sent: &io::Result<()>, bound: Duration) -> String {
+    match sent {
+        Ok(()) => format!(
+            "its supervisor, process {process}, did not end within {} s of SIGTERM",
+            bound.as_secs_f64()
+        ),
+        Err(error) => format!(
+            "its supervisor, process {process}, was sent no SIGTERM: {:?}",
+            error.kind()
+        ),
+    }
+}
+
 /// `waited` waits for the build's supervisor. At a recorded signal it sends the supervisor SIGTERM
-/// once, which stops the build's process group, and waits for the supervisor's end. The send goes
+/// once, which stops the build's process group, and looks for the supervisor's end for `bound`;
+/// the record does not cut that second wait short. A supervisor that has not ended by then, and
+/// one the signal could not be sent to, is left as it stands and returned as
+/// [`Waited::Running`]: the tool sends it no SIGKILL, since the build runs in a session of its
+/// own and would go on with nothing to stop it. The send goes
 /// by the supervisor's process id, which names the supervisor for as long as nothing has reaped
 /// it: the caller is the supervisor's one waiter from its start to this function's return, with
 /// no other thread and no handler of SIGCHLD that waits for a child.
-fn waited(supervisor: &mut Child, interrupt: &Interrupt) -> io::Result<ExitStatus> {
+fn waited(supervisor: &mut Child, interrupt: &Interrupt, bound: Duration) -> Waited {
     let unbounded = Duration::from_secs(u64::from(u32::MAX));
-    if let Some(ended) = exited_within(supervisor, unbounded, Some(interrupt))? {
-        return Ok(ended);
+    match exited_within(supervisor, unbounded, Some(interrupt)) {
+        Ok(None) => {}
+        Ok(Some(ended)) => return Waited::Ended(Ok(ended)),
+        Err(error) => return Waited::Ended(Err(error)),
     }
-    if let Ok(process) = libc::pid_t::try_from(supervisor.id()) {
+    let process = supervisor.id();
+    let sent = match libc::pid_t::try_from(process) {
         // SAFETY: `kill` takes a process id and a signal number and touches no memory. The last
         // poll found the child running and this function's caller is its one waiter, so the id
         // names the supervisor.
-        unsafe { libc::kill(process, libc::SIGTERM) };
+        Ok(id) => match unsafe { libc::kill(id, libc::SIGTERM) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        },
+        Err(_) => Err(io::Error::from(io::ErrorKind::InvalidInput)),
+    };
+    if sent.is_ok() {
+        match exited_within(supervisor, bound, None) {
+            Ok(None) => {}
+            Ok(Some(ended)) => return Waited::Ended(Ok(ended)),
+            Err(error) => return Waited::Ended(Err(error)),
+        }
     }
-    supervisor.wait()
+    Waited::Running(unanswered(process, &sent, bound))
+}
+
+/// `stopped_by_sigterm` starts the process of `command` with SIGTERM at its default action. A
+/// tool that was started with SIGTERM ignored hands that on to each child, and a supervisor that
+/// inherits it installs no handler for the signal: it would take neither the tool's stop nor the
+/// SIGTERM the kernel sends it at the tool's end.
+fn stopped_by_sigterm(command: &mut Command) {
+    // SAFETY: the hook runs in the forked child before `exec` and calls `signal`, which is
+    // async-signal-safe and touches no memory of this process.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::signal(libc::SIGTERM, libc::SIG_DFL) == libc::SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+/// What a row's build leaves open of its stop, for [`judged`].
+struct Unstopped {
+    /// Why the stop is not confirmed: the words of [`unconfirmed`] or of [`unanswered`].
+    words: String,
+    /// Whether the row's directory stays: the supervisor still runs, so the build it supervises
+    /// can still write there, and the tool removes nothing.
+    stays: bool,
 }
 
 /// `unconfirmed` reads the supervisor's end for whether the build's processes have stopped. The
@@ -333,14 +415,17 @@ pub(super) fn unconfirmed(ended: &io::Result<io::Result<ExitStatus>>) -> Option<
 /// A row whose messages do not read gets no verdict with the messages' path and the error's kind,
 /// whatever the supervisor's exit, and the limit's line behind it at the limit: no row is judged on
 /// messages that were not read. Where the supervisor's end does not confirm the build's stop,
-/// `stop` takes the words of [`unconfirmed`] for it.
+/// `stop` takes the words of [`unconfirmed`] for it. Where the supervisor still runs behind the
+/// tool's SIGTERM ([`Waited::Running`]), `stop` takes that cause with the mark that the tree
+/// stays, and the function returns with no read of the build's files, which the build can still
+/// write.
 fn compiled(
     run: &Run<'_>,
     row: &Row<'_>,
     place: &RowTree,
     cargo: &Environ,
     said: &mut dyn Write,
-    stop: &mut Option<String>,
+    stop: &mut Option<Unstopped>,
 ) -> Outcome {
     let [messages, log] = ["messages.json", "cargo.log"].map(|name| place.directory.join(name));
     let opened = File::create(&messages).and_then(|taken| Ok((taken, File::create(&log)?)));
@@ -358,11 +443,23 @@ fn compiled(
             .stdout(taken.try_clone()?)
             .stderr(kept.try_clone()?);
         ended_with_parent(supervisor);
+        stopped_by_sigterm(supervisor);
         Ok(())
     });
     drop((taken, kept));
-    let ended = started.map(|mut supervisor| waited(&mut supervisor, run.interrupt));
-    *stop = unconfirmed(&ended);
+    let waited = started.map(|mut supervisor| waited(&mut supervisor, run.interrupt, run.stop));
+    let ended = match waited {
+        Ok(Waited::Running(words)) => {
+            *stop = Some(Unstopped { words, stays: true });
+            return no_verdict("a signal ended the row");
+        }
+        Ok(Waited::Ended(ended)) => Ok(ended),
+        Err(error) => Err(error),
+    };
+    *stop = unconfirmed(&ended).map(|words| Unstopped {
+        words,
+        stays: false,
+    });
     let ended = ended.and_then(|ended| ended);
     let limit = || format!("no verdict: the build passed its limit of {}", run.limit);
     let timed_out =
@@ -554,7 +651,7 @@ fn built(
     place: &RowTree,
     children: &Environ,
     said: &mut dyn Write,
-    stop: &mut Option<String>,
+    stop: &mut Option<Unstopped>,
 ) -> Outcome {
     if let Err(words) = laid(row.overlay, run.top, head, &place.tree, children) {
         return no_verdict(format!("the lay failed: {words}"));
@@ -586,11 +683,14 @@ fn built(
 }
 
 /// `judged` judges one row and returns its outcome with the one text for standard error on the
-/// row's tree. The row's directory is removed whatever the build's supervisor answered. The text
+/// row's tree. The row's directory is removed on every way out but one: where the supervisor
+/// still runs behind the tool's SIGTERM, so the build can still write there, the tool removes
+/// nothing. The text
 /// is `TREE stays: WORDS` for a directory that stays; `TREE: the build's stop is not confirmed
 /// (WORDS), so a process of it can still run and write there` behind an end of the supervisor that
-/// [`unconfirmed`] names; and the first with `; ` and the second's words behind `TREE: ` where
-/// both hold.
+/// [`unconfirmed`] names; the first with `; ` and the second's words behind `TREE: ` where
+/// both hold; and `TREE stays: the build's stop is not confirmed (WORDS), so a process of it can
+/// still run and write there` for the tree that the tool left, with the words of [`unanswered`].
 fn judged(
     run: &Run<'_>,
     row: &Row<'_>,
@@ -620,17 +720,25 @@ fn judged(
     };
     let mut stop = None;
     let outcome = built(run, row, head, &place, children, said, &mut stop);
-    let stays = place.removed(run.top, children).err();
-    let unstopped = stop.map(|words| {
+    let unstopped = |words: &str| {
         format!(
             "the build's stop is not confirmed ({words}), so a process of it can still run and \
              write there"
         )
-    });
-    let named = match (stays, unstopped) {
-        (Some(stays), Some(unstopped)) => Some(format!("{stays}; {unstopped}")),
-        (None, Some(unstopped)) => Some(format!("{}: {unstopped}", place.tree.display())),
-        (stays, None) => stays,
+    };
+    let tree = place.tree.display();
+    let named = match stop {
+        Some(Unstopped { words, stays: true }) => {
+            Some(format!("{tree} stays: {}", unstopped(&words)))
+        }
+        Some(Unstopped {
+            words,
+            stays: false,
+        }) => Some(match place.removed(run.top, children) {
+            Err(stays) => format!("{stays}; {}", unstopped(&words)),
+            Ok(()) => format!("{tree}: {}", unstopped(&words)),
+        }),
+        None => place.removed(run.top, children).err(),
     };
     (outcome, named)
 }
@@ -643,6 +751,7 @@ fn judged(
 /// The exit is 0 where every row compiles; [`BROKEN`] where a row has an error in a laid file;
 /// else [`NO_VERDICT`] where a row got no verdict, where a refusal stands ahead of every row or
 /// where a row's directory stays; 128 plus the signal's number behind a recorded signal, with the
+/// directory of a row whose supervisor still runs left and named, each other of the
 /// rows' directories removed and the row it ended unprinted; and [`UNWRITTEN`] where a write of a
 /// line on `out` failed, behind one line on `said` that names it. The record of the signals is
 /// read behind the reads ahead of every row, behind each row and once more ahead of the return,

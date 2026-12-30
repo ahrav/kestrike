@@ -60,6 +60,7 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
         image: std::ffi::OsStr::new("/proc/self/exe"),
         limit: check::LIMIT,
         interrupt: &INTERRUPT,
+        stop: check::STOP,
     };
     check::checked(
         &run,

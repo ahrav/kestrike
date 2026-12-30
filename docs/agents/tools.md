@@ -4816,7 +4816,7 @@ so no pass is read for bytes no build read. A file that an ignore rule covers is
 laid. The two reads take each path as UTF-8, so a tracked name under such a path that is no UTF-8,
 a name beside the digest script among them, gives the rows that read it no verdict.
 
-The row's directory goes on every way out of the row, a refusal and a recorded signal included: the
+The row's directory goes on every way out of the row but one, a refusal and a recorded signal included: the
 worktree through `git worktree remove --force --force`, then the directory with Cargo's messages, its
 log and the build directory. A directory that cannot be removed is named on standard error as
 `start-form-overlays: TREE stays: WORDS`, and a run that would exit 0 then exits 3. The supervisor's
@@ -4827,7 +4827,17 @@ tool makes the same removal and then says on standard error
 with the end in `WORDS`; where the directory stays as well, the two are one line,
 `start-form-overlays: TREE stays: WORDS; the build's stop is not confirmed (WORDS), so a process of it can still run and write there`.
 The tool stops no such process, and the exit stays the row's own: 3, 1, or 128 plus the number behind
-a recorded signal. The steps ahead of
+a recorded signal. Behind a recorded signal the tool sends the supervisor SIGTERM once and looks for
+its end for 45 seconds, the supervisor's own grace and reap and 5 seconds. A supervisor that has not
+ended by then, or that the signal could not be sent to, is left as it stands: the tool sends it no
+SIGKILL, since the build runs in a session of its own and would go on with nothing to stop it. On
+that one way out the tool removes nothing and says
+`start-form-overlays: TREE stays: the build's stop is not confirmed (its supervisor, process PID, did not end within 45 s of SIGTERM), so a process of it can still run and write there`,
+or, for a signal that was not sent, the same line with `its supervisor, process PID, was sent no
+SIGTERM: KIND` between the brackets, and then exits with 128 plus the signal's number. The
+supervisor starts with SIGTERM at its default action, so a tool that was started with SIGTERM
+ignored still stops its build at SIGINT and SIGHUP, and its supervisor takes the SIGTERM the kernel
+sends it when the tool's process ends. The steps ahead of
 the build, the lay, the reads of the Cargo configuration and of the host, the install's reads and `cargo metadata`, run to their end with no read of the
 record of signals between them: a signal recorded during them takes effect behind the last of them,
 ahead of the build, which then does not start. A SIGKILL of the tool takes none of this way out: the
@@ -4883,7 +4893,9 @@ package and the two tables that add no package, each refused lay, a declared pat
 above a file that a patch changes, over a start commit of the case's own that tracks the link, each scratch directory the tool refuses, a
 recorded signal and a refused line of a passing run, a stop of the build that the supervisor's end does
 not confirm, by its exit 125, by a signal that ended it and behind a recorded signal, with a directory
-that stays beside it, and what each end of the supervisor confirms, the table against the cell's recipe, the walk
+that stays beside it, and what each end of the supervisor confirms, a supervisor that takes no SIGTERM,
+which the tool leaves at its bound with the tree, and a tool started with SIGTERM ignored, whose
+supervisor still takes the tool's SIGTERM, the table against the cell's recipe, the walk
 for start forms, and SIGINT, SIGHUP, SIGTERM and SIGKILL sent to a second process of the test
 executable while its stand-in supervisor runs. The stand-in answers SIGTERM by ending, so behind
 SIGKILL the case holds the signal's delivery and no stop of a build. The fixtures stand beside the test executable, in the
