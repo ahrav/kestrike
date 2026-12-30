@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 74 |
+| Revision | 75 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -252,7 +252,10 @@ refused writes none: its counts stand in `entries.retention` and in the owner's 
   metadata area land, on a record of every reach, so do not wait for one. On a record of single reach read the
   host's own record of the device and replace the disk, or ask a planned restart, which begins the count anew. On
   a record of shared reach ask a planned restart for the count, and follow the row's act for the volume; go to
-  step G2.
+  step G2. The third restart in a row that is asked inside the first checkpoint pass of its tenure can end
+  `resumed-deadline`: `entries.pressure.ancestry` then reads 4 and `chain-at-cap` tickets it. Ask it
+  again once `entries.checkpoint` names a capture of the tenure
+  ([RB-handoff step 2](RB-handoff.md#step-2-request-the-handoff)).
   `volume-slot-bound` reads what the volume holds at each report and no count: it stays on while the free slots
   stand at their floor and a tenth of the units is free, and it ends where either reading leaves; it names no
   procedure, and its observation stands in its row.

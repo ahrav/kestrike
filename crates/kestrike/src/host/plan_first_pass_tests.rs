@@ -6,9 +6,9 @@ use std::sync::atomic::Ordering;
 
 use super::pace::{Projected, UnitCommands};
 use super::{
-    LAB, REQUESTS, ROUND_US, Round, SlotRun, Stepping, Volume, WHOLE_SLOT, configured, get,
-    hdd_facts, journal_at_rest, media, nvme_facts, opened, planned_on, put, rotating,
-    single_reach_served,
+    LAB, REQUESTS, ROUND_US, Round, SlotRun, Stepping, SuffixBounds, Volume, WHOLE_SLOT,
+    configured, get, hdd_facts, journal_at_rest, media, nvme_facts, opened, planned_on, put,
+    rotating, single_reach_served,
 };
 use crate::bind::DeviceKind;
 use crate::failover::fresh::tests as fresh_tests;
@@ -25,6 +25,7 @@ use crate::host::recover::Role;
 use crate::host::{Exit, Rerun};
 use crate::net::owner_tests::OWNER;
 use crate::net::{Outcome as Fetched, UploadOutcome};
+use crate::storage::checkpoint::SuffixLimits;
 
 const DEADLINE_US: u64 = 10_000_000;
 
@@ -305,6 +306,7 @@ fn a_restart_waits_8_of_its_10_seconds_for_the_pass_it_meets_past_half_the_regio
 enum Leaves {
     Restart,
     PowerCut,
+    PowerCutOverAnOpenBlock,
     Stop,
 }
 
@@ -352,8 +354,17 @@ fn tenure_behind(
     let (mut open, mut rounds, mut ended_us) = (false, 0_u64, 0_u64);
     let (mut asked, mut resumes) = (None::<(u64, u64)>, Vec::new());
     let mut cut = None::<Volume>;
+    let over_an_open_block = leaves == Leaves::PowerCutOverAnOpenBlock;
+    let bounds = over_an_open_block.then_some(SuffixBounds {
+        limits: SuffixLimits {
+            flush_ns: 215_000_000,
+            ..plan.suffix.limits
+        },
+        ..plan.suffix
+    });
     let one_unit_a_command = Stepping {
         pass_run: Some(1),
+        bounds,
         ..LAB
     };
     let mut commands = UnitCommands::default();
@@ -392,6 +403,17 @@ fn tenure_behind(
                 held.insert(n, Some(version));
                 sent += 1;
             }
+            if over_an_open_block && sent == changes {
+                let idle = round.storage.with_suffix(|log| log.idle());
+                assert_eq!(
+                    idle,
+                    Ok(false),
+                    "premise: the last change stands in an open block"
+                );
+                round.control.cut(7);
+                cut = Some(volume.copied());
+                round.stop.store(true, Ordering::Relaxed);
+            }
         } else if removing != Some(true) && changes > 0 {
             let last = held[&gone].expect("a version was published");
             if removing.is_none() {
@@ -412,7 +434,7 @@ fn tenure_behind(
                     cut = Some(volume.copied());
                     round.stop.store(true, Ordering::Relaxed);
                 }
-                Leaves::PowerCut => {}
+                Leaves::PowerCut | Leaves::PowerCutOverAnOpenBlock => {}
                 Leaves::Restart => {
                     let again = roll_tests::resumes() as usize > resumes.len();
                     if again {
@@ -495,7 +517,7 @@ fn restarts_in_a_row_inside_first_passes_keep_each_acknowledged_change_and_a_pla
 }
 
 #[test]
-fn a_power_cut_inside_a_first_pass_behind_restarts_in_a_row_loses_no_acknowledged_change() {
+fn a_power_cut_with_the_journal_at_rest_behind_restarts_in_a_row_loses_no_acknowledged_change() {
     const COMMAND_US: u64 = 1_750_000;
     for (restarts, last) in [(1, 3), (2, MAX_CHAIN), (3, 1)] {
         let (config, plan, mut volume) = small();
@@ -518,4 +540,36 @@ fn a_power_cut_inside_a_first_pass_behind_restarts_in_a_row_loses_no_acknowledge
         let grown = (1..=restarts + 1).chain([last]);
         assert_eq!(chains, Vec::from_iter(grown), "behind {restarts} restarts");
     }
+}
+
+#[test]
+fn a_power_cut_over_an_open_block_behind_two_restarts_loses_changes_of_that_block_alone() {
+    const COMMAND_US: u64 = 1_750_000;
+    const CHANGES: u64 = 12;
+    let (config, plan, mut volume) = small();
+    let mut held = Acknowledged::new();
+    let mut serve = |held: &mut Acknowledged, changes, leaves| {
+        let at = (&config, &plan, &mut volume);
+        tenure_behind(at, held, (changes, COMMAND_US), leaves)
+    };
+    for changes in [OBJECTS, CHANGES] {
+        let left = serve(&mut held, changes, Leaves::Restart);
+        assert_eq!(left.ended, planned(false), "premise: {left:?}");
+    }
+    let certified = wanted(&held);
+    let third = serve(&mut held, CHANGES, Leaves::PowerCutOverAnOpenBlock);
+    assert_eq!((third.served, third.chain), (certified.clone(), 3));
+    let last = wanted(&held);
+    let read = serve(&mut held, 0, Leaves::Stop).served;
+    let kept = |at: usize| read[at] == certified[at] || read[at] == last[at];
+    assert!((0..read.len()).all(kept), "{read:?}");
+    let lost: Vec<u64> = (read.iter().zip(&last))
+        .filter(|(read, last)| read != last)
+        .map(|((n, ..), _)| *n)
+        .collect();
+    assert!(
+        lost.last() == Some(&(CHANGES - 1)) && read.len() as u64 == OBJECTS,
+        "the cut takes the block that holds the last change, and each key that the third tenure left alone reads its \
+         last version: {lost:?}"
+    );
 }
