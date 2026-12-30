@@ -2414,39 +2414,38 @@ impl<'l> RangesStore<'l> {
                 Ok(read) => {
                     owned(read.value(), &volume, Reach::Instance).map_err(Unopened::text)?;
                 }
-                Err(StoreError::Absent) => absent.push((client, shard, volume, layout)),
+                Err(StoreError::Absent) => {
+                    let record = first_record(shard, volume, Reach::Instance, page_cap);
+                    let own = (record.owner, ERA);
+                    let first = first_volume((shard, volume), layout, own, Some(instance));
+                    let left = match client.read::<VolumeRecord>(Key::Volume(volume)) {
+                        Err(StoreError::Absent) => false,
+                        Ok(read) if *read.value() == first => true,
+                        Ok(_) => {
+                            return Err(format!(
+                                "soak store: shard {} is absent and {range} has a record that no first start of its range left; {RESTORE}",
+                                shard.get()
+                            ));
+                        }
+                        Err(error) => return Err(self.worded(error)),
+                    };
+                    absent.push((client, record, layout, left));
+                }
                 Err(error) => return Err(self.worded(error)),
             }
         }
-        for (mut client, shard, volume, layout) in absent {
-            let record = first_record(shard, volume, Reach::Instance, page_cap);
-            let own = (record.owner, ERA);
-            let created = match client.read::<VolumeRecord>(Key::Volume(volume)) {
-                Err(StoreError::Absent) => Reconciler::new(client)
-                    .create_first(record, layout, ERA, Some(instance))
-                    .map_err(|error| match error {
-                        ReconcileError::Store(error) => self.worded(error),
-                        error => format!(
-                            "soak store: the first records of {range}: {error:?}",
-                            range = volume.as_str()
-                        ),
-                    }),
-                Ok(read)
-                    if *read.value()
-                        == first_volume((shard, volume), layout, own, Some(instance)) =>
-                {
-                    client
-                        .create_shard(record)
-                        .map_err(|error| self.worded(error))
-                }
-                Ok(_) => Err(format!(
-                    "soak store: shard {} is absent and {} has a record that no first start of its range left; {RESTORE}",
-                    shard.get(),
-                    volume.as_str()
-                )),
-                Err(error) => Err(self.worded(error)),
+        for (mut client, record, layout, left) in absent {
+            let created = match left {
+                true => client.create_shard(record).map_err(ReconcileError::Store),
+                false => Reconciler::new(client).create_first(record, layout, ERA, Some(instance)),
             };
-            created?;
+            created.map_err(|error| match error {
+                ReconcileError::Store(error) => self.worded(error),
+                error => format!(
+                    "soak store: the first records of {}: {error:?}",
+                    record.active.as_str()
+                ),
+            })?;
         }
         Ok(())
     }

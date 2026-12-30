@@ -820,3 +820,35 @@ fn a_start_behind_one_that_was_cut_between_the_first_records_of_two_ranges_serve
         assert!(seen.served(0) && seen.served(1), "{:#?}", seen.said);
     });
 }
+
+#[test]
+fn a_drive_whose_served_ranges_lost_their_shard_records_and_the_log_gets_no_first_record_again() {
+    let name = "a_drive_whose_served_ranges_lost_their_shard_records_and_the_log_gets_no_first_record_again";
+    in_a_child(name, || {
+        let world = World::stated(16, None, false);
+        let made = || {
+            let lock = OwnerLock::acquire(&world.setup.state).unwrap();
+            let store = RangesStore::open(&lock, OWNERS)?;
+            store.first_records(&world.several.ranges(), &world.drive.instance)
+        };
+        let lost = || {
+            let log = world.setup.state.join(STORE_DIR).join("watermark");
+            for file in [world.record(0), world.record(1), log] {
+                std::fs::remove_file(file).unwrap();
+            }
+        };
+        made().unwrap();
+        lost();
+        assert_eq!(made(), Ok(()), "control: no range has served");
+        let seen = run(&world, |now| now.served(0) > 0 && now.served(1) > 0);
+        assert!(seen.served(0) && seen.served(1), "{:#?}", seen.said);
+        lost();
+        let refused = made().expect_err("a lost record");
+        let first = &world.several.owners()[0].range;
+        let named = format!(
+            "soak store: shard 1 is absent and {first} has a record that no first start of its range left; "
+        );
+        assert!(refused.starts_with(&named), "{refused}");
+        assert!(!world.record(0).exists() && !world.record(1).exists());
+    });
+}
