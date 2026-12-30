@@ -36,6 +36,7 @@ use super::frame::{
 };
 use super::geometry::{CUT_SHIFT, FLOWS, FRAGMENT_LEN, FragmentGeometry};
 use super::namespace::{Cached, Operation, Refusal, Route};
+use super::owner::SHORT_FRAGMENTS;
 use super::packet::{PacketLease, PacketPool};
 use super::permit::PutPermits;
 use super::requests::{RequestId, RequestTable};
@@ -1034,6 +1035,8 @@ pub(super) struct PutCore<'m> {
     counted_whole: bool,
     /// The units of the uploads made ready since the owner's last maintenance call.
     taken_units: u64,
+    /// The newest upload of more than [`SHORT_FRAGMENTS`] fragments whose PUT READY granted its whole body, until a turn finds no write command of it left to send.
+    body: Option<RequestId>,
     checked_ahead: bool,
     ahead_deadlines: Deadlines,
     ahead_ready: Vec<Place>,
@@ -1235,6 +1238,7 @@ impl<'m> PutCore<'m> {
             ends_seen: 0,
             counted_whole: false,
             taken_units: 0,
+            body: None,
             checked_ahead: false,
             ahead_deadlines: Deadlines::new(config.puts, slots),
             ahead_ready: Vec::with_capacity(config.puts as usize * usize::from(config.ahead != 0)),
@@ -1579,6 +1583,32 @@ impl<'m> PutCore<'m> {
 
     pub(super) fn maintained(&mut self) {
         self.taken_units = 0;
+    }
+
+    /// The turn time of the PUT READY of the newest longer upload, while that upload has a write command left to send.
+    pub(super) fn body_unsent<C, P: Platform, D: Disk>(
+        &mut self,
+        requests: &Requests<C, Put<'_, '_, P>>,
+        volume: &Volume<'_, '_, P, D>,
+    ) -> Option<u64> {
+        let ready_us = self.body.and_then(|table| {
+            let Request::Put(put) = requests.table().get(table)? else {
+                return None;
+            };
+            let Some(Stage::Filling(Filling::Ready, fill)) = &put.stage else {
+                return None;
+            };
+            let sent = fill.progress(volume);
+            (!sent.failed && sent.submitted_units < sent.len_units).then_some(put.ready_us)
+        });
+        if ready_us.is_none() {
+            self.body = None;
+        }
+        ready_us
+    }
+
+    pub(super) fn follows_body(&self) -> bool {
+        self.body.is_some()
     }
 
     pub(super) fn take_released(&mut self) -> bool {
@@ -2948,6 +2978,9 @@ impl<'m> PutCore<'m> {
                     self.settle(table.slot());
                 }
                 put.ready_us = now_us;
+                if put.count() > SHORT_FRAGMENTS && put.granted == put.count() {
+                    self.body = Some(table);
+                }
                 self.report.begin_to_ready_us += now_us.saturating_sub(put.begun_us);
                 if put.ahead.taken() {
                     put.withdraw_authority(serve);
