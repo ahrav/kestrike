@@ -97,7 +97,10 @@ Each step is a heading `### Step N: <name>` followed by these fields:
 - **Action**: the command or the observation. A command no production binary
   provides reads `TBD - BLOCKS EXECUTION` and names the function it would drive.
 - **Expected invariant**: what stays true and what the operator should see.
-- **Timeout**: how long to wait, as a parameter or a code constant.
+- **Timeout**: how long to wait, as a parameter or a code constant. Where the step states no start, it counts
+  from the return of the Action's last command. Where no line of an acting step says what follows its end: change
+  nothing, take each read of the Expected invariant once more, leave every edit as it stands, release each lock
+  that the step took unless the step says to keep it, and escalate with both readings.
 - **Deviation**: what to do when the expected result does not appear.
 - **Retry or reconcile**: whether the step may repeat, and what to read first.
 - **Rollback or roll-forward**: how the step is undone, or why it cannot be.

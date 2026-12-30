@@ -2393,8 +2393,8 @@ directory and the host disagree on, after a key change on one side, or a report 
   `part.events.refused.tag` and `part.hosts.silent`
   ([reading the reconciler status](README.md#reading-the-reconciler-status)): read both on the documents of
   this step, and record them beside the `verdicts` reading.
-- **Timeout:** one report period for a new refusal to count; two report periods for the acceptance to show, since
-  the first accepted report after the key change sets the baseline alone.
+- **Timeout:** from the edit's end, two report periods for a new refusal to count and three for the acceptance to
+  show, since the first accepted report after the key change sets the baseline alone and can come a tick late.
 - **Deviation:** refused again: escalate to `{escalation_security}`.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** the previous key at a raised version.
