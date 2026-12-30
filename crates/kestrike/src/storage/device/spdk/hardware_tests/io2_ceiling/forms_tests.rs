@@ -496,7 +496,7 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
     }
 }
 
-/// The two forms hold the same functions with the same signatures. The start form names none of five items that the start commit lacks. As controls, a start form with a function commented out or doubled differs from the compiled one.
+/// The two forms hold the same functions with the same signatures. The start form names none of the six items that the start commit lacks. As controls, a start form with a function commented out or doubled differs from the compiled one.
 #[test]
 fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signatures() {
     let forms = [COMPILED, START];
@@ -518,6 +518,7 @@ fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signa
         "Reader::misplaced",
         "measure::fitted",
         "tools::supplied",
+        "binding::swept",
         "measure::serial_named",
     ] {
         assert!(!START.contains(lacked), "the start form names {lacked}");
