@@ -9681,7 +9681,6 @@ fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
         let launch = (&[][..], &[][..]);
         let words = super::units::cased_words(
             "unit",
-            1,
             launch,
             executable.to_str().unwrap(),
             (case, super::subcommands::Started::Case),
@@ -17170,7 +17169,9 @@ fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit()
     let stated = format!("--setenv=KESTRIKE_CELL_STATE={}", bound.state.display());
     assert_eq!(count(&stated), 1, "{ahead:?}");
     assert_eq!(named("--property=TimeoutStopSec="), 1, "{ahead:?}");
-    assert_eq!(count("--property=TimeoutStopSec=1000ms"), 1, "{ahead:?}");
+    assert_eq!(count("--property=TimeoutStopSec=infinity"), 1, "{ahead:?}");
+    assert_eq!(named("--property=SendSIGKILL="), 1, "{ahead:?}");
+    assert_eq!(count("--property=SendSIGKILL=no"), 1, "{ahead:?}");
     let shown = [(LAUNCHED.to_owned(), bound.state.clone(), 1)];
     assert_eq!(units.shown, shown, "shows names the submitted unit");
     assert_eq!(

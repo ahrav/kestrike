@@ -82,7 +82,6 @@ fn an_owner_unit_runs_the_subcommand_in_the_binary_s_form_and_the_exact_case_in_
     ] {
         let binary = units::cased_words(
             "unit",
-            1,
             launch,
             "/x/kestrike-measure",
             (owner, Started::Binary),
@@ -93,14 +92,8 @@ fn an_owner_unit_runs_the_subcommand_in_the_binary_s_form_and_the_exact_case_in_
             .position(|said| said == "/x/kestrike-measure")
             .unwrap();
         assert_eq!(binary[at + 1..], [word.to_owned()], "{owner}");
-        let case = units::cased_words(
-            "unit",
-            1,
-            launch,
-            "/x/kestrike-test",
-            (owner, Started::Case),
-        )
-        .unwrap();
+        let case =
+            units::cased_words("unit", launch, "/x/kestrike-test", (owner, Started::Case)).unwrap();
         let at = case
             .iter()
             .position(|said| said == "/x/kestrike-test")
@@ -146,7 +139,6 @@ fn a_binary_start_refuses_by_name_a_case_that_no_subcommand_runs() {
         );
         let launched = units::cased_words(
             "unit",
-            1,
             launch,
             "/x/kestrike-measure",
             (&unnamed, Started::Binary),
@@ -348,7 +340,7 @@ fn the_binary_s_entry_exits_with_the_list_s_status_and_start_submits_its_unit_in
         "    let lane = (binder.case(), super::subcommands::started());\n",
         "    let words = (image.map(drop))\n",
         "        .and_then(|()| passable(&env))\n",
-        "        .and_then(|()| cased_words(&unit, base.limit_s, launch, executable, lane));\n",
+        "        .and_then(|()| cased_words(&unit, launch, executable, lane));\n",
     );
     assert_eq!(commands.matches(submitted).count(), 1);
     assert_eq!(

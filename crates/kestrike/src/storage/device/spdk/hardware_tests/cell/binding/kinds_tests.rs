@@ -1265,7 +1265,6 @@ fn start_names_this_file_s_owner_case_and_passes_the_entry_s_variables() {
     let launch = (passed.as_slice(), [].as_slice());
     let words = super::super::super::units::cased_words(
         "unit",
-        60,
         launch,
         "/x",
         (
@@ -3572,7 +3571,7 @@ fn the_usage_texts_state_the_release_deadline_each_kind_holds() {
     let own = "The owner's release of the device behind its stop has no deadline of its own";
     assert!(shared.contains(own), "{shared}");
     let read = [
-        "The owner's parting behind its stop has an end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of the stop request while it serves.",
+        "The owner's parting behind its stop has an end one sixteenth of the limit ahead of the end of that half, counted from the owner's first reading of the stop request while it serves.",
         "The end has no time left where the owner reads the stop request first ahead of its serve or behind it, and is unread where the clock cannot be read.",
         "Behind its release the owner reads the returned block node until that end.",
         "The owner attempts to publish status 1 and exits 1 where the clock is unread, time runs out before a whole read, or the read returns fewer than 4096 bytes or fails.",

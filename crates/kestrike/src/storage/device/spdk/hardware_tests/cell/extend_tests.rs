@@ -15,7 +15,7 @@ use super::measure::{clock_us, inside};
 use super::owner_tests::Scratch;
 use super::state;
 use super::tools::Watched;
-use super::units::{Listing, Live, Stopped, Units, cased_words, stop_timeout_ms, unit_name};
+use super::units::{Listing, Live, Stopped, Units, cased_words, stop_plan_ms, unit_name};
 
 const TICK: Duration = Duration::from_millis(5);
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -41,7 +41,7 @@ fn heard(socket: &UnixDatagram, least: usize) -> Vec<String> {
 }
 
 #[test]
-fn an_ask_names_the_stop_timeout_and_repeats_each_quarter_of_it_or_each_second() {
+fn an_ask_names_the_owner_s_stop_plan_and_repeats_each_quarter_of_it_or_each_second() {
     for (limit_s, period_ms, asked) in [
         (1, 125, "EXTEND_TIMEOUT_USEC=500000"),
         (2, 250, "EXTEND_TIMEOUT_USEC=1000000"),
@@ -50,7 +50,7 @@ fn an_ask_names_the_stop_timeout_and_repeats_each_quarter_of_it_or_each_second()
         (160, 1_000, "EXTEND_TIMEOUT_USEC=80000000"),
         (604_800, 1_000, "EXTEND_TIMEOUT_USEC=302400000000"),
     ] {
-        let timeout = Duration::from_millis(stop_timeout_ms(limit_s));
+        let timeout = Duration::from_millis(stop_plan_ms(limit_s));
         let period = period(timeout);
         assert_eq!(period, Duration::from_millis(period_ms), "limit {limit_s}");
         assert_eq!(ask(timeout), asked, "limit {limit_s}");
@@ -178,8 +178,13 @@ const CASE: &str = concat!(
     "an_owner_held_behind_an_unwritten_mark_outlives_a_failed_start_s_unwind_and_keeps_its_device",
 );
 
-/// `Manager` launches `CASE` as the unit's main process. The owner's standard output and error are pipes of the
-/// manager's own, so the owner writes to no stream of the harness.
+/// `Manager` stands in for the service manager over one unit, whose main process it launches. It reads the
+/// launch's words as the manager does. At a stop request it sends the main process SIGTERM. Behind a finite
+/// `TimeoutStopSec` it sends SIGKILL at that timeout, later where the unit takes the owner's asks
+/// (`NotifyAccess=main`) and an ask extends it; under `TimeoutStopSec=infinity` or `SendSIGKILL=no` it sends no
+/// kill. It leaves out the `SIGCONT` that the manager sends behind the stop signal, which ends no process. The
+/// owner's standard output and error are pipes of the manager's own, so the owner writes to no stream of the
+/// harness.
 ///
 /// During a panic's unwinding, the manager's drop reports the owner's captured error stream with the failed case.
 struct Manager {
@@ -188,9 +193,14 @@ struct Manager {
     said: Listing,
     erred: Listing,
     socket: UnixDatagram,
-    timeout: Duration,
+    /// The launch's stop timeout, or none where the launch states `infinity`.
+    timeout: Option<Duration>,
+    /// Whether the launch leaves the kill at that timeout standing: it states no `SendSIGKILL=no`.
+    kills: bool,
     notified: bool,
     killed: bool,
+    /// The stop requests this manager took.
+    stops: u32,
 }
 
 type Reader<'r> = &'r mut dyn FnMut(Box<dyn std::io::Read + Send>) -> std::io::Result<Listing>;
@@ -301,21 +311,40 @@ impl Drop for Owner {
 }
 
 impl Manager {
+    /// `launched` launches `CASE`, the owner held behind an unwritten mark, as the unit's main process.
     fn launched(
         unit: String,
         words: &[String],
         root: &Path,
         read: Reader<'_>,
     ) -> Result<Self, (Owner, String)> {
-        let timeout = property(words, "TimeoutStopSec").unwrap();
-        let timeout = timeout.strip_suffix("ms").unwrap().parse().unwrap();
+        let mut owner = Command::new(std::env::current_exe().unwrap());
+        owner.args(["--exact", CASE, "--nocapture", "--test-threads=1"]);
+        owner.env(ROOT, root);
+        Self::over(unit, words, owner, root, read)
+    }
+
+    /// `over` launches `owner` as the unit's main process under the launch's `words`.
+    fn over(
+        unit: String,
+        words: &[String],
+        mut owner: Command,
+        root: &Path,
+        read: Reader<'_>,
+    ) -> Result<Self, (Owner, String)> {
+        let timeout = match property(words, "TimeoutStopSec").unwrap() {
+            "infinity" => None,
+            finite => {
+                let millis = finite.strip_suffix("ms").unwrap().parse().unwrap();
+                Some(Duration::from_millis(millis))
+            }
+        };
+        let kills = property(words, "SendSIGKILL") != Some("no");
         let notified = property(words, "NotifyAccess") == Some("main");
         let path = root.join("notify");
         let socket = UnixDatagram::bind(&path).unwrap();
         socket.set_nonblocking(true).unwrap();
-        let mut owner = Command::new(std::env::current_exe().unwrap());
-        owner.args(["--exact", CASE, "--nocapture", "--test-threads=1"]);
-        owner.env(ROOT, root).env_remove(NOTIFY_SOCKET);
+        owner.env_remove(NOTIFY_SOCKET);
         if notified {
             owner.env(NOTIFY_SOCKET, &path);
         }
@@ -341,9 +370,11 @@ impl Manager {
             said,
             erred,
             socket,
-            timeout: Duration::from_millis(timeout),
+            timeout,
+            kills,
             notified,
             killed: false,
+            stops: 0,
         })
     }
 
@@ -400,6 +431,7 @@ impl Units for Manager {
 
     fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
         assert_eq!(unit, self.unit);
+        self.stops += 1;
         while self.extension().is_some() {}
         if !self.running() {
             return Ok(Stopped::Ended);
@@ -407,17 +439,18 @@ impl Units for Manager {
         let main = libc::pid_t::try_from(self.main.id()).unwrap();
         // SAFETY: `running()` returned true, so the child remains unreaped and `main` still identifies it.
         assert_eq!(unsafe { libc::kill(main, libc::SIGTERM) }, 0);
-        let mut kill_at = Instant::now() + self.timeout;
+        let timeout = self.timeout.filter(|_| self.kills);
+        let mut kill_at = timeout.map(|timeout| Instant::now() + timeout);
         loop {
             while let Some(extension) = self.extension() {
                 if self.notified {
-                    kill_at = kill_at.max(Instant::now() + extension);
+                    kill_at = kill_at.map(|at| at.max(Instant::now() + extension));
                 }
             }
             if !self.running() {
                 return Ok(Stopped::Ended);
             }
-            if Instant::now() >= kill_at {
+            if kill_at.is_some_and(|at| Instant::now() >= at) {
                 self.main.kill().unwrap();
                 self.main.wait().unwrap();
                 self.killed = true;
@@ -541,6 +574,20 @@ fn hasty() -> impl FnMut() -> Option<u64> {
     }
 }
 
+/// `timed_out` is the launch of a manager that holds a stop timeout all the same: the cell's own `words` with
+/// the owner's stop plan stated as the unit's stop timeout, and with no word on the kill.
+fn timed_out(words: Vec<String>, limit_s: u64) -> Vec<String> {
+    let timed = format!("--property=TimeoutStopSec={}ms", stop_plan_ms(limit_s));
+    let kept = (words.into_iter()).filter(|word| !word.starts_with("--property=SendSIGKILL="));
+    kept.map(
+        |word| match word.starts_with("--property=TimeoutStopSec=") {
+            true => timed.clone(),
+            false => word,
+        },
+    )
+    .collect()
+}
+
 #[derive(Debug, Clone, Copy)]
 enum By {
     Start,
@@ -580,12 +627,14 @@ fn held_through_a_stop_of_its_unit(by: By) {
     let unit = unit_name(&base, 1);
     let words = cased_words(
         &unit,
-        base.limit_s,
         (&[], &[]),
         "/opt/kestrike-test",
         (CASE, super::subcommands::Started::Case),
     )
     .unwrap();
+    // The owner's asks are kept for a manager that holds a stop timeout all the same, so this stand-in is
+    // handed such a launch.
+    let words = timed_out(words, base.limit_s);
     let root = state.parent().unwrap();
     let launched = Manager::launched(unit, &words, root, &mut read_over);
     let mut manager = launched.unwrap_or_else(|(_, refused)| panic!("{refused}"));
@@ -699,6 +748,149 @@ fn an_owner_held_behind_an_unwritten_mark_outlives_the_stop_command_and_keeps_it
     held_through_a_stop_of_its_unit(By::Stop);
 }
 
+const RUNS_ON: &str = "KESTRIKE_CELL_CASE_RUNS_ON_ROOT";
+
+/// The stand-in owner of the cases of a stop that reaches its limit: a shell that appends one line to `count` at
+/// each SIGTERM, tells its process ID as the held owner does, and does not end.
+fn counting_shell(count: &Path) -> Command {
+    let script = format!(
+        "trap 'echo term >> \"$1\"' TERM; echo \"{HELD} $$\"; while :; do sleep 0.05; done"
+    );
+    let mut shell = Command::new("/bin/sh");
+    shell.args(["-c", &script, "sh"]).arg(count);
+    shell
+}
+
+/// The stop signals that the shell of `counting_shell` took.
+fn counted(count: &Path) -> usize {
+    std::fs::read_to_string(count).map_or(0, |text| text.lines().count())
+}
+
+/// `over_a_shell` is a manager over the cell's own launch words whose main process is the shell of
+/// `counting_shell`, returned once the shell has told its process ID. The shell counts in `signals` under `root`.
+fn over_a_shell(unit: &str, root: &Path) -> Manager {
+    let lane = (CASE, super::subcommands::Started::Case);
+    let words = cased_words(unit, (&[], &[]), "/opt/kestrike-test", lane).unwrap();
+    let shell = counting_shell(&root.join("signals"));
+    let launched = Manager::over(unit.to_owned(), &words, shell, root, &mut read_over);
+    let mut manager = launched.unwrap_or_else(|(_, refused)| panic!("{refused}"));
+    let told = |manager: &mut Manager| owner_told(&manager.said.text).is_some();
+    manager.awaited(told, "the shell tells its process ID");
+    manager
+}
+
+/// The child of the case below: the whole `stop` over a unit whose main process takes the stop signal and runs
+/// on. It writes what it observed to `observed` under `root`, and `stop` writes its line to the child's error
+/// stream.
+fn stop_over_a_shell_that_runs_on(root: &Path) {
+    let (bound, base) = started_on_record();
+    let (state, boot) = (bound.state.as_path(), bound.mappings.pair().1);
+    let unit = unit_name(&base, 1);
+    let mut manager = over_a_shell(&unit, root);
+    let shell = owner_told(&manager.said.text);
+    let dir = std::fs::File::open(state).unwrap();
+    let released = std::cell::Cell::new(false);
+    let release = |_: &str, _: u64| {
+        released.set(true);
+        (true, None)
+    };
+    let custody = (Some(boot), false);
+    let exit = stop_run(
+        &base,
+        &dir,
+        &mut manager,
+        &mut clock_us,
+        || Ok(release),
+        custody,
+    );
+    let running = manager.running() && Some(manager.main.id()) == shell;
+    let observed = format!(
+        "exit {exit}, requests {}, signals {}, killed {}, running {running}, released {}\n",
+        manager.stops,
+        counted(&root.join("signals")),
+        manager.killed,
+        released.get(),
+    );
+    std::fs::write(root.join("observed"), observed).unwrap();
+}
+
+/// A `stop` that reaches its limit while the owner of its unit runs exits 1, names the unit, and says that it
+/// sent no kill and released nothing. The unit stands under the cell's own launch words, under which the
+/// stand-in manager sends the stop signal and no kill: it took one request, the shell counted one signal and
+/// runs on under its first process ID, and the release was not called. Under a launch that states a finite stop
+/// timeout and no word on the kill, the stand-in manager kills the shell and the case fails at what the child
+/// observed.
+#[test]
+fn a_stop_at_its_limit_over_an_owner_that_runs_on_exits_1_names_the_unit_and_sends_no_kill() {
+    const NAME: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::extend_tests::",
+        "a_stop_at_its_limit_over_an_owner_that_runs_on_exits_1_names_the_unit_and_sends_no_kill",
+    );
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    if let Some(root) = std::env::var_os(RUNS_ON) {
+        return stop_over_a_shell_that_runs_on(Path::new(&root));
+    }
+    let scratch = state_scratch();
+    let said = scratch.path().join("stderr");
+    let mut child = super::tools_tests::launcher(NAME, &said);
+    child
+        .env(RUNS_ON, scratch.path())
+        .env_remove("RUST_TEST_NOCAPTURE");
+    let ran = super::commands_tests::ran_as_a_child(NAME, child, true, clock_us);
+    let said = super::tools_tests::error_stream(&said);
+    let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
+    assert!(status.success(), "{status:?}\n{printed}\n{said}");
+    let observed = std::fs::read_to_string(scratch.path().join("observed")).unwrap();
+    assert_eq!(
+        observed, "exit 1, requests 1, signals 1, killed false, running true, released false\n",
+        "{said}"
+    );
+    let unit = unit_name(&base(scratch.path()), 1);
+    let line = format!(
+        "cell: the owner of the unit {unit} is not shown ended: stop sent it no kill and released nothing \
+         (systemctl stop {unit}: systemctl: unfinished at the limit)"
+    );
+    let told: Vec<&str> = (said.lines())
+        .filter(|line| line.starts_with("cell: "))
+        .collect();
+    assert_eq!(told, [line.as_str()], "{said}");
+}
+
+/// The unwind of a failed start says of its own stop what `stop` says: over the same unit it names the unit,
+/// says that start sent no kill, and releases nothing.
+#[test]
+fn a_failed_start_s_unwind_over_an_owner_that_runs_on_names_the_unit_and_sends_no_kill() {
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let (bound, base) = started_on_record();
+    let root = bound.state.parent().unwrap();
+    let unit = unit_name(&base, 1);
+    let mut manager = over_a_shell(&unit, root);
+    let shell = owner_told(&manager.said.text);
+    let mut released = false;
+    let release = |_| {
+        released = true;
+        true
+    };
+    let unwound = unwound(
+        Ok(Unit::Own),
+        (&mut manager, &base, 1),
+        &mut clock_us,
+        release,
+    );
+    let said = format!(
+        "the owner of the unit {unit} is not shown ended behind start's unwind: start sent it no kill \
+         (systemctl stop {unit}: systemctl: unfinished at the limit): start releases nothing while the unit \
+         {unit} may run"
+    );
+    assert_eq!(unwound, Err(said));
+    assert!(!released, "the unwind releases nothing");
+    let signals = counted(&root.join("signals"));
+    assert_eq!((manager.stops, signals), (1, 1), "one request, one signal");
+    assert!(!manager.killed, "the manager sent no kill");
+    let running = manager.running() && Some(manager.main.id()) == shell;
+    assert!(running, "the shell runs on under its first process ID");
+}
+
 const ENDED: &str = "KESTRIKE_CELL_CASE_ENDED_OWNER_ROOT";
 const OVER: &str = "the case fails over its ended owner";
 
@@ -712,7 +904,6 @@ fn a_case_that_fails_over_its_owner_tells_what_the_owner_wrote_to_its_error_stre
     if let Some(root) = std::env::var_os(ENDED) {
         let words = cased_words(
             "unit",
-            LIMIT_S,
             (&[], &[]),
             "/opt/kestrike-test",
             (CASE, super::subcommands::Started::Case),
@@ -747,7 +938,6 @@ fn a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner() {
     let unit = unit_name(&base, 1);
     let words = cased_words(
         &unit,
-        base.limit_s,
         (&[], &[]),
         "/opt/kestrike-test",
         (CASE, super::subcommands::Started::Case),
@@ -817,7 +1007,6 @@ fn a_reader_that_panics_inside_the_launch_leaves_the_owner_killed_and_reaped() {
     let unit = unit_name(&base, 1);
     let words = cased_words(
         &unit,
-        base.limit_s,
         (&[], &[]),
         "/opt/kestrike-test",
         (CASE, super::subcommands::Started::Case),

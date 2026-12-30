@@ -51,7 +51,7 @@ use super::tools::{
 use super::units::{
     OWNER_CASE, POLL, Remains, Runner, Systemd, Unended, Units, Unlaunched, awaited,
     beside_refused, cased_words, digest_formed, ended, loaded_another, none_above, prefix,
-    ready_name, ready_record, stop_exit, stop_timeout_ms, unit_name,
+    ready_name, ready_record, stop_exit, stop_plan_ms, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -257,6 +257,12 @@ fn commanded(
 
 /// `ceased` starts the `base.limit_s` window before it stops the unit of `ordinal` alone, and succeeds when the active
 /// listing omits that unit.
+///
+/// # Errors
+///
+/// Where the stop request returns an error, or the unit is not seen ended inside the window, `ceased` says that
+/// the unit's owner is not shown ended and that start sent it no kill, with the request's error or the wait's
+/// end in parentheses. It returns the error of a listing that failed as it reads.
 pub(crate) fn ceased(
     units: &mut dyn Units,
     base: &Base,
@@ -265,13 +271,16 @@ pub(crate) fn ceased(
 ) -> Result<(), String> {
     let unit = unit_name(base, ordinal);
     let limit = window(clock, base.limit_s).ok_or("the clock")?;
-    units.stop(&unit, limit)?;
+    let unshown = |why: &str| {
+        format!(
+            "the owner of the unit {unit} is not shown ended behind start's unwind: start sent it no kill ({why})"
+        )
+    };
+    units.stop(&unit, limit).map_err(|error| unshown(&error))?;
     loop {
         let live = units.active(&prefix(base), limit)?;
         if !clock().is_some_and(|now| now < limit) {
-            return Err(format!(
-                "the unit {unit} was not seen ended inside the limit"
-            ));
+            return Err(unshown("it was not seen ended inside the limit"));
         }
         if !live.iter().any(|live| live.may_be(&unit)) {
             return Ok(());
@@ -1078,16 +1087,17 @@ pub(crate) fn returned(
     last.is_ok()
 }
 
-/// The owner's parting ends this long ahead of the unit's stop timeout, for the signal's way to the owner's first
-/// reading and the end record behind the parting: one sixteenth of the limit.
+/// The owner's parting ends this long ahead of the end of the owner's stop plan, for the signal's way to the
+/// owner's first reading and the end record behind the parting: one sixteenth of the limit.
 const PARTING_RESERVE_US_PER_LIMIT_S: u64 = 62_500;
 
-/// `parting_end` is the reading at which a parting that follows a stop request read at `asked` ends: the unit's stop
-/// timeout behind `asked`, less the parting's reserve.
+/// `parting_end` is the reading at which a parting that follows a stop request read at `asked` ends: the owner's
+/// stop plan ([`stop_plan_ms`]) behind `asked`, less the parting's reserve. The plan is the owner's own: no unit
+/// holds it as a stop timeout.
 pub(crate) fn parting_end(asked: Option<u64>, limit_s: u64) -> Option<u64> {
-    let timeout_us = stop_timeout_ms(limit_s).checked_mul(1_000)?;
+    let plan_us = stop_plan_ms(limit_s).checked_mul(1_000)?;
     let reserve_us = limit_s.checked_mul(PARTING_RESERVE_US_PER_LIMIT_S)?;
-    asked?.checked_add(timeout_us.checked_sub(reserve_us)?)
+    asked?.checked_add(plan_us.checked_sub(reserve_us)?)
 }
 
 pub(crate) struct Hand<'a> {
@@ -1143,9 +1153,9 @@ impl Hand<'_> {
 
     /// `whole` carries the admission record when the owner has one. The hand-back holds no reading of a stop
     /// request. Its release's wait behind its own bind takes no time where the stop is already requested when the
-    /// wait opens, and the span of a parting otherwise, which a stop timeout that starts behind the wait's opening
-    /// outlasts. The node wait's window of one whole limit opens at the clock's first reading after `release_under`
-    /// returns.
+    /// wait opens, and the span of a parting otherwise, which the owner's stop plan, counted from a request
+    /// behind the wait's opening, outlasts. The node wait's window of one whole limit opens at the clock's first
+    /// reading after `release_under` returns.
     pub(crate) fn back(&self, lock: OwnerLock, whole: Option<&Recorded>, took: bool) {
         self.back_with(lock, whole, took, |error| told(format_args!("{error}")));
     }
@@ -1329,9 +1339,11 @@ impl Hand<'_> {
 }
 
 /// Behind an unproven driver stop, this process's owner lock holds custody of the device until the stop mark
-/// stands. `extending` requests more time for the process to write the stop mark before the unit sends SIGKILL.
+/// stands. `extending` asks the service manager for more time for the unit's stop, each ask naming the owner's stop
+/// plan. The unit states no stop timeout and no kill behind one, so the asks guard the mark's write only against a
+/// manager that holds a stop timeout all the same.
 fn extending(limit_s: u64) -> std::io::Result<Extending> {
-    let timeout = Duration::from_millis(stop_timeout_ms(limit_s));
+    let timeout = Duration::from_millis(stop_plan_ms(limit_s));
     let socket = std::env::var_os(super::extend::NOTIFY_SOCKET);
     Extending::begin(socket.as_deref(), timeout)
 }
@@ -2732,7 +2744,7 @@ pub(crate) fn submitted(
     let lane = (binder.case(), super::subcommands::started());
     let words = (image.map(drop))
         .and_then(|()| passable(&env))
-        .and_then(|()| cased_words(&unit, base.limit_s, launch, executable, lane));
+        .and_then(|()| cased_words(&unit, launch, executable, lane));
     let ran = words
         .map_err(Unlaunched::Unstarted)
         .and_then(|words| units.run(&words));
@@ -2887,14 +2899,28 @@ pub(crate) fn stop_run<R: FnOnce(&str, u64) -> Freed>(
     custody_exit(exit, &base.state, boot, no_iommu)
 }
 
-/// `unshown` is what `stop` says of a wait that did not show its units ended. Behind [`Remains::Unread`] it says that
-/// the end was not read and that `stop` released nothing; every other error keeps the wait's own text.
+/// `unshown` is what `stop` says of a wait that did not show its units ended. Behind [`Remains::Running`] it names
+/// each unit whose owner is not shown ended and says that `stop` sent it no kill and released nothing, with the
+/// wait's own text in parentheses. Behind [`Remains::Unread`] it says that the end was not read and that `stop`
+/// released nothing. Every other error keeps the wait's own text.
 pub(crate) fn unshown(unended: &Unended) -> String {
     match &unended.remains {
+        Remains::Running(units) => {
+            let (owners, sent) = match units.as_slice() {
+                [unit] => (format!("the owner of the unit {unit} is"), "it"),
+                units => (
+                    format!("the owners of the units {} are", units.join(", ")),
+                    "them",
+                ),
+            };
+            format!(
+                "{owners} not shown ended: stop sent {sent} no kill and released nothing ({unended})"
+            )
+        }
         Remains::Unread => {
             format!("stop did not read the end of its units and released nothing: {unended}")
         }
-        Remains::Running(_) | Remains::Aside | Remains::Late => unended.to_string(),
+        Remains::Aside | Remains::Late => unended.to_string(),
     }
 }
 

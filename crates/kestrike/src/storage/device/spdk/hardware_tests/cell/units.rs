@@ -493,32 +493,26 @@ pub(crate) fn stop_words(unit: &str) -> Vec<String> {
     ]
 }
 
-pub(crate) fn stop_timeout_ms(limit_s: u64) -> u64 {
+/// `stop_plan_ms` is the time the owner plans for its own stop, in milliseconds: half the command's limit. The
+/// owner's drain, its parting and its asks for more time are held against it. No unit holds it as a timeout: the
+/// launch states none.
+pub(crate) fn stop_plan_ms(limit_s: u64) -> u64 {
     limit_s.saturating_mul(500)
 }
 
 #[cfg(test)]
-pub(crate) fn run_words(
-    unit: &str,
-    limit_s: u64,
-    env: &[(String, String)],
-    executable: &str,
-) -> Vec<String> {
-    cased_words(
-        unit,
-        limit_s,
-        (env, &[]),
-        executable,
-        (OWNER_CASE, Started::Case),
-    )
-    .expect("a case's process launches every case")
+pub(crate) fn run_words(unit: &str, env: &[(String, String)], executable: &str) -> Vec<String> {
+    cased_words(unit, (env, &[]), executable, (OWNER_CASE, Started::Case))
+        .expect("a case's process launches every case")
 }
 
-/// `TimeoutStopSec` bounds how long systemd waits for a hung owner to exit before forcing termination.
-/// `NotifyAccess=main` makes systemd accept the owner's requests to extend that wait.
+/// The unit states no stop timeout (`TimeoutStopSec=infinity`) and no kill behind one (`SendSIGKILL=no`): at a
+/// stop the service manager sends each process of the unit the stop signal and no kill, and waits for the owner's
+/// end for as long as the owner runs. A stop is bounded by the command that asks it, which ends its own
+/// `systemctl` client at its limit. `NotifyAccess=main` makes the manager take the owner's asks for more time,
+/// which are kept for a manager that holds a stop timeout all the same.
 pub(crate) fn cased_words(
     unit: &str,
-    limit_s: u64,
     (env, unset): (&[(String, String)], &[String]),
     executable: &str,
     (case, started): (&str, Started),
@@ -529,7 +523,8 @@ pub(crate) fn cased_words(
         "--collect".to_owned(),
         "--quiet".to_owned(),
         "--property=LimitMEMLOCK=infinity".to_owned(),
-        format!("--property=TimeoutStopSec={}ms", stop_timeout_ms(limit_s)),
+        "--property=TimeoutStopSec=infinity".to_owned(),
+        "--property=SendSIGKILL=no".to_owned(),
         "--property=NotifyAccess=main".to_owned(),
     ];
     words.extend(

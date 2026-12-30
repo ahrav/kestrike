@@ -21,7 +21,7 @@ use super::units::{
     TOOL_PATH, Unended, Units, Unlaunched, Waited, awaited, awaited_by, census, closed, jobs_words,
     launched, list_words, live_units, named, none_above, over_budget, own_unit,
     pending_ready_record, queued_units, ran, ready_digest, ready_record, reaped, run_words,
-    show_words, stated_over, stop_exit, stop_exit_by, stop_status, stop_timeout_ms, stop_words,
+    show_words, stated_over, stop_exit, stop_exit_by, stop_plan_ms, stop_status, stop_words,
     system_tool, unit_name, waited,
 };
 
@@ -1551,7 +1551,7 @@ other-4-1.service loaded active running other
         ["stop", "--", "-dash-1-4-1.service"]
     );
     let env = [("KESTRIKE_CELL_RUN".to_owned(), "made-run-1".to_owned())];
-    let words = run_words("made-run-1-4-1", 60, &env, "/opt/kestrike-test");
+    let words = run_words("made-run-1-4-1", &env, "/opt/kestrike-test");
     assert_eq!(
         words,
         [
@@ -1559,7 +1559,8 @@ other-4-1.service loaded active running other
             "--collect",
             "--quiet",
             "--property=LimitMEMLOCK=infinity",
-            "--property=TimeoutStopSec=30000ms",
+            "--property=TimeoutStopSec=infinity",
+            "--property=SendSIGKILL=no",
             "--property=NotifyAccess=main",
             "--setenv=KESTRIKE_CELL_RUN=made-run-1",
             "/opt/kestrike-test",
@@ -1576,18 +1577,15 @@ other-4-1.service loaded active running other
 }
 
 #[test]
-fn the_owners_drain_ends_inside_half_the_stop_timeout_which_ends_inside_the_limit() {
+fn the_owner_s_drain_ends_inside_half_its_stop_plan_which_ends_inside_the_limit() {
     for limit_s in [1, 2, 3, 4, 5, 7, 59, 60, 61, 3_600, 604_800] {
         let drain_ms = limit_s * super::exercise::DRAIN_US_PER_LIMIT_S / 1_000;
-        let stop_ms = stop_timeout_ms(limit_s);
+        let stop_ms = stop_plan_ms(limit_s);
         assert!(drain_ms * 2 <= stop_ms, "limit {limit_s}");
         assert!(stop_ms < limit_s * 1_000, "limit {limit_s}");
     }
     assert_eq!(
-        (
-            60 * super::exercise::DRAIN_US_PER_LIMIT_S,
-            stop_timeout_ms(60)
-        ),
+        (60 * super::exercise::DRAIN_US_PER_LIMIT_S, stop_plan_ms(60)),
         (15_000_000, 30_000)
     );
 }
@@ -3075,10 +3073,9 @@ fn the_unit_s_words_name_the_owner_case_they_are_given() {
     use super::units::cased_words;
     let env = [("KESTRIKE_CELL_RUN".to_owned(), "made-run-1".to_owned())];
     let executable = "/opt/kestrike-test";
-    let words = run_words("made-run-1-4-1", 60, &env, executable);
+    let words = run_words("made-run-1-4-1", &env, executable);
     let ebs = cased_words(
         "made-run-1-4-1",
-        60,
         (&env, &[]),
         executable,
         (OWNER_CASE, super::subcommands::Started::Case),
@@ -3088,7 +3085,6 @@ fn the_unit_s_words_name_the_owner_case_they_are_given() {
     let unset = ["KESTRIKE_CELL_KEYS", "KESTRIKE_CELL_EVENT"].map(str::to_owned);
     let mut unsetting = cased_words(
         "made-run-1-4-1",
-        60,
         (&env, &unset),
         executable,
         (OWNER_CASE, super::subcommands::Started::Case),
@@ -3111,7 +3107,6 @@ fn the_unit_s_words_name_the_owner_case_they_are_given() {
     let case = "storage::device::spdk::hardware_tests::cell::binding::kinds::owner";
     let mut other = cased_words(
         "made-run-1-4-1",
-        60,
         (&env, &[]),
         executable,
         (case, super::subcommands::Started::Case),

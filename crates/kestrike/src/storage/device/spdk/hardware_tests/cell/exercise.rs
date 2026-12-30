@@ -209,11 +209,15 @@ open record reads accepted. A stale hit by the successor, at a version that the 
 invalidated, fails rule 1 in both arms where that last fill stands at a later version or where the former's
 fills are not credited; elsewhere an intact hit fails rule 2 in both arms behind a boundary record, and with
 no boundary record it is rule 6's to find, and the control arm leaves it unjudged.
-The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit,
-which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole
-limit for the unit's end. The owner's release of the device behind its stop has no deadline of its own: it
-starts once the driver has stopped, whatever that timeout leaves. The owner's parting behind its stop has an
-end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of the
+The owner's unit states no stop timeout and no kill behind one: at a stop the service manager sends the owner
+the stop signal and no kill, and waits for its end. The owner plans its own stop inside half of
+KESTRIKE_CELL_LIMIT_S: it drains for at most a quarter of the limit, which leaves it a quarter for its clean
+stop, and stop waits one whole limit for the unit's end. Where the unit's owner is not shown ended at that
+limit, stop exits 1, names the unit, sends no kill and releases nothing. The owner then runs on; each later
+start and stop over the state directory reads its unit as active, and the operator holds the host and boots it.
+The owner's release of the device behind its stop has no deadline of its own: it
+starts once the driver has stopped, whatever that half leaves. The owner's parting behind its stop has an
+end one sixteenth of the limit ahead of the end of that half, counted from the owner's first reading of the
 stop request while it serves. The end has no time left where the owner reads the stop request first ahead of
 its serve or behind it, and is unread where the clock cannot be read. Behind its release the owner reads the
 returned block node until that end. The owner attempts to publish status 1 and exits 1 where the clock is
@@ -605,11 +609,11 @@ the stop mark cannot be written behind an unproven stop, the owner does not end:
 writes the mark again each second, and ending it there is a killed owner. Where a start's attach refuses with
 its controller still attached, the owner does not end either: its thread parks behind the attach's refusal,
 and ending it there is a killed owner. From an unproven stop until its mark
-stands, the owner asks the service manager to extend its unit's stop timeout, once at the stop and again each
-second, or each quarter of that timeout where that is shorter. While the manager takes the asks, a stop of the
-unit by stop or by a failed start reaches that command's limit with the owner running: the command releases
-nothing and exits 1. A reload of the service manager during that stop can end the owner at its unit's own stop
-timeout, which is a killed owner. The owner's queue holds each Rust
+stands, the owner asks the service manager for more time for its stop, once at the stop and again each
+second, or each quarter of half the limit where that is shorter. The unit states no stop timeout, so the asks
+hold off only a manager that keeps one all the same. A stop of the unit by stop or by a failed start reaches
+that command's limit with the owner running: the command sends no kill, releases nothing and exits 1.
+The owner's queue holds each Rust
 line sent through `said` until the mark stands. The owner and the measure command hold the lines that SPDK
 and DPDK log in a buffer of 65536 bytes until the queue is written, and write them behind it with the count
 of the lines a full buffer refused; where the mark's write fails, a thread of its own writes the lines held
