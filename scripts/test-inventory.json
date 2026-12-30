@@ -10187,6 +10187,7 @@
             "storage::volume::warm::cycle_tests::the_witness_counts_only_members_of_s",
             "storage::volume::warm::cycle_tests::the_witness_prints_each_field_in_its_own_place",
             "storage::volume::warm::placed_tests::a_load_counts_a_moved_member_at_the_unit_it_ends_with_and_skips_a_move_that_fits_no_member",
+            "storage::volume::warm::placed_tests::a_load_holds_to_its_room_the_pages_of_installed_members_and_counts_apart_each_page_it_leaves",
             "storage::volume::warm::placed_tests::a_load_that_leaves_a_moved_member_out_keeps_the_unit_it_moved_to_until_the_first_publish",
             "storage::volume::warm::placed_tests::a_removal_behind_a_move_takes_the_move_out_and_leaves_both_of_its_units_free",
             "storage::volume::warm::placed_tests::a_member_that_a_fill_installed_is_written_with_its_unit_and_hit_at_it_behind_a_warm_load",

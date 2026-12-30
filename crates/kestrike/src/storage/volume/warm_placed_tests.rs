@@ -9,12 +9,12 @@ use super::super::super::lookup_tests::lookup;
 use super::super::super::publication_tests::{DEADLINE, drain as serve, payload};
 use super::super::super::publish_tests::{TRIES, budget};
 use super::super::super::record::Crc32c;
-use super::super::super::recovery::CaptureEntry;
 use super::super::super::recovery::checkpoint::{Checkpoint, ROW_LEN};
 use super::super::super::recovery::delta::{Block, Cause, Record, UNIT_LEN, room};
 use super::super::super::recovery::delta_tests::{
     move_body, placed_body, remove as removal, sealed_bodies,
 };
+use super::super::super::recovery::{CaptureEntry, LoadRefusal};
 use super::super::super::store_tests::shard;
 use super::super::super::tables::release_extent;
 use super::super::super::tail_page::{TailPlace, settle_tail_unit};
@@ -214,6 +214,23 @@ fn gone(entry: &CaptureEntry) -> (u8, Vec<u8>) {
 }
 
 fn loaded(
+    checkpoint: (&Media, NamedCheckpoint, u64),
+    journal: (Bodies, &[[u8; 32]]),
+    body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut TestVolume<'s, '_>, &SimControl),
+) {
+    loaded_on(
+        sharing(),
+        checkpoint,
+        journal,
+        |storage, volume, control| {
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            body(storage, volume, control);
+        },
+    );
+}
+
+fn loaded_on(
+    successor: Storage<TestPlatform>,
     (store, named, session): (&Media, NamedCheckpoint, u64),
     (bodies, covered): (Bodies, &[[u8; 32]]),
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut TestVolume<'s, '_>, &SimControl),
@@ -239,9 +256,8 @@ fn loaded(
         let record = manifest(named, 0, &ancestry, session.generation().get());
         WarmSource::new(&record, WIDE_LAYOUT, session, &fenced(covered))
     };
-    relaunch_sourced_on(sharing(), store, 1, source, |storage, volume, control| {
+    relaunch_sourced_on(successor, store, 1, source, |storage, volume, control| {
         load(volume, control);
-        assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
         body(storage, volume, control);
     });
 }
@@ -580,4 +596,96 @@ fn a_member_whose_later_move_was_lost_is_at_the_unit_of_the_move_that_landed_and
         assert_eq!(read(), [(1, false), (0, false)], "behind it");
         assert_eq!(hit(storage, 1), Some((TAIL, Some(first))));
     });
+}
+
+fn sharing_with_room(units: u64) -> Storage<TestPlatform> {
+    let payload = sharing().tail_payload().expect("a pool that shares tails");
+    wide_with(|volume| {
+        volume.shared_tails = true;
+        volume.reserve_units = payload - units;
+    })
+}
+
+#[test]
+fn a_load_holds_to_its_room_the_pages_of_installed_members_and_counts_apart_each_page_it_leaves() {
+    let (store, buffers) = (media(MEDIA), arena_maintaining(2, maintenance_len()));
+    let storage = sharing();
+    let mut dev = attached(&storage, &buffers, &store);
+    let pages = [1, 2].map(|n| {
+        let page = open_page(&storage, 1);
+        publish(&storage, &mut dev, (n, MEMBER), Some(page));
+        end_page(&storage, page, 0);
+        page
+    });
+    publish(&storage, &mut dev, (3, PLAIN), None);
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    let (cut, walked) = walk(&storage, counter);
+    let named = written(&mut dev, &cut);
+    let session = dev.volume.authority.session().get();
+    let of = |n: u16| {
+        let found = walked.iter().find(|entry| entry.key == wide_key(n));
+        found.expect("the walk copied the key").clone()
+    };
+    let Record::Insert(entry) = inserting(&walked)(0) else {
+        panic!("the maker returns inserts");
+    };
+    let (key, tail) = (wide_key(7), TAIL);
+    let fresh = CaptureEntry { key, tail, ..entry };
+    let shift = |n: u16, to| (6, move_body(&of(n), pages[n as usize - 1].unit(), to));
+    let none: &[[u8; 32]] = &[];
+    let covered = [wide_key(1)];
+    let rows = [
+        (
+            "two members moved",
+            (vec![shift(1, 700), shift(2, 701)], none),
+            (5, 3),
+            [(0, true); 2],
+        ),
+        (
+            "one member removed and another inserted",
+            (vec![gone(&of(1)), (4, placed_body(&fresh, 702))], none),
+            (5, 3),
+            [(0, false), (1, false)],
+        ),
+        (
+            "one member left out by the coverage",
+            (Vec::new(), &covered[..]),
+            (3, 2),
+            [(0, true), (1, false)],
+        ),
+    ];
+    let mut outcomes = Vec::new();
+    for (what, (bodies, covered), (room, installed), left) in &rows {
+        for units in [*room, room - 1] {
+            let journal = (bodies.clone(), *covered);
+            let checkpoint = (&store, named, session);
+            loaded_on(
+                sharing_with_room(units),
+                checkpoint,
+                journal,
+                |storage, volume, _| {
+                    let outcome = volume.metadata_outcome();
+                    outcomes.push((*what, units, outcome));
+                    if outcome != MetadataOutcome::Open {
+                        return;
+                    }
+                    let held = || pages.map(|page| counted(storage, page));
+                    assert_eq!(volume.recovery_report().warm.installed, *installed);
+                    assert_eq!(held(), *left, "{what}: ahead of the Publish");
+                    live(storage, volume);
+                    serve(storage);
+                    let behind = left.map(|(members, _)| (members, false));
+                    assert_eq!(held(), behind, "{what}: behind it");
+                },
+            );
+        }
+    }
+    let refused = MetadataOutcome::Unloadable(LoadRefusal::Units);
+    let expected = (rows.iter()).flat_map(|(what, _, (room, _), _)| {
+        [
+            (*what, *room, MetadataOutcome::Open),
+            (*what, room - 1, refused),
+        ]
+    });
+    assert_eq!(outcomes, expected.collect::<Vec<_>>());
 }
