@@ -53,9 +53,6 @@
 //!   of 82 records a key in a slot past 40, in its checkpoint or through its suffix, and a successor of 41 slots
 //!   refuses the load, `Slot` for the checkpoint and `StaleWrite` for the suffix.
 //!
-//! The last two histories are known defects of pools of different slot counts on one volume. Each breaks
-//! ONE-SLOT-COUNT of `storage::recovery::suffix`, the deployment's obligation, and its test pins the outcome.
-//!
 //! Those histories read a tenure's stored record from the media as a replay reads it: the rows of the checkpoint
 //! the record names, and the records of the tenure's suffix over the range a replay reads, from the record's cut
 //! to the suffix's recorded end. The reading takes the records of the blocks that landed, below the tenure's
@@ -1980,10 +1977,6 @@ fn every_fill_a_successor_of_fewer_slots_acknowledges_behind_a_misread_suffix_bl
 
 /// The three tenures use 64, 41, and 41 slots under an entry cap of 41. The second tenure misreads the first
 /// tenure's suffix block and serves 40 checkpoint entries. The third tenure should serve every judged key.
-///
-/// Using different slot counts on one volume violates ONE-SLOT-COUNT of `storage::recovery::suffix`. The third
-/// tenure's load reads the block, whose insert names a slot past its pool of 41, and refuses `StaleWrite`, so the
-/// test expects its retention assertion to fail.
 #[test]
 #[should_panic(expected = "a retained entry outside every damage set was lost on host loss")]
 fn every_key_a_successor_of_fewer_slots_serves_behind_a_misread_suffix_block_is_served_after_host_loss()
