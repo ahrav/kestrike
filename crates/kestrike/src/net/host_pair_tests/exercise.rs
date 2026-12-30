@@ -61,7 +61,9 @@
 //! generation and outcome in the line. At the end of its passes it waits the owner's capture ceiling
 //! ([`CAPTURE_CEILING_NS`]) behind the last PUT and passes; the wait lets a capture pass fall due and
 //! proves no checkpoint. And at `SIGTERM` it stops itself: the case installs one handler, which sets a
-//! flag and does nothing else. Behind the flag the load starts no further PUT, lets the PUT in flight end
+//! flag and does nothing else. The load reads the flag right ahead of each PUT, behind the object's
+//! bytes: behind a reading that shows the signal it starts no further PUT, so a signal that comes
+//! behind that reading meets one more PUT. The load lets the PUT in flight end
 //! inside the case's patience and ends the wait it keeps behind its last pass, which reads the flag
 //! between slices of at most 100 ms ([`SLICE_US`]); it passes with a line that names the signal, the last
 //! pass and the load's last PUT. The handler's path stands behind every timed part: no figure is taken
@@ -391,8 +393,10 @@ fn put<'m, D: Datagrams<'m>>(
 enum Ended {
     /// Every pass was written, and the wait behind the last pass was kept.
     Written,
-    /// A stop was asked for, and no PUT was started behind the request. `last` is the pass, the key and
+    /// A stop was asked for, and no PUT was started behind the reading of the request that showed it.
+    /// `last` is the pass, the key and
     /// the generation of the load's last PUT, which ended published: the one in flight at the request, or
+    /// the one that started behind the last reading that showed none, or
     /// the last pass's last where the request ended the wait behind it; `None` where the request stood
     /// ahead of the first PUT.
     Asked { last: Option<(u32, u8, u64)> },
@@ -400,9 +404,11 @@ enum Ended {
 
 /// Writes `load` through `client`: each pass PUTs each key at the pass's generation, and `passed` is told
 /// each pass that ended, with the pump's clock at its end. Behind the last pass it waits `settle_us`,
-/// idle in slices of at most [`SLICE_US`]. `asked` is read ahead of each PUT, ahead of that wait and
-/// behind each of its slices. Once it reads true the load starts no further PUT, and a request ends a
-/// wait the load keeps: the load's last PUT is then the one in flight at the request or, for a request
+/// idle in slices of at most [`SLICE_US`]. `asked` is read right ahead of each PUT, behind the object's
+/// bytes, ahead of that wait and behind each of its slices. Behind a reading that is true the load
+/// starts no further PUT, and a request ends a
+/// wait the load keeps: the load's last PUT is then the one that started behind the last reading that
+/// was false or, for a request
 /// inside the wait, the last pass's last.
 ///
 /// # Errors
@@ -421,11 +427,13 @@ fn loaded<'m, D: Datagrams<'m>>(
     for pass in 0..load.passes {
         let generation = load.generation.wrapping_add(u64::from(pass));
         for n in load.numbers() {
+            let body = object(n, generation, load.bytes);
+            let named = (key(n), CacheVersion(generation));
+            // The flag is read behind the object's bytes and right ahead of the PUT: no PUT starts behind
+            // a reading that shows the request.
             if asked() {
                 return Ok(Ended::Asked { last });
             }
-            let body = object(n, generation, load.bytes);
-            let named = (key(n), CacheVersion(generation));
             put(client, pump, named, &body, wait_us)
                 .map_err(|outcome| format!("fill: key {n} generation {generation}: {outcome}"))?;
             last = Some((pass, n, generation));
@@ -1833,7 +1841,8 @@ const TERM_CASE: &str =
 /// stands, the closing line, which names the signal, the last pass and the last PUT and says that the
 /// port's stop was proven, and the test owner's reading behind the session's close: no request is live,
 /// and it answered one PUT a pass up to the line's last pass and none more. A load that started a
-/// further PUT behind the signal would leave the owner one answer ahead of the closing line, and an end
+/// further PUT behind a reading of the flag that showed the signal would leave the owner one answer
+/// ahead of the closing line, and an end
 /// that skipped the stop of its port would leave that report out. The process installs the handler
 /// through the frame that `fill` uses, so the handler stands through the stand-in's stop.
 #[test]
