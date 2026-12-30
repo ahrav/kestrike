@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 129 |
+| Revision | 131 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `first-format-held`, `record-uncompletable`, `replacement-held`, `replacement-created-past-window` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -394,10 +394,11 @@ RB-blocker describes), so the entry reads the same label cold and warm, and neit
 unit on a sealed area that the paragraph above names: a cold attach reads it whole and refuses, a warm attach on a
 shard of shared reach reads it as invalid, and a warm attach on a shard of single reach whose two nominal slots read
 invalid reads it whole and refuses as the cold attach does. On a shard of single reach (`Instance` or `Attached`) a bring-up whose authority stands ends as a fault
-with no retirement request, since the record names no spare. Which entry of that bring-up reaches the host report is the supervisor's, which
-stands in a lab build alone and ships on no tree, as RB-blocker's section states for every bring-up that held or faulted at an end its item on the
-report does not list: where its end is
-published the entry reads `entries.ended` `fault` beside the label with `entries.flip` false, and a report with no
+with no retirement request, since the record names no spare. For that fault the owner hands over no final status:
+the bring-up meets it at a turn behind its setup steps, and of the ends for which the host code builds a status with an
+entry, which RB-blocker's section lists, the one fault is a setup step's. A fault parks
+no process either, so no supervisor has an entry of that end to publish: no entry of a host report reads
+`entries.ended` `fault` beside the label for it, whatever the supervisor does, and a report with no
 such entry shows nothing either way. Open RB-blocker at step 1 the same way. On a shard of
 shared reach a bring-up whose serving machine stands parks with a retirement request:
 `entries.serving` reads a state other than `withdrawn` or `closed`, and the shard's row reads `RetirementRequested`. On
@@ -547,7 +548,8 @@ from that reason by one conversion (`ClockClass` in `failover/report.rs`), and i
 `missing-input`, `writer-order`, `contract` or `other`. An entry of the cause `saved` or `limit`, and an entry with no
 cause, carries no class: the entry's bytes have no form for a class beside one of them, or for the cause `clock` with
 no class. The open's printed reason carries the class and the sub-reason behind `cause=Clock`; tests and library
-callers read the sub-reason, and no operator's command prints it. A bring-up held on a refusal of cause `clock`
+callers read the sub-reason, a lab build of the owner program prints it on its standard error, and no shipped command
+prints it. A bring-up held on a refusal of cause `clock`
 attempts one
 line with the reason to a sink its caller owns (`bring_up`), and no shipped caller wires that sink: the supervisor
 of owner processes ships on no tree. Outside test code `incarnate` (module `host::incarnation`) alone calls
