@@ -1712,7 +1712,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
          whose sessions held 32 puts each published at least 146,030 puts of 4,096 bytes a second and 99 of 100 \
          ended within 911 microseconds; with 64 each it was 171,550 puts and 1,244 microseconds. Over 300,000 \
          keys, which have 98 small places, two clients went from 141,719 puts and 1,015 microseconds with 64 in \
-         all to 160,388 and 2,096 with 98, and sixteen from 95,577 and 1,172 to 137,784 and 1,281 with 96.",
+         all to 160,388 and 2,096 with 98, four from 154,449 and 726 to 160,559 and 3,314 with 96, and sixteen \
+         from 95,577 and 1,172 to 137,784 and 1,281 with 96.",
     );
     page.states(
         "In runs on a simulated volume that ends each command 100 microseconds behind its submit, three a row \

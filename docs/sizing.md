@@ -2213,9 +2213,10 @@ put, two clients whose sessions held 32 puts each published at least 146,030
 puts of 4,096 bytes a second and 99 of 100 ended within 911 microseconds; with
 64 each it was 171,550 puts and 1,244 microseconds. Over 300,000 keys, which
 have 98 small places, two clients went from 141,719 puts and 1,015 microseconds
-with 64 in all to 160,388 and 2,096 with 98, and sixteen from 95,577 and 1,172
-to 137,784 and 1,281 with 96. A client that offers more keeps the rest in its
-own queue, its gets among them, in the order of their submit.
+with 64 in all to 160,388 and 2,096 with 98, four from 154,449 and 726 to
+160,559 and 3,314 with 96, and sixteen from 95,577 and 1,172 to 137,784 and
+1,281 with 96. A client that offers more keeps the rest in its own queue, its
+gets among them, in the order of their submit.
 With no stated rate a session has slots for every place of its puts, and the
 count is the caller's to choose. In runs on a simulated volume that ends each
 command 100 microseconds behind its submit, three a row over 1,000,000 keys,
