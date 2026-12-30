@@ -929,6 +929,11 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         self.pair_due(volume).is_some()
     }
 
+    pub(crate) fn holds_places<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> bool {
+        let staging = (self.staging.as_ref()).filter(|_| volume.serves(self.storage));
+        staging.is_some_and(|staging| volume.holds_places(staging.set))
+    }
+
     pub(crate) fn hold_places<D: Disk>(&self, volume: &mut Volume<'s, 'a, P, D>) {
         if let Some(set) = self.pair_due(volume) {
             volume.hold_places(set);

@@ -828,6 +828,7 @@ pub(super) struct PutCore<'m> {
     tries: usize,
     work: usize,
     write_cap: u64,
+    pair_peer: Option<PeerId>,
     live: u32,
     peers: Box<[u32]>,
     classed: [u32; 2],
@@ -1042,6 +1043,7 @@ impl<'m> PutCore<'m> {
             tries: limits.tries,
             work: limits.work,
             write_cap: limits.write_cap,
+            pair_peer: None,
             live: 0,
             peers: vec![0; usize::from(peers)].into_boxed_slice(),
             classed: [0; 2],
@@ -1335,6 +1337,11 @@ impl<'m> PutCore<'m> {
         self.lending = !std::mem::take(&mut self.short);
         self.turn = WorkBudget::with_io(0, self.config.commands, self.config.command_bytes);
         self.copy = WorkBudget::with_io(0, usize::MAX, self.config.copy_bytes);
+    }
+
+    pub(super) fn rest_pair<P: Platform, D: Disk>(&self, volume: &mut Volume<'_, '_, P, D>) {
+        let over = (self.pair_peer).is_some_and(|peer| self.below_share(peer) == 0);
+        volume.rest_places(!self.lending && over);
     }
 
     /// Returns `true` after a turn in which an under-share peer's PUT recorded a wait for a write command or room in the turn ([`Wait::Command`]).
@@ -3672,6 +3679,9 @@ impl<'m> PutCore<'m> {
         );
         self.report.order_waits += kept;
         self.report.receive_waits += u64::from(waits && kept == 0);
+        if fill.holds_places(volume) {
+            self.pair_peer = Some(put.peer);
+        }
         let submit_refused = result.is_ok() && fill.submit_refused();
         let refused = submit_refused;
         let starved = !refused
@@ -3757,8 +3767,12 @@ impl<'m> PutCore<'m> {
                     !staged.failed && staged.submitted_units < staged.len_units
                 };
                 if held || put.staged || (put.consumed == put.count() && (!moved || staged())) {
-                    if put.consumed + put.held == put.count() {
+                    let takes = self.lending || self.below_share(put.peer) > 0;
+                    if takes && put.consumed + put.held == put.count() {
                         fill.hold_places(volume);
+                        if fill.holds_places(volume) {
+                            self.pair_peer = Some(put.peer);
+                        }
                     }
                     let peer = put.peer;
                     self.wait_for(requests, volume, peer, Wait::Command);

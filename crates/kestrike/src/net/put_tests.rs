@@ -14912,6 +14912,158 @@ fn a_submit_refused_inside_a_receive_after_a_command_ended_on_the_peers_other_up
     }
 }
 
+fn beside_a_borrower_s_pair(
+    borrower_first: bool,
+    freed: &[usize],
+) -> (usize, Vec<(bool, [usize; 2])>) {
+    let at = request(1, 1);
+    let (mut room, mut shown) = (0, Vec::new());
+    let storage = lending_storage(4, crate::storage::owner_fixture::PUTS, 5);
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        room = scene.owner.volume_write_room();
+        let share = scene.owner.put_peer_share();
+        assert!(
+            share == 2 && room >= 6,
+            "premise: a share of {share} in a room of {room}"
+        );
+        let large = payload((2 * room + 1) * FRAGMENT_LEN as usize, 41);
+        let small = payload(4 * FRAGMENT_LEN as usize, 42);
+        let (borrower, waiter) = match borrower_first {
+            true => {
+                let borrower = ready_upload_from(&mut scene, 1, at, 5, &large);
+                (borrower, ready_upload_from(&mut scene, 0, at, 6, &small))
+            }
+            false => {
+                let waiter = ready_upload_from(&mut scene, 0, at, 6, &small);
+                (ready_upload_from(&mut scene, 1, at, 5, &large), waiter)
+            }
+        };
+        let mut feeding = Feeding::new(1, at, (borrower, 5), &large);
+        feeding.fill_to(&mut scene, room - 1);
+        feeding.feed(&mut scene, 6);
+        let mut held: Vec<u64> = written_by(&scene, borrower)
+            .iter()
+            .map(|sent| sent.token)
+            .collect();
+        assert_eq!(
+            (held.len(), scene.owner.volume_write_room()),
+            (room - 1, 1),
+            "premise: the borrower's last two commands wait beside one free place"
+        );
+        for &token in &held {
+            scene.control.hold(CommandToken::from_raw(token));
+        }
+        for index in 0..4 {
+            let (header, body) = scene.fragment_from(0, at, waiter, 6, &small, index);
+            scene.inject_edited(0, &header, &body, |_| {});
+        }
+        for &free in freed {
+            for token in held.drain(..free) {
+                scene.control.release(CommandToken::from_raw(token));
+            }
+            let before = written_by(&scene, waiter).len();
+            scene.turns(1);
+            for sent in written_by(&scene, waiter).iter().skip(before) {
+                scene.control.hold(CommandToken::from_raw(sent.token));
+            }
+            let sent = [borrower, waiter].map(|serial| written_by(&scene, serial).len());
+            shown.push((scene.owner.put_lends(), sent));
+        }
+    });
+    (room, shown)
+}
+
+#[test]
+fn a_peer_below_its_share_takes_the_free_place_while_a_borrower_s_last_two_commands_wait() {
+    for borrower_first in [true, false] {
+        let (room, shown) = beside_a_borrower_s_pair(borrower_first, &[0, 0, 1, 1]);
+        let own = room - 1;
+        assert_eq!(
+            shown,
+            [
+                (true, [own, 0]),
+                (false, [own, 1]),
+                (false, [own, 1]),
+                (false, [own, 3]),
+            ],
+            "borrower first {borrower_first}: the turn behind the waiter's first wait lends nothing and gives it the free place, and the next two ends are its last two commands'"
+        );
+    }
+}
+
+#[test]
+fn a_borrower_s_last_two_commands_leave_beside_a_peer_that_sends_without_a_pause() {
+    let at = request(1, 1);
+    let storage = lending_storage(4, crate::storage::owner_fixture::PUTS, 5);
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let (room, share) = (
+            scene.owner.volume_write_room(),
+            scene.owner.put_peer_share(),
+        );
+        let large = payload((2 * room + 1) * FRAGMENT_LEN as usize, 41);
+        let stream = payload(LENDING_FRAGMENTS * FRAGMENT_LEN as usize, 42);
+        let borrower = ready_upload_from(&mut scene, 1, at, 5, &large);
+        let sender = ready_upload_from(&mut scene, 0, at, 6, &stream);
+        let mut feeding = Feeding::new(1, at, (borrower, 5), &large);
+        feeding.fill_to(&mut scene, room - 1);
+        feeding.feed(&mut scene, 6);
+        let own = written_by(&scene, borrower).len();
+        assert_eq!((own, scene.owner.volume_write_room()), (room - 1, 1));
+        let sent = |scene: &Scene<'_, '_>, serial: u64| -> Vec<u64> {
+            written_by(scene, serial)
+                .iter()
+                .map(|sent| sent.token)
+                .collect()
+        };
+        for token in sent(&scene, borrower) {
+            scene.control.hold(CommandToken::from_raw(token));
+        }
+        let mut sending = Feeding::new(0, at, (sender, 6), &stream);
+        sending.feed(&mut scene, 8);
+        assert_eq!(
+            (sent(&scene, sender).len(), scene.owner.volume_write_room()),
+            (1, 0),
+            "premise: the other peer took the free place and waits for its second"
+        );
+        for token in sent(&scene, sender) {
+            scene.control.hold(CommandToken::from_raw(token));
+        }
+        let bound = own - share + 1 + 2;
+        let mut left = None;
+        let mut ended = 0;
+        for end in 0..bound {
+            for _ in 0..2 {
+                sending.feed(&mut scene, 1);
+                for token in sent(&scene, sender).into_iter().skip(ended) {
+                    scene.control.hold(CommandToken::from_raw(token));
+                }
+            }
+            scene
+                .control
+                .release(CommandToken::from_raw(sent(&scene, borrower)[end]));
+            if let Some(&token) = sent(&scene, sender).get(ended) {
+                scene.control.release(CommandToken::from_raw(token));
+                ended += 1;
+            }
+            scene.turns(1);
+            if sent(&scene, borrower).len() == own + 2 {
+                left = Some(end + 1);
+                break;
+            }
+        }
+        assert!(
+            left.is_some(),
+            "the borrower holds {own} commands over a share of {share}: they fall below it at {} ends, and its last two leave within two more; the other peer sent {} meanwhile",
+            own - share + 1,
+            sent(&scene, sender).len()
+        );
+        assert!(
+            ended > 0,
+            "premise: the other peer sent on while its commands ended"
+        );
+    });
+}
+
 #[test]
 fn a_turn_that_lends_nothing_gives_both_commands_of_a_record_to_a_peer_whose_share_is_one() {
     let storage = lending_storage(6, 2, 6);
