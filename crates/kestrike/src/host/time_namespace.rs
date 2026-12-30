@@ -2,6 +2,8 @@
 //! at their start: the supervisor's core ([`Core::new`](super::supervise::Core::new)), the host agent
 //! ([`Agent::new`](super::agent::Agent::new)), the owner ([`begin`](super::incarnation::begin) and
 //! [`bring_up`](super::serve::bring_up)) and the standby ([`stand_by`](super::recover::stand_by)).
+//! A lab build's nomination, which stamps a witness's expiry with its own reading of that clock for the
+//! standby's wait, calls it ahead of its first record as well (`nominate::session`).
 //!
 //! Invariants:
 //!

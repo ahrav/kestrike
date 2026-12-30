@@ -85,6 +85,11 @@
 //!   for the absence of the standby's attachment that `Reconciler::record_standby` leaves to its caller.
 //!   On a lab pair the standby's instance holds the attachment from the start, so that absence does not
 //!   hold: every record of a lab takeover names it a limit.
+//! - ONE-CLOCK: a witness holds its expiry as a reading of the nomination's own boot clock, which the
+//!   standby's wait compares with a reading of its own. [`session`] so holds the nomination to the
+//!   host's initial time namespace, as the owner and the standby's wait hold themselves
+//!   (`time_namespace::check`), ahead of the log's record and of every reading of the clock: a
+//!   nomination in another one ends by name with nothing written.
 //! - OWN-LOG: the store client of a nomination works under a watermark log of its own, the file
 //!   [`NOMINATE_LOG`] of the standby's state directory, which [`session`] records empty at each
 //!   nomination's start: a nomination uses no value that an earlier one read. It takes no owner lock and
@@ -94,6 +99,7 @@ use std::io;
 use std::os::fd::AsFd;
 use std::path::Path;
 
+use super::time_namespace::{Source, check};
 use crate::bind::supervise::WITNESS_US;
 use crate::bind::{HeldDirectory, KEPT_ACT, KeptStaging};
 use crate::failover::attachments::{InstanceId, Peer, Unlisted};
@@ -535,13 +541,20 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
 }
 
 /// The store client of one nomination over `store`, under the watermark log [`NOMINATE_LOG`] of the state
-/// directory `state`, recorded empty by this call (OWN-LOG). It takes no lock.
+/// directory `state`, recorded empty by this call (OWN-LOG). It takes no lock. Ahead of that record it
+/// holds the process to the host's initial time namespace, read from `time` (ONE-CLOCK).
 ///
 /// # Errors
 ///
-/// Each as the text its caller prints to its operator: the state directory's open, a staging entry of the
+/// Each as the text its caller prints to its operator: the time namespace's refusal, the state
+/// directory's open, a staging entry of the
 /// log that its sweep kept, and the log's record or the client's open over it.
-pub(crate) fn session<S: Store>(state: &Path, store: S) -> Result<Client<S, FileLog>, String> {
+pub(crate) fn session<S: Store>(
+    state: &Path,
+    store: S,
+    time: &Source<'_>,
+) -> Result<Client<S, FileLog>, String> {
+    check(time).map_err(|refused| format!("nominate: the time namespace: {refused}"))?;
     let failed = |error: io::Error| format!("nominate: the watermark log: {error}");
     let directory = HeldDirectory::open(state)
         .map_err(|error| format!("nominate: the state directory: {error}"))?;
@@ -583,7 +596,7 @@ pub fn lab_nominate<S: Store, K: crate::failover::attachments::ControlPlane>(
 ) -> Result<Option<Revalidated>, String> {
     use crate::storage::{BootClock, ServingClock};
     let (pause, serves) = looks;
-    let mut reconciler = Reconciler::new(session(state, store)?);
+    let mut reconciler = Reconciler::new(session(state, store, &Source::host())?);
     let mut clock = BootClock::default();
     // A reading the clock refuses behind a suspend is acknowledged and taken once more.
     let mut now_us = || {

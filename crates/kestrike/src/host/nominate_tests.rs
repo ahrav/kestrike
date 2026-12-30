@@ -429,6 +429,27 @@ fn a_record_that_leaves_the_pair_behind_the_first_read_ends_the_nomination_by_na
     }
 }
 
+/// ONE-TIME-NAMESPACE for a nomination, whose witness holds an expiry on its own boot clock that the
+/// standby's wait compares with a reading of its own. In another time namespace than the initial one, a
+/// nomination's session ends with the refusal's text ahead of the log's record: the state directory holds
+/// no entry. In the initial one it records its log. A session that read no namespace records its log in
+/// the first row, and a nomination behind it stamps a witness with an offset clock.
+#[test]
+fn a_nomination_s_session_in_another_time_namespace_ends_ahead_of_its_log_s_record() {
+    use crate::host::config::tests::Scratch;
+    use crate::host::time_namespace::Source;
+    let state = Scratch::new("nominate-time");
+    let entries = || std::fs::read_dir(state.path("")).unwrap().count();
+    let offset = super::session(&state.path(""), served(), &Source::reading(1));
+    let refused = "nominate: the time namespace: time_namespace::Refused::Other inode=1 \
+                   initial=4026531834 rule=ONE-TIME-NAMESPACE";
+    assert_eq!(offset.err().as_deref(), Some(refused));
+    assert_eq!(entries(), 0);
+    let initial = super::session(&state.path(""), served(), &Source::INITIAL);
+    assert!(initial.is_ok(), "{:?}", initial.err());
+    assert!(state.path(super::NOMINATE_LOG).exists());
+}
+
 /// Records host C's attach over `store` through the reconciler, as a zone loop records a third host's.
 fn third_attaches(store: &Shared) {
     use crate::failover::reconcile::Binding;
