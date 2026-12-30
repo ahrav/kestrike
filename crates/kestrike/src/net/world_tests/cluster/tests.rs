@@ -3086,7 +3086,8 @@ fn every_cluster_candidate_names_its_operation() {
 /// coverage event counts equal the missing and refused results the turns
 /// record, and its hits and publications are among the complete reads and
 /// published uploads. At a full share, a GET waits or ends the GET occupying its wire slot. In `cluster-broad`, root 18 records failed GETs,
-/// and root 3 records failed uploads.
+/// and root 3 records failed uploads. In `cluster-pressure`, root 3 records
+/// owner refusals under pressure.
 #[test]
 fn cluster_turns_record_the_results_their_reads_and_outcomes_collected() {
     let seen = cluster_observations("cluster-broad", 5);
@@ -3095,6 +3096,11 @@ fn cluster_turns_record_the_results_their_reads_and_outcomes_collected() {
     assert!(
         failed_gets[3] == 0 && failed_gets[4] > 0,
         "a GET at a full share waits or ends the GET its wire slot held, so the run records failed GETs and no refused one: {failed_gets:?}"
+    );
+    let refused = cluster_observations("cluster-pressure", 3);
+    assert!(
+        refused[3] > 0 && refused[4..=5] == [0, 0],
+        "the profile cancels no GET, so each GET it counts as refused is one its owner refused: {refused:?}"
     );
     let failed = cluster_observations("cluster-broad", 3);
     assert!(failed[7] > 0, "{failed:?}");

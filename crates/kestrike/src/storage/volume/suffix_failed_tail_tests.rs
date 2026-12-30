@@ -47,6 +47,7 @@ use super::helpers::PARK;
 use super::warm_sim::predecessor_session;
 
 mod pair_histories;
+mod run_of_16;
 
 /// `COUNT` counts the published objects in A's checkpoint.
 const COUNT: u8 = 6;
@@ -125,6 +126,7 @@ struct History {
     /// never landed: blocks 0 and 1 hold the REMOVEs of [`BYSTANDER`] and [`OTHER`], blocks 2 and 3 those of
     /// objects 2 and 4, block 4 the row's [`Removal`] and block 5 the REMOVE of [`LATER`].
     parted: bool,
+    run: Option<u64>,
     kind: Option<crate::bind::DeviceKind>,
 }
 
@@ -137,6 +139,7 @@ const AT_REST: History = History {
     torn: false,
     joined: false,
     parted: false,
+    run: None,
     kind: None,
 };
 
@@ -243,6 +246,9 @@ fn recovered_under(removal: Removal, tail: Tail, history: History) -> Seen {
         suffix.extend([OTHER, 2, 4].map(|n| removal_of(captured(n))));
         suffix.extend([last, removal_of(captured(LATER))]);
     }
+    if history.run.is_some() {
+        suffix = run_of_16::removals(captured, suffix.remove(1));
+    }
     let written = (START, BlockWrite::Atomic);
     let appended = append_suffix_to(&records, written, &suffix, history.certified);
     for (lsn, bytes) in &appended.blocks {
@@ -269,6 +275,13 @@ fn recovered_under(removal: Removal, tail: Tail, history: History) -> Seen {
                 _ => medium[at..at + IO_UNIT].copy_from_slice(&named[..]),
             }
         }
+    }
+    if let Some(missing) = history.run {
+        run_of_16::land(
+            &a.media,
+            shard_now(&records).ancestry.as_slice()[0].session,
+            missing,
+        );
     }
     if removal == Removal::Invalidated {
         acknowledged_invalidation(&records, object_key(NAMED));

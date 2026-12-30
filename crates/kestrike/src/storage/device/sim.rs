@@ -746,14 +746,13 @@ struct Core {
     attach: Option<Attach>,
     /// `long_write` is the maximum write size in bytes the device accepts as one command.
     long_write: u32,
+    part: u32,
     parts: Parts,
     long: Vec<Long>,
     part_ordinal: u64,
-    /// `refuse_part` holds a scripted refusal for the part at the stored index of the next long write.
     refuse_part: Option<(u32, SubmitRefusal)>,
 }
 
-/// One long write the device holds: its token, its length in bytes and the tokens of the parts the device took.
 #[derive(Debug)]
 struct Long {
     parent: CommandToken,
@@ -1156,6 +1155,7 @@ fn built(config: SimConfig, store: Media, slice: Slice) -> (SimDisk, SimControl)
         admissions: 0,
         attach: None,
         long_write: config.max_transfer,
+        part: config.max_transfer,
         parts: Parts::holding(depth),
         long: Vec::new(),
         part_ordinal: 0,
@@ -1572,7 +1572,7 @@ impl Core {
             || device.byte_len() != memory.byte_len()
         {
             Some(model(RefusalReason::InvalidRange))
-        } else if self.device_records() >= self.config.queue_depth as usize {
+        } else if self.device_records() >= self.room() {
             Some(model(RefusalReason::QueueFull))
         } else {
             None
@@ -1632,17 +1632,19 @@ impl Core {
         }
     }
 
-    /// `submit_long` submits a write above one transfer as consecutive parts of at most one transfer each, each
-    /// under a part token (PARTS-ONE-TERMINAL of `parts`).
     fn submit_long(
         &mut self,
+        op: Operation,
         token: CommandToken,
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        let transfer = self.config.max_transfer;
+        let transfer = match device.byte_len() > self.config.max_transfer {
+            true => self.config.max_transfer,
+            false => self.part,
+        };
         let count = parts::count(device.byte_len(), transfer);
-        let full = self.device_records() + count as usize > self.config.queue_depth as usize;
+        let full = self.device_records() + count as usize > self.room();
         if !self.gone && (full || !self.parts.room()) {
             self.calls += 1;
             let reason = RefusalReason::QueueFull;
@@ -1679,7 +1681,7 @@ impl Core {
                     });
                     Err(refusal)
                 }
-                None => self.submit(Operation::Write, name, range, bytes),
+                None => self.submit(op, name, range, bytes),
             };
             match result {
                 Ok(()) => taken.push(name),
@@ -1706,6 +1708,20 @@ impl Core {
     fn parent_of(&self, part: CommandToken) -> Option<CommandToken> {
         let holds = |long: &&Long| long.parts.contains(&part);
         self.long.iter().find(holds).map(|long| long.parent)
+    }
+
+    fn room(&self) -> usize {
+        let (depth, transfer) = (self.config.queue_depth, self.config.max_transfer);
+        let long = self.long_write.max(transfer);
+        let parts = match self.part < transfer {
+            true => parts::of_table(
+                depth,
+                parts::count(transfer, self.part),
+                parts::count(long, transfer),
+            ),
+            false => None,
+        };
+        parts.unwrap_or(depth) as usize
     }
 
     /// `pick_part` delivers the posted end of one part at `posted[at]` and returns `true`, or returns `false` with
@@ -2343,9 +2359,12 @@ unsafe impl Disk for SimDisk {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        self.0
-            .borrow_mut()
-            .submit(Operation::Read, token, device, memory)
+        let mut core = self.0.borrow_mut();
+        let len = device.byte_len();
+        if len > core.part && len <= core.config.max_transfer {
+            return core.submit_long(Operation::Read, token, device, memory);
+        }
+        core.submit(Operation::Read, token, device, memory)
     }
 
     unsafe fn submit_write(
@@ -2356,8 +2375,8 @@ unsafe impl Disk for SimDisk {
     ) -> Result<(), SubmitRefusal> {
         let mut core = self.0.borrow_mut();
         let len = device.byte_len();
-        if len > core.config.max_transfer && len <= core.long_write {
-            core.submit_long(token, device, memory)?;
+        if len > core.part && len <= core.long_write.max(core.config.max_transfer) {
+            core.submit_long(Operation::Write, token, device, memory)?;
         } else {
             core.submit(Operation::Write, token, device, memory)?;
         }
@@ -3259,20 +3278,26 @@ impl SimControl {
         self.0.borrow_mut().long_write = bytes;
     }
 
-    /// `parts` returns the part tokens the device holds for the long write `token`, in address order.
+    pub(crate) fn set_part(&self, bytes: u32) {
+        let mut core = self.0.borrow_mut();
+        assert!(
+            bytes > 0 && bytes.is_multiple_of(core.block_size),
+            "a part is a positive number of blocks"
+        );
+        core.part = bytes.min(core.config.max_transfer);
+    }
+
     pub(crate) fn parts(&self, token: CommandToken) -> Vec<CommandToken> {
         let core = self.0.borrow();
         let held = core.long.iter().find(|long| long.parent == token);
         held.map_or_else(Vec::new, |long| long.parts.clone())
     }
 
-    /// `long_parts` returns the part tokens of each long write the device holds, oldest write first.
     pub(crate) fn long_parts(&self) -> Vec<Vec<CommandToken>> {
         let core = self.0.borrow();
         core.long.iter().map(|long| long.parts.clone()).collect()
     }
 
-    /// `refuse_part` scripts `refusal` for the part at index `nth` of the next long write.
     pub(crate) fn refuse_part(&self, nth: u32, refusal: SubmitRefusal) {
         self.0.borrow_mut().refuse_part = Some((nth, refusal));
     }
