@@ -27,6 +27,9 @@
 //!   came. The owner closes its admission and ends every request ahead of the volume's close, and its
 //!   publication refuses behind a close, so a terminal taken in the wait answers no request and publishes
 //!   nothing. A tenure whose withdrawal named a successor does not wait.
+//!   Before the owner closes the volume, [`teardown`] seals the suffix log and waits until its sealed blocks
+//!   are durable. The wait lasts at most half of `patience_us`, except when `blocks > 0` and `log.pending()` is
+//!   false; then the limit is `patience_us / 4 * 3`.
 //! - CUSTODY-RETURNS: a bring-up that ends short of `Live` returns the transport and the value that holds the
 //!   driver, in [`Custody`], so the caller can stop the driver.
 //! - HOST-LOSS-KEEPS-VOLUME: a bring-up that ends short of `Live` requests a flip only where the tenure's authority
@@ -1555,7 +1558,7 @@ where
     let (mut closed_at, mut left_us) = (0, patience_us);
     let mut drains = contain(|| {
         let from = now();
-        closed_at = seal(&mut owner, from, &mut now, patience_us / 2);
+        closed_at = seal(&mut owner, from, &mut now, patience_us);
         left_us = patience_us.saturating_sub(closed_at.saturating_sub(from));
         owner.close(closed_at);
     })
@@ -1602,16 +1605,20 @@ where
     D: Disk,
     T: Datagrams<'a>,
 {
-    let mut at = from;
-    while at.saturating_sub(from) <= patience_us && writes(owner, at) {
+    let (mut at, mut most) = (from, patience_us / 2);
+    while writes(owner, at) {
         let owed = owner.storage().with_suffix_counted(|log| {
             log.seal();
-            log.backlog(|| None)
-                .is_some_and(|backlog| backlog.blocks > 0)
+            let blocks = log.backlog(|| None).map_or(0, |backlog| backlog.blocks);
+            (blocks > 0).then(|| !log.pending())
         });
         match owed {
-            Ok(true) | Err(CaptureError::Unavailable) => {}
-            Ok(false) | Err(_) => break,
+            Ok(Some(true)) => most = patience_us / 4 * 3,
+            Ok(Some(false)) | Err(CaptureError::Unavailable) => {}
+            Ok(None) | Err(_) => break,
+        }
+        if at.saturating_sub(from) > most {
+            break;
         }
         owner.drain(DrainStage::Mutations, at);
         owner.poll(at);

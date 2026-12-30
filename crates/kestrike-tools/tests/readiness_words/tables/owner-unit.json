@@ -83,6 +83,7 @@
    "in": [
     "it states 42 s for the time an incarnation runs behind its last status that renewed the agent's clock and 10 s for a start up to its first status, a sum at the 60 s of the grace",
     "The unit's stop time (`TimeoutStopSec=150`) stands above the 126 s that the bounds of a stop's stages sum to, one behind another: the 30 s drain of the owner's teardown (`PATIENCE_US` of the word `run`), the 30 s of the controller's proven stop (`PATIENCE` of the run's stage), the 60 s of the dataplane's release (`Plan::dataplane` of `host/plan.rs`), the 2 s drain of each of the owner's two line handoffs and the 2 s drain of the supervisor's (a `DRAIN` each).",
+    "Over a volume that answers no write, the teardown waits 22.5 s of its 30 s for the journal's block and leaves 7.5 s for the 500 ms of its other open commands and the driver's stop.",
     "An owner's end that runs each of its four stages to its bound takes 124 s behind its last status, which passes the 42 s the policy states",
     "A stop sends SIGTERM to the unit's control group (`KillMode=control-group`, `KillSignal=SIGTERM`)",
     "A stop whose teardown left records of the journal on no completed write, or read no count of them, ends `run` with status 6 under the label `fault`"

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 113 |
+| Revision | 114 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -435,8 +435,8 @@ close, and then disables the controller, which holds no command where every term
 (`Volume::close_for_terminals`, STOP-TAKES-TERMINALS of `host/serve.rs`): a clean stop, and the stop behind a
 withdrawal that named no successor. The 500 ms are not the length of such a stop: ahead of that close it seals
 the owner's journal and waits for the block that holds its acknowledged records, where one is under way at the
-stop's request, for at most 15 s, half of the 30 s of the teardown's drain (`seal` of `host/serve.rs`). So over
-a volume that ends no write a stop takes up to 15 s for the block, then the 500 ms for the terminals, then the
+stop's request: for at most 15 s, half of the 30 s of the teardown's drain, where the device holds no write of the journal, and for at most 22.5 s, three quarters of it, where it holds one (`seal` of `host/serve.rs`). So over
+a volume that ends no write a stop takes up to 22.5 s for the block, then the 500 ms for the terminals, then the
 driver's stop, inside the 30 s of the drain and under the 150 s of the unit's `TimeoutStopSec`. A serving window
 that ended closes the volume's admission and is no stop by itself. A stop still disables the controller with
 commands open in four cases: a command is still out at the 500 ms, whether or not others ended in the wait; the

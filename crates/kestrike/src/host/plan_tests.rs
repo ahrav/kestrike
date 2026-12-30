@@ -46,7 +46,7 @@ use crate::host::recover::{Role, Sources, Tenure, recover};
 use crate::host::recover_reach_tests::{self, compared, mapped, recovered_clocked};
 use crate::host::recover_tests::{self, fresh_own, inputs, reached_over};
 use crate::host::renewal::Renewal;
-use crate::host::serve::loop_tests::{ROUND_US, end_second_use, journal_units};
+use crate::host::serve::loop_tests::{ROUND_US, end_second_use, end_use, journal_units};
 use crate::host::serve::tests::{Wire, inline, unread};
 use crate::host::serve::{Attachment, Endpoint, Served, bring_up, serve};
 use crate::host::time_namespace::Source;

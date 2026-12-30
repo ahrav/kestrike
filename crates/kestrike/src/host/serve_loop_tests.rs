@@ -102,12 +102,16 @@ pub(crate) fn journal_units(layout: &Layout) -> Range<u64> {
 /// Injects `DeviceStatus::Kernel(-5)` into at most one pending write whose first unit lies in `units`. The function
 /// returns `true` exactly when a write receives the fault.
 pub(crate) fn end_second_use(control: &SimControl, units: &Range<u64>) -> bool {
+    end_use(control, units, DeviceStatus::Kernel(-5))
+}
+
+pub(crate) fn end_use(control: &SimControl, units: &Range<u64>, status: DeviceStatus) -> bool {
     let ready = control.ready(Ready::Execute);
     let candidates = control.candidates(Ready::Execute);
     for (token, candidate) in ready.into_iter().zip(candidates) {
         let [.., write, _, _, high, mid, low] = candidate.0;
         let unit = u64::from(u32::from_be_bytes([0, high, mid, low]));
-        let failure = Fault::Status(DeviceStatus::Kernel(-5));
+        let failure = Fault::Status(status);
         if write == 1 && units.contains(&unit) && control.try_fault(token, failure).is_ok() {
             return true;
         }
