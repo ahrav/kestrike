@@ -3599,6 +3599,33 @@ fn a_report_of_schema_13_14_or_15_fires_the_wide_row_once_a_rise_past_254_and_no
     }
 }
 
+/// What the catalog's standing form of a delta row over one report gives `command-unanswered`, on accepted bytes.
+/// The counts 0, 1 and 2 of one tenure fire once, on the 1: the rise on the next report raises nothing more
+/// while that firing stands. The saturated value on two reports fires on both, the first of them included, since
+/// a count that stands there cannot show a rise. A tenure at 5 and then a later tenure whose first count reads 1
+/// fires on that 1, which counts from zero behind a report that held no entry of its tenure; a later tenure
+/// whose first count reads 0 fires nothing. A row that fired on every rise, one that read the saturated value as
+/// a count that stands, and one that stayed silent on every first count of a successor each fail here.
+#[test]
+fn the_row_of_unanswered_commands_fires_on_a_run_s_first_rise_on_each_saturated_report_and_on_a_successor_s_first_count_above_zero()
+ {
+    let row = row(&catalog(), "command-unanswered");
+    let counted = |count: u32, epoch: u32| {
+        let mut entry = unknown_count(0, epoch);
+        entry.unanswered = Some(count);
+        report(entry)
+    };
+    let (on, times) = firing_times(&row, &[counted(0, 2), counted(1, 2), counted(2, 2)]);
+    assert_eq!(on, [times[1]], "0, 1 and 2 of one tenure");
+    let most = 4_294_967_294;
+    let (on, times) = firing_times(&row, &[counted(most, 2), counted(most, 2)]);
+    assert_eq!(on, times, "the saturated value twice");
+    let (on, times) = firing_times(&row, &[counted(5, 2), counted(1, 4)]);
+    assert_eq!(on, [times[1]], "a tenure at 5, then a later tenure at 1");
+    let (on, _) = firing_times(&row, &[counted(5, 2), counted(0, 4)]);
+    assert_eq!(on, [0; 0], "a tenure at 5, then a later tenure at 0");
+}
+
 /// A count of 5 in tenure A, then 0 and 3 in tenure B, fires a `delta >= 3` row: tenure B's series is its own, its
 /// first reading of 0 adds nothing, and its rise to 3 counts. Control: the reset-blind evaluator computes 0 - 5, a
 /// negative delta, and stays silent. Tenure A at 1, then tenure B first read at 4 and at 4 again: the report ahead

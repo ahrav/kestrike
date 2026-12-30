@@ -979,86 +979,106 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
 
 ## A device command that the device held with no answer
 
-Alarm `command-unanswered` (ticket): the entry of a serving owner shows a rise of `entries.unanswered` between
-two reports of one tenure. The count is kept by the tenure's serving duties (`host/duties_unanswered.rs`). At
-each status turn the duties note, by its token, each command of the tenure's command table that the driver
-accepted and that has no answer. A later status turn whose tick proved the device's completion queue empty counts
-each command that still stands there 30 s or more behind that first sighting, once for the command's life in the
-table. The 30 s are the bound that a bootstrap gives each of its metadata commands
-(`BOOTSTRAP_COMMAND_BOUND_US`). The count reads 0 from the duties' first status, starts at 0 again with each
-tenure, and never falls inside one. Reading the table sends no device command.
+Alarm `command-unanswered` (ticket): the entry of a serving owner shows a rise of `entries.unanswered`. The count
+is kept by the tenure's serving duties (`host/duties_unanswered.rs`). Each status the duties build takes a
+sighting of the tenure's command table: the first status, each periodic one, one at a change of phase, the one
+that ends the tenure, and the one built again behind a status the held cell refused. A sighting notes, by its
+token, each command that the driver accepted and that has no answer, with a reading of the turn clock taken
+behind the turn's poll. A later sighting counts such a command once, where two things hold: its own turn's tick
+proved the device's completion queue empty, and that turn's sample, taken ahead of its poll, stands 30 s or more
+above the first sighting's reading. So a counted command went 30 s or longer with no answer at its device. The
+30 s are the bound that a bootstrap gives each of its metadata commands (`BOOTSTRAP_COMMAND_BOUND_US`). The count
+reads 0 from the duties' first status, starts at 0 again with each tenure, and never falls inside one. Reading
+the table sends no device command.
 
-The count misses three things:
+The row has the catalog's standing form of a rise over one report, as `read-failed` and `write-failed` have it:
+
+- it fires on the first rise of a run of reports, and a rise on the next report raises nothing more while that
+  firing stands;
+- a report whose count reads 4,294,967,294, the largest value, fires each time, since a count that stands there
+  cannot show a rise;
+- a tenure's first known count above zero fires as a rise from zero where the report one sequence below held no
+  entry of that tenure, and a first count of zero fires nothing.
+
+The count misses:
 
 - an admin command, which the driver sends outside the table;
 - a command whose driver call never returned, which the device may never have had;
-- the time between a command's thirtieth second and the status turn that counts it, which is one or two status
-  periods, since the first sighting stands up to one period behind the submit and a turn without the proof
-  counts nothing. The count never comes ahead of the thirtieth second.
+- a held command for as long as no status turn proves the queue empty. No bound holds on that time: a turn
+  whose pick delivers a completion or has no room proves nothing, so does a turn whose poll ran no tick, and
+  the tenure's end leaves the command uncounted. The count never comes ahead of a command's thirtieth second.
 
 A counted command may still be answered later, and the count keeps it. The SPDK driver's own count of timed-out
 commands is another count, which no entry carries: the driver counts only where its configuration names a
 timeout, and an owner's plan names none (`timeout_io_us` in `host/plan.rs`).
 
-The three steps below read and route, and none acts. A stop of the owner process is
+The three steps below read and route. They change nothing of the cache, the device or the control plane. Step C2
+can open a provider case, and step C3 sends that case its evidence, as
+[step V3](#step-v3-open-the-provider-case) does. A stop of the owner process is
 [RB-blocker step T2](RB-blocker.md#step-t2-stop-the-stalled-owner-process), under the persons that step names,
 and this section adds no road to it. An operator's abort or reset of a device command, and a resend of one, have
 no command on this tree: `TBD - BLOCKS EXECUTION`.
 
-### Step C1: Read the rise
+### Step C1: Read the firing
 
 - **Effect:** READ-ONLY
 - **Precondition:** `command-unanswered` fired.
-- **Target proof:** the two reports of the firing come from one writer host and one boot, in the order of their
-  sequence, and their entries of the alarm's volume name one shard and one `entries.tenure`.
-- **Action:** read both reports ([reading a host report](README.md#reading-a-host-report)): `entries.unanswered`
-  on each, and beside it `entries.phase`, `entries.serving`, `entries.served`, `entries.read_failed`,
+- **Target proof:** the report of the firing comes from the alarm's writer host, and its entry of the alarm's
+  volume is of role `owner` and names the alarm's shard and an `entries.tenure`.
+- **Action:** read that report and, where the monitor holds it, the report one sequence below it of the same
+  writer boot ([reading a host report](README.md#reading-a-host-report)): `entries.unanswered` on each, and
+  beside it `entries.tenure`, `entries.phase`, `entries.serving`, `entries.served`, `entries.read_failed`,
   `entries.write_failed` and `entries.report_age_us`.
-- **Expected invariant:** the later report's count is above the earlier one's, by the commands the duties
-  counted between the two; the entry is of role `owner`.
+- **Expected invariant:** one of three readings explains the firing. The earlier report holds an entry of the
+  same tenure with a lower count. Or the earlier report holds no entry of that tenure, and the count reads above
+  zero. Or the count reads 4,294,967,294.
 - **Timeout:** none.
-- **Deviation:** the earlier report holds no entry of this tenure: the rise is the count's rise from zero, and the
-  later report alone shows it. The two reports show no rise of the count inside one tenure: the firing is not
-  this section's; escalate to `{escalation_owner}` with both reports.
+- **Deviation:** none of the three readings holds: the firing is not this section's; escalate to
+  `{escalation_owner}` with both reports.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the two reports with each one's host, boot and sequence.
+- **Evidence:** each report read, with its host, boot and sequence, and which of the three readings held.
 
-### Step C2: Read the volume at the provider
+### Step C2: Read the device by its kind
 
 - **Effect:** READ-ONLY
-- **Precondition:** step C1 read the rise.
+- **Precondition:** step C1 read the firing.
 - **Target proof:** the volume id is `entries.volume` of the entry that step C1 read, and the shard record names
-  it the shard's active volume.
-- **Action:** read the volume's status with the two reads of [step V1](#step-v1-confirm-the-impairment-and-the-hold).
-- **Expected invariant:** the two replies name the volume of the entry.
+  it the shard's active volume and states the shard's reach.
+- **Action:** for a shard of shared or of attached reach, whose volume is an EBS volume, read the volume's
+  status with the two reads of [step V1](#step-v1-confirm-the-impairment-and-the-hold). For a shard of instance
+  reach (`Reach::Instance`) make no such read: steps V1 to V3 read an EBS volume and do not apply to instance
+  storage.
+- **Expected invariant:** for an EBS volume, the two replies name the volume of the entry.
 - **Timeout:** none.
-- **Deviation:** the volume reads impaired: open the provider case as
+- **Deviation:** an EBS volume reads impaired: open the provider case as
   [step V3](#step-v3-open-the-provider-case) states it, and go on at step V1 once the shard's row in
-  `status.json` reads `VolumeImpaired`. The shard record names another active volume: a flip moved the shard, and
-  the volume of this step is no longer its active volume; record the successor and stop.
+  `status.json` reads `VolumeImpaired`. Instance storage: escalate the suspected device to
+  `{escalation_provider}` with the entry. The shard record names another active volume: a flip moved the shard,
+  and the volume of this step is no longer its active volume; record the successor and stop.
 - **Retry or reconcile:** read again.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the two replies.
+- **Evidence:** the two replies, or the escalation for instance storage.
 
 ### Step C3: Follow the tenure and route
 
 - **Effect:** READ-ONLY
-- **Precondition:** step C2 read the volume's status.
+- **Precondition:** step C2 read the device by its kind.
 - **Target proof:** the reports that follow the firing, of the same writer host, with the entry of the same shard.
 - **Action:** over those reports read `entries.unanswered`, `entries.served`, `entries.report_age_us`,
-  `entries.read_failed`, `entries.write_failed` and `entries.tenure`.
-- **Expected invariant:** the count stands, and `entries.served` rises while clients read: the device answers
-  again, or it held a few commands only. Record the observation and send it to `{escalation_provider}` with the
-  entry and the volume's status.
+  `entries.read_failed`, `entries.write_failed` and `entries.tenure`, and send the entry and the device's
+  status to `{escalation_provider}`, into the case where step C2 opened one.
+- **Expected invariant:** the reports that follow show the same tenure. A count that stands shows that the
+  duties counted no further command. It does not show that the device answered the counted one, and a rise on
+  the report next to a firing raises nothing more, so read the count itself on each report.
 - **Timeout:** `{recovery_wait}`.
-- **Deviation:** `entries.served` stays flat across the reports of one tenure: the owner stalls; go to
-  [RB-blocker step T1](RB-blocker.md#step-t1-confirm-the-stall). `entries.report_age_us` passes its bound:
-  `owner-report-stale` pages, and [RB-route-device](RB-route-device.md) reads it. `entries.read_failed` or
-  `entries.write_failed` rises: the rows `read-failed` and `write-failed` open their own reading in
-  RB-route-device. The count rises again on a later report: the row fires again; read each firing by step C1
-  and add it to the provider case. The entry names a later tenure: the tenure of the firing ended, and the new
-  one counts from zero; a restart that holds at a device check is [step D1](#step-d1-read-the-hold).
+- **Deviation:** `entries.report_age_us` reads above 60 s on an entry whose `entries.serving` reads `serving`:
+  `owner-report-stale` pages, once for the tenure, and [RB-route-device](RB-route-device.md) reads it.
+  `owner-stalled` fired for the tenure: go to [RB-blocker step T1](RB-blocker.md#step-t1-confirm-the-stall),
+  which tells a stalled owner from an idle one; a flat `entries.served` alone shows neither.
+  `entries.read_failed` or `entries.write_failed` rises: the rows `read-failed` and `write-failed` open their own
+  reading in RB-route-device. The entry names a later tenure: the tenure of the firing ended, and the new one
+  counts from zero; a restart that holds at a device check is [step D1](#step-d1-read-the-hold).
 - **Retry or reconcile:** none for the operator.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the reports read, the provider case id where one is open, and the route taken.

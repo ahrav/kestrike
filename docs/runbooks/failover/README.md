@@ -805,8 +805,9 @@ in each. The volume has no entry where no held status stands for it, its last
 status is stale or carries no entry, as a child's first `Starting` status
 does, and the agent keeps no status of the volume for one more report. It
 keeps two for that: the last status of a tenure, where a later status replaced
-its row while a count of refused capture starts, failed reads or failed writes
-stood above what a report had carried, and the final status of a start that
+its row while a count of refused capture starts, failed reads, failed writes or
+unanswered commands stood above what a report had carried, and the final status
+of a start that
 ended held short of service. So
 neither an entry, nor its absence, nor a quiet alarm shows that the running
 child's statuses are accepted. The supervisor says one line on its error

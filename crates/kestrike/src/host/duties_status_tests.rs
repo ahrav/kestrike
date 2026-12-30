@@ -350,6 +350,133 @@ fn a_device_that_answers_every_command_counts_none_unanswered_across_thirty_seco
     assert_eq!(fired_on_entries("command-unanswered", &ran.entries), 0);
 }
 
+/// A first sighting is dated behind the poll that submitted its command and not by the turn's sample. The turn
+/// whose poll submits GET 1's read stood 30 s between its sample and that submit: its step reads the turn clock
+/// 30 s above its sample, and the next turn's sample stands above that reading. The device drops that read and
+/// answers every other command, and the duties publish a status each round. Each entry of the [`SOON`] rounds
+/// behind the submit carries a known zero, since the device has held the read for those rounds alone; the clock
+/// then steps 30 s, and an entry behind that step carries 1. Duties that date a first sighting by the turn's
+/// sample count the read in the first of those rounds whose pick proves the queue empty.
+#[test]
+fn a_command_submitted_thirty_seconds_behind_its_turn_s_sample_ages_from_its_sighting() {
+    const SOON: u64 = 6;
+    let held_read = |control: &crate::storage::device::sim::SimControl| {
+        let read = |held: &crate::storage::device::sim::HeldCommand| {
+            held.operation == Operation::Read && !held.moved
+        };
+        control.held().into_iter().find(read).map(|held| held.token)
+    };
+    staged_over(warm_volume_certified(0), |mut stage| {
+        stage.patience = 5 * ROUND_US;
+        let link = leaked();
+        let mut duties = each_turn(&stage, link);
+        let control = stage.rounds.control.clone();
+        let counts = RefCell::new(Vec::new());
+        let submitted = Cell::new(false);
+        let (mut sent, mut dropped_at, mut soon) = (false, None, None);
+        let (served, _) = stage.serve_until(
+            |rounds, turn, stop| {
+                if !sent && rounds.client.borrow().state() == SessionState::Active {
+                    rounds.get(1);
+                    sent = true;
+                }
+                if let (None, Some(read)) = (dropped_at, held_read(&rounds.control)) {
+                    let dropped = rounds.control.try_fault(read, Fault::DropCommand);
+                    dropped.expect("the device drops the read");
+                    // From the turn behind the submit on, the samples show the 30 s that the submit's turn stood.
+                    rounds.skip.set(rounds.skip.get() + THIRTY_S);
+                    dropped_at = Some(turn);
+                }
+                if dropped_at.is_some_and(|at| turn == at + SOON) {
+                    soon = Some(counts.borrow().len());
+                    rounds.skip.set(rounds.skip.get() + THIRTY_S);
+                }
+                if soon.is_some_and(|soon| counts.borrow().len() >= soon + 3) {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let paused = !submitted.get() && held_read(&control).is_some();
+                submitted.set(submitted.get() || paused);
+                let step = now + if paused { THIRTY_S } else { 0 };
+                let exit = duties.turn_reading(owner, now, &mut || step);
+                if let Some(entry) = link.status.take().and_then(|status| status.entry) {
+                    let count = (submitted.get(), entry.unanswered);
+                    counts.borrow_mut().push(count);
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let (counts, soon) = (counts.into_inner(), soon.expect("the second step"));
+        let behind: Vec<Option<u32>> = (counts[..soon].iter())
+            .filter(|(submitted, _)| *submitted)
+            .map(|(_, count)| *count)
+            .collect();
+        assert!(behind.len() >= 4, "entries behind the submit: {counts:?}");
+        assert_eq!(behind, vec![Some(0); behind.len()], "{counts:?}");
+        assert_eq!(counts.last(), Some(&(true, Some(1))), "{counts:?}");
+    });
+}
+
+/// A turn whose poll ran no tick proves nothing, though the tick before it proved the queue empty. The device
+/// holds every command from GET 1's read on for [`SEEN_ROUNDS`], so status turns see the read over picks that
+/// prove the queue empty. Then, ahead of one turn's poll, the device answers, the clock steps 30 s and the
+/// owner's transport recovers at that turn's reclaim: the poll ends ahead of the volume's tick with a status due,
+/// and the read's answer waits in the queue. That turn's entry carries a known zero, and so does each entry
+/// behind it, the first of which follows the pick that delivers the answer: the device holds no read behind
+/// them. Duties that read the proof the last tick left count the read on the turn that ran no tick.
+#[test]
+fn a_turn_that_ends_behind_a_recovery_of_the_transport_counts_no_command_whose_answer_waits() {
+    use crate::net::owner_tests::RECLAIM_RECOVERS;
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let link = leaked();
+        let mut duties = each_turn(&stage, link);
+        let counts = RefCell::new(Vec::new());
+        let control = stage.rounds.control.clone();
+        let read =
+            |held: &crate::storage::device::sim::HeldCommand| held.operation == Operation::Read;
+        let (mut sent, mut held_at, mut ahead) = (false, None, None);
+        let (served, _) = stage.serve_until(
+            |rounds, turn, stop| {
+                if !sent && rounds.client.borrow().state() == SessionState::Active {
+                    rounds.get(1);
+                    sent = true;
+                }
+                if held_at.is_none() && rounds.control.held().iter().any(read) {
+                    rounds.frozen.set(true);
+                    held_at = Some(turn);
+                }
+                if held_at.is_some_and(|at| turn == at + SEEN_ROUNDS) {
+                    ahead = Some(counts.borrow().len());
+                    rounds.frozen.set(false);
+                    rounds.skip.set(rounds.skip.get() + THIRTY_S);
+                    RECLAIM_RECOVERS.set(true);
+                }
+                if ahead.is_some_and(|ahead| counts.borrow().len() >= ahead + 3) {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if let Some(entry) = link.status.take().and_then(|status| status.entry) {
+                    counts.borrow_mut().push(entry.unanswered);
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert!(!RECLAIM_RECOVERS.get(), "a reclaim took the recovery");
+        let (counts, ahead) = (counts.into_inner(), ahead.expect("the recovery's turn"));
+        assert!(ahead >= 2, "entries over the held read: {counts:?}");
+        assert_eq!(counts, vec![Some(0); counts.len()], "{ahead}");
+        assert!(
+            !control.held().iter().any(read),
+            "a pick took the read's answer"
+        );
+    });
+}
+
 /// Duties with no link take no status turn, so their part of the entry reads no count.
 #[test]
 fn duties_with_no_link_read_no_count_of_unanswered_commands() {

@@ -18,7 +18,7 @@ fn token(slot: u16, generation: u64) -> CommandToken {
 
 /// One status turn over `slots` at `now`, and the count behind it.
 fn turn(seen: &mut Unanswered, slots: &[Option<CommandToken>], proven: bool, now: u64) -> u64 {
-    seen.turn(slots.iter().copied(), proven, now);
+    seen.turn(slots.iter().copied(), proven, now, &mut || now);
     seen.count()
 }
 

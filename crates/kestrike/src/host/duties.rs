@@ -822,7 +822,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ) -> Option<Exit> {
         if let Some(exit) = self.misbound(owner) {
             self.open = Open::Stopped;
-            self.publish(owner, now, true);
+            self.publish(owner, now, clock, true);
             return Some(exit);
         }
         self.inbound(owner, now);
@@ -852,7 +852,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 owner.refuse_mutations();
             }
             if let Some(exit) = exit {
-                self.publish(owner, now, true);
+                self.publish(owner, now, clock, true);
                 return Some(exit);
             }
         } else {
@@ -897,7 +897,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             && now >= self.page_at
             && let Some(exit) = self.cover(owner, now, &mut pages)
         {
-            self.publish(owner, now, true);
+            self.publish(owner, now, clock, true);
             return Some(exit);
         }
         let wrapped = midway && self.page_after.is_none();
@@ -914,7 +914,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         // The pass takes the set before the step of the period on a turn both need it, so a step period at or below
         // a lane round trip still leaves the pass its turns. A pass that ends the tenure ends the turn.
         if let Some(exit) = self.capture(owner, now) {
-            self.publish(owner, now, true);
+            self.publish(owner, now, clock, true);
             return Some(exit);
         }
         if self.open == Open::Opened && now >= self.step_at && !self.roll_sealed() {
@@ -929,7 +929,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         } else if yields && exit.is_none() && !self.transfer_waits(owner) {
             self.list(now, owner.serving_sample(), clock);
         }
-        self.publish(owner, now, exit.is_some());
+        self.publish(owner, now, clock, exit.is_some());
         exit
     }
 

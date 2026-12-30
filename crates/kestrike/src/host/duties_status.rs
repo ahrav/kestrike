@@ -257,7 +257,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         owner: &Owner<'_, 'a, '_, P, D, T>,
         now: u64,
     ) {
-        self.publish(owner, now, true);
+        // The tenure's last status dates a first sighting by the turn's sample: no later turn judges it.
+        self.publish(owner, now, &mut || now, true);
     }
 
     pub(super) fn inbound<'a, D: Disk, T: Datagrams<'a>>(
@@ -293,13 +294,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// between statuses returns from it. The period is due on the turn's sample, and a status of the period can
     /// come one turn late (TURN-SAMPLE in `duties.rs`). A turn that builds a
     /// status takes one serving-clock reading, which dates the status's ages and its entry. It also takes the
-    /// status turn's sighting of the commands the device owes an answer, on the turn's time. When the held cell
+    /// status turn's sighting of the commands the device owes an answer: their ages are judged on `now`, and
+    /// `clock` dates a first sighting at this step (AGE-INSIDE in `duties_unanswered.rs`). When the held cell
     /// refuses a status, a later turn builds the next one, and the status of the turn that ends the tenure waits for
     /// [`Duties::take_unpublished`].
     pub(super) fn publish<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
         now: u64,
+        clock: &mut dyn FnMut() -> u64,
         last: bool,
     ) {
         let Some(linking) = self.linking.as_ref() else {
@@ -319,7 +322,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let label = linking.linked.ended;
         if let Some(linking) = self.linking.as_mut() {
             let (owed, proven) = owner.owed_commands();
-            linking.unanswered.turn(owed, proven, now);
+            linking.unanswered.turn(owed, proven, now, clock);
         }
         let observed = self.observed();
         let authority = owner.authority_report();

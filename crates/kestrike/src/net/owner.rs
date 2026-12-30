@@ -3359,14 +3359,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// The commands the volume's device owes an answer, by token in slot order, and whether the turn's tick proved
     /// the device's completion queue empty; see [`Volume::owed`](crate::storage::Volume::owed) and
     /// [`Volume::queue_empty`](crate::storage::Volume::queue_empty). The serving duties age the tokens at their
-    /// status turn.
+    /// status turn. A turn that ended behind a recovery of the transport ran no tick and proves nothing: the
+    /// volume's bit is then an earlier turn's.
     pub(crate) fn owed_commands(
         &self,
     ) -> (
         impl ExactSizeIterator<Item = Option<crate::storage::CommandToken>> + '_,
         bool,
     ) {
-        (self.volume.owed(), self.volume.queue_empty())
+        let ticked = !self.ended_behind_recovery;
+        (self.volume.owed(), ticked && self.volume.queue_empty())
     }
 
     pub(crate) fn closing(&self) -> bool {
