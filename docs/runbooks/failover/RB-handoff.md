@@ -188,16 +188,18 @@
   fallback drops the checkpoint. So have the target's pair state its limits ahead of step 2.
   A target whose process runs a standby's wait writes them in its first view period (What the code does): wait out
   that period behind its start and read the line again.
-  A target that runs the owner program writes none at any restart: compare the `volume_bytes`, `keys_max` and
-  `object_bytes` of its owner file with the owner's, the three keys that size a plan's storage (`SIZING` of the
-  owner's plan), send nothing while one differs, and record that no comparison of the code held this handoff.
-  Read the three keys once on each of the two hosts, at the path that `{owner_inventory}` gives for that host's
+  A target that runs the owner program writes none at any restart: compare the `volume_bytes`, `keys_max`,
+  `object_bytes` and `owners` of its owner file with the owner's: the three keys that size a plan's storage
+  (`SIZING` of the owner's plan) and the count of the owners that share the volume. Send nothing while one
+  differs, and record that no comparison of the code held this handoff.
+  Read the four keys once on each of the two hosts, at the path that `{owner_inventory}` gives for that host's
   owner file, as the owner's user or as root, since the owner refuses a configuration that its group or others
   can read:
-  `grep -E '^(volume_bytes|keys_max|object_bytes)=' {owner_config}`.
-  Each host prints three lines, one for each key, and the comparison holds where each key's line is equal on the
-  two hosts; record the six lines. None of the three keys has a default: the owner's loader refuses a file that
-  lacks one of them or holds one twice, so a configuration that it admits prints each key once. A file that
+  `grep -E '^(volume_bytes|keys_max|object_bytes|owners)=' {owner_config}`.
+  Each host prints one line for each key that its file holds, and the comparison holds where each key's line is
+  equal on the two hosts; record the lines. None of the three sizing keys has a default: the owner's loader
+  refuses a file that lacks one of them or holds one twice, so a configuration that it admits prints each of them
+  once. `owners` has the default 1: read a file that prints no such line as `owners=1`, and record that. A file that
   prints anything else is no such configuration: send nothing, record what it prints and escalate to
   `{escalation_owner}`.
   Behind the end of a loss attempt on the same volume the loop names no host
