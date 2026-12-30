@@ -101,7 +101,8 @@ pub(super) fn text(call: &Call, judged: &Result<Figures, Refusal>) -> String {
     let alike = ["class", "seed", "tools_sha256", "shape", "bytes"];
     let first = figures.map(|figures| &figures.owners[0].0);
     let alike = alike.map(|key| (key.to_owned(), or_null(first.map(|unit| unit.stated(key)))));
-    let run = ["compare", "phases", "clock", "fills_in_flight", "journal"].map(|key| {
+    let run = "compare phases clock fills_in_flight journal bodies bounds recovery_share";
+    let run = run.split(' ').map(|key| {
         let held = first.map(|unit| Some(unit.stated(key)).filter(|held| held != "null"));
         let held = held.map(|held| held.unwrap_or(quoted("unstated")));
         (key.replace("phases", "run_phases"), or_null(held))

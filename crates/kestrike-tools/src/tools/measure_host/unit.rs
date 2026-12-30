@@ -18,7 +18,7 @@ use crate::verify_receipts::open_at;
 const RECORD: &str = "cell-record";
 const IDENTITY: &str = "cell-identity";
 const FORM: u64 = 1;
-const ALIKE: &str = "phases class seed tools_sha256 volume_rates shape clock compare pool_bytes concurrency fills_in_flight journal bodies bounds recovery_share";
+const ALIKE: &str = "phases class seed tools_sha256 volume_rates shape clock compare pool_bytes concurrency fills_in_flight journal journal_opening bodies bounds recovery_share";
 const QUEUED: [&str; 6] = [
     "compare",
     "clock",
@@ -29,6 +29,9 @@ const QUEUED: [&str; 6] = [
 ];
 const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const PATTERN_BYTES: u128 = 1 << 26;
+/// The word that a record's `bodies` holds for the number of the processor that checks fragments:
+/// each owner of a host has another.
+const CHECKER: &str = "the owner's own";
 pub(super) const TEXT_MAX_BYTES: u64 = 1 << 20;
 const PRODUCT: &str = "/sys/devices/virtual/dmi/id/product_name";
 const HOST_TIME_INO: u64 = 0xEFFF_FFFA;
@@ -229,17 +232,35 @@ impl Members {
         Ok(())
     }
 
-    fn rated(&self) -> Result<(), String> {
-        if self.member("volume_rates").is_err() {
+    fn rated(&self, key: &str, form: &str, counts: &[&str]) -> Result<(), String> {
+        if self.member(key).is_err() {
             return Ok(());
         }
-        let rates = self.object("volume_rates")?;
-        let pair = rates.number("operations")? > 0 && rates.number("bytes_per_s")? > 0;
-        self.known(
-            "volume_rates",
-            "pair of rates above 0",
-            pair && rates.1.len() == 2,
-        )
+        let held = self.object(key)?;
+        let mut above = held.1.len() == counts.len();
+        for count in counts {
+            above &= held.number(count)? > 0;
+        }
+        self.known(key, form, above)
+    }
+
+    fn bodied(&mut self) -> Result<(), String> {
+        if self.member("bodies").is_err() {
+            return Ok(());
+        }
+        let mut bodies = self.object("bodies")?;
+        let known = |word: &str| matches!(word, "whole" | "fragments");
+        let whole = bodies.text("word", "known word", known)? == "whole";
+        let alone = !whole || bodies.1.len() == 1;
+        self.known("bodies", "word whole alone or fragments", alone)?;
+        for (name, value) in &mut bodies.1 {
+            if name == "checker_cpu" && matches!(value, Value::Integer(_)) {
+                *value = Value::Text(CHECKER.to_owned());
+            }
+        }
+        self.1.retain(|(name, _)| name != "bodies");
+        self.1.push(("bodies".to_owned(), Value::Object(bodies.1)));
+        Ok(())
     }
 
     fn part(&self, key: &str) -> Result<Option<Members>, String> {
@@ -442,7 +463,18 @@ impl Unit {
             let slots = Value::Integer(workload.concurrency());
             record.holds("concurrency", slots, "unlike")?;
         }
-        record.rated()?;
+        record.rated(
+            "volume_rates",
+            "pair of rates above 0",
+            &["operations", "bytes_per_s"],
+        )?;
+        record.rated("bounds", "pair of counts above 0", &["gets", "fills"])?;
+        record.rated(
+            "recovery_share",
+            "share of counts above 0",
+            &["bytes", "interval", "owners"],
+        )?;
+        record.bodied()?;
         let selected = record.member("shape_selected").unwrap_or(&Value::Null);
         let selected = matches!(selected, Value::Null | Value::Bool(_));
         record.known("shape_selected", "boolean", selected)?;
@@ -479,6 +511,11 @@ impl Unit {
         let drive = ["serial", "namespace", "bytes"].contains(&key);
         let file = if drive { &self.identity } else { &self.record };
         file.member(key).map_or("null".to_owned(), shown)
+    }
+
+    /// A member that the record lacks reads as null.
+    fn compared(&self, key: &str) -> &Value {
+        self.record.member(key).unwrap_or(&Value::Null)
     }
 
     fn distinct(&self, other: &Unit, named: &str, kind: &str) -> Result<(), Refusal> {
@@ -534,7 +571,7 @@ pub(super) fn read(call: &Call) -> Result<Vec<Unit>, Refusal> {
                 unit.distinct(other, named, workload.kind())?;
             }
             let (first, named) = (units.first().unwrap_or(&unit), &asked.units[0].1);
-            let differs = |key: &&str| unit.stated(key) != first.stated(key);
+            let differs = |key: &&str| unit.compared(key) != first.compared(key);
             if let Some(key) = ALIKE.split(' ').find(differs) {
                 let why = format!("it differs from the unit {named} in {key}");
                 return Err(refusal("unlike", why));
