@@ -2682,6 +2682,7 @@ impl Gate {
         }
         self.follow(observation);
         let (state, reason) = self.advance(observation, &mut admitted);
+        self.await_ends(observation);
         for action in admitted.iter().filter(|action| action.release().is_some()) {
             self.began.stepped |= !self.outran.remove(&action.shard.0);
         }
@@ -3488,6 +3489,29 @@ impl Gate {
             *before = at.max(*before);
             if later && unplanned(entry) && !left.contains(&record.shard) {
                 started.ends.beside.insert(record.owner);
+            }
+        }
+    }
+
+    /// While every restart of the release on a host is unsent, `await_ends` sets the tenure cursor of each shard
+    /// that names the host standby to the tick's tenure. [`Gate::read_ends`] then counts from the last tenure read
+    /// before the request.
+    fn await_ends(&mut self, observation: &Observation<'_>) {
+        let Some(started) = self.wave.as_mut().filter(|started| !started.finished()) else {
+            return;
+        };
+        let release = started.release.id;
+        let restarted = restarted_hosts(&self.actions, release);
+        let unsent =
+            |row: &&Admitted| row.of(release) && row.unsent && row.progress == Progress::Unverified;
+        let awaited: BTreeSet<Host> = (self.actions.iter().filter(unsent))
+            .map(|row| row.action.host)
+            .filter(|host| !restarted.contains(host))
+            .collect();
+        for record in observation.records() {
+            if paired(record, &awaited) {
+                let at = (record.generation, record.attempts);
+                started.ends.read.insert(record.shard, at);
             }
         }
     }
