@@ -41,7 +41,10 @@
 //!   answer in the form, or with no line, which stops the run ahead of the span, since a
 //!   request that a command still running placed later could be served inside the span. No
 //!   answer at the close stops nothing: the span has ended, and the file states that reading
-//!   as unanswered.
+//!   as unanswered. The adapter holds the command's end and its answer's form and nothing of
+//!   what the command left under way: that a command which ends at status 0 at the open
+//!   leaves no work of the open for the span is the command's duty, which `program.rs` states
+//!   and no code checks.
 
 use std::collections::BTreeMap;
 use std::mem;

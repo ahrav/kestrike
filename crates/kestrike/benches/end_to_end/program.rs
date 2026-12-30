@@ -21,28 +21,60 @@
 //! page, each through the child of its bound. The child runs `COMMAND open RUN` ahead of the
 //! saturation's span or `COMMAND close RUN` behind it, `RUN` the plan's run, and the command
 //! writes one reading on its standard output, in the raw volume case's forms with the edge's
-//! own word, and ends at status 0 inside 20 seconds; `page.rs` states the children, the wait
-//! and the form. The samples file then holds the two readings around the span's two lines.
-//! The program holds an answer to its form and to nothing more: a command that reaches an
-//! owner asks one volume for both readings, stamps both on one clock, and answers the one
-//! line of a reading that gave none where it cannot. An open with no answer stops the run
-//! ahead of the span, since a request that a slow command places later would be served
-//! inside it. A close with no answer is written as the one line
+//! own word, and ends at status 0; the program looks for that end for 20 seconds. `page.rs`
+//! states the children, the wait and the form. The samples file then holds the two readings
+//! around the span's two lines. An open with no answer stops the run ahead of the span,
+//! since a request that a slow command places later would be served inside it. A close with
+//! no answer is written as the one line
 //! `{"page":"close","state":"unanswered","failed":REASON}`, and the run goes on. `REASON` is
 //! one of four: `page_command took no ask`, `page_command passed its wait`,
 //! `page_command ended with another status than 0` and
 //! `page_command answered outside the form`.
 //!
+//! The program holds an answer to its form and to nothing more: of the duties below it can
+//! check the first alone. What a command owes:
+//!
+//! - ONE READING AT STATUS 0, INSIDE THE WAIT: it writes one reading of its edge in the form
+//!   and ends at status 0 inside 20 seconds. The wait bounds how long the program looks, and
+//!   not which ended command it takes: the answer of a command that ran longer is taken
+//!   where a look finds it ended.
+//! - NO WORK OF THE OPEN LEFT FOR THE SPAN: at the open it ends at status 0 only where the
+//!   work it sent has ended, was withdrawn with an answer to the withdrawal, or was never
+//!   sent. The driver starts the span as the open returns, so a request that is still under
+//!   way is served inside the span. A command that gave up on a request it sent and cannot
+//!   tell which of the three holds ends at another status, which stops the run; the one line
+//!   of a reading that gave none, at status 0, says that nothing is left under way.
+//! - ONE VOLUME AND ONE CLOCK: it asks one volume for both readings, stamps both on one
+//!   clock, the owner's, and answers the one line of a reading that gave none where it
+//!   cannot. The samples file holds its stamps as given.
+//! - NO OTHER WRITER: it leaves no process behind that holds its standard output. The
+//!   program reads that output to its end once, at the look that finds the command ended: a
+//!   writer the command left can write behind that look, unread, or ahead of it, among the
+//!   command's bytes.
+//! - ITS OWN PROCESSES: it ends each process it started. The program ends its two children
+//!   and knows no other, as the first limit below states.
+//! - NOTHING PROTECTED IN ITS LINES: its lines hold nothing that its operator protects, its
+//!   own path among them. The program writes them into the samples file as given.
+//!
 //! The exit status is 0 where the samples file closed, and under `load` also where the driver
-//! stopped at a read-back that was no hit; 1 for every other stop of the driver, among them an
-//! open of the saturation's span that got no answer, under `load` as well, whose sentence is
-//! `the run stopped ahead of saturation: ` and the reason, for a line
+//! stopped at a read-back that was no hit; 1 for every other stop of the driver, for a line
 //! that is not written whole and for a run's sentence that the error stream does not take
 //! where the status would be 0; and 2 for a fault of the words, of the core limit, of an input,
-//! of a child that was not made or of a start that was refused and not contained. A fault of
-//! the plan, of the tape, of the command or of the
-//! samples file is named by its setting and the system's word, and never by its path: a path is
-//! a value of the settings file, which holds the credential.
+//! of a child that was not made or of a start that was refused and not contained. Among the
+//! driver's stops at status 1 is an open of the saturation's span that got no answer, under
+//! `load` as well: its sentence is `the run stopped ahead of saturation: ` and the reason.
+//! Behind such an open the driver flushes the samples file, and a flush that fails is the
+//! run's stop in that one's place, with its own sentence, which names the file's fault.
+//!
+//! A fault of the plan, of the tape, of the command or of the samples file is named by its
+//! setting and never by its path: a path is a value of the settings file, which holds the
+//! credential. Behind the setting stands one of two kinds of word. The system's own word
+//! stands for a file that is not read or not created and for a child that is not made. A
+//! word of the program or of its readers stands for the rest: the refusal of a plan or of a
+//! tape by its reader, `no regular file with an execute bit` for a command of another kind
+//! or mode, and the four reasons of an ask. The claim holds for the sentences and the lines
+//! that the program itself forms, and `page.rs` states the two places that hold the
+//! command's path all the same: a command's own lines, and the command lines of the children.
 //!
 //! The program stops the client it started, in ordinary code and inside one guard. Behind the
 //! run it writes the run's lines and its sentence, then calls the runtime's stop and reads
@@ -65,11 +97,15 @@
 //! - THE COMMAND'S OWN PROCESSES: the program ends its two children and no other process. A
 //!   process that the command started is the command's to end: the program knows none, kills
 //!   none and waits for none, so one that outlives the command's own end can still reach the
-//!   owner inside the span. The program gives the command its two words and no way to an
-//!   owner's host: the run's order names a command that reaches it.
+//!   owner inside the span, and one that holds the command's standard output can write into
+//!   its answer. The program gives the command its two words and no way to an owner's host:
+//!   the run's order names a command that reaches it.
 //! - NO SIGNAL HANDLER: the program installs none, and the runtime installs none of its own. A
 //!   signal whose action ends the process ends it with no stop: the release does not run, the
-//!   port's stop is not proven and the host is left as a death by signal leaves it. A thread
+//!   port's stop is not proven and the host is left as a death by signal leaves it. No drop
+//!   of the children runs either: a shell that still waits ends at its input's end, and a
+//!   command that had begun runs on to its own end, so the launcher of a measured run ends
+//!   what such an end leaves. A thread
 //!   of the runtime that parks sets `SIGINT`, `SIGHUP` and `SIGQUIT` to ignore for the whole
 //!   process, and the program sets `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` to ignore for it ahead
 //!   of its sentence of a containment, and at no other place.
@@ -88,8 +124,9 @@
 //! - CHILDREN FIRST, AND NONE LEFT: the program makes its two children in [`started`], ahead
 //!   of its call of the client's start, and makes no process from that call on: an ask turns
 //!   a waiting shell into the command. Both children end as [`ran`] returns, at every end of
-//!   a run, and inside [`started`] where the start is refused or unwinds, so they end ahead
-//!   of the client's stop and of each park of the program.
+//!   a run that returns or unwinds, and inside [`started`] where the start is refused or
+//!   unwinds, so they end ahead of the client's stop and of each park of the program. A
+//!   signal that ends the process is no such end, as the second limit above states.
 //! - ACTIVATION FIRST: the driver is called, and with it the first key of the tape is offered,
 //!   only behind a read of the handle's counters in which a peer row shows an active session
 //!   and behind which the clock still reads less than `start_wait_us` past the wait's begin.
@@ -153,11 +190,13 @@ owner's composition as the run's order states it. One name may be absent, page_c
 absolute path of a command that the program runs as COMMAND open RUN ahead of the saturation
 span and as COMMAND close RUN behind it, RUN the plan's run. The command writes one reading of
 the volume's statistics page on its standard output, in the raw volume case's forms, and ends
-at status 0 inside 20 seconds; an open with no answer ends the run at status 1, ahead of the
-span. OWNER_INSTALL and OWNER_COMMIT are the two
-digests of the owner's patch set as the order states them, each 64 lowercase hexadecimal
-digits; without them the samples header states no pair for the owner. load is the same run
-and ends at status 0 also where the driver stops at a read-back that is no hit.";
+at status 0; the program looks for that end for 20 seconds. An open with no answer ends the
+run at status 1, ahead of the span. The text of program.rs, in the program's directory
+benches/end_to_end of the cache crate, lists what the command owes beside that. OWNER_INSTALL
+and OWNER_COMMIT are the two digests of the owner's patch set as the order states them, each
+64 lowercase hexadecimal digits; without them the samples header states no pair for the
+owner. load is the same run and ends at status 0 also where the driver stops at a read-back
+that is no hit.";
 
 /// A run's exit status with its sentence for the error stream.
 type Ended = (u8, Option<String>);

@@ -7,9 +7,15 @@
 //! pair whose other end this program reads without blocking, and its standard error
 //! `/dev/null`, since a shell that cannot run the command prints the command's path there.
 //! An ask writes one line into its edge's pipe and closes the pipe. The waiting shell then
-//! becomes the command, which finds its standard input at its end. The answer is what the
-//! command wrote on its standard output by its own end: it is taken where the command ended
-//! with status 0, inside the wait, and the bytes are one reading of that edge in the form.
+//! becomes the command, which finds its standard input at its end. The ask then looks at the
+//! child until a look finds the command ended or its wait passes. A look reads the command's
+//! status and then, without blocking, all that the socket holds, and the answer is what the
+//! socket gave up to the look that finds the end: it is taken where that status is 0 and the
+//! bytes are one reading of that edge in the form. The socket is read no more behind that
+//! look. So a process that the command left behind with its standard output can write into
+//! the socket behind the look, where nothing reads it, or ahead of it among the command's
+//! own bytes, which spoils the group or passes as a part of it: a command leaves no other
+//! writer of its standard output, and this module cannot tell one.
 //!
 //! The form is the raw volume case's own spelling, with no space, each line ended by a line
 //! feed, and the edge's own word in `page`. A reading that returned a page is three lines,
@@ -27,20 +33,34 @@
 //! - NO PROCESS BEHIND THE START: [`Children::start`] creates both children, and the program
 //!   calls it ahead of its client's start. An ask creates none: the shell that waited becomes
 //!   the command. So the program copies its address space at no time from that start on.
-//! - NO CHILD OUTLIVES ITS RUN: a child whose ask gave no answer is killed and reaped as the
-//!   ask returns. The drop of a child that was not asked closes its pipe, which ends a shell
-//!   that waits, kills the child where it still runs and reaps it, and the drop of
-//!   [`Children`] drops both. A process that the command itself started is the command's to
-//!   end: this program knows none, and one that outlives the command and holds the command's
-//!   standard output writes into a socket that nothing reads.
-//! - A BOUNDED ASK: an ask returns once the command has ended or the caller's clock reads the
-//!   wait or more behind the ask's line, whichever its look finds first. Between two looks
-//!   the thread parks for one millisecond, and a look reads the command's status and then,
-//!   without blocking, what the socket holds, more than 16 KiB of which is no answer.
+//! - NO CHILD OUTLIVES ITS RUN: this holds for a run that returns or unwinds. A child whose
+//!   ask gave no answer is killed, where a wait finds it running, and reaped as the ask
+//!   returns. The drop of a child that was not asked closes its pipe, which ends a shell
+//!   that waits, and kills and reaps the child where a wait finds it running; the drop of
+//!   [`Children`] drops both. A child that a wait reaped or found gone is sent no signal,
+//!   since the system may have given its number to another process. A signal whose action
+//!   ends the program runs no drop: a shell that still waits then reads the end of its
+//!   input, which closes with the program, and ends by itself, and a command that had begun
+//!   runs on to its own end. The launcher of a measured run ends what such an end leaves. A
+//!   process that the command itself started is the command's to end at every end: this
+//!   program knows none.
+//! - A BOUNDED ASK: an ask returns once a look finds the command ended, or once a look finds
+//!   it running and the caller's clock then reads the wait or more behind its first reading,
+//!   which stands behind the ask's line. The wait so bounds how long the program looks, and
+//!   not which ended command it takes: a look reads the status ahead of the clock, so the
+//!   answer of a command that ran longer than the wait is taken where a look finds it ended.
+//!   A child that the system no longer holds counts as ended, with a status that nothing
+//!   shows to be 0, as [`waited`] reads the wait's answer. Between two looks the thread parks
+//!   for one millisecond, and what a command that still runs wrote is no answer once it is
+//!   more than 16 KiB.
 //! - ONLY THE FORM: an ask hands over an answer as the lines [`formed`] took and no other, so
 //!   no line of a command reaches the samples file outside the form.
-//! - NO BYTE OF THE PATH: no sentence and no line of this module holds a byte of the
-//!   command's path, which is a value of the settings file.
+//! - NO BYTE OF THE PATH: no sentence and no line that this module itself forms holds a byte
+//!   of the command's path, which is a value of the settings file. Two places hold the path
+//!   all the same. The lines of an answer are handed over as the command gave them, so a
+//!   command that names its own path in a reason puts it into the samples file. And the path
+//!   is a word of each waiting shell's command line and of the command's own, which another
+//!   user of the host can read under `/proc`.
 
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::OwnedFd;
@@ -51,7 +71,8 @@ use std::time::Duration;
 
 use super::client::Bound;
 
-/// The longest an ask waits for its answer, in microseconds of the caller's clock.
+/// The wait of an ask, in microseconds of the caller's clock: how long an ask looks at a
+/// command that has not ended.
 pub(crate) const WAIT_US: u64 = 20_000_000;
 
 /// The most bytes an answer holds.
@@ -76,7 +97,8 @@ const COUNTS: &str = r##"","asked_us":#,"returned_us":#,"sequence":#,"read":{"op
 /// No answer: the ask's line was not written.
 const NO_ASK: &str = "page_command took no ask";
 
-/// No answer: the command had not ended as the clock read the wait behind the ask's line.
+/// No answer: a look found the command running as the clock read the wait or more behind
+/// its first reading.
 const PASSED: &str = "page_command passed its wait";
 
 /// No answer: the command ended with a status above 0 or by a signal, or the system holds no
@@ -231,8 +253,9 @@ impl Edge {
         })
     }
 
-    /// A BOUNDED ASK: writes the ask's line, closes the pipe and looks at the child until the
-    /// command has ended or `now_us` reads `wait_us` or more behind the line.
+    /// A BOUNDED ASK: writes the ask's line, closes the pipe and looks at the child until a
+    /// look finds the command ended, or finds it running with `now_us` at `wait_us` or more
+    /// behind its first reading.
     ///
     /// # Errors
     ///
@@ -292,8 +315,8 @@ pub(crate) struct Children {
 
 impl Children {
     /// NO PROCESS BEHIND THE START: starts the child of the open and the child of the close,
-    /// each waiting to become `command` with its edge's word and `run`. An ask waits `wait_us`
-    /// at the most.
+    /// each waiting to become `command` with its edge's word and `run`. An ask looks for
+    /// `wait_us` at a command that has not ended.
     ///
     /// # Errors
     ///
