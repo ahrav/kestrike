@@ -610,6 +610,18 @@ impl OwnerBudgets {
         &self.seat
     }
 
+    /// Whether the table's scan takes `name` for an entry of the table or for a file beside one, by the
+    /// table's rule of names ([`scanned`]). The scan unlinks an entry of the device lock directory under
+    /// such a name once it reads its owner as ended, whatever wrote the entry, so the lab provision's
+    /// admission refuses a configuration's files under such a name there.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "the lab provision's admission alone calls it")
+    )]
+    pub(crate) fn scans(name: &[u8]) -> bool {
+        scanned(name).is_some()
+    }
+
     /// Binds the calling thread to the entry's processor through `bind`.
     pub fn rebind(
         &self,
@@ -1239,6 +1251,20 @@ fn number(name: &[u8]) -> Option<u32> {
     super::canonical_number(name.strip_prefix(ENTRY_PREFIX.as_bytes())?)
 }
 
+/// The table's rule of names: the number of the entry that `name` spells, with `None` where `name` is the
+/// entry's own, [`ENTRY_PREFIX`] and a canonical decimal `u32`, and with the suffix where `name` is that of
+/// a file beside the entry, the entry's name with [`HELD_SUFFIX`] or [`CHECKS_SUFFIX`] behind it. `None` for
+/// every other name, under which the scan lists and unlinks nothing.
+fn scanned(name: &[u8]) -> Option<(u32, Option<&'static str>)> {
+    if let Some(at) = number(name) {
+        return Some((at, None));
+    }
+    [HELD_SUFFIX, CHECKS_SUFFIX].into_iter().find_map(|suffix| {
+        let entry = name.strip_suffix(suffix.as_bytes())?;
+        Some((number(entry)?, Some(suffix)))
+    })
+}
+
 type Stated = ((String, u64), Option<u32>);
 
 type Judged = (Stated, bool, Option<Vec<u32>>);
@@ -1369,10 +1395,10 @@ fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {
     let mut numbers = Vec::new();
     let mut beside = Vec::new();
     let listed = table.names_where(|name| {
-        numbers.extend(number(name));
-        for suffix in [HELD_SUFFIX, CHECKS_SUFFIX] {
-            let entry = name.strip_suffix(suffix.as_bytes());
-            beside.extend(entry.and_then(number).map(|at| (at, suffix)));
+        match scanned(name) {
+            Some((at, None)) => numbers.push(at),
+            Some((at, Some(suffix))) => beside.push((at, suffix)),
+            None => {}
         }
         false
     });

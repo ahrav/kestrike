@@ -380,8 +380,8 @@ pub struct KeyRing {
     principals: Box<[u32]>,
     /// An open-addressing table of [`table_len`] peer indices, placed by principal.
     index: Box<[u16]>,
-    /// One word per peer and a key table of [`table_len`] words, for checking a replacement without allocating; after a successful check, word `p` is peer `p`'s entry index.
-    scratch: Box<[u16]>,
+    /// One word per peer and a key table of [`table_len`] words, for checking a replacement without allocating; after a successful check, word `p` is peer `p`'s entry index. The words hold nothing between two calls of the ring, so [`replaceable`](Self::replaceable) works in them behind a shared borrow of the ring.
+    scratch: RefCell<Box<[u16]>>,
     keyed: Box<[PeerKey]>,
     epoch: u32,
     lanes: Lanes,
@@ -569,7 +569,7 @@ impl KeyRing {
         Ok(Self {
             principals: peers.into(),
             index,
-            scratch,
+            scratch: RefCell::new(scratch),
             keyed,
             epoch,
             lanes: Lanes::detect(),
@@ -1310,17 +1310,31 @@ impl KeyRing {
         Ok(())
     }
 
+    /// Whether [`replace`](Self::replace) would take `entries` at `epoch`, with no key and no epoch changed: `replace` makes this check first, so its refusals and their order are this function's. The check works in the ring's scratch words alone and allocates nothing.
+    ///
+    /// # Errors
+    ///
+    /// `SameEpoch` when `epoch` is the ring's, then the per-entry, `Missing` and `Shared` refusals of [`load`](Self::load).
+    pub(super) fn replaceable(&self, entries: &[KeyEntry<'_>], epoch: u32) -> Result<(), KeyError> {
+        if epoch == self.epoch {
+            return Err(KeyError::SameEpoch { epoch });
+        }
+        assign(
+            &self.principals,
+            &self.index,
+            entries,
+            &mut self.scratch.borrow_mut(),
+        )
+    }
+
     /// Replaces every key and moves to key `epoch` in place, keeping the ring's charged arrays; the configured principals stay.
     ///
     /// # Errors
     ///
-    /// `SameEpoch` when `epoch` is the ring's, then the per-entry, `Missing` and `Shared` refusals of [`load`](Self::load); a refusal leaves the ring unchanged, and success allocates nothing.
+    /// As [`replaceable`](Self::replaceable) refuses; a refusal leaves the ring unchanged, and success allocates nothing.
     pub(super) fn replace(&mut self, entries: &[KeyEntry<'_>], epoch: u32) -> Result<(), KeyError> {
-        if epoch == self.epoch {
-            return Err(KeyError::SameEpoch { epoch });
-        }
-        assign(&self.principals, &self.index, entries, &mut self.scratch)?;
-        for (slot, &at) in self.keyed.iter_mut().zip(self.scratch.iter()) {
+        self.replaceable(entries, epoch)?;
+        for (slot, &at) in self.keyed.iter_mut().zip(self.scratch.get_mut().iter()) {
             slot.rekey(keyed(entries[usize::from(at)].key));
         }
         self.epoch = epoch;

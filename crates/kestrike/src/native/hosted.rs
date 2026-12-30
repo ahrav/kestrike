@@ -505,8 +505,8 @@ pub use config::{
     Config, ConfigError, Controller, Dataplane, KeyFunction, PrincipalKey, Slot, Supervision,
 };
 pub use handle::{
-    Completion, Counters, Handle, Lent, Outcome, PeerRow, Refusal, Refused, Submitted, Taken,
-    Ticket,
+    Completion, Counters, Handle, Lent, Outcome, PeerRow, Refusal, Refused, Rekeyed, Submitted,
+    Taken, Ticket,
 };
 pub use runtime::{
     Failure, OUTSTANDING_PERIOD_US, PORT_READ_INTERVAL_US, Runtime, Stage, StageRefusal,
