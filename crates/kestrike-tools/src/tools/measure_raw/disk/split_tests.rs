@@ -46,3 +46,52 @@ fn a_composed_workload_is_refused_by_the_member_the_reader_does_not_know() {
     let refusal = Split::of(&kept("workload-ebs-full.json")).expect_err("a composed workload");
     assert_eq!(refusal, "composition: the key is unknown");
 }
+
+fn drawn(sizes: [u64; 2], gib: u64) -> Workload {
+    let [small, large] = sizes;
+    let text = format!(
+        "{{\"kind\": \"nvme\", \"inputs\": [], \"sizes\": {{\"object_bytes\": [{small}, {large}], \
+         \"metadata_bytes\": [48, 48], \"weights\": [1, 1], \"large_object_bytes\": {large}, \
+         \"volume_gib\": {gib}, \"population_objects\": 1000, \"keys\": \"uniform\"}}, \
+         \"rates\": {{\"concurrency\": 1, \"requests_per_second\": 1, \"miss_share\": 0.05, \
+         \"raw_flush\": false}}, \"durations\": {{\"steady_s\": 30, \"saturation_s\": 40, \
+         \"restart_span_s\": 1, \"refill_cap_s\": 60}}, \"seeds\": [6]}}"
+    );
+    Workload::read(text.as_bytes()).expect("the workload reads")
+}
+
+/// The job file's own rule takes a span that holds 1,024 of the largest size and 100 times the
+/// sizes that the span's end can force.
+#[test]
+fn a_region_of_drawn_sizes_is_the_least_span_that_the_job_file_s_own_rule_takes() {
+    const MIB: u64 = 1 << 20;
+    for (sizes, gib, refused) in [
+        ([MIB / 2, MIB], 1, None),
+        (
+            [MIB / 2, MIB + 4_096],
+            1,
+            Some("larger than 1/1024 of the span"),
+        ),
+        ([53_248, MIB], 2, None),
+        ([49_152, MIB], 2, Some("more than 1 in 100")),
+    ] {
+        let split = Split {
+            sha256: String::new(),
+            shares: sizes.map(|size| (size, 50)).to_vec(),
+            blocks: Vec::new(),
+            payloads: Vec::new(),
+        };
+        let held = fio::fit(&drawn(sizes, gib)).map_err(|refusal| refusal.to_string());
+        let region = split.region(true);
+        assert_eq!(
+            region <= gib << 30,
+            held.is_ok(),
+            "{sizes:?}: {region}, {held:?}"
+        );
+        match (held, refused) {
+            (Ok(()), None) => {}
+            (Err(why), Some(rule)) => assert!(why.contains(rule), "{sizes:?}: {why}"),
+            (held, _) => panic!("{sizes:?}: {held:?}"),
+        }
+    }
+}
