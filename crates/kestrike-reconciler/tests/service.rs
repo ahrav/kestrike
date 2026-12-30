@@ -596,6 +596,7 @@ fn a_child_whose_name_stands_elsewhere_on_the_command_line_runs_nothing() {
         "long_ticks::child",
         "unread_shards::child",
         "listed_disks::child",
+        "undecoded_lookups::child",
     ] {
         let lines: [&[&str]; 5] = [
             &["--exact", name, "--nocapture", "--test-threads", "1"],
@@ -7169,3 +7170,6 @@ mod listed_disks;
 
 #[path = "service/viewers.rs"]
 mod viewers;
+
+#[path = "service/undecoded_lookups.rs"]
+mod undecoded_lookups;
