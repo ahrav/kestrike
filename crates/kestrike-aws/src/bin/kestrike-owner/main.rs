@@ -65,7 +65,9 @@
 //! runs the bind command its words give it, asks the supervisor's unit to start behind a bind that ended at
 //! status 0, and ends at 0 once the supervisor's record shows its newest child serving, with no end and no
 //! custody line of it, and that child's process runs; it ends at status 1, behind one line that names the
-//! child, where that child has no end, keeps its custody and its process runs. `kill` sends `SIGKILL`
+//! child, where that child has no end, keeps its custody and its process runs, a process held to the
+//! process ID, the start tick and the command line of its `start` line: over a parked child whose `start`
+//! line holds no start tick it waits on. `kill` sends `SIGKILL`
 //! to the record's newest child alone, through a descriptor held to the identity the record states of it.
 //! `supervised-restart` starts nothing and prints, from the record, the times of the restart behind a
 //! kill; it ends at status 1 as `start` does, over a newest child that keeps its custody while its process

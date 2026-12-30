@@ -69,7 +69,8 @@
 //!   supervisor takes a status as written also where its
 //!   line's write failed and writes no line for that phase again, so the record can lack a child's change
 //!   of phase for good, and the words read the phase of the last line that was written. A child that
-//!   served before the word began and still runs is one that serves. A further limit: `start` and
+//!   served before the word began and still runs is one that serves, unless the record holds its custody
+//!   line. A further limit: `start` and
 //!   `supervised-restart` hold the record to no rule of its owner and its mode, which `kill` alone does,
 //!   so they read, and end at 0 over, a record that `kill` refuses; they act on nothing.
 //!   An owner that keeps its custody and parks prints a line under the kernel crate's custody tag
@@ -81,7 +82,10 @@
 //!   supervisor starts no child until that process has ended, so over a newest child with no end, with
 //!   its custody line and with a process that runs at the look, `start`, and `supervised-restart` where
 //!   no kill file names a child of the record, end short with status 1 behind the line that names the
-//!   child and its custody. Behind a kill `supervised-restart` ends so, behind the same line, where the
+//!   child and its custody. That end needs a process that the words can hold to the process ID, the start
+//!   tick and the command line of the child's `start` line: a parked child whose `start` line holds no
+//!   start tick is never read as one that runs, and the words wait on over it. Behind a kill
+//!   `supervised-restart` ends so, behind the same line, where the
 //!   record shows the noted child's end by signal 9 and, behind it, no child of the note's volume that
 //!   reached `Serving`: no later child could serve. A successor that served is the restart's, whether or
 //!   not it or a later child parked since (TIMES-OF-THE-RECORD). One function holds the reading for both
@@ -296,13 +300,15 @@ line says: status prints it as KeepsCustody, and the supervisor starts no child 
 ended. Over a newest child with no end, with its custody line and with a process that runs at the \
 look, start, and supervised-restart where no kill file names a child of the record, end at status 1 \
 behind the line `incarnation N of volume V keeps its custody and serves nothing: the supervisor starts \
-no child until that process is ended`; they wait on only where that child's process does not run at \
-the look and the record does not show its end yet. Behind a kill supervised-restart ends so, behind \
+no child until that process is ended`; they wait on where the record does not show that child's end \
+yet and its process is not read as one that runs at the look. Behind a kill supervised-restart ends \
+at status 1 behind \
 the same line, where the record shows the killed child's end by signal 9 and no child of the note's \
 volume behind it that reached the phase Serving: the supervisor starts no child behind a parked one, \
 so no later child could serve. That newest child is the record's, whatever volume its start line \
-names, and the line states its volume. A child whose start line holds no start tick is never read as \
-one that runs, so over such a child the words wait on and print no such line.
+names, and the line states its volume. The words read a process as the child's by the process ID, \
+the start tick and the command line of its start line, so a parked child whose start line holds no \
+start tick is never read as one that runs: the words wait on over it and print no such line.
 Every time is a reading of this host's boot clock in microseconds, and the times of a restart's line \
 compare within one boot: a boot between the kill and the report voids the line. start and \
 supervised-restart wait \
