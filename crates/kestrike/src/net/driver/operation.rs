@@ -783,7 +783,7 @@ impl Operation {
         replied
     }
 
-    /// Moves the engine's request forward and returns the ending its outcome gives, once it has one. A get copies each received fragment to its offset in the buffer, and one the engine completed whose fragments came under a manifest that names allocation zero ends `Failed` with the integrity status; a put declares its lengths once the owner's authority arrived and then copies its fragments, in order, into the source slots the engine has free; a sent invalidate has nothing to move.
+    /// Moves the engine's request forward and returns the ending its outcome gives, once it has one. A put declares its lengths once the owner's authority arrived and then copies its fragments, in order, into the source slots the engine has free; a sent invalidate has nothing to move.
     fn progress<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>) -> Option<Ending> {
         let buffer = self.buffer.as_deref_mut()?;
         #[cfg(test)]
@@ -791,7 +791,7 @@ impl Operation {
         match &mut self.engine {
             Engine::Idle => None,
             Engine::Get { id, manifest, .. } => {
-                // One copy a fragment. Each lease drops before the next is taken and before the caller reads the engine's deadline, which returns its box and raises the request's grant.
+                // Each lease drops before the next is taken and before the caller reads the engine's deadline, which returns its box and raises the request's grant.
                 while let Some(lease) = client.take(*id) {
                     *manifest = Some(lease.manifest());
                     #[cfg(test)]
@@ -802,18 +802,18 @@ impl Operation {
                     {
                         manifest.allocation = 0;
                     }
-                    let at = lease.offset() as usize;
                     #[cfg(test)]
                     if planted(Plant::LastFragmentDropped)
                         && lease.index() + 1 == lease.manifest().count()
                     {
+                        let at = lease.offset() as usize;
                         buffer[at..at + lease.bytes().len()].fill(0);
                         continue;
                     }
-                    // The engine refuses a manifest above the get's caps, and a get's buffer holds both caps, so every fragment lies inside it.
-                    if !lease.copied() {
-                        buffer[at..at + lease.bytes().len()].copy_from_slice(lease.bytes());
-                    }
+                    assert!(
+                        lease.copied(),
+                        "a fragment of a pending get is in its buffer"
+                    );
                 }
                 let decided = client.terminal(*id)?;
                 let (outcome, status) = match decided.outcome {
