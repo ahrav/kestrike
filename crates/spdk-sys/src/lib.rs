@@ -385,6 +385,10 @@ unsafe extern "C" {
     /// The caller must meet the requirements `spdk/nvme.h` states for `spdk_nvme_ctrlr_get_max_sges`.
     pub fn spdk_nvme_ctrlr_get_max_sges(ctrlr: *const spdk_nvme_ctrlr) -> u16;
 
+    pub fn rte_thread_register() -> c_int;
+
+    pub fn rte_thread_unregister();
+
     pub fn spdk_sys_page_hold_set(
         hold: Option<unsafe extern "C" fn(addr: *mut c_void, len: usize) -> c_int>,
         release: Option<unsafe extern "C" fn(addr: *mut c_void, len: usize)>,

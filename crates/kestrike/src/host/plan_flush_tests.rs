@@ -1970,8 +1970,10 @@ fn full_key(number: u64) -> [u8; 32] {
 #[test]
 fn an_ebs_journal_gathers_beside_full_volume_puts_and_seals_early_only_for_a_put_that_waits_for_its_run()
  {
-    let (each, _) = puts_on_a_full_volume(1, 0, None);
-    let (gathered, _) = puts_on_a_full_volume(2_000_000, 0, None);
+    let _memory = super::holding_mib(520);
+    let [each, gathered] = super::on_threads([1, 2_000_000], |flush_ns| {
+        puts_on_a_full_volume(flush_ns, 0, None).0
+    });
     assert_eq!((each.failed, gathered.failed), (0, 0), "{gathered:?}");
     assert!(
         gathered.blocks * 10 <= each.blocks * 6,
@@ -2005,7 +2007,7 @@ fn a_power_cut_during_an_early_seal_loses_no_put_older_than_the_interval_and_two
     let plan = planned(&config).expect("the configuration plans");
     let (whole, _) = puts_on_a_full_volume(2_000_000, STORE_US, None);
     assert!(whole.early >= 3, "premise: {whole:?}");
-    for ordinal in [1, whole.early.div_ceil(2), whole.early] {
+    super::on_threads([1, whole.early.div_ceil(2), whole.early], |ordinal| {
         let (_, lost) = puts_on_a_full_volume(2_000_000, STORE_US, Some(ordinal));
         let lost = lost.expect("premise: the tenure seals that many blocks early");
         let last = lost.published.len().saturating_sub(400);
@@ -2049,13 +2051,15 @@ fn a_power_cut_during_an_early_seal_loses_no_put_older_than_the_interval_and_two
              {} younger ones are",
             missing(true)
         );
-    }
+    });
 }
 
 #[test]
 fn large_puts_that_stand_behind_a_store_step_of_20_milliseconds_leave_the_journal_gathering() {
-    let (each, _) = puts_on_a_full_volume(1, 10_000, None);
-    let (gathered, _) = puts_on_a_full_volume(2_000_000, 10_000, None);
+    let _memory = super::holding_mib(520);
+    let [each, gathered] = super::on_threads([1, 2_000_000], |flush_ns| {
+        puts_on_a_full_volume(flush_ns, 10_000, None).0
+    });
     assert!(gathered.waited >= 30, "premise: {gathered:?}");
     assert!(
         gathered.blocks * 10 <= each.blocks * 6,

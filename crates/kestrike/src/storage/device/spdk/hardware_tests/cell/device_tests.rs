@@ -6698,7 +6698,8 @@ fn finish_ends_the_environment_ahead_of_the_arena_s_release_and_names_each_end_t
 fn the_cell_opens_each_source_module_and_each_item_a_sibling_owner_reads() {
     let modules = include_str!("mod.rs");
     let mut sources = 0;
-    for line in modules.lines().filter(|line| line.contains("mod ")) {
+    let lines = modules.lines().map(str::trim_start);
+    for line in lines.filter(|line| line.contains("mod ")) {
         let name = line.rsplit(' ').next().unwrap().trim_end_matches(';');
         if name == "measure_tests" {
             assert_eq!(line, "pub(super) mod measure_tests;", "{line}");

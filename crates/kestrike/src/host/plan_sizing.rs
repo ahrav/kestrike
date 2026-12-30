@@ -122,6 +122,7 @@ fn configured(
         engine_bytes,
         volume_iops: None,
         volume_bytes_per_sec: None,
+        owners: crate::host::config::OWNERS,
         attachment,
     })
 }
@@ -154,6 +155,11 @@ pub(crate) fn rated(
         ..config
     };
     plan(&config, CpuSet::empty(), Some(mapped))
+}
+
+#[cfg(any(test, feature = "measure"))]
+pub(crate) fn share(plan: &Plan) -> crate::storage::HostShare {
+    plan.configured.volume.recovery.io
 }
 
 #[cfg(test)]

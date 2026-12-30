@@ -13,7 +13,10 @@ use super::datagram::PeerId;
 use super::frame::DATA_DIGEST_LEN;
 use super::geometry::FRAGMENT_LEN;
 use super::hit_walk::{Made, Named};
-use crate::storage::{ChunkFold, Crc32c, HitNote, HitResult, ReadOp, RunningCrc, ZeroRuns};
+use crate::storage::{
+    ChunkFold, Crc32c, EngineBudget, EngineBudgetExceeded, HitNote, HitResult, ReadOp, RunningCrc,
+    ZeroRuns,
+};
 
 const FRAGMENT: u64 = FRAGMENT_LEN as u64;
 
@@ -34,7 +37,18 @@ struct Walk {
     whole: u64,
 }
 
+const BEHIND: usize = 8;
+
+struct Behind {
+    op: ReadOp,
+    range: Range<u64>,
+    session: Option<Session>,
+    whole: u64,
+    result: HitResult,
+}
+
 pub(super) struct Walks {
+    behind: Vec<Behind>,
     crc: Crc32c,
     runs: ZeroRuns,
     walks: Box<[Walk]>,
@@ -77,6 +91,7 @@ impl Walks {
         };
         let slots = read_ops as usize;
         Self {
+            behind: Vec::new(),
             crc,
             runs: ZeroRuns::new(),
             walks: vec![idle; slots].into_boxed_slice(),
@@ -144,6 +159,7 @@ impl Walks {
             fragments,
             tagged,
             summed,
+            behind: _,
         } = self;
         *summed = summed.saturating_add(bytes.len() as u64);
         let slot = op.slot as usize;
@@ -233,7 +249,7 @@ impl Walks {
         let count = made.count();
         *walk = Walk {
             generation: op.generation,
-            live: count > 0 && count <= self.fragments,
+            live: count == fragments_of(range) && count <= self.fragments,
             start: range.start,
             next: range.end,
             chunk: range.end,
@@ -255,12 +271,42 @@ impl Walks {
         }
     }
 
+    fn holds_other(&self, op: ReadOp, start: u64) -> bool {
+        let walk = self.walks.get(op.slot as usize);
+        walk.is_some_and(|walk| {
+            walk.live && walk.generation == op.generation && walk.start != start
+        })
+    }
+
+    pub(super) const fn behind_charge() -> usize {
+        BEHIND * size_of::<Behind>()
+    }
+
+    pub(super) fn hold_behind(
+        &mut self,
+        budget: &mut EngineBudget,
+    ) -> Result<(), EngineBudgetExceeded> {
+        budget.charge(Self::behind_charge())?;
+        self.behind = Vec::with_capacity(BEHIND);
+        Ok(())
+    }
+
+    pub(super) fn forget_behind(&mut self) {
+        self.behind.clear();
+    }
+
     pub(super) fn take(
         &mut self,
         op: ReadOp,
         range: &Range<u64>,
         session: Option<Session>,
     ) -> Taken<'_> {
+        let next = |held: &Behind| held.op == op && held.range.start == range.start;
+        if let Some(at) = self.behind.iter().position(next) {
+            let held = self.behind.swap_remove(at);
+            let made = Made(&held.result);
+            self.install(op, &held.range, held.session, made, held.whole);
+        }
         let Self {
             crc,
             runs,
@@ -290,13 +336,12 @@ impl Walks {
         if !entered {
             return none;
         }
-        let first = range.start / FRAGMENT;
         let count = if range.end == walk.next {
-            (range.end - 1) / FRAGMENT - first + 1
+            fragments_of(range)
         } else {
-            range.end / FRAGMENT - first
+            (range.end / FRAGMENT - range.start / FRAGMENT) as usize
         };
-        let count = (count as usize).min(*fragments);
+        let count = count.min(*fragments);
         let keyed = session.is_some() && walk.session == session;
         let within = if count < u64::BITS as usize {
             (1 << count) - 1
@@ -309,6 +354,11 @@ impl Walks {
             whole: if keyed { walk.whole & within } else { 0 },
         }
     }
+}
+
+/// The fragments that hold a byte of `range`.
+fn fragments_of(range: &Range<u64>) -> usize {
+    (range.end.div_ceil(FRAGMENT) - range.start / FRAGMENT) as usize
 }
 
 fn enter(
@@ -385,10 +435,33 @@ impl<S: Fn(ReadOp) -> Option<Session>> ChunkFold for Lent<'_, S> {
         Some(named.note())
     }
 
-    fn handed(&mut self, op: ReadOp, range: Range<u64>, note: &HitNote, result: &HitResult) {
+    fn handed(
+        &mut self,
+        op: ReadOp,
+        range: Range<u64>,
+        note: &HitNote,
+        result: &HitResult,
+        rest: Option<&HitResult>,
+    ) {
+        let joined = rest.map(|rest| Made(result).joined(Made(rest)));
+        let result = joined.as_ref().unwrap_or(result);
         let (named, made) = (Named::of(note), Made(result));
         let current = named.epoch == self.ring.epoch() && made.epoch() == named.epoch;
         let whole = if current { made.whole() } else { 0 };
-        self.walks.install(op, &range, named.session, made, whole);
+        if self.walks.holds_other(op, range.start) {
+            self.walks.behind.push(Behind {
+                op,
+                range,
+                session: named.session,
+                whole,
+                result: *result,
+            });
+        } else {
+            self.walks.install(op, &range, named.session, made, whole);
+        }
+    }
+
+    fn holds_another(&self) -> bool {
+        self.walks.behind.len() < self.walks.behind.capacity()
     }
 }
