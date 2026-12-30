@@ -485,16 +485,13 @@ where
         running[at].store(true, Ordering::Release);
         let ending = contain(|| body(owner, start));
         running[at].store(false, Ordering::Release);
-        let ending = match ending {
+        let (ending, line) = match ending {
             Ok(ending) => {
-                if ending.held {
-                    said(stays(at, ranges.len(), ground));
-                }
-                ending
+                let line = ending.held.then(|| stays(at, ranges.len(), ground));
+                (ending, line)
             }
             Err(_) => {
-                said(unwound(at, ranges.len(), ground));
-                Ending {
+                let ending = Ending {
                     label: Some(Ended::Rerun),
                     planned: false,
                     unpublished: None,
@@ -503,11 +500,16 @@ where
                     held: true,
                     lost: !owner.port_stopped(at),
                     done: false,
-                }
+                };
+                (ending, Some(unwound(at, ranges.len(), ground)))
             }
         };
+        // The loss stands ahead of its line, so an owner that ends behind the line names the port.
         if ending.lost {
             let _ = lost.set(at);
+        }
+        if let Some(line) = line {
+            said(line);
         }
         if let Some(by) = lost.get().filter(|by| **by != at) {
             said(unstarted(at, *by));

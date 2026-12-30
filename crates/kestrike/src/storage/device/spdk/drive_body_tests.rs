@@ -2027,10 +2027,9 @@ fn a_contained_panic_of_an_owner_whose_port_is_not_known_stopped_reads_a_lost_po
 
     let (drive, _registration) = leased_drive("several-unwinds-bare");
     let quiet = Quiet::new(true, false).unwinding().bare();
-    let mut behind = 0;
     let ran = looped(drive, &quiet, |stop| {
-        behind += u32::from(quiet.places[1].load(Ordering::Acquire) == 2);
-        stop.store(behind > 200, Ordering::Release);
+        let unwound = !quiet.said.lock().unwrap().is_empty();
+        stop.store(unwound, Ordering::Release);
     });
     assert_eq!(ran.held, [1]);
     assert_eq!(
