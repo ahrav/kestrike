@@ -1666,7 +1666,7 @@ fn an_install_refuses_a_namespace_that_changed_behind_the_attach_or_under_its_ow
             SpdkAttachError::Identity(IdentityPart::Pci { read: None }),
         ),
         (
-            "0000:b8:1e.0",
+            "0000:b8:1f.1",
             |script| script.pci = Some((0x1d0f, 0x0065)),
             false,
             SpdkAttachError::Identity(IdentityPart::Pci {
