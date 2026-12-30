@@ -2084,7 +2084,7 @@ impl<'m> PutCore<'m> {
         }
         let waits = (self.pending, self.stalled, self.parked_count);
         let lines = (self.journal_waiters, self.report.record_waiters);
-        let due = (self.deadlines.len, self.ahead_deadlines.len);
+        let due = (self.deadlines.len(), self.ahead_deadlines.len());
         let left = (self.ended_unwritten, volume.rests_of_uploads());
         let found = (
             waits,
