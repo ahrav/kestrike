@@ -1710,8 +1710,9 @@ pub(super) struct Pass {
     pub(super) retired: BTreeSet<VolumeId>,
 }
 
-/// The host of `held`'s one attach event, where `reconcile::unused` admits the record under that host. A debt
-/// of the volume charges that host (ATTACH-DEBT in `zone_loop::plan`).
+/// The host of `held`'s one attach event, where `reconcile::unused` admits the record under that host. A
+/// survey or the restart read that takes this host sets the volume's debt on it (ATTACH-DEBT in
+/// `zone_loop::plan`); until then a debt of the loop's own attach record write can stand on another host.
 pub(super) fn debtor(held: &VolumeRecord) -> Option<Host> {
     let host = held.events.first()?.host;
     unused(held, host).then_some(host)
