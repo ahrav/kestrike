@@ -1623,7 +1623,11 @@ fn the_second_answer_for_an_id_reads_the_selection_that_the_first_kept() {
 /// ceiling of four such modules, the root and the index entry of a fifth, whose scope is
 /// refused with the module's file; a sixth is refused at its index entry with the root. A
 /// scope the reader keeps answers again and is charged once. The same module path read for
-/// another build is a scope of its own. One byte less than four modules refuses the fourth,
+/// another build, or by the walk over the package's roots, is a scope of its own, and that
+/// walk's index of a name is charged apart from the index of the walk from one root: in the
+/// full reader it is refused at its index with the root, and in a reader that holds one
+/// module and that index it is refused at its scope with the module's file, one byte below
+/// the ceiling that holds both. One byte less than four modules refuses the fourth,
 /// and a ceiling below the root's own charge refuses the first lookup with the root. The
 /// index is charged for an inline module that the gate then leaves out: its copy alone
 /// takes a reader past a ceiling that holds the root and the scope of the module the build
@@ -1691,7 +1695,18 @@ fn one_reader_s_retained_source_is_bound_over_its_walks_and_names_the_scope_past
     past(text.unwrap_err(), "k/src/lib.rs", ceiling);
     let other = reader.declares_test_in(&id(0), k, Start::Library, "other", &mut constant_gate);
     past(other.unwrap_err(), "k/src/leaf.rs", ceiling);
+    let roots = reader.declares_test(&id(0), k);
+    past(roots.unwrap_err(), "k/src/lib.rs", ceiling);
     assert!(placed(&mut reader, 3).unwrap());
+
+    let both = rooted + 2 * scope;
+    let mut reader = Reader::with_ceiling(&top.0, both - 1);
+    assert!(placed(&mut reader, 0).unwrap());
+    let roots = reader.declares_test(&id(0), k);
+    past(roots.unwrap_err(), "k/src/leaf.rs", both - 1);
+    let mut reader = Reader::with_ceiling(&top.0, both);
+    assert!(placed(&mut reader, 0).unwrap());
+    assert!(reader.declares_test(&id(0), k).unwrap());
 
     let fourth = rooted + 4 * scope - 1;
     let mut reader = Reader::with_ceiling(&top.0, fourth);
