@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 60 |
+| Revision | 61 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a cap below the zone's shard count, configured or left there by a shard that an edit added behind the unit's start; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -276,6 +276,15 @@
   until the loop reads it lost, as the incumbent that list names (`Zone::incumbent`, same file): count no other
   host for it, and prove it as that list proves an incumbent that the shard record names standby. A shard with no
   such candidate stays without a standby after the raise, under its own blocker.
+  No fence is in flight: the restart of this step starts each one again, 620 s from the new run's first survey at
+  the default configuration, and the lost owner's shards stay down for that time. Read `part.owners_ended` in a
+  `status.json` whose `part.flags.store` reads `true`, and wait where it is above 0;
+  [what a restart costs](RB-control-plane.md#what-the-code-does) states what such a count asks on a tree whose
+  reconciler takes no step of a fence.
+  Read it again at each new document. A fence that does not end is the page of its own alarm, `fence-overdue`
+  ([RB-retirement](RB-retirement.md)), and this step waits for it. Read the count once more directly ahead of the restart: where it
+  stands above 0 there, make no restart, restore the previous file under the locks as the Rollback does beside a
+  standing hold, release what this step took, and return to this line.
   No deploy work is in flight in the zone. `status.json` prints `gate` as null while the loop holds no deploy
   phase, which this service never opens, and otherwise as `gate.state` and `gate.reason` under their variant names
   ([the reconciler guide](../../agents/reconciler.md#status-output)). The check passes on `gate` null; on
