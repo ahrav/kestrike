@@ -872,7 +872,7 @@ commit_check() {
 
 # The words of pkg-config's answer to a query over the selected install's metadata alone, one a line. The word
 # `answer` of the tool `native-install` starts pkg-config and holds the answer to the table of
-# crates/spdk-sys/native/answer.rs, by which the crate's build takes the same words; it prints one line that
+# crates/kestrike-tools/src/tools/native_install/reader.rs, by which the crate's build takes the same words; it prints one line that
 # names the query and exits 1 for a query outside that file's lists, for one that fails and for an answer
 # outside the table.
 native_pc() {
@@ -987,8 +987,13 @@ step() {
 # NATIVE_LINEAGE: the record's sha256 when it carries the controlled build's
 # lineage, `unrecorded` otherwise. native_identity appends NATIVE_LINEAGE to PINS.
 native_identity() {
-  local includedir=$INCLUDEDIR libdir flags cflags libs roots line normalized sanitizer record records=() output compilers archives
+  local includedir=$INCLUDEDIR libdir flags cflags libs roots line normalized sanitizer stored records=() output compilers archives
   local configure_sha configure_keys measured lineage installs targets=() forms i status=0 found=0 linked nuls rows
+  local returned=0
+  # `line` below joins the install's flags by the first byte of IFS. Under a value a start-up file left, as a
+  # comma, the lane would compare a line of another form than the crate's build writes and select a record of
+  # that form, which the build matches with no install. The function joins under a value of its own.
+  local IFS=$' \t\n'
   libdir=$(native_pc --variable=libdir libdpdk 2>"$EVIDENCE/pkg-config.txt") \
     || fail "DPDK pkg-config: $(cat "$EVIDENCE/pkg-config.txt")"
   flags=$(native_pc --cflags libdpdk spdk_nvme spdk_env_dpdk 2>"$EVIDENCE/pkg-config.txt") \
@@ -1010,9 +1015,20 @@ native_identity() {
   # the install's include root normalized as that module normalizes it.
   line="Target: $(uname -m)-unknown-linux-gnu.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cflags[*]} -Inative"
   installs=(crates/spdk-sys/src/generated/installs/*)
-  for record in "${installs[@]}"; do
-    targets+=("$(grep -a -m1 '^Target: ' "$record" || true)")
-  done
+  # The target line of each record, one a line and empty for a record that holds none, as the word `target-line`
+  # of the tool `native-install` reads it from the record's stored bytes. The crate's build refuses every record
+  # for one whose target line is other than words of the answers' bytes parted by single spaces
+  # (crates/spdk-sys/native/select.rs, spaced), and the word refuses such a record by its path, so the lane ends
+  # here where a build would end for that line. The word judges a target line that is present: for a record
+  # that holds none it gives an empty line, which the lane reads as the record of another install, where the
+  # build refuses the record. It reads a record as the word `named-output` does, a regular file of at most 1 MiB
+  # that is no link, so the lane ends here at a linked record, which the build follows. Of a record it reads, the
+  # word judges the encoding and the target line and no other line: the build also refuses every record for one
+  # that holds no `Header digest: ` line, an `Output: ` value of another form or a lineage outside its form, and
+  # for such a record the lane ends at its build step, behind this function.
+  stored=$(bash scripts/tool.sh native-install target-line "${installs[@]}" 2>"$EVIDENCE/pkg-config.txt") \
+    || fail "an install record's target line: $(cat "$EVIDENCE/pkg-config.txt")"
+  mapfile -t targets <<<"$stored"
   normalized=$(crates/spdk-sys/native/install.sh normalize "$line" "${targets[@]}") \
     || fail "normalizing the install records' target lines failed"
   mapfile -t forms <<<"$normalized"
@@ -1022,7 +1038,28 @@ native_identity() {
   [ "${#records[@]}" -eq 1 ] || fail "${#records[@]} install records name \`$line\`"
   nuls=$(LC_ALL=C tr -cd '\0' < "${records[0]}" | wc -c) || fail "reading ${records[0]} failed"
   [ "$nuls" -eq 0 ] || fail "${records[0]} holds a NUL byte; an install record is text"
+  # The crate's build and the word `target-line` take a record's `Target: `, `Header digest: ` and `Output: `
+  # fields from lines that a line feed ends. The qualified envelope's reader
+  # (crates/kestrike-tools/src/qualified_envelope/records.rs) reads a carriage return as a line's end as well, so
+  # one of those fields behind a carriage return that no line feed follows is a field to that reader alone, and
+  # its value would stand in qualified.json where the build compares the record's own line.
+  grep -qaE $'\r(Target|Header digest|Output): ' "${records[0]}" || returned=$?
+  case $returned in
+    0) fail "${records[0]} holds a Target, Header digest or Output field behind a carriage return that ends no line; the crate's build reads no field there" ;;
+    1) ;;
+    *) fail "reading ${records[0]} failed" ;;
+  esac
+  # The output's name without the carriage return that ends its line in a record whose lines a carriage return
+  # and a line feed end: the crate's build and the word `target-line` above read such a record, so the name is
+  # the one the build takes. A carriage return at the end of a record that ends short of a line feed is dropped
+  # as well, where the build refuses the record.
   output=$(sed -n 's/^Output: //p' "${records[0]}")
+  output=${output%$'\r'}
+  # The name is held to the form in which the crate's build takes it, 16 lowercase hexadecimal digits
+  # (crates/spdk-sys/native/select.rs, recorded). An empty name, as a line `Output: ` that a carriage return and
+  # a line feed end gives, would name the outputs directory itself, which stands.
+  [[ $output =~ ^[0123456789abcdef]{16}$ ]] \
+    || fail "${records[0]} names the output \`$output\`, which is no 16 lowercase hexadecimal digits"
   [ -d "crates/spdk-sys/src/generated/outputs/$output" ] \
     || fail "${records[0]} names the output $output, which crates/spdk-sys/src/generated/outputs lacks"
   measured=$(crates/spdk-sys/native/install.sh measure "$libdir" "$includedir" "$EVIDENCE" 2> "$EVIDENCE/measure.txt") \

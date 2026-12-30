@@ -45,7 +45,7 @@ use super::ownership::{OwnershipBody, Shard, Tenure, Validity};
 use super::packet::{PacketLease, PacketPool};
 use super::requests::{RequestId, RequestTable};
 use super::serve::header;
-use super::session::{Admitted, Bootstrap, Caps, Role, Sessions};
+use super::session::{Admitted, Bootstrap, Caps, RekeyError, Role, Sessions, quiescent};
 use super::upload::{
     PrepareRefused, SourceSlot, SupplyRefused, UploadConfig, UploadCore, UploadOutcome,
 };
@@ -184,7 +184,7 @@ impl<D> std::fmt::Debug for ClientRefusal<D> {
 /// Where the client's session stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionState {
-    /// No session was asked for.
+    /// No session was asked for, or a rekey ended every session and handshake and none was asked for since.
     Idle,
     /// A handshake is under way; an active session, if any, still serves GETs while the shard route admits it.
     Opening,
@@ -546,6 +546,45 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.state = SessionState::Failed;
         // A refusal here is a retired peer or a spent bootstrap sequence, for which no reply is accepted either. At the table's last bootstrap sequence the draw itself retires the peer, which ends the active session too, as the next opening's own draw would.
         let _unsent = self.sessions.hello(OWNER);
+    }
+
+    /// What [`rekey`](Self::rekey) would answer for `entries` at `key_epoch`, with nothing changed: it reads the census of this client's own request table and asks the key ring whether it would take the entries. A caller that rekeys several clients asks each of them here first, and a `rekey` that follows with no other call on this client between the two does not refuse.
+    ///
+    /// # Errors
+    ///
+    /// As [`rekey`](Self::rekey) refuses: `Busy` with the census while a request is active or draining, else `Keys` as the ring refuses the entries, a replacement at the ring's own key epoch among them.
+    pub fn can_rekey(&self, entries: &[KeyEntry<'_>], key_epoch: u32) -> Result<(), RekeyError> {
+        quiescent(self.requests.table().census())?;
+        (self.ring.replaceable(entries, key_epoch)).map_err(RekeyError::Keys)
+    }
+
+    /// Re-keys this quiescent client in place, over [`Sessions::rekey`]: the ring holds `entries` at `key_epoch`, every session and pending handshake has ended, and the client's next HELLO bears the boot nonce `nonce`, which its caller holds to no zero. The active session ends as a replaced one does, with the reports it still owed of its retired requests. The bootstrap frame that waited to leave belonged to an ended handshake and is discarded, with the retry time of a send that the transport refused, and the state reads [`SessionState::Idle`], as on a client that asked for no session. So no frame leaves under the earlier key epoch behind the call, a frame that arrives under it is dropped at the ring's epoch check, and the next session is the one a later [`session`](Self::session) opens. The count of activating READYs, the request fields and every charged array stay.
+    ///
+    /// # Errors
+    ///
+    /// `Busy` with the census while a request is active or draining, else `Keys` as the ring refuses the entries; either leaves the client as it was.
+    pub fn rekey(
+        &mut self,
+        entries: &[KeyEntry<'_>],
+        key_epoch: u32,
+        nonce: [u8; 16],
+    ) -> Result<(), RekeyError> {
+        let census = self.requests.table().census();
+        let ended = self.sessions.active(OWNER);
+        (self.sessions).rekey(&mut self.ring, entries, key_epoch, nonce, census)?;
+        if let Some(session) = ended {
+            end_requests(
+                &mut self.fetch,
+                &mut self.upload,
+                &mut self.requests,
+                session.epoch,
+            );
+        }
+        self.bootstrap = None;
+        // A send the transport refused bore a frame of a session or a handshake that ended here, so its retry names a time for nothing.
+        self.refused_retry_us = None;
+        self.state = SessionState::Idle;
+        Ok(())
     }
 
     /// Transmission requires an active session, its nonces, and a shard. The WHO HOLDS frame names the shard and session tenure, carries the session's nonces and epoch, and uses sequence 0 to preserve the session's send sequence. `who_holds` returns `true` exactly when the transport takes the frame.
