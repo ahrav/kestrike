@@ -4984,7 +4984,7 @@ fn a_piece_that_holds_decides_a_load_whichever_of_its_pieces_lands_first() {
                 assert_eq!(
                     (
                         recovery.phase(RecoveryPhase::Adoption).operations,
-                        warm.converting
+                        warm.converting as usize
                     ),
                     (adopted, out),
                     "{name}: the terminals adopted, of three pieces, and the pieces not folded at the end"

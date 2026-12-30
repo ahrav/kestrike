@@ -1020,7 +1020,7 @@
       "model": "tla/Recovery.tla", "kind": "action", "name": "Reuse",
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Reuse => \"reuse\","},
-        {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "fn hold(&mut self)", "digest": "480253c687bc074c2909d6f1b9c40e9da0db6a84061fdef579a1179ae77405dd"},
+        {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "fn hold(&mut self)", "digest": "1eb057180ea4a8a257beb757706caf7cfcd7f66510e875922e6f607d5e4b3207"},
         {"path": "crates/kestrike/src/storage/reserve.rs", "quote": "fn claim(", "digest": "25de002d309396accd79ac811c0a99aa0807bc174f942628c4b300639056e1df"}
       ],
       "note": "`hold` rebuilds the allocator with the restored extents held and, beside them, the runs of the omitted entries' units that no restored extent covers, which the storage keeps until the tenure's first committed or confirmed Publish; it holds the tail units of the restored members too, and marks each tail unit of a member that the load read and did not install, which stays taken until that Publish; every other unit is free, and a later fill's `claim` reserves an extent once `Word::fill_refusal` admits it, behind the suffix log's open or, behind a failed or lost data unit, behind that Publish. A `claim` of a pool that keeps the extent of a failed write beside its hold set is refused, which takes steps of the model's `Reuse` away and adds none. The model's `Free` reads the old process's queue; the code rests on the stop proof the restart takes before the fencing boundary."

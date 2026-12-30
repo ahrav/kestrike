@@ -1046,27 +1046,25 @@ fn overlapped(held: &mut [u64], bands: impl IntoIterator<Item = (bool, Vec<(u64,
     overlap
 }
 
-/// `hold_tails` marks tail units from `tailed` and `left_out` in `held`, which already marks restored extents. It returns
-/// whether a restored extent holds a unit of `tailed`, and the count of tail units. A `left_out` unit inside a restored
-/// extent stays that extent's alone.
 fn hold_tails(
     (held, tailed): (&mut [u64], &mut [u64]),
     left_out: impl Iterator<Item = u64>,
-) -> (bool, usize) {
-    let overlap = held
-        .iter()
-        .zip(&*tailed)
-        .any(|(held, tail)| held & tail != 0);
-    for unit in left_out {
-        let word = (unit / 64) as usize;
-        tailed[word] |= 1 << (unit % 64) & !held[word];
-    }
-    let mut units = 0;
+) -> (bool, usize, u32) {
+    let (mut overlap, mut installed, mut left) = (false, 0, 0);
     for (held, tail) in held.iter_mut().zip(&*tailed) {
-        units += tail.count_ones() as usize;
+        overlap |= *held & tail != 0;
+        installed += tail.count_ones() as usize;
         *held |= tail;
     }
-    (overlap, units)
+    for unit in left_out {
+        let (word, bit) = ((unit / 64) as usize, 1 << (unit % 64));
+        if held[word] & bit == 0 {
+            held[word] |= bit;
+            tailed[word] |= bit;
+            left += 1;
+        }
+    }
+    (overlap, installed, left)
 }
 
 /// A piece of a left list holds at most this many runs: 64 KiB of run data in its own allocation.
@@ -1509,7 +1507,7 @@ pub(super) struct Warm {
     contracts: [u8; 24],
     sample: (Option<u64>, Reading),
     /// Conversions dispatched and not yet landed.
-    converting: usize,
+    converting: u32,
     /// `deferred` retains the first `Unloadable` piece refusal with a droppable cause, along with that cause.
     deferred: Option<(LoadRefusal, Option<LoadCause>)>,
     units: usize,
@@ -1518,6 +1516,7 @@ pub(super) struct Warm {
     expired: u64,
     left: Vec<Vec<(u64, u64)>>,
     left_units: u64,
+    left_tails: u32,
     /// Each lane's install merge, each destination's pairs grouped for its publication at the marks and the pairs it
     /// published, the first publication group of each enabled shard with the group count, and the publication ticks
     /// taken.
@@ -1773,6 +1772,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             expired: 0,
             left: Vec::new(),
             left_units: 0,
+            left_tails: 0,
             merges: vec![
                 Merge {
                     taken: vec![0; runs],
@@ -2131,7 +2131,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         {
             #[cfg(test)]
             if PANIC.with(std::cell::Cell::get) {
-                warm.converting += usize::from(helpers.dispatch(Charge::default(), Job::Panic));
+                warm.converting += u32::from(helpers.dispatch(Charge::default(), Job::Panic));
                 continue;
             }
             let coverage = match warm.queued.is_empty() {
@@ -2153,7 +2153,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 writer,
             };
             warm.converting +=
-                usize::from(helpers.dispatch(Charge::default(), Job::Restore(Box::new(job))));
+                u32::from(helpers.dispatch(Charge::default(), Job::Restore(Box::new(job))));
         }
     }
 
@@ -2325,9 +2325,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.storage.readiness.hold_past_open(true);
             }
             let counted = left.iter().copied().filter(|&unit| unit < tail_bound);
-            let (overlap, units) = hold_tails(warm.held.split_at_mut(words), counted);
+            let (overlap, units, left) = hold_tails(warm.held.split_at_mut(words), counted);
             warm.overlap |= overlap;
             warm.units += units;
+            warm.left_tails = left;
             if warm.units as u64 > capacity && !warm.overlap {
                 let cause = past(warm);
                 return self.refuse(LoadRefusal::Units, cause, None);
@@ -2389,7 +2390,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         #[cfg(not(test))]
         let skipped = false;
         let mut tables = access.tables();
-        let units = warm.units + warm.left_units as usize;
+        let units = warm.units + warm.left_units as usize + warm.left_tails as usize;
         let restored = tables.pristine()
             && (skipped
                 || tables.restore_runs(
