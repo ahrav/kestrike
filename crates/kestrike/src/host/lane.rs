@@ -1,6 +1,6 @@
 //! After recovery, the lane thread holds the owner process's store [`Client`] and runs the serving tenure's store
-//! requests and its attachment listing as [`Job`]s. The owner thread submits jobs and adopts each [`Done`] by
-//! polling.
+//! requests as [`Job`]s. The lane's second thread runs the attachment [`Listing`]s. The owner thread submits both and
+//! adopts each [`Done`] by polling.
 //!
 //! Invariants:
 //!
@@ -25,8 +25,8 @@
 //!   panic raised while another unwinds aborts the process. When the lane thread ended outside that containment,
 //!   `poll` delivers the completions it sent, then one `Done::Panicked` for each outstanding job with none.
 //! - JOINED: on a threaded lane, [`Lane::end`] and `Drop` close the queue, drop the jobs the thread has not taken, and
-//!   join the thread, which waits for the running job to finish. Dropping an inline `Lane` discards queued jobs
-//!   and the completions of outstanding jobs.
+//!   join both threads, which waits for the running job and the outstanding listing. Dropping an inline `Lane` discards
+//!   queued jobs and the completions of outstanding jobs.
 //! - MONITORS-HANDED-BACK: after each job `ran` runs, a contained panic included, the lane thread copies the
 //!   client's [`Monitors`] into the completion it sends, so [`Lane::monitors`] is the copy taken after the last
 //!   adopted job that carried one; a [`Done::Panicked`] that `poll` delivers for an ended thread keeps the earlier
@@ -34,8 +34,8 @@
 
 use std::collections::VecDeque;
 use std::mem::Discriminant;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, TryRecvError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{Scope, ScopedJoinHandle};
 
@@ -94,13 +94,6 @@ pub enum Job {
         ends: LoadedEnds,
         bounds: SuffixBounds,
         holds: (u64, u64),
-    },
-    /// Lists the attachments of `volume` through `plane`; `sent_at` is a reading of the turn clock taken at the
-    /// submit (STEP-READING in `duties.rs`).
-    Listing {
-        plane: Plane,
-        volume: VolumeId,
-        sent_at: u64,
     },
     /// Each request represents an in-flight write to a distinct page.
     Page { requests: Vec<PageRequest> },
@@ -334,18 +327,6 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                 lost,
             }
         }
-        Job::Listing {
-            mut plane,
-            volume,
-            sent_at,
-        } => {
-            let listed = plane.0.attachments(&volume);
-            Done::Listing {
-                plane,
-                listed,
-                sent_at,
-            }
-        }
         Job::Page { requests } => Done::Page {
             replies: PageRequest::run_all(requests, client),
         },
@@ -545,9 +526,6 @@ pub struct Publish {
     pub loss: Option<crate::storage::LossWord>,
 }
 
-/// [`Job::Listing`] calls [`ControlPlane::attachments`] for its volume. The call blocks the lane thread, delaying a
-/// queued [`Job::View`] and [`Lane::end`], so the class enforces the listing deadline of the tenure's periods,
-/// `host::duties::Periods::listing_deadline_us`.
 pub struct Plane(pub Box<dyn ControlPlane + Send>);
 
 impl std::fmt::Debug for Plane {
@@ -574,6 +552,32 @@ impl Monitors {
             silent: client.silent(),
             calls: client.call_times(),
         }
+    }
+}
+
+#[derive(Debug)]
+pub struct Listing {
+    pub plane: Plane,
+    pub volume: VolumeId,
+    pub sent_at: u64,
+}
+
+impl Listing {
+    fn ran(self) -> Done {
+        let Self {
+            mut plane,
+            volume,
+            sent_at,
+        } = self;
+        let run = || {
+            let listed = plane.0.attachments(&volume);
+            Done::Listing {
+                plane,
+                listed,
+                sent_at,
+            }
+        };
+        contain(run).unwrap_or(Done::Panicked)
     }
 }
 
@@ -669,6 +673,105 @@ impl Drop for Closed<'_> {
     }
 }
 
+struct Raised<'a>(&'a AtomicBool);
+
+impl Drop for Raised<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+struct Lister<'scope> {
+    asks: Option<SyncSender<Listing>>,
+    told: mpsc::Receiver<Done>,
+    landed: Arc<AtomicBool>,
+    handle: Option<ScopedJoinHandle<'scope, Option<()>>>,
+}
+
+impl<'scope> Lister<'scope> {
+    fn start<'env>(scope: &'scope Scope<'scope, 'env>, cpus: CpuSet) -> std::io::Result<Self> {
+        let landed = Arc::new(AtomicBool::new(false));
+        let (asks, asked) = mpsc::sync_channel::<Listing>(1);
+        let (tells, told) = mpsc::sync_channel(1);
+        let raised = Arc::clone(&landed);
+        let handle = placed(scope, "lane-listing", cpus, move || {
+            let _ended = Raised(&raised);
+            let tells = tells;
+            while let Ok(listing) = asked.recv() {
+                if tells.send(listing.ran()).is_err() {
+                    break;
+                }
+                raised.store(true, Ordering::Release);
+            }
+            Some(())
+        })?;
+        Ok(Self {
+            asks: Some(asks),
+            told,
+            landed,
+            handle: Some(handle),
+        })
+    }
+
+    fn ask(&self, listing: Listing) -> Result<(), Box<Listing>> {
+        let Some(asks) = &self.asks else {
+            return Err(Box::new(listing));
+        };
+        asks.try_send(listing).map_err(|refused| match refused {
+            TrySendError::Full(listing) | TrySendError::Disconnected(listing) => Box::new(listing),
+        })
+    }
+
+    #[inline(always)]
+    fn poll(&self) -> Option<Done> {
+        if !self.landed.load(Ordering::Acquire) {
+            return None;
+        }
+        self.landed.store(false, Ordering::Relaxed);
+        Some(self.told.try_recv().unwrap_or(Done::Panicked))
+    }
+}
+
+impl Drop for Lister<'_> {
+    fn drop(&mut self) {
+        self.asks = None;
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn placed<'scope, T: Send + 'scope>(
+    scope: &'scope Scope<'scope, '_>,
+    name: &str,
+    cpus: CpuSet,
+    body: impl FnOnce() -> Option<T> + Send + 'scope,
+) -> std::io::Result<ScopedJoinHandle<'scope, Option<T>>> {
+    let (placed, placement) = mpsc::sync_channel(1);
+    let builder = std::thread::Builder::new().name(name.to_owned());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the simulation worker sets INLINE_RECOVERY to run the lane's work on its own thread"
+    )]
+    let handle = builder.spawn_scoped(scope, move || {
+        let applied = cpus.apply_current();
+        let stands = applied.is_ok();
+        let _ = placed.send(applied);
+        #[cfg(test)]
+        if !stands {
+            tests::refused_placement_sent();
+        }
+        stands.then(body).flatten()
+    })?;
+    let applied = (placement.recv())
+        .unwrap_or_else(|_| Err(std::io::Error::other("the lane ended before its placement")));
+    if let Err(error) = applied {
+        let _ = handle.join();
+        return Err(error);
+    }
+    Ok(handle)
+}
+
 enum Mode<'scope, S, L, P: Platform> {
     Thread {
         waiting: Arc<Waiting>,
@@ -676,6 +779,7 @@ enum Mode<'scope, S, L, P: Platform> {
         /// The count of completions the owner took from `done`.
         adopted: u64,
         handle: Option<ScopedJoinHandle<'scope, Option<Client<S, L>>>>,
+        lister: Lister<'scope>,
         storage: &'scope Storage<P>,
     },
     #[cfg(test)]
@@ -694,6 +798,14 @@ pub(crate) struct Inline<'scope, S, L, P: Platform> {
     deferred: Option<VecDeque<Job>>,
     sampled: VecDeque<Option<(u64, u64)>>,
     opens: Vec<Result<bool, WriteRefused>>,
+    listing: Option<Beside>,
+}
+
+#[cfg(test)]
+enum Beside {
+    Queued(Listing),
+    Held(Done),
+    Landed(Done),
 }
 
 /// One owner process's store lane. [`Lane::end`] returns the client to the caller.
@@ -701,6 +813,7 @@ pub struct Lane<'scope, S, L, P: Platform> {
     mode: Mode<'scope, S, L, P>,
     /// The kind of each job submitted and not yet adopted.
     outstanding: Vec<Kind>,
+    listing: bool,
     /// The client's tally at the lane's start.
     started: Tally,
     /// The monitors the last adopted completion carried.
@@ -742,32 +855,14 @@ where
         let waiting = Arc::new(Waiting::new());
         // At most `DEPTH` completions wait for adoption (BOUNDED), so a send never waits.
         let (sender, done) = mpsc::sync_channel(DEPTH);
-        let (placed, placement) = mpsc::sync_channel(1);
         // The client crosses to the thread on this channel, behind a placement that held.
         let (handing, handed) = mpsc::sync_channel(1);
         let queue = Arc::clone(&waiting);
-        let builder = std::thread::Builder::new().name("store-lane".to_owned());
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the simulation worker sets INLINE_RECOVERY to run store-lane jobs on its own thread"
-        )]
-        let handle = builder.spawn_scoped(scope, move || {
+        let handle = placed(scope, "store-lane", cpus, move || {
             let _closed = Closed(&queue);
             // The sender drops before `_closed` marks the thread gone, so a poll that reads the mark finds the
             // channel disconnected once it is empty.
             let sender = sender;
-            let applied = cpus.apply_current();
-            let placed_on_cpus = applied.is_ok();
-            let _ = placed.send(applied);
-            #[cfg(test)]
-            if !placed_on_cpus {
-                tests::refused_placement_sent();
-            }
-            // A thread whose placement failed is handed no client, and neither is one whose owner hung up: each
-            // ends with none.
-            if !placed_on_cpus {
-                return None;
-            }
             let mut client: Client<S, L> = handed.recv().ok()?;
             while let Some(job) = queue.next() {
                 let kind = std::mem::discriminant(&job);
@@ -779,12 +874,14 @@ where
             }
             Some(client)
         })?;
-        let applied = (placement.recv())
-            .unwrap_or_else(|_| Err(std::io::Error::other("the lane ended before its placement")));
-        if let Err(error) = applied {
-            let _ = handle.join();
-            return Err(error);
-        }
+        let lister = match Lister::start(scope, cpus) {
+            Ok(lister) => lister,
+            Err(error) => {
+                drop(handing);
+                let _ = handle.join();
+                return Err(error);
+            }
+        };
         // The channel holds one client, so the send waits for nothing. It fails only where the thread ended, and
         // returns the client, which goes back to its place.
         if let Err(mpsc::SendError(unsent)) = handing.send(client.take().expect(OFFERED)) {
@@ -798,9 +895,11 @@ where
                 done,
                 adopted: 0,
                 handle: Some(handle),
+                lister,
                 storage,
             },
             outstanding: Vec::with_capacity(DEPTH),
+            listing: false,
             started,
             monitors: None,
         })
@@ -822,8 +921,10 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
                 deferred: None,
                 sampled: VecDeque::new(),
                 opens: Vec::new(),
+                listing: None,
             })),
             outstanding: Vec::with_capacity(DEPTH),
+            listing: false,
         }
     }
 
@@ -857,6 +958,19 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
         Ok(())
     }
 
+    pub fn list(&mut self, listing: Listing) -> Result<(), Box<Listing>> {
+        if self.listing {
+            return Err(Box::new(listing));
+        }
+        match &mut self.mode {
+            Mode::Thread { lister, .. } => lister.ask(listing)?,
+            #[cfg(test)]
+            Mode::Inline(inline) => inline.list(listing),
+        }
+        self.listing = true;
+        Ok(())
+    }
+
     /// Adopts the oldest completion that landed, if one did, and frees its kind's place under BOUNDED. A lane with no
     /// job outstanding returns `None` without reading its channel, as does a threaded lane whose thread runs on and
     /// sent no completion since the last one adopted. Once the lane thread ended, `poll` delivers the completions it
@@ -872,6 +986,20 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
             return None;
         }
         self.landed(oldest)
+    }
+
+    #[inline]
+    pub fn listed(&mut self) -> Option<Done> {
+        if !self.listing {
+            return None;
+        }
+        let listed = match &mut self.mode {
+            Mode::Thread { lister, .. } => lister.poll(),
+            #[cfg(test)]
+            Mode::Inline(inline) => inline.listed(),
+        }?;
+        self.listing = false;
+        Some(listed)
     }
 
     /// The part of [`Lane::poll`] that reads the completions, with `oldest` the oldest outstanding kind.
@@ -899,6 +1027,10 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
 
     pub fn outstanding(&self) -> usize {
         self.outstanding.len()
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.outstanding.is_empty() && !self.listing
     }
 
     /// The client's monitors as the lane thread copied them after the job of the last completion [`Lane::poll`]
@@ -932,9 +1064,13 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
     pub fn end(mut self) -> Client<S, L> {
         match &mut self.mode {
             Mode::Thread {
-                waiting, handle, ..
+                waiting,
+                handle,
+                lister,
+                ..
             } => {
                 waiting.end();
+                lister.asks = None;
                 let handle = handle.take().expect("a live lane holds its thread");
                 handle
                     .join()
@@ -1016,7 +1152,16 @@ impl<S: Store, L: WatermarkLog, P: Platform> Inline<'_, S, L, P> {
 
     pub(crate) fn release_deferred(&mut self) -> bool {
         let Some(job) = self.deferred.as_mut().and_then(VecDeque::pop_front) else {
-            return false;
+            return match self.listing.take() {
+                Some(Beside::Queued(listing)) => {
+                    self.heard(listing.ran());
+                    true
+                }
+                other => {
+                    self.listing = other;
+                    false
+                }
+            };
         };
         let sample = self.sampled.pop_front().flatten();
         checkpoint::SUBMITTED.with(|submitted| submitted.set(sample));
@@ -1035,6 +1180,45 @@ impl<S: Store, L: WatermarkLog, P: Platform> Inline<'_, S, L, P> {
 
 #[cfg(test)]
 impl<S, L, P: Platform> Inline<'_, S, L, P> {
+    fn list(&mut self, listing: Listing) {
+        match self.deferred.is_some() {
+            true => self.listing = Some(Beside::Queued(listing)),
+            false => self.heard(listing.ran()),
+        }
+    }
+
+    fn heard(&mut self, done: Done) {
+        self.listing = Some(match self.holding {
+            true => Beside::Held(done),
+            false => Beside::Landed(done),
+        });
+    }
+
+    fn listed(&mut self) -> Option<Done> {
+        match self.listing.take() {
+            Some(Beside::Landed(done)) => Some(done),
+            other => {
+                self.listing = other;
+                None
+            }
+        }
+    }
+
+    pub(crate) fn lists(&self) -> bool {
+        matches!(self.listing, Some(Beside::Queued(_) | Beside::Held(_)))
+    }
+
+    pub(crate) fn release_listing(&mut self) -> bool {
+        let (done, released) = match self.listing.take() {
+            Some(Beside::Queued(listing)) => (listing.ran(), true),
+            Some(Beside::Held(done)) => (done, true),
+            Some(Beside::Landed(done)) => (done, false),
+            None => return false,
+        };
+        self.listing = Some(Beside::Landed(done));
+        released
+    }
+
     /// Holds every later completion until [`Inline::release`] lands it.
     pub(crate) fn hold(&mut self) {
         self.holding = true;
@@ -1043,7 +1227,7 @@ impl<S, L, P: Platform> Inline<'_, S, L, P> {
     /// Lands the oldest held completion and reports whether one was held.
     pub(crate) fn release(&mut self) -> bool {
         let Some(done) = self.held.pop_front() else {
-            return false;
+            return matches!(self.listing, Some(Beside::Held(_))) && self.release_listing();
         };
         self.released.push_back(done);
         true
@@ -1070,9 +1254,13 @@ impl<S, L, P: Platform> Drop for Lane<'_, S, L, P> {
     fn drop(&mut self) {
         match &mut self.mode {
             Mode::Thread {
-                waiting, handle, ..
+                waiting,
+                handle,
+                lister,
+                ..
             } => {
                 waiting.end();
+                lister.asks = None;
                 if let Some(handle) = handle.take() {
                     let _ = handle.join();
                 }

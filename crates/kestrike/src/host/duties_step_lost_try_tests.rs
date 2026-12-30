@@ -108,6 +108,10 @@ impl Store for Planted {
             _ => self.inner.write(key, write),
         }
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// The certified and the reserved end the store records for the suffix of `session`, `None` while the record's
@@ -282,10 +286,10 @@ fn step_under(plant: Plant) -> Seen {
 }
 
 /// The capture mutex is taken once the store committed a step's write and held until the submitting turn returned,
-/// so each apply of that step loses its one try: the store holds the raised ends and the log the ends the step's
-/// sample read, with room for no PUT's record, and `Storage::admits_prepare` reads the journal short for one
-/// PUT. On the turn that adopts the step the log's certified and reserved ends stand at the store's and
-/// `Storage::admits_prepare` reads room for that PUT.
+/// so each apply of that step ends its one bounded wait with the mutex held: the store holds the raised ends and
+/// the log the ends the step's sample read, with room for no PUT's record, and `Storage::admits_prepare` reads the
+/// journal short for one PUT. On the turn that adopts the step the log's certified and reserved ends stand at the
+/// store's and `Storage::admits_prepare` reads room for that PUT.
 #[test]
 fn a_step_whose_applies_lost_the_capture_mutex_lands_its_ends_on_the_turn_that_adopts_it() {
     let seen = step_under(Plant::Busy);

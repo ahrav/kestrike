@@ -266,7 +266,7 @@ pub(crate) fn fill_step<'w, D: Disk>(
 
 /// One turn of a local FILL of object `n` with `payload`, four metadata bytes and the body after them, as
 /// [`fill_step`] runs it.
-pub(super) fn fill_bytes_until<'w, D: Disk>(
+pub(crate) fn fill_bytes_until<'w, D: Disk>(
     owner: &mut TestOwner<'w, D>,
     storage: &'w Storage<TestPlatform>,
     filling: &mut Filling<'w>,
@@ -1780,6 +1780,10 @@ impl Store for Gated {
 
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-single-host-disk-opens-warm-or-cold-behind-a-power-cut",
+  "kind": "contract-change",
+  "changed": "The new record a-single-host-disk-opens-warm-or-cold-behind-a-power-cut states both halves of I6 for the kinds nvme and hdd: warm where the saved state verifies behind a cut, and cold where it does not, with no act of an operator.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-single-host-disk-opens-warm-or-cold-behind-a-power-cut",
+    "reason": "The record's four tests cut the power of the scripted medium on the identity of the kind nvme and of the kind hdd, two with saved state that verifies and two with saved state that does not, and its two controls fail one half each."
+  }
+}
