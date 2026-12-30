@@ -2114,6 +2114,12 @@ impl Plan {
         self.configured.volume.shared_tails
     }
 
+    /// The bytes that the engine budget lacks for the tables of shared tail pages, where the plan asked for them and
+    /// has none; 0 there gives no figure. `None` where the plan has the tables or its kind asks for none.
+    pub fn tails_lack(&self) -> Option<u64> {
+        self.configured.volume.tails_short
+    }
+
     /// Whether an owner of this plan writes shared tail pages, beside reading them.
     pub fn writes_tails(&self) -> bool {
         self.writes_tails

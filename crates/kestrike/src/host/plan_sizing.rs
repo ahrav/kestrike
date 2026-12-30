@@ -20,6 +20,8 @@ pub struct Sizing {
     /// Bytes charged to the engine budget.
     pub engine_charge: usize,
     pub kept_places: usize,
+    /// [`Plan::tails_lack`] of the plan.
+    pub tails_lack: Option<u64>,
     pub engine_budget: usize,
     pub allowance: usize,
     pub headroom: usize,
@@ -116,6 +118,7 @@ impl Sizing {
             delta_blocks: delta_blocks(&plan.layout),
             engine_charge,
             kept_places: plan.storage.volume().kept_tails,
+            tails_lack: plan.tails_lack(),
             engine_budget: plan.storage.engine_budget().limit(),
             allowance: plan.allowance,
             headroom: plan.headroom,
