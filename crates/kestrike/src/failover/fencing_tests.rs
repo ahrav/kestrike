@@ -1535,6 +1535,38 @@ fn a_start_over_format_1_pages_at_a_store_that_takes_single_writes_alone_narrows
     );
 }
 
+/// A start at a store with no clock over a shard of four empty format-1 pages, one of which reads no value in the
+/// first passes. A pass that did not read every page writes nothing (PLACEMENT); with no clock to bound the start,
+/// each such pass spends one round of the start's store calls and the start goes again. So the start ends fenced
+/// where the page is read inside `FENCE_ROUNDS` passes, and ends unresolved with no page written where it is not.
+/// A loop that counted the held pass as it does under a clock, as a pass to wait behind, would end unresolved at
+/// the first one, since a store with no clock has no wait.
+#[test]
+fn a_start_with_no_clock_behind_a_held_format_1_pass_spends_a_round_and_goes_again() {
+    let record = record_of(4);
+    let session = session_at(record.generation.get(), 0);
+    let unread = [Arm::Pass, Arm::Pass, Arm::Unavailable, Arm::Pass];
+    let rows = [
+        (1, Ok(all_fenced(session.get(), 4)), [2; 4]),
+        (FENCE_ROUNDS - 1, Ok(all_fenced(session.get(), 4)), [2; 4]),
+        (
+            FENCE_ROUNDS,
+            Err(FenceRefused::Unresolved { page: 0 }),
+            [1; 4],
+        ),
+    ];
+    for (held_passes, expected, committed) in rows {
+        let store = blank_in_format_1(4);
+        schedule(&store, &repeated(&unread, held_passes));
+        let mut client = client(&store);
+        assert_eq!(client.pause(0), None, "the store has no clock");
+        let outcome = Fencing::fenced(&mut client, &record, &session, INTERVALS, FENCE_ROUNDS)
+            .map(|fencing| held(&fencing));
+        assert_eq!(outcome, expected, "{held_passes} held passes");
+        assert_eq!(commits(&store, 4), committed, "{held_passes} held passes");
+    }
+}
+
 /// A start over a shard of four empty format-1 pages, one of which reads no value in every pass, to the end of the
 /// time a start waits for a page. Each pass reads all four pages and writes nothing, and none is charged to the
 /// start's store calls: the start goes on far past the passes those calls would pay for, and ends when thirty
