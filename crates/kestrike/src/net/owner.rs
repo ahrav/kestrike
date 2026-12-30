@@ -2845,6 +2845,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.deliver(now_us);
         #[cfg(test)]
         step(Step::Progress);
+        if self.held.unremoved() != 0 {
+            self.remove_waiting();
+        }
         self.put.progress(
             &mut self.requests,
             &mut self.serve,
@@ -6403,10 +6406,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.hold_invalidation(None, (*key, interval), tries, budget)
     }
 
-    /// The count of INVALIDATE pairs held toward their acknowledgment, those whose page write is in flight on the
-    /// store lane included. An acknowledged pair whose INVALIDATED waits for room in a reply ring is none of them.
+    /// `held_invalidations` counts pairs awaiting acknowledgment after removal.
     pub(crate) fn held_invalidations(&self) -> usize {
         self.held.waiting()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unremoved_invalidations(&self) -> usize {
+        self.held.unremoved()
     }
 
     /// The kept INVALIDATED answers, in the order the owner offers them.
@@ -6480,22 +6487,36 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             };
             blocked
         });
-        // A repeat needs a slot only if the asker's reply ring is full.
+        // A repeat needs a slot only if the asker's reply ring is full or its removal waits.
         let full = self.held.len() >= INVALIDATIONS;
         if full && repeat.is_none_or(|asker| self.serve.replies_full(asker.peer)) {
             self.report.invalidations_full += 1;
             return Err(InvalidateError::Contended);
         }
+        let awaited = self.volume.storage().awaits_open();
+        let mut waits = false;
         let removal = if twin.is_some() {
             None
         } else {
-            let removed = self.remove(&entry.0, Some(entry.1), tries, budget);
-            if removed == Err(InvalidateError::History) {
-                self.report.invalidations_unrecorded += 1;
+            match self.remove(&entry.0, Some(entry.1), tries, budget) {
+                Ok(removed) => Some(removed),
+                Err(InvalidateError::History)
+                    if asker.is_some()
+                        && !full
+                        && (awaited || self.volume.storage().awaits_open()) =>
+                {
+                    waits = true;
+                    None
+                }
+                Err(error) => {
+                    if error == InvalidateError::History {
+                        self.report.invalidations_unrecorded += 1;
+                    }
+                    return Err(error);
+                }
             }
-            Some(removed?)
         };
-        if let Some(asker) = repeat {
+        if let Some(asker) = repeat.filter(|_| !waits) {
             if !self.serve.queue_invalidated(asker, entry) {
                 self.held.keep_repeat(asker, entry);
             }
@@ -6504,8 +6525,39 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let fencing = (self.coverage.as_mut())
             .expect("the first guard returns Withdrawn while no fencing is installed");
         fencing.hold(entry);
-        self.held.hold(page, entry, asker, twin);
+        self.held.hold(page, entry, asker, twin, !waits);
         Ok(removal)
+    }
+
+    /// When `changes_open()` returns `true` and `storage.awaits_open()` returns `false`, `remove_waiting` calls `remove` for
+    /// up to [`ANSWERS_A_TURN`] held entries awaiting removal. If `remove` returns `Contended`, or `History` while
+    /// `storage.suffix_short()` returns `None` or `Some(Some(_))`, the pair waits for a later turn. Any other error ends the
+    /// pair unacknowledged.
+    #[cold]
+    #[inline(never)]
+    fn remove_waiting(&mut self) {
+        let storage = self.volume.storage();
+        if !self.changes_open() || storage.awaits_open() {
+            return;
+        }
+        let (tries, work) = (self.config.put.publish_tries, self.config.put.publish_work);
+        let mut at = 0;
+        for _ in 0..ANSWERS_A_TURN {
+            let Some(((key, interval), count)) = self.held.unremoved_at(at) else {
+                return;
+            };
+            match self.remove(&key, Some(interval), tries, &mut WorkBudget::new(work)) {
+                Ok(_) => self.held.end_unremoved((at, count), true),
+                Err(InvalidateError::Contended) => at += count,
+                Err(InvalidateError::History) if storage.suffix_short() != Some(None) => return,
+                Err(error) => {
+                    if error == InvalidateError::History {
+                        self.report.invalidations_unrecorded += 1;
+                    }
+                    self.held.end_unremoved((at, count), false);
+                }
+            }
+        }
     }
 
     /// The owner interprets the allocation and offset fields as the interval endpoints and declines inverted intervals. For an unmatched INVALIDATE that [`Fencing::acknowledged_blocks`] recognizes as a repeat, the owner runs the removal of [`Owner::invalidate_interval`] and queues INVALIDATED in the same call, retaining `(asker, entry)` in `kept` if the asker's reply ring is full. Otherwise, the owner tracks the interval as in [`Owner::invalidate_interval`]. When [`Owner::cover_end`] acknowledges the interval, directly or through [`Owner::cover_pending`], the owner queues INVALIDATED for the active session or retains the reply if the ring is full.
@@ -6554,7 +6606,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         Ok(())
     }
 
-    /// Whether an INVALIDATE is held or a page write is in flight. While neither is, [`Owner::cover_begin`] starts no write and changes nothing.
     #[inline]
     pub fn cover_waits(&self) -> bool {
         self.held.covers()
@@ -6562,8 +6613,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     /// After unwind observation, coverage page writes can proceed when `mutation_open` succeeds, `mutations_refused` is clear, and authority is `Serving`. A failed `mutation_open`, a set `mutations_refused` latch, or `Withdrawn` or `Closed` authority discards all held entries unacknowledged. Otherwise, `PreBoundary` and `Recovering` retain held entries. A `false` result ends any in-flight page write without acknowledgement; the caller drops any follow-up request for that write.
     pub fn cover_open(&mut self) -> bool {
-        use crate::failover::serving::State;
         self.observe_unwind();
+        self.changes_open()
+    }
+
+    fn changes_open(&mut self) -> bool {
+        use crate::failover::serving::State;
         #[cfg(test)]
         if super::owner_drain_tests::gate_read_loses() {
             self.admission.lose();
@@ -6585,7 +6640,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             && (self.coverage.as_ref()).is_some_and(|fencing| fencing.awaits(request))
     }
 
-    /// Starts the coverage page write of the first held page above `after`, in page order, and returns its request; the caller runs it on the shard's store client and passes the reply to [`Owner::cover_end`], then each `Cover::Next` request in turn, until the step ends. At most one write per page is in flight: from the returned request until [`Owner::cover_end`] ends its step, `cover_begin` passes over that page and starts the write of the next held page with no write in flight, so the writes of several pages are in flight together. Its entries are those held on the page when it starts, in the order they were held, up to the first one behind 64 whose key the write already carries; the page's other held entries, and an entry held on the page later, wait for a later write or for this write's commit of a saturated page. The write's entries, hull and saturation enter the coverage before the call returns (COVER-BEFORE-SUBMIT).
+    /// Starts the coverage page write of the first held page above `after`, in page order, and returns its request; the caller runs it on the shard's store client and passes the reply to [`Owner::cover_end`], then each `Cover::Next` request in turn, until the step ends. At most one write per page is in flight: from the returned request until [`Owner::cover_end`] ends its step, `cover_begin` passes over that page and starts the write of the next held page with no write in flight, so the writes of several pages are in flight together. Its entries are those held on the page behind their removal when it starts, in the order they were held, up to the first one behind 64 whose key the write already carries; the page's other held entries, and an entry held on the page later, wait for a later write or for this write's commit of a saturated page. The write's entries, hull and saturation enter the coverage before the call returns (COVER-BEFORE-SUBMIT).
     ///
     /// `Ok(None)` when [`Owner::cover_open`] is `false`, no held page without a write in flight lies above `after`, no fencing is installed, or the fencing has a page unfenced, which issues no request.
     ///
@@ -6633,7 +6688,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
-    /// Applies `reply`, the store's reply to the last request of the write [`Owner::cover_begin`] started, and returns the fencing's decision. `Cover::Next` continues the same write with its next request, returned only while the write is in flight and [`Owner::cover_open`] holds; otherwise the write ends as `Cover::Unresolved` and the continuation is dropped, so no store request leaves the owner after its authority ended. A caller that defers a returned request issues it only while [`Owner::cover_continues`] holds. `Cover::Unresolved`, `Cover::Throttled` and `Cover::Rebased` end the write with its entries still held for a later write, discarded instead when [`Owner::cover_open`] is then `false` under a terminal state. `Cover::Done` reports the write's acknowledged commit, which the fencing adopts: if [`Owner::cover_open`] is then `true`, every held entry the write carried, and every entry held on the write's page when the committed value is saturated, is ended, once per write however many sessions held it. The call then answers up to 256 ended entries in the order they ended, appended to `acknowledged` with INVALIDATED queued for each wire asker, a later asker of such an entry included, and later calls answer the rest; otherwise nothing is acknowledged. So `Done` alone does not mean an entry was acknowledged: the entries appended to `acknowledged` are the acknowledgment. An INVALIDATED its asker's full reply ring refuses is kept while the asker's session is its peer's active one, in the order offered, and each poll offers it again behind its send until a ring takes it or its peer is retired; a refused INVALIDATED of a session that ended while its pair was held is not kept.
+    /// Applies `reply`, the store's reply to the last request of the write [`Owner::cover_begin`] started, and returns the fencing's decision. `Cover::Next` continues the same write with its next request, returned only while the write is in flight and [`Owner::cover_open`] holds; otherwise the write ends as `Cover::Unresolved` and the continuation is dropped, so no store request leaves the owner after its authority ended. A caller that defers a returned request issues it only while [`Owner::cover_continues`] holds. `Cover::Unresolved`, `Cover::Throttled` and `Cover::Rebased` end the write with its entries still held for a later write, discarded instead when [`Owner::cover_open`] is then `false` under a terminal state. `Cover::Done` reports the write's acknowledged commit, which the fencing adopts: if [`Owner::cover_open`] is then `true`, every held entry the write carried, and every entry held on the write's page behind its removal when the committed value is saturated, is ended, once per write however many sessions held it. The call then answers up to 256 ended entries in the order they ended, appended to `acknowledged` with INVALIDATED queued for each wire asker, a later asker of such an entry included, and later calls answer the rest; otherwise nothing is acknowledged. So `Done` alone does not mean an entry was acknowledged: the entries appended to `acknowledged` are the acknowledgment. An INVALIDATED its asker's full reply ring refuses is kept while the asker's session is its peer's active one, in the order offered, and each poll offers it again behind its send until a ring takes it or its peer is retired; a refused INVALIDATED of a session that ended while its pair was held is not kept.
     ///
     /// # Errors
     ///
@@ -6680,7 +6735,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if !self.cover_open() {
             return Ok(Cover::Done);
         }
-        // A saturated page blocks every key on it, so its commit covers every entry held on the page.
+        // A saturated page blocks every key on it, so its commit covers every entry held on the page behind its removal.
         let saturated = (self.coverage.as_ref())
             .and_then(|fencing| fencing.known(page))
             .is_some_and(|read| read.value().saturated);

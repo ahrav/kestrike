@@ -803,6 +803,7 @@ impl<P: Platform> Storage<P> {
         capture.check_counter(counter)?;
         capture.submission_allowed()?;
         capture.suffix.hold(true);
+        pool.suffix_wake(&capture.suffix);
         Ok(())
     }
     /// The proof that pass `counter`'s cut may publish as a checkpoint of `tenure`, taken under the `capture` mutex and returned with the mutex released, so the Publish's store round trip holds no membership change. `tenure` is the shard and session of the tenure this storage serves, as the caller holds them: the proof carries them, and a Publish takes the proof only for a stage of that shard and session. A returned proof requires the tenure's suffix, so every later logical membership change is recorded once the log opens and refused until then; the caller mints the proof directly before its Publish.
@@ -831,6 +832,7 @@ impl<P: Platform> Storage<P> {
         // A published proof makes the membership recoverable from its checkpoint, so every later change to it is
         // recorded in the tenure's suffix or refused.
         capture.suffix.require();
+        pool.suffix_wake(&capture.suffix);
         Ok(proof)
     }
     /// The storage's capture epoch at this read, the value a Publish's caller passes for comparison with its proof's epoch.
@@ -1202,6 +1204,12 @@ impl<P: Platform> Storage<P> {
 
     pub(crate) fn room_spent(&self) -> bool {
         self.suffix_room() & 4 != 0
+    }
+
+    pub(crate) fn awaits_open(&self) -> bool {
+        let stamp = self.suffix_room();
+        let short = (stamp & 1 != 0).then(|| SuffixShort::of_stamp(stamp));
+        short == Some(SuffixShort::Unopened) && !self.is_closed()
     }
 
     /// `None` denotes `CaptureError::Unavailable`. `Some(None)` covers both other capture errors and a log that

@@ -316,7 +316,7 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   (`Owner::hold_invalidation` and
   `Fencing::acknowledged_blocks` state the rule, as COMMITTED-REPEAT). The owner also
   acknowledges, with the commit of a page write that committed its page saturated, each entry held on that
-  page, whether or not the write carried it: a saturated page blocks every version of every key on it, so the
+  page behind its object's removal, whether or not the write carried it: a saturated page blocks every version of every key on it, so the
   committed page covers each such entry (the documentation of `Owner::cover_end` states it).
   A page and a tenure's coverage hold intervals of one key that touch or overlap as their union, which holds the
   versions of those intervals and no other. Past four runs of one key the owner keeps their hull, and where the
