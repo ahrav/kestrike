@@ -5109,6 +5109,8 @@ publish. A line that names what a tick's survey read, or how long the
 tick took, stands behind that tick's
 publish: the lines of this section, the `admitted` line of a directory,
 the lines on a refused report ([Refused reports](#refused-reports)),
+the line on a looked-up record that does not decode
+([Undecoded lookups](#undecoded-lookups)),
 the line of a refusal by succession, and the tick's timing lines other
 than the gap line. The line of a directory file that fails a check, names
 another zone or could not be read stands there as well, behind the tick's
@@ -5182,6 +5184,43 @@ The service's own report source answers `Unreachable` for every host, so
 the service prints neither line until a report source reaches it. A line
 that standard error refuses ends nothing, as the lines of
 [Failed reads](#failed-reads).
+
+## Undecoded lookups
+
+The lookups and the count of unnamed volumes
+([A tick that runs over](#a-tick-that-runs-over)) read records that
+belong to no shard row: the record of a listed volume that no read
+shard's records name, and the receipt of a shard that the directory no
+longer lists. Where the store answers such a read with bytes that do not
+decode, no row of `status.json` names the record. Behind the tick's status
+line, and behind the lines on a refused report, the run names it on
+standard error:
+
+```text
+kestrike-reconciler: tick 7: looked-up record volume#vol-0f does not decode (Version); read it with kestrike-record 'volume#vol-0f'
+kestrike-reconciler: tick 9: 5 looked-up records do not decode: replacement#3 (Length), volume#vol-0a (Version), volume#vol-0b (Version) and 2 more; read each with kestrike-record, the first as kestrike-record 'replacement#3'
+```
+
+- The key is the item's `pk`, the key `kestrike-record` takes. The word
+  in parentheses is the decoder's `CodecError`
+  (`crates/kestrike/src/failover/records.rs`), which a shard row prints as
+  `Codec(<word>)`. The line holds no byte of the record: `kestrike-record`
+  on the item's bytes prints the format field that a `Version` refusal
+  met
+  ([reading a store record](../runbooks/failover/README.md#reading-a-store-record)).
+- A record is named on the first tick that reads it so, and again on a
+  tick that reads it under another word. A tick with several new records
+  prints one line, which names the first three in read order, receipts
+  ahead of volumes, and counts the others.
+- The run forgets a record on a tick whose `complete` holds `store` and
+  `volumes` and whose lookups read it otherwise or not at all, so a record
+  that stops decoding again after that is named again. A tick that read no
+  directory, a failed volume listing and an unanswered lookup leave the
+  run's memory as it stands. The run prints no closing line: the decoder
+  on the same key says whether the record decodes now.
+- While such a record stands, a lone lost volume reads `LossUnconfirmed`
+  and the volume whose record does not decode counts nothing beside a
+  loss ([Status output](#status-output)).
 
 ## Verdict output
 
