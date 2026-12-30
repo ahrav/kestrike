@@ -939,7 +939,7 @@ pub(super) struct PutCore<'m> {
     stalled: u32,
     /// `stalled_of` counts each peer's stalled PUTs.
     stalled_of: Box<[u32]>,
-    /// WHOLE-RECORD: the slot of the upload for which the volume's or the turn's commands gather, and for each peer the slot of the one for which the peer's share gathers. An entry stands while that upload's own mark does.
+    /// WHOLE-RECORD: the slot of the upload for which the volume's or the turn's commands gather, the oldest that found too few, and for each peer the slot of the one for which the peer's share gathers. An entry stands while that upload's own mark does.
     whole: Option<u16>,
     whole_of: Box<[Option<u16>]>,
     next_rank: u32,
@@ -3897,14 +3897,16 @@ impl<'m> PutCore<'m> {
         self.config.commands.min(share.max(1) as usize)
     }
 
-    /// WHOLE-RECORD: whether another upload than the one in `slot` of `peer` waits for a command for each part of its whole record, where `peer`'s uploads would take one of those commands. They take none meanwhile, so the commands that end gather for that upload, and it waits for no more than the terminals of the commands that stand open.
+    /// WHOLE-RECORD: whether an older upload than the one in `slot` of `peer` waits for a command for each part of its whole record, where `peer`'s uploads would take one of those commands. A younger upload takes none meanwhile, so the commands that end gather for the older one. An upload older than the one that waits goes ahead of it: it waits for no more than the uploads that were there before it, whatever its size.
     fn behind_whole<C, P: Platform>(
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
         (slot, peer): (u16, PeerId),
     ) -> bool {
+        let rank = &self.rank;
+        let older = |at: &u16| rank[usize::from(*at)] < rank[usize::from(slot)];
         let mut waits = |whole: &mut Option<u16>| {
-            let Some(at) = whole.filter(|at| *at != slot) else {
+            let Some(at) = whole.filter(older) else {
                 return false;
             };
             let waits = (requests.live_put(u32::from(at))).is_some_and(|(_, put)| {

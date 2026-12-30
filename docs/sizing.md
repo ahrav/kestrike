@@ -958,10 +958,10 @@ its header on the volume, and it protects nothing at a power cut, since open
 commands land in any order. While a get waits for a read command, or half or
 more of the write commands are taken, or fewer stand free than such a record
 has parts, its parts wait in the owner. They leave once the record is whole
-and checked and a write command is free for each, one behind another, and no
-other put takes a command meanwhile. A put that
-finds no free write buffer for its next part sends the parts it holds at
-once. So each command of
+and checked and a write command is free for each, one behind another. A put
+that came later takes no command meanwhile, and one that came earlier goes
+ahead. A put that finds no free write buffer for its next part sends the
+parts it holds at once. So each command of
 a get lies inside one write command. The writes
 take no read slot, and a turn of the owner submits at most 16 of them where
 one command carries a whole record and a turn submits 8.

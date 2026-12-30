@@ -286,10 +286,12 @@ struct Left {
     runs: [usize; 5],
     ended: usize,
     charged: f64,
+    /// The rounds that the longest large and the longest small upload took.
+    longest: [u64; 2],
 }
 
-/// Each of two clients keeps sixteen uploads of the `LARGE` object in flight for 6,000 rounds, over a device that charges as an `io2` volume at its limit was read to: a command is one operation, and a write of 16,384 bytes or more is 0.06 where the last such write ahead of it in the queue is another part of its record. The device ends `rate` operations a round, oldest first, and no command ahead of the fifth round behind its submit.
-fn uploads_at_the_limit(rate: f64) -> Left {
+/// Each of two clients keeps sixteen uploads in flight for 6,000 rounds, `small` of them of the `SMALL` object and the others of the `LARGE` one, over a device that charges as an `io2` volume at its limit was read to: a command is one operation, and a write of 16,384 bytes or more is 0.06 where the last such write ahead of it in the queue is another part of its record. The device ends `rate` operations a round, oldest first, and no command ahead of the fifth round behind its submit.
+fn uploads_at_the_limit(rate: f64, small: usize) -> Left {
     const ROUNDS: u64 = 6_000;
     const EACH: usize = 16;
     let config = Config {
@@ -301,10 +303,10 @@ fn uploads_at_the_limit(rate: f64) -> Left {
     SLOTS.set(Some(EACH as u32 + 1));
     LIMITS.set(Some(config.limits));
     let volume = Volume::fresh(&plan, config.volume_bytes);
-    let object = vec![0xC3_u8; LARGE];
-    // Each lane's upload, whether one is under way, and the number of the next.
-    let mut lanes: [Vec<(Upload, bool, usize)>; 2] =
-        std::array::from_fn(|_| (0..EACH).map(|_| (None, false, 0)).collect());
+    let objects = [vec![0xC3_u8; LARGE], vec![0x5A_u8; SMALL]];
+    // Each lane's upload, the round one that is under way began in, and the number of the next.
+    let mut lanes: [Vec<(Upload, Option<u64>, usize)>; 2] =
+        std::array::from_fn(|_| (0..EACH).map(|_| (None, None, 0)).collect());
     let (mut left, mut now, mut credit) = (Left::default(), 0_u64, 0.0_f64);
     // The large writes in the order of the queue, and for each command its place there and its round.
     let mut queue: Vec<(u64, u32)> = Vec::new();
@@ -313,16 +315,18 @@ fn uploads_at_the_limit(rate: f64) -> Left {
         now += 1;
         round.pace.set(u64::MAX);
         for (peer, client) in round.clients.iter_mut().enumerate() {
-            for (lane, (upload, busy, next)) in lanes[peer].iter_mut().enumerate() {
-                *busy |= now <= ROUNDS;
-                if !*busy {
+            for (lane, (upload, begun, next)) in lanes[peer].iter_mut().enumerate() {
+                *begun = begun.or((now <= ROUNDS).then_some(now));
+                let Some(since) = *begun else {
                     continue;
-                }
+                };
+                let class = usize::from(lane >= EACH - small);
                 let key = object_key(((peer * EACH + lane) * 4 + *next % 4) as u8);
-                if let Some(end) = put(client, upload, (key, 0), &object, round.now).0 {
+                if let Some(end) = put(client, upload, (key, 0), &objects[class], round.now).0 {
                     assert_eq!(end, UploadOutcome::Published);
                     left.ended += usize::from(now <= ROUNDS);
-                    (*upload, *busy, *next) = (None, false, *next + 1);
+                    left.longest[class] = left.longest[class].max(now - since);
+                    (*upload, *begun, *next) = (None, None, *next + 1);
                 }
             }
         }
@@ -363,7 +367,7 @@ fn uploads_at_the_limit(rate: f64) -> Left {
             round.control.execute(command.token);
             round.control.post(command.token);
         }
-        if now > ROUNDS && lanes.iter().flatten().all(|(_, busy, _)| !busy) {
+        if now > ROUNDS && lanes.iter().flatten().all(|(_, begun, _)| begun.is_none()) {
             round.stop.store(true, Ordering::Relaxed);
         }
     };
@@ -400,9 +404,16 @@ fn uploads_at_the_limit(rate: f64) -> Left {
 #[test]
 fn at_the_limit_nine_in_ten_large_uploads_leave_in_four_parts_side_by_side() {
     for rate in [0.12, 0.16] {
-        let left = uploads_at_the_limit(rate);
+        let left = uploads_at_the_limit(rate, 0);
         let records: usize = left.runs.iter().sum();
         assert!(10 * left.runs[1] >= 9 * records, "{rate}: {left:?}");
         assert!(left.charged <= 1.3 * left.ended as f64, "{rate}: {left:?}");
     }
+}
+
+/// Twenty-four large uploads and eight small ones of 1,024 bytes are in flight. The 31 that can be older than one ask at most 1.18 operations each and one for their journal block, 68 in all, which the device ends in 423 rounds; 600 leave the rest to the steps of an upload. Where a whole record held back every other upload, the next one waited by the time it left, and a small upload stood behind them for as long as the load ran.
+#[test]
+fn an_upload_at_the_limit_waits_for_the_uploads_older_than_it_and_for_no_other() {
+    let left = uploads_at_the_limit(0.16, 4);
+    assert!(left.longest.iter().all(|rounds| *rounds < 600), "{left:?}");
 }
