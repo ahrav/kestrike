@@ -1076,6 +1076,9 @@ tree take for each owner of one `nvme` drive:
   for 2 owners, 3 for 4 and 4 for 8. The bind of each owner's interface refuses a host
   with fewer free pages than the sum
   (`crates/kestrike/src/host/owners_fit.rs`).
+  A killed owner's files keep its pages until a start of that owner lifts its
+  mark or the host boots, so each start of a neighbour asks its own of what
+  those files leave free.
 - **Memory.** The bytes are the plan's at the most keys that each range
   admits: the engine budget, the start's allowance and the capture's headroom
   of each owner. The allowance holds the records of the whole delta region,
