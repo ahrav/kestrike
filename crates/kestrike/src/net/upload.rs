@@ -708,8 +708,7 @@ impl<'a> UploadCore<'a> {
         let (epoch, stated) = self.takes_ahead;
         let fragments = shape.count(FRAGMENT_LEN);
         let told = upload.epoch == epoch;
-        let taken =
-            self.slots.len() >= AHEAD_SLOTS && told && stated & 0xFF != 0 && fragments == 1;
+        let taken = self.slots.len() >= AHEAD_SLOTS && told && stated & 0xFF != 0 && fragments == 1;
         // A multi-fragment upload sends each fragment after PUT READY, in the cut that READY names.
         let early = taken || (told && stated >> 8 != 0 && fragments >= 2);
         match (upload.phase, upload.shape) {
