@@ -117,8 +117,11 @@ fn an_owner_of_a_split_drive_asks_two_pairs_and_the_whole_table_and_keeps_its_pa
     let writes = |plan: &Plan| (plan.shaped().puts, plan.shaped().open_writes);
     assert_eq!(
         (writes(&alone), ranges.each_ref().map(writes)),
-        ((23, 24), [(23, 8); 4]),
-        "an owner that shares its drive holds as many uploads and lets eight writes out"
+        (
+            (23, 24),
+            [(23, crate::storage::AttachShape::SHARED_WRITES); 4]
+        ),
+        "an owner that shares its drive holds as many uploads and lets fewer writes out"
     );
     assert_eq!(
         ranges.each_ref().map(asked),

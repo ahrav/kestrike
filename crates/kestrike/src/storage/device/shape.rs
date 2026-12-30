@@ -883,9 +883,11 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const SHARED_WRITES: u32 = 8;
+
     pub(crate) const fn shared_writes(kind: DeviceKind, owners: u8) -> Option<u32> {
         match Self::splits(kind) && owners > 1 {
-            true => Some(8),
+            true => Some(Self::SHARED_WRITES),
             false => None,
         }
     }
@@ -1692,10 +1694,11 @@ mod tests {
     }
 
     #[test]
-    fn an_owner_that_shares_a_drive_lets_eight_writes_out_and_no_other_owner_is_bound() {
+    fn an_owner_that_shares_a_drive_is_bound_in_its_open_writes_and_no_other_owner_is() {
         let owners = [1, 2, 8];
         let writes = |kind| owners.map(|owners| AttachShape::shared_writes(kind, owners));
-        assert_eq!(writes(DeviceKind::Nvme), [None, Some(8), Some(8)]);
+        let bound = Some(AttachShape::SHARED_WRITES);
+        assert_eq!(writes(DeviceKind::Nvme), [None, bound, bound]);
         assert_eq!(writes(DeviceKind::Ebs), [None; 3]);
         assert_eq!(writes(DeviceKind::Hdd), [None; 3]);
     }
