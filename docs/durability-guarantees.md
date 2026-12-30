@@ -9,9 +9,11 @@ promise that the places do not make.
 The cited places were read at commit `4848d75bf247ba07e2bcdc0b73c7409e13a826fc`, for the device kind `ebs`.
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
 citation of one of the three resolves in the tree that holds the citing text.
-Four unquoted sources are later than the commit above and resolve in that tree as well: POLL-WITHIN-WINDOW in
-`docs/sizing.md`; the removal condition in `Owner::cover_end`; the journal wait and the stop result in `teardown`
-and `stopped_whole`; and the wait for an unopened journal at the publication of a PUT.
+The following unquoted sources resolve in the tree that holds this record: POLL-WITHIN-WINDOW in `docs/sizing.md`; the
+removal condition in `Owner::cover_end`; the journal wait and the stop result in `teardown` and `stopped_whole`; the
+wait for an unopened journal at the publication of a PUT; and `Volume::answer_row` in
+`crates/kestrike/src/storage/volume/tail.rs` and the `Tail pages that objects share` section of `docs/sizing.md` for
+the shared-tail exception.
 Other places resolve at the commit above unless their own words name another tree. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
 `docs/storage-assumptions.md` to that rule, and `bash scripts/tool.sh record-places moved` reports each
 quotation that stands on no line of its path in the working tree.

@@ -4828,7 +4828,8 @@ registry entry binds a hand-written test to its
 case, so these witnesses carry no trace-replay credit: a change to a model
 run or to its Rust scenario can leave both suites passing. Registered trace
 replay of these cases against the Rust steps, bound as the session and
-detection replays bind theirs, is part of history-evidence's acceptance. Of the
+detection replays bind theirs, is not a per-case requirement of the readiness
+gate `trace-replay`, which is lifted for the committed traces. Of the
 cases that the table below lists, the [preservation replay](#replay-against-the-takeover-histories)
 takes `warmTakeover`, `chainABC`, `fencedCrash`, `tombCompleted`, `tombLanded`,
 `tombLost`, `faultLocal`, `faultRepaired` and `slotsExhausted` of that model to
@@ -4836,8 +4837,9 @@ their last state by a registered trace. In that replay the removal record of
 `tombCompleted` is durable and not certified by the store, so the certified one
 of the table is a hand-written history's alone. No registered trace takes
 `faultLocalRow`, `faultLocalTwo`, `deposedWrites`, a `-no-end` twin or either
-mutant of the table to its last state, and for those it remains open;
-the takeover record lists it among the activation blockers. The
+mutant of the table to its last state, and trace correspondence for those cases
+remains open. Their absence is not a remaining condition of the trace-replay
+gate: that gate was lifted for the committed traces, not for every model case. The
 [replay through the restarts of a chain](#replay-through-the-restarts-of-a-chain)
 takes the table's two suffix runs, `tombLost` and `wrapRefused`, to their last
 state; the refused append that ends `wrapRefused` reaches no call of the code
@@ -5072,7 +5074,7 @@ These preservation runs have no witness:
 | `invisibleAttempt`, `bothCopiesHit` | Each rests on attempts the in-tenure barrier ended, END-self, which the run checks mid-run after payload or slot reuse behind that barrier, and ends on a recovery; the code holds no such barrier, and END-self was measured false on `io2` with one host attached. |
 | `takeoverBeforePreempt`, `chainABCevict` | Each ends on an attempt that a successor's start ended, `END` at its fence, after reuse of the deposed tenure's unit. |
 | `replaceRefused` | The model refuses a refill while its key's evicted entry has a pending tombstone, and the code has no such refusal. |
-| `logFull`, `payloadFull`, `exhaustedTakeover` | Three rules differ. A fill published under an open suffix appends a record that the load can replay, where the model's fill leaves no journal entry; the fixture's nonturning log writes at most as many blocks as the region holds, 22 where the model has 2; and while admission is open a slot with zero rights may return once the durable prefix and the store-acknowledged end pass the last block of the newest removal recorded when it retired, at or after its own removal's block, where the model keeps its unit quarantined from tombstone completion until a barrier or recovery. The saturation tests check slot and log limits at the library seams. |
+| `logFull`, `payloadFull`, `exhaustedTakeover` | Three rules differ. In this fixture, a fill published under an open suffix appends a record that the load can replay, where the model's fill leaves no journal entry; the fixture's nonturning log writes at most as many blocks as the region holds, 22 where the model has 2; and while admission is open a slot with zero rights may return once the durable prefix and the store-acknowledged end pass the last block of the newest removal recorded when it retired, at or after its own removal's block, where the model keeps its unit quarantined from tombstone completion until a barrier or recovery. The saturation tests check slot and log limits at the library seams. |
 | `releaseReuse`, `journalWrap`, `damageRepairedByCapture` | Each reuses a unit that an in-tenure barrier freed, and the code holds no such barrier. |
 | `damageRepairedByFill` | Tried: the allocator placed the refill on another free unit, and no seam directs it to the damaged one. |
 | `storeRollback`, `rollbackPastReuse` | Need the store restoration gate. Each restores the store's record, and no store restoration stands in the code. |
@@ -5716,8 +5718,13 @@ service may free the units of a retired slot once no right is left on it and,
 where it waits on a removal record, once the last block of the newest removal
 recorded when it retired lies below both the durable prefix and the certified
 end that the store acknowledged; a slot that waits on no record returns by its
-last right alone. Service adds no stale-attempt quarantine to units it frees, and
-the model has no quarantine for a stale payload attempt.
+last right alone. Of a shared tail page, returning the slot releases its hold
+alone. The page unit is not reusable until its writer and all member holds have
+gone; a warm-load omission mark waits for acknowledgment of the replacement
+Publish or a Confirm that proves it committed. A page write ending in
+`Failure::Device` or `Failure::Short` leaves its unit taken. No shipped plan
+selects shared tails. Service adds no stale-attempt quarantine to units it
+frees, and the model has no quarantine for a stale payload attempt.
 The preservation model ends an earlier attempt, under its premise END, at a
 barrier inside a tenure or at a successor's fence, and frees such a unit at that
 barrier or at the recovery behind the fence; the product runs no
