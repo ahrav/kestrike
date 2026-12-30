@@ -423,6 +423,13 @@ fn rows() -> Vec<Row> {
             ConfigError::Unknown(31),
             "0fedcba",
         ),
+        // The key of an owner host is `host.<n>` alone: a line of another prefix names no host.
+        row(
+            "a host's line under the prefix `owner.`",
+            and("owner.2=i-0fedcba9876543210"),
+            ConfigError::Unknown(31),
+            "0fedcba",
+        ),
         row(
             "a repeated host key",
             and("host.1=i-0fedcba9876543210"),
@@ -759,8 +766,10 @@ fn expected_attachment() -> InstanceId {
 /// us, and one of 7,000 us takes a request of 5,001 us. Under the longest view period, 2,500,000 us, the
 /// periods take a store call of 833,333 us at the most: a request of 833,333 us loads there, a request of
 /// 1,000,000 us is refused by this rule, and a store call of 833,334 us is the periods' own refusal, which
-/// stands ahead of this rule's. So the two refusals leave values a file can state, and a client built with
-/// a request deadline of one second fits under no periods.
+/// stands ahead of this rule's: the row's request is 833,335 us, one above its call, which this rule refuses
+/// too, so a loader that judged the request ahead of the periods names the wrong refusal there. So the two
+/// refusals leave values a file can state, and a client built with a request deadline of one second fits
+/// under no periods.
 fn holds_the_request_within_the_call(parse: impl Fn(&str) -> Result<Config, ConfigError>) {
     let field = Key::Field;
     let refused = ConfigError::Request([
@@ -779,7 +788,7 @@ fn holds_the_request_within_the_call(parse: impl Fn(&str) -> Result<Config, Conf
         (VALID, 7_000, 5_001, None),
         (&widest, 833_333, 833_333, None),
         (&widest, 833_333, 1_000_000, Some(refused)),
-        (&widest, 833_334, 833_334, Some(periods)),
+        (&widest, 833_334, 833_335, Some(periods)),
     ];
     // A row's text holds the row's two deadlines, whether or not that changes a line of it.
     let stated = |text: &str, key: &str, value: u64| -> String {
