@@ -831,7 +831,7 @@ impl Requests {
             ));
         }
         let (own_gets, common_gets, session_gets) = if clients <= 1 {
-            (gets, 0, gets / parts)
+            (gets, 0, gets)
         } else {
             let own = (gets / parts).div_ceil(2);
             let common = gets - parts * own;
@@ -898,7 +898,7 @@ impl Requests {
             },
             follow: FollowConfig {
                 followers: self.gets,
-                peer_followers: self.session_gets,
+                peer_followers: self.peer_gets,
                 ..config.follow
             },
             ..config

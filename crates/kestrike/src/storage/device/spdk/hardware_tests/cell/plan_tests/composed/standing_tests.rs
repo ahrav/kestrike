@@ -341,7 +341,7 @@ fn the_cell_charges_a_table_of_the_host_plan_s_most_slots_no_more_than_the_plan_
         (SLOTS, 268_336_480)
     );
     let refused = Sizing::of(DRIVE, SLOTS - 64, 241_011, ENGINE_BYTES, None).unwrap_err();
-    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 272731488 }";
+    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 272723296 }";
     assert!(refused.refusal.starts_with(asked), "{refused}");
     let lifted = Sizing::of(DRIVE, SLOTS - 64 - REMOVALS, 241_011, 1 << 29, None);
     let plan = lifted.unwrap_or_else(|refused| panic!("{refused}"));

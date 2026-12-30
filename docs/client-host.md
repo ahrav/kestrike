@@ -148,8 +148,8 @@ for each large hit, over the bytes a second that the client's thread reads.
 
 An owner whose configuration states its volume's rates gives a session more
 slots than these pools take
-([Under a stated rate](sizing.md#under-a-stated-rate)): 80 for an io2 volume
-on a driver that keeps 192 commands, 64 of them a client's gets. A client
+([Under a stated rate](sizing.md#under-a-stated-rate)): 112 for an io2 volume
+on a driver that keeps 192 commands, 96 of them a client's gets. A client
 uses what it asks with `--slots`, and each slot it asks takes 32 receive
 buffers, whatever the owner offers. So `--slots 80` takes 2,560, which
 `--pool packet-receive:3592x16384` holds beside a `--reserve` of 1032, and
@@ -157,15 +157,17 @@ not an 81st slot: 58,851,328 bytes of receive buffers where the pools above
 hold 16,777,216. Such a start charges more than the `--engine-bytes` of the
 unit holds, and 134217728 holds it. A client that keeps `--slots 2` under
 such an owner holds 2 requests in flight, whatever the owner's table. Over a
-volume of 98,304 slots the session holds 88, 24 of them a client's puts.
+volume of 98,304 slots the session holds 120, 24 of them a client's puts.
 
-Those 80 are the slots of an owner's one client. An owner with more gives each
-client gets of its own and holds the others in common for whichever client
-asks: each of two clients gets 112 slots, 96 of them for gets, and each of
-five clients gets 82, 76 of them for gets, of which 13 are its own
-([What a client reaches](sizing.md#what-a-client-reaches)). A client has more
-than its own gets in flight only where it asks for the slots: `--slots 82`
-takes 2,624 receive buffers, 42,991,616 bytes.
+Those are the slots of an owner with two clients. The one client of an owner
+at that rate gets 144 slots, 128 of them for gets, and reaches them all with
+`--slots 144`, which takes 4,608 receive buffers, 75,497,472 bytes. An owner
+with more gives each client gets of its own and holds the others in common for
+whichever client asks: each of two clients gets 112 slots, 96 of them for
+gets, and each of five clients gets 82, 76 of them for gets, of which 13 are
+its own ([What a client reaches](sizing.md#what-a-client-reaches)). A client
+has more than its own gets in flight only where it asks for the slots:
+`--slots 82` takes 2,624 receive buffers, 42,991,616 bytes.
 A client that asks more slots than the owner gives holds the owner's count in
 flight, and its receive buffers stay sized by what it asked.
 

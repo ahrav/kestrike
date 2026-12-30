@@ -1253,18 +1253,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     // The client host page states what such a session takes of a client: its slots, and its gets among them.
     let client_page = document("../../docs/client-host.md");
-    let sole = |config: &Config| {
-        let mut config = config.clone();
-        config.clients.truncate(1);
-        let plan = Plan::of(&config, CpuSet::empty(), None).expect("one client plans");
-        plan.owner
-    };
-    let one = sole(&rated);
+    let two = &raised.owner;
     let session = format!(
         "{} for an io2 volume on a driver that keeps {} commands, {} of them a client's gets.",
-        one.caps.slots,
+        two.caps.slots,
         shape.table_depth,
-        one.caps.slots - one.put.peer_puts
+        two.caps.slots - two.put.peer_puts
     );
     assert!(
         flat(&client_page).contains(&session),
@@ -1371,12 +1365,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
         wide_caps.common_gets,
         wider.open_writes
     ));
-    let wide_one = sole(&keyed(98_240));
     let wide_session = format!(
         "Over a volume of {} slots the session holds {}, {} of them a client's puts.",
         grouped(slots(98_240)),
-        wide_one.caps.slots,
-        wide_one.put.peer_puts
+        wide_caps.caps.slots,
+        wide_caps.put.peer_puts
     );
     assert!(
         flat(&client_page).contains(&wide_session),
@@ -1812,7 +1805,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         each.put.peer_puts,
         all.puts - 5 * each.put.peer_puts
     ));
-    let two = &raised.owner;
+    let lone = Plan::of(&listing(&stating(64_000), 1), CpuSet::empty(), None);
+    let lone = lone.expect("one client plans at the stated rate").owner;
+    let alone = 32 * u64::from(lone.caps.slots);
     let gets = |owner: &crate::net::OwnerConfig| owner.caps.slots - owner.put.peer_puts;
     let asked = 32 * u64::from(each.caps.slots);
     for session in [
@@ -1823,6 +1818,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
             gets(two),
             each.caps.slots,
             gets(&each)
+        ),
+        format!(
+            "The one client of an owner at that rate gets {0} slots, {1} of them for gets, and reaches them all \
+             with `--slots {0}`, which takes {2} receive buffers, {3} bytes.",
+            lone.caps.slots,
+            lone.caps.slots - lone.put.peer_puts,
+            grouped(alone),
+            grouped(alone * 16_384)
         ),
         format!(
             "`--slots {}` takes {} receive buffers, {} bytes.",
@@ -1864,7 +1867,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     assert_eq!(pair.owner.peer_put_reserve, put.peer_puts);
     assert_eq!(admitted, 4);
     page.states(&format!(
-        "A client's session gets {} request slots, {} where the owner has two clients and {} where it has four.",
+        "The session of an owner's one client gets {} request slots, that of each of two clients {} and that of \
+         each of four {}.",
         owner.caps.slots, pair.owner.caps.slots, fullest.owner.caps.slots
     ));
     page.states(&format!(
@@ -4869,6 +4873,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
          all the time missed 2.2 of 100 gets",
     );
     page.states("The loader also refuses a `window_us` of 75,758,565 or more");
+    page.states(
+        "It ended planned in each, in 8.0 s at the most, and so at 1,000,000, 2,000,000 and 8,000,000 objects.",
+    );
+    page.states("At 2,000,000 objects and 20,000 fills a second one asked at the start of a later pass did.");
     page.states(
         "At 87,660 fills a second of four sizes for 120 s, nine tenths of the raw drive's rate for them, the one owner \
          had 11,656 fills refused over this region. The two had none refused, on either of two drives, with 11,192 \
