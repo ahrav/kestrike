@@ -1978,6 +1978,7 @@ fn the_delta_region_holds_four_blocks_a_key_between_its_floor_and_its_ceiling() 
 fn a_new_volume_s_region_follows_its_keys_its_stated_rates_and_its_bytes() {
     const GIB: u64 = 1 << 30;
     let both = (Some(256_000), Some(4_000_000_000));
+    let most = (Some(400_000), Some(12_500_000_000));
     let (ebs, nvme, hdd) = (DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd);
     let rows = [
         (ebs, (None, None), 16 * GIB, 1_566_914, 16_387),
@@ -1987,10 +1988,10 @@ fn a_new_volume_s_region_follows_its_keys_its_stated_rates_and_its_bytes() {
         (ebs, (Some(3_000), None), 16 * GIB, 1_915_122, 65_539),
         (ebs, both, 64 * GIB, 90_000, 16_387),
         (ebs, both, 64 * GIB, 300_000, 65_539),
-        (ebs, both, 64 * GIB, 600_000, 262_147),
-        (ebs, both, 64 * GIB - 4_096, 600_000, 65_539),
-        (nvme, (None, None), 64 * GIB, 1_437_355, 65_539),
-        (nvme, (None, None), 64 * GIB, 1_437_356, 262_147),
+        (ebs, both, 64 * GIB, 600_000, 65_539),
+        (ebs, both, 1_024 * GIB, 12_000_000, 65_539),
+        (ebs, most, 1_024 * GIB, 12_000_000, 65_539),
+        (nvme, (None, None), 1_024 * GIB, 17_000_000, 65_539),
         (hdd, (None, None), 64 * GIB, 7_300_000, 65_539),
     ];
     for (kind, (volume_iops, volume_bytes_per_sec), volume_bytes, keys_max, blocks) in rows {
