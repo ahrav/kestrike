@@ -1035,8 +1035,8 @@ fn a_file_of_several_owners_is_planned_costed_and_started_through_the_gate_the_l
     let before = snapshot(dirs);
     let two = changed(&config, "two.conf", "port=4000\n", "port=4000\nowners=2\n");
     let (status, lines) = several_run(&two, &drive, two_cpus, &table);
-    let cost = "kestrike-owner: run: 2 owners of the mapped nvme device 0000:00:1f.0 take 146800640 bytes of \
-                arena on 70 hugepages of 2 MiB, 4831838208 bytes of budgets, 8198 blocks of delta region, 60 \
+    let cost = "kestrike-owner: run: 2 owners of the mapped nvme device 0000:00:1f.0 take 171966464 bytes of \
+                arena on 82 hugepages of 2 MiB, 4831838208 bytes of budgets, 8198 blocks of delta region, 60 \
                 units a capture pass and 10 processors\n";
     let short =
         "kestrike-owner: run: owner 0 of this start's 2 owners takes 5 processors of its share";

@@ -815,8 +815,9 @@ puts that wait.
 
 A get's window is 32 fragments of 8,192 bytes, one more than the 31 of the
 largest object, so an owner sends a whole object ahead of the client's first
-receipt. A put's window is 16 fragments, 131,072 bytes. Each holds where both
-ends advertise 32: a session takes the lesser of its two ends' windows, so a
+receipt. A put's window is 32 fragments on `nvme`, a whole object
+too, and 16 on `ebs` and `hdd`, 131,072 bytes. Each holds where both ends
+advertise 32: a session takes the lesser of its two ends' windows, so a
 client that advertises 16 keeps 16
 ([Sizing a get](agents/hosted-client.md#sizing-a-get-the-window-and-the-boxes)).
 The owner takes 16 datagrams in a poll and sends as many.
@@ -1192,8 +1193,8 @@ the other parity all of them; with two pairs each, all five did alike. It holds
 of 95 and a session 95 slots, 11 of them for a client's puts. At most 24 writes
 stand open at the device at once: the
 23 write slots and the metadata slot. Its arena holds 288 read buffers and 64
-write buffers of 131,072 bytes, 16 maintenance buffers and 1,336 receive
-buffers: 73,400,320 bytes, 35 pages of 2 MiB. On `nvme` the owner takes 32
+write buffers of 131,072 bytes, 16 maintenance buffers and 2,048 receive
+buffers: 85,983,232 bytes, 41 pages of 2 MiB. On `nvme` the owner takes 32
 datagrams in a poll and sends as many.
 
 A record of one page, as an object of 1,000 bytes gives, shares its write
@@ -1373,8 +1374,8 @@ tree take for each owner of one `nvme` drive:
 | Network interfaces, the host's own among them | 3 | 5 | 9 |
 | IPv4 addresses, the host's own among them | 3 | 5 | 9 |
 | Processors, one kept for the host | 11 | 21 | 41 |
-| Pages of 2 MiB for the arenas | 70 | 140 | 280 |
-| Pages of 2 MiB with the page of the thread that holds the drive and the native environment's heap | 73 | 144 | 285 |
+| Pages of 2 MiB for the arenas | 82 | 164 | 328 |
+| Pages of 2 MiB with the page of the thread that holds the drive and the native environment's heap | 85 | 168 | 333 |
 | Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 6,087,355,408 | 12,354,870,792 | 24,889,896,960 |
 
 - **Interfaces and addresses.** Each owner takes one interface with one
@@ -1387,7 +1388,7 @@ tree take for each owner of one `nvme` drive:
   owners asks the same five of each owner's share (`OWNER_PROCESSORS` in
   `crates/kestrike/src/bind/owner_budgets.rs`), and no two owners of the
   process share one.
-- **Pages.** 35 for each arena, at the sizes this page gives for `nvme`. Each
+- **Pages.** 41 for each arena, at the sizes this page gives for `nvme`. Each
   arena stands whole on one memory node. The thread that holds the drive maps
   one page more, on node 0. The native environment's heap takes
   1,974,208 bytes for its probe and 622,016 for each owner's port: 2 pages

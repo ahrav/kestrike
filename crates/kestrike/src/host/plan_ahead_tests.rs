@@ -4,12 +4,15 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    Fetched, LAB, LIMITS, PUTS, ROUND_US, Role, Round, SLOTS, SOURCES, STORE_STOPPED, Status,
-    Stepping, Upload, UploadOutcome, Volume, get, lab, planned, put, tenure_under, turning_key,
+    DeviceKind, Fetched, LAB, LIMITS, PUTS, ROUND_US, Reach, Role, Round, SLOTS, SOURCES,
+    STORE_STOPPED, Status, Stepping, Upload, UploadOutcome, Volume, VolumeRecord, WINDOW, created,
+    first_generation, fresh_tests, get, lab, media, object_key, planned, planned_on, put,
+    shared_table, single, single_reach_tenure, six_keys, tenure_under, turning_key, volume_record,
 };
 use crate::host::Exit;
 use crate::host::config::Config;
 use crate::net::PutReport;
+use crate::storage::CacheVersion;
 
 const CALM_US: u64 = 20_000;
 /// A GET of one fragment takes three rounds: the owner takes the GET in the first and sends the bytes in the second,
@@ -250,4 +253,65 @@ fn uploads_whose_room_comes_at_once_are_granted_32_a_turn_and_each_is_published(
         wave.turns <= 224_u64.div_ceil(32),
         "the turns grant no fewer while uploads wait: {wave:?}"
     );
+}
+
+#[test]
+fn a_planned_owner_on_a_local_nvme_drive_grants_the_largest_body_whole_behind_its_ready() {
+    let config = Config {
+        volume_bytes: 1 << 25,
+        object_bytes: 253_888,
+        ..six_keys()
+    };
+    let windows = [DeviceKind::Nvme, DeviceKind::Ebs, DeviceKind::Hdd].map(|kind| {
+        let put = planned_on(&config, kind).expect("the kind plans").owner.put;
+        (put.ahead_large, put.window)
+    });
+    assert_eq!(windows, [(0, 32), (0, 16), (0, 16)], "nvme, ebs and hdd");
+    let plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
+    let record = VolumeRecord {
+        layout: plan.layout(),
+        ..volume_record()
+    };
+    WINDOW.set(Some(32));
+    SLOTS.set(Some(4));
+    SOURCES.set(Some(33));
+    for (len, fragments) in [(9_192, 2), (241_011, 30), (253_888, 32)] {
+        let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
+        let volume = Volume {
+            store: created(shard, |shared| fresh_tests::store(shared, record.clone())),
+            media: media(config.volume_bytes),
+            registry: shared_table(Vec::new()),
+        };
+        let object = vec![0x5A_u8; len];
+        let (mut upload, mut ended) = (None, None);
+        let (mut begun, mut granted) = (None, 0);
+        let script = &mut |round: &mut Round<'_, '_>| {
+            let client = &mut round.clients[0];
+            if upload.is_none() {
+                begun = (client.put(object_key(1), CacheVersion(0), round.now, 2_000_000)).ok();
+                upload = begun.map(|id| {
+                    let taken = client.prepare(id, 0, len as u32, 60_000).is_ok();
+                    (id, taken, 0)
+                });
+                return;
+            }
+            let receipt = begun.and_then(|id| client.put_receipt(id));
+            granted = match receipt {
+                Some((_, 0, grant)) => grant,
+                _ => granted,
+            };
+            ended = put(client, &mut upload, (object_key(1), 0), &object, round.now).0;
+            round.stop.store(ended.is_some(), Ordering::Relaxed);
+        };
+        let exit = single_reach_tenure(&plan, config.volume_bytes, &volume, script);
+        assert_eq!(exit, Exit::Stopped);
+        assert_eq!(ended, Some(UploadOutcome::Published), "{len} bytes");
+        assert_eq!(
+            granted, fragments,
+            "{len} bytes: READY grants the whole body"
+        );
+    }
+    WINDOW.set(None);
+    SLOTS.set(None);
+    SOURCES.set(None);
 }

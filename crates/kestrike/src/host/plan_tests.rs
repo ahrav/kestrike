@@ -589,7 +589,16 @@ fn the_plan_of_a_local_nvme_disk_holds_the_data_buffers_its_puts_lend_from() {
     let plan = planned_on(&configured(), DeviceKind::Nvme).expect("the configuration plans");
     let dataplane = plan.dataplane();
     let data = plan.receive() - dataplane.reserve;
+    assert_eq!(
+        (dataplane.receive, dataplane.reserve),
+        (2 * 1_024, 1_024 + 32),
+        "the buffers of a receive ring of 1,024, and a batch beside the ring"
+    );
     let put = plan.owner.put;
+    assert!(
+        put.puts * put.window <= 1_024,
+        "the fragments granted at once lie in the ring"
+    );
     assert!(
         put.lent_packets() <= u64::from(data) && put.lends(data, 8192),
         "{data} data buffers for {} PUTs",
@@ -606,7 +615,12 @@ fn the_plan_of_a_rotating_disk_holds_a_window_of_data_buffers_for_each_put_and_l
     };
     assert!(joining.shape.write_join > 0, "the volume joins its writes");
     let pool = |kind, plan: &Plan, shaped: &Shaped| {
-        receive(shaped, &plan.grant(), &AttachShape::facts(kind))
+        receive(
+            shaped,
+            &plan.grant(),
+            &AttachShape::facts(kind),
+            plan.owner.put.window,
+        )
     };
     let joined = pool(DeviceKind::Hdd, &rotating, &joining);
     assert_eq!(
@@ -633,8 +647,8 @@ fn the_plan_of_a_rotating_disk_holds_a_window_of_data_buffers_for_each_put_and_l
             lending.shape.write_join,
             pool(DeviceKind::Nvme, &local, &lending)
         ),
-        (131_072, 1_624),
-        "the lending share of data buffers for 32 PUTs beside the reserve"
+        (131_072, 1_056 + 32 * 32),
+        "a whole body of data buffers for each of 32 PUTs beside the reserve"
     );
 }
 
@@ -667,7 +681,12 @@ fn the_plan_of_an_ebs_volume_holds_the_data_buffers_its_large_puts_lend_from() {
             free_slots: Some(2 * puts),
             ..plan.grant()
         };
-        receive(&shaped, &grant, &AttachShape::facts(DeviceKind::Ebs))
+        receive(
+            &shaped,
+            &grant,
+            &AttachShape::facts(DeviceKind::Ebs),
+            super::WINDOW,
+        )
     });
     assert_eq!(
         counts,
@@ -853,8 +872,8 @@ fn a_plan_takes_the_body_check_cpus_its_volume_asks_out_of_the_recovery_set_and_
     let plan = planned_on(&configured(), DeviceKind::Nvme).expect("the lab configuration plans");
     assert_eq!(
         plan.body_checks(),
-        23 * 16,
-        "23 PUT records of a window of 16"
+        23 * 32,
+        "23 PUT records of a window of 32"
     );
 }
 
@@ -4090,7 +4109,7 @@ fn lent_on_an_nvme_plan(len: u32) -> (usize, usize) {
     };
     let plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
     assert!(plan.lends(), "the plan's owner lends");
-    assert_eq!(plan.receive(), 1_336, "the plan's receive buffers");
+    assert_eq!(plan.receive(), 2_048, "the plan's receive buffers");
     let record = VolumeRecord {
         layout: plan.layout(),
         ..volume_record()
@@ -7418,21 +7437,22 @@ fn every_fill_of_the_nvme_plan_s_own_puts_lends_over_the_plan_s_data_buffers_and
     let plan = planned_on(&lab().0, DeviceKind::Nvme).expect("the configuration plans");
     let dataplane = plan.dataplane();
     let planned = plan.receive() - dataplane.reserve;
+    let bodies = plan.owner.put.puts * plan.owner.put.window;
     assert_eq!(
-        (plan.owner.put.puts, planned),
-        (23, 736),
-        "the plan's PUT places and the data buffers of its receive pool"
+        (plan.owner.put.puts, bodies, planned),
+        (23, 736, 992),
+        "the plan's PUT places, the fragments of a whole body in each and the data buffers of its receive pool"
     );
-    for data in [planned, planned - 1] {
+    assert!(
+        plan.owner.put.lends(bodies, 8_192) && !plan.owner.put.lends(bodies - 1, 8_192),
+        "{bodies} data buffers lend, and one fewer do not"
+    );
+    for data in [planned, bodies] {
         KEPT.set(Some(plan.receive() - data));
         let stream = puts_alone(DeviceKind::Nvme, 1_024, 20_000);
         KEPT.set(None);
         let (lends, checked) = stream.lent;
         assert!(stream.published >= 1_000, "{data} data buffers: {stream:?}");
-        if data < planned {
-            assert_eq!(lends, 0, "{data} data buffers: no fill lends: {stream:?}");
-            continue;
-        }
         let fills = stream.published..=stream.published + 23;
         assert!(
             fills.contains(&lends),

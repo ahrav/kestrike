@@ -192,7 +192,8 @@ fn the_port_s_receive_ring_and_a_batch_fit_the_reserve_of_every_kind_and_stated_
             most = most.max(plan.receive());
             let dataplane = plan.dataplane();
             let ring = rx_ring_for(dataplane.receive, 16_384);
-            assert_eq!(ring, 512, "{named}");
+            let wanted = if kind == DeviceKind::Nvme { 1_024 } else { 512 };
+            assert_eq!(ring, wanted, "{named}");
             assert!(
                 usize::from(ring) + dataplane.batch <= dataplane.reserve as usize,
                 "{named}: a ring of {ring} and a batch of {} over a reserve of {}",

@@ -849,7 +849,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
 
     /// Upload `id`'s fill serial, cumulative receipt base and grant.
     #[cfg(test)]
-    pub(super) fn put_receipt(&self, id: RequestId) -> Option<(u64, u32, u32)> {
+    pub(crate) fn put_receipt(&self, id: RequestId) -> Option<(u64, u32, u32)> {
         self.upload.receipt(&self.requests, id)
     }
 

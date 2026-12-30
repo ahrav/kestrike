@@ -1800,7 +1800,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     assert_eq!((ebs.0, ebs.1, Some(ebs.2)), ((4, 2), (32, 16, 16), rested));
     assert_eq!(
         (nvme.0, nvme.1, nvme.2),
-        ((23, 11), (32, 16, 32), 4_349 + kept)
+        ((23, 11), (32, 32, 32), 4_349 + kept)
     );
     assert_eq!((hdd.0, hdd.1, hdd.2), ((32, 16), ebs.1, 6_050 + 10_546));
     let unmapped = shared.expect("the table's plan has watermarks");
@@ -2558,7 +2558,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(fragment)
     ));
     page.states(&format!(
-        "A put's window is {} fragments, {} bytes. Each holds where both ends advertise {}:",
+        "A put's window is {} fragments on `nvme`, a whole object too, and {} on `ebs` and `hdd`, {} bytes. \
+         Each holds where both ends advertise {}:",
+        crate::host::plan::window(DeviceKind::Nvme),
         put.window,
         grouped(u64::from(put.window) * fragment),
         owner.caps.window
