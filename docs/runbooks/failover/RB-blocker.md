@@ -64,7 +64,8 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   aside from silence by the same rule, and another role of the host can still read the host unhealthy. A report
   carries that entry only while the agent's last receipt of the
   status is within `STALE_US`, no later status of the volume has replaced it and the entry fits under the cap of 128
-  entries, so a report without the entry does not show that the park ended. The restart's park on that exit supplies no owner entry for this volume: its incarnation hands the
+  entries, so a report without the entry does not show that the park ended. The restart's park on that exit supplies
+  no entry for its request: its incarnation hands the
   request to the caller of the driver, which has no effect on the host's health, and the command that reads a kept handover is `TBD - BLOCKS EXECUTION`. For
   either retirement request, make
   [the target check](RB-retirement.md#step-1-confirm-the-request) without waiting for an entry.
@@ -2673,8 +2674,8 @@ The code tells a volume of another format from a damaged one by the root pair:
 - A volume record whose prefix `M` is below this build's floor of `9 + K*S` units refuses before any attach. The
   restart's step 1 refuses `Check::Volume` on it (`Layout::check_floor` in `failover/records.rs`, which `recorded`
   in `failover/poll.rs` runs for that step), and the check requests the flip (`fn disposition` in
-  `failover/restart.rs`): the process parks with `Exit::Retire` and supplies no owner entry. For this volume and
-  incarnation, a captured `Exit::Retire` or a captured parked status labelled `retire` opens
+  `failover/restart.rs`): the process parks with `Exit::Retire` and supplies no entry for the request. For this volume
+  and incarnation, a captured `Exit::Retire` or a captured parked status labelled `retire` opens
   [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request). A takeover that refuses this layout at its step
   1 stops before its compare-and-swap with no flip request (`takeover::Next::Stop` in `failover/takeover.rs`). The
   wait records the `takeover` attempt it started as `refused`, with check `volume` and `next = stop`. The standby

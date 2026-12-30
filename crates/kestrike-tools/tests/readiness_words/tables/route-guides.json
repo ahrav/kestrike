@@ -3292,7 +3292,7 @@
   {"case": "the_committed_guides_send_a_fresh_confirm_the_store_refused_to_its_restart_with_no_marker",
    "document": "docs/runbooks/failover/RB-unknown-write.md",
    "region": [{"row": "Verification"}],
-   "in": ["with a record read that still holds the read `E`, beside the entry still parked on its request where a report carries one (the park supplies no owner entry, [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request))",
+   "in": ["with a record read that still holds the read `E`, beside the entry still parked on its request where a report carries one (the park of a fresh acquisition offers the entry of its request ahead of each of its waits, [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request))",
           "still parked where a fresh acquisition parked on its request and a report carries its entry"],
    "out": ["with the entry still parked on its request while the record holds the read `E`"]},
   {"case": "the_committed_guides_send_a_fresh_confirm_the_store_refused_to_its_restart_with_no_marker",

@@ -246,8 +246,8 @@ later record that closed either. With no such record, or where one of the reads 
   driver outside its test cases refuses the handover, and no supervisor that keeps one ships. Read the shard record
   ([reading a store record](README.md#reading-a-store-record)). Treat the shard record as unread unless the evidence
   in hand shows that it names the shard of its key and the store's namespace and that the loop's store client admitted
-  it on this read. Do the same for a record below the request's `(g, E)`. The restart's park supplies no owner entry for the
-  active volume; without such an entry in the report, neither `retirement-requested` nor `retirement-parked-fresh`
+  it on this read. Do the same for a record below the request's `(g, E)`. The restart's park supplies no entry for the
+  request; without such an entry in the report, neither `retirement-requested` nor `retirement-parked-fresh`
   reads this request. `kestrike-record 'shard#<shard>'`, the decoder of that read, prints the record's shard,
   namespace, generation, active volume, owner and attempt in its `shard:`, `namespace:`, `generation:`, `active:`,
   `owner:` and `attempts:` lines. The tool refuses a record of another shard than its key's and compares the
@@ -883,7 +883,7 @@ later record that closed either. With no such record, or where one of the reads 
     as the first case of this list states for a `confirm` whose store client withdrew. A `retention` request
     that
     wraps `bump` does not stand once a bump has committed: the restart that follows decides. Where that
-    restart refuses `Local::Absent`, it asks for nothing and parks, and its park supplies no owner entry
+    restart refuses `Local::Absent`, it asks for nothing and parks, and its park supplies no entry for that refusal
     ([RB-blocker](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal)): no request is left to serve or
     to escalate; record the `retention` entry and take the host-local refusal through that section, by the
     evidence it names. Where the restart refuses `local` with `next` `flip`, it raises a request of its own
@@ -1095,8 +1095,8 @@ later record that closed either. With no such record, or where one of the reads 
   retain the volume, escalate to `{escalation_owner}` with the evidence in hand and take neither exit. If the active
   volume's owner took the restart path (`E > 0` at the role read) and that sequence parked on the request, `Starting`
   can be its last status. Take any kept handover of its request, or separate capture of its parked status labelled
-  `retire`, to step 1. The park
-  supplies no owner entry or cause labels for step 2. Read the cause on a refused `open` line only if it passes step
+  `retire`, to step 1. The park supplies no entry for that request and no cause labels for step 2. Read the cause on a
+  refused `open` line only if it passes step
   1's line check for the new incarnation. Otherwise treat the line as unread. An entry kept for the earlier request
   does not establish the cause of this one. If the fresh path (`E = 0` at the role read), or a restart
   that went on to finish an interrupted first acquisition (`E > 0` there), parked on the request, or
