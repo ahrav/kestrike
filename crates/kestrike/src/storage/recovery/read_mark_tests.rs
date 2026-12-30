@@ -264,7 +264,7 @@ fn a_slot_s_version_is_the_one_its_unit_0_states_and_a_later_or_unread_unit_0_gi
         assert_eq!(fed.finish().version, None, "{write:?}: unit 0 went unread");
     }
     let start = layout().1.header_bytes();
-    for (at, byte) in [(20, 2), (24, 7)] {
+    for (at, byte) in [(20, 3), (24, 7)] {
         let mut units = encoded(BlockWrite::Atomic, checkpoint(5), &entries, (pair, true));
         units[0][start + at] = byte;
         super::checkpoint_tests::reseal(&mut units[0], 0);
