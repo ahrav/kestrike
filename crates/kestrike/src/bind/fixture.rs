@@ -1891,16 +1891,19 @@ impl FakeKernel {
 
     /// The links a capture's IPv6 program lists: the fixture's devices
     /// and, behind them, one link for each other device an IPv6 route of
-    /// the fixture names, in the routes' order, at the interface indexes
-    /// from 1001 on.
+    /// the fixture names, in the routes' order, and then for each other
+    /// device an IPv6 rule of the fixture selects by and is attached to
+    /// ([`fake_routes::Rule::devices`]), in the rules' order, at the
+    /// interface indexes from 1001 on.
     fn links6(&self) -> Vec<fake_links::Link> {
         let mut links = self.links();
-        for route in self.routes6.borrow().iter() {
-            for name in route.devices() {
-                if links.iter().all(|link| link.name != name) {
-                    let index = 1001 + u32::try_from(links.len()).unwrap();
-                    links.push(fake_links::Link::ether(index, name, "0a:00:00:00:10:01"));
-                }
+        let (routes, rules) = (self.routes6.borrow(), self.rules6.borrow());
+        let named = (routes.iter().flat_map(|route| route.devices()))
+            .chain(rules.iter().flat_map(|rule| rule.devices()));
+        for name in named {
+            if links.iter().all(|link| link.name != name) {
+                let index = 1001 + u32::try_from(links.len()).unwrap();
+                links.push(fake_links::Link::ether(index, name, "0a:00:00:00:10:01"));
             }
         }
         links

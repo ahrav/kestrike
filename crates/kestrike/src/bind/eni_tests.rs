@@ -1240,6 +1240,61 @@ fn the_capture_takes_an_altname_that_ends_in_a_backslash_of_its_own_whole() {
     );
 }
 
+/// A rule whose device no link holds, and which the kernel does not mark
+/// as detached, refuses the capture with `rules`. The kernel resolves the
+/// name a rule selects by to a device's index once and matches by that
+/// index from then on. Where no device holds the name it marks the rule as
+/// detached, which the tool prints as the member `iif_detached` or
+/// `oif_detached` behind the name. A rule made by an alternative name of
+/// the ENI therefore still selects the ENI once that name is taken off the
+/// device, prints with no mark, and names a device of no listing: the
+/// capture cannot tell whose the name was, the bind would detach the rule,
+/// and no release attaches it again.
+///
+/// The first two rows hold such a rule, by `iif` and by `oif`. A capture
+/// that compared a rule's device with the ENI's names alone would pass
+/// both. The controls: the same two rules with the kernel's mark, which
+/// select no device; a rule whose device another link of the listing
+/// holds by its name; and one that names the fixture's other device.
+#[test]
+fn an_ipv6_rule_that_is_attached_to_a_name_no_link_holds_refuses_the_capture() {
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    fixture.file(
+        "proc/thread-self/net/if_inet6",
+        "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
+    );
+    let alone = fixture.host.net_state(&kernel, "ens6").unwrap();
+    let captured = |rule: Rule| {
+        let listed = fake_routes::host_rules().into_iter().chain([rule]);
+        kernel.rules6.replace(listed.collect());
+        fixture.host.net_state(&kernel, "ens6")
+    };
+    let rule = || Rule::lookup(32765, 7);
+    let refused = Err(EniError::Unverifiable("rules"));
+    assert_eq!(
+        [
+            captured(rule().iif("uplink0").left()),
+            captured(rule().oif("uplink0").left()),
+            captured(rule().iif("uplink0").detached()),
+            captured(rule().oif("uplink0").detached()),
+            captured(rule().iif("uplink0")),
+            captured(rule().oif("ens5")),
+        ],
+        [
+            refused.clone(),
+            refused,
+            Ok(alone.clone()),
+            Ok(alone.clone()),
+            Ok(alone.clone()),
+            Ok(alone),
+        ],
+        "(a rule attached to a name no link holds, by `iif` and by `oif`; the two with the \
+         kernel's mark of a detached device; a rule whose name another link holds; a rule that \
+         names the fixture's other device)"
+    );
+}
+
 /// A string of the listing holds its text whole, a space outside ASCII
 /// among it, so a name with such a space stands in its one member and
 /// takes no word of its route. Here a program named `blue`, a no-break
