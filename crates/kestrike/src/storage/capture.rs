@@ -487,7 +487,7 @@ fn history(verdict: Result<(), SuffixRefusal>) -> Result<(), FillReserveError> {
 fn room(log: &mut super::recovery::suffix::SuffixLog, puts: u32) -> Result<(), SuffixShort> {
     if log.admits_puts(u64::from(puts)) {
         Ok(())
-    } else if log.required() && log.layout().is_none() {
+    } else if log.unopened() {
         Err(SuffixShort::Unopened)
     } else {
         Err(SuffixShort::Room)

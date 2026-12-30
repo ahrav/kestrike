@@ -873,9 +873,6 @@ fn upload_under_a_held_mutex(scene: &mut Scene<'_, '_>, object: &[u8]) -> Upload
     })
 }
 
-/// A reservation whose try of the capture mutex is lost reads no log and proves no end: under a required and
-/// unopened log the PUT is granted, the pool counts the one lost try of the owner's thread, and the fill stays
-/// with the publication's guard, which refuses it `ObjectPressure` behind its payload write.
 #[test]
 fn a_reservation_that_loses_its_try_of_the_capture_mutex_leaves_the_put_to_the_publication() {
     log_scene(|mut scene| {
@@ -884,27 +881,38 @@ fn a_reservation_that_loses_its_try_of_the_capture_mutex_leaves_the_put_to_the_p
         let before = scene.owner.put_report();
         let upload = upload_under_a_held_mutex(&mut scene, &payload(1_000, 39));
         let after = scene.owner.put_report();
+        let ends = |replies: &[Reply]| {
+            (replies.iter().copied())
+                .filter(|(kind, _)| matches!(kind, Kind::PutResult | Kind::PutError))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
             (
                 upload.prepared.as_slice(),
-                upload.sent.last(),
+                ends(&upload.sent),
                 scene.storage.capture_lost() - lost
             ),
-            (
-                &[(Kind::PutReady, None)][..],
-                Some(&(Kind::PutError, Some(Status::ObjectPressure))),
-                1
-            ),
-            "the PUT is granted behind one lost try and refused at its publication: {upload:?}"
+            (&[(Kind::PutReady, None)][..], vec![], 1),
+            "the PUT is granted behind one lost try and waits at its publication: {upload:?}"
         );
         assert_eq!(
             (
                 after.reserve_refused - before.reserve_refused,
-                after.failed_publish - before.failed_publish,
+                (
+                    after.failed_publish - before.failed_publish,
+                    after.record_waiters
+                ),
                 upload.writes > 0
             ),
-            (0, 1, true),
+            (0, (0, 1), true),
             "{after:?}"
+        );
+        open(&scene, LIMITS, (0, SPAN + 1), 0);
+        scene.turns(4);
+        assert_eq!(
+            ends(&replies(&mut scene)),
+            [(Kind::PutResult, None)],
+            "the open gives the record its room"
         );
     });
 }
