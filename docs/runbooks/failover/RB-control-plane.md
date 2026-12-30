@@ -1083,6 +1083,23 @@
     a refusal, start nothing. Escalate that gap to `{escalation_owner}`. An identified ordinary stop without an
     outstanding withdrawal takes its usual branch.
 
+    A unit that goes to step W1. A stopped unit awaiting
+    [W1](RB-store-degraded.md#step-w1-restore-the-watermark-file) must not start at boot. Under its lock require
+    a whole read showing no R1 hold. Confirm the same inactive or failed run with empty `Job`. Save its reply,
+    `Started` line and `systemctl is-enabled kestrike-reconciler` word (`enabled` or `disabled`). For `enabled`,
+    check for just the shipped link and no `Also=` units. In that case require
+    `sudo systemctl disable kestrike-reconciler` to succeed. For either word require
+    `sync -f /etc/systemd/system` to succeed. Require `is-enabled` to print `disabled` (nonzero). Rule out
+    starts by other units with
+    [R1's start-path reads](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore). Have the host
+    owner rule out outside boot jobs. Recheck the same stopped run with empty `Job`, using `Started` if
+    `InvocationID` is empty. On a failed check report boot protection unproved to `{escalation_owner}` with the
+    readings. Otherwise report this disabled unit to `{escalation_store}` for W1. Manual starts remain possible.
+    Write no R1 hold. After W1, leave a recorded `disabled` unchanged. For a recorded `enabled`, once the start
+    rule passes under lock require `sudo systemctl enable kestrike-reconciler` to succeed. Require the same sync
+    to succeed. Require `is-enabled` to print `enabled`. On failure escalate without starting. Otherwise apply
+    the start rule immediately before starting under that lock.
+
     The restart of a running unit, which the branch of the `moved-unserved` row alone gives, goes by a read of
     its own. Make the read again directly ahead of it, under the same lock and behind the reads that stand ahead
     of a start. Restart the unit only where that reply fits row 3 with an empty `Job` and holds the
@@ -2057,7 +2074,8 @@
   or a failed credential read, the line and the escalation; for
   a named fault of the name service or the network path, the line, the two readings and the escalation.
   For a stop by this step's Deviation, its time, both runs' replies and the escalation, and for a start
-  that `{escalation_owner}` gave behind it, its time and who gave it.
+  that `{escalation_owner}` gave behind it, its time and who gave it. For a unit disabled for step W1, the
+  record made ahead of the disable and the word read behind it.
 
 ### Step 4: Reconcile provider operations left unknown
 
