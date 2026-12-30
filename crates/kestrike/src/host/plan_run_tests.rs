@@ -68,13 +68,13 @@ struct Beside {
     fills: u64,
 }
 
-const WINDOW_US: u64 = 12 * SECOND_US;
+const WINDOW_US: u64 = 4 * SECOND_US;
 const UNITS: u32 = 11_709;
 
 /// Runs a tenure of an owner of 480,000 objects to its first pass behind the time ceiling, and beside that pass a
 /// mix of fills of 241,664 bytes and of hits on them.
 fn beside_a_mix() -> Beside {
-    let _memory = holding_mib(1_200);
+    let _memory = holding_mib(2_000);
     let config = Config {
         endpoint: OWNER.endpoint,
         keys_max: 480_000,
