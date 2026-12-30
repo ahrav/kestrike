@@ -800,9 +800,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
+    pub(crate) fn holds_places(&self, set: WriteSet) -> bool {
+        self.holding() == Some(set)
+    }
+
+    pub(crate) fn rest_places(&mut self, rests: bool) {
+        self.pair_rests = rests;
+    }
+
     fn room_of(&self, set: WriteSet) -> u32 {
         match self.holding() {
-            Some(holder) if holder != set => self.write_room().saturating_sub(2),
+            Some(holder) if holder != set && !self.pair_rests => {
+                self.write_room().saturating_sub(2)
+            }
             _ => self.write_room(),
         }
     }

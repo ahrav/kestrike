@@ -2825,6 +2825,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         // The PUT core's turn begins behind the early end. A turn that ended there ran no PUT, so the turn that lends nothing, which a PUT below its peer's share asked for in the turn before, is this one.
         self.put.begin_turn();
+        self.put.rest_pair(&mut self.volume);
         self.volume.poll_terminals(now_us, &self.events);
         self.observe_authority(now_us);
         #[cfg(test)]
