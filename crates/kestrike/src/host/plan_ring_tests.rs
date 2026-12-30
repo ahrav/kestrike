@@ -662,6 +662,18 @@ struct Restarted {
     answered: (bool, bool),
     /// For `End::Removal`, `SuffixBacklog::blocks` as the stop round read it.
     owed: Option<u64>,
+    /// For `End::Page`, a third tenure over the checkpoint that the second one published.
+    again: Option<Again>,
+}
+
+#[derive(Debug)]
+struct Again {
+    exit: Exit,
+    installed: u64,
+    /// The slots with a row on a shared page.
+    rows: usize,
+    /// What it served for each key of `wanted`, in its order.
+    read: Vec<(crate::net::Outcome, Vec<u8>)>,
 }
 
 /// The rounds from the store's last answer to the stop of `End::Away`.
@@ -1169,13 +1181,16 @@ fn restarted(end: End) -> Restarted {
             (n, stands.then_some(version))
         })
         .collect();
+    let named_first = left.shard().checkpoint;
+    let publishes = matches!(end, End::Page(_));
     let (mut fetch, mut read, mut installed) = (None, Vec::new(), 0);
     let script = &mut |round: &mut Round<'_, '_>| {
         installed = round.installed;
         let read_back = wanted.get(read.len());
         let read_back = read_back.filter(|(n, _)| !paged || *n < KEYS);
         let Some(&(n, _)) = read_back else {
-            round.stop.store(true, Ordering::Relaxed);
+            let waits = publishes && left.shard().checkpoint == named_first;
+            round.stop.store(!waits, Ordering::Relaxed);
             return;
         };
         read.extend(get(
@@ -1191,6 +1206,28 @@ fn restarted(end: End) -> Restarted {
         End::Deposed | End::Unanswered(..) => first.clone(),
         _ => single_reach_served(device, &plan, bytes, restart, serving, script),
     };
+    let again = publishes.then(|| {
+        assert_ne!(left.shard().checkpoint, named_first, "premise: a Publish");
+        let (mut fetch, mut read, mut installed, mut rows) = (None, Vec::new(), 0, 0);
+        let script = &mut |round: &mut Round<'_, '_>| {
+            installed = round.installed;
+            rows = crate::storage::warm_sim::rows_held(round.storage);
+            let Some(&(n, _)) = wanted.get(read.len()) else {
+                round.stop.store(true, Ordering::Relaxed);
+                return;
+            };
+            let client = &mut round.clients[0];
+            read.extend(get(client, &mut fetch, ring_key(n), round.now));
+        };
+        let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
+        let exit = single_reach_served(device, &plan, bytes, restart, serving, script);
+        Again {
+            exit,
+            installed,
+            rows,
+            read,
+        }
+    });
     Restarted {
         region,
         named,
@@ -1211,6 +1248,7 @@ fn restarted(end: End) -> Restarted {
         tail,
         answered,
         owed,
+        again,
     }
 }
 
@@ -1306,6 +1344,21 @@ fn a_stop_in_the_turn_of_an_upload_answered_ahead_of_its_shared_page_leaves_it_f
         assert_eq!((left.wanted.len(), left.installed), (9, 9), "{flush_ns}");
         assert!(left.read == served_as_wanted(&left.wanted[..8]));
     }
+}
+
+#[test]
+fn a_start_over_the_checkpoint_of_an_owner_that_only_reads_shared_pages_serves_each_object_on_one()
+{
+    let left = restarted(End::Page(250_000));
+    let again = left.again.expect("a third tenure");
+    let (installed, rows) = (again.installed, again.rows);
+    assert_eq!((again.exit, installed, rows), (Exit::Stopped, 9, 1));
+    let mut served = served_as_wanted(&left.wanted);
+    served[8].1.resize(crate::storage::IO_UNIT, 0xA5);
+    assert!(
+        again.read == served,
+        "each object of the first tenure, whole"
+    );
 }
 
 #[test]
