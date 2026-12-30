@@ -1,7 +1,9 @@
 //! The cases of the children and of an answer's form: the raw volume case's lines and each
 //! edge of the form, each reason of an ask with no answer, when a command runs and with which
 //! words, and the end of each child. A case's command is a script in its scratch directory
-//! that a child wrote, and its clock steps a millisecond at each reading.
+//! that a child wrote, and its clock steps a millisecond at each reading. A case holds a
+//! child by its number and its start time, which name one process, and reads its end as no
+//! entry of that pair, a zombie's among them.
 
 use std::cell::Cell;
 use std::fs::{self, Permissions};
@@ -23,6 +25,14 @@ pub(super) const OPEN: [&str; 3] = [
 ];
 pub(super) const CLOSE: [&str; 1] = [
     r#"{"page":"close","state":"failed","failed":"the page command completed with the status word 0x0002"}"#,
+];
+
+/// A reading of the close that returned a page, as its three lines: the close page that the
+/// pair program's own cases on the volume's page give that program's reader.
+pub(super) const CLOSE_PAGE: [&str; 3] = [
+    r#"{"page":"close","asked_us":8100000,"returned_us":8100090,"sequence":4,"read":{"ops":2600,"bytes":10649600,"time_us":131000},"write":{"ops":35,"bytes":143360,"time_us":2450},"exceeded":{"volume_iops_us":11,"volume_throughput_us":22,"instance_iops_us":33,"instance_throughput_us":44}}"#,
+    r#"{"page_read_latency":[[0,100,57],[100,200,2443],[200,400,100]]}"#,
+    r#"{"page_write_latency":[[0,100,31],[100,200,4]]}"#,
 ];
 
 /// The cases' command: it appends its two words as one line to the file `command.ran` beside
@@ -67,8 +77,34 @@ pub(super) fn runs(command: &Path) -> String {
     fs::read_to_string(command.with_added_extension("ran")).unwrap_or_default()
 }
 
-/// The number and the words of each process whose command line holds `dir`.
-pub(super) fn living(dir: &Path) -> Vec<(u32, Vec<String>)> {
+/// One process as the system shows it.
+#[derive(Debug)]
+pub(super) struct Shown {
+    pub(super) pid: u32,
+    /// Its start in the system's clock ticks since the boot, the 22nd value of
+    /// `/proc/PID/stat`. The number and the start name one process: a later process of the
+    /// same number started later.
+    pub(super) started: u64,
+    /// The words of its command line.
+    pub(super) words: Vec<String>,
+}
+
+/// The state and the start time that `/proc/PID/stat` states for `pid`, and `None` where the
+/// system holds no entry of that number. A process that ended and is not reaped has an entry,
+/// of the state `Z`.
+fn stat(pid: u32) -> Option<(char, u64)> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command's name stands in brackets and may hold one: the values behind the last
+    // closing bracket are read, of which the state is the line's third value.
+    let (_, values) = stat.rsplit_once(") ")?;
+    let mut values = values.split(' ');
+    let state = values.next()?.chars().next()?;
+    Some((state, values.nth(18)?.parse().ok()?))
+}
+
+/// Each process whose command line holds `dir`. A process that ended has no command line,
+/// reaped or not, so the list holds none.
+pub(super) fn living(dir: &Path) -> Vec<Shown> {
     let dir = dir.to_str().expect("a scratch path is UTF-8");
     let listed = fs::read_dir("/proc").expect("premise: /proc lists");
     let numbered = listed.flatten().filter_map(|entry| {
@@ -77,14 +113,22 @@ pub(super) fn living(dir: &Path) -> Vec<(u32, Vec<String>)> {
         let line = fs::read(entry.path().join("cmdline")).unwrap_or_default();
         let line = String::from_utf8_lossy(&line).into_owned();
         let words = line.split_terminator('\0').map(str::to_owned).collect();
-        line.contains(dir).then_some((pid, words))
+        let (_, started) = line.contains(dir).then(|| stat(pid)).flatten()?;
+        Some(Shown {
+            pid,
+            started,
+            words,
+        })
     });
     numbered.collect()
 }
 
-/// Whether the system holds no entry of any of `children`: each ended and was reaped.
-pub(super) fn gone(children: &[(u32, Vec<String>)]) -> bool {
-    let stands = |(pid, _): &(u32, Vec<String>)| Path::new(&format!("/proc/{pid}")).exists();
+/// Whether the system holds no entry of any of `children`, a zombie's among them: no
+/// `/proc/PID/stat` of a child's number states the child's start time. So each child ended
+/// and was reaped, and a later process of a child's number is not taken for it.
+pub(super) fn gone(children: &[Shown]) -> bool {
+    let stands =
+        |child: &Shown| stat(child.pid).is_some_and(|(_, started)| started == child.started);
     !children.iter().any(stands)
 }
 
@@ -96,11 +140,7 @@ pub(super) fn killed(pid: u32) {
         .status();
     assert!(kill.is_ok_and(|kill| kill.success()), "premise: the signal");
     for _ in 0..10_000 {
-        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-        if stat
-            .rsplit_once(") ")
-            .is_some_and(|(_, state)| state.starts_with('Z'))
-        {
+        if stat(pid).is_some_and(|(state, _)| state == 'Z') {
             return;
         }
         std::thread::park_timeout(Duration::from_millis(1));
@@ -119,13 +159,15 @@ fn clock() -> impl Fn() -> u64 {
     move || now_us.replace(now_us.get() + 1_000)
 }
 
-/// ONLY THE FORM: the driver's own literals are taken, each at its edge, and so are the
-/// form's edges: 64 bins, no bin, the largest number, the largest count and 16 KiB. Refused
-/// are the other edge's word, two lines, four lines, a last line with no line feed, a space,
-/// a leading zero, a number above `u64`, 65 bins, a count above `u32`, an unknown state, an
-/// empty reason, a reason with a quote, a byte outside UTF-8 and one byte above 16 KiB. A
-/// check that parsed the lines as JSON, or that held them to the reader's looser form,
-/// takes the space, the zero or the other word.
+/// ONLY THE FORM: the driver's own literals are taken, each at its edge, and so is the pair
+/// program's close page at the close; and so are the form's edges: 64 bins, no bin, the
+/// largest number, the largest count and 16 KiB. Refused are the other edge's word, two
+/// lines, four lines, a last line with no line feed, a space, a leading zero, a number above
+/// `u64`, 65 bins, a count above `u32`, an unknown state, an empty reason, a reason with a
+/// quote, one with a backslash, one with a control byte, a byte outside UTF-8 and one byte
+/// above 16 KiB. A check that parsed the lines as JSON, or that held them to the reader's
+/// looser form, takes the space, the zero or the other word; one that left out one of the
+/// three bytes a reason may not hold takes that byte's row, which holds neither other.
 #[test]
 fn an_answer_is_taken_in_the_raw_volume_case_s_spelling_at_its_own_edge_alone() {
     let text = |lines: &[&str]| {
@@ -137,6 +179,11 @@ fn an_answer_is_taken_in_the_raw_volume_case_s_spelling_at_its_own_edge_alone() 
     let (open, close) = (text(&OPEN), text(&CLOSE));
     assert_eq!(formed(open.as_bytes(), Bound::Begin), Some(lines(&OPEN)));
     assert_eq!(formed(close.as_bytes(), Bound::End), Some(lines(&CLOSE)));
+    let paged = text(&CLOSE_PAGE);
+    assert_eq!(
+        formed(paged.as_bytes(), Bound::End),
+        Some(lines(&CLOSE_PAGE))
+    );
     let bins = |bins| {
         format!(
             "{{\"page_read_latency\":[{}]}}",
@@ -173,6 +220,7 @@ fn an_answer_is_taken_in_the_raw_volume_case_s_spelling_at_its_own_edge_alone() 
     for (bound, refused) in [
         (end, open.clone()),
         (begin, close.clone()),
+        (begin, paged),
         (begin, text(&OPEN[..2])),
         (begin, format!("{open}{}\n", OPEN[2])),
         (begin, open[..open.len() - 1].to_owned()),
@@ -184,7 +232,9 @@ fn an_answer_is_taken_in_the_raw_volume_case_s_spelling_at_its_own_edge_alone() 
         (begin, with("[0,100,7]", "[0,100,4294967296]")),
         (end, with("\"state\":\"failed\"", "\"state\":\"stalled\"")),
         (end, reason("")),
-        (end, reason("a\\\"b")),
+        (end, reason("a\"b")),
+        (end, reason("a\\b")),
+        (end, reason("a\tb")),
         (end, reason(&"x".repeat(16_385 - frame))),
     ] {
         assert_eq!(formed(refused.as_bytes(), bound), None, "{refused}");
@@ -198,43 +248,49 @@ fn an_answer_is_taken_in_the_raw_volume_case_s_spelling_at_its_own_edge_alone() 
 
 /// A BOUNDED ASK and NO CHILD OUTLIVES ITS RUN: an ask whose command ends with another
 /// status, ends by a signal, has not ended at the wait or answers outside the form gives its
-/// reason, and as it returns the asked child is reaped while the other still waits. An ask of
-/// a child that has ended, and a second ask of an edge, write no line. The command ran once,
-/// for the open. An ask that took a failed command's bytes, waited without a bound, or left
-/// its child for the drop fails its row.
+/// reason, and so does one whose command wrote a whole group in the form and then ended with
+/// status 3, or ran on to the wait's end: its bytes are no answer. As the ask returns the
+/// system holds no entry of the asked child, a zombie's among them, while the other still
+/// waits. An ask of a child that has ended writes no line and leaves no entry of that child
+/// as it returns, and a second ask of an edge writes none. The command ran once, for the
+/// open. An ask that took a failed command's bytes or those of a command that had not ended,
+/// waited without a bound, killed its child and left it unreaped, or left the reap for a
+/// later ask or for the drop fails its row.
 #[test]
 fn an_ask_with_no_answer_gives_one_of_four_reasons_and_its_child_has_ended() {
     let status = "page_command ended with another status than 0";
+    let passed = "page_command passed its wait";
+    let group = answers(&OPEN);
     for (does, wait_us, reason) in [
-        ("exit 3", WAIT_US, status),
-        ("kill -9 $$", WAIT_US, status),
+        ("exit 3".to_owned(), WAIT_US, status),
+        ("kill -9 $$".to_owned(), WAIT_US, status),
+        ("while :; do :; done".to_owned(), 20_000, passed),
         (
-            "while :; do :; done",
-            20_000,
-            "page_command passed its wait",
-        ),
-        (
-            "printf 'x\\n'",
+            "printf 'x\\n'".to_owned(),
             WAIT_US,
             "page_command answered outside the form",
         ),
+        (format!("{group}; exit 3"), WAIT_US, status),
+        (format!("{group}; while :; do :; done"), 20_000, passed),
     ] {
         let dir = scratch("reasons");
-        let command = command(&dir.0, does, does);
+        let command = command(&dir.0, &does, &does);
         let started = Children::start(&command, "run-1", wait_us);
         let mut children = started.expect("the children start");
         let born = living(&dir.0);
         assert_eq!(born.len(), 2, "{born:?}");
+        let (open, close): (Vec<Shown>, Vec<Shown>) =
+            born.into_iter().partition(|child| child.words[4] == "open");
         assert_eq!(children.ask(Bound::Begin, clock()), Err(reason), "{does}");
+        assert!(gone(&open), "{does}: {open:?}");
         let left = living(&dir.0);
-        let waits: Vec<&str> = left.iter().map(|(_, words)| &words[4][..]).collect();
+        let waits: Vec<&str> = left.iter().map(|child| &child.words[4][..]).collect();
         assert_eq!(waits, ["close"], "{does}: {left:?}");
-        killed(left[0].0);
-        for _ in 0..2 {
-            let unasked = Err("page_command took no ask");
-            assert_eq!(children.ask(Bound::End, clock()), unasked, "{does}");
-        }
-        assert!(gone(&born), "{does}");
+        killed(close[0].pid);
+        let unasked = Err("page_command took no ask");
+        assert_eq!(children.ask(Bound::End, clock()), unasked, "{does}");
+        assert!(gone(&close), "{does}: {close:?}");
+        assert_eq!(children.ask(Bound::End, clock()), unasked, "{does}");
         assert_eq!(runs(&command), "open run-1\n", "{does}");
     }
 }
@@ -243,7 +299,8 @@ fn an_ask_with_no_answer_gives_one_of_four_reasons_and_its_child_has_ended() {
 /// command's path, its edge and the run as its words, and the command has not run. The
 /// command runs for an edge behind that edge's ask alone, once, with the edge and the run:
 /// behind the close's ask the open's child still waits, and behind both asks no child is
-/// left. Children that ran their command at their start, or an ask that woke both, fail.
+/// left. As an ask returns its answer the system holds no entry of that edge's child.
+/// Children that ran their command at their start, or an ask that woke both, fail.
 #[test]
 fn a_command_runs_for_an_edge_behind_that_edge_s_ask_alone_once_with_its_words() {
     let dir = scratch("asked");
@@ -253,15 +310,21 @@ fn a_command_runs_for_an_edge_behind_that_edge_s_ask_alone_once_with_its_words()
     let started = Children::start(&command, "run-1", WAIT_US);
     let mut children = started.expect("the children start");
     let born = living(&dir.0);
-    let mut waiting: Vec<&Vec<String>> = born.iter().map(|(_, words)| words).collect();
+    let mut waiting: Vec<&Vec<String>> = born.iter().map(|child| &child.words).collect();
     waiting.sort();
     assert_eq!(waiting, [&waits("close"), &waits("open")]);
     assert_eq!(runs(&command), "");
+    let (open, close): (Vec<Shown>, Vec<Shown>) =
+        born.into_iter().partition(|child| child.words[4] == "open");
     assert_eq!(children.ask(Bound::End, clock()), Ok(lines(&CLOSE)));
+    assert!(gone(&close), "{close:?}");
     assert_eq!(runs(&command), "close run-1\n");
-    let left: Vec<Vec<String>> = living(&dir.0).into_iter().map(|(_, words)| words).collect();
+    let left: Vec<Vec<String>> = (living(&dir.0).into_iter())
+        .map(|child| child.words)
+        .collect();
     assert_eq!(left, [waits("open")]);
     assert_eq!(children.ask(Bound::Begin, clock()), Ok(lines(&OPEN)));
+    assert!(gone(&open), "{open:?}");
     assert_eq!(runs(&command), "close run-1\nopen run-1\n");
-    assert!(living(&dir.0).is_empty() && gone(&born));
+    assert!(living(&dir.0).is_empty());
 }

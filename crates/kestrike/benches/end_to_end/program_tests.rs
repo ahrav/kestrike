@@ -28,7 +28,9 @@ use super::client::{Admission, Bound, Client, Counters, Decided, Decision};
 use super::double_tests::{Call, Double, Step};
 use super::driver::drive;
 use super::page::{Children, WAIT_US};
-use super::page_tests::{CLOSE, OPEN, answers, command, gone, killed, living, runs};
+use super::page_tests::{
+    CLOSE, CLOSE_PAGE, OPEN, Shown, answers, command, gone, killed, living, runs,
+};
 use super::plan::Plan;
 use super::program::{Behind, Order, Unstarted, behind, closed, entered, order, ran, started};
 use super::samples::{Pair, Patches, Phase};
@@ -916,10 +918,12 @@ fn a_page_command_that_leads_to_no_file_to_run_is_refused_by_its_setting_at_stat
 /// NO PROCESS BEHIND THE START: with no `page_command` the program's starts make no child.
 /// With one, the client's start finds both children waiting, one of each edge, and the
 /// command has not run; the children that no ask reached end at their drop. A start that is
-/// refused and one that unwinds each leave no child at the return, and a child that is not
-/// made ends the run at status 2 with the setting's name and the system's word, here for a
-/// path longer than one word of a command line, and calls no start. A program that started
-/// its client first, kept a child across a refused start or named the path fails.
+/// refused and one that unwinds each leave no child at the return: as the drop, the refusal
+/// and the unwinding each return, the system holds no entry of a child that the start saw, a
+/// zombie's among them. A child that is not made ends the run at status 2 with the setting's
+/// name and the system's word, here for a path longer than one word of a command line, and
+/// calls no start. A program that started its client first, kept a child across a refused
+/// start, killed a child and left it unreaped or named the path fails.
 #[test]
 fn the_children_start_ahead_of_the_client_and_none_outlives_a_start_that_fails() {
     let dir = scratch("started");
@@ -930,28 +934,34 @@ fn the_children_start_ahead_of_the_client_and_none_outlives_a_start_that_fails()
     let Ok((born, children)) = started(&order, |_| Ok(living(&dir.0))) else {
         panic!("the children and the client start");
     };
-    let edges: Vec<&str> = born.iter().map(|(_, words)| &words[4][..]).collect();
+    let edges: Vec<&str> = born.iter().map(|child| &child.words[4][..]).collect();
     assert_eq!(
         BTreeSet::from_iter(edges),
         BTreeSet::from(["close", "open"])
     );
     assert!(born.len() == 2 && children.is_some() && runs(&command).is_empty());
     drop(children);
-    assert!(living(&dir.0).is_empty() && gone(&born));
+    assert!(gone(&born) && living(&dir.0).is_empty(), "{born:?}");
 
     let mut born = Vec::new();
     let refused = started(&order, |_| -> Result<(), StartError> {
         born = living(&dir.0);
         Err(StartError::Started)
     });
+    assert!(gone(&born) && living(&dir.0).is_empty(), "{born:?}");
     assert!(matches!(
         refused,
         Err(Unstarted::Client(StartError::Started))
     ));
-    assert!(born.len() == 2 && living(&dir.0).is_empty() && gone(&born));
-    let unwinds = |_| -> Result<(), StartError> { panic!("the start unwinds") };
+    assert_eq!(born.len(), 2);
+    let mut born = Vec::new();
+    let unwinds = |_| -> Result<(), StartError> {
+        born = living(&dir.0);
+        panic!("the start unwinds")
+    };
     let unwound = catch_unwind(AssertUnwindSafe(|| started(&order, unwinds).is_ok()));
-    assert!(unwound.is_err() && living(&dir.0).is_empty());
+    assert!(gone(&born) && living(&dir.0).is_empty(), "{born:?}");
+    assert!(unwound.is_err() && born.len() == 2);
 
     // One word of a command line holds at most 32 pages, and a page at most 64 KiB.
     let long = format!("{}/{}", dir.0.display(), "k".repeat(4 << 20));
@@ -976,24 +986,26 @@ fn waiting(dir: &CaseDirectory, command: &Path, wait_us: u64) -> (Children, Born
 }
 
 /// The children of a case as [`living`] found them.
-type Born = Vec<(u32, Vec<String>)>;
+type Born = Vec<Shown>;
 
 /// Ends the child of `edge` among `born`, so that its ask writes no line.
 fn unasked(born: &Born, edge: &str) {
-    let child = born.iter().find(|(_, words)| words[4] == edge);
-    killed(child.expect("the edge's child").0);
+    let child = born.iter().find(|child| child.words[4] == edge);
+    killed(child.expect("the edge's child").pid);
 }
 
 /// A run of the fixture's tape over `double` with `children`: how it ended, what it printed
-/// and its samples file.
+/// and its samples file. NO CHILD OUTLIVES ITS RUN: as the run returns, the system holds no
+/// entry of a child of `born`, a zombie's among them.
 fn asked(
     dir: &CaseDirectory,
-    children: Children,
+    (children, born): (Children, Born),
     double: Double,
     load: bool,
 ) -> (Ended, String, String) {
     let (samples, mut out) = (dir.0.join("samples"), Vec::new());
     let ended = ran(double, &ordered(load, &samples), Some(children), &mut out);
+    assert!(gone(&born), "{born:?}");
     let file = fs::read_to_string(&samples).unwrap_or_default();
     (
         ended,
@@ -1005,34 +1017,58 @@ fn asked(
 /// A run's exit status with its sentence, as the program's `Ended`.
 type Ended = (u8, Option<String>);
 
+/// `bytes` without `group`, which stands in them at one place, and that place.
+fn without(bytes: &[u8], group: &[u8]) -> (Vec<u8>, usize) {
+    let last = bytes.len().saturating_sub(group.len());
+    let stands = |at: &usize| bytes[*at..].starts_with(group);
+    let places: Vec<usize> = (0..=last).filter(stands).collect();
+    let [at] = places[..] else {
+        panic!("the group stands at {} places", places.len());
+    };
+    ([&bytes[..at], &bytes[at + group.len()..]].concat(), at)
+}
+
 /// With `page_command` a run writes the command's two answers around its saturation span and
-/// no other byte: the open's three lines stand directly ahead of the span's opening line,
-/// line 61 of the file with no group, and the close's one line directly behind its closing
-/// line, and the file without them has the digest of a run with no setting. The wait of the
-/// open reads the double's clock, which steps 250 at each reading. A run with no setting
-/// reads the span's begin at 992,500 past its zero, the double's third reading, 750: that is
-/// the reading 993,250, one behind the seventh snapshot, so the case sets the clock to
-/// 993,000 at that snapshot. Each command ran once, the open's first. An
-/// adapter that kept the provided answer, wrote a group inside the span's two lines or
-/// stated the setting in the header fails.
+/// no other byte, for a close that gave no page and for one that returned a page. The bytes
+/// of the open's three lines, each with its line feed, stand in the file once, directly
+/// ahead of the span's opening line, line 61 of the file with no group, and the bytes of the
+/// close's lines once, directly ahead of the file's last line, which is directly behind the
+/// span's closing line; the file without those bytes has the digest of a run with no
+/// setting. The wait of the open reads the double's clock, which steps 250 at each reading.
+/// A run with no setting reads the span's begin at 992,500 past its zero, the double's third
+/// reading, 750: that is the reading 993,250, one behind the seventh snapshot, so the case
+/// sets the clock to 993,000 at that snapshot. Each command ran once, the open's first. An
+/// adapter that kept the provided answer, wrote a group inside the span's two lines, ended a
+/// line of a group with another byte than the line feed alone, as a carriage return ahead of
+/// it, or stated the setting in the header fails.
 #[test]
 fn a_run_with_both_answers_writes_the_two_groups_around_its_span_and_no_other_byte() {
-    let dir = scratch("answered");
-    let command = command(&dir.0, &answers(&OPEN), &answers(&CLOSE));
-    let double = serving(&[Some(true)]);
-    double.0.borrow_mut().set = Some((6, 993_000));
-    let (children, born) = waiting(&dir, &command, WAIT_US);
-    let (ended, _, file) = asked(&dir, children, double, false);
-    assert_eq!(ended, (0, None));
-    let words = "open end-to-end-double\nclose end-to-end-double\n";
-    assert_eq!(runs(&command), words);
-    let mut lines: Vec<&str> = file.lines().collect();
-    let close = lines.remove(lines.len() - 2);
-    let open: Vec<&str> = lines.drain(60..63).collect();
-    assert_eq!((open, [close]), (OPEN.to_vec(), CLOSE));
-    let without: String = lines.iter().map(|line| format!("{line}\n")).collect();
-    assert_eq!(digest(&without), UNASKED_SHA256);
-    assert!(living(&dir.0).is_empty() && gone(&born));
+    for close in [&CLOSE[..], &CLOSE_PAGE[..]] {
+        let dir = scratch("answered");
+        let command = command(&dir.0, &answers(&OPEN), &answers(close));
+        let double = serving(&[Some(true)]);
+        double.0.borrow_mut().set = Some((6, 993_000));
+        let started = waiting(&dir, &command, WAIT_US);
+        let (ended, _, file) = asked(&dir, started, double, false);
+        assert_eq!(ended, (0, None));
+        let words = "open end-to-end-double\nclose end-to-end-double\n";
+        assert_eq!(runs(&command), words);
+        let group =
+            |lines: &[&str]| -> String { lines.iter().map(|line| format!("{line}\n")).collect() };
+        let (open, close) = (group(&OPEN), group(close));
+        let (rest, closed) = without(file.as_bytes(), close.as_bytes());
+        let (rest, opened) = without(&rest, open.as_bytes());
+        let rest = String::from_utf8(rest).expect("the rest is text");
+        assert_eq!(digest(&rest), UNASKED_SHA256);
+        // Where each line of the file with no group begins.
+        let mut begins = vec![0];
+        for line in rest.split_inclusive('\n') {
+            begins.push(begins[begins.len() - 1] + line.len());
+        }
+        let last = begins[begins.len() - 2];
+        assert_eq!((opened, closed), (begins[60], open.len() + last));
+        assert!(living(&dir.0).is_empty());
+    }
 }
 
 /// AN OPEN IS ANSWERED OR STOPS: an open with no answer, for each of the four reasons and
@@ -1063,12 +1099,12 @@ fn an_open_with_no_answer_stops_the_run_ahead_of_its_saturation_span_at_status_1
     ] {
         let dir = scratch("unopened");
         let command = command(&dir.0, does, &answers(&CLOSE));
-        let (children, born) = waiting(&dir, &command, wait_us);
+        let started = waiting(&dir, &command, wait_us);
         let dead = reason == "page_command took no ask";
         if dead {
-            unasked(&born, "open");
+            unasked(&started.1, "open");
         }
-        let (ended, out, file) = asked(&dir, children, serving(&[Some(true)]), load);
+        let (ended, out, file) = asked(&dir, started, serving(&[Some(true)]), load);
         let said = format!("the run stopped ahead of saturation: {reason}");
         assert_eq!(ended, (1, Some(said)), "{does}");
         assert_eq!(out, "statuses load {}\nstatuses steady {}\n", "{does}");
@@ -1077,7 +1113,7 @@ fn an_open_with_no_answer_stops_the_run_ahead_of_its_saturation_span_at_status_1
         assert!(last.starts_with(closing), "{does}: {last}");
         let words = if dead { "" } else { "open end-to-end-double\n" };
         assert_eq!(runs(&command), words, "{does}");
-        assert!(living(&dir.0).is_empty() && gone(&born), "{does}");
+        assert!(living(&dir.0).is_empty(), "{does}");
     }
 }
 
@@ -1091,8 +1127,8 @@ fn an_open_that_says_why_it_gave_no_page_is_written_and_the_run_goes_on() {
         let dir = scratch("pageless");
         let line = format!(r#"{{"page":"open","state":"{state}","failed":"no page"}}"#);
         let command = command(&dir.0, &answers(&[&line]), &answers(&CLOSE));
-        let (children, _) = waiting(&dir, &command, WAIT_US);
-        let (ended, _, file) = asked(&dir, children, serving(&[Some(true)]), false);
+        let started = waiting(&dir, &command, WAIT_US);
+        let (ended, _, file) = asked(&dir, started, serving(&[Some(true)]), false);
         assert_eq!(ended, (0, None), "{state}");
         let lines: Vec<&str> = file.lines().collect();
         assert_eq!([lines[60], lines[lines.len() - 2]], [&line[..], CLOSE[0]]);
@@ -1130,16 +1166,16 @@ fn a_close_with_no_answer_is_written_as_one_line_unanswered_and_the_run_closes()
     ] {
         let dir = scratch("unclosed");
         let command = command(&dir.0, &answers(&OPEN), does);
-        let (children, born) = waiting(&dir, &command, wait_us);
+        let started = waiting(&dir, &command, wait_us);
         if line.contains("took no ask") {
-            unasked(&born, "close");
+            unasked(&started.1, "close");
         }
-        let (ended, out, file) = asked(&dir, children, serving(&[Some(true)]), false);
+        let (ended, out, file) = asked(&dir, started, serving(&[Some(true)]), false);
         assert_eq!(ended, (0, None), "{does}");
         let lines: Vec<&str> = file.lines().collect();
         assert_eq!(lines[lines.len() - 2], line);
         assert!(out.contains("\nsamples_sha256 "), "{does}: {out}");
-        assert!(living(&dir.0).is_empty() && gone(&born), "{does}");
+        assert!(living(&dir.0).is_empty(), "{does}");
     }
 }
 
@@ -1151,15 +1187,15 @@ fn no_child_outlives_a_run_with_no_session_or_a_run_stopped_at_a_read_back() {
     for (active, status) in [(false, 2), (true, 1)] {
         let dir = scratch("ended");
         let command = command(&dir.0, &answers(&OPEN), &answers(&CLOSE));
-        let (children, born) = waiting(&dir, &command, WAIT_US);
+        let started = waiting(&dir, &command, WAIT_US);
+        assert_eq!(started.1.len(), 2);
         let double = serving(&[Some(active)]);
         let missing = Step::End((Outcome::Missing, None, Some(0), None));
         (double.0.borrow_mut().script).insert(8, [Step::Store, Step::Store, missing].into());
-        let (ended, ..) = asked(&dir, children, double, false);
+        let (ended, ..) = asked(&dir, started, double, false);
         let stopped = "the run stopped in read_back at the GET of key 8: miss";
         assert!(ended.0 == status && (!active || ended.1.as_deref() == Some(stopped)));
-        assert!(born.len() == 2 && runs(&command).is_empty());
-        assert!(living(&dir.0).is_empty() && gone(&born));
+        assert!(living(&dir.0).is_empty() && runs(&command).is_empty());
     }
 }
 
