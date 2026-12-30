@@ -401,7 +401,7 @@
 {"family": "suffix", "name": "suffix-mutant-lap-block-is-damage", "after": "suffix-mutant-room-over-a-pending-block"},
 {"family": "suffix", "name": "suffix-run-lostBlockInsideItsCommand", "after": "suffix-mutant-load-reads-a-damaged-block"},
 {"family": "suffix", "name": "suffix-run-lostBlockInsideItsCommand-reached", "after": "suffix-run-lostBlockInsideItsCommand"},
-{"family": "suffix", "name": "suffix-replay", "after": "suffix-mutant-terminal-counts-an-uncarried-block"},
+{"family": "suffix", "name": "suffix-replay", "after": "suffix-mutant-failed-run-keeps-the-ring"},
 {"family": "suffix", "name": "suffix-run-appenderWrap", "after": "suffix-run-damagedTail-reached"},
 {"family": "suffix", "name": "suffix-run-appenderWrap-reached", "after": "suffix-run-appenderWrap"},
 {"family": "saturation", "name": "saturation-reach-witnessWriteBesideStep", "after": "saturation-reach-witnessSettledByWrite"},
@@ -411,7 +411,7 @@
 {"family": "suffix", "name": "suffix-completed-reach-witnessRunTurned", "after": "suffix-completed-safety"},
 {"family": "suffix", "name": "suffix-run-completedRunLosesItsFirstBlock", "after": "suffix-completed-reach-witnessRunTurned"},
 {"family": "suffix", "name": "suffix-run-completedRunLosesItsFirstBlock-reached", "after": "suffix-run-completedRunLosesItsFirstBlock"},
-{"family": "suffix", "name": "suffix-mutant-terminal-counts-an-uncarried-block", "after": "suffix-run-completedRunLosesItsFirstBlock-reached"},
+{"family": "suffix", "name": "suffix-mutant-terminal-counts-an-uncarried-block", "after": "suffix-run-failedRunLandsInPart-reached"},
 {"family": "saturation", "name": "saturation-reach-witnessSecondLap", "after": "saturation-reach-witnessWriteBesideStep"},
 {"family": "saturation", "name": "saturation-reach-witnessReservedAgain", "after": "saturation-reach-witnessSecondLap"},
 {"family": "saturation", "name": "saturation-reach-witnessStrayBesideStep", "after": "saturation-reach-witnessReservedAgain"},
@@ -431,6 +431,9 @@
 {"family": "suffix", "name": "suffix-mutant-load-reads-a-damaged-block", "after": "suffix-mutant-lap-block-is-damage"},
 {"family": "suffix", "name": "suffix-reach-witnessTwoLate", "after": "suffix-reach-witnessColdOpen"},
 {"family": "suffix", "name": "suffix-run-twoLateBlocksLand", "after": "suffix-run-lostBlockInsideItsCommand-reached"},
-{"family": "suffix", "name": "suffix-run-twoLateBlocksLand-reached", "after": "suffix-run-twoLateBlocksLand"}
+{"family": "suffix", "name": "suffix-run-twoLateBlocksLand-reached", "after": "suffix-run-twoLateBlocksLand"},
+{"family": "suffix", "name": "suffix-run-failedRunLandsInPart", "after": "suffix-run-completedRunLosesItsFirstBlock-reached"},
+{"family": "suffix", "name": "suffix-run-failedRunLandsInPart-reached", "after": "suffix-run-failedRunLandsInPart"},
+{"family": "suffix", "name": "suffix-mutant-failed-run-keeps-the-ring", "after": "suffix-mutant-terminal-counts-an-uncarried-block"}
 ]
 }

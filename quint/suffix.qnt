@@ -423,6 +423,19 @@ module suffix {
     stray' = stray.union(Set(sent(b))), hidden' = hidden.filter(h => h.lsn != b.lsn),
     origin' = origin, ring' = "ended", seenFloor' = seenFloor,
   }
+  /// The one terminal of a command of `n` blocks is another end than a posted completion: an attempt of each of its
+  /// blocks may still land, so the device can have taken any part of the command, and each block stays pending for
+  /// the retry of the whole command. The tenure keeps the room that it got and gets no more.
+  action abandonRun(n: int): bool = {
+    val carried = pending.filter(b => durable <= b.lsn and b.lsn < durable + n)
+    all {
+      tenureOpen, 2 <= n, n <= RUN, (durable + 1).to(durable + n - 1).forall(l => l % J != 0), carried.size() == n,
+      tick("abandonRun"), phase' = phase, sameLog, sameBlocks, sameRecord, sameLive, sameAsked,
+      stray' = stray.union(carried.map(b => sent(b))),
+      hidden' = hidden.filter(h => carried.forall(b => b.lsn != h.lsn)),
+      ring' = "ended", origin' = origin, seenFloor' = seenFloor,
+    }
+  }
   /// An attempt that ended without a posted completion lands on its unit.
   action landStray(b: Block): bool = all {
     stray.contains(b), tick("landStray"), phase' = phase, sameLog, sameRecord, sameLive, sameAsked, sameReach,
@@ -725,13 +738,14 @@ module suffix {
   }
 
   /// The free scheduler of a tenure whose ring may turn: the step that turns it, the one terminal of a command of
-  /// several blocks, a write that ends without a posted completion and its attempt's late landing, a hidden attempt,
+  /// several blocks, posted or not, a write that ends without a posted completion and its attempt's late landing, a
+  /// hidden attempt,
   /// and a Publish that the store leaves unanswered, lands or not, and the tenure's later sight of the record.
   action ringStep = any {
     step,
     turnOn,
     nondet n = 2.to(RUN).oneOf()
-    completeRun(n),
+    any { completeRun(n), abandonRun(n) },
     nondet b = pending.union(Set(none)).oneOf()
     any { abandon(b), hide(b) },
     nondet b = stray.union(hidden).union(Set(none)).oneOf()
