@@ -730,6 +730,34 @@ pub(crate) fn open_row(
     session: u64,
     len: u8,
 ) -> Result<&[u8], RowMismatch> {
+    row_of(
+        page_payload(crc, page, place, session)?,
+        word,
+        usize::from(len),
+    )
+}
+
+/// `stated_rows` uses `stated.allocation` and `stated.session` to check the page and passes each row's slot word and bytes to `each`.
+pub(crate) fn stated_rows(
+    crc: Crc32c,
+    page: &[u8],
+    stated: &RecordIdentity,
+    each: impl FnMut(u64, &[u8]),
+) -> Result<(), RowMismatch> {
+    let place = TailPlace::new(stated.allocation).ok_or(RowMismatch::Rows)?;
+    rows(page_payload(crc, page, place, stated.session)?, each)
+}
+
+pub(crate) fn names_page(key: &[u8]) -> bool {
+    key == PAGE_KEY
+}
+
+fn page_payload(
+    crc: Crc32c,
+    page: &[u8],
+    place: TailPlace,
+    session: u64,
+) -> Result<&[u8], RowMismatch> {
     let config = page_record();
     let expected = ExpectedHeader {
         identity: page_identity(place, session),
@@ -747,16 +775,25 @@ pub(crate) fn open_row(
     if crc.checksum(payload) != header.chunk_crc(0) {
         return Err(RowMismatch::Chunk);
     }
-    row_of(payload, word, usize::from(len))
+    Ok(payload)
 }
 
 fn row_of(payload: &[u8], word: u64, len: usize) -> Result<&[u8], RowMismatch> {
+    let mut found = None;
+    rows(payload, |named, tail| {
+        if named == word && tail.len() == len {
+            found = Some(tail);
+        }
+    })?;
+    found.ok_or(RowMismatch::Member)
+}
+
+fn rows<'a>(payload: &'a [u8], mut each: impl FnMut(u64, &'a [u8])) -> Result<(), RowMismatch> {
     let (count, mut rows) = payload.split_first_chunk::<2>().ok_or(RowMismatch::Rows)?;
     let count = u16::from_le_bytes(*count);
     if count > u16::from(TAIL_ROWS) {
         return Err(RowMismatch::Rows);
     }
-    let mut found = None;
     for _ in 0..count {
         let (named, rest) = rows.split_first_chunk::<8>().ok_or(RowMismatch::Rows)?;
         let (held, rest) = rest.split_first_chunk::<2>().ok_or(RowMismatch::Rows)?;
@@ -764,13 +801,11 @@ fn row_of(payload: &[u8], word: u64, len: usize) -> Result<&[u8], RowMismatch> {
         let (tail, rest) = (rest.split_at_checked(held))
             .filter(|_| (1..=KEPT_MAX).contains(&held))
             .ok_or(RowMismatch::Rows)?;
-        if u64::from_le_bytes(*named) == word && held == len {
-            found = Some(tail);
-        }
+        each(u64::from_le_bytes(*named), tail);
         rows = rest;
     }
     match rows {
-        [] => found.ok_or(RowMismatch::Member),
+        [] => Ok(()),
         _ => Err(RowMismatch::Rows),
     }
 }
