@@ -476,7 +476,7 @@ impl Plan {
         let mut caps = self.product.owner(storage)?;
         caps.put.ahead_large = match self.seats.prepares {
             Prepares::Authority | Prepares::Window => caps.put.ahead_large,
-            Prepares::Begin => caps.put.ahead,
+            Prepares::Begin => caps.put.ahead.min(1),
             Prepares::Whole => caps.put.window,
         };
         Ok(caps)
