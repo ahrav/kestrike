@@ -5157,9 +5157,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let commands = AttachShape::queue_commands(DeviceKind::Hdd).unwrap();
     let writes = commands - reads - 4;
     page.states(&format!(
-        "A queue pair of 256 entries or more takes a read above {} bytes in up to {} equal parts of {} bytes or \
+        "A queue pair of 256 entries or more takes a read of {} bytes or more in up to {} parts of {} bytes or \
          more, and a write above {} bytes in up to {}.",
-        grouped(u64::from(2 * least - 4096)),
+        grouped(u64::from(2 * least)),
         of(read),
         grouped(u64::from(least)),
         grouped(u64::from(write)),
@@ -5168,6 +5168,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "It holds {commands} commands or more: {reads} for the reads of 8 gets and of a checkpoint pass, 4 for the \
          journal's longest command, and {writes} for {0} writes. So at most {0} writes stand open there.",
+        writes / of(write)
+    ));
+    page.states(&format!(
+        "Small puts join in runs of up to {} bytes, and each run is one of the {1} from its first put on. With {1} open, \
+         a put whose place adjoins a run that still waits at the owner joins it, and every other put waits for the end \
+         of a write.",
+        grouped(u64::from(AttachShape::facts(DeviceKind::Hdd).write_join)),
         writes / of(write)
     ));
     page.states(

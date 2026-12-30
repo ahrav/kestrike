@@ -1562,7 +1562,7 @@ fn a_hit_in_eight_parts_ends_as_one_in_four_at_every_fault_of_a_part_and_hands_o
         assert_eq!(ends[1], (Some(ReadStatus::Complete), BODY), "read again");
         ends[0]
     };
-    let places = [(1, 0), (4, 98_304), (8, 212_992)];
+    let places = [(1, 0), (4, 86_016), (8, 208_896)];
     let rows = (places
         .map(|(place, start)| (fine, place, start))
         .into_iter())
