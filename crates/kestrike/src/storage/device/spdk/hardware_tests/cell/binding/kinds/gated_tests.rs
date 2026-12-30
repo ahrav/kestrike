@@ -19,7 +19,7 @@ use super::super::super::measure::{Steps, clock_us};
 use super::super::super::owner::FORM;
 use super::super::super::owner_tests::Scratch;
 use super::super::super::state;
-use super::super::super::units::{Live, Stopped, Units, system_tool, unit_name};
+use super::super::super::units::{Elsewhere, Live, Policy, Stopped, Units, system_tool, unit_name};
 use super::super::{Binder, Host, spawn_quiet};
 use super::gated::{
     ByRecord, Lined, Mained, Noted, OTHER_CAUSE, OWNER_CASE, PROCESS, Process, UNREAD_STATUS,
@@ -97,8 +97,8 @@ impl Units for NoUnits {
         panic!("the kill stops {unit} through no unit command");
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+        Ok(Policy::Unkilled)
     }
 }
 
@@ -946,8 +946,8 @@ impl Units for OneUnit {
         panic!("the kill stops {unit} through no unit command");
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+        Ok(Policy::Unkilled)
     }
 }
 

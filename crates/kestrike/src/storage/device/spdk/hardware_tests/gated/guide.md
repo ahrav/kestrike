@@ -53,9 +53,12 @@ the cache's own owner.
   device the host still holds bound. The cell then runs `stop` again, and where a custody mark of this boot
   holds `stop` at 1 it first reboots the host, or runs a `start` whose owner makes that proof, as the cell's
   own text for that mark orders. A `stop` that reaches its limit over an owner that has not ended is another
-  case. The unit has no stop timeout and the service manager sends the owner the stop signal once and no kill,
+  case. Under the launch's words the unit has no stop timeout and the service manager sends the owner the stop
+  signal once and no kill,
   so that `stop` ends with 1, releases nothing, and names the unit in a line that says that the owner did not
-  end and that `stop` sent it no kill. The owner runs on with its device, and `start`, `replace`, the loop's
+  end and that `stop` sent it no kill. `stop` reads each unit's stop policy ahead of its one request and asks
+  whatever the policy: where the service manager holds the unit under another one, as a launch of an earlier
+  build or a drop-in leaves it, the line adds that policy and that the service manager may kill the owner. The owner runs on with its device, and `start`, `replace`, the loop's
   steps and `wipe` read its unit as active. The cell leaves the state directory and the device as they are,
   watches the owner, and runs `stop` again once the owner has ended. `stop`'s handback
   of the device is another act than `release`, the cycle's last step, which gives up the reservation that the

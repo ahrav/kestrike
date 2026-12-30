@@ -16,7 +16,7 @@ use super::super::cell::replace::{INTENT, Intent, Report, Side, changed, intent_
 use super::super::cell::rules::{Arm, Event};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
-use super::super::cell::units::{Live, Stopped, Units};
+use super::super::cell::units::{Elsewhere, Live, Policy, Stopped, Units};
 use super::authority::{ATTACHMENT, INSTANCE, VOLUME, ZONE, based};
 use super::owner::Tenured;
 use super::owner_reach_tests::{alone, bound, reach_of, rebound};
@@ -119,7 +119,7 @@ impl Units for Units0 {
         panic!("the command stops {unit}")
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
         panic!("the command reads no unit's environment")
     }
 }

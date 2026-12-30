@@ -1739,7 +1739,12 @@ impl super::super::cell::units::Units for Listing {
         unreachable!("replace stops no unit")
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+    fn launched_over(
+        &mut self,
+        _: &str,
+        _: (u64, u64),
+        _: u64,
+    ) -> Result<super::super::cell::units::Policy, super::super::cell::units::Elsewhere> {
         unreachable!("replace reads no unit's environment")
     }
 }
@@ -2040,7 +2045,12 @@ impl super::super::cell::units::Units for Sleeping {
         unreachable!("replace stops no unit")
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+    fn launched_over(
+        &mut self,
+        _: &str,
+        _: (u64, u64),
+        _: u64,
+    ) -> Result<super::super::cell::units::Policy, super::super::cell::units::Elsewhere> {
         unreachable!("replace reads no unit's environment")
     }
 }

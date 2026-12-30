@@ -18,12 +18,12 @@ use super::owner_tests::Scratch;
 use super::state;
 use super::tools::Watched;
 use super::units::{
-    LISTING_BYTES, Listing, Live, OWNER_CASE, POLL, Ran, Runner, Stopped, Systemd, TOOL_PATH,
-    Units, Unlaunched, Waited, awaited, awaited_by, census, closed, ended, ended_by, jobs_words,
-    launched, list_words, live_units, named, none_above, outlived, over_budget, own_unit,
-    pending_ready_record, queued_units, ran, ready_digest, ready_record, reaped, run_words,
-    show_words, stated_over, stop_exit, stop_exit_by, stop_status, stop_timeout_ms, stop_words,
-    system_tool, unit_name, waited,
+    Elsewhere, LISTING_BYTES, Listing, Live, OWNER_CASE, POLL, Policy, Ran, Runner, Stopped,
+    Systemd, TOOL_PATH, Units, Unlaunched, Waited, awaited, awaited_by, census, closed, ended,
+    ended_by, jobs_words, launched, list_words, live_units, named, none_above, outlived,
+    over_budget, own_unit, pending_ready_record, queued_units, ran, ready_digest, ready_record,
+    reaped, run_words, show_words, stated_over, stop_exit, stop_exit_by, stop_status,
+    stop_timeout_ms, stop_words, system_tool, unit_name, waited,
 };
 
 const SNAPSHOT: &str = "abababababababababababababababababababababababababababababababab";
@@ -84,9 +84,9 @@ impl Units for Fake {
         })
     }
 
-    fn launched_over(&mut self, _: &str, state: (u64, u64), _: u64) -> Result<(), String> {
+    fn launched_over(&mut self, _: &str, state: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
         assert_eq!(state, STATE);
-        Ok(())
+        Ok(Policy::Unkilled)
     }
 }
 
@@ -125,7 +125,7 @@ impl Units for Unasked {
         panic!("a stop of {unit} behind a ready record that ends the wait")
     }
 
-    fn launched_over(&mut self, unit: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+    fn launched_over(&mut self, unit: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
         panic!("a read of the launch of {unit} behind a ready record that ends the wait")
     }
 }
@@ -1038,7 +1038,7 @@ impl Units for ListedOnce {
         unit: &str,
         state: (u64, u64),
         limit_us: u64,
-    ) -> Result<(), String> {
+    ) -> Result<Policy, Elsewhere> {
         self.0.launched_over(unit, state, limit_us)
     }
 }
@@ -1477,7 +1477,10 @@ other-4-1.service loaded active running other
         [
             live("made-run-1-4-1", Some("active")),
             live("made-run-1-4-2", Some("deactivating")),
-        ]
+            live("made-run-1-4-3", Some("inactive")),
+            live("made-run-1-4-4", Some("failed")),
+        ],
+        "a loaded row is live in any state"
     );
     let unknown = "made-run-1-4-1.service loaded maintenance dead one\n";
     let short = "made-run-1-4-2.service loaded\n";
@@ -1615,8 +1618,10 @@ fn the_census_keeps_a_unit_whose_start_job_runs_between_its_two_readings() {
 
 /// An owner that did not end at its stop reads as live: by its unit's row, by its stop job, and by both. The row
 /// of a unit under a stop job carries the job's word as a fifth field ahead of the description, and the row of a
-/// unit with no job carries none: the census reads the first four fields of each. A unit that did end, failed or
-/// dead and with no job, reads as ended.
+/// unit with no job carries none: the census reads the first four fields of each. A loaded row that reads failed
+/// or dead is live as well: the launch says `--collect`, so the service manager kept that unit, as it does over
+/// a process left in its control group and under a start job that the job listing did not show yet. A row that is
+/// not loaded and reads dead holds no process and reads as ended.
 #[test]
 fn the_census_reads_an_owner_that_outlived_its_stop_as_live_and_an_ended_unit_as_ended() {
     let unit = "made-run-1-4-1";
@@ -1658,14 +1663,26 @@ fn the_census_reads_an_owner_that_outlived_its_stop_as_live_and_an_ended_unit_as
         [live("stop running job")],
         "the stop job alone"
     );
-    for ended in ["failed failed", "inactive dead"] {
-        let row = format!("{unit}.service loaded {ended} /opt/kestrike-test\n");
+    for (kept, state) in [("failed failed", "failed"), ("inactive dead", "inactive")] {
+        let row = format!("{unit}.service loaded {kept} /opt/kestrike-test\n");
         assert_eq!(
             read("", &row),
-            Vec::<Live>::new(),
-            "a unit that ended: {ended}"
+            [live(state)],
+            "a loaded unit that the manager kept: {kept}"
         );
     }
+    let queued = format!("{unit}.service loaded inactive dead start /opt/kestrike-test\n");
+    assert_eq!(
+        read("", &queued),
+        [live("inactive")],
+        "a start job that the unit listing alone shows"
+    );
+    let unloaded = format!("{unit}.service not-found inactive dead /opt/kestrike-test\n");
+    assert_eq!(
+        read("", &unloaded),
+        Vec::<Live>::new(),
+        "a unit that is not loaded"
+    );
 }
 
 #[test]
@@ -1683,7 +1700,10 @@ made-run-1-4-7.service loaded failed failed seven
     let units: Vec<String> = (live_units(listing, prefix).into_iter())
         .map(|live| live.unit)
         .collect();
-    let expected: Vec<String> = (1..=5).map(|n| format!("{prefix}{n}")).collect();
+    let expected: Vec<String> = [1, 2, 3, 4, 5, 7]
+        .iter()
+        .map(|n| format!("{prefix}{n}"))
+        .collect();
     assert_eq!(units, expected);
     let unparsed = "\
 \u{25cf} made-run-1-4-8.service loaded inactive dead eight
@@ -1784,8 +1804,8 @@ impl Units for Listed {
         Ok(Stopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+        Ok(Policy::Unkilled)
     }
 }
 
@@ -1999,8 +2019,8 @@ fn a_stop_reports_each_row_that_names_no_unit_and_each_failed_stop() {
             Err(format!("systemctl stop {unit}: exit status: 1"))
         }
 
-        fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-            Ok(())
+        fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+            Ok(Policy::Unkilled)
         }
     }
     let scratch = Scratch::new();
@@ -2121,8 +2141,8 @@ impl Units for Limits {
         Ok(Stopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+        Ok(Policy::Unkilled)
     }
 }
 
@@ -3084,8 +3104,8 @@ impl Units for Appearing {
         Ok(Stopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+        Ok(Policy::Unkilled)
     }
 }
 
@@ -3200,8 +3220,8 @@ impl Units for Unlisted {
         Ok(Stopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+        Ok(Policy::Unkilled)
     }
 }
 
@@ -3296,11 +3316,17 @@ impl Units for Placed {
         Ok(Stopped::Ended)
     }
 
-    fn launched_over(&mut self, unit: &str, state: (u64, u64), _: u64) -> Result<(), String> {
+    fn launched_over(
+        &mut self,
+        unit: &str,
+        state: (u64, u64),
+        _: u64,
+    ) -> Result<Policy, Elsewhere> {
         self.read.push((unit.to_owned(), state));
         let listed = self.live.iter().find(|(live, _)| live == unit);
         let (_, environment) = listed.expect("a listed unit");
-        stated_over(environment.as_ref().map_err(Clone::clone)?, state)
+        let unread = |unread: &String| Elsewhere::Unread(unread.clone());
+        stated_over(environment.as_ref().map_err(unread)?, state).map(|()| Policy::Unkilled)
     }
 }
 
@@ -3356,7 +3382,12 @@ fn a_unit_is_launched_over_a_state_directory_only_where_one_entry_states_its_dev
         (
             "two entries, the first of another directory",
             format!("{name}=64768:78 {own}"),
-            "2 times",
+            "2 times, this state directory among them",
+        ),
+        (
+            "two entries of other directories",
+            format!("{name}=64768:78 {name}=64769:77"),
+            "it states KESTRIKE_CELL_STATE_ID 2 times",
         ),
         ("a leading zero", format!("{name}=064768:77"), another),
         ("a sign", format!("{name}=+64768:77"), another),
@@ -3393,11 +3424,20 @@ fn a_unit_is_launched_over_a_state_directory_only_where_one_entry_states_its_dev
     for held in [(64_768, 70_017), held] {
         let refused = stated_over(&shown, held).expect_err("an octal escape of a control byte");
         let another = format!("its {name} names another state directory, \"64768:7\\u{{1}}7\"");
-        assert_eq!(refused, another, "{held:?}");
+        assert_eq!(refused, Elsewhere::Aside(another), "{held:?}");
     }
+    // A launch that was read and states another directory, or none, is another directory's. One that does not
+    // parse, or that states the held directory beside another entry, does not show whose the unit is.
+    let unread = [
+        "two equal entries",
+        "two entries, the first of another directory",
+        "a quote that never closes",
+    ];
     for (what, environment, why) in rows {
         let refused = stated_over(&environment, held).expect_err(what);
-        assert!(refused.contains(why), "{what}: {refused}");
+        assert!(refused.reason().contains(why), "{what}: {refused:?}");
+        let side = matches!(refused, Elsewhere::Unread(_));
+        assert_eq!(side, unread.contains(&what), "{what}: {refused:?}");
     }
     let unwritten = [
         "\\q", "\\'", "\\x01", "\\8", "\\04", "\\048", "\\400", "\\067", "\\012", "\\", "\\e",
@@ -3406,10 +3446,11 @@ fn a_unit_is_launched_over_a_state_directory_only_where_one_entry_states_its_dev
     for escape in unwritten {
         let environment = format!("\"{name}=64768:7{escape}7\"");
         let refused = stated_over(&environment, held).expect_err(escape);
-        assert!(
-            refused.contains("an escape systemctl does not write"),
-            "{escape}: {refused}"
+        let unparsed = matches!(
+            &refused,
+            Elsewhere::Unread(why) if why.contains("an escape systemctl does not write")
         );
+        assert!(unparsed, "{escape}: {refused:?}");
     }
     let quoted = format!("KESTRIKE_CELL_RUN=r\t\"{name}=64768:77\"\n");
     assert_eq!(stated_over(&quoted, held), Ok(()), "a quoted entry");
@@ -3528,7 +3569,28 @@ fn a_unit_gone_behind_its_refused_read_is_no_unit_left_running() {
         Vec<String>,
     );
     let listed_late = format!("the cycle's units were listed at or past the limit; {left}");
-    let rows: [Row<'_>; 8] = [
+    let unclosed = "KESTRIKE_CELL_STATE_ID=\"64768:77";
+    let unparsed = format!(
+        "stop left the unit {stays} running: its environment holds a quote that never closes or an escape \
+         systemctl does not write"
+    );
+    let rows: [Row<'_>; 10] = [
+        (
+            "a unit whose launch was not read, gone at the next listing",
+            &[&[&gone], &[]],
+            &[(&gone, unclosed)],
+            3,
+            Ok(false),
+            vec![list(), read_of(&gone), pause(2), list()],
+        ),
+        (
+            "a unit whose launch was not read and that stays",
+            &[&[&stays], &[&stays]],
+            &[(&stays, unclosed)],
+            3,
+            Err(unparsed),
+            vec![list(), read_of(&stays), pause(2), list()],
+        ),
         (
             "a unit unloaded at its read",
             &[&[&gone], &[]],
@@ -3728,11 +3790,16 @@ impl Units for Scripted {
         }
     }
 
-    fn launched_over(&mut self, unit: &str, state: (u64, u64), _: u64) -> Result<(), String> {
+    fn launched_over(
+        &mut self,
+        unit: &str,
+        state: (u64, u64),
+        _: u64,
+    ) -> Result<Policy, Elsewhere> {
         self.log.borrow_mut().push(format!("read {unit}"));
         let at = self.launches.iter().position(|(read, _)| read == unit);
         let (_, environment) = self.launches.remove(at.expect("a scripted read"));
-        stated_over(&environment, state)
+        stated_over(&environment, state).map(|()| Policy::Unkilled)
     }
 }
 
@@ -4030,10 +4097,11 @@ fn the_units_of_systemd_read_a_unit_s_launch_from_the_environment_systemctl_show
     let from = &units[units.find("\n    fn launched_over(").unwrap()..];
     let raw = &from[..from.find("\n    }\n").unwrap()];
     let body = concat!(
-        "fnlaunched_over(&mutself,unit:&str,state:(u64,u64),limit_us:u64,)->Result<(),String>{",
-        "matchself.ran(\"\",&show_words(unit),(true,limit_us))?{",
-        "(status,text)ifstatus.success()=>stated_over(&text,state),",
-        "(status,_)=>Err(format!(\"\")),}",
+        "fnlaunched_over(&mutself,unit:&str,state:(u64,u64),limit_us:u64,)->Result<Policy,Elsewhere>{",
+        "letshown=self.ran(\"\",&launch_words(unit),(true,limit_us));",
+        "matchshown.map_err(Elsewhere::Unread)?{",
+        "(status,text)ifstatus.success()=>launched_under(&text,state),",
+        "(status,_)=>Err(Elsewhere::Unread(format!(\"\"))),}",
     );
     assert_eq!(tokens(raw), body);
     let literals: Vec<&str> = raw.split('"').skip(1).step_by(2).collect();
@@ -4044,6 +4112,60 @@ fn the_units_of_systemd_read_a_unit_s_launch_from_the_environment_systemctl_show
     let request = ended.find("units.stop(&live.unit, limit_us)");
     assert!(read.is_some() && read < request, "{ended}");
     assert_eq!(ended.matches("units.stop(").count(), 1, "{ended}");
+}
+
+/// The read of a unit's launch takes each line that `systemctl show` prints by its name, in whatever order the
+/// service manager prints them. The stop policy is the launch's only where both of its lines stand with the
+/// launch's readings: `TimeoutStopUSec=infinity` and `SendSIGKILL=no`, as a manager of systemd 252 prints them.
+/// Every other reading is told in the manager's words, and a line that is absent is not taken for the launch's.
+/// With no `Environment` line the launch is unread.
+#[test]
+fn the_read_of_a_launch_holds_the_stop_policy_to_its_two_printed_lines() {
+    use super::units::{POLICY_UNREAD, launch_words, launched_under};
+    let environment = format!("Environment={}", launched_at(STATE));
+    let read = |lines: &str| launched_under(lines, STATE);
+    let other = |words: &str| Ok(Policy::Other(words.to_owned()));
+    for lines in [
+        format!("TimeoutStopUSec=infinity\n{environment}SendSIGKILL=no\n"),
+        format!("SendSIGKILL=no\nTimeoutStopUSec=infinity\n{environment}"),
+    ] {
+        assert_eq!(read(&lines), Ok(Policy::Unkilled), "{lines}");
+    }
+    let default = format!("TimeoutStopUSec=1min 30s\n{environment}SendSIGKILL=yes\n");
+    assert_eq!(
+        read(&default),
+        other("TimeoutStopUSec=1min 30s and SendSIGKILL=yes"),
+        "the manager's default pair"
+    );
+    let killed = format!("TimeoutStopUSec=infinity\n{environment}SendSIGKILL=yes\n");
+    assert_eq!(
+        read(&killed),
+        other("TimeoutStopUSec=infinity and SendSIGKILL=yes"),
+        "no stop timeout beside the default kill"
+    );
+    for absent in [
+        environment.clone(),
+        format!("{environment}SendSIGKILL=no\n"),
+        format!("TimeoutStopUSec=infinity\n{environment}"),
+    ] {
+        assert_eq!(read(&absent), other(POLICY_UNREAD), "{absent}");
+    }
+    let unprinted = Elsewhere::Unread("systemctl show printed no Environment line".to_owned());
+    assert_eq!(
+        read("TimeoutStopUSec=infinity\nSendSIGKILL=no\n"),
+        Err(unprinted)
+    );
+    assert_eq!(
+        launch_words("-dash-1-4-1"),
+        [
+            "show",
+            "--property=Environment",
+            "--property=TimeoutStopUSec",
+            "--property=SendSIGKILL",
+            "--",
+            "-dash-1-4-1.service",
+        ]
+    );
 }
 
 /// The first premise of the case under the service manager that this process does not meet, or `None`.
@@ -4127,7 +4249,9 @@ fn a_stand_in_takes_one_kill_by_its_unit_s_name_where_its_case_fails_early_or_en
 /// the command's limit over a main process that takes the stop signal and does not end. The stop fails inside
 /// that limit with the words of a stop at its limit and calls no release. The process took the stop signal once,
 /// is the unit's main process as before and runs, so no signal ended it. The census reads the unit as live,
-/// deactivating. The case then ends its own stand-in and waits for the unit's row to go.
+/// deactivating. The read of the unit's launch that a stop makes, taken ahead of the stop, shows the launch's stop
+/// policy in the service manager's own print of its two properties. The case then ends its own stand-in and waits
+/// for the unit's row to go.
 ///
 /// The stand-in is a shell under the unit name of a run that this process alone names. It ends one way, on every
 /// path of the case: SIGKILL to each process of that unit, by the unit's name, through the service manager
@@ -4181,6 +4305,7 @@ fn a_stop_at_its_limit_under_the_service_manager_sends_the_owner_no_kill_and_kee
     };
     let owner = main(&mut units);
     assert!(owner > 0, "the unit's main process: {owner}");
+    let policy = units.launched_over(&unit, state, u64::MAX);
     let released = Cell::new(0_u32);
     let release = |_| {
         released.set(released.get() + 1);
@@ -4229,4 +4354,9 @@ fn a_stop_at_its_limit_under_the_service_manager_sends_the_owner_no_kill_and_kee
     );
     assert_eq!(ended, Ok(()), "the case ended its own stand-in");
     assert_eq!(gone, Ok(()), "the unit's row behind the stand-in's end");
+    assert_eq!(
+        policy,
+        Ok(Policy::Unkilled),
+        "the stop policy that the service manager holds for the launched unit"
+    );
 }

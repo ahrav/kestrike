@@ -3613,8 +3613,13 @@ impl super::super::cell::units::Units for Shown {
         panic!("a wipe stops no unit: {unit}")
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(
+        &mut self,
+        _: &str,
+        _: (u64, u64),
+        _: u64,
+    ) -> Result<super::super::cell::units::Policy, super::super::cell::units::Elsewhere> {
+        Ok(super::super::cell::units::Policy::Unkilled)
     }
 }
 
@@ -3904,8 +3909,13 @@ impl super::super::cell::units::Units for Lingering {
         Ok(super::super::cell::units::Stopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(
+        &mut self,
+        _: &str,
+        _: (u64, u64),
+        _: u64,
+    ) -> Result<super::super::cell::units::Policy, super::super::cell::units::Elsewhere> {
+        Ok(super::super::cell::units::Policy::Unkilled)
     }
 }
 

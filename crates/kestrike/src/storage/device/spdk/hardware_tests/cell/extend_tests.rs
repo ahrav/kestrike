@@ -15,7 +15,9 @@ use super::measure::{clock_us, inside};
 use super::owner_tests::Scratch;
 use super::state;
 use super::tools::Watched;
-use super::units::{Listing, Live, Stopped, Units, cased_words, stop_timeout_ms, unit_name};
+use super::units::{
+    Elsewhere, Listing, Live, Policy, Stopped, Units, cased_words, stop_timeout_ms, unit_name,
+};
 
 const TICK: Duration = Duration::from_millis(5);
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -469,8 +471,8 @@ impl Units for Manager {
         }
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+        Ok(Policy::Unkilled)
     }
 }
 

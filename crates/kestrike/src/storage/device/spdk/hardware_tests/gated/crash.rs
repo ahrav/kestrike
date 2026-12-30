@@ -129,7 +129,7 @@ use super::super::cell::rules::{Arm, Opening, follows, unwritten};
 use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::super::cell::tools::{Clock, Printed, hex};
-use super::super::cell::units::{Live, Stopped, Systemd, Unended, Units, ended};
+use super::super::cell::units::{Elsewhere, Live, Policy, Stopped, Systemd, Unended, Units, ended};
 use super::commands::{demanded, usage};
 use super::hold::Removed;
 use super::instant::Instant as State;
@@ -3631,7 +3631,8 @@ struct Killed {
 /// is released where a unit's row stays to the limit.
 ///
 /// The stop asks `Killing` whether a unit was launched over the state directory it holds, and `Killing` answers
-/// with the read of the units it wraps, so a unit that this read refuses takes no signal.
+/// with the read of the units it wraps, so a unit that this read refuses takes no signal. The read's stop policy
+/// is a stop's to tell: a kill sends its signal by an order and takes nothing from it.
 struct Killing<'k, S> {
     units: S,
     killed: &'k RefCell<Killed>,
@@ -3657,7 +3658,7 @@ impl<S: Signals> Units for Killing<'_, S> {
         unit: &str,
         state: (u64, u64),
         limit_us: u64,
-    ) -> Result<(), String> {
+    ) -> Result<Policy, Elsewhere> {
         self.units.launched_over(unit, state, limit_us)
     }
 }
@@ -3785,8 +3786,9 @@ fn compared(state: &Path, held: Option<&str>) -> Result<(), String> {
 /// `own` come the stop's wait for each unit's end, its release and its
 /// final scan of the start history ([`commands::stopped_by`]). That wait lists again behind each unit's kill,
 /// whatever its signal did ([`Killing`]), and the release runs behind a listing that shows no unit of the
-/// directory. The release is skipped where a unit is still listed at the limit, where a listing failed and
-/// where a row names no unit: nothing is released under an owner that may still run. `kill_run` tells the
+/// directory. The release is skipped where a unit is still listed at the limit, where a listing failed,
+/// where a row names no unit and where the launch of a listed unit was not read, which takes no signal:
+/// nothing is released under an owner that may still run. `kill_run` tells the
 /// reason of each kill that came to another outcome than a signal that counts, as a cut. `kill_run` selects
 /// its path by that one read, and
 /// the release runs on the identified path alone. Where no identity record stands,

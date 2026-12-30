@@ -43,7 +43,8 @@ use super::rules::{Event, Opening};
 use super::rules_tests::{KEYS, SEED, STALE, pattern};
 use super::state;
 use super::units::{
-    Live, Stopped, Units, Unlaunched, own_unit, pending_ready_record, ready_digest, ready_record,
+    Elsewhere, Live, Policy, Stopped, Units, Unlaunched, own_unit, pending_ready_record,
+    ready_digest, ready_record,
 };
 use super::units_tests::{Listed, Unlisted};
 use super::workload::{STEPS, Step};
@@ -78,8 +79,8 @@ impl Units for Fake {
         Ok(Stopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+        Ok(Policy::Unkilled)
     }
 }
 
@@ -4609,8 +4610,8 @@ impl Units for Gone {
         Ok(Stopped::Absent)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+        Ok(Policy::Unkilled)
     }
 }
 
@@ -4807,8 +4808,8 @@ impl Units for Starting {
         Ok(Stopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+        Ok(Policy::Unkilled)
     }
 }
 
@@ -5418,8 +5419,8 @@ impl Units for Stuck {
         Err(format!("systemctl stop {unit}: exit status: 1"))
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+        Ok(Policy::Unkilled)
     }
 }
 
@@ -5582,8 +5583,8 @@ impl Units for Counted {
         Ok(Stopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+        Ok(Policy::Unkilled)
     }
 }
 
@@ -6733,8 +6734,8 @@ impl Units for Outliving {
         ))
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+        Ok(Policy::Unkilled)
     }
 }
 
@@ -6864,6 +6865,305 @@ fn stop_releases_nothing_where_the_end_of_its_units_is_unread() {
     let unclocked = stopped(&base, state, &mut unnamed, &mut || None::<u64>, release);
     assert_eq!(unclocked, unread("the clock"));
     assert_eq!(released.get(), 0, "stop released with no clock");
+}
+
+/// `Printed` lists each of its units at every census and answers the read of a unit's launch from the lines that
+/// `systemctl show` prints for it, through the read of those lines that the cell's own units make. A unit with no
+/// lines fails its read with the words it holds. Each stop request is unfinished at the limit.
+struct Printed {
+    shown: Vec<(String, Result<String, String>)>,
+    stopped: Vec<String>,
+}
+
+impl Printed {
+    fn of(shown: &[(&str, Result<String, String>)]) -> Self {
+        let shown = shown
+            .iter()
+            .map(|(unit, lines)| ((*unit).to_owned(), lines.clone()));
+        Self {
+            shown: shown.collect(),
+            stopped: Vec::new(),
+        }
+    }
+}
+
+impl Units for Printed {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        let row = |(unit, _): &(String, Result<String, String>)| Live {
+            unit: unit.clone(),
+            state: Some("active".to_owned()),
+            named: true,
+        };
+        Ok(self.shown.iter().map(row).collect())
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        self.stopped.push(unit.to_owned());
+        Err(format!(
+            "systemctl stop {unit}: systemctl: unfinished at the limit"
+        ))
+    }
+
+    fn launched_over(
+        &mut self,
+        unit: &str,
+        state: (u64, u64),
+        _: u64,
+    ) -> Result<Policy, Elsewhere> {
+        let listed = self.shown.iter().find(|(listed, _)| listed == unit);
+        let (_, lines) = listed.expect("a listed unit");
+        let unread = |unread: &String| Elsewhere::Unread(unread.clone());
+        super::units::launched_under(lines.as_ref().map_err(unread)?, state)
+    }
+}
+
+/// A stop that reaches its limit over a unit tells the stop policy that the read ahead of its one stop request
+/// showed, where that policy is another than the launch's: a finite stop timeout beside the default kill, as a
+/// launch of an earlier build or a drop-in leaves it, and a policy whose lines the service manager did not print.
+/// "stop sent it no kill" is then said of stop alone, and the line adds that the service manager may kill the
+/// owner. A unit under the launch's two readings, printed in any order, keeps the line of a stop at its limit
+/// with no word more. Each row asks the unit once and releases nothing.
+#[test]
+fn a_stop_at_its_limit_tells_the_stop_policy_of_a_unit_that_stands_under_another_than_the_launch_s()
+{
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let state = held_id(&base.state);
+    let released = std::cell::Cell::new(0_u32);
+    let release = |_| {
+        released.set(released.get() + 1);
+        (true, None)
+    };
+    let environment = format!("Environment={}", super::units_tests::launched_at(state));
+    let at_its_limit = format!(
+        "the owner of the unit {UNIT} did not end inside stop's limit (systemctl stop {UNIT}: systemctl: \
+         unfinished at the limit): stop sent it no kill, asked no second stop and released nothing"
+    );
+    let finite = format!(
+        "{at_its_limit}; the service manager holds the unit {UNIT} under TimeoutStopUSec=1min 30s and \
+         SendSIGKILL=yes, not under the launch's TimeoutStopUSec=infinity and SendSIGKILL=no, and may \
+         kill its owner"
+    );
+    let unprinted = format!(
+        "{at_its_limit}; the stop policy of the unit {UNIT} was not read, so the service manager may \
+         kill its owner"
+    );
+    let rows = [
+        (
+            "a finite stop timeout and the default kill",
+            format!("TimeoutStopUSec=1min 30s\n{environment}SendSIGKILL=yes\n"),
+            finite,
+        ),
+        ("no line of the stop policy", environment.clone(), unprinted),
+        (
+            "the launch's two readings",
+            format!("SendSIGKILL=no\n{environment}TimeoutStopUSec=infinity\n"),
+            at_its_limit,
+        ),
+    ];
+    for (what, lines, line) in rows {
+        let mut units = Printed::of(&[(UNIT, Ok(lines))]);
+        let stop = stopped(&base, state, &mut units, &mut stepping(30_000_000), release);
+        assert_eq!(stop, Err(line), "{what}");
+        assert_eq!(units.stopped, [UNIT], "{what}: one stop request");
+        assert_eq!(released.get(), 0, "{what}: stop called the release");
+    }
+}
+
+/// A listed unit whose launch was not read takes no stop request, and nothing is released behind it while its row
+/// stays: it may be this state directory's owner. The read is unread where `systemctl show` fails, where the
+/// environment it prints does not parse, and where that environment states this directory beside a second one.
+/// The line says that the end of the directory's units was not read, and names the unit with the read's reason.
+/// `stopped` is the road of a stop whose identity record stands, so the release it withholds is one that the
+/// record admits. The control is a unit whose launch was read and names another directory: it takes no request
+/// either, and the release runs once behind it.
+#[test]
+fn stop_asks_nothing_of_a_unit_whose_launch_was_not_read_and_releases_nothing_behind_it() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let state = held_id(&base.state);
+    let released = std::cell::Cell::new(0_u32);
+    let release = |_| {
+        released.set(released.get() + 1);
+        (true, None)
+    };
+    let name = super::inputs::Reader::name("STATE_ID");
+    let own = super::units_tests::launched_at(state);
+    let failed = format!("systemctl show {UNIT}: exit status: 1");
+    let unclosed = format!("Environment={name}=\"{}:{}\n", state.0, state.1);
+    let twice = format!("Environment={} {name}=1:2\n", own.trim_end());
+    let quote =
+        "its environment holds a quote that never closes or an escape systemctl does not write";
+    let several = format!("it states {name} 2 times, this state directory among them");
+    let rows = [
+        ("a read that failed", Err(failed.clone()), failed.as_str()),
+        ("an environment that does not parse", Ok(unclosed), quote),
+        (
+            "this directory beside a second one",
+            Ok(twice),
+            several.as_str(),
+        ),
+    ];
+    for (what, lines, reason) in rows {
+        let mut units = Printed::of(&[(UNIT, lines.clone())]);
+        let stop = stopped(&base, state, &mut units, &mut stepping(1_000), release);
+        let line = format!(
+            "the end of this state directory's units was not read (the launch of the unit {UNIT} was \
+             not read): stop released nothing; stop left the unit {UNIT} running: {reason}"
+        );
+        assert_eq!(stop, Err(line), "{what}");
+        assert!(units.stopped.is_empty(), "{what}: {:?}", units.stopped);
+        assert_eq!(released.get(), 0, "{what}: stop called the release");
+        // The gated kill tells the wait's own line, and takes the same rule for its release.
+        let mut units = Printed::of(&[(UNIT, lines)]);
+        let own_line = |unended: &super::units::Unended| unended.why.clone();
+        let mut clock = stepping(1_000);
+        let told =
+            super::commands::stopped_by(&base, state, &mut units, &mut clock, release, &own_line);
+        let line = format!("stop left the unit {UNIT} running: {reason}");
+        assert_eq!(told, Err(line), "{what}: the wait's own line");
+        assert_eq!(
+            released.get(),
+            0,
+            "{what}: the release behind the wait's own line"
+        );
+    }
+    let other = (state.0, state.1 + 1);
+    let elsewhere = format!("Environment={}", super::units_tests::launched_at(other));
+    let mut units = Printed::of(&[(UNIT, Ok(elsewhere))]);
+    let stop = stopped(&base, state, &mut units, &mut stepping(1_000), release);
+    let aside = format!(
+        "stop left the unit {UNIT} running: its {name} names another state directory, \"{}:{}\"",
+        other.0, other.1
+    );
+    assert_eq!(stop, Err(aside), "another directory's unit");
+    assert!(units.stopped.is_empty(), "{:?}", units.stopped);
+    assert_eq!(
+        released.get(),
+        1,
+        "the release behind a unit that was read as another directory's"
+    );
+}
+
+/// Stop tells each row of the listing that names no unit, where the wait kept the first alone. Two units whose
+/// stop requests fail inside the limit stand beside two such rows: the line names each unit, then says that the
+/// end was not read with both rows, and nothing is released.
+#[test]
+fn stop_tells_each_row_that_names_no_unit_beside_each_failed_stop_request() {
+    struct Mixed(Vec<Live>, Vec<String>);
+    impl Units for Mixed {
+        fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+            Ok(self.0.clone())
+        }
+
+        fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+            self.1.push(unit.to_owned());
+            Err(format!("systemctl stop {unit}: exit status: 1"))
+        }
+
+        fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+            Ok(Policy::Unkilled)
+        }
+    }
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let state = held_id(&base.state);
+    let released = std::cell::Cell::new(0_u32);
+    let release = |_| {
+        released.set(released.get() + 1);
+        (true, None)
+    };
+    let row = |unit: &str, named: bool| Live {
+        unit: unit.to_owned(),
+        state: named.then(|| "active".to_owned()),
+        named,
+    };
+    let second = "made-run-1-4-2";
+    let listing = vec![
+        row(UNIT, true),
+        row("loaded active running", false),
+        row(second, true),
+        row("made-run-1-4-9 loaded", false),
+    ];
+    let mut units = Mixed(listing, Vec::new());
+    let stop = stopped(&base, state, &mut units, &mut stepping(1_000), release);
+    let kept = |unit: &str| {
+        format!(
+            "systemctl stop {unit}: exit status: 1: stop releases nothing while the unit {unit} may run"
+        )
+    };
+    let unnamed = "the units' listing holds a row that names no unit of the cycle";
+    let line = format!(
+        "{}; {}; the end of this state directory's units was not read ({unnamed}: loaded active \
+         running; {unnamed}: made-run-1-4-9 loaded): stop released nothing",
+        kept(UNIT),
+        kept(second)
+    );
+    assert_eq!(stop, Err(line));
+    assert_eq!(units.1, [UNIT, second], "one stop request for each unit");
+    assert_eq!(released.get(), 0, "stop called the release");
+}
+
+/// A unit whose row turns `loaded failed failed` behind its stop request, with no job, is no ended unit while the
+/// row stays: the service manager unloads an ended unit of this launch at once, so the row stands over what the
+/// manager kept, as a process left in the unit's control group. Stop waits for the row, and at its limit it
+/// releases nothing and says that the unit stayed listed. Once the row has gone the release runs, once.
+#[test]
+fn stop_releases_nothing_behind_a_loaded_row_that_reads_failed_and_releases_once_the_row_is_gone() {
+    /// The units read each census from the rows of `list-units`, the last of which stands for every later one.
+    struct Rows(std::collections::VecDeque<String>, Vec<String>);
+    impl Units for Rows {
+        fn active(&mut self, prefix: &str, _: u64) -> Result<Vec<Live>, String> {
+            let rows = match self.0.len() {
+                1 => self.0[0].clone(),
+                _ => self.0.pop_front().expect("a scripted listing"),
+            };
+            super::units::census(prefix, |_: &str, words: &[String]| {
+                Ok(match words[0].as_str() {
+                    "list-jobs" => String::new(),
+                    _ => rows.clone(),
+                })
+            })
+        }
+
+        fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+            self.1.push(unit.to_owned());
+            Ok(Stopped::Ended)
+        }
+
+        fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+            Ok(Policy::Unkilled)
+        }
+    }
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let state = held_id(&base.state);
+    let released = std::cell::Cell::new(0_u32);
+    let release = |_| {
+        released.set(released.get() + 1);
+        (true, None)
+    };
+    let serving = format!("{UNIT}.service loaded active running /opt/kestrike-test\n");
+    let failed = format!("{UNIT}.service loaded failed failed /opt/kestrike-test\n");
+    let mut kept = Rows([serving.clone(), failed.clone()].into(), Vec::new());
+    let stop = stopped(&base, state, &mut kept, &mut stepping(20_000_000), release);
+    let listed = format!(
+        "the owner of the unit {UNIT} did not end inside stop's limit (the unit stayed listed past the \
+         limit): stop sent it no kill, asked no second stop and released nothing"
+    );
+    assert_eq!(stop, Err(listed));
+    assert_eq!(kept.1, [UNIT], "one stop request");
+    assert_eq!(
+        released.get(),
+        0,
+        "stop released behind a failed row that stays"
+    );
+
+    let mut gone = Rows([serving, failed, String::new()].into(), Vec::new());
+    let stop = stopped(&base, state, &mut gone, &mut stepping(1_000), release);
+    assert_eq!(stop, Ok(1), "stop ended a unit now");
+    assert_eq!(gone.1, [UNIT], "one stop request");
+    assert_eq!(released.get(), 1, "the release behind a row that has gone");
 }
 
 /// The next start over a state directory whose owner did not end at its stop reads that owner as running, by its
@@ -8508,7 +8808,7 @@ impl Units for Moving<'_> {
         panic!("no unit is listed, so none is stopped: {unit}")
     }
 
-    fn launched_over(&mut self, unit: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+    fn launched_over(&mut self, unit: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
         panic!("no unit is listed, so none is read: {unit}")
     }
 }
@@ -9588,7 +9888,7 @@ impl Units for Marking<'_> {
         panic!("a refused start stopped a unit")
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
         panic!("a refused start read a unit's launch")
     }
 }
@@ -11001,7 +11301,7 @@ fn a_start_whose_directory_grows_behind_its_preflight_is_refused_under_the_lifec
             panic!("start stopped a unit")
         }
 
-        fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
             panic!("start read a unit's launch")
         }
     }
@@ -11980,7 +12280,12 @@ fn start_waits_across_a_pending_ready_record_until_its_deadline() {
             panic!("the wait stopped {unit}")
         }
 
-        fn launched_over(&mut self, unit: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        fn launched_over(
+            &mut self,
+            unit: &str,
+            _: (u64, u64),
+            _: u64,
+        ) -> Result<Policy, Elsewhere> {
             panic!("the wait read the launch of {unit}")
         }
     }
@@ -16289,8 +16594,8 @@ fn stop_goes_on_behind_an_unread_device_directory_and_refuses_a_staging_name_bes
             Ok(Stopped::Ended)
         }
 
-        fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-            Ok(())
+        fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+            Ok(Policy::Unkilled)
         }
     }
     let scratch = private_scratch();
@@ -16757,8 +17062,8 @@ impl Units for Recording<'_> {
         Ok(Stopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+        Ok(Policy::Unkilled)
     }
 }
 
@@ -19511,8 +19816,8 @@ impl Units for Spanned<'_> {
         Ok(Stopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+        Ok(Policy::Unkilled)
     }
 }
 
@@ -21154,8 +21459,8 @@ impl Units for Shown<'_> {
         Ok(Stopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+        Ok(Policy::Unkilled)
     }
 }
 
@@ -24047,7 +24352,7 @@ impl Units for Homed {
         unit: &str,
         state: (u64, u64),
         limit_us: u64,
-    ) -> Result<(), String> {
+    ) -> Result<Policy, Elsewhere> {
         self.placed.launched_over(unit, state, limit_us)
     }
 }
@@ -24224,8 +24529,8 @@ impl Units for Swapping<'_> {
         Ok(Stopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, state: (u64, u64), _: u64) -> Result<(), String> {
-        super::units::stated_over(&self.0.borrow().launched, state)
+    fn launched_over(&mut self, _: &str, state: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
+        super::units::stated_over(&self.0.borrow().launched, state).map(|()| Policy::Unkilled)
     }
 }
 
@@ -24317,7 +24622,7 @@ impl Units for Measuring<'_> {
         panic!("a stop with no unit listed asked the stop of {unit}")
     }
 
-    fn launched_over(&mut self, unit: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+    fn launched_over(&mut self, unit: &str, _: (u64, u64), _: u64) -> Result<Policy, Elsewhere> {
         panic!("a stop with no unit listed read the launch of {unit}")
     }
 }

@@ -87,15 +87,61 @@ pub(crate) enum Stopped {
     Absent,
 }
 
+/// Why the read of a listed unit's launch does not show the unit as launched over the caller's state directory
+/// alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Elsewhere {
+    /// The launch was read and does not state the caller's directory: it names another one, states no entry, or
+    /// states several of which none names the caller's. The unit is another directory's, and a stop sets it aside.
+    Aside(String),
+    /// The launch was not read: the read failed or was refused at the limit, the environment does not parse, or it
+    /// states several entries of which one names the caller's directory. The unit may be that directory's owner.
+    Unread(String),
+}
+
+impl Elsewhere {
+    /// The reason, in the words of the read.
+    pub(crate) fn reason(&self) -> &str {
+        match self {
+            Self::Aside(why) | Self::Unread(why) => why,
+        }
+    }
+}
+
+/// The words of a [`Policy::Other`] whose two properties `systemctl show` did not print.
+pub(crate) const POLICY_UNREAD: &str = "its stop policy was not read";
+
+/// The stop policy that the service manager holds for a unit launched over the caller's state directory, as the
+/// read of the unit's launch shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Policy {
+    /// The launch's two words, as the manager prints them: `TimeoutStopUSec=infinity` and `SendSIGKILL=no`. Under
+    /// them the manager sends the unit's owner the stop signal once and no kill behind it.
+    Unkilled,
+    /// Every other reading: the two properties as printed, joined by ` and `, or [`POLICY_UNREAD`]. Behind a stop
+    /// request the service manager may kill the unit's owner.
+    Other(String),
+}
+
 pub(crate) trait Units {
     fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String>;
 
     fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String>;
 
-    /// `launched_over` returns `Ok(())` when it reads the unit's environment within `limit_us` and [`stated_over`]
-    /// accepts it for `state`. It returns the reason when the read fails or [`stated_over`] refuses.
-    fn launched_over(&mut self, unit: &str, state: (u64, u64), limit_us: u64)
-    -> Result<(), String>;
+    /// `launched_over` reads the unit's launch within `limit_us`: its environment, which [`stated_over`] holds to
+    /// `state`, and its stop policy. It returns the policy where the environment states `state` alone.
+    ///
+    /// # Errors
+    ///
+    /// `launched_over` returns [`Elsewhere::Unread`] where the read fails and where [`stated_over`] could not tell
+    /// the unit from one of `state`, and [`Elsewhere::Aside`] where the launch that was read states another
+    /// directory or none.
+    fn launched_over(
+        &mut self,
+        unit: &str,
+        state: (u64, u64),
+        limit_us: u64,
+    ) -> Result<Policy, Elsewhere>;
 }
 
 /// `Runner` submits the cycle owner's transient service and supplies the deadline for its open record.
@@ -247,6 +293,12 @@ fn unnamed(columns: &[&str]) -> Live {
     }
 }
 
+/// `live_units` reads the rows of `systemctl list-units` for the units of `prefix` that may still run. A row whose
+/// load column reads `loaded` is live whatever its state: the launch says `--collect`, under which the service
+/// manager unloads an ended unit at once unless it keeps the unit for a job, for a client that tracks it, for a
+/// pending `OnFailure=` job or for a process left in its control group. So a loaded row in an ended state can
+/// stand over a running owner, and the census rests on that word of the launch. A row of another load word in an
+/// ended state, as `not-found inactive dead`, holds no process and is no live unit.
 pub(crate) fn live_units(listing: &str, prefix: &str) -> Vec<Live> {
     let live = |line: &str| {
         let columns: Vec<&str> = line.split_whitespace().collect();
@@ -256,7 +308,7 @@ pub(crate) fn live_units(listing: &str, prefix: &str) -> Vec<Live> {
         }
         let unit = cycle_unit(first, prefix)?;
         let (load, state, sub) = (columns.get(1), columns.get(2), columns.get(3));
-        let ended = load.is_some_and(|load| LOADS.contains(load))
+        let ended = load.is_some_and(|load| *load != "loaded" && LOADS.contains(load))
             && (state.zip(sub)).is_some_and(|(state, sub)| ENDED.contains(&(*state, *sub)));
         (!ended).then(|| Live {
             unit: unit.to_owned(),
@@ -351,6 +403,16 @@ pub(crate) fn show_words(unit: &str) -> Vec<String> {
     shown_words(unit, "Environment")
 }
 
+/// The words of the read of a unit's launch: its environment and the two properties of its stop policy, each
+/// printed as one `Name=value` line, in the service manager's own order.
+pub(crate) fn launch_words(unit: &str) -> Vec<String> {
+    let properties = ["Environment", "TimeoutStopUSec", "SendSIGKILL"];
+    let mut words = vec!["show".to_owned()];
+    words.extend(properties.map(|property| format!("--property={property}")));
+    words.extend(["--".to_owned(), format!("{unit}.service")]);
+    words
+}
+
 pub(crate) fn shown_words(unit: &str, property: &str) -> Vec<String> {
     let words = ["show", &format!("--property={property}"), "--value", "--"];
     let mut words: Vec<String> = words.map(str::to_owned).to_vec();
@@ -394,25 +456,70 @@ pub(crate) fn own_unit(
 ///
 /// # Errors
 ///
-/// `stated_over` returns the reason: an unclosed quote, no entry, more than one entry, or another value.
-pub(crate) fn stated_over(environment: &str, (device, inode): (u64, u64)) -> Result<(), String> {
+/// `stated_over` returns [`Elsewhere::Aside`] with the reason for no entry, for one entry of another value and for
+/// several entries of which none has the value. It returns [`Elsewhere::Unread`] for an unclosed quote and for
+/// several entries of which one has the value: such an environment does not show the unit as another directory's.
+pub(crate) fn stated_over(environment: &str, (device, inode): (u64, u64)) -> Result<(), Elsewhere> {
     let name = Reader::name("STATE_ID");
     let unread =
         "its environment holds a quote that never closes or an escape systemctl does not write";
-    let entries = entries(environment).ok_or(unread)?;
+    let entries = entries(environment).ok_or_else(|| Elsewhere::Unread(unread.to_owned()))?;
     let assigned = format!("{name}=");
     let stated: Vec<&[u8]> = (entries.iter())
         .filter_map(|entry| entry.strip_prefix(assigned.as_bytes()))
         .collect();
+    let own = format!("{device}:{inode}");
     match stated.as_slice() {
-        [] => Err(format!("it states no {name}")),
-        [one] if *one == format!("{device}:{inode}").as_bytes() => Ok(()),
+        [] => Err(Elsewhere::Aside(format!("it states no {name}"))),
+        [one] if *one == own.as_bytes() => Ok(()),
         [one] => {
             let one = String::from_utf8_lossy(one);
-            Err(format!("its {name} names another state directory, {one:?}"))
+            Err(Elsewhere::Aside(format!(
+                "its {name} names another state directory, {one:?}"
+            )))
         }
-        several => Err(format!("it states {name} {} times", several.len())),
+        several if several.contains(&own.as_bytes()) => Err(Elsewhere::Unread(format!(
+            "it states {name} {} times, this state directory among them",
+            several.len()
+        ))),
+        several => Err(Elsewhere::Aside(format!(
+            "it states {name} {} times",
+            several.len()
+        ))),
     }
+}
+
+/// `policy` reads a unit's stop policy from the lines that `systemctl show` prints for [`launch_words`]. It is
+/// [`Policy::Unkilled`] only where both properties stand with the launch's readings; a line that is absent is
+/// not taken for the launch's.
+pub(crate) fn policy(shown: &str) -> Policy {
+    let stated = |property: &str| {
+        let lines = shown.lines();
+        (lines.filter_map(|line| line.strip_prefix(property)?.strip_prefix('='))).next()
+    };
+    match (stated("TimeoutStopUSec"), stated("SendSIGKILL")) {
+        (Some("infinity"), Some("no")) => Policy::Unkilled,
+        (Some(timeout), Some(kill)) => {
+            Policy::Other(format!("TimeoutStopUSec={timeout} and SendSIGKILL={kill}"))
+        }
+        _ => Policy::Other(POLICY_UNREAD.to_owned()),
+    }
+}
+
+/// `launched_under` reads the lines that `systemctl show` prints for [`launch_words`]: the `Environment` line
+/// through [`stated_over`], and behind an environment of `state` the stop policy through [`policy`].
+///
+/// # Errors
+///
+/// `launched_under` returns [`Elsewhere::Unread`] where no `Environment` line stands, and the refusal of
+/// [`stated_over`].
+pub(crate) fn launched_under(shown: &str, state: (u64, u64)) -> Result<Policy, Elsewhere> {
+    let environment = shown
+        .lines()
+        .find_map(|line| line.strip_prefix("Environment="));
+    let unprinted = || Elsewhere::Unread("systemctl show printed no Environment line".to_owned());
+    stated_over(environment.ok_or_else(unprinted)?, state)?;
+    Ok(policy(shown))
 }
 
 fn entries(environment: &str) -> Option<Vec<Vec<u8>>> {
@@ -892,10 +999,13 @@ impl Units for Systemd {
         unit: &str,
         state: (u64, u64),
         limit_us: u64,
-    ) -> Result<(), String> {
-        match self.ran("systemctl", &show_words(unit), (true, limit_us))? {
-            (status, text) if status.success() => stated_over(&text, state),
-            (status, _) => Err(format!("systemctl show {unit}: {status}")),
+    ) -> Result<Policy, Elsewhere> {
+        let shown = self.ran("systemctl", &launch_words(unit), (true, limit_us));
+        match shown.map_err(Elsewhere::Unread)? {
+            (status, text) if status.success() => launched_under(&text, state),
+            (status, _) => Err(Elsewhere::Unread(format!(
+                "systemctl show {unit}: {status}"
+            ))),
         }
     }
 }
@@ -975,6 +1085,9 @@ pub(crate) struct Alive {
     pub(crate) cause: String,
     /// Whether the limit had passed at that reading.
     pub(crate) late: bool,
+    /// The words of the unit's stop policy where the read ahead of its stop request showed another one than the
+    /// launch's ([`Policy::Other`]): under it the service manager may kill the unit's owner.
+    pub(crate) policy: Option<String>,
 }
 
 /// What [`quiesced`] leaves where it fails.
@@ -984,9 +1097,9 @@ pub(crate) struct Unended {
     pub(crate) why: String,
     /// Each unit of the caller's state directory that was not seen ended.
     pub(crate) alive: Vec<Alive>,
-    /// The reading that left the end of a unit of the cycle unread: a listing that failed, or a row that names no
-    /// unit.
-    pub(crate) unread: Option<String>,
+    /// Each reading that left the end of a unit of the cycle unread: a listing that failed, each row that names no
+    /// unit, and each unit whose launch was not read ([`Elsewhere::Unread`]).
+    pub(crate) unread: Vec<String>,
     /// Each unit that `quiesced` set aside because [`Units::launched_over`] refused it, with its reason: the last
     /// part of `why`.
     pub(crate) aside: Vec<String>,
@@ -996,12 +1109,19 @@ impl Unended {
     /// Whether `quiesced` read an owner of the caller's state directory as one that may still run: a unit that it
     /// took as launched over that directory was not seen ended, or the end of a unit was not read.
     ///
-    /// It is false behind units that were set aside alone, and a unit whose launch could not be read is set aside
-    /// with those of another directory ([`Unended::aside`]). Such a unit may be this directory's owner, and this
-    /// reading does not say so.
+    /// It is false behind units that were set aside alone as another directory's ([`Elsewhere::Aside`]). A unit
+    /// whose launch was not read ([`Elsewhere::Unread`]) may be this directory's owner: it is set aside with its
+    /// reason, takes no stop request, and leaves the end unread.
     pub(crate) fn may_run(&self) -> bool {
-        !self.alive.is_empty() || self.unread.is_some()
+        !self.alive.is_empty() || !self.unread.is_empty()
     }
+}
+
+/// The words of `unit`'s stop policy among `under`, the units that were read under another policy than the
+/// launch's.
+fn policy_of(under: &[(String, String)], unit: &str) -> Option<String> {
+    let held = under.iter().find(|(read, _)| read == unit);
+    held.map(|(_, policy)| policy.clone())
 }
 
 /// `ended` is [`quiesced`] with its failure as words alone, for the gated `kill` and the cases.
@@ -1033,8 +1153,9 @@ pub(crate) fn ended_by(
 /// `quiesced` sends a stop request to each listed unit that [`Units::launched_over`] accepts for `state`, the
 /// device and inode of the state directory whose lifecycle lock the caller holds. It polls until the listing holds
 /// none of those units, and between two listings it sleeps for the smaller of `POLL` and the time left to
-/// `limit_us`. `quiesced` records the unit name and reason when [`Units::launched_over`] returns `Err`.
-/// It asks each unit once, and sends no unit a signal of its own.
+/// `limit_us`. `quiesced` records the unit name and reason when [`Units::launched_over`] returns `Err`, and sends
+/// that unit no stop request. It asks each unit once, behind the read of its launch, and sends no unit a signal of
+/// its own. It keeps the words of a stop policy other than the launch's with the unit they were read for.
 ///
 /// After each listing, `quiesced` keeps a recorded unit and its reason if a row of that listing names the unit or
 /// names no unit ([`Live::may_be`]). `quiesced` applies the same rule to each name whose stop request returned
@@ -1050,7 +1171,8 @@ pub(crate) fn ended_by(
 /// [`Unended::why`] names each recorded unit that the last listing may still show, with its reason.
 /// [`Unended::alive`] holds each unit whose stop request failed, each unit asked ahead of that failure whose row
 /// was still listed, and each unit that the listing shows at that late reading. [`Unended::unread`] holds the
-/// failed listing or the first row that names no unit.
+/// failed listing, each row that names no unit, and each recorded unit whose launch was not read
+/// ([`Elsewhere::Unread`]) and that the last listing may still show.
 pub(crate) fn quiesced(
     base: &Base,
     state: (u64, u64),
@@ -1068,19 +1190,28 @@ pub(crate) fn quiesced_by(
     pause: &mut dyn FnMut(Duration),
 ) -> Result<bool, Unended> {
     let (mut ended_now, mut asked) = (false, Vec::new());
-    let mut left: Vec<(String, String)> = Vec::new();
-    let named = |left: &[(String, String)]| {
+    let mut left: Vec<(String, Elsewhere)> = Vec::new();
+    let mut under: Vec<(String, String)> = Vec::new();
+    let named = |left: &[(String, Elsewhere)]| {
         let kept = left
             .iter()
-            .map(|(unit, why)| format!("stop left the unit {unit} running: {why}"));
+            .map(|(unit, why)| format!("stop left the unit {unit} running: {}", why.reason()));
         kept.collect::<Vec<String>>()
     };
-    let beside = |why: String, left: &[(String, String)]| {
+    let beside = |why: String, left: &[(String, Elsewhere)]| {
         let all: Vec<String> = std::iter::once(why).chain(named(left)).collect();
         all.join("; ")
     };
     let unnamed = |row: &str| {
         format!("the units' listing holds a row that names no unit of the cycle: {row}")
+    };
+    let unread_launches = |left: &[(String, Elsewhere)]| {
+        let unread = left
+            .iter()
+            .filter(|(_, why)| matches!(why, Elsewhere::Unread(_)));
+        unread
+            .map(|(unit, _)| format!("the launch of the unit {unit} was not read"))
+            .collect::<Vec<String>>()
     };
     loop {
         let listed = match units.active(&prefix(base), limit_us) {
@@ -1089,7 +1220,7 @@ pub(crate) fn quiesced_by(
                 return Err(Unended {
                     why: beside(error.clone(), &left),
                     alive: Vec::new(),
-                    unread: Some(error),
+                    unread: vec![error],
                     aside: named(&left),
                 });
             }
@@ -1097,6 +1228,7 @@ pub(crate) fn quiesced_by(
         let shown = |unit: &String| listed.iter().any(|live| live.may_be(unit));
         left.retain(|(unit, _)| shown(unit));
         asked.retain(shown);
+        under.retain(|(unit, _)| shown(unit));
         let kept = |live: &Live| live.named && left.iter().any(|(unit, _)| *unit == live.unit);
         let live: Vec<Live> = listed.into_iter().filter(|live| !kept(live)).collect();
         let Some(now) = clock().filter(|&now| now < limit_us) else {
@@ -1108,12 +1240,14 @@ pub(crate) fn quiesced_by(
                 unit: live.unit.clone(),
                 cause: LISTED_PAST.to_owned(),
                 late: true,
+                policy: policy_of(&under, &live.unit),
             });
-            let unread = live.iter().find(|live| !live.named);
+            let rows = live.iter().filter(|live| !live.named);
+            let rows = rows.map(|live| unnamed(&live.unit));
             return Err(Unended {
                 why: beside(late.to_owned(), &left),
                 alive: alive.collect(),
-                unread: unread.map(|live| unnamed(&live.unit)),
+                unread: rows.chain(unread_launches(&left)).collect(),
                 aside: named(&left),
             });
         };
@@ -1123,25 +1257,29 @@ pub(crate) fn quiesced_by(
                 false => Err(Unended {
                     why: named(&left).join("; "),
                     alive: Vec::new(),
-                    unread: None,
+                    unread: unread_launches(&left),
                     aside: named(&left),
                 }),
             };
         }
-        let (mut refused, mut alive, mut unread) = (Vec::new(), Vec::new(), None);
+        let (mut refused, mut alive, mut unread) = (Vec::new(), Vec::new(), Vec::new());
         for live in live {
             if !live.named {
                 let row = unnamed(&live.unit);
-                unread.get_or_insert_with(|| row.clone());
+                unread.push(row.clone());
                 refused.push(row);
                 continue;
             }
             if asked.contains(&live.unit) {
                 continue;
             }
-            if let Err(why) = units.launched_over(&live.unit, state, limit_us) {
-                left.push((live.unit, why));
-                continue;
+            match units.launched_over(&live.unit, state, limit_us) {
+                Ok(Policy::Unkilled) => {}
+                Ok(Policy::Other(policy)) => under.push((live.unit.clone(), policy)),
+                Err(why) => {
+                    left.push((live.unit, why));
+                    continue;
+                }
             }
             match units.stop(&live.unit, limit_us) {
                 Ok(Stopped::Ended) => {
@@ -1152,6 +1290,7 @@ pub(crate) fn quiesced_by(
                 Err(error) => {
                     let late = !clock().is_some_and(|now| now < limit_us);
                     alive.push(Alive {
+                        policy: policy_of(&under, &live.unit),
                         unit: live.unit,
                         cause: error.clone(),
                         late,
@@ -1165,12 +1304,13 @@ pub(crate) fn quiesced_by(
                 unit: unit.clone(),
                 cause: UNSEEN.to_owned(),
                 late: false,
+                policy: policy_of(&under, unit),
             });
             alive.extend(unseen);
             return Err(Unended {
                 why: beside(refused.join("; "), &left),
                 alive,
-                unread,
+                unread: unread.into_iter().chain(unread_launches(&left)).collect(),
                 aside: named(&left),
             });
         }

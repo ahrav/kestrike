@@ -24,7 +24,7 @@ use super::super::cell::rules::{Arm, Event, Opening};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
-use super::super::cell::units::{Live, Units, stated_over};
+use super::super::cell::units::{Elsewhere, Live, Policy, Units, stated_over};
 use super::commands::counted;
 use super::commands_tests::{FIRST_BOOT, Raised, SPAN, based, rebooted, unhooked};
 use super::crash::{
@@ -13288,12 +13288,17 @@ impl Units for Signalled {
         unreachable!("kill signals a unit and stops none")
     }
 
-    fn launched_over(&mut self, unit: &str, state: (u64, u64), _: u64) -> Result<(), String> {
+    fn launched_over(
+        &mut self,
+        unit: &str,
+        state: (u64, u64),
+        _: u64,
+    ) -> Result<Policy, Elsewhere> {
         assert!(
             self.0.iter().any(|live| live == unit),
             "the launch of {unit} is read while the unit is listed"
         );
-        stated_over(&self.2, state)
+        stated_over(&self.2, state).map(|()| Policy::Unkilled)
     }
 }
 
@@ -13356,7 +13361,12 @@ impl Units for Outlived {
         self.0.stop(unit, limit)
     }
 
-    fn launched_over(&mut self, unit: &str, state: (u64, u64), limit: u64) -> Result<(), String> {
+    fn launched_over(
+        &mut self,
+        unit: &str,
+        state: (u64, u64),
+        limit: u64,
+    ) -> Result<Policy, Elsewhere> {
         self.0.launched_over(unit, state, limit)
     }
 }
@@ -13592,7 +13602,7 @@ impl Units for Unsignalled {
         unit: &str,
         state: (u64, u64),
         limit_us: u64,
-    ) -> Result<(), String> {
+    ) -> Result<Policy, Elsewhere> {
         self.0.launched_over(unit, state, limit_us)
     }
 }
@@ -13654,6 +13664,81 @@ fn kill_names_no_unit_whose_signal_failed_and_exits_1_though_the_unit_left_the_l
     );
 }
 
+/// A listed unit whose launch was not read takes no signal, and `kill` releases nothing behind it while its row
+/// stays: it may be the state directory's owner. The kill is a cut. The control is a unit whose launch was read
+/// as another directory's: it takes no signal either, and the release runs behind it.
+#[test]
+fn kill_signals_no_unit_whose_launch_was_not_read_and_releases_nothing_behind_it() {
+    struct Counted<'c>(Signalled, &'c Cell<u32>);
+    impl Units for Counted<'_> {
+        fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String> {
+            self.0.active(prefix, limit_us)
+        }
+
+        fn stop(
+            &mut self,
+            unit: &str,
+            limit_us: u64,
+        ) -> Result<super::super::cell::units::Stopped, String> {
+            self.0.stop(unit, limit_us)
+        }
+
+        fn launched_over(
+            &mut self,
+            unit: &str,
+            state: (u64, u64),
+            limit_us: u64,
+        ) -> Result<Policy, Elsewhere> {
+            self.0.launched_over(unit, state, limit_us)
+        }
+    }
+    impl Signals for Counted<'_> {
+        fn kill(&mut self, unit: &str, limit_us: u64) -> Result<(), String> {
+            self.1.set(self.1.get() + 1);
+            self.0.kill(unit, limit_us)
+        }
+    }
+    let cycle = Cycle::new();
+    let (base, dir) = (cycle.base(), cycle.dir());
+    let start = start_record(base, 1, FIRST_BOOT, (1_000_000, None, None), true);
+    state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+    let unit = super::super::cell::units::unit_name(base, 1);
+    let (held, launched) = opened(dir);
+    let custody = (Some(FIRST_BOOT), false);
+    let (releases, kills) = (Cell::new(0_u32), Cell::new(0_u32));
+    let released = |_: &str, _: u64, _: &mut Vec<u8>| {
+        releases.set(releases.get() + 1);
+        released_in(dir, Ok(()))
+    };
+    let own = || Ok(released);
+    let killed = |out: Vec<u8>| tagged(&String::from_utf8(out).unwrap(), "KILL");
+    let unclosed = launched.trim_end().replacen('=', "=\"", 1);
+    let name = super::super::cell::inputs::Reader::name("STATE_ID");
+    let twice = format!("{} {name}=1:2\n", launched.trim_end());
+    for (what, environment) in [
+        ("an environment that does not parse", unclosed),
+        ("this directory beside a second one", twice),
+    ] {
+        let listed = Signalled(vec![unit.clone()], true, environment);
+        let (units, mut out) = (Counted(listed, &kills), Vec::new());
+        let exit = kill_run(base, &held, units, &mut clock_us, own, custody, &mut out);
+        assert_eq!(
+            (exit, killed(out), kills.get(), releases.get()),
+            (1, None, 0, 0),
+            "{what}: no signal, no KILL line and no release, and the kill is a cut"
+        );
+    }
+    let elsewhere = format!("{name}=1:2\n");
+    let listed = Signalled(vec![unit.clone()], true, elsewhere);
+    let (units, mut out) = (Counted(listed, &kills), Vec::new());
+    let exit = kill_run(base, &held, units, &mut clock_us, own, custody, &mut out);
+    assert_eq!(
+        (exit, killed(out), kills.get(), releases.get()),
+        (1, None, 0, 1),
+        "a unit that was read as another directory's takes no signal, and the release runs behind it"
+    );
+}
+
 struct Trailed<F> {
     units: Signalled,
     signalled: bool,
@@ -13681,7 +13766,7 @@ impl<F: FnMut()> Units for Trailed<F> {
         unit: &str,
         state: (u64, u64),
         limit_us: u64,
-    ) -> Result<(), String> {
+    ) -> Result<Policy, Elsewhere> {
         self.units.launched_over(unit, state, limit_us)
     }
 }

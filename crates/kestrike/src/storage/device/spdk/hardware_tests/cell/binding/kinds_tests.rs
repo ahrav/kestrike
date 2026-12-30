@@ -1738,8 +1738,13 @@ impl super::super::super::units::Units for Running {
         Ok(super::super::super::units::Stopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(
+        &mut self,
+        _: &str,
+        _: (u64, u64),
+        _: u64,
+    ) -> Result<super::super::super::units::Policy, super::super::super::units::Elsewhere> {
+        Ok(super::super::super::units::Policy::Unkilled)
     }
 }
 

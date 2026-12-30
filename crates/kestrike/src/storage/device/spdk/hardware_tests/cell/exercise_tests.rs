@@ -1520,7 +1520,9 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "From an unproven stop until its mark stands, the owner asks the service manager for more time, once at the stop and again each second, or each eighth of the limit where that is shorter, each ask naming half the limit.",
         "The unit has no stop timeout for an ask to move, so the asks change nothing at a service manager that holds the launch's words.",
         "A stop of the unit by stop or by a failed start reaches that command's limit with the owner running: the command releases nothing and exits 1.",
-        "stop asks each of its units to stop once and sends no unit a signal of its own, and the service manager sends the owner the stop signal and no kill.",
+        "stop asks each of its units to stop once and sends no unit a signal of its own.",
+        "Under the launch's words the service manager sends the owner the stop signal and no kill.",
+        "stop reads each unit's stop policy ahead of its request and asks whatever the policy: where the service manager holds the unit under another policy than the launch's, as a launch of an earlier build or a drop-in leaves it, or the policy was not read, the line of a stop at its limit adds that policy and that the service manager may kill the owner.",
         "Where a unit's owner has not ended at stop's limit, stop exits 1 and its line names the unit and says that the owner did not end inside stop's limit, that stop sent it no kill, asked no second stop and released nothing.",
         "The owner then runs on and keeps its device, and start and every other command that reads the cycle's units take it as running.",
         "Leave the state directory and the device as they are, watch the owner, and run stop again once it has ended. Where it never ends, hold the host and boot it.",
@@ -1531,7 +1533,9 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "stop opens the state directory once: it takes its lock, reads its records and releases in that directory, whatever the path names later.",
         "stop ends a listed unit of the cycle only where the unit's environment holds exactly one KESTRIKE_CELL_STATE_ID and that entry names the directory stop opened.",
         "Every other listed unit stays running: a unit that names another state directory, a unit that states no such entry or more than one, and a unit whose environment stop could not read.",
-        "stop names each such unit that its last listing may still show, with its reason, makes its release where the state directory's identity admits one, and exits 1.",
+        "stop names each such unit that its last listing may still show, with its reason, and exits 1.",
+        "Behind a unit whose environment was read and names no entry of the directory stop opened, stop makes its release where the state directory's identity admits one.",
+        "Behind a unit whose environment stop could not read, or whose entries name that directory beside another, stop releases nothing while the unit stays listed: the unit may be this directory's owner, and stop's line says that the end of the directory's units was not read.",
         "End such a unit with a stop over its own state directory, or by its name through the service manager.",
         "stop's read of a unit and its stop request are two calls: a unit that ends between them, and whose name a start over another state directory takes in that interval, receives the request.",
         "while a start, a stop, a fill, a check or a measure command holds the lock",
@@ -1591,7 +1595,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "start's wait for the open record fails where the owner's confirmed ready record holds another digest than the SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.",
         "fill and check exit 2 too where the pattern record that they read ahead of the ledger cannot be read or names another workload, seed or key count",
         "The owner plans its stop inside half of KESTRIKE_CELL_LIMIT_S: it drains for at most a quarter of the limit, which leaves it a quarter for its clean stop, and stop waits one whole limit for the unit's end.",
-        "The unit has no stop timeout and takes no kill from the service manager: a stop of the unit sends the owner the stop signal once, however long the owner then takes.",
+        "Under the launch's words the unit has no stop timeout and takes no kill from the service manager: a stop of the unit sends the owner the stop signal once, however long the owner then takes.",
     ] {
         assert!(unwrapped.contains(sentence), "{sentence}");
     }

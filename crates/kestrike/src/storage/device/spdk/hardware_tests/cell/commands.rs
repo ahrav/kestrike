@@ -49,9 +49,9 @@ use super::tools::{
     Clock, Printed, PrintedWithin, children_awaited, limits_as_errors, sha256_of, window,
 };
 use super::units::{
-    LISTED_PAST, OWNER_CASE, POLL, Runner, Systemd, Unended, Units, Unlaunched, awaited,
-    beside_refused, cased_words, digest_formed, loaded_another, none_above, prefix, quiesced,
-    ready_name, ready_record, stop_exit, stop_timeout_ms, unit_name,
+    LISTED_PAST, OWNER_CASE, POLICY_UNREAD, POLL, Runner, Systemd, Unended, Units, Unlaunched,
+    awaited, beside_refused, cased_words, digest_formed, loaded_another, none_above, prefix,
+    quiesced, ready_name, ready_record, stop_exit, stop_timeout_ms, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -2972,32 +2972,51 @@ fn unclocked() -> Unended {
     Unended {
         why: why.clone(),
         alive: Vec::new(),
-        unread: Some(why),
+        unread: vec![why],
         aside: Vec::new(),
     }
 }
 
 /// `kept_by_stop` words the failure of a stop's wait for its units. Where an owner of the state directory may
 /// still run, the words name each unit that was not seen ended and say that stop sent it no kill, and they say
-/// apart that a unit's end was not read; in both cases stop releases nothing. Every other failure keeps the
-/// wait's own line, [`Unended::why`].
+/// apart that a unit's end was not read, with each reading that left it unread; in both cases stop releases
+/// nothing. Every other failure keeps the wait's own line, [`Unended::why`].
+///
+/// "stop sent it no kill" is said of stop alone. For a unit whose read ahead of its stop request showed another
+/// stop policy than the launch's, or none ([`Alive::policy`]), the words add that policy and that the service
+/// manager may kill the unit's owner.
 pub(crate) fn kept_by_stop(unended: &Unended) -> String {
     if !unended.may_run() {
         return unended.why.clone();
     }
-    let alive = unended.alive.iter().map(|alive| match alive.late {
-        true => format!(
-            "{}: stop sent it no kill, asked no second stop and released nothing",
-            outlived(&alive.unit, "stop's limit", &alive.cause)
-        ),
-        false => format!(
-            "{}: stop releases nothing while the unit {} may run",
-            alive.cause, alive.unit
-        ),
+    let alive = unended.alive.iter().map(|alive| {
+        let unit = &alive.unit;
+        let told = match alive.late {
+            true => format!(
+                "{}: stop sent it no kill, asked no second stop and released nothing",
+                outlived(unit, "stop's limit", &alive.cause)
+            ),
+            false => format!(
+                "{}: stop releases nothing while the unit {unit} may run",
+                alive.cause
+            ),
+        };
+        match alive.policy.as_deref() {
+            None => told,
+            Some(POLICY_UNREAD) => format!(
+                "{told}; the stop policy of the unit {unit} was not read, so the service manager may kill \
+                 its owner"
+            ),
+            Some(policy) => format!(
+                "{told}; the service manager holds the unit {unit} under {policy}, not under the launch's \
+                 TimeoutStopUSec=infinity and SendSIGKILL=no, and may kill its owner"
+            ),
+        }
     });
-    let unread = unended.unread.iter().map(|cause| {
+    let unread = (!unended.unread.is_empty()).then(|| {
         format!(
-            "the end of this state directory's units was not read ({cause}): stop released nothing"
+            "the end of this state directory's units was not read ({}): stop released nothing",
+            unended.unread.join("; ")
         )
     });
     let said: Vec<String> = alive
@@ -3026,16 +3045,18 @@ pub(crate) fn stopped(
 /// `stopped_by` releases nothing under an owner that `quiesced` read as one that may still run
 /// ([`Unended::may_run`]). It calls `release(limit)` exactly when the second `window` call returns `Some(limit)`
 /// and `quiesced` either succeeded or failed with no unit of the state directory left unended and no end unread:
-/// behind units that were set aside, and behind a listing that came late and held no unit. It makes no call of
-/// `release` where a unit was not seen ended, where a listing failed, where a row named no unit, or where the
-/// clock gave no window for the wait. The unit's row decides, and the owner lock alone never does: an owner runs
-/// without that lock ahead of its take and behind its own release.
+/// behind units that were set aside as another directory's, and behind a listing that came late and held no unit.
+/// It makes no call of `release` where a unit was not seen ended, where a listing failed, where a row named no
+/// unit, where a unit's launch was not read, or where the clock gave no window for the wait. The unit's row
+/// decides, and the owner lock alone never does: an owner runs without that lock ahead of its take and behind its
+/// own release.
 ///
-/// One unit stands outside that rule. `quiesced` sets a unit aside wherever [`Units::launched_over`] refuses it:
-/// for a launch over another directory, and for a launch that could not be read, as where `systemctl show` fails
-/// or prints an environment that states no state directory. A unit of this directory whose launch was unread
-/// takes no stop request, and `stopped_by` calls `release` behind it while it may run. The failure names that
-/// unit with its reason ([`Unended::aside`]).
+/// `quiesced` sets a unit aside wherever [`Units::launched_over`] refuses it, and the refusal's side decides the
+/// release. A launch that was read and states another directory, or no state directory, is another directory's
+/// unit, and `stopped_by` calls `release` behind it. A launch that was not read, as where `systemctl show` fails
+/// or prints an environment that does not parse, may be this directory's owner: it takes no stop request, and
+/// `stopped_by` makes no call of `release` while its row stays. The failure names each such unit with its reason
+/// ([`Unended::aside`]).
 pub(crate) fn stopped_by(
     base: &Base,
     state: (u64, u64),

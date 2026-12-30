@@ -26,7 +26,9 @@ use super::super::super::measure::{Reads, Steps, clock_us, tagged};
 use super::super::super::owner::{FORM, Opened};
 use super::super::super::state;
 use super::super::super::tools::{Printed, children_awaited, limits_as_errors};
-use super::super::super::units::{Live, Stopped, Systemd, Units, prefix, shown_words};
+use super::super::super::units::{
+    Elsewhere, Live, Policy, Stopped, Systemd, Units, prefix, shown_words,
+};
 use super::super::{Binder, Host};
 pub(super) use super::prepare::{kind_stated, prepare_command, run};
 #[cfg(test)]
@@ -245,7 +247,7 @@ impl<U: Units> Units for ByRecord<'_, U> {
         unit: &str,
         state: (u64, u64),
         limit_us: u64,
-    ) -> Result<(), String> {
+    ) -> Result<Policy, Elsewhere> {
         self.units.launched_over(unit, state, limit_us)
     }
 }

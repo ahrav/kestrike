@@ -210,9 +210,10 @@ invalidated, fails rule 1 in both arms where that last fill stands at a later ve
 fills are not credited; elsewhere an intact hit fails rule 2 in both arms behind a boundary record, and with
 no boundary record it is rule 6's to find, and the control arm leaves it unjudged.
 The owner plans its stop inside half of KESTRIKE_CELL_LIMIT_S: it drains for at most a quarter of the limit,
-which leaves it a quarter for its clean stop, and stop waits one whole limit for the unit's end. The unit has
-no stop timeout and takes no kill from the service manager: a stop of the unit sends the owner the stop signal
-once, however long the owner then takes. The owner's release of the device behind its stop has no deadline of
+which leaves it a quarter for its clean stop, and stop waits one whole limit for the unit's end. Under the
+launch's words the unit has no stop timeout and takes no kill from the service manager: a stop of the unit
+sends the owner the stop signal once, however long the owner then takes. The owner's release of the device
+behind its stop has no deadline of
 its own: it starts once the driver has stopped, whatever that half leaves. The owner's parting behind its stop
 has an end one sixteenth of the limit ahead of that half, counted from the owner's first reading of the
 stop request while it serves. The end has no time left where the owner reads the stop request first ahead of
@@ -653,12 +654,20 @@ whatever the path names later. stop ends a listed unit of the cycle only where t
 exactly one KESTRIKE_CELL_STATE_ID and that entry names the directory stop opened. Every other listed unit stays
 running: a unit that names another state directory, a unit that states no such entry or more than one, and a
 unit whose environment stop could not read. stop names each such unit that its last listing may still show, with
-its reason, makes its release where the state directory's identity admits one, and exits 1. End such a unit with
+its reason, and exits 1. Behind a unit whose environment was read and names no entry of the directory stop
+opened, stop makes its release where the state directory's identity admits one. Behind a unit whose environment
+stop could not read, or whose entries name that directory beside another, stop releases nothing while the unit
+stays listed: the unit may be this directory's owner, and stop's line says that the end of the directory's
+units was not read. End such a unit with
 a stop over its own state directory, or by its name through the service manager. stop's read of a unit and its
 stop request are two calls: a unit that ends between them, and whose name a start over another state
 directory takes in that interval, receives the request.
-stop asks each of its units to stop once and sends no unit a signal of its own, and the service manager sends
-the owner the stop signal and no kill. Where a unit's owner has not ended at stop's limit, stop exits 1 and its
+stop asks each of its units to stop once and sends no unit a signal of its own. Under the launch's words the
+service manager sends the owner the stop signal and no kill. stop reads each unit's stop policy ahead of its
+request and asks whatever the policy: where the service manager holds the unit under another policy than the
+launch's, as a launch of an earlier build or a drop-in leaves it, or the policy was not read, the line of a
+stop at its limit adds that policy and that the service manager may kill the owner.
+Where a unit's owner has not ended at stop's limit, stop exits 1 and its
 line names the unit and says that the owner did not end inside stop's limit, that stop sent it no kill, asked
 no second stop and released nothing. The owner then runs on and keeps its device, and start and every other
 command that reads the cycle's units take it as running. Leave the state directory and the device as
