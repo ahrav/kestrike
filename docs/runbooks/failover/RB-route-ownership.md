@@ -101,8 +101,8 @@ reach stands in `zones.needs.fresh` where its record gives a fresh need, as the 
 reads its page 0 by hand. Behind the bump a count of 0 shows no fence: a failed read of the page, a step that did
 not run, and a page that holds any other stamp, a later generation's fence among them, each count nothing. The
 status marks two of those zeros as incomplete. Where the tick reads a lost owner behind its bump with no reading
-of its page, and the actuation behind the status held no whole volume listing or took a store error at its
-attach record step, the status reads `zones.flags.volumes` or `zones.flags.store` false, whatever the tick's own
+of its page, and the actuation behind the status held no whole volume listing or took a store error at the
+readiness read of its attach record step (the volume record, the shard record or page 0), the status reads `zones.flags.volumes` or `zones.flags.store` false, whatever the tick's own
 listing and store reads gave (`PageReads` and `Builder::finish` in `failover/report/status/build.rs`, filled by
 `ZoneLoop::actuate` and its attach record step). A loop that runs the survey alone, as the zone
 reconciler service does, carries no such reading, and its two flags read as its survey gave them.
