@@ -718,6 +718,46 @@ fn a_timeout_beside_a_word_that_arms_the_writes_record_ends_the_start_with_2_ahe
     );
 }
 
+/// The owner's half of the rule that a start takes no timeout beside a takeover's form: `served`, given both,
+/// ends with 2 at its own refusal, ahead of its watch and of every record. It tells the line of `untimed_form`
+/// once and once more as its closing line's reason, and leaves the state directory as it stood.
+#[test]
+fn a_timeout_beside_a_takeover_s_form_ends_the_owner_with_2_ahead_of_every_record() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::instant_tests::a_timeout_beside_a_takeover_s_form_ends_the_owner_with_2_ahead_of_every_record",
+        std::time::Duration::from_secs(120),
+        || {
+            let mut cycle = Cycle::new();
+            cycle.started(1);
+            let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
+            let (digest, (_, shape)) = (sha256_of(custody::WORKLOAD), exercise.loaded().unwrap());
+            let entries = |dir: &std::path::Path| {
+                let listed = std::fs::read_dir(dir).unwrap();
+                let paths = listed.map(|entry| entry.unwrap().path());
+                let read = |path: std::path::PathBuf| (std::fs::read(&path).ok(), path);
+                paths.map(read).collect::<std::collections::BTreeSet<_>>()
+            };
+            let stood = entries(&cycle.state);
+            let records = cycle.records(&cycle.host.0);
+            let binder = Binder::new(cycle.host.clone(), cycle.state.clone());
+            let binder = cycle.kind(&custody::Log::default())(binder, None).unwrap();
+            let (mut given, form) = (Given::default(), Some(super::takeover::Form::Own));
+            (given.timeout_us, given.takeover) = (Some(200_000), form);
+            let of = (1, ("vol0123456789abcdef", digest.as_str()), &shape);
+            let (crash, clock) = ((&records, &given), super::clock::Provider::Scripted);
+            let served = super::commands::served;
+            let owner = || served(&exercise, of, &*binder, crash, Armed::Nothing, clock);
+            let (owned, told) = heard(owner);
+            let line = super::commands::untimed_form(true, form).unwrap_err();
+            let told_as = |lead: &str| told.matches(&format!("cell: {lead}{line}\n")).count();
+            let lines = (told_as(""), told_as("refused with 2: "));
+            assert_eq!((owned, lines), (Some(2), (1, 1)), "{told}");
+            let stands = entries(&cycle.state) == stood;
+            assert!(stands, "the state directory stands as it stood");
+        },
+    );
+}
+
 /// A header of the start 1, bound to a start record of this text: the cases that arm beside a record read no
 /// start record, and the cases that hold a record to its start state the digest of the record they lay.
 const START_RECORD: &[u8] = b"the record of the start 1";
