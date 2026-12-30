@@ -2788,6 +2788,29 @@ fn runbook_references_resolve_but_for_the_readmes_placeholders() {
     );
 }
 
+/// The pages a reader meets ahead of the guides: `README.md` and `SECURITY.md` at the root and each
+/// `*.md` directly under `docs/` but `DECISIONS.md`, whose dated entries name files as they stood at
+/// their dates. `README.md` names one path of another tree, `scripts/pkgdep.sh` of an SPDK tree.
+#[test]
+fn the_pages_ahead_of_the_guides_resolve_their_references_but_for_a_path_of_the_spdk_tree() {
+    let root = root();
+    let entries = listed(&root.join("docs")).expect("the pages are listed");
+    let pages: Vec<PathBuf> = [root.join("README.md"), root.join("SECURITY.md")]
+        .into_iter()
+        .chain(entries.into_iter().map(|(path, _)| path).filter(|path| {
+            path.extension().is_some_and(|extension| extension == "md")
+                && path.file_name().is_some_and(|name| name != "DECISIONS.md")
+        }))
+        .collect();
+    assert_eq!(
+        broken(&root, pages),
+        [(
+            PathBuf::from("README.md"),
+            Ok(vec![Text::from("scripts/pkgdep.sh")])
+        )]
+    );
+}
+
 #[test]
 fn reference_check_reports_each_broken_or_local_reference() {
     let scratch = Tree::new();
