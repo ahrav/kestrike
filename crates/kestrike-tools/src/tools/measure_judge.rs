@@ -404,7 +404,9 @@ In those spans each directory, one reached through a symbolic link included, and
 resolves to are writable by no account other than the operator's and root's: another account that can
 rename or replace a directory ahead of an open can make fio-run hold and write another device or
 another directory, and one that can write the file
-that --fio resolves to decides which program fio-run starts. fio-run reads the workload file, and
+that --fio resolves to decides which program fio-run starts. The directory in which each of --job,
+--output and --receipt stands stays so until fio-run exits: fio-run holds that directory and not the
+entries in it, and its look at an entry and its unlink of that entry are two steps. fio-run reads the workload file, and
 the shape and devices files, once by name ahead of its opens. A process running as the operator can write,
 replace or remove the job file, the output, the .part name and the receipt at any time, and
 neither their mode nor a comparison of fio-run stops it: until fio-run exits, the operator's other
@@ -480,7 +482,7 @@ descriptors of --output and --job. With --device as with --shape, /proc/self/fd/
 its jobs, the file that fio-run's descriptor N holds. That the kernel resolves the name of a
 descriptor to the file it holds is an assumption that fio-run does not check. The kernel binds an open descriptor directory
 to its process and not to that process's number, so the name opens the held file while fio-run
-lives and opens no file once fio-run has exited. Two facts of fio carry that, and both were read
+keeps descriptor N open, which it does through fio's exit, and opens no file once fio-run has exited. Two facts of fio carry that, and both were read
 with fio 3.32: it keeps standard input as inherited, by processes and by threads, and it opens a
 filename with open(2), and the job file and its output by calls that follow a name's last link as
 open(2) does. A name that is pointed at another file behind
@@ -1560,9 +1562,9 @@ impl DirectoryHold {
 
 /// `at` is the name a step acts on, and `shown` the name a message gives for it.
 #[derive(Clone, Copy)]
-struct Named<'n> {
-    at: &'n Path,
-    shown: &'n Path,
+pub struct Named<'n> {
+    pub at: &'n Path,
+    pub shown: &'n Path,
 }
 
 impl fmt::Debug for Named<'_> {
@@ -2426,7 +2428,7 @@ pub fn published(
 }
 
 /// `installed` is `published` over names whose messages show another name than the calls act on.
-fn installed(
+pub fn installed(
     path: Named<'_>,
     part: Named<'_>,
     mut staged: File,

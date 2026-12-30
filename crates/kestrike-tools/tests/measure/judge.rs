@@ -1552,7 +1552,10 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     no account other than the operator's and root's: another account that can rename or replace \
     a directory ahead of an open can make fio-run hold and write another device or another \
     directory, and one that can write the file that --fio resolves to \
-    decides which program fio-run starts. fio-run reads the workload file, and the shape and \
+    decides which program fio-run starts. The directory in which each of --job, --output and \
+    --receipt stands stays so until fio-run exits: fio-run holds that directory and not the \
+    entries in it, and its look at an entry and its unlink of that entry are two steps. fio-run \
+    reads the workload file, and the shape and \
     devices files, once by name ahead of its opens. A process running as the \
     operator can write, replace or remove the job file, the output, the .part name and the \
     receipt at any time, and neither their mode nor a comparison of fio-run stops it: until \
@@ -2570,7 +2573,8 @@ fn each_shape_usage_names_the_run_that_starts_the_job_and_no_start_by_hand() {
         resolves the name of a descriptor to the file it holds is an assumption that fio-run does \
         not check. The kernel binds \
         an open descriptor directory to its process and not to that process's number, so the \
-        name opens the held file while fio-run lives and opens no file once fio-run has \
+        name opens the held file while fio-run keeps descriptor N open, which it does through \
+        fio's exit, and opens no file once fio-run has \
         exited. Two facts of fio carry that, and both were read with fio 3.32: it keeps standard \
         input as inherited, by processes and by threads, and it opens a filename with \
         open(2), and the job file and its output by calls that follow a name's last link as \
@@ -8088,6 +8092,40 @@ fn refused_sync(dir: &Path) -> std::io::Result<()> {
 fn noting_sync(dir: &Path) -> std::io::Result<()> {
     noted(dir)?;
     (Publication::SYSTEM.directory_sync)(dir)
+}
+
+fn held_sync(dir: &Path) -> std::io::Result<()> {
+    assert!(dir.ends_with("held"), "{dir:?} is synced");
+    (Publication::SYSTEM.directory_sync)(dir)
+}
+
+#[test]
+fn a_receipt_is_published_in_the_directory_acted_on_and_the_shown_one_gains_no_entry() {
+    use kestrike_tools::tools::measure_judge::{Named, fresh, installed};
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
+    for made in ["held", "shown"] {
+        fs::create_dir(dir.join(made)).expect("the directory is made");
+    }
+    let [path_at, path_shown] = ["held", "shown"].map(|name| dir.join(name).join("r.receipt"));
+    let [part_at, part_shown] = ["held", "shown"].map(|name| dir.join(name).join("r.receipt.part"));
+    let staged = fresh(&part_at, false).expect("the stage is made");
+    let calls = Publication {
+        directory_sync: held_sync,
+        ..Publication::SYSTEM
+    };
+    let path = Named {
+        at: &path_at,
+        shown: &path_shown,
+    };
+    let part = Named {
+        at: &part_at,
+        shown: &part_shown,
+    };
+    assert_eq!(installed(path, part, staged, WROTE, calls), Ok(None));
+    assert_eq!(entries(&dir, "held"), ["r.receipt"]);
+    assert_eq!(read(&path_at), WROTE);
+    assert_eq!(entries(&dir, "shown"), Vec::<String>::new());
 }
 
 fn removing_sync(dir: &Path) -> std::io::Result<()> {

@@ -297,8 +297,8 @@ file that holds other bytes at that read refuses the run.
 It requires a receipt of form 1 with exactly that form's members,
 status 0, the SHA-256 of the samples, of the workload read and of the fio-job text it derives,
 KESTRIKE_CELL_DEVICE as its device, a device word of the form /proc/self/fd/0/N, the name of
-the descriptor through which fio-run held the device, and as its arguments the six words of
-fio's command for this run: the fio program, that word, the span, the JSON format,
+the descriptor through which fio-run held the device, and as its arguments the six words that
+form 1 states for this run: the fio program, that word, the span, the JSON format,
 ./cell-samples and ./cell-job. It parses the samples once, from their first brace, for their
 fio version and their global file name. Samples that state a global file name state that word, and
 samples whose file name does not read, because they do not parse or the name is no string,

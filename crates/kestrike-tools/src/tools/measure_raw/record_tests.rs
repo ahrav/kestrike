@@ -532,13 +532,13 @@ fn samples_that_name_another_device_than_the_receipt_s_word_leave_the_receipt_un
     let (kept, refusal) = collected(own.as_bytes(), &receipt(&sha256::hex(own.as_bytes())));
     assert_eq!(refusal, Ok(()));
     assert!(kept.receipt.is_some());
-    let other = named("/dev/nvme2n1");
+    let other = named("/proc/self/fd/0/8");
     let digest = sha256::hex(other.as_bytes());
     let (kept, refusal) = collected(other.as_bytes(), &receipt(&digest));
     assert_eq!(
         refusal,
         Err(
-            "the samples' global file name \"/dev/nvme2n1\" is not the receipt's device word"
+            "the samples' global file name \"/proc/self/fd/0/8\" is not the receipt's device word"
                 .to_owned()
         )
     );

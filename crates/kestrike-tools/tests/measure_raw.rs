@@ -166,6 +166,7 @@ while [ ! -f "$state/cell-receipt" ]; do
 done
 sleep 4
 old=$(sha256sum < "$state/cell-samples" | cut -d' ' -f1)
+{ cat "$state/cell-samples" && echo; } > "$dir/swap-report" || exit 1
 cat "$dir/swap-report" > "$state/cell-samples" || exit 1
 new=$(sha256sum < "$state/cell-samples" | cut -d' ' -f1)
 sed "s/$old/$new/" "$state/cell-receipt" > "$dir/swap-receipt" || exit 1
@@ -1787,9 +1788,6 @@ fn a_process_that_outlives_the_wait_behind_a_signal_refuses_the_run_and_gets_no_
 #[test]
 fn a_pair_swapped_behind_the_judge_s_read_refuses_the_run_and_its_record_names_no_samples() {
     let cell = Cell::new();
-    let mut other = fs::read(cell.at("report")).expect("the report reads");
-    other.push(b'\n');
-    fs::write(cell.at("swap-report"), &other).expect("the other samples are written");
     crate::stand_in::executable(&cell.at("swap-behind"), SWAP);
     let run = cell.run(&[]);
     assert!(
@@ -1797,6 +1795,8 @@ fn a_pair_swapped_behind_the_judge_s_read_refuses_the_run_and_its_record_names_n
         "the stand-in's process swapped the pair: {}",
         stderr(&run)
     );
+    let mut other = fs::read(cell.at("report")).expect("the report reads");
+    other.push(b'\n');
     let reason = "measure-raw: cell-samples holds other bytes at the run's end than the judge \
                   was given\n";
     let record = refused(&cell, &run, reason);
