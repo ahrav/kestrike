@@ -34,13 +34,10 @@ fn ask(volume: &Volume, n: u8) {
     REQUESTS.with_borrow_mut(|requests| requests.as_mut().expect("a list").push(request));
 }
 
-const MEMBERS: u64 = 4_000_000;
-const WALK_US: u64 = MEMBERS.div_ceil(41) * ROUND_US;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum At {
-    /// Tenths of [`WALK_US`] behind the pass's start.
-    Walk(u64),
+    /// The first turn on which the pass runs, ahead of its first unit.
+    Walk,
     FirstUnit,
     HalfTheUnits,
     OpenFor(u64),
@@ -64,6 +61,8 @@ fn planned(published: bool) -> Ended {
 
 #[derive(Debug, Clone, Copy)]
 struct Scene {
+    /// The most memory, in MiB, that a process of this scene alone held.
+    mib: u32,
     kind: DeviceKind,
     members: u64,
     unit_us: u64,
@@ -74,9 +73,10 @@ struct Scene {
 }
 
 const ROTATING: Scene = Scene {
+    mib: 670,
     kind: DeviceKind::Hdd,
-    members: MEMBERS,
-    unit_us: 3_400,
+    members: 2_000_000,
+    unit_us: 6_800,
     fills_ahead_of_the_first_pass: 7_150,
     fills_from_the_first_pass_on: 7_150,
     blocks_left_by_the_predecessor: None,
@@ -120,13 +120,7 @@ fn volume_of(kind: DeviceKind, plan: &super::Plan, bytes: u64) -> Volume {
 }
 
 fn asked_in(scene: Scene) -> Asked {
-    // Peaks of one owner, read alone in a process, the two tenures of a restart behind a predecessor among them.
-    let _memory = super::holding_mib(match scene.members {
-        ..=1_000_000 => 700,
-        1_000_001..=2_000_000 => 980,
-        2_000_001..=2_400_000 => 1_240,
-        _ => 1_840,
-    });
+    let _memory = super::holding_mib(scene.mib);
     let stated = scene.kind == DeviceKind::Ebs;
     let config = Config {
         endpoint: OWNER.endpoint,
@@ -215,7 +209,7 @@ fn asked_in(scene: Scene) -> Asked {
         let inside = running.then_some(began).flatten();
         let inside = inside.map(|(began, written)| (now - began, commands.written - written));
         let met = match scene.at {
-            At::Walk(tenths) => inside.is_some_and(|(us, _)| us >= WALK_US * tenths / 10),
+            At::Walk => inside.is_some(),
             At::FirstUnit => inside.is_some_and(|(_, written)| written > 0),
             At::HalfTheUnits => inside.is_some_and(|(_, written)| 2 * written >= units),
             At::OpenFor(us) => elapsed >= us,
@@ -284,19 +278,18 @@ fn each_of<const N: usize>(scenes: [Scene; N]) -> [Asked; N] {
 fn a_restart_asked_at_any_instant_of_the_first_pass_behind_a_start_ends_planned_inside_its_10_seconds_at_2_000_000_objects()
  {
     let rows = [
-        (Some(2_000), At::Walk(0), false),
-        (None, At::FirstUnit, false),
-        (None, At::HalfTheUnits, true),
+        (Some(2_000), At::Walk, false, 670),
+        (None, At::FirstUnit, false, 670),
+        (None, At::HalfTheUnits, true, 980),
     ];
     // The units of this pass take as long as those of 4,000,000 objects at 3.4 ms a command, longer than a restart waits.
-    let runs = each_of(rows.map(|(behind, at, _)| Scene {
-        members: MEMBERS / 2,
-        unit_us: 6_800,
+    let runs = each_of(rows.map(|(behind, at, _, mib)| Scene {
+        mib,
         blocks_left_by_the_predecessor: behind,
         at,
         ..ROTATING
     }));
-    for ((behind, at, published), run) in rows.into_iter().zip(runs) {
+    for ((behind, at, published, _), run) in rows.into_iter().zip(runs) {
         assert!(
             run.ended == planned(published) && run.took_us < DEADLINE_US && run.resumed.is_none(),
             "a restart ends planned, over the checkpoint that stood where the pass outlasts its wait, and over the \
@@ -670,6 +663,7 @@ fn a_restart_at_rest_past_half_of_the_region_ends_planned_with_no_fill_stopped_o
     const HALF: u64 = 32_769;
     // The disk answers a command of this pass in the time of four of one over 4,000,000 objects, so its units take as long.
     let busy_disk = Scene {
+        mib: 700,
         members: 1_000_000,
         unit_us: 13_600,
         fills_ahead_of_the_first_pass: 28_000,
@@ -678,6 +672,7 @@ fn a_restart_at_rest_past_half_of_the_region_ends_planned_with_no_fill_stopped_o
         ..ROTATING
     };
     let local_drive = Scene {
+        mib: 700,
         kind: DeviceKind::Nvme,
         members: 1_000_000,
         unit_us: 100,
@@ -688,6 +683,7 @@ fn a_restart_at_rest_past_half_of_the_region_ends_planned_with_no_fill_stopped_o
     };
     // A pass over 2,400,000 objects at 2.95 ms a command takes the 11.3 s of one over 4,000,000 at 0.5 ms.
     let network_volume = Scene {
+        mib: 1_240,
         kind: DeviceKind::Ebs,
         members: 2_400_000,
         unit_us: 2_950,
@@ -716,6 +712,7 @@ fn a_restart_that_would_leave_the_next_start_s_first_pass_no_room_is_refused_ahe
     const REACH: u64 = 65_538 - 16_384;
     const ASKED_US: u64 = 6_000_000;
     let [run] = each_of([Scene {
+        mib: 1_240,
         kind: DeviceKind::Ebs,
         members: 2_400_000,
         unit_us: 2_950,
