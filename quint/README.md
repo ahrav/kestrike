@@ -2134,7 +2134,7 @@ refuses a string of more than 20,000,000 characters. The case then fails at
 its compile with `error: error`, which the runner reports as an outcome other
 than the declared one. The family's reclaim searches stand closest to that
 limit. `tenure-reclaim-afterDecidedPreempt`, the largest of the family, is
-19,879,729 bytes of `quint compile --target json` over its case directory
+19,904,829 bytes of `quint compile --target json` over its case directory
 and passes. With the three
 frames of the restart state spelled out in each action
 `tenure-reclaim-ended-h3` failed at 20,053,273, and
@@ -2142,11 +2142,12 @@ frames of the restart state spelled out in each action
 as three fields of the reclaim record. So that state stands in a variable of
 its own (`st`), the frames stand under names (`unchangedHolder`,
 `unchangedCard`, `unchangedActs`), `pauseSafety` stands apart from `safety`,
-and the steps of a pause, of a mark in doubt and of a held listing stand in
-schedules of their own, whose actions the instance of a reclaim case leaves
-out. The two fields
+and the steps of a pause, of a mark in doubt, of a held listing and of a
+second attach request stand in schedules of their own, whose actions the
+instance of a reclaim case leaves out. The two fields
 that `st` holds for a mark in doubt cost the largest case 12,569 bytes, and
-the three of a held listing with the gone mark's look at it 40,217. A change
+the three of a held listing with the gone mark's look at it 40,217, and the
+one of a second attach request with the mark's wait 25,100. A change
 that adds a step to `reclaimStep`, a conjunct to `safety` or a field to the
 reclaim record is held to that size first.
 
@@ -2264,6 +2265,55 @@ What these checks do not say:
 - The search is cut at its bound.
 - Every other schedule starts each poll by its own listing read
   (`readListing`) and holds no listing beside it.
+
+### A second attach request on one entry
+
+The loop asks again for the attachment of a named, enrolled standby whose
+instance a whole listing omits, on the entry the record already holds
+(`ZoneLoop::attach` in `failover/zone_loop/actuate.rs`). Such a request can
+be on its way while the record names another standby and the loop ends and
+detaches the same entry. The loop dates the first clean listing of a gone
+mark a settle time behind the latest attach or detach call for the entry
+(`ZoneLoop::release` in `failover/zone_loop/reclaim.rs`), and it sends no
+attach while its own detach of the instance settles.
+
+The asking schedule, `askStep` from `reclaimInit`, takes these steps beside
+the designation of another standby, the reclaim of the entry and the owner's
+poll and Report:
+
+| Step | Model | Code |
+| --- | --- | --- |
+| `strayDetach(i)` | The listing drops the instance of a live entry of a host other than the owner, with no detach of the loop. | A recorded instance that a whole listing omits. |
+| `attachAgain(i, lands)` | For a live, enrolled entry of the record-named standby whose instance is unlisted, the loop asks again. The request lands, or it is out (`st.asked`). The loop sends none while one is out. | `attach`, which sends `AttachVolume` on the entry the record holds. |
+| `askLands(i)`, `askLapses(i)` | The request that is out lands, whatever the entry reads by then, or ends with no attachment. | The provider's answer inside the settle time. |
+| `detachAgain(i)` | The loop detaches an ended entry again whose instance lists behind its completed detach. | The detach of an ended entry whose instance a listing shows. |
+| `markGone(i)` | The mark waits while a request of the entry is out (`askedFor`). | `release`, which waits a settle time behind the latest call for the entry. |
+
+[The tables of a second attach request](../crates/kestrike-tools/src/quint_check/tenure/asked.rs)
+declare four cases, which the family lists directly ahead of
+`tenure-handoff-replay`. Each checks the ten properties of the reclaim
+schedule, `EndedAttachNeverRetires` and `EndOrder` among them:
+
+| Case | Outcome |
+| --- | --- |
+| `tenure-ask-safety` | The properties hold over the asking schedule to `BOUND = 18`: 880,348 distinct states. The bound cuts the search, three turns behind the run below. |
+| `tenure-reach-witnessAskedBehindDetach` | An attach request is out for an entry that is ended and whose detach completed. |
+| `tenure-run-goneWaitsForTheAttachAskedAgain` | The instance of `h2` leaves the listing and the loop's second request stays out. The record names `h3` standby, the loop ends the entry of `h2`, the owner drops its pair, and the detach completes. The request lands, the loop detaches again, the gone mark follows, and the owner's poll keeps the volume. |
+| `tenure-run-goneWaitsForTheAttachAskedAgain-gone-does-not-wait` | A gone mark that does not wait is written while the request is out. The request lands, the owner's poll judges a listing that shows the instance of a gone entry, retires the volume and breaks `EndedAttachNeverRetires`. |
+
+What these checks do not say:
+
+- The model takes for granted that an attach request lands inside the
+  settle time behind its call or never, and measures no time.
+- The loop asks for the record-named standby alone. The code also asks for a
+  host that holds a census slot.
+- The schedule records no new attach and steps no takeover, restart or
+  fence. A second request beside the takeover fence's mark is not searched;
+  the mark schedule's `relist` is such a request landing late.
+- The search is cut at its bound, three turns behind the run.
+- Every other schedule asks for each entry once (`attachRequest`,
+  `lateLand`) and takes a recorded host off the listing by the loop's own
+  detach alone.
 
 ### Reclaim schedule
 

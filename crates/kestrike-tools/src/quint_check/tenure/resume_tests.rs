@@ -75,6 +75,7 @@ fn the_added_rows_place_the_resume_s_cases_in_their_built_order_behind_the_repla
         + pause_cases().unwrap().len()
         + doubt_cases().unwrap().len()
         + held_cases().unwrap().len()
+        + asked_cases().unwrap().len()
         + 1;
     let own = family.len() - behind;
     assert_eq!(family[own - built.len()..own], built);

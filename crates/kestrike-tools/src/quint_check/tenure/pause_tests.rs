@@ -57,7 +57,10 @@ fn the_added_rows_place_the_cases_of_a_pause_directly_ahead_of_the_cases_of_a_ma
     let names: Vec<&str> = built.iter().map(|c| c.fields().name.as_str()).collect();
     assert_eq!(names, CASES.map(|row| row.0));
     let family = super::cases::family_cases().unwrap();
-    let behind = doubt_cases().unwrap().len() + held_cases().unwrap().len() + 1;
+    let behind = doubt_cases().unwrap().len()
+        + held_cases().unwrap().len()
+        + asked_cases().unwrap().len()
+        + 1;
     let ahead = &family[..family.len() - behind];
     assert_eq!(ahead[ahead.len() - built.len()..], built);
     let rows: Vec<_> = ADDED.iter().filter(|row| row.family == "tenure").collect();

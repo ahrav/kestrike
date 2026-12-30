@@ -254,9 +254,10 @@ module tenure {
   /// Two further fields hold a fence's mark in doubt: the host whose mark write is out with its commit open, "" for
   /// none (`markOut`), and the host whose volume record the loop owes a write-back, "" for none (`markOwed`).
   /// Three hold the listing an owner adopted while its view was out: the listing (`listing`) and the owner and `E`
-  /// its read saw (`listedBy`, "" for none, and `listedE`).
+  /// its read saw (`listedBy`, "" for none, and `listedE`). `asked` holds the attach entries whose second attach
+  /// request is out.
   type Start = { page: int, stale: Set[int], paused: Set[int], markOut: str, markOwed: str,
-    listing: Set[str], listedBy: str, listedE: int }
+    listing: Set[str], listedBy: str, listedE: int, asked: Set[int] }
   pure val EVENTS = Set("reset", "abort", "queueDelete")
   pure val VOLUMES = Set("v1", "v2", "v3", "v4")
   /// A stale attacher is a fleet host whose attach event the volume record holds; an unrecorded one is software
@@ -387,7 +388,7 @@ module tenure {
     rereads: Set(), report2s: Set(), rekeys: Set(), judged: Set()
   }
   pure val ST0: Start = { page: 0, stale: Set(), paused: Set(), markOut: "", markOwed: "",
-    listing: Set(), listedBy: "", listedE: 0 }
+    listing: Set(), listedBy: "", listedE: 0, asked: Set() }
   action init = all {
     rec' = { g: 1, active: "v1", owner: "h1", e: 0, spare: "v2", spareHost: "h2", standby: "h2" },
     pending' = Set(), decided' = Map(), procs' = Map(), activations' = Set(), history' = Set((1, "v1")), bumps' = Set(),
@@ -719,13 +720,71 @@ module tenure {
       events' = events, foreignWritten' = foreignWritten, foreign' = foreign, retired' = retired, unchangedChecks,
     }
   }
+  /// The provider drops the attachment of live entry `i`, of a host other than the owner, whose request landed: a
+  /// recorded host leaves the listing with no detach of the loop.
+  action strayDetach(i: int): bool = {
+    val a = rc.attaches.get(i)
+    all {
+      rc.attaches.keys().contains(i), a.state == "live", a.req == "landed", a.host != rec.owner,
+      listed.get(rec.active).contains(a.host), tick("strayDetach", i), unchangedRestart, unchangedShard,
+      listed' = listed.set(rec.active, listed.get(rec.active).exclude(Set(a.host))),
+      events' = events, foreignWritten' = foreignWritten, foreign' = foreign, retired' = retired,
+      unchangedStandbyAttach, unchangedChecks,
+    }
+  }
+  /// The loop asks again for the attach of entry `i` (`ZoneLoop::attach`): the entry is live and enrolled, the
+  /// record names its host standby, its request landed, and a whole listing omits its instance. The request lands
+  /// and the listing shows the instance, or it is out (`st.asked`) and lands later or never. The loop sends no
+  /// further request for the entry while one is out.
+  action attachAgain(i: int, lands: bool): bool = {
+    val a = rc.attaches.get(i)
+    all {
+      rc.attaches.keys().contains(i), a.state == "live", a.pair, a.host == rec.standby, a.req == "landed",
+      not(listed.get(rec.active).contains(a.host)), not(st.asked.contains(i)),
+      turned(if (lands) "attachAgain" else "attachAsked", i), rc' = rc, unchangedRestart, unchangedShard,
+      listed' = if (lands) listed.set(rec.active, listed.get(rec.active).union(Set(a.host))) else listed,
+      events' = events, foreignWritten' = foreignWritten, foreign' = foreign, retired' = retired,
+      unchangedStandbyAttach, unchangedChecks,
+      st' = if (lands) st else { ...st, asked: st.asked.union(Set(i)) },
+    }
+  }
+  /// The attach request that is out for entry `i` lands: the listing shows the instance, whatever the entry reads
+  /// by then.
+  action askLands(i: int): bool = all {
+    st.asked.contains(i), turned("askLands", i), rc' = rc, unchangedRestart, unchangedShard,
+    listed' = listed.set(rec.active, listed.get(rec.active).union(Set(rc.attaches.get(i).host))),
+    attaching' = attaching.union(Set((rec.active, rc.attaches.get(i).host))), bound' = bound,
+    events' = events, foreignWritten' = foreignWritten, foreign' = foreign, retired' = retired, unchangedChecks,
+    st' = { ...st, asked: st.asked.exclude(Set(i)) },
+  }
+  /// The attach request that is out for entry `i` ends with no attachment: the settle time behind the request
+  /// passed, and no later listing shows what it asked for.
+  action askLapses(i: int): bool = all {
+    st.asked.contains(i), turned("askLapses", i), rc' = rc, unchangedRestart, unchangedShard, unchangedAttachments,
+    st' = { ...st, asked: st.asked.exclude(Set(i)) },
+  }
+  /// The loop detaches ended entry `i` again where the listing shows its instance behind a completed detach, as an
+  /// attach request that was out leaves it.
+  action detachAgain(i: int): bool = {
+    val a = rc.attaches.get(i)
+    all {
+      rc.attaches.keys().contains(i), a.state == "ended", a.req == "detached", listed.get(rec.active).contains(a.host),
+      advance("detachAgain", i), unchangedRestart, unchangedShard,
+      rc' = { ...withEntry(i, { ...a, req: "detaching" }), detaches: rc.detaches.union(Set((i, a.pair or a.state != "ended"))) },
+      unchangedAttachments,
+    }
+  }
+  /// Whether an attach request of entry `i` is out: asked again, and neither landed nor lapsed.
+  def askedFor(i: int): bool = st.asked.contains(i)
   /// The reconciler marks ended entry `i` gone once its detach completed and its clean listings no longer show its
   /// host's instance. The model's listing is consistent, and its second clean listing follows the record read of
   /// every owner poll whose listing read showed the instance: the premise that an owner poll's two reads take less
   /// time than the interval between the reconciler's two clean listings. The premise covers each listing an owner
   /// holds, the one under judgment and the one adopted beside it for the next view (`heldBeside`). An entry behind
   /// the takeover fence's mark, whose detach that fence completed, is released the same way once its pair dropped
-  /// (`released`), and a gone entry's attach request reads `detached`.
+  /// (`released`), and a gone entry's attach request reads `detached`. The mark waits while an attach request of
+  /// the entry is out (`askedFor`): the code dates its first clean listing a settle time behind the latest attach
+  /// or detach call for the entry (`ZoneLoop::release`).
   action markGone(i: int): bool = {
     val a = rc.attaches.get(i)
     val clean = a.req == "detached" and not(listed.get(rec.active).contains(a.host)) and not(rc.pollRead.contains(a.host))
@@ -733,7 +792,7 @@ module tenure {
       and Set(a.host).intersect(listed.get(rec.active).union(rc.pollRead)) == Set()
     all {
       rc.attaches.keys().contains(i), a.state == "ended", clean or released, not(heldBeside(a.host)),
-      advance("markGone", i), unchangedRestart,
+      not(askedFor(i)), advance("markGone", i), unchangedRestart,
       unchangedShard, rc' = withEntry(i, { ...a, state: "gone", req: "detached" }), unchangedAttachments,
     }
   }
@@ -2179,6 +2238,22 @@ module tenure {
     reportPoll,
   }
 
+  /// The asking schedule over `reclaimInit`: a recorded host leaves the listing with no detach of the loop, the
+  /// loop asks again for the named standby's attach on the entry the record holds, and that request lands, stays
+  /// out and lands later, or lapses, beside the designation of another standby and the reclaim of the entry through
+  /// its end, its pair's drop, its detach, a second detach and its gone mark, and beside the owner's poll and Report.
+  action askStep = any {
+    nondet h = HOSTS.oneOf()
+    nameStandby(h),
+    nondet i = rc.attaches.keys().oneOf()
+    nondet lands = Set(true, false).oneOf()
+    any { strayDetach(i), attachAgain(i, lands), askLands(i), askLapses(i), endRead(i), endWrite(i), dropPair(i),
+      detachRequest(i), detachDone(i), detachAgain(i), markGone(i) },
+    readListing,
+    pollEntries,
+    reportPoll,
+  }
+
   /// The handoff schedule over `reclaimInit`, whose owner serves past its FB with a named standby: the owner's
   /// planned exit, which drains, resumes, restarts or withdraws and transfers, the transfer's outcomes, the
   /// record-named owner's restart with its lineage arm, standby designations and takeovers racing the transfer,
@@ -2521,6 +2596,9 @@ module tenure {
   val witnessTwoListingsHeld = rc.poller != "" and st.listedBy != "" and rc.attaches.keys().exists(i =>
     rc.attaches.get(i).req == "detached" and rc.attaches.get(i).state == "ended"
     and rc.pollRead.contains(rc.attaches.get(i).host) and st.listing.contains(rc.attaches.get(i).host))
+  /// An attach request is out for an entry that is ended and whose detach completed.
+  val witnessAskedBehindDetach = rc.attaches.keys().exists(i => st.asked.contains(i)
+    and rc.attaches.get(i).state == "ended" and rc.attaches.get(i).req == "detached")
   /// A mark in doubt lands in this step while its host's instance is listed again.
   val witnessMarkLandsOverRelisting = ev.act == "markLand"
     and listed.get(rec.active).contains(rc.attaches.get(ev.id).host)

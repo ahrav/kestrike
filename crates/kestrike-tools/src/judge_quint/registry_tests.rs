@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-static CITED: [(&str, &str, &str); 355] = [
+static CITED: [(&str, &str, &str); 356] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -984,6 +984,11 @@ static CITED: [(&str, &str, &str); 355] = [
     (
         "tenure-gone-waits-for-each-held-listing-model",
         "tenure-run-goneWaitsForTheHeldListing-gone-asks-the-view-alone",
+        "violation EndedAttachNeverRetires",
+    ),
+    (
+        "tenure-gone-waits-for-the-attach-asked-again-model",
+        "tenure-run-goneWaitsForTheAttachAskedAgain-gone-does-not-wait",
         "violation EndedAttachNeverRetires",
     ),
     (

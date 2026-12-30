@@ -30,6 +30,7 @@ fn the_added_rows_place_the_settlement_s_cases_directly_ahead_of_the_further_ask
         + pause_cases().unwrap().len()
         + doubt_cases().unwrap().len()
         + held_cases().unwrap().len()
+        + asked_cases().unwrap().len()
         + 1;
     let ahead = &family[..family.len() - behind];
     assert_eq!(ahead[ahead.len() - built.len()..], built);

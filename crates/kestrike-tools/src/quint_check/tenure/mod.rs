@@ -1,6 +1,7 @@
 //! The tenure family's case inputs.
 
 mod again;
+mod asked;
 mod cases;
 mod doubt;
 mod family;
@@ -20,6 +21,8 @@ mod settle;
 
 #[cfg(test)]
 mod again_tests;
+#[cfg(test)]
+mod asked_tests;
 #[cfg(test)]
 mod doubt_tests;
 #[cfg(test)]
@@ -48,6 +51,7 @@ mod settle_tests;
 mod tenure_tests;
 
 pub use again::*;
+pub use asked::*;
 pub use doubt::*;
 use handoff::*;
 pub use head::*;
