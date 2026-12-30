@@ -5331,9 +5331,27 @@ fn fits_holds_each_bound_of_a_put_s_data_phase_at_its_edge() {
             false,
         ),
         (
-            "ahead_large of two",
-            with(|put| (put.ahead, put.ahead_large) = (1, 2)),
+            "ahead_large of the window",
+            with(|put| (put.ahead, put.ahead_large) = (1, put.window)),
             (data_cap, writes),
+            true,
+        ),
+        (
+            "ahead_large one above the window",
+            with(|put| (put.ahead, put.ahead_large) = (1, put.window + 1)),
+            (data_cap, writes),
+            false,
+        ),
+        (
+            "ahead_large of a byte's most",
+            with(|put| (put.ahead, put.ahead_large, put.window) = (1, 255, 256)),
+            (base.puts * 256, writes),
+            true,
+        ),
+        (
+            "ahead_large above a byte",
+            with(|put| (put.ahead, put.ahead_large, put.window) = (1, 256, 256)),
+            (base.puts * 256, writes),
             false,
         ),
         (

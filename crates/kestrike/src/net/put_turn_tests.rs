@@ -38,7 +38,7 @@ pub(super) struct Upload {
     pub(super) peer: usize,
     pub(super) at: u64,
     pub(super) serial: u64,
-    name: u8,
+    pub(super) name: u8,
     pub(super) first: usize,
 }
 
@@ -1870,14 +1870,20 @@ fn every_call_that_keeps_a_place_stands_in_a_loop_that_hands_over_at_its_end() {
     for (call, within) in [
         ("self.checks.push(", count(hand, "self.checks.push(")),
         ("self.checks.publish(", count(hand, "self.checks.publish(")),
-        ("self.hand_over(", 3 + count(next, "self.hand_over(")),
+        ("self.hand_over(", 4 + count(next, "self.hand_over(")),
         (
             "self.handing[",
-            count(method("accept_data"), "self.handing[") + count(hand, "self.handing["),
+            ["accept_data", "settle_ahead", "hand_over"]
+                .map(|name| count(method(name), "self.handing["))
+                .iter()
+                .sum(),
         ),
         (
             "self.next_handed(",
-            count(method("accept_data"), "self.next_handed("),
+            ["accept_data", "settle_ahead"]
+                .map(|name| count(method(name), "self.next_handed("))
+                .iter()
+                .sum(),
         ),
         (
             "self.accept_data(",
@@ -1889,10 +1895,10 @@ fn every_call_that_keeps_a_place_stands_in_a_loop_that_hands_over_at_its_end() {
         assert_eq!(
             count(source, call),
             within,
-            "`{call}` outside the three takes"
+            "`{call}` outside the four takes"
         );
     }
-    for body in [receive, look, behind] {
+    for body in [receive, look, behind, method("take_granted_ahead")] {
         assert!(body.ends_with("\n        self.hand_over(now_us);"));
     }
     assert!(hand.ends_with("\n        self.checks.publish();"));

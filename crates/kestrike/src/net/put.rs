@@ -12,13 +12,14 @@
 //! - Wire bindings: a PUT ERROR that tells the client its upload ended names the record's table handle, so the PUT's wire binding frees once that ERROR enters the sent prefix: the ERROR the end queues, and, while the ended record still holds the binding, the replay of its retained terminal or the `UnknownOutcome` that answers a frame after the row expired. An ended PUT whose writes are still outstanding then drains unbound, keeping its table slot, lane, peer share and write custody until `release`. A PUT whose client was sent no such ERROR keeps its binding until release. A PUT RESULT names no record: the call that queues it releases the record and its binding, before the reply can be sent.
 //! - Journal room: At PREPARE, the read of the suffix log above, and at each claim in a progress pass, [`journal_admits`], check for one widest-body suffix record per grant-holding PUT plus one for the requesting PUT, beside the blocks that the suffix keeps for INVALIDATEs. At its first claim the pass reads how many PUTs hold a grant, and it adds one for each grant it makes. After a journal refusal, a single-extent PUT leaves the waiting set for the journal's line, and that refusal answers every later claim until the journal can have gained room: `journal_word` changes, or a grant-holding PUT ends. The next pass then asks for the line's PUTs in rank order, up to the first refusal. A multi-extent PUT ends at PREPARE; a single-extent waiter ends `run_wait_us` behind its client's last PREPARE if the journal's latest answer was a shortage, and 3 ms ahead of its own deadline at the latest, and the wait for a free run behind that room is `run_wait_us` long. Both refusals precede the grant and return `Contended` if the tenure requires a log that has never opened, or `ObjectPressure` otherwise. BEGIN grants zero bytes. A publication first calls [`Storage::suffix_short`](crate::storage::Storage::suffix_short). While that call returns a room stamp, the PUT keeps `Filling::Ready` and its fill, leaves the waiting set, and counts in [`PutReport::record_waiters`]. When [`Storage::suffix_room`](crate::storage::Storage::suffix_room) changes, `record` calls `publish` for each such PUT in rank order and stops at the first that still waits. A PUT that reaches `publish` while `record_waiters` is nonzero joins them. `tick` ends a waiting PUT [`ANSWER_WAY_US`] ahead of its deadline, with `Contended` while the log has never opened and with `ObjectPressure` otherwise.
 //! - Run waiters: `report.run_waiters` counts the PUTs whose claim or builder waits for a free run. `start_run_wait` admits a waiter only while the count is below `config.run_waiters`, and otherwise ends the PUT in the same turn. A waiter's retry that clears the wait and `end` on an admitted waiter each lower the count once.
-//! - Repeated PREPARE: a PREPARE that arrives again for a live PUT draws one answer in its turn. In `Filling::Ready` the answer is PUT READY while the receipt base is zero and an owed PUT ACK above it; a PUT that `Ahead::taken` names draws PUT READY and, above a base of zero, a PUT ACK behind it, also for a BEGIN that arrives again. In `Stage::Claiming`, `Stage::Placing` and `Filling::Priming` it is PUT AUTHORITY with the PUT's serial, which changes nothing of the PUT. The client restarts its resend count on each of the three, so that count runs out only against an owner whose answers stop arriving.
+//! - Repeated PREPARE: a PREPARE that arrives again for a live PUT draws one answer in its turn. In `Filling::Ready` the answer is PUT READY while the receipt base is zero and an owed PUT ACK above it; a PUT that `Ahead::taken` names draws PUT READY and, above a base of zero or while its lane holds a fragment of a longer body, a PUT ACK behind it, also for a BEGIN that arrives again. In `Stage::Claiming`, `Stage::Placing` and `Filling::Priming` it is PUT AUTHORITY with the PUT's serial, which changes nothing of the PUT. The client restarts its resend count on each of the three, so that count runs out only against an owner whose answers stop arriving.
 
 use subtle::ConstantTimeEq;
 
 use crate::index::{Key, ShardIndex};
 use crate::storage::CacheVersion;
 use crate::storage::page_coverage::Fencing;
+use crate::storage::record_header_bytes;
 use crate::storage::{
     BeginError, Decision, Disk, EngineBudget, EngineBudgetExceeded, FillAttempt, FillFailure,
     FillPublishError, FillReserveError, IO_UNIT, Ineligible, Kept, NicHold, PlacingFill, Platform,
@@ -33,7 +34,7 @@ use super::frame::{
     DATA_DIGEST_LEN, Header, Kind, MAX_WINDOW, PUT_AHEAD, Status, put_body_at, put_placed,
     raw_body_crc, raw_index,
 };
-use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
+use super::geometry::{CUT_SHIFT, FRAGMENT_LEN, FragmentGeometry};
 use super::namespace::{Cached, Operation, Refusal, Route};
 use super::packet::{PacketLease, PacketPool};
 use super::permit::PutPermits;
@@ -48,6 +49,12 @@ const NANOS: u64 = 1_000_000_000;
 const LENT: u32 = (crate::storage::EXTENT_PAYLOAD / FRAGMENT_LEN as u64) as u32 + 1;
 
 const RUN: usize = 32;
+
+const LENT_CUT: u16 = {
+    let fixed = record_header_bytes(0, FRAGMENT_LEN as u64);
+    let each = record_header_bytes(1, FRAGMENT_LEN as u64) - fixed;
+    (each << CUT_SHIFT | fixed) as u16
+};
 
 const ANSWER_HOLD_US: u64 = FetchConfig::DEFAULT_RETRY_US / 2;
 
@@ -158,7 +165,7 @@ impl PutConfig {
             && self.publish_tries > 0
             && self.publish_work > 0
             && self.ahead <= self.peer_puts.saturating_add(1)
-            && self.ahead_large <= self.ahead.min(1)
+            && self.ahead_large <= self.ahead.min(1) * self.window.min(u32::from(u8::MAX))
             && (self.commands > 0 || !joins)
             && (self.puts == 0
                 || self.commands > 0
@@ -239,6 +246,7 @@ pub struct PutRow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ahead {
     Unasked,
+    Missed,
     Open { until_us: u64, answer_us: u64 },
     Held { answer_us: u64 },
     Due,
@@ -325,8 +333,10 @@ pub struct Put<'s, 'a, P: Platform> {
     offset: u32,
     granted: u32,
     window: u32,
-    /// The first fragment's length that PUT READY names: [`FRAGMENT_LEN`] until the fill is ready, then the fill's lending length if it takes device references.
-    first: u32,
+    /// PUT READY reports `first` as the first fragment's length.
+    first: u16,
+    lent: bool,
+    ahead_most: u8,
     /// The upload's fragments by its lengths and `first`; [`cut`](Self::cut) writes both. Zero until the PREPARE.
     count: u32,
     /// Write commands the fill had in flight at the last observation, counted in the peer's share.
@@ -385,7 +395,8 @@ impl<P: Platform> Put<'_, '_, P> {
         if header.flags & PUT_AHEAD == 0 {
             return header.allocation == self.fingerprint.serial;
         }
-        (matches!(self.ahead, Ahead::Open { .. }) || self.ahead.taken()) && header.index == 0
+        (matches!(self.ahead, Ahead::Open { .. }) || self.ahead.taken())
+            && header.index < u32::from(self.ahead_most)
     }
 
     fn asked_again(&mut self) -> bool {
@@ -406,7 +417,7 @@ impl<P: Platform> Put<'_, '_, P> {
             Ahead::Told => {}
             _ => return true,
         }
-        self.base != 0
+        self.base != 0 || (self.held != 0 && self.count() > 1)
     }
 
     fn withdraw_authority(&self, serve: &mut ServeCore) {
@@ -431,15 +442,19 @@ impl<P: Platform> Put<'_, '_, P> {
             && header.total == manifest.total()
             && header.metadata_len == manifest.metadata_len
             && header.body_len == manifest.body_len
-            && header.index == 0
-            && header.count == 1
-            && put_placed(header.offset).is_some_and(|(first, _)| first == FRAGMENT_LEN)
+            && header.index < u32::from(self.ahead_most)
+            && header.count == self.count()
+            && self.cuts(header)
+    }
+
+    fn first(&self) -> u32 {
+        u32::from(self.first)
     }
 
     /// Cuts the upload into fragments, the first of `first` bytes.
     fn cut(&mut self, first: u32) {
         let total = self.fingerprint.manifest().total();
-        self.first = first;
+        self.first = first as u16;
         self.count = FragmentGeometry::cut_fragments(first, total) as u32;
     }
 
@@ -449,11 +464,11 @@ impl<P: Platform> Put<'_, '_, P> {
 
     #[inline(always)]
     fn cuts(&self, header: &Header) -> bool {
-        put_placed(header.offset).is_some_and(|(first, _)| first == self.first)
+        put_placed(header.offset).is_some_and(|(first, _)| first == self.first())
     }
 
     fn lends(&self) -> bool {
-        self.first != FRAGMENT_LEN
+        self.lent
     }
 
     fn checked(&self) -> bool {
@@ -485,7 +500,7 @@ impl<P: Platform> Put<'_, '_, P> {
             ),
         };
         let (count, offset) = match kind {
-            Kind::PutReady => (self.count(), u64::from(FRAGMENT_LEN - self.first)),
+            Kind::PutReady => (self.count(), u64::from(FRAGMENT_LEN - self.first())),
             Kind::PutAck => (self.count(), mask),
             _ => (manifest.count(), mask),
         };
@@ -759,7 +774,7 @@ fn count_lent<P: Platform>(put: &mut Put<'_, '_, P>, lane: &Lane<'_>) -> bool {
         let Some(kept) = lane.kept.get(put.counted as usize).and_then(Option::as_ref) else {
             return false;
         };
-        let place = FragmentGeometry::cut_fragment(put.first, put.counted, total).start;
+        let place = FragmentGeometry::cut_fragment(u32::from(put.first), put.counted, total).start;
         if !fill.verified(place, raw_body_crc(kept.bytes())) {
             return false;
         }
@@ -1055,7 +1070,7 @@ impl<'m> PutCore<'m> {
         let lane = (config.window as usize)
             .checked_add(LENT as usize)?
             .checked_mul(size_of::<Option<PacketLease<'m>>>())?
-            .checked_add((fragments as usize).checked_mul(DATA_DIGEST_LEN)?)?
+            .checked_add(digests(config, fragments).checked_mul(DATA_DIGEST_LEN)?)?
             .checked_add((config.window as usize).div_ceil(u64::BITS as usize) * size_of::<u64>())?
             .checked_add(size_of::<Lane<'m>>() + size_of::<u16>())?;
         let words = (slots as usize).div_ceil(u64::BITS as usize);
@@ -1100,7 +1115,8 @@ impl<'m> PutCore<'m> {
         let lanes = (0..config.puts)
             .map(|_| Lane {
                 ring: (0..config.window).map(|_| None).collect(),
-                digests: vec![[0; DATA_DIGEST_LEN]; limits.fragments as usize].into_boxed_slice(),
+                digests: vec![[0; DATA_DIGEST_LEN]; digests(&config, limits.fragments)]
+                    .into_boxed_slice(),
                 kept: (0..LENT).map(|_| None).collect(),
                 owed: vec![0; (config.window as usize).div_ceil(u64::BITS as usize)]
                     .into_boxed_slice(),
@@ -1256,8 +1272,57 @@ impl<'m> PutCore<'m> {
         self.config.ahead
     }
 
-    pub(super) fn take_ahead(&mut self) -> Option<Place> {
-        self.ahead_ready.pop()
+    pub(super) fn stated_cut(&self) -> u16 {
+        match self.config.ahead_large {
+            0 | 1 => 0,
+            _ if self.references => LENT_CUT,
+            _ => 0,
+        }
+    }
+
+    pub(super) fn granted_ahead(&self) -> bool {
+        !self.ahead_ready.is_empty()
+    }
+
+    pub(super) fn take_ahead<C, P: Platform>(
+        &mut self,
+        requests: &Requests<C, Put<'_, '_, P>>,
+    ) -> Option<Place> {
+        while let Some(&Place { table, index }) = self.ahead_ready.last() {
+            let most = match requests.table().get(table) {
+                Some(Request::Put(put)) => u32::from(put.ahead_most),
+                _ => 0,
+            };
+            let held = |index: &u32| {
+                let place = Place {
+                    table,
+                    index: *index,
+                };
+                self.placed(requests, place).is_some()
+            };
+            if let Some(index) = (index..most).find(held)
+                && let Some(next) = self.ahead_ready.last_mut()
+            {
+                next.index = index + 1;
+                return Some(Place { table, index });
+            }
+            self.ahead_ready.pop();
+        }
+        None
+    }
+
+    pub(super) fn held_ahead<C, P: Platform>(
+        &mut self,
+        requests: &Requests<C, Put<'_, '_, P>>,
+        place: Place,
+    ) -> Option<(&mut PacketLease<'m>, PeerId)> {
+        let Some(Request::Put(put)) = requests.table().get(place.table) else {
+            return None;
+        };
+        let at = (place.index % self.config.window) as usize;
+        let held = self.lanes[usize::from(put.lane)].ring[at].as_mut();
+        held.filter(|held| put.count() > 1 && raw_index(held.bytes()) == place.index)
+            .map(|held| (held, put.peer))
     }
 
     /// Whether this turn lends: a PUT takes any write command the volume admits, where a turn that lends nothing gives a PUT a command only while its peer holds fewer than its share.
@@ -2205,7 +2270,9 @@ impl<'m> PutCore<'m> {
             offset: 0,
             granted: 0,
             window: 0,
-            first: FRAGMENT_LEN,
+            first: FRAGMENT_LEN as u16,
+            lent: false,
+            ahead_most: 0,
             count: 0,
             commands: 0,
             quiet: 0,
@@ -2332,6 +2399,8 @@ impl<'m> PutCore<'m> {
         let asking = self.granting + 1;
         let room = self.class_room(session.peer);
         let behind = self.report.room_waiters != 0;
+        let larger = self.config.ahead_large > 1 && header.count > 1 && header.grant != 0;
+        let ahead_first = FragmentGeometry::ahead_first(self.stated_cut(), header.total);
         if !behind {
             let _ = volume.storage().take_room();
         }
@@ -2341,17 +2410,34 @@ impl<'m> PutCore<'m> {
         let shape = Shape::of(header);
         put.fingerprint.shape = Some(shape);
         put.cut(FRAGMENT_LEN);
-        if self.config.ahead != 0 && header.grant == 1 && header.count == 1 && header.offset == 0 {
-            let until_us = now_us.saturating_add(self.config.run_wait_us);
-            let hold_us = match header.flags & PUT_AHEAD {
-                0 => 0,
-                _ => ANSWER_HOLD_US,
+        let single =
+            self.config.ahead != 0 && (header.count, header.grant, header.offset) == (1, 1, 0);
+        if larger && ahead_first != Some(FRAGMENT_LEN - header.offset as u32) {
+            return self.fail(requests, serve, table, Status::InvalidRequest, now_us);
+        }
+        if single || larger {
+            put.cut(FRAGMENT_LEN - header.offset as u32);
+            put.ahead_most = match single {
+                true => 1,
+                false => (header.grant)
+                    .min(self.config.ahead_large)
+                    .min(session.caps.window) as u8,
             };
-            put.ahead = Ahead::Open {
-                until_us,
-                answer_us: now_us.saturating_add(hold_us),
+            let until_us = now_us.saturating_add(self.config.run_wait_us);
+            let hold_us = match single && header.flags & PUT_AHEAD != 0 {
+                true => ANSWER_HOLD_US,
+                false => 0,
+            };
+            put.ahead = match put.ahead {
+                Ahead::Missed => Ahead::Shut,
+                _ => Ahead::Open {
+                    until_us,
+                    answer_us: now_us.saturating_add(hold_us),
+                },
             };
             self.ahead_floor_us = self.ahead_floor_us.min(until_us);
+        } else {
+            put.ahead = Ahead::Unasked;
         }
         self.report.begin_to_prepare_us += now_us.saturating_sub(put.begun_us);
         put.prepared_turn = self.turn_number;
@@ -2759,7 +2845,7 @@ impl<'m> PutCore<'m> {
                     let total = put.fingerprint.manifest().total();
                     let may_lend = self.references
                         && put.class != Some(PutClass::Small)
-                        && put.ahead == Ahead::Unasked;
+                        && (put.ahead == Ahead::Unasked || put.first() != FRAGMENT_LEN);
                     let lent = (may_lend.then(|| fill.lends(volume)).flatten())
                         .and_then(|first| u32::try_from(first).ok())
                         .filter(|first| (1..FRAGMENT_LEN).contains(first))
@@ -2767,9 +2853,12 @@ impl<'m> PutCore<'m> {
                             FragmentGeometry::cut_fragments(first, total) <= u64::from(LENT)
                         });
                     *filling = Filling::Ready;
-                    if let Some(first) = lent {
+                    if put.ahead == Ahead::Unasked
+                        && let Some(first) = lent
+                    {
                         put.cut(first);
                     }
+                    put.lent = lent == Some(put.first());
                     put.granted = put.count().min(put.window);
                     if let Ahead::Open {
                         until_us,
@@ -2783,11 +2872,9 @@ impl<'m> PutCore<'m> {
                                 put.ahead = Ahead::Held { answer_us };
                                 self.ahead_floor_us = self.ahead_floor_us.min(answer_us);
                             }
-                            let held = lane.ring.iter().flatten().take(put.held as usize);
-                            self.ahead_ready.extend(held.map(|held| Place {
-                                table,
-                                index: raw_index(held.bytes()),
-                            }));
+                            if put.held > 0 {
+                                self.ahead_ready.push(Place { table, index: 0 });
+                            }
                         } else {
                             self.report.ahead_returned += u64::from(put.held);
                             Self::shut(put, lane);
@@ -2913,6 +3000,11 @@ impl<'m> PutCore<'m> {
             return Claim::Dropped;
         }
         if !put.takes(opened.epoch, header) {
+            let unprepared = matches!(put.stage, Some(Stage::Authority(_) | Stage::Standing(_)));
+            let own = put.epoch == opened.epoch && put.fingerprint.key == header.key;
+            if own && unprepared && put.ahead == Ahead::Unasked {
+                put.ahead = Ahead::Missed;
+            }
             return Claim::Dropped;
         }
         let consumed = put.consumed;
@@ -4934,6 +5026,10 @@ fn sample_of_turn<P: Platform>(
         *kept = storage.clock_ticks();
     }
     *kept
+}
+
+fn digests(config: &PutConfig, fragments: u32) -> usize {
+    fragments as usize + usize::from(config.ahead_large > 1)
 }
 
 fn reserve<'s, 'a, P: Platform, D: Disk>(

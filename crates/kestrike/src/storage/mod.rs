@@ -1331,6 +1331,7 @@ pub use publish::{PublishError, Replacement};
 pub use readiness::{ReadinessError, State as Readiness};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use record::HEADER_VERSION as RECORD_HEADER_VERSION;
+pub(crate) use record::header_bytes as record_header_bytes;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use record::take_zero_run_builds;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

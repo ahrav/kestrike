@@ -2916,7 +2916,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.coverage.as_ref(),
             now_us,
         );
-        self.settle_ahead(now_us);
+        if self.put.granted_ahead() {
+            self.take_granted_ahead(now_us);
+        }
         // Runs opened during PUT progress can submit in the same turn while payload allowance remains.
         self.volume.flush_writes();
         // The refusal mark accumulates across flushes. `fail_refused` handles marked refusals after the turn's final flush and before its send round.
@@ -3765,8 +3767,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             let data = self.scratch[at].take_if(|lease| is_put_data(lease.bytes()));
             if let Some(lease) = data {
                 ordinal += 1;
-                let long = granted_count(lease.bytes()).is_some_and(|count| count > SHORT_BODY);
-                if long
+                if is_long(lease.bytes())
                     && *hit_waits.get_or_insert_with(|| {
                         self.report.get_frames != served || self.gets_wait(end)
                     })
@@ -4205,7 +4206,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.hand_over(now_us);
     }
 
-    /// The first PUT DATA with [`PUT_AHEAD`] clear and more than [`SHORT_BODY`] fragments starts the reorderable suffix of `scratch[..end]`. For claims and offers, PUT DATA with the flag clear and at most [`SHORT_BODY`] fragments leads that suffix. Each group retains its relative order.
     fn short_bodies_first(&mut self, end: usize) {
         let mut front = None;
         for at in 0..end {
@@ -4214,7 +4214,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 lease.and_then(|lease| granted_count(lease.bytes())),
                 &mut front,
             ) {
-                (Some(count), None) if count > SHORT_BODY => front = Some(at),
+                (_, None) if lease.is_some_and(|lease| is_long(lease.bytes())) => front = Some(at),
                 (Some(count), Some(front)) if count <= SHORT_BODY => {
                     self.scratch[*front..=at].rotate_right(1);
                     self.meta[*front..=at].rotate_right(1);
@@ -4616,8 +4616,25 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .collect()
     }
 
+    fn take_granted_ahead(&mut self, now_us: u64) {
+        self.settle_ahead(now_us);
+        self.hand_over(now_us);
+    }
+
     fn settle_ahead(&mut self, now_us: u64) {
-        while let Some(place) = self.put.take_ahead() {
+        while let Some(place) = self.put.take_ahead(&self.requests) {
+            let held = self.put.held_ahead(&self.requests, place);
+            let hold = held.and_then(|(packet, peer)| {
+                let body = put_body_at(packet.bytes())..packet.len();
+                Some((self.receive.hold_inner(packet, body).ok()?, peer))
+            });
+            if let Some((hold, peer)) = hold {
+                let keep = self.next_handed(now_us);
+                self.handing[keep] = Some((place, hold, peer));
+                self.handed = keep + 1;
+                self.offer_behind(place.table(), now_us);
+                continue;
+            }
             let mut outcomes = [None; DATA_GROUP];
             let places = [Some(place), None, None, None];
             self.settle_data(places, [None, None, None, None], &mut outcomes, now_us);
@@ -4633,6 +4650,20 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 place.table(),
                 now_us,
             );
+        }
+    }
+
+    fn offer_behind(&mut self, table: RequestId, now_us: u64) {
+        let kept = &mut self.unoffered[..];
+        if kept[..self.unoffered_len].contains(&Some(table)) {
+            return;
+        }
+        match kept.get_mut(self.unoffered_len) {
+            Some(free) => {
+                *free = Some(table);
+                self.unoffered_len += 1;
+            }
+            None => self.offer(table, now_us),
         }
     }
 
@@ -5838,12 +5869,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 continue;
             };
             let body = &body[..body_len];
-            let put_ahead = match reply.kind {
-                Kind::Ready => config.put.stated_ahead(reply.caps.slots),
-                _ => 0,
+            let (put_ahead, cut_ahead) = match reply.kind {
+                Kind::Ready => (
+                    config.put.stated_ahead(reply.caps.slots),
+                    self.put.stated_cut(),
+                ),
+                _ => (0, 0),
             };
             let header = Header {
                 put_ahead,
+                cut_ahead,
                 principal,
                 key_epoch: ring.epoch(),
                 owner_nonce: reply.owner_nonce,
@@ -7942,6 +7977,11 @@ fn is_put_data(bytes: &[u8]) -> bool {
 fn granted_count(bytes: &[u8]) -> Option<u32> {
     let (count, flags) = raw_count_and_flags(bytes).filter(|_| is_put_data(bytes))?;
     (flags & PUT_AHEAD == 0).then_some(count)
+}
+
+#[inline]
+fn is_long(bytes: &[u8]) -> bool {
+    is_put_data(bytes) && raw_count_and_flags(bytes).is_some_and(|(count, _)| count > SHORT_BODY)
 }
 
 #[inline]
