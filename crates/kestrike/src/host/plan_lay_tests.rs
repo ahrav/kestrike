@@ -54,7 +54,7 @@ impl Drop for Projected {
 }
 
 fn laid_then_evicting(load: &Load) -> Laid {
-    let _memory = super::holding_mib(960);
+    let _memory = super::holding_mib(930);
     let config = Config {
         endpoint: OWNER.endpoint,
         volume_bytes: 1 << 30,

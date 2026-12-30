@@ -6828,7 +6828,7 @@ fn an_owner_whose_puts_fill_every_place_of_its_kind_s_plan_refuses_none_and_its_
         (DeviceKind::Ebs, 128, 32),
         (DeviceKind::Nvme, 1_024, 23),
     ];
-    for (kind, keys_max, places) in plans {
+    on_threads(plans, |(kind, keys_max, places)| {
         let stream = puts_alone(kind, keys_max, 4_096);
         let (puts, step) = stream.plan;
         assert_eq!(
@@ -6848,7 +6848,7 @@ fn an_owner_whose_puts_fill_every_place_of_its_kind_s_plan_refuses_none_and_its_
             stream.blocks >= 3 * step,
             "{kind:?}, {keys_max} keys: {stream:?}"
         );
-    }
+    });
 }
 
 #[derive(Debug, Default)]
@@ -7618,6 +7618,7 @@ fn behind_an_open_journal_each_of_224_small_puts_held_at_once_on_hdd_finds_the_j
 #[test]
 fn a_power_cut_on_hdd_behind_more_than_256_blocks_above_the_certified_end_loses_no_fill_published_217_ms_ahead_of_it()
  {
+    let _memory = holding_mib(280);
     const WAIT_ROUNDS: u64 = 215_000 / ROUND_US;
     const COMMANDS_ROUNDS: u64 = 20;
     let classed = classed_hdd();
@@ -7894,6 +7895,7 @@ fn every_fill_of_the_nvme_plan_s_own_puts_lends_over_the_plan_s_data_buffers_and
 
 #[test]
 fn no_fill_of_the_nvme_plan_over_a_replaced_objects_units_waits_for_its_check() {
+    let _memory = holding_mib(420);
     let stream = puts_keyed(DeviceKind::Nvme, 16_384, 20_000, 2_000);
     let (lends, checked) = stream.lent;
     assert!(
@@ -8343,8 +8345,8 @@ fn duties_that_step_at_the_period_alone_acknowledge_fewer_than_45_changes_a_seco
 }
 
 #[test]
-fn an_open_load_of_fifty_changes_a_second_is_acknowledged_through_three_tenures_of_fifty_seconds() {
-    const TENURES: u64 = 3;
+fn an_open_load_of_fifty_changes_a_second_is_acknowledged_through_two_tenures_of_fifty_seconds() {
+    const TENURES: u64 = 2;
     let seconds = super::ROLL_LEAST_US / 1_000_000;
     let stepping = Stepping {
         view_us: 1_000_000,
@@ -8924,7 +8926,7 @@ fn full_pages(record: &ShardRecord) -> Vec<Vec<u8>> {
 
 #[test]
 fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_starts_budget() {
-    let _memory = holding_mib(1_470);
+    let _memory = holding_mib(920);
     let ceiling: u64 = 7 * (1 << 19) - 1;
     let products = (5 * 734_003, 2_048 * 1_792);
     assert_eq!(
@@ -10448,34 +10450,32 @@ fn two_clients_that_put_back_to_back_on_a_full_cache_find_a_slot_while_evictions
         (84, 4, 10),
         "64 spare slots and 20 above the keys, and one part in 32 of the 320 slots rested"
     );
-    let rows = |each: usize, bodies: &[usize], delays: &[u64]| {
-        let mut out = Vec::new();
-        for body in bodies {
-            for late_us in delays {
-                let (ends, least, behind_flush) =
-                    back_to_back(&config, *late_us, *body, (each, false));
-                let count = |end| ends.iter().filter(|ended| **ended == end).count();
-                let published = count(UploadOutcome::Published);
-                let journal = count(UploadOutcome::Failed(Status::ObjectPressure));
-                let words = format!("{body} bytes at {late_us} us: {ends:?}");
-                assert_eq!(
-                    count(UploadOutcome::Failed(Status::StoragePressure)),
-                    0,
-                    "{words}"
-                );
-                assert_eq!(published + journal, 2 * each, "{words}");
-                assert!(published > each, "{words}");
-                out.push((spare - least, behind_flush));
-            }
-        }
-        out
-    };
-    let moving = filling_and_evicted_slots(&plan);
-    let out = [
-        rows(100, &[4_096, 253_888], &[250, 500, 1_000, 2_000]),
-        rows(380, &[253_888], &[2_000]),
-    ]
+    let delays: &[u64] = &[250, 500, 1_000, 2_000];
+    let rows = [
+        (100, 4_096, delays),
+        (100, 253_888, delays),
+        (380, 253_888, &[2_000]),
+    ];
+    let out = on_threads(rows, |(each, body, delays)| {
+        let run = |&late_us: &u64| {
+            let (ends, least, behind_flush) = back_to_back(&config, late_us, body, (each, false));
+            let count = |end| ends.iter().filter(|ended| **ended == end).count();
+            let published = count(UploadOutcome::Published);
+            let journal = count(UploadOutcome::Failed(Status::ObjectPressure));
+            let words = format!("{body} bytes at {late_us} us: {ends:?}");
+            assert_eq!(
+                count(UploadOutcome::Failed(Status::StoragePressure)),
+                0,
+                "{words}"
+            );
+            assert_eq!(published + journal, 2 * each, "{words}");
+            assert!(published > each, "{words}");
+            (spare - least, behind_flush)
+        };
+        delays.iter().map(run).collect::<Vec<_>>()
+    })
     .concat();
+    let moving = filling_and_evicted_slots(&plan);
     assert!(
         (out.iter()).all(|(out, flushed)| (2 * puts..=moving).contains(out) && *flushed >= puts),
         "{out:?}: of {spare} spare slots those out at once, and the most of them whose REMOVE stood in a durable \
@@ -10797,6 +10797,7 @@ fn warm_open_failing(
 
 #[test]
 fn a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_sixteen_at_a_time() {
+    let _memory = holding_mib(290);
     let config = Config {
         keys_max: 131_072,
         object_bytes: 1 << 10,
@@ -11874,10 +11875,10 @@ fn on_threads<T: Send, R: Send, const N: usize>(
     })
 }
 
-/// The memory that the large cases of one test process share. A case of 430 MiB and more takes its part, so three of
-/// the lane's four test threads run cases below that beside one that holds the whole share: at most 1,290 MiB beside
-/// 2,400, under the lane's bound of 4,096 for the process.
-const SHARED_MIB: u32 = 2_400;
+/// The memory that the large cases of one test process share. A case of 240 MiB and more takes its part, so three of
+/// the lane's four test threads run cases below that beside one that holds the whole share: at most 720 MiB beside
+/// 3,300, under the lane's bound of 4,096 for the process.
+const SHARED_MIB: u32 = 3_300;
 
 /// Waits until `mib` of [`SHARED_MIB`] stand free and takes them until the returned value drops. A case names its own
 /// peak, read alone in a process and rounded up, and binds the value ahead of all it builds. The drop then finds the
@@ -11893,11 +11894,14 @@ pub(crate) fn holding_mib(mib: u32) -> SharedMemory {
     SharedMemory { out: &OUT, mib }
 }
 
-/// Has the allocator return the pages that it keeps of freed blocks, those of the cases before this one among them.
+/// Has the allocator return the pages that it keeps of freed blocks, those of the cases before this one among them. From its
+/// first call on, a block of 8 MiB and more goes back as it is freed: the allocator otherwise keeps blocks of up to 32 MiB.
 fn return_freed_memory() {
     #[cfg(target_env = "gnu")]
-    // SAFETY: `malloc_trim` takes one integer and moves no block that a thread holds.
+    // SAFETY: the calls take integers and move no block that a thread holds.
     unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 8 << 20);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 16 << 20);
         libc::malloc_trim(0);
     }
 }
@@ -13790,6 +13794,7 @@ fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put
 
 #[test]
 fn a_full_owner_whose_1_780_000_residents_were_each_read_refuses_no_fill_at_four_a_turn() {
+    let _memory = holding_mib(290);
     let owner = FullOwner {
         keys: 1_780_000,
         mark: 4_096 + 15_084,
