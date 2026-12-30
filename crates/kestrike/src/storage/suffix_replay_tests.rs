@@ -416,10 +416,10 @@ pub(super) struct State {
     certified: u64,
     chain: Vec<Earlier>,
     cut: u64,
-    base: Vec<Mutation>,
+    pub(super) base: Vec<Mutation>,
     named: bool,
     held: BTreeSet<u64>,
-    phase: String,
+    pub(super) phase: String,
     pub(super) ev: String,
 }
 
@@ -1019,19 +1019,21 @@ impl Replay {
         let walked = self.walked(world);
         let (proof, entries) = walked.map_err(|refused| format!("pass {refused:?}"))?;
         self.publish_cut(world, (proof, CaptureEpoch::default()), entries)
+            .map(|_| ())
     }
 
     /// Publishes the cut of a finished pass, `entries` under `proof`, which it takes at the capture epoch `epoch`: stages
     /// the entries in a free slot under the counter the pass's start returned, lands and
     /// reads back every unit, names the checkpoint in the store's record and hands the log the floor that record
-    /// settles. `published_over` of `checkpoint_tests.rs` stages, lands and publishes as well, but it lands in an image
+    /// settles. The record must name the stage that was written, and that name is returned. `published_over` of
+    /// `checkpoint_tests.rs` stages, lands and publishes as well, but it lands in an image
     /// of its own, where the slot reader here loads the entries from the world's, and its `land` is private to its file.
     pub(super) fn publish_cut(
         &mut self,
         world: &mut World<'_>,
         (proof, epoch): (CutIntact, CaptureEpoch),
         mut entries: Vec<CaptureEntry>,
-    ) -> Result<(), String> {
+    ) -> Result<NamedCheckpoint, String> {
         let mut capture = self.counter.take().ok_or("publish of no pass")?;
         match self.driver {
             Driver::SetForgotten => world.set_over(None),
@@ -1054,6 +1056,12 @@ impl Replay {
             &EngineBudget::unlimited(),
         )
         .map_err(|refused| format!("stage {refused:?}"))?;
+        let written = NamedCheckpoint {
+            slot: stage.slot(),
+            session: checkpoint.session,
+            capture,
+            units: stage.units().len() as u32,
+        };
         for at in 0..stage.units().len() as u32 {
             let unit = world.possible.layout().prefix_unit(stage.slot(), at);
             let landed = world.unit(unit.ok_or("a stage past its slot")?);
@@ -1075,11 +1083,14 @@ impl Replay {
             &mut stage,
         )
         .map_err(|refused| format!("publish {refused:?}"))?;
+        if committed.value().checkpoint != Some(written) {
+            return Err("the record names another checkpoint than the stage".into());
+        }
         let floor = settled_floor(world.possible, committed.value()).ok_or("unsettled floor")?;
         let floor = floor + u64::from(matches!(self.driver, Driver::FloorAhead));
         world.log().covered(floor);
         self.floor = Some(floor);
-        Ok(())
+        Ok(written)
     }
 
     /// Appends the record of `m` and compares the log's answer with the model's. Behind an append the log takes, the
@@ -1324,10 +1335,13 @@ impl Replay {
         }
     }
 
-    /// Compares `world` with the model state `st` and names the first component that differs.
+    /// Compares `world` with the model state `st` and names the first component that differs. The tenure serves: its log is
+    /// open, and the model's phase is `serving`.
     pub(super) fn agree(&mut self, world: &mut World<'_>, st: &State) -> Result<(), String> {
         self.logged(world, st)?;
-        self.stored(world, st)
+        self.stored(world, st)?;
+        let serves = world.log().is_open() && st.phase == "serving";
+        serves.then_some(()).ok_or_else(|| "phase".into())
     }
 
     fn logged(&mut self, world: &mut World<'_>, st: &State) -> Result<(), String> {
@@ -1370,7 +1384,16 @@ impl Replay {
             }
         } else if self.units.is_some() {
             // The storage's volume writes this log. A block taken here and handed back as failed would make the volume's
-            // first write of it a resend. The block's bytes are read on the medium once it lands, or by `drained`.
+            // first write of it a resend. The block's LSN is compared here, and its bytes are read on the medium once it
+            // lands, or by `drained`.
+            let mut pending: Vec<i64> = st.pending.iter().map(|block| block.lsn).collect();
+            pending.sort_unstable();
+            if !pending
+                .into_iter()
+                .eq((log.durable()..log.head()).map(|lsn| lsn as i64))
+            {
+                return Err("pending blocks".into());
+            }
             self.parts_stand(st)?;
         } else {
             self.front(log, st)?;
@@ -1421,18 +1444,18 @@ impl Replay {
         Ok(())
     }
 
-    /// Compares the store's record, the checkpoint it names, the floor a publish handed the log and the tenure's phase
-    /// with the model state `st`. The phase is `serving` where the world's log is open. Behind a loss the caller's world
-    /// holds a log that never opened, so `lost` stands there against the caller's word and no answer of a storage.
+    /// Compares the store's record, the checkpoint it names with its entries, and the floor a publish handed the log with
+    /// the model state `st`. The caller compares the phase, since it knows whether a tenure serves.
     pub(super) fn stored(&self, world: &mut World<'_>, st: &State) -> Result<(), String> {
         let record = *read(world.client).value();
         let (chain, own) = st.suffixes();
         let suffixes = record.ancestry.as_slice().split_last();
-        let phase = match world.log().is_open() {
-            true => "serving",
-            false => "lost",
-        };
-        self.named_checkpoint(world, st)?;
+        let named = self.named_checkpoint(world, st)?;
+        let base = self.standing(&st.base);
+        let loaded = || whole_entries(world.possible.layout(), named, self.limits, world.image);
+        if base.is_none() || base.map(canonical) != loaded() {
+            return Err("checkpoint entries".into());
+        }
         for (component, agrees) in [
             (
                 "stored suffix",
@@ -1442,7 +1465,6 @@ impl Replay {
                 "stored chain",
                 suffixes.map(|(_, kept)| kept) == Some(&chain),
             ),
-            ("phase", st.phase == phase),
         ] {
             if !agrees {
                 return Err(component.into());
@@ -1451,9 +1473,13 @@ impl Replay {
         Ok(())
     }
 
-    /// Compares the cut of the store's record, the checkpoint it names and the floor a publish handed the log with the
-    /// model state `st`.
-    pub(super) fn named_checkpoint(&self, world: &mut World<'_>, st: &State) -> Result<(), String> {
+    /// Compares the cut of the store's record, whether it names a checkpoint, the slot of that name and the floor a publish
+    /// handed the log with the model state `st`, and returns the name. It opens no slot.
+    pub(super) fn named_checkpoint(
+        &self,
+        world: &mut World<'_>,
+        st: &State,
+    ) -> Result<NamedCheckpoint, String> {
         let record = *read(world.client).value();
         if record.cut != st.cut {
             return Err("stored cut".into());
@@ -1470,12 +1496,7 @@ impl Replay {
         if self.floor.is_some_and(|floor| floor != st.cut) {
             return Err("settled floor".into());
         }
-        let base = self.standing(&st.base);
-        let loaded = || whole_entries(world.possible.layout(), named, self.limits, world.image);
-        match base.is_some() && base.map(canonical) == loaded() {
-            true => Ok(()),
-            false => Err("checkpoint entries".into()),
-        }
+        Ok(named)
     }
 
     /// Reads what the last driven state `st` leaves unread in the log: each block still pending, then the open record
@@ -1779,6 +1800,11 @@ fn a_driver_that_departs_from_the_model_and_a_log_under_a_wider_limit_fail_at_th
         let run = run(name);
         assert_eq!(replay(run, run.json, driver).unwrap_err(), error);
     }
+    // The last driven step of `ringReuse` is a publish. A log that it closes fails also where the trace says `lost`.
+    let ends = run("ringReuse");
+    let lost = altered(ends.json, |trace| *var(trace, 4, "phase") = "lost".into());
+    let closed = replay(ends, &lost, Driver::ClosedAtPublish);
+    assert_eq!(closed.unwrap_err(), "state 4: phase");
     let under = |name, limit: u64| {
         failure(name, |trace| {
             trace["#meta"]["suffix"]["uncertified"] = limit.into();
