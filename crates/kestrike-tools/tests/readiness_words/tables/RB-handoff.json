@@ -1781,9 +1781,9 @@
   {"case": "a_committed_handoff_has_its_target_state_its_limits_ahead_of_the_request",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "4", "field": "Expected invariant"}],
-   "in": ["With no such request the target holds where the refused load's entry (`entries.metadata` `unloadable`) reads `entries.load_cause` `clock` or `later`, or names no cause:",
+   "in": ["With no such request the target holds where the refused load's entry (`entries.metadata` `unloadable`) reads `entries.load_cause` `clock`, or names no cause, as it does for a slot of a later version than the build reads:",
           "with `entries.serving` `serving`, `entries.phase` neither `held` nor `parked`, nothing withheld, no refusal, no withdrawal and `entries.served` above 0;",
           "A cold open over the cleared record gives up what the refused checkpoint held and also the entries that only the suffixes of that checkpoint's replay ancestry would recover, which the refused checkpoint did not hold.",
-          "Read those nine fields with condition 4"],
-   "out": ["gives up only what the refused checkpoint held"]}
+          "Read the fields of the readings above with condition 4"],
+   "out": ["`clock` or `later`", "Read those nine fields", "gives up only what the refused checkpoint held"]}
 ]}
