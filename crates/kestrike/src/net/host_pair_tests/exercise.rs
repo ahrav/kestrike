@@ -705,18 +705,18 @@ impl OpenLine {
     }
 
     /// The line of `text`, the whole of a carried open file: one line of the owner's form and its line
-    /// feed. `None` for an empty file, as a reset leaves it, and for every other text.
+    /// feed. `None` for an empty file, as a reset leaves it, and for every other text. The volume and
+    /// the incarnation are held to the types the owner prints them from: a volume that is no canonical
+    /// volume name and an incarnation of 0 are identities that no owner prints, and such a line is none.
     fn read(text: &str) -> Option<Self> {
         let line = text
             .strip_suffix('\n')
             .filter(|line| !line.contains('\n'))?;
         let mut words = line.strip_prefix(OPEN)?.splitn(3, ' ');
         let volume = words.next()?.strip_prefix("volume=")?;
-        if volume.is_empty() {
-            return None;
-        }
+        crate::failover::records::VolumeId::new(volume)?;
         let incarnation = words.next()?.strip_prefix("incarnation=")?;
-        incarnation.parse::<u64>().ok()?;
+        crate::host::link::Incarnation::new(incarnation.parse::<u64>().ok()?)?;
         let rest = words.next()?;
         if let Some(cause) = rest.strip_prefix("refused ") {
             let code = cause.split(' ').next().filter(|code| !code.is_empty())?;
@@ -1899,7 +1899,9 @@ fn the_words_of_a_load_are_held_to_their_ranges_and_to_the_greatest_key_number()
 /// the three accepted opens with the `(g, a)` of their tenure, and a refused open with its cause's first
 /// word. An empty file, as a reset leaves it, a line without its line feed, two lines, a line of another
 /// tag, a missing volume, an incarnation or a tenure that is no number, and words behind the tenure each
-/// read as no line. The three accepted words are the ones the owner's open reason prints. A refused open
+/// read as no line. So do a volume that is no volume name and an incarnation of 0, identities that no
+/// owner prints: a reader that held neither to the owner's types would read an accepted warm open at
+/// (5, 4) from each. The three accepted words are the ones the owner's open reason prints. A refused open
 /// whose cause was cut inside a character reads with its code, and a tenure with such bytes reads as no
 /// line. An accepted open whose volume holds a byte that is no text reads as no line either, and gives
 /// `check:open-line`: a reader that took every file with the replacement character would accept it, and
@@ -1961,6 +1963,8 @@ fn the_carried_file_reads_as_one_open_line_of_the_owner_s_form_or_as_none() {
         "",
         "\n",
         "open volume= incarnation=3 opened warm tenure=5.4\n",
+        "open volume=owner-1 incarnation=3 opened warm tenure=5.4\n",
+        "open volume=vol-0a incarnation=0 opened warm tenure=5.4\n",
         "open volume=vol-0a incarnation=x opened warm tenure=5.4\n",
         "open incarnation=3 volume=vol-0a opened warm tenure=5.4\n",
         "status volume=vol-0a incarnation=3 at_us=5 phase=Serving\n",
