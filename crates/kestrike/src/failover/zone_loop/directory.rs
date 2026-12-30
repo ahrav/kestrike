@@ -24,6 +24,8 @@
 //!   toward [`MAX_HOSTS`], so the bound caps every host number a chain ever lists.
 //! - DISK-LISTED: the directory lists each local volume once, under a host in its zone. Each disk has single-host
 //!   reach and nonzero size.
+//! - FOLLOWER-RESERVED: a split volume is listed under its leading shard alone. That entry reserves the number of the
+//!   shard that follows it. Each reserved number belongs exclusively to its reserving entry as its follower.
 //! - `host_roles_max` is 1 to [`MAX_ENTRIES`]: the most roles one host holds, owned shards and census entries
 //!   together, and the owner count a host's recovery share divides over, at most one per host report entry. The
 //!   directory checks the range only; a later version may name another value, and an owner keeps the divisor it
@@ -90,8 +92,6 @@ impl HostEntry {
     }
 }
 
-/// One shard of the zone. The entry is eight-byte aligned, so it fills 32 bytes and a sort moves it in two 16-byte
-/// loads; its fields end at 28 bytes and would leave it four-byte aligned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(align(8))]
 pub struct ShardEntry {
@@ -99,6 +99,16 @@ pub struct ShardEntry {
     pub zone: Zone,
     /// The listing reports the layout of the shard's existing volumes.
     pub layout: Layout,
+    /// The number reserved for the shard that follows this one on a split volume (FOLLOWER-RESERVED).
+    pub follower: Option<Shard>,
+}
+
+const _: () = assert!(size_of::<ShardEntry>() == 32);
+
+impl ShardEntry {
+    pub fn ranges(&self) -> usize {
+        1 + usize::from(self.follower.is_some())
+    }
 }
 
 /// A device that only `host` can reach.
@@ -152,6 +162,9 @@ pub enum DirectoryRefusal {
     ForeignShard(Shard),
     /// The shard's layout fails [`Layout::check_floor`].
     Layout(Shard, LayoutRefusal),
+    /// The shard is an entry's follower, and the listing also holds it as a shard of its own or as the follower of
+    /// another entry.
+    Follower(Shard),
     /// More than [`MAX_SLOTS`] disks.
     TooManyDisks,
     /// A disk names a host the directory does not list.
@@ -486,8 +499,9 @@ impl<P: Projection> Directory<P> {
     ///
     /// In order: [`DirectoryRefusal::TooMany`], [`DirectoryRefusal::RolesMax`], a duplicate host, then a duplicate
     /// instance, then for the lowest-numbered failing shard [`DirectoryRefusal::DuplicateShard`],
-    /// [`DirectoryRefusal::ForeignShard`] or [`DirectoryRefusal::Layout`], whichever applies first, then
-    /// [`DirectoryRefusal::TooManyDisks`], then for the first failing disk in list order
+    /// [`DirectoryRefusal::ForeignShard`] or [`DirectoryRefusal::Layout`], whichever applies first, then for the
+    /// first entry in shard order whose follower is a listed shard or matches an earlier entry's follower,
+    /// [`DirectoryRefusal::Follower`], then [`DirectoryRefusal::TooManyDisks`], then for the first failing disk in list order
     /// [`DirectoryRefusal::UnlistedDisk`], [`DirectoryRefusal::ForeignDisk`], [`DirectoryRefusal::SharedDisk`],
     /// [`DirectoryRefusal::EmptyDisk`] or [`DirectoryRefusal::DuplicateDisk`], whichever applies first, then in key
     /// list order a foreign, duplicate or shared key, then [`DirectoryRefusal::MissingKey`] for the lowest host that holds
@@ -534,6 +548,16 @@ impl<P: Projection> Directory<P> {
             }
             (entry.layout.check_floor())
                 .map_err(|refusal| DirectoryRefusal::Layout(entry.shard, refusal))?;
+        }
+        let mut reserved = BTreeSet::new();
+        let mut followers = shards.iter().filter_map(|entry| entry.follower);
+        let listed = |shard: &Shard| {
+            shards
+                .binary_search_by_key(shard, |entry| entry.shard)
+                .is_ok()
+        };
+        if let Some(taken) = followers.find(|shard| listed(shard) || !reserved.insert(*shard)) {
+            return Err(DirectoryRefusal::Follower(taken));
         }
         check_disks(&disks, &hosts, zone)?;
         disks.sort_unstable_by_key(|disk| disk.volume);

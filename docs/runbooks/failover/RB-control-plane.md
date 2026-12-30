@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 105 |
+| Revision | 106 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1306,6 +1306,7 @@
       - `refused: DuplicateHost(Host(N)): host N is listed more than once`
       - `refused: DuplicateInstance(Host(N)): host N names the instance of a lower-numbered host`
       - `refused: DuplicateShard(Shard(N)): shard N is listed more than once`
+      - ``refused: Follower(Shard(N)): shard N is reserved as the `follower` of a shard, and `shards` also lists it or reserves it again``
       - ``refused: Layout(Shard(N), ...): the layout of shard N has fewer than 3 slots, a `slot_units` other than its `entries` require, or `units` below the floor of its slots``,
         with the refused value in the place of `...`, as `TooFewSlots { slots: 2 }`
       - `refused: MissingKey(Host(N)): host N lacks a report key or a request key`
@@ -1320,6 +1321,7 @@
       - ``refused: DuplicateDisk(Host(N)): a disk of host N names the volume of an earlier entry of `disks` ``
       - ``the volume of a disk of host N: expected `vol-` and 1 to 17 lowercase hexadecimal digits``
       - `` `disks` in a file of format 2: raise `format` to 3 once every loop of the zone runs a build that reads format 3 ``
+      - `` `follower` in a file of format N: raise `format` to 4 once every loop of the zone runs a build that reads format 4 ``
       - `the report key of host N: expected 64 lowercase hexadecimal digits`, and the same behind
         `the request key of host N`
       - `an unknown field at line L column C`, `an unknown variant at line L column C`,
@@ -1416,7 +1418,7 @@
         `{escalation_owner}` with the error.
       - Every other reading has no repair in this step: a file that is absent (`No such file or directory`), is
         no regular file (`not a regular file`) or is larger than the service reads
-        (`larger than 4194304 bytes`), a file of another format (`format N, expected 2 or 3`, or a parse error
+        (`larger than 4194304 bytes`), a file of another format (`format N, expected 2 to 4`, or a parse error
         that names a missing `format`), a parse error that names a line and column and no field (a JSON syntax
         error, a value of the wrong type, an unknown variant or an unknown field), `refused: TooMany` and
         `refused: TooManyDisks`, which judge a whole list (more hosts, keys, shards or disks than a directory may

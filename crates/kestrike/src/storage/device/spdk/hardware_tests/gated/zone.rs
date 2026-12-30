@@ -353,6 +353,7 @@ pub(crate) fn directory(
             shard,
             zone: ZONE,
             layout,
+            follower: None,
         }],
         disks: vec![second],
     };

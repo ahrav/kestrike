@@ -393,3 +393,30 @@ fn the_retired_hosts_of_a_change_are_those_it_newly_lists_retired() {
     assert_eq!(numbers(retired(&next, None)), [11, 12, 13]);
     assert!(retired(&prior, Some(&prior)).is_empty());
 }
+
+#[test]
+fn a_follower_that_joins_moves_or_leaves_gets_a_phrase_under_its_leading_shard() {
+    let scratch = Scratch::new("change-follower");
+    let reserving = |name: &str, followers: [Option<u32>; 2]| {
+        keyed(&scratch, name, |directory| {
+            directory["format"] = json!(4);
+            for (at, follower) in followers.into_iter().enumerate() {
+                if let Some(follower) = follower {
+                    directory["shards"][at]["follower"] = json!(follower);
+                }
+            }
+        })
+    };
+    let prior = reserving("prior.json", [None, Some(7)]);
+    let next = reserving("next.json", [Some(8), Some(9)]);
+    let changed = phrases(&next, &prior);
+    assert_eq!(
+        changed[1..3],
+        ["shard 1 follower none -> 8", "shard 2 follower 7 -> 9"]
+    );
+    assert_eq!(phrases(&prior, &next)[1], "shard 1 follower 8 -> none");
+    let listed = listing(&next);
+    assert!(listed.contains(
+        &"shard 1 listed, units 64, slots 3, slot_units 3, entries 64, follower 8".to_owned()
+    ));
+}

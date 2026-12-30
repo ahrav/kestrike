@@ -29,9 +29,11 @@ use serde::Deserialize;
 use crate::file::{self, Access, FileError};
 
 /// The lowest and the highest format that [`read`] takes.
-pub const READS: (u32, u32) = (2, 3);
+pub const READS: (u32, u32) = (2, 4);
 /// The first format that admits `disks`.
 const DISKS: u32 = 3;
+/// The first format that admits a shard's `follower`.
+const FOLLOWERS: u32 = 4;
 pub const LIMIT: u64 = 4 << 20;
 /// `SUCCESSION` describes which listings a loop admits after its last admission (`Directory::repeats`,
 /// `Directory::succeeds`).
@@ -48,6 +50,8 @@ pub enum DirectoryError {
     Format(u32),
     /// The file holds `disks` under this format, which is below [`DISKS`].
     Disks(u32),
+    /// A shard of the file holds `follower` under this format, which is below [`FOLLOWERS`].
+    Followers(u32),
     /// A host or shard number of zero, a malformed instance or volume ID, or a key other than 64 lowercase
     /// hexadecimal digits.
     Value(String),
@@ -62,12 +66,17 @@ impl fmt::Display for DirectoryError {
             Self::File(error) => write!(f, "{error}"),
             Self::Syntax(error) => write!(f, "{error}"),
             Self::Format(format) => {
-                write!(f, "format {format}, expected {} or {}", READS.0, READS.1)
+                write!(f, "format {format}, expected {} to {}", READS.0, READS.1)
             }
             Self::Disks(format) => write!(
                 f,
                 "`disks` in a file of format {format}: raise `format` to {DISKS} once every loop of the zone runs a \
                  build that reads format {DISKS}"
+            ),
+            Self::Followers(format) => write!(
+                f,
+                "`follower` in a file of format {format}: raise `format` to {FOLLOWERS} once every loop of the zone \
+                 runs a build that reads format {FOLLOWERS}"
             ),
             Self::Value(value) => f.write_str(value),
             Self::Refused(refusal) => write!(f, "refused: {refusal:?}: {}", condition(refusal)),
@@ -102,6 +111,10 @@ fn condition(refusal: &DirectoryRefusal) -> String {
         Refusal::Layout(shard, _) => format!(
             "the layout of shard {} has fewer than {MIN_SLOTS} slots, a `slot_units` other than its `entries` \
              require, or `units` below the floor of its slots",
+            shard.get()
+        ),
+        Refusal::Follower(shard) => format!(
+            "shard {} is reserved as the `follower` of a shard, and `shards` also lists it or reserves it again",
             shard.get()
         ),
         Refusal::TooManyDisks => format!("the file lists more than {MAX_SLOTS} disks"),
@@ -225,6 +238,8 @@ where
 struct ShardFile {
     shard: u32,
     layout: Object<LayoutFile>,
+    #[serde(default, deserialize_with = "crate::config::present")]
+    follower: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -405,8 +420,8 @@ impl Rows {
     }
 }
 
-/// `rows` accepts otherwise valid files containing `disks` in readable formats below [`DISKS`]; [`checked`]
-/// rejects them.
+/// `rows` accepts otherwise valid files containing `disks` or `follower` in readable formats below the first that
+/// admits it; [`checked`] rejects them.
 pub(crate) fn rows(bytes: &[u8]) -> Option<Rows> {
     let Values { listing, keys, .. } = values(bytes, false).ok()?;
     Some(Rows {
@@ -443,21 +458,25 @@ pub(crate) fn named(refusal: &DirectoryRefusal) -> Option<Named> {
         | Refusal::UnlistedKey(host) => Some(Named::Host(host)),
         Refusal::DuplicateShard(shard)
         | Refusal::ForeignShard(shard)
-        | Refusal::Layout(shard, _) => Some(Named::Shard(shard)),
+        | Refusal::Layout(shard, _)
+        | Refusal::Follower(shard) => Some(Named::Shard(shard)),
         Refusal::RolesMax => Some(Named::RolesMax),
         Refusal::TooMany | Refusal::TooManyDisks => None,
     }
 }
 
-/// With `disks_by_format` set, `values` returns [`DirectoryError::Disks`] for `disks` below format [`DISKS`].
-fn values(bytes: &[u8], disks_by_format: bool) -> Result<Values, DirectoryError> {
+fn values(bytes: &[u8], by_format: bool) -> Result<Values, DirectoryError> {
     let format = file::format(bytes).map_err(|error| syntax(&error))?;
     if format < READS.0 || READS.1 < format {
         return Err(DirectoryError::Format(format));
     }
     let parsed: DirectoryFile = serde_json::from_slice(bytes).map_err(|error| syntax(&error))?;
-    if disks_by_format && parsed.disks.is_some() && format < DISKS {
+    if by_format && parsed.disks.is_some() && format < DISKS {
         return Err(DirectoryError::Disks(format));
+    }
+    let follows = |entry: &Object<ShardFile>| entry.0.follower.is_some();
+    if by_format && format < FOLLOWERS && parsed.shards.iter().any(follows) {
+        return Err(DirectoryError::Followers(format));
     }
     let zone = Zone(parsed.zone);
     let mut hosts = Vec::with_capacity(parsed.hosts.len());
@@ -484,10 +503,16 @@ fn values(bytes: &[u8], disks_by_format: bool) -> Result<Values, DirectoryError>
     for Object(entry) in parsed.shards {
         let shard =
             Shard::new(entry.shard).ok_or_else(|| DirectoryError::Value("shard 0".to_owned()))?;
+        let zero =
+            || DirectoryError::Value(format!("the follower of shard {}: shard 0", entry.shard));
+        let follower = (entry.follower)
+            .map(|number| Shard::new(number).ok_or_else(zero))
+            .transpose()?;
         shards.push(ShardEntry {
             shard,
             zone,
             layout: entry.layout.0.layout(),
+            follower,
         });
     }
     let mut keys = Vec::with_capacity(parsed.report_keys.len() + parsed.request_keys.len());

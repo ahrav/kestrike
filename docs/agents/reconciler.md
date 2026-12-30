@@ -311,7 +311,7 @@ configuration, and no command ends by that signal.
   `configuration file: format N, expected 2` behind the configuration's
   path, with the words on `replacement` behind it for format 1
   ([Configuration file](#configuration-file)), and
-  `format N, expected 2 or 3` for a directory file, behind
+  `format N, expected 2 to 4` for a directory file, behind
   `failed a check of the directory file: ` for the candidate and at the end
   of the `uncompared` line for the compared file. A file with no `format`
   reads a parse error that names the missing field in the same places. It
@@ -2815,13 +2815,13 @@ an earlier time.
 
 ## Directory file
 
-One JSON object, `"format": 2` or `"format": 3`, private to the service's
+One JSON object, `"format": 2`, `3` or `4`, private to the service's
 user (owner-only permissions), since it holds keys. It lists `version`,
 `zone`, `zone_hold`, `host_roles_max`, `hosts` (`host`, `instance`,
 `zone`, `partition`, `color`, `state` as `active`, `draining` or `retired`), `shards` (`shard`,
-`layout`), `report_keys` and `request_keys` (each `host`, `key` as 64
+`layout` and, in format 4, an optional `follower`), `report_keys` and `request_keys` (each `host`, `key` as 64
 lowercase hexadecimal digits): the report key and the planned-request key of
-every listed host, and no other kind of key. A file of format 3 may also
+every listed host, and no other kind of key. A file of format 3 or 4 may also
 hold `disks` ([the zone's local disks](#the-zones-local-disks)). A file of
 format 1, which holds report keys alone, is refused by its format. Its
 `zone` must be the configuration's. A shard's `layout` (`units`, `slots`,
@@ -3769,7 +3769,7 @@ whether or not it lists a disk. A running loop of that build prints
 and takes no step. A start of it exits 2, and the unit is not started again
 (`RestartPreventExitStatus=2 3 4`). So every loop of the zone runs a build
 that reads format 3 ahead of the first edit that writes it:
-`kestrike-reconciler --version` prints `family=directory reads=2-3` for such
+`kestrike-reconciler --version` prints `family=directory reads=2-3` or `reads=2-4` for such
 a build and `reads=2-2` for an earlier one. A rollback to an earlier build
 takes the other order: first the file goes back to format 2 without `disks`,
 by [the edit rules](../runbooks/failover/README.md#editing-the-directory-file),
@@ -3800,6 +3800,28 @@ edit that lists a disk, a person therefore reads the disk blank on its host
 and binds it there under the volume ID that the entry names. Two more rules
 for that person, on a disk's size and on how long it stays listed, stand with
 [the edit rules](../runbooks/failover/README.md#editing-the-directory-file).
+
+### A split volume's follower
+
+Two owner threads of one process can share one volume. Each serves a range of
+it under a shard number of its own. The first range's shard leads: `shards`
+lists that shard alone, and its `follower` is the number reserved for the
+other. The loop places, takes over, replaces and retires the leading shard,
+and the volume moves whole.
+
+A listing that holds a reserved number as a shard of its own, or reserves it
+twice, is refused as `Follower`, with that number. A split volume takes two of
+its host's roles: the owner's host and the standby's each count it twice
+against `host_roles_max`, and the standby's counts it twice against
+`standbys_per_host_max`. It takes one attachment slot and one census place.
+
+`follower` in a file of format 2 or 3 reads
+`` `follower` in a file of format 3: raise `format` to 4 once every loop of the zone runs a build that reads format 4 ``,
+with the file's own format in place of the first 3. A build that reads formats
+2 and 3 refuses a file of format 4 whole, whether or not it holds a follower,
+as an earlier build does a file of format 3. `kestrike-reconciler --version`
+prints `family=directory reads=2-4` for a build that reads it. A rollback to
+an earlier build first puts back a file of format 3 with no `follower`.
 
 ## Status key file
 

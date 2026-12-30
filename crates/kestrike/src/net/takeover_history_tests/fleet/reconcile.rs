@@ -1615,6 +1615,7 @@ impl Fleet<'_> {
                 shard: self.cells[at].placement.shard,
                 zone,
                 layout: crate::storage::warm_sim::layout(),
+                follower: None,
             })
             .collect();
         let keys = (hosts.iter())

@@ -44,6 +44,21 @@ fn values(layout: Layout) -> String {
     words.join(", ")
 }
 
+fn follower(entry: &ShardEntry) -> String {
+    (entry.follower).map_or_else(|| "none".to_owned(), |shard| shard.get().to_string())
+}
+
+fn sharded(entry: &ShardEntry, word: &str) -> String {
+    let (number, values) = (entry.shard.get(), values(entry.layout));
+    match entry.follower {
+        Some(_) => format!(
+            "shard {number} {word}, {values}, follower {}",
+            follower(entry)
+        ),
+        None => format!("shard {number} {word}, {values}"),
+    }
+}
+
 fn moved(from: Layout, to: Layout) -> String {
     let pairs = fields(from).into_iter().zip(fields(to));
     let words: Vec<String> = pairs
@@ -144,17 +159,21 @@ pub fn phrases(next: &Keyed, prior: &Keyed) -> Vec<String> {
         let at = directory
             .shards()
             .binary_search_by_key(&shard, |entry| entry.shard);
-        at.ok().map(|at| directory.shards()[at].layout)
+        at.ok().map(|at| directory.shards()[at])
     };
     for entry in next.shards() {
         let number = entry.shard.get();
-        match listed(prior, entry.shard) {
-            None => out.push(format!("shard {number} added, {}", values(entry.layout))),
-            Some(layout) if layout != entry.layout => {
-                let words = moved(layout, entry.layout);
-                out.push(format!("shard {number} layout changed, {words}"));
-            }
-            Some(_) => {}
+        let Some(earlier) = listed(prior, entry.shard) else {
+            out.push(sharded(entry, "added"));
+            continue;
+        };
+        if earlier.layout != entry.layout {
+            let words = moved(earlier.layout, entry.layout);
+            out.push(format!("shard {number} layout changed, {words}"));
+        }
+        if earlier.follower != entry.follower {
+            let (from, to) = (follower(&earlier), follower(entry));
+            out.push(format!("shard {number} follower {from} -> {to}"));
         }
     }
     for entry in prior.shards() {
@@ -192,10 +211,7 @@ pub fn listing(first: &Keyed) -> Vec<String> {
     ];
     let hosts = first.hosts().iter();
     out.extend(hosts.map(|entry| placed(entry, keys, "listed")));
-    for entry in first.shards() {
-        let number = entry.shard.get();
-        out.push(format!("shard {number} listed, {}", values(entry.layout)));
-    }
+    out.extend(first.shards().iter().map(|entry| sharded(entry, "listed")));
     out.extend(first.disks().iter().map(|entry| held_by(entry, "listed")));
     out
 }
@@ -294,7 +310,11 @@ pub(crate) fn unkept(next: &Keyed, rows: &Rows, named: Option<Named>) -> Vec<Unk
         let differing = |row: &ShardEntry| -> Vec<&'static str> {
             let pairs = fields(entry.layout).into_iter().zip(fields(row.layout));
             let differing = pairs.filter(|((_, to), (_, from))| to != from);
-            differing.map(|((name, _), _)| name).collect()
+            let follower = (entry.follower != row.follower).then_some("follower");
+            differing
+                .map(|((name, _), _)| name)
+                .chain(follower)
+                .collect()
         };
         let fields = rows.map(differing).min_by_key(Vec::len).unwrap_or_default();
         if !fields.is_empty() {

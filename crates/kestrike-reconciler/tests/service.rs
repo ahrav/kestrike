@@ -1472,7 +1472,7 @@ mod init {
             version::reads(Family::AttachmentEra),
             "family=Report reads=9-14".to_owned(),
             format!("family=configuration reads={0}-{0}", config::FORMAT),
-            "family=directory reads=2-3".to_owned(),
+            "family=directory reads=2-4".to_owned(),
             format!(
                 "family=status.json reads=14-{0} writes={0}-{0}",
                 status::FORMAT

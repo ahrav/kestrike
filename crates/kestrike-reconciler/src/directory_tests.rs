@@ -278,14 +278,14 @@ fn a_list_of_disks_under_format_2_is_refused_with_the_format_to_raise() {
 }
 
 #[test]
-fn a_format_outside_2_and_3_is_refused_ahead_of_the_shape() {
+fn a_format_outside_2_to_4_is_refused_ahead_of_the_shape() {
     let scratch = Scratch::new("format-range");
-    for format in [0, 1, 4] {
+    for format in [0, 1, 5] {
         let text = refused(&scratch, |d| {
             d["format"] = json!(format);
             d["disks"] = json!("none");
         });
-        assert_eq!(text, format!("format {format}, expected 2 or 3"));
+        assert_eq!(text, format!("format {format}, expected 2 to 4"));
     }
 }
 
@@ -371,4 +371,79 @@ fn a_disk_of_another_shape_is_refused_by_its_place_alone() {
             assert!(!text.contains(quoted), "{shown}: {text}");
         }
     }
+}
+
+/// The fixture at `format`, whose shard 1 reserves `follower`.
+fn split(format: u32, follower: Value) -> impl FnOnce(&mut Value) {
+    move |directory| {
+        directory["format"] = json!(format);
+        directory["shards"][0]["follower"] = follower;
+    }
+}
+
+#[test]
+fn a_file_of_format_4_reserves_a_follower_and_reads_as_format_2_where_it_names_none() {
+    let scratch = Scratch::new("follower-read");
+    let earlier = read(&scratch.directory(|_| {})).unwrap();
+    let bare = read(&scratch.directory(|d| d["format"] = json!(4))).unwrap();
+    assert!(bare.repeats(&earlier));
+    let directory = read(&scratch.directory(split(4, json!(7)))).unwrap();
+    let followers = directory.shards().iter().map(|entry| entry.follower);
+    assert_eq!(followers.collect::<Vec<_>>(), [Shard::new(7), None]);
+    assert!(!directory.repeats(&earlier));
+}
+
+#[test]
+fn a_follower_under_an_earlier_format_is_refused_with_the_format_to_raise() {
+    let scratch = Scratch::new("follower-format");
+    for format in [2, 3] {
+        assert_eq!(
+            refused(&scratch, split(format, json!(7))),
+            format!(
+                "`follower` in a file of format {format}: raise `format` to 4 once every loop of the zone runs a \
+                 build that reads format 4"
+            )
+        );
+    }
+}
+
+#[test]
+fn a_file_that_lists_a_follower_as_a_shard_of_its_own_is_refused_by_name() {
+    let scratch = Scratch::new("follower-listed");
+    let taken = |shard: u32| {
+        format!(
+            "refused: Follower(Shard({shard})): shard {shard} is reserved as the `follower` of a shard, and `shards` \
+             also lists it or reserves it again"
+        )
+    };
+    assert_eq!(refused(&scratch, split(4, json!(2))), taken(2));
+    assert_eq!(refused(&scratch, split(4, json!(1))), taken(1));
+    let twice = |directory: &mut Value| {
+        split(4, json!(7))(directory);
+        directory["shards"][1]["follower"] = json!(7);
+    };
+    assert_eq!(refused(&scratch, twice), taken(7));
+    assert_eq!(
+        refused(&scratch, split(4, json!(0))),
+        "the follower of shard 1: shard 0"
+    );
+    let null = refused(&scratch, split(4, Value::Null));
+    assert!(null.starts_with("a value of the wrong type at "), "{null}");
+}
+
+/// A loop of an earlier build reads neither format 4 nor a field that its build does not name, so it takes no
+/// directory that reserves a follower. This build holds the same two refusals against what a later one adds.
+#[test]
+fn a_shard_s_field_or_a_format_of_a_later_build_refuses_the_whole_directory() {
+    let scratch = Scratch::new("follower-later");
+    let unnamed = refused(&scratch, |directory| {
+        directory["format"] = json!(4);
+        directory["shards"][0]["second_follower"] = json!(8);
+    });
+    assert!(unnamed.starts_with("an unknown field at "), "{unnamed}");
+    assert!(!unnamed.contains("second_follower"), "{unnamed}");
+    assert_eq!(
+        refused(&scratch, split(5, json!(7))),
+        "format 5, expected 2 to 4"
+    );
 }

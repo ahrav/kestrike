@@ -30,6 +30,7 @@ pub(crate) fn shard_entry(shard: u32) -> ShardEntry {
         shard: Shard::new(shard).unwrap(),
         zone: Zone(1),
         layout: layout(),
+        follower: None,
     }
 }
 
@@ -864,4 +865,42 @@ fn a_reread_directory_repeats_the_held_one_or_succeeds_it_or_is_refused() {
     assert_eq!(held_at_version(|l| l.shards.truncate(1)), refused);
     let departed = successor(&base, |l| l.hosts.truncate(2)).follows(&held);
     assert_eq!(departed, Err(SuccessionRefusal::Departed(host(3))));
+}
+
+fn leading(shard: u32, follower: u32) -> ShardEntry {
+    ShardEntry {
+        follower: Shard::new(follower),
+        ..shard_entry(shard)
+    }
+}
+
+#[test]
+fn a_follower_s_number_is_refused_as_a_shard_of_its_own_and_as_a_second_follower() {
+    let with = |shards: &[ShardEntry]| {
+        let listing = Listing {
+            shards: shards.to_vec(),
+            ..listing(4, 0)
+        };
+        build(listing).map(|held| held.shards().to_vec())
+    };
+    let taken = |shard: u32| Err(DirectoryRefusal::Follower(Shard::new(shard).unwrap()));
+    let sound = [leading(1, 2), shard_entry(3), leading(4, 5)];
+    assert_eq!(with(&sound), Ok(sound.to_vec()));
+    assert_eq!(with(&[leading(1, 2), shard_entry(2)]), taken(2));
+    assert_eq!(with(&[shard_entry(1), leading(2, 1)]), taken(1));
+    assert_eq!(with(&[leading(1, 1)]), taken(1));
+    assert_eq!(with(&[leading(1, 9), leading(2, 9)]), taken(9));
+    assert_eq!(with(&[leading(1, 2), leading(2, 3)]), taken(2));
+}
+
+#[test]
+fn a_changed_follower_is_no_repeat_of_the_directory() {
+    let mut split = listing(4, 0);
+    split.shards = vec![leading(1, 2)];
+    let held = build(split.clone()).unwrap();
+    assert!(build(split.clone()).unwrap().repeats(&held));
+    for changed in [leading(1, 3), shard_entry(1)] {
+        split.shards = vec![changed];
+        assert!(!build(split.clone()).unwrap().repeats(&held));
+    }
 }

@@ -194,7 +194,7 @@ fn a_candidate_that_fails_a_directory_check_is_refused_by_that_check() {
             "refused: MissingKey(Host(11)): host 11 lacks a report key or a request key",
         ),
         ("/zone", json!(2), "zone 2, the configuration's zone is 1"),
-        ("/format", json!(1), "format 1, expected 2 or 3"),
+        ("/format", json!(1), "format 1, expected 2 to 4"),
     ];
     let failed = |path: &Path, expected: &str| {
         let refused = check(&config, path, None).unwrap_err();
@@ -1262,7 +1262,7 @@ fn a_candidate_that_fails_a_check_is_refused_ahead_of_a_compared_file_that_fails
     let refused = check(&config, &next, None).unwrap_err();
     assert_eq!(
         refused.to_string(),
-        "failed a check of the directory file: format 1, expected 2 or 3"
+        "failed a check of the directory file: format 1, expected 2 to 4"
     );
 }
 
