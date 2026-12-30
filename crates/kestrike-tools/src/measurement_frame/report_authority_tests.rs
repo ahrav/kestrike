@@ -3791,7 +3791,8 @@ fn armed(campaign: &mut Value, candidate: &str, baseline: &str) {
 ///
 /// The control names the second commit under its parent: its reasons are the six standing
 /// sentences of the campaign's controls, which the case writes out, so no reason names a commit
-/// id; the gate's result is not demoted and the ticket reads the regression. That rejects a check
+/// id; the gate's result holds no demotion for an unestablished registration or id, and the
+/// ticket reads the regression. That rejects a check
 /// that refuses a commit's own id, at the revision or at the baseline, and a report that rewords
 /// a standing reason.
 ///

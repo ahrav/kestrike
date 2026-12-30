@@ -139,10 +139,9 @@ impl Sources {
 /// `<revision>^{commit}`, with `--end-of-options` so Git treats a leading `-` as part of the name,
 /// or, for a `revision` that holds a colon, for the name and then for the commit of the id Git
 /// printed, as `resolved` states; it then lists the entry of `path` in the tree of the commit
-/// that lookup printed, with
-/// `ls-tree -z --full-tree <commit> -- :(literal)<path>`. A `path` of which a component is empty,
-/// `.` or `..` is a fault ahead of the listing: Git folds such a spelling and lists the entry
-/// under its own. An empty listing at exit 0 is the absent
+/// that lookup printed, with `ls-tree -z --full-tree <commit> -- :(literal)<path>`. A `path` of
+/// which a component is empty, `.` or `..` is a fault ahead of the listing: Git folds such a
+/// spelling and lists the entry under its own. An empty listing at exit 0 is the absent
 /// path. A listing that ends in any other way, or beside which Git reports an error, is a fault:
 /// Git lists nothing, at exit 1, below a tree it cannot read, so a failed listing shows nothing
 /// about the path. The frame so reads Git's answer and not its failure, and it reads the path of
@@ -160,8 +159,8 @@ impl Sources {
 /// Refusals name `revision` as the caller gave it, and so does each fault that carries an end or
 /// a reply of Git; the fault of a Git that does not start, of an environment Git cannot be given
 /// and of a ceiling that cannot be formed names what failed and no revision. A fault quotes at
-/// most [`QUOTED`] bytes of a reply or
-/// of Git's standard error, and behind a cut the count of the bytes it leaves out.
+/// most [`QUOTED`] bytes of a reply or of Git's standard error, and behind a cut the count of
+/// the bytes it leaves out.
 ///
 /// The names `git_show` is held to are a commit's id, a branch, `HEAD`, a tag's name or id
 /// where the tag ends at a commit, to which Git peels it, and each other name that Git resolves
@@ -176,28 +175,25 @@ impl Sources {
 /// Refusals: `revision '<revision>' names no commit of this repository` for an empty `revision`,
 /// ahead of any start of Git, for one whose lookup Git answers with exit 1 and no reported error
 /// but the line of an object of another kind, at either start of a name that holds a colon, and
-/// for one whose
-/// lookup prints anything but one full object id; and, for the blob, `<path> at <revision> is no
-/// readable blob` for an entry of another kind than a blob, as a tree and a submodule's commit
-/// are, for a `cat-file -t` that exits 1 or prints another kind, and for a `cat-file -s` that
-/// exits 1; a blob past the limit of `sources`; and `<path> at <revision> cannot be read` for a
-/// `cat-file blob` that exits 1.
+/// for one whose lookup prints anything but one full object id; and, for the blob, `<path> at
+/// <revision> is no readable blob` for an entry of another kind than a blob, as a tree and a
+/// submodule's commit are, for a `cat-file -t` that exits 1 or prints another kind, and for a
+/// `cat-file -s` that exits 1; a blob past the limit of `sources`; and `<path> at <revision>
+/// cannot be read` for a `cat-file blob` that exits 1.
 ///
 /// Faults: a lookup that ends in any other way than exit 0 or exit 1, a listing that ends in any
 /// other way than exit 0, and a `cat-file` start that ends in any other way than exit 0 or exit
 /// 1, a signal among them, and each of the three beside whose exit 0 or exit 1 Git reports an
-/// error, each with the command, `<revision>:<path>` or the lookup, Git's status
-/// and its standard error; a Git that does not start, or whose output cannot be waited for; an
-/// environment of `sources` that holds a name Git cannot be given; a root above which Git's
-/// search cannot be ended, as `unredirected` states; a `revision` that cannot be encoded as an
-/// argument and,
+/// error, each with the command, `<revision>:<path>` or the lookup, Git's status and its standard
+/// error; a Git that does not start, or whose output cannot be waited for; an environment of
+/// `sources` that holds a name Git cannot be given; a root above which Git's search cannot be
+/// ended, as `unredirected` states; a `revision` that cannot be encoded as an argument and,
 /// behind the first lookup, a `path` that cannot, or of which a component is empty, `.` or `..`;
 /// a name with a colon for which Git prints, at its second start, a full object id of another
 /// width than at its first; a listing that is not one record of a mode and a kind that Git prints
 /// as a pair, a full object id of the first id's width and `path`, ended by a NUL; a size that is
-/// no decimal number or is
-/// negative; and a blob whose bytes differ in count from the size Git gave, or are the bytes of
-/// another blob than the entry names.
+/// no decimal number or is negative; and a blob whose bytes differ in count from the size Git
+/// gave, or are the bytes of another blob than the entry names.
 pub fn git_show(
     sources: &Sources,
     revision: &Text,
@@ -213,7 +209,8 @@ pub fn git_show(
 /// exits 0 and prints `id`, byte for byte once the white space at both ends of the print is
 /// dropped. It makes that one lookup, with `--end-of-options` ahead of the name, in the repository
 /// whose top is the root of `sources`; an `id` that holds a colon, which no object id does,
-/// takes the two lookups of `resolved` and is refused, since no id Git prints for it equals it.
+/// takes the lookups of `resolved`, one where the first refuses or fails and two where it prints
+/// a full object id, and never passes, since no id Git prints for it equals it.
 ///
 /// Git peels the id of an annotated tag that ends at a commit, also through a tag of a tag, to
 /// that commit, and resolves a unique abbreviation and a branch to a commit: each prints another
@@ -253,9 +250,11 @@ pub fn own_commit(sources: &Sources, id: &Text) -> Result<(), Refusal> {
 /// than with exit 0; three times for an entry that `cat-file -t` does not read as a blob, by its
 /// exit or by its print; twice for a path the commit lacks, for an entry of another kind than a
 /// blob, for a listing off its form and for a listing that fails; once for a `path` of which a
-/// component is empty, `.` or `..`, and for a nonempty `revision`
-/// that [`own_commit`] refuses or whose lookup fails; and not at all for an empty one. A start
-/// beside which Git reports an error is the read's last.
+/// component is empty, `.` or `..`, and for a nonempty `revision` with no colon that
+/// [`own_commit`] refuses or whose lookup fails; once or twice for a `revision` that holds a
+/// colon, which ends at its first lookup or reaches the second behind a full object id and cannot
+/// equal the id Git prints; and not at all for an empty one and for a root above which Git's
+/// search cannot be ended. A start beside which Git reports an error is the read's last.
 ///
 /// # Errors
 ///
@@ -613,8 +612,8 @@ pub fn prior_log(sources: &Sources, base: &Text) -> Result<Option<Value>, Refusa
 /// run by [`command_within`] under the limit of `sources`, in the caller's working directory and in
 /// the environment of [`unredirected`], so it lists the index of the repository whose top is the
 /// root, a trace that the caller set writes nothing beside the listing, and Git writes the words
-/// `error:` and `fatal:` in English. The flag and [`STORED`]
-/// make Git read each object as the repository stores it, as the reads of a blob do. Until
+/// `error:` and `fatal:` in English. The flag and [`STORED`] make Git read each object as the
+/// repository stores it, as the reads of a blob do. Until
 /// the call returns, the caller keeps the conditions of [`output_within`](super::child): the call is
 /// the child's only waiter, and SIGCHLD stays at its default disposition or at a handler, with
 /// `SA_NOCLDWAIT` clear in both cases.
@@ -753,8 +752,8 @@ pub(super) fn lossy(bytes: &[u8]) -> Text {
 /// that stream takes. The ceiling ends Git's search for a repository at the root, so a root with
 /// no Git directory of its own, below another repository's checkout, reads no commit and no
 /// index of that repository: each Git child there ends as Git ends outside a repository. The
-/// listing of a path's entry starts in this environment without the
-/// variables of [`git::PATHSPEC_MODES`].
+/// listing of a path's entry starts in this environment without the variables of
+/// [`git::PATHSPEC_MODES`].
 ///
 /// # Errors
 ///

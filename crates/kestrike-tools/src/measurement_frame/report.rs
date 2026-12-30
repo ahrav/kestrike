@@ -600,9 +600,11 @@ fn report_with(
                 return Err(refused(UNHELD));
             };
             // `retained` rests on the bytes the campaign pins. The registration hashed its own
-            // read of this record and kept none of its bytes, so this read is hashed as well.
+            // read of this record and kept none of its bytes, so this read is hashed as well,
+            // against the pin the campaign names as its policy's.
+            let policy_sha256 = word(index(get("policy"), "policy", "sha256")?, "pin's sha256")?;
             let found = hexdigest(&data);
-            if *digests[2] != found.as_str() {
+            if *policy_sha256 != found.as_str() {
                 return Err(Refusal::refused(text!(
                     "commit ",
                     commit,
@@ -611,7 +613,7 @@ fn report_with(
                     " at the report's second read of its record: its SHA-256 is ",
                     found,
                     ", not the campaign's ",
-                    digests[2]
+                    policy_sha256
                 )));
             }
             let policy_record = parse(&data, &Text::from("the campaign's policy record"))?;
