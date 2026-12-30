@@ -61,7 +61,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   final status. A refused run longer than that grace
   ends the latch, and so do reruns that together outlast it where the agent takes no final status of the first
   of them, because the cell replaced that status untaken or its hand-over was abandoned. The page fires again
-  only where an accepted report of the host seals without the entry ahead of one that carries it: between the latch's
+  only where an accepted report of the host holds no match for that shard and volume ahead of one that does: between the latch's
   end and the next final refusal the agent takes, or, while the latch stands, in a report that leaves it out. Where no
   report seals in that gap, which a report period
   longer than the gap allows, and none leaves the entry out, every report carries it and the page fires once, so a missing repeat page
@@ -812,8 +812,9 @@ the driver, and no host report carries it. A serving owner's entry shows the req
   reservation, while the record-named owner holds short of `serving`, while that owner is withdrawn with a
   retirement request, and above `N_reg` under every tenure.
 - **Target proof:** first the issuer, which `EndedPreempt` leaves to its caller: a shard record read right before
-  the removal names the issuing host owner, and that owner passes [the serving check](README.md#the-serving-check) behind that read, at the record's tenure `(g, 2E)`, so the
-  issuer is the serving owner past its fencing boundary. Then a Report read right before the removal, and a volume
+  the removal names the issuing host owner, and that owner passes [the serving check](README.md#the-serving-check) behind that read, at the record's tenure `(g, 2E)`. The check names the tenure that reported service. What qualifies
+  that owner to issue the removal is its own poll whose verdict continues, past its fencing boundary, and no report and
+  no listing of registrants stands in for it. Then a Report read right before the removal, and a volume
   record read after that Report, show what `EndedPreempt::resolve` requires (`storage/device/reservation.rs`):
   the Report counts at most `N_reg` registrants; the record-named owner's pair is the
   sole holder of the type-2 reservation, with one record of its own; the key step F1 named is another key than the
@@ -950,9 +951,9 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
 - **Effect:** READ-ONLY
 - **Precondition:** step V1.
 - **Target proof:** the owner entry of the active volume.
-- **Action:** read `entries.serving`, `entries.read_defects`, `entries.flip`, `entries.recovery`, `entries.ended`
-  and `entries.metadata`.
-- **Expected invariant:** the owner serves or holds; it does not retire the volume on impairment evidence alone.
+- **Action:** take [the serving check](README.md#the-serving-check) of the owner, and read `entries.read_defects`,
+  `entries.flip`, `entries.recovery`, `entries.ended` and `entries.metadata` of the same entries.
+- **Expected invariant:** the owner passes the check, or its entry reads a hold; it does not retire the volume on impairment evidence alone.
 - **Timeout:** none.
 - **Deviation:** the entry reads a retirement request, in one of three forms: open
   [RB-retirement](RB-retirement.md) for the first two, and

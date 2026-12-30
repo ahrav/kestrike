@@ -773,8 +773,8 @@ later record that closed either. With no such record, or where one of the reads 
     a run that refused on a `bump` with `unknown`, and a report that cannot be read are no proof either. At `E > 0`
     the flip by itself stops no owner that serves: it serves on until its poll reads the flipped record. With none of
     the four, take neither exit on the retained refusal: retain the volume and escalate to `{escalation_owner}` with
-    the request, the shard record and the reports read. Where an entry reads `serving` at the record's `(g, 2E)`, an
-    owner lives, and the volume stays in service. A volume that this step finds lost by its rule on the loss takes its
+    the request, the shard record and the reports read. Where an entry reads `serving` at the record's `(g, 2E)`, that
+    one claim holds the retirement back, and the volume stays in service. It does not prove that the owner lives. A volume that this step finds lost by its rule on the loss takes its
     exit by that rule, which asks for no proof on the owner.
     A `confirm` with store class `regression`, `namespace` or `withdrawn` ends its park by itself, plain or
     wrapped in `retention`: the host's store client withdrew, so the park's first role read is refused there
@@ -957,8 +957,8 @@ later record that closed either. With no such record, or where one of the reads 
   poll whose verdict continues (`EndedPreempt`), and
   [RB-hold-device step F2](RB-hold-device.md#step-f2-remove-the-registration-and-let-the-restart-run-again)
   opens its target proof with that issuer: a shard record that names the host owner, and that
-  owner passing [the serving check](README.md#the-serving-check), at the record's tenure `(g, 2E)`. A registration under an ended key waits for
-  that state and for no other: the code names no other issuer. That issuer removes no other registrant: it
+  owner passing [the serving check](README.md#the-serving-check), at the record's tenure `(g, 2E)`. The check names that tenure, and the owner's own poll decides. A registration under an ended key waits for
+  that poll and for nothing else: the code names no other issuer. That issuer removes no other registrant: it
   refuses a key under which a registrant holds, and a key whose registrant the volume record neither records nor
   classes `Registration::Ended` (`EndedPreempt`). So a holder the volume record does not list, and a foreign
   registrant while the record classes it so, wait on nothing, and the escalation decides (step 3's Action). The

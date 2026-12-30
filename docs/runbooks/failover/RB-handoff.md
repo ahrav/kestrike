@@ -1387,8 +1387,8 @@
   shard's action, which needs every condition of step 4, before the next handoff from the host: the gate refuses that handoff `busy` until the release, and `spacing` until `{wave_spacing_us}` has passed since the earlier handoff's admission and, where a gate opened anew first rebuilt behind that admission, since that rebuild.
   While the host drains, do not stop, start or reboot its instance: each shard it still owns is handed off from the
   registration it holds, as step 3 states, so the instance keeps running until no shard record names the host owner
-  and each shard handed off from it reads as step 3's rule asks: its record names another host owner that reads
-  `completed` and `serving` at the record's tenure. The start of an instance that is stopped already goes by
+  and each shard handed off from it reads as step 3's rule asks: its record names another host owner whose entry
+  reads `completed` and which passes [the serving check](README.md#the-serving-check). The start of an instance that is stopped already goes by
   step 4's Deviation.
 - **Expected invariant:** a draining host keeps the roles it holds, and a survey that reads it `draining` starts no
   standby enrollment on it: `Zone::choose` in `failover/zone_loop/plan.rs` takes an `active` host, or a `draining`

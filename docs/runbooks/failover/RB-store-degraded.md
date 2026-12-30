@@ -385,7 +385,7 @@
   - `shard-unserved` opened this step, `complete.store` reads true and the provider's check of this step
     passes: the owner's host alone cannot read the store, since an owner withholds only beside a peer of its
     zone that read it inside the last 10 s. Escalate to `{escalation_owner}` with the shard, the owner's host
-    and its `entries.store` counters over several reports. The shard is served again once the owner that
+    and its `entries.store` counters over several reports. Take the shard as served again once the owner that
     the shard record names passes [the serving check](README.md#the-serving-check).
   - `store-refused-rate` or `store-unavailable-rate` opened this step for one owner, `complete.store` reads true
     and the provider's check of this step passes: the store answers the reconciler, and the cause is that
@@ -1193,11 +1193,10 @@ store, so it is no ground for the steps of [a store restore](#store-restore).
   committed, so the record decides which tenure stands. `kestrike-record 'shard#<shard>'` prints that tenure in
   its `generation:`, `owner:` and `attempts:` lines; record the item's `ver` and its decode. Where the record
   cannot be read or decoded, record the lines its read printed, the `ver:` and `val:` lines among them where the
-  decoder refuses the value, read from the fresh reports'
-  entries of the shard which tenure last reported service (`entries.serving`, `entries.phase` neither `held` nor
-  `parked`, and `entries.tenure`), and mark the record's tenure as not read. With no record
-  [the serving check](README.md#the-serving-check) cannot be made, so these entries do not show that the tenure
-  still serves.
+  decoder refuses the value, record from the fresh reports'
+  entries of the shard each tenure with its `entries.serving`, `entries.phase`, `entries.withheld` and
+  `entries.refusal`, and mark the record's tenure as not read. With no record
+  [the serving check](README.md#the-serving-check) cannot be made, and these entries name no current owner.
 - **Expected invariant:** `entries.watermark` reads `log`, the first cause that withdrew the client, on the
   reports of the incarnation that raised the mark, and that client issues no store request. `log` sets no
   `entries.withdrawal`: the duties withdraw the tenure for a regression alone (`client_withdrawn` in

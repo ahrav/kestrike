@@ -160,8 +160,8 @@
   After the deciding report read, on the first pair as on a retry, refresh each shard separately: reread the
   shard record and the record of the active volume it names, both strongly consistent, and reread the row as below.
   Match the writer host, shard, active volume and `(g, 2E)` against the reread shard record. If the writer is
-  not the owner now named, regroup under that owner: use its qualified report for this round followed by the
-  refresh. Without such a report a required check stays pending within the same per-shard bound.
+  not the owner now named, regroup under that owner: take a new pair of its reports behind this read of the record, and then the
+  refresh. A pair read ahead of it says nothing of that owner's tenure. Without such a pair a required check stays pending within the same per-shard bound.
   Before judging service or nonservice, identify the deciding report by writer host, boot and sequence. For its
   host verdict on a nonretired host with usable instance evidence and a stamped advance, the loop compares time
   since the last such stamp at intake with its fresh window (`report_period_us` times `fresh_periods`).
@@ -192,7 +192,8 @@
   leaves the serving check undecided.
   An entry below the record's tenure is of an earlier tenure: read a later report, and where the entry of
   the then-named owner and active volume stays below, that report holds no entry at that volume and tenure. Where the
-  report holds no entry at the record's volume and tenure, or that entry reads another state or `entries.phase` `held` or
+  report holds no entry at the record's volume and tenure, whether the owner serves stays pending, as [an entry that a
+  report leaves out](README.md#an-entry-that-a-report-leaves-out) is unknown. Where that entry reads another state or `entries.phase` `held` or
   `parked`, read the owner as not serving. Where that entry reads `serving` with `entries.withheld` true, or with a label in
   `entries.refusal`, it has not passed the check: whether the owner serves stays pending until a later report
   reads `entries.withheld` false and `entries.refusal` null. With each later report read the shard record
@@ -210,8 +211,9 @@
   Take the entry at the owner, active volume and tenure that the record names then,
   by the rule above for an entry above or below that tenure, and judge all four fields of the check on that
   entry. The wait ends as a pass only on an entry that passes the whole check. An entry that then reads
-  another state or either phase, or a report that then holds no entry at that volume and tenure, reads the owner as not
-  serving, as above, and the Deviation applies by the need taken again. The later reads have a bound: for each
+  another state or either phase reads the owner as not
+  serving, as above, and the Deviation applies by the need taken again. A report that then holds no entry at that volume
+  and tenure leaves the check pending. The later reads have a bound: for each
   pending shard, one further pair of reads of its owner's report
   in this pass. A shard still pending behind them, on a withhold, on a label or on a report that does not
   advance, closes this pass as pending. A pending close is no pass and opens no RB-blocker: the kept-cap

@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` executes. |
-| Verification | The shard row reads `unserved_us` null on two documents in a row that are of the same run as the document that showed the count and carry its `directory_version`, whatever its class; or, where the run or the version changed or no document showed the count, a fresh report of the record's owner serves at the record's active volume and tenure (step 4); or the runbook step 2 named holds the shard; or the escalation is acknowledged. |
+| Verification | The shard row reads `unserved_us` null on two documents in a row that are of the same run as the document that showed the count and carry its `directory_version`, whatever its class; or, where the run or the version changed or no document showed the count, the record's owner passes [the serving check](README.md#the-serving-check) (step 4); or the runbook step 2 named holds the shard; or the escalation is acknowledged. |
 | Escalation | `{escalation_owner}` |
 | Entry points | `shard-unserved` (page). |
 | Evidence | The shard rows, the records read and the runbook opened, in `{evidence_store}`. |

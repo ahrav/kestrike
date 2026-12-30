@@ -711,7 +711,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   consistent, as step 2 reads it ([reading a store record](README.md#reading-a-store-record); the same decode,
   `kestrike-record 'shard#<shard>'`): its owner, active volume, generation, attempt counter and named checkpoint, in its
   `owner:`, `active:`, `generation:`, `attempts:` and `checkpoint:` lines. For hosts started together
-  as a cycle, this read names the owner of each of their shards. Read the item `replacement#<shard>` of each
+  as a cycle, this read names the owner of each of their shards. Where it names another owner, active volume or tenure
+  than the entries were read for, take a new pair of that owner's reports behind it and read the record once more, inside
+  the same deadline. Read the item `replacement#<shard>` of each
   shard of the batch the same way. No item shows, with no decode, that the shard has no receipt; the generation
   of an item's request is the `generation:` line of `kestrike-record 'replacement#<shard>'`. Read the zone's origin
   request rate `{origin_rate_source}`. Save that rate with the edges of the bucket that it counts, its coverage of that
