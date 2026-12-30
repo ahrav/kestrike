@@ -16,14 +16,19 @@
 //!     KESTRIKE_EXERCISE_KEYS=N KESTRIKE_EXERCISE_BYTES=N KESTRIKE_EXERCISE_GENERATION=N \
 //!     [KESTRIKE_EXERCISE_FIRST_KEY=N] [KESTRIKE_EXERCISE_PASSES=N] [KESTRIKE_CLIENT=N] \
 //!     <test executable> --ignored --exact net::host_pair_tests::exercise::fill --nocapture
-//! env KESTRIKE_MAPPINGS=FILE KESTRIKE_PEER=OWNER-ADDRESS KESTRIKE_PRINCIPAL_KEYS=FILE \
+//! env KESTRIKE_MAPPINGS=FILE KESTRIKE_PEER=OWNER-ADDRESS[,OWNER-ADDRESS] KESTRIKE_PRINCIPAL_KEYS=FILE \
 //!     KESTRIKE_EXERCISE_KEYS=N KESTRIKE_EXERCISE_BYTES=N KESTRIKE_EXERCISE_GENERATION=N \
 //!     KESTRIKE_OPEN_LINE=FILE [KESTRIKE_CLIENT=N] \
+//!     [KESTRIKE_FORMER_OPEN_LINE=FILE KESTRIKE_FORMER_REGISTRANT=FILE KESTRIKE_REGISTRANT=FILE \
+//!      [KESTRIKE_FORMER_RECORD=FILE]] \
 //!     <test executable> --ignored --exact net::host_pair_tests::exercise::check --nocapture
 //! ```
 //!
 //! - `KESTRIKE_MAPPINGS`, `KESTRIKE_PEER` and `KESTRIKE_CLIENT` are read as the module's other client
-//!   cases read them.
+//!   cases read them. For `check`, `KESTRIKE_PEER` names one owner or the two owner hosts of a pair, with
+//!   a comma between them. Given two, the case takes its port into a burst toward each owner in the order
+//!   named and reads through the first whose session opens, the owner that serves; it holds the carried
+//!   open line to that session's tenure, as it does for one owner.
 //! - `KESTRIKE_PRINCIPAL_KEYS` is the owner's principal key file as the owner's `init` wrote it, carried
 //!   to the client: an absolute path in a directory that only root or the caller can write, a regular
 //!   file of mode 0600 or narrower. It holds one line a client in peer order.
@@ -42,6 +47,15 @@
 //!   the number of the pass, wrapping at 64 bits.
 //! - `KESTRIKE_OPEN_LINE` is the carried copy of the serving owner's open file, `open` of its state
 //!   directory: the newest open line and its line feed.
+//! - `KESTRIKE_FORMER_OPEN_LINE`, where set, makes the check a takeover's: it is the carried copy of the
+//!   former owner's open file, whose line is that owner's last open. With it the case requires
+//!   `KESTRIKE_FORMER_REGISTRANT` and `KESTRIKE_REGISTRANT`, the carried copies of the registrant files
+//!   of the former owner and of the owner that serves, `registrant` of each state directory: the line an
+//!   owner printed at its last accepted open, which names the pair of its local record by a digest.
+//! - `KESTRIKE_FORMER_RECORD` is read for a takeover's check alone, and only where set: the former
+//!   owner's supervisor record, `supervisor` of its state directory, as it was carried to the client. A
+//!   run that ended the former owner's processes ahead of the takeover gives none, and the check then
+//!   holds nothing of that owner's end.
 //!
 //! `fill` ends in one of three ways, each behind the close of its session and the stop of its port, with
 //! one closing line that says in words whether the port's DMA stop was proven; an end without that proof
@@ -102,6 +116,27 @@
 //!   name, and this figure is none.
 //! - `format_version` and `refill_s`: `null`. The case reads neither: the line and the session carry no
 //!   format version, and the case refills nothing.
+//!
+//! A takeover's check holds the rules above and five more, each over a carried file, ahead of its first
+//! read and in this order: `check:former-open-line` (the former owner's file does not read as an accepted
+//! open), `check:takeover-fresh` (the serving owner's line reads `opened fresh`), `check:takeover-tenure`
+//! (the line's tenure is not above the former owner's, by the generation and then by the activated
+//! epoch), `check:one-pair` (the two registrant files do not read as two registrant lines whose `local=`
+//! digests differ) and, where the former owner's record is given, `check:former-owner`: the record's
+//! reader (`bind::supervise::read`) shows no end, a newest end whose exit label is neither `deposed` nor
+//! `rerun`, or a start behind that end that reached `Serving`. So behind a takeover `ok` is true where
+//! the line reads `opened warm` or `opened cold` at a tenure above the former owner's last and every key
+//! read with exact bytes or as a miss. A file that does not read fails its rule: no value that the case
+//! did not read makes `ok` true. The files are carried copies, held to their text alone: the case reads
+//! no state directory, no device and no record of the store, so the two digests are what the two owners
+//! printed and no reading of the device's registrants.
+//!
+//! Where the former owner's record is given, the case writes one line more behind the `RESULT` line, in
+//! the same write: `WITHDRAWAL <label>`, the withdrawal label that reader returns for the former owner, in
+//! the report's spelling, or `none`. The label decides nothing of `ok`: a former owner that stood down on
+//! a Report or on a later shard record passes by the three clauses of `check:former-owner`. `Conflict`
+//! and `PreemptAborted` are the labels of a former owner whose command the device refused or aborted.
+//! The `RESULT` object keeps its six members.
 //!
 //! The line is for the exercise's own reader, which takes the object behind the tag as JSON. It is no
 //! input of the cell's gated check: that reader (`resulted` of the gated hardware cases) refuses an
@@ -197,7 +232,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::exact_child;
-use crate::host::incarnation::OPEN;
+use crate::host::incarnation::{OPEN, REGISTRANT};
 use crate::host::keys::{EPOCH, PrincipalKeys};
 use crate::host::plan::CAPTURE_CEILING_NS;
 use crate::storage::CacheVersion;
@@ -567,6 +602,95 @@ impl OpenLine {
     }
 }
 
+/// What a takeover's `check` is given of the former owner, each file as it was carried to the client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Former {
+    /// The former owner's open line, `None` where its carried open file does not read as one.
+    line: Option<OpenLine>,
+    /// The carried registrant files of the former owner and of the owner that serves, each as its bytes,
+    /// `None` for a file that did not read.
+    registrants: [Option<Vec<u8>>; 2],
+    /// The former owner's carried supervisor record, empty for a file that did not read, and `None` where
+    /// no input names one.
+    record: Option<Vec<u8>>,
+}
+
+impl Former {
+    /// The former owner's files as the environment names them: `None` where `KESTRIKE_FORMER_OPEN_LINE` is
+    /// unset, which is a check of no takeover.
+    fn stated() -> Option<Self> {
+        let file = |name: &str| std::env::var_os(name).map(|path| std::fs::read(path).ok());
+        let line = file("KESTRIKE_FORMER_OPEN_LINE")?;
+        let registrant =
+            |name| file(name).unwrap_or_else(|| panic!("set {name}; see the module docs"));
+        Some(Self {
+            line: line.as_deref().and_then(OpenLine::of),
+            registrants: [
+                registrant("KESTRIKE_FORMER_REGISTRANT"),
+                registrant("KESTRIKE_REGISTRANT"),
+            ],
+            record: file("KESTRIKE_FORMER_RECORD").map(Option::unwrap_or_default),
+        })
+    }
+
+    /// The fact of the first rule of a takeover's check that fails for the serving owner's open `opened`
+    /// at `tenure`, in the order the module's text gives the rules; `None` where each holds.
+    fn fact(&self, opened: Opened, tenure: (u64, u32)) -> Option<&'static str> {
+        use crate::bind::supervise::EndLabel;
+        use crate::failover::report::Ended as Exit;
+        let Some(OpenLine::Accepted(_, former)) = self.line else {
+            return Some("former-open-line");
+        };
+        if opened == Opened::Fresh {
+            return Some("takeover-fresh");
+        }
+        if tenure <= former {
+            return Some("takeover-tenure");
+        }
+        fn pair(file: &Option<Vec<u8>>) -> Option<&str> {
+            local_pair(file.as_deref()?)
+        }
+        match self.registrants.each_ref().map(pair) {
+            [Some(former), Some(serving)] if former != serving => {}
+            _ => return Some("one-pair"),
+        }
+        let reading = crate::bind::supervise::read(self.record.as_deref()?);
+        let label = reading.end.map(|end| end.label);
+        let stood_down = matches!(
+            label,
+            Some(EndLabel::Known(Some(Exit::Deposed | Exit::Rerun)))
+        );
+        (!stood_down || reading.served).then_some("former-owner")
+    }
+
+    /// The line `check` prints behind its result where it was given the former owner's record: the
+    /// withdrawal label that the record's reader returns for that owner, or `none`. `None` where no input
+    /// names a record.
+    fn withdrawal(&self) -> Option<String> {
+        let reading = crate::bind::supervise::read(self.record.as_deref()?);
+        let label = reading.withdrawal;
+        Some(label.map_or_else(|| "none".to_owned(), |label| format!("{label:?}")))
+    }
+}
+
+/// The digest of the local record's pair in `file`, the whole of a carried registrant file: the `local=`
+/// word of one registrant line of the owner's form and its line feed, 64 lowercase hexadecimal digits.
+/// `None` for every other text.
+fn local_pair(file: &[u8]) -> Option<&str> {
+    let line = std::str::from_utf8(file).ok()?.strip_suffix('\n')?;
+    let mut words = line.strip_prefix(REGISTRANT)?.split(' ');
+    words.next()?.strip_prefix("volume=")?;
+    words.next()?.strip_prefix("incarnation=")?;
+    let digest = words.next()?.strip_prefix("local=")?;
+    words.next()?.strip_prefix("own=")?;
+    let holder = words.next()?.strip_prefix("holder=")?;
+    if words.next().is_some() || holder.contains('\n') {
+        return None;
+    }
+    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    (digest.len() == 64 && digest.bytes().all(hex)).then_some(digest)
+}
+
 /// What `check` found: the members of its result that it read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Checked {
@@ -608,12 +732,13 @@ fn accepted(line: Option<&OpenLine>) -> Result<(Opened, (u64, u32)), Checked> {
 }
 
 /// The result for the accepted open `opened` at the line's `tenure`, against the `(g, a)` of the active
-/// session, `None` where none is active, and the read of each of `keys` in order: `read` gives a key's
-/// read and the microseconds since the case's start at its end, and is asked for no key behind the first
-/// that fails a rule.
+/// session, `None` where none is active, the former owner's files where the check is a takeover's, and the
+/// read of each of `keys` in order: `read` gives a key's read and the microseconds since the case's start
+/// at its end, and is asked for no key behind the first that fails a rule.
 fn judged(
     (opened, tenure): (Opened, (u64, u32)),
     session: Option<(u64, u32)>,
+    former: Option<&Former>,
     keys: impl Iterator<Item = u8>,
     mut read: impl FnMut(u8) -> (Read, u64),
 ) -> Checked {
@@ -624,7 +749,7 @@ fn judged(
         (Some(session), ..) if session != tenure => Some("open-line"),
         (_, Opened::Fresh, false) => Some("fresh-later-tenure"),
         (_, Opened::Warm | Opened::Cold, true) => Some("first-tenure-not-fresh"),
-        _ => None,
+        _ => former.and_then(|former| former.fact(opened, tenure)),
     };
     if let Some(fact) = fact {
         return Checked::failed(open, fact, None);
@@ -657,6 +782,7 @@ fn judged(
 /// [`judged`] over `client`'s session and its reads of `load`'s keys.
 fn checked<'m, D: Datagrams<'m>>(
     accepted: (Opened, (u64, u32)),
+    former: Option<&Former>,
     client: &mut Client<'m, D>,
     pump: &mut impl Pump<'m, D>,
     load: &Load,
@@ -666,7 +792,7 @@ fn checked<'m, D: Datagrams<'m>>(
         let tenure = active.tenure;
         (tenure.generation.get(), tenure.epoch.get())
     });
-    judged(accepted, session, load.numbers(), |n| {
+    judged(accepted, session, former, load.numbers(), |n| {
         let read = read(client, pump, load, n, wait_us);
         (read, pump.now_us())
     })
@@ -687,9 +813,19 @@ fn result(checked: &Checked) -> Value {
 }
 
 /// Writes the `RESULT` line of `checked` to `out` in one call and flushes it. A line feed stands ahead of
-/// the tag, so the tag opens a line behind the words the test harness left on the stream.
-fn printed(out: &mut impl std::io::Write, checked: &Checked) -> std::io::Result<()> {
-    out.write_all(format!("\nRESULT {}\n", result(checked)).as_bytes())?;
+/// the tag, so the tag opens a line behind the words the test harness left on the stream. Where the check
+/// was given the former owner's record, the same call writes the `WITHDRAWAL` line behind the result's,
+/// with `withdrawal` as its one word.
+fn printed(
+    out: &mut impl std::io::Write,
+    checked: &Checked,
+    withdrawal: Option<&str>,
+) -> std::io::Result<()> {
+    let mut lines = format!("\nRESULT {}\n", result(checked));
+    if let Some(label) = withdrawal {
+        lines.push_str(&format!("\nWITHDRAWAL {label}\n"));
+    }
+    out.write_all(lines.as_bytes())?;
     out.flush()
 }
 
@@ -820,9 +956,15 @@ fn check() {
     let load = read_load(&word).unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
     let (mappings, lock) = mappings();
     eprintln!("check: {load:?}");
-    let owner = [(peer(), OWNER_PORT)];
-    served_alone(&mappings, lock, (CLIENT_PORT, &owner), move |dataplane| {
-        check_the_keys(dataplane, &load, started)
+    let owners: Vec<_> = (peers().into_iter())
+        .map(|owner| (owner, OWNER_PORT))
+        .collect();
+    assert!(
+        matches!(owners.len(), 1 | 2),
+        "KESTRIKE_PEER names one owner, or the two owner hosts of a pair"
+    );
+    served_alone(&mappings, lock, (CLIENT_PORT, &owners), |dataplane| {
+        check_the_keys(dataplane, (&mappings, &owners), &load, started)
     });
 }
 
@@ -838,43 +980,72 @@ fn read_load(word: &dyn Fn(&str) -> Option<String>) -> Result<Load, String> {
 }
 
 /// The body of `check` over the bound port. Its clock counts from `started`, the case's start, so the
-/// first hit's time holds the bring-up that ran ahead of the body.
+/// first hit's time holds the bring-up that ran ahead of the body. Given one owner it opens its session
+/// over the transport the bring-up built. Given two it takes the port into a burst of its own toward each
+/// owner in turn, so a session's one peer is that owner, and reads through the first whose session opens.
 fn check_the_keys<'e>(
     dataplane: Dataplane<'_, 'e, TestPlatform>,
+    (mappings, owners): (&Mappings, &[(Ipv4Addr, u16)]),
     load: &Load,
     started: Instant,
 ) -> EnaPort<'e> {
     let Dataplane {
-        transport: burst,
+        transport,
         view,
+        pools,
+        registration,
         ..
     } = dataplane;
     let file = std::env::var_os("KESTRIKE_OPEN_LINE")
         .expect("set KESTRIKE_OPEN_LINE; see the module docs");
     let line = std::fs::read(file).ok();
     let line = line.as_deref().and_then(OpenLine::of);
-    let releases = Releases::new(4, &mut EngineBudget::new(1 << 24)).unwrap();
+    let former = Former::stated();
     let mut pump = Wall {
         start: started,
         corpus: Corpus::new(),
     };
-    let (found, burst) = match accepted(line.as_ref()) {
-        Err(found) => (found, burst),
-        Ok(open) => match carried_client(view, &releases, Box::default(), burst, &mut pump) {
-            Ok(mut client) => {
-                let found = checked(open, &mut client, &mut pump, load, WAIT_US);
-                let (report, burst) = client.close(pump.now_us());
-                eprintln!("close {report:?}");
-                (found, burst)
+    let (found, mut port) = match accepted(line.as_ref()) {
+        Err(found) => (found, transport.into_port()),
+        Ok(open) => {
+            let mut found = Checked::failed(Some(open.0.open()), "session", None);
+            let (mut built, mut port) = (Some(transport), None);
+            for owner in owners {
+                let (local, peer) = stations(mappings, CLIENT_PORT, &[*owner])
+                    .expect("the owner's station, as the bring-up read it");
+                let burst = match built.take() {
+                    Some(burst) if owners.len() == 1 => burst,
+                    built => {
+                        let port = built.map(Burst::into_port).or(port.take());
+                        let port = port.expect("the port, between two sessions");
+                        over(port, (local, &peer), pools, registration)
+                    }
+                };
+                let releases = Releases::new(4, &mut EngineBudget::new(1 << 24)).unwrap();
+                match carried_client(view, &releases, Box::default(), burst, &mut pump) {
+                    Ok(mut client) => {
+                        let former = former.as_ref();
+                        found = checked(open, former, &mut client, &mut pump, load, WAIT_US);
+                        let (report, burst) = client.close(pump.now_us());
+                        eprintln!("close {report:?}");
+                        port = Some(burst.into_port());
+                        break;
+                    }
+                    // The reclaim stands ahead of a burst toward the pair's other owner.
+                    Err(mut burst) => {
+                        if owners.len() > 1 {
+                            burst.reclaim();
+                        }
+                        port = Some(burst.into_port());
+                    }
+                }
             }
-            Err(burst) => (
-                Checked::failed(Some(open.0.open()), "session", None),
-                *burst,
-            ),
-        },
+            (found, port.expect("the port, behind the last session"))
+        }
     };
-    printed(&mut std::io::stdout(), &found).expect("standard output takes the RESULT line");
-    let mut port = burst.into_port();
+    let withdrawal = former.as_ref().and_then(Former::withdrawal);
+    printed(&mut std::io::stdout(), &found, withdrawal.as_deref())
+        .expect("standard output takes the RESULT line");
     port.stop().expect("the port's DMA stop is proven");
     port
 }
@@ -945,7 +1116,7 @@ fn found<'m>(
     text: &str,
 ) -> Checked {
     match accepted(OpenLine::read(text).as_ref()) {
-        Ok(open) => checked(open, client, pump, load, SIM_WAIT_US),
+        Ok(open) => checked(open, None, client, pump, load, SIM_WAIT_US),
         Err(found) => found,
     }
 }
@@ -1589,7 +1760,7 @@ fn check_gives_ok_for_the_two_admitted_opens_alone_and_names_the_rule_that_faile
     ];
     for (open, session, reads, (ok, word, reason, first_hit_us, asked)) in rows {
         let mut read = 0;
-        let found = judged(open, session, 0..reads.len() as u8, |n| {
+        let found = judged(open, session, None, 0..reads.len() as u8, |n| {
             read += 1;
             reads[usize::from(n)].clone()
         });
@@ -1630,7 +1801,7 @@ fn the_result_line_holds_the_six_members_alone_and_null_for_each_value_that_was_
         first_hit_us: None,
     };
     let mut out = Vec::new();
-    printed(&mut out, &refused).expect("a writer that takes the line");
+    printed(&mut out, &refused, None).expect("a writer that takes the line");
     let line = concat!(
         "\nRESULT {\"first_hit_ms\":null,\"format_version\":null,\"ok\":false,\"open\":\"refused\",",
         "\"reason_code\":\"restart::Check::Held\",\"refill_s\":null}\n",
@@ -1658,7 +1829,242 @@ fn the_result_line_holds_the_six_members_alone_and_null_for_each_value_that_was_
     assert_eq!(result(&hit)["first_hit_ms"], 1);
     let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
     let mut full = full.expect("the full device");
-    assert!(printed(&mut full, &refused).is_err());
+    assert!(printed(&mut full, &refused, None).is_err());
+}
+
+/// A registrant line of the owner's form whose local record's pair has the digest of 64 digits `digit`.
+fn registrant_of(digit: char) -> Option<Vec<u8>> {
+    let local: String = std::iter::repeat_n(digit, 64).collect();
+    let line = format!(
+        "registrant volume=vol-0a incarnation=2 local={local} own={local} holder={local}\n"
+    );
+    Some(line.into_bytes())
+}
+
+/// The former owner's files of a takeover's check that holds each rule: its last open at tenure 3.4, its
+/// registrant line and the serving owner's with two pairs, and no record.
+fn former() -> Former {
+    Former {
+        line: Some(OpenLine::Accepted(Opened::Warm, (3, 4))),
+        registrants: [registrant_of('a'), registrant_of('b')],
+        record: None,
+    }
+}
+
+/// A former owner's record: one child that served, with `behind` as the lines behind its `Serving` status.
+fn record_of(behind: &str) -> Option<Vec<u8>> {
+    let head = concat!(
+        "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=/bin/owner run\n",
+        "status volume=vol-0a incarnation=7 at_us=110 phase=Serving\n",
+    );
+    Some(format!("{head}{behind}").into_bytes())
+}
+
+/// One row of a takeover's table: its name, the serving owner's open with its tenure, the former owner's
+/// files, and the rule that fails, `None` where each holds.
+type Taken = (
+    &'static str,
+    (Opened, (u64, u32)),
+    Former,
+    Option<&'static str>,
+);
+
+/// The rules of a takeover's `check`, each over the former owner's files as stated: `ok` is true for a
+/// warm or a cold open at a tenure above the former owner's last, with two registrant pairs, whose every
+/// key read exact or as a miss, and, where the former owner's record is given, with that record's newest
+/// end labeled `deposed` or `rerun` and no start behind it that served. Each row beside the first changes
+/// one input and names the rule that then fails with no key read. A check that passed a fresh open, a
+/// tenure at or below the former owner's, one pair on both hosts, or a former owner that never ended, ended
+/// under another label or served again, fails its row; so does one that took an unread file for a pass.
+#[test]
+fn a_takeover_s_check_holds_the_tenure_the_two_pairs_and_the_former_owner_s_end() {
+    let above = (Opened::Warm, (3, 6));
+    let end =
+        |label: &str| format!("end volume=vol-0a incarnation=7 at_us=120 exit=3 label={label}\n");
+    let served_again = concat!(
+        "start volume=vol-0a incarnation=8 at_us=130 pid=42 started=9 command=/bin/owner run\n",
+        "status volume=vol-0a incarnation=8 at_us=140 phase=Serving\n",
+    );
+    let recorded = |behind: &str| Former {
+        record: record_of(behind),
+        ..former()
+    };
+    let rows: [Taken; 15] = [
+        ("each rule holds", above, former(), None),
+        ("a cold open", (Opened::Cold, (3, 6)), former(), None),
+        (
+            "the next generation's first tenure, fresh",
+            (Opened::Fresh, (4, FIRST_EPOCH)),
+            former(),
+            Some("check:takeover-fresh"),
+        ),
+        (
+            "the former owner's tenure",
+            (Opened::Warm, (3, 4)),
+            former(),
+            Some("check:takeover-tenure"),
+        ),
+        (
+            "an earlier generation",
+            (Opened::Warm, (2, 6)),
+            former(),
+            Some("check:takeover-tenure"),
+        ),
+        (
+            "a former line that did not read",
+            above,
+            Former {
+                line: None,
+                ..former()
+            },
+            Some("check:former-open-line"),
+        ),
+        (
+            "a former open that was refused",
+            above,
+            Former {
+                line: Some(OpenLine::Refused("restart::Check::Held".to_owned())),
+                ..former()
+            },
+            Some("check:former-open-line"),
+        ),
+        (
+            "one pair on both hosts",
+            above,
+            Former {
+                registrants: [registrant_of('a'), registrant_of('a')],
+                ..former()
+            },
+            Some("check:one-pair"),
+        ),
+        (
+            "a registrant file that did not read",
+            above,
+            Former {
+                registrants: [registrant_of('a'), None],
+                ..former()
+            },
+            Some("check:one-pair"),
+        ),
+        (
+            "an end labeled deposed",
+            above,
+            recorded(&end("deposed")),
+            None,
+        ),
+        ("an end labeled rerun", above, recorded(&end("rerun")), None),
+        ("no end", above, recorded(""), Some("check:former-owner")),
+        (
+            "an end labeled stopped",
+            above,
+            recorded(&end("stopped")),
+            Some("check:former-owner"),
+        ),
+        (
+            "a start behind the end that served",
+            above,
+            recorded(&format!("{}{served_again}", end("deposed"))),
+            Some("check:former-owner"),
+        ),
+        (
+            "a record that did not read",
+            above,
+            Former {
+                record: Some(Vec::new()),
+                ..former()
+            },
+            Some("check:former-owner"),
+        ),
+    ];
+    let reads = [(Read::Miss, 30), (Read::Exact, 70)];
+    let mut wrong = Vec::new();
+    for (row, open, former, failed) in rows {
+        let mut read = 0;
+        let found = judged(open, Some(open.1), Some(&former), 0..2, |n| {
+            read += 1;
+            reads[usize::from(n)].clone()
+        });
+        let expected = match failed {
+            None => (true, open.0.words().to_owned(), Some(70), 2),
+            Some(rule) => (false, rule.to_owned(), None, 0),
+        };
+        let found = (found.ok, found.reason_code, found.first_hit_us, read);
+        if found != expected {
+            wrong.push((row, found, expected));
+        }
+    }
+    assert!(wrong.is_empty(), "(row, found, expected): {wrong:#?}");
+    // The earlier rules stand ahead of a takeover's: other bytes fail at their key.
+    let changed = [(Read::Exact, 40), (Read::OtherBytes, 45)];
+    let found = judged(above, Some(above.1), Some(&former()), 0..2, |n| {
+        changed[usize::from(n)].clone()
+    });
+    assert_eq!((found.ok, &*found.reason_code), (false, "check:bytes"));
+}
+
+/// The digest of a registrant file is the `local=` word of its one line: a file with no line feed, a line
+/// of another tag, a digest of another length or with an uppercase digit, and the word `none` give none.
+#[test]
+fn a_registrant_file_gives_the_digest_of_its_local_pair_or_none() {
+    let line = registrant_of('7').expect("a line");
+    let digest = "7".repeat(64);
+    assert_eq!(local_pair(&line), Some(&*digest));
+    let text = String::from_utf8(line.clone()).expect("text");
+    let unread = [
+        text.trim_end().to_owned(),
+        text.replacen("registrant ", "open ", 1),
+        text.replacen(&digest, &digest[1..], 1),
+        text.replacen(&digest, &format!("A{}", &digest[1..]), 1),
+        text.replacen(&digest, "none", 1),
+        format!("{text}{text}"),
+        String::new(),
+    ];
+    for text in unread {
+        assert_eq!(local_pair(text.as_bytes()), None, "{text:?}");
+    }
+}
+
+/// Where `check` is given the former owner's record it prints, behind the `RESULT` line and in the same
+/// write, one `WITHDRAWAL` line with the label of the last tenure that withdrew ahead of the record's
+/// newest end, or `none`; the result keeps its six members. A check with no record prints the `RESULT`
+/// line alone. A check that put the label into the result's object adds a seventh member, and one that
+/// printed the label of a tenure behind the end names another word.
+#[test]
+fn the_withdrawal_s_line_stands_behind_the_result_s_and_the_result_keeps_its_six_members() {
+    let withdrew = concat!(
+        "status volume=vol-0a incarnation=7 at_us=115 phase=Withdrawn withdrawal=Conflict\n",
+        "end volume=vol-0a incarnation=7 at_us=120 exit=3 label=deposed\n",
+        "start volume=vol-0a incarnation=8 at_us=130 pid=42 started=9 command=/bin/owner run\n",
+        "status volume=vol-0a incarnation=8 at_us=140 phase=Withdrawn withdrawal=PreemptAborted\n",
+    );
+    let labeled = Former {
+        record: record_of(withdrew),
+        ..former()
+    };
+    assert_eq!(labeled.withdrawal().as_deref(), Some("Conflict"));
+    let unlabeled = Former {
+        record: record_of("end volume=vol-0a incarnation=7 at_us=120 exit=3 label=rerun\n"),
+        ..former()
+    };
+    assert_eq!(unlabeled.withdrawal().as_deref(), Some("none"));
+    assert_eq!(former().withdrawal(), None);
+    let passed = Checked {
+        ok: true,
+        open: Some("warm"),
+        reason_code: "opened warm".to_owned(),
+        first_hit_us: Some(70_000),
+    };
+    let result = concat!(
+        "\nRESULT {\"first_hit_ms\":70,\"format_version\":null,\"ok\":true,\"open\":\"warm\",",
+        "\"reason_code\":\"opened warm\",\"refill_s\":null}\n",
+    );
+    let mut out = Vec::new();
+    printed(&mut out, &passed, Some("Conflict")).expect("a writer that takes the lines");
+    let lines = format!("{result}\nWITHDRAWAL Conflict\n");
+    assert_eq!(String::from_utf8(out).expect("text"), lines);
+    let mut out = Vec::new();
+    printed(&mut out, &passed, None).expect("a writer that takes the line");
+    assert_eq!(String::from_utf8(out).expect("text"), result);
 }
 
 /// The case whose child runs a load that no run ends.
