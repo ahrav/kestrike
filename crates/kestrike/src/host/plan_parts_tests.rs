@@ -1,15 +1,17 @@
 //! With `volume_iops` and `volume_bytes_per_sec` set, `ebs` issues concurrent read commands for a record larger
 //! than one read buffer and a single command for a record that fits.
 
+use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 
 use super::{
-    Config, Fetched, LIMITS, Role, Round, SLOTS, Upload, UploadOutcome, Volume, configured, get,
-    object_key, planned, put, tenure,
+    Config, Fetched, LIMITS, ROUND_US, Role, Round, SLOTS, TURNS, Upload, UploadOutcome, Volume,
+    WINDOW, configured, get, object_key, planned, put, tenure,
 };
 use crate::host::Exit;
-use crate::net::RequestId;
 use crate::net::owner_tests::OWNER;
+use crate::net::{RequestId, Status};
+use crate::storage::device::sim::{Captured, Fault, HeldCommand};
 use crate::storage::{Operation, PoolKind};
 
 fn stated(operations: u64, bytes: u64) -> Config {
@@ -132,11 +134,31 @@ fn read_pool(config: &Config) -> (u8, u32, u32, u16, (u32, u32)) {
 
 #[test]
 fn hits_of_the_largest_object_stand_at_the_device_in_the_commands_the_stated_rates_afford() {
-    let four = stated(256_000, 4_000_000_000);
+    let eight = stated(256_000, 4_000_000_000);
+    assert_eq!(
+        read_pool(&eight),
+        (7, 128, 128, 192, (1_024, 65_536)),
+        "256,000 x 262,144 / 4,000,000,000 = 16.7 commands for the longest transfer, so the row's eight over the row's \
+         four buffers: 64 MiB hold 1,024 of 65,536 bytes, and the table keeps its 128 reads and 128 GETs"
+    );
+    let last = RECORD - 7 * 32_768;
+    for each in [4, 8] {
+        assert_eq!(
+            hits_at_once(&eight, each, (0, 0)),
+            Standing {
+                ended: 0,
+                reads: vec![(last, 2 * each), (32_768, 14 * each)],
+                whole: (2 * each, 0),
+            },
+            "{each} hits of each client: seven commands of 32,768 bytes and one of 25,088 for each hit, 64 read \
+             commands for 8 hits and all 128 for 16"
+        );
+    }
+    let four = stated(64_000, 4_000_000_000);
     assert_eq!(
         read_pool(&four),
         (3, 128, 128, 192, (1_024, 65_536)),
-        "256,000 x 262,144 / 4,000,000,000 = 16.7 commands a buffer, so four: 64 MiB hold 1,024 read \
+        "64,000 x 262,144 / 4,000,000,000 = 4.2 commands a buffer, so four: 64 MiB hold 1,024 read \
          buffers of 65,536 bytes, and the table keeps its 128 reads and 128 GETs"
     );
     let last = RECORD - 3 * 65_536;
@@ -182,9 +204,9 @@ fn one_hundred_and_twenty_eight_hits_of_a_small_object_each_stand_at_the_device_
 }
 
 /// The read commands a hit's further parts take are the ones that stand free. 100 small hits and 16 large ones
-/// of one round ask 164 commands: each small hit holds one and the large hits the 28 left. 16 large hits that
-/// stand whole hold 64, so 64 of 100 small hits behind them stand at the device and 36 wait for a command's end.
-/// Behind the hold each hit reads its object.
+/// of one round ask 228 commands: each small hit holds one, three large hits the eight each that fit in the 28
+/// left, and the fourth waits for eight. 8 large hits that stand whole hold 64, so 64 of 100 small hits behind
+/// them stand at the device and 36 wait for a command's end. Behind the hold each hit reads its object.
 #[test]
 fn small_hits_beside_large_ones_share_the_128_read_commands_and_each_reads_its_object() {
     let config = stated(256_000, 4_000_000_000);
@@ -203,16 +225,16 @@ fn small_hits_beside_large_ones_share_the_128_read_commands_and_each_reads_its_o
             commands(&beside),
             beside.whole
         ),
-        (0, Some((1_536, 100)), 128, (16, 100)),
+        (0, Some((1_536, 100)), 124, (16, 100)),
         "{beside:?}"
     );
-    let behind = hits_at_once(&config, 8, (50, 100));
+    let behind = hits_at_once(&config, 4, (50, 100));
     assert_eq!(
         behind,
         Standing {
             ended: 0,
-            reads: vec![(1_536, 64), (RECORD - 3 * 65_536, 16), (65_536, 48)],
-            whole: (16, 100),
+            reads: vec![(1_536, 64), (RECORD - 7 * 32_768, 8), (32_768, 56)],
+            whole: (8, 100),
         }
     );
 }
@@ -264,7 +286,7 @@ fn uploads_at_once(config: &Config, each: usize) -> (Vec<(u32, usize)>, usize) {
     (writes, published.count())
 }
 
-/// A record of 63 units is three commands of 65,536 bytes and one of 61,440 where the stated rates afford four, and one of 258,048 where they afford one. The 61 write slots and the one metadata slot hold every part, so 62 of the 64 parts of 16 uploads stand at the device and the 128 read slots stay with the hits.
+/// A record of 63 units is three commands of 65,536 bytes and one of 61,440 where the stated rates afford four or more, and one of 258,048 where they afford one. The 61 write slots and the one metadata slot hold every part, so 62 of the 64 parts of 16 uploads stand at the device and the 128 read slots stay with the hits.
 #[test]
 fn uploads_of_the_largest_object_stand_at_the_device_in_the_commands_the_stated_rates_afford() {
     let four = stated(256_000, 4_000_000_000);
@@ -277,4 +299,283 @@ fn uploads_of_the_largest_object_stand_at_the_device_in_the_commands_the_stated_
     assert_eq!((commands, published), (62, 16), "{writes:?}");
     let one = stated(16_000, 4_000_000_000);
     assert_eq!(uploads_at_once(&one, 4), (vec![(258_048, 8)], 8));
+}
+
+/// The hits of [`hits_at_nine_tenths`]: what was offered, the outcomes other than the whole object, the most hits
+/// open at once, and the bytes and the longest wait of the volume's commands.
+#[derive(Debug, Default)]
+struct Carried {
+    offered: usize,
+    whole: usize,
+    other: usize,
+    first_other: Option<(u64, Fetched)>,
+    most_open: usize,
+    read_bytes: u64,
+    commands: usize,
+    most_out: usize,
+    /// The most read buffers that the open hits can hold, one for each of their commands.
+    most_buffers: usize,
+    /// The rounds that the hits of the largest size stood open in all, from their GET to their last byte, and their count.
+    largest: (u64, u64),
+}
+
+const FOUR_SIZES: [usize; 4] = [8_076, 8_192, 15_743, 241_011];
+/// The rounds of 100 microseconds in which hits are offered.
+const OFFERED_ROUNDS: u64 = 800;
+/// The 90th percentile of a raw read of a large body in eight commands, at nine tenths of a volume of 256,000 operations.
+const ANSWER_US: u64 = 505;
+
+/// Hits of [`FOUR_SIZES`] in equal parts at `rate` a second, over a volume that serves its commands one behind another
+/// at the rates `(operations, bytes)` and answers each [`ANSWER_US`] behind its service. A round stands for eight turns
+/// of the owner and of each client.
+fn hits_at_nine_tenths(config: &Config, (operations, bytes): (u64, u64), rate: u64) -> Carried {
+    let plan = planned(config).expect("the configuration plans");
+    let each = plan.owner.follow.peer_followers as usize;
+    SLOTS.set(Some(each as u32));
+    WINDOW.set(Some(32));
+    TURNS.set(8);
+    LIMITS.set(Some(config.limits));
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let objects = FOUR_SIZES.map(|len| vec![len as u8; len]);
+    let mut seeds: [(Upload, Option<UploadOutcome>); 4] = [(None, None); 4];
+    type Fetch = Option<(RequestId, Vec<u8>)>;
+    let mut lanes: Vec<(Fetch, Option<(usize, u64)>)> = vec![(None, None); 2 * each];
+    let mut ends = VecDeque::<u64>::new();
+    let (mut free_ns, mut rounds, mut from) = (0_u64, 0_u64, 0_u64);
+    let (mut carried, mut started) = (Carried::default(), 0_usize);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        round.control.set_capture_bound(1 << 12);
+        if seeds.iter().any(|(_, end)| end.is_none()) {
+            let client = &mut round.clients[0];
+            for (key, ((upload, end), object)) in (1..).zip(seeds.iter_mut().zip(&objects)) {
+                if end.is_none() {
+                    *end = put(client, upload, (object_key(key), 0), object, round.now).0;
+                }
+            }
+            round.control.clear_capture();
+            return;
+        }
+        let now = round.now;
+        if rounds == 0 {
+            from = now;
+            round.pace.set(u64::MAX);
+            round.control.tick(64);
+            round.control.clear_capture();
+        }
+        rounds += 1;
+        let capture = round.control.capture();
+        assert!(!capture.overflow, "premise: the capture holds every event");
+        for event in capture.events.iter() {
+            let Captured::Submitted {
+                operation, device, ..
+            } = event
+            else {
+                continue;
+            };
+            let len = u64::from(device.byte_len());
+            let served = (len * 1_000_000_000 / bytes).max(1_000_000_000 / operations);
+            free_ns = free_ns.max(now * 1_000) + served;
+            ends.push_back(free_ns / 1_000 + ANSWER_US);
+            if *operation == Operation::Read {
+                carried.read_bytes += len;
+                carried.commands += 1;
+            }
+        }
+        carried.most_out = carried.most_out.max(ends.len());
+        round.control.clear_capture();
+        while ends.front().is_some_and(|end| *end <= now) {
+            ends.pop_front();
+            round.control.tick(1);
+        }
+        let offered = (now - from).min(OFFERED_ROUNDS * ROUND_US) * rate / 1_000_000;
+        carried.offered = offered as usize;
+        for client in round.clients.iter_mut() {
+            for _ in 1..TURNS.get() {
+                client.poll(now);
+            }
+        }
+        let (mut open, mut buffers) = (0, 0);
+        for (at, (fetch, asked)) in lanes.iter_mut().enumerate() {
+            if asked.is_none() && started < carried.offered {
+                (*asked, started) = (Some((started % 4, rounds)), started + 1);
+            }
+            let Some((size, since)) = *asked else {
+                continue;
+            };
+            open += 1;
+            buffers += if size == 3 { 8 } else { 1 };
+            let client = &mut round.clients[at / each];
+            let key = object_key(size as u8 + 1);
+            if let Some((outcome, read)) = get(client, fetch, key, now) {
+                *asked = None;
+                if size == 3 {
+                    carried.largest.0 += rounds - since;
+                    carried.largest.1 += 1;
+                }
+                match outcome == Fetched::Complete && read == objects[size] {
+                    true => carried.whole += 1,
+                    false => {
+                        carried.other += 1;
+                        carried.first_other.get_or_insert((rounds, outcome));
+                    }
+                }
+            }
+        }
+        carried.most_open = carried.most_open.max(open);
+        carried.most_buffers = carried.most_buffers.max(buffers);
+        if rounds > OFFERED_ROUNDS && open == 0 && started == carried.offered {
+            round.pace.set(1);
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, false), script);
+    SLOTS.set(None);
+    WINDOW.set(None);
+    TURNS.set(1);
+    LIMITS.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    carried
+}
+
+/// Hits of four sizes at nine tenths of a volume of 256,000 operations and 4,194,304,000 bytes a second. A hit of the
+/// largest size takes eight of the 128 read commands, 151,300 commands a second in all, so the reads stand free of a
+/// refusal while a command takes 845 microseconds in the mean. An owner that kept 16 GETs, one for each eight of its
+/// read commands, refuses hits here.
+#[test]
+fn an_ebs_owner_at_nine_tenths_of_its_volume_refuses_no_hit_whose_largest_bodies_leave_in_eight() {
+    let config = stated(256_000, 4_194_304_000);
+    // Each body behind its header of 108 bytes and 4 a window, to the end of its last block of 512 bytes.
+    let read: u64 = [8_192, 8_704, 15_872, 241_664].iter().sum();
+    let rate = 4_194_304_000 * 9 / 10 * 4 / read;
+    let carried = hits_at_nine_tenths(&config, (256_000, 4_194_304_000), rate);
+    let row = format!("{rate} hits a second: {carried:?}");
+    println!("{row}");
+    assert!(
+        carried.offered > 4_000 && carried.commands * 4 > carried.offered * 10,
+        "premise: {row}"
+    );
+    assert_eq!(carried.other, 0, "{row}");
+    assert_eq!(carried.whole, carried.offered, "{row}");
+    assert!(
+        carried.most_buffers <= 1_024 / 2,
+        "half the pool stands free: {row}"
+    );
+}
+
+/// What 128 GETs of the `LARGE` object met whose clients sent no receipt while the device ended every command.
+#[derive(Debug, Default)]
+struct FullHouse {
+    /// The read commands that ended before the first receipt passed.
+    ended: usize,
+    whole: usize,
+    /// The outcomes of the GETs that read no whole object.
+    other: Vec<Fetched>,
+    /// The outcome of the GET that came behind the 128.
+    past: Option<Fetched>,
+}
+
+/// Two clients ask the `LARGE` object 64 times each while the device holds every command, and one of them once more.
+/// Then the device ends its commands, and for 200 rounds no datagram of a client passes. With `broken` the fourth
+/// command of one read gives bytes that fail their check.
+fn full_house(config: &Config, broken: bool) -> FullHouse {
+    const HELD: u64 = 30;
+    const EACH: usize = 64;
+    let plan = planned(config).expect("the configuration plans");
+    SLOTS.set(Some(EACH as u32 + 1));
+    LIMITS.set(Some(config.limits));
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0xC3_u8; LARGE];
+    let (mut seed, mut seeded) = (None, None);
+    type Fetch = Option<(RequestId, Vec<u8>)>;
+    let mut lanes: Vec<(Fetch, bool)> = vec![(None, false); 2 * EACH + 1];
+    let (mut rounds, mut before) = (0_u64, 0);
+    let mut house = FullHouse::default();
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if seeded.is_none() {
+            let client = &mut round.clients[0];
+            seeded = put(client, &mut seed, (object_key(1), 0), &object, round.now).0;
+            return;
+        }
+        rounds += 1;
+        if rounds == 1 {
+            before = round.control.delivered(Operation::Read);
+        }
+        round.pace.set(if rounds <= HELD { u64::MAX } else { 1 });
+        if rounds == HELD && broken {
+            let held = round.control.held();
+            let part = |command: &&HeldCommand| {
+                command.operation == Operation::Read && command.len == 32_768
+            };
+            let fourth = held
+                .iter()
+                .filter(part)
+                .nth(3)
+                .expect("premise: four reads");
+            round.control.fault(fourth.token, Fault::CorruptSuccess);
+        }
+        let silent = HELD..HELD + 200;
+        if silent.contains(&rounds) {
+            round.nets.iter().for_each(|net| net.borrow_mut().clear(1));
+        }
+        if rounds == silent.end {
+            house.ended = round.control.delivered(Operation::Read) - before;
+        }
+        for (lane, (fetch, ended)) in lanes.iter_mut().enumerate() {
+            let past = lane == 2 * EACH;
+            if *ended || past && rounds < 20 {
+                continue;
+            }
+            let client = &mut round.clients[lane % 2];
+            if let Some((outcome, bytes)) = get(client, fetch, object_key(1), round.now) {
+                *ended = true;
+                match (past, outcome == Fetched::Complete && bytes == object) {
+                    (true, _) => house.past = Some(outcome),
+                    (false, true) => house.whole += 1,
+                    (false, false) => house.other.push(outcome),
+                }
+            }
+        }
+        if lanes.iter().all(|(_, ended)| *ended) {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, false), script);
+    SLOTS.set(None);
+    LIMITS.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(seeded, Some(UploadOutcome::Published), "premise");
+    house
+}
+
+/// A GET of the largest object holds eight read buffers and no ninth, so the plan's 1,024 back its 128 GETs: with every
+/// buffer held by a client that sends no receipt, each read has read its last command. The second look at a command
+/// whose bytes failed their check takes the buffer that the command gave back. The GET past the 128 is refused, and no
+/// other one is.
+///
+/// A reserve of two buffers and one for each of the seven commands ahead backs 113 GETs, and the owner's start refuses
+/// the plan. A pool of one buffer fewer leaves the last command of one read unsent until a receipt comes.
+#[test]
+fn one_hundred_and_twenty_eight_hits_of_the_largest_object_read_to_their_ends_beside_clients_that_send_no_receipt()
+ {
+    let config = stated(256_000, 4_000_000_000);
+    let refused = Some(Fetched::Pressure(Status::RequestPressure));
+    let house = full_house(&config, false);
+    assert_eq!(
+        (house.ended, house.whole, house.past),
+        (1_024, 128, refused),
+        "{house:?}"
+    );
+    let house = full_house(&config, true);
+    assert_eq!(
+        (house.ended, house.whole, house.past),
+        (1_025, 127, refused),
+        "{house:?}"
+    );
+    let bad = |end: &Fetched| {
+        *end == Fetched::Failed(Status::IntegrityError)
+            || *end == Fetched::Incomplete(Status::IntegrityError)
+    };
+    assert!(house.other.len() == 1 && bad(&house.other[0]), "{house:?}");
 }
