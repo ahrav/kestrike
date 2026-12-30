@@ -14,8 +14,24 @@ pub(super) use super::super::bringup::client_inventory;
 use crate::bind::local_fs::{Magic, local};
 pub(super) use crate::bind::owned;
 use crate::bind::{
-    HeldDirectory, Mappings, MappingsError, OtherDirectory, OwnerLock, PathFault, Trusted, Unruled,
+    HeldDirectory, Mappings, MappingsError, OtherDirectory, OwnerLock, OwnerPlace, PathFault,
+    Trusted, Unruled, drive_above,
 };
+
+/// The mappings alone show the same devices for a client's interface and for one owner's below a shared drive,
+/// so `client_record` also reads the record above the lock's directory.
+pub(super) fn client_record(lock: &OwnerLock, mappings: &Mappings) -> Result<(), String> {
+    client_inventory(mappings)?;
+    match drive_above(lock.state_dir()) {
+        Ok(None) => Ok(()),
+        Ok(Some(OwnerPlace { root, .. })) => Err(format!(
+            "the record stands in an owner's directory of the drive that the record in {root:?} names: a client binds a network interface of its own"
+        )),
+        Err(error) => Err(format!(
+            "the record above its directory did not read, so the start cannot tell an owner's interface from a client's: {error:?}"
+        )),
+    }
+}
 
 /// The rule of trust one step holds its directories, its records and the
 /// mappings file to: root and the step's user, each only where it differs

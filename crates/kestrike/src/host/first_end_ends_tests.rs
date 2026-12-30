@@ -124,6 +124,7 @@ fn started(volume: &Volume, mut start: Start) -> Ran {
     let release = match ended.device {
         Release::Driver(_) => "driver",
         Release::Unconnected => "unconnected",
+        Release::Refused => "refused",
         Release::Outstanding(table) => {
             drop(stop(table, &control));
             "table"
@@ -173,6 +174,22 @@ fn whole() -> Served {
         bytes: content(1, 0x5c),
         unfilled: Some(Fetched::Missing),
     }
+}
+
+#[test]
+fn a_first_start_on_a_full_disk_writes_the_path_of_its_local_record_on_its_open_line() {
+    use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
+    let volume = awaiting();
+    let full = [(RecordStep::FileSync, Scripted::Errno(libc::ENOSPC))];
+    let (later, _) = scripted_run(&full, |_| {}, || later_start(&volume));
+    assert_eq!(later.exit, Exit::Rerun(Rerun::Unactivated));
+    let path = volume.setup.state.join("authority");
+    let line = format!(
+        "open volume=vol-0123456789abcdef0 incarnation=3 refused fresh::Check::Persist \
+         error=DurableWrite(authority: sync: No space left on device (os error 28)) file={}\n",
+        path.display()
+    );
+    assert_eq!(later.opened, line);
 }
 
 fn awaiting() -> Volume {
@@ -390,7 +407,7 @@ fn a_resume_whose_acquire_never_completes_returns_its_table_and_requests_the_fli
             false => Exit::Retire(bumped),
         };
         assert_eq!((ran.exit, bumped.attempts), (exit, 2), "{sours}");
-        let acquire = Cause::Fresh(Check::Acquire(Failed(None)));
+        let acquire = Cause::Late(Box::new(Cause::Fresh(Check::Acquire(Failed(None)))));
         assert_eq!(ran.cause, Some(acquire), "{sours}");
         assert_eq!(ran.sent, ["report", "report", "register", "acquire"]);
         assert_eq!((ran.release, ran.marked), ("table", false), "{sours}");
@@ -521,7 +538,39 @@ fn a_resume_s_retirement_request_parks_on_a_status_as_a_first_acquisition_s_does
         undisturbed.took[0].is_some(),
         "the first acquisition's park publishes"
     );
-    assert_eq!(ran.took, undisturbed.took);
+    // The status of a parked request carries the request's own target and its recovery part's attempt, which
+    // state each history's own numbers: the resume's bump and its attempt are the second, the first
+    // acquisition's the first. Every other field of each publication equals the other start's.
+    let numbers = |took: &[Option<Status>]| {
+        let epoch = |status: &Status| status.target.map(|target| target.attempts);
+        let attempt = |status: &Status| status.entry.and_then(|entry| entry.recovery.attempts);
+        let read = |status: &Option<Status>| status.as_ref().map(|at| (epoch(at), attempt(at)));
+        took.iter().map(read).collect::<Vec<_>>()
+    };
+    let rest = |took: &[Option<Status>]| {
+        let level = |status: Status| Status {
+            target: status.target.map(|target| Target {
+                attempts: 0,
+                ..target
+            }),
+            entry: status.entry.map(|entry| VolumeEntry {
+                recovery: Reported {
+                    attempts: None,
+                    ..entry.recovery
+                },
+                ..entry
+            }),
+            ..status
+        };
+        let leveled = |status: &Option<Status>| status.map(level);
+        took.iter().map(leveled).collect::<Vec<_>>()
+    };
+    assert_eq!(numbers(&ran.took), [Some((Some(2), Some(2))); PARK_PERIODS]);
+    assert_eq!(
+        numbers(&undisturbed.took),
+        [Some((Some(1), Some(1))); PARK_PERIODS]
+    );
+    assert_eq!(rest(&ran.took), rest(&undisturbed.took));
 }
 
 #[test]

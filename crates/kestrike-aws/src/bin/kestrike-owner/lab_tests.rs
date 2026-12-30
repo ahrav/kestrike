@@ -160,6 +160,7 @@ fn configured(attachment: &str) -> Config {
         engine_bytes: 1 << 28,
         volume_iops: None,
         volume_bytes_per_sec: None,
+        owners: 1,
         attachment: InstanceId::new(attachment).expect("an instance ID"),
     }
 }
@@ -1026,7 +1027,7 @@ impl Metadata for Reader {
 
 /// The status and the text of the two streams of one invocation with `words`, on a host whose instance reads
 /// as `instance`, in the boot its mappings were written in.
-fn invoked(words: &[&str], instance: Option<&str>) -> (Option<u8>, String, String) {
+pub(crate) fn invoked(words: &[&str], instance: Option<&str>) -> (Option<u8>, String, String) {
     invoked_in(words, instance.map(|instance| (instance, BOOT)))
 }
 
@@ -1290,9 +1291,10 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
 /// hold. A command line of one of the two
 /// words in another form than the usage's exits 2
 /// with the usage. Each leaves both directories as they stood, with no lock file. An invocation whose first
-/// word is neither word, `run` among them, prints nothing here and is left to the binary's entry, which
-/// answers `run`, `supervise` and `status` through their own modules and `format-set` through the lab module's
-/// `format_set`, and refuses every other.
+/// word is none of the lab module's four, `init`, `reset`, `retire` and `abandon`, `run` among them,
+/// prints nothing here and is left to the binary's entry, which
+/// answers `run`, `supervise`, `status` and `launch` through their own modules, `format-set` through the lab module's
+/// `format_set` and the exercise's four words through the module `exercise`, and refuses every other.
 #[test]
 fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     let _locks = locking();
@@ -1350,7 +1352,7 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     // it does not: `init` could stage no file under it, and `reset` empties nothing for such a configuration.
     let named: &dyn Fn(&Path) -> PathBuf = &|state| state.join("k".repeat(252));
     let rows = [
-        ("staged", Some(staged), "staging name"),
+        ("staged", Some(staged), "ends in \".tmp\" or \".displaced\""),
         (
             "entry",
             Some(entry),

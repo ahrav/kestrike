@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use crate::measure::fio;
 
 pub(super) const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
-pub(super) const LIMIT_MAX_S: u64 = 604_800;
+pub(in crate::tools) const LIMIT_MAX_S: u64 = 604_800;
 const RUN_MAX_BYTES: usize = 64;
 const COMMIT_DIGITS: usize = 40;
 
@@ -50,7 +50,7 @@ fn absolute(name: &str, value: String) -> Result<String, String> {
     }
 }
 
-pub(super) fn number(name: &str, value: &str) -> Result<u64, String> {
+pub(in crate::tools) fn number(name: &str, value: &str) -> Result<u64, String> {
     let digits = !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
     let read = match digits {
         true => value.parse::<u64>().ok(),

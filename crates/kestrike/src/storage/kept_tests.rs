@@ -309,8 +309,9 @@ fn a_hit_whose_chunk_the_checking_thread_sums_answers_over_its_kept_bytes_and_re
     let buffers = arena();
     let mut dev = Device::new(&storage, &buffers);
     let mut taker = (dev.volume)
-        .check_hits_apart(&mut EngineBudget::new(1 << 24))
-        .unwrap();
+        .check_hits_apart(1, &mut EngineBudget::new(1 << 24))
+        .unwrap()
+        .remove(0);
     let payload = bytes(4_096, 31);
     let lease = published(&storage, &mut dev, &key(1), 0, &payload);
     let (status, answered, lens, jobs) = hit_apart(&mut dev, &mut taker, &lease);
@@ -554,13 +555,13 @@ fn a_hit_in_flight_copies_its_own_bytes_behind_an_invalidation_and_a_replacement
 }
 
 #[test]
-fn every_hint_of_a_read_lies_outside_its_place_and_its_first_submit_copies_the_kept_bytes() {
-    for (len, kept) in [
-        (4_096usize, 1),
-        (8_192, 1),
-        (4_109, 0),
-        (1_000, 0),
-        (4_493, 0),
+fn a_read_asks_for_its_place_s_lines_where_its_record_ends_in_the_first_sector_of_its_last_unit() {
+    for (len, looks, kept) in [
+        (4_096usize, true, 1),
+        (8_192, true, 1),
+        (4_109, true, 0),
+        (1_000, false, 0),
+        (4_493, false, 0),
     ] {
         let storage = storage_keeping(8);
         let buffers = arena();
@@ -568,7 +569,7 @@ fn every_hint_of_a_read_lies_outside_its_place_and_its_first_submit_copies_the_k
         let lease = published(&storage, &mut dev, &key(1), 0, &bytes(len, len as u64));
         let place = place_lines(&storage, lease.id().slot_index());
         assert_eq!(place.len(), 3, "premise: the slot has a place");
-        let bytes = place[0].0..place[0].0 + 136;
+        let span = place[0].0..place[0].0 + 136;
         let (op, hinted) = logged(|| dev.volume.read(lease.duplicate(), u64::MAX));
         assert!(op.is_ok(), "{len}: the read begins");
         assert_eq!(
@@ -578,14 +579,64 @@ fn every_hint_of_a_read_lies_outside_its_place_and_its_first_submit_copies_the_k
              bytes or fewer, and of no other"
         );
         let asked: Vec<_> = (hinted.iter().copied())
-            .filter(|(line, _)| bytes.contains(line))
+            .filter(|(line, _)| span.contains(line))
             .collect();
+        let expected = if looks { place } else { Vec::new() };
         assert_eq!(
-            asked,
-            Vec::new(),
-            "{len}: every hint a read logs lies outside its place: the first submit's look loads the tag and copies \
-             the bytes in one pass, three lines at the most; the wrong form requests the \
-             place's lines where the read takes its record's locator, or from the lookahead for every slot"
+            asked, expected,
+            "{len}: a read requests the three lines of its place once, for loading, where its first submit looks \
+             at the place: a record of two units or more that ends within a sector of its last unit's start; the \
+             wrong forms request none, one line of the three, or the lines of every slot"
         );
     }
+}
+
+#[test]
+fn a_place_taken_between_a_read_s_admission_and_its_submit_is_refused_at_the_copy() {
+    let mut config = wide_config(8, 128);
+    config.volume.kept_tails = 8;
+    config.volume.read_commands = 1;
+    let storage = wide_from(2, &config);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let (ahead, own) = (bytes(4_096, 3), bytes(4_096, 4));
+    let first = published(&storage, &mut dev, &key(1), 0, &ahead);
+    let second = published(&storage, &mut dev, &key(2), 0, &own);
+    let id = second.id();
+    let kept = storage.live_pool().unwrap().kept();
+    assert_eq!(kept.len(id), Some(116), "premise: the place is the read's");
+    let from = dev.control.events().len();
+    let holds_the_share = dev.volume.read(first, u64::MAX).unwrap();
+    let token = last_read(&dev.control);
+    dev.control.hold(token);
+    let waits = dev.volume.read(second, u64::MAX).unwrap();
+    let report = dev.volume.report();
+    assert_eq!(
+        (report.reads_submitted, report.reads_waited),
+        (1, 1),
+        "premise: the second read is admitted and its submit is still to come"
+    );
+    let other = AllocationId::new(id.slot(), id.incarnation() + 1);
+    kept.clear(id.slot_index());
+    assert!(kept.store(other, &[0xA5; 116]));
+    dev.control.release(token);
+    let delivered = drive(&mut dev.volume, &dev.control, holds_the_share);
+    assert_eq!(delivered.status, ReadStatus::Complete);
+    assert_eq!(delivered.bytes, ahead);
+    let delivered = drive(&mut dev.volume, &dev.control, waits);
+    assert_eq!(delivered.status, ReadStatus::Complete);
+    assert_eq!(delivered.bytes, own);
+    assert_eq!(
+        read_lens(&dev.control, from),
+        [UNIT, UNIT + 512],
+        "the second read's one command brings its last unit from the device; a tag trusted from the admission \
+         copies the other object's bytes, fails its check and reads twice"
+    );
+    let report = dev.volume.report();
+    assert_eq!((report.reads_kept, report.kept_refused), (1, 0));
+    assert_eq!(
+        kept.len(other),
+        Some(116),
+        "the other object's place stands"
+    );
 }

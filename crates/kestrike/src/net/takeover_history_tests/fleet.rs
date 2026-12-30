@@ -1621,7 +1621,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v125-a-cold-tenure-of-the-drawn-cycles-takes-the-standing-policy-and-no-capture-pass-by-time";
+    b"fleet-v126-a-watch-counts-the-record-view-of-a-deposed-tenure-apart-from-the-serving-tenure-s-views";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -2428,7 +2428,8 @@ pub(crate) struct Recording {
     pub(crate) tape: Vec<u8>,
 }
 
-/// A wait or a pre-loss sweep that spent its budget with its condition still false.
+/// A wait or a pre-loss sweep that spent its budget with its condition still false, or a volume loss that
+/// [`Fleet::record_loss`] refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Stall {
     pub(crate) identity: String,
@@ -4048,6 +4049,10 @@ struct Sampled {
     /// The round of the sample, and the requests the shard's serving duties made on its records by then.
     round: u64,
     duty: oracles::Views,
+    /// At the sample, `holder` names the host that holds the shard and `deposed` counts the shard's deposed tenures
+    /// with running duties.
+    holder: Option<Host>,
+    deposed: u64,
     /// The view periods of the shard's standby wait by then.
     waits: usize,
 }
@@ -4425,6 +4430,7 @@ struct Fleet<'c> {
     degraded: degraded::DegradedLog,
     /// The reads and the writes of every tenure's serving duties, by key.
     duty_counts: DutyCounts,
+    duty_hosts: DutyHosts,
     /// The volume-record writes of every tenure's serving duties that are drops of ended pairs, by key.
     duty_drops: DutyDrops,
     duty_moves: DutyMoves,
@@ -4831,6 +4837,7 @@ impl<'c> Fleet<'c> {
             admissions: Vec::new(),
             degraded: Default::default(),
             duty_counts: DutyCounts::default(),
+            duty_hosts: DutyHosts::default(),
             duty_drops: DutyDrops::default(),
             duty_moves: DutyMoves::default(),
             stale_read: StaleRead::default(),
@@ -6177,7 +6184,7 @@ impl<'c> Fleet<'c> {
         // A tenure whose serving duties ended at an exit serves through no crash episode.
         let before: Vec<Sampled> = (live.iter().enumerate())
             .filter(|(_, serving)| (serving.as_ref()).is_some_and(|s| s.duty_exit.is_none()))
-            .map(|(other, _)| self.sample(other))
+            .map(|(other, _)| self.sample(live, other))
             .collect();
         let due = self.draw_gets(&before, draws)?;
         Ok(Episode {
@@ -6836,6 +6843,7 @@ impl<'c> Fleet<'c> {
             .map(|key| cell.waited.get(&key).copied().unwrap_or(0))
             .sum();
         let duty = self.duty_views(at);
+        let deposed = duty.deposed;
         cell.requests(&self.store)
             - reconciled
             - viewed
@@ -6845,6 +6853,10 @@ impl<'c> Fleet<'c> {
             - duty.other
             - duty.writes
             - duty.drops
+            - deposed.volume
+            - deposed.shard
+            - deposed.other
+            - deposed.writes
     }
 
     fn standby_client(
@@ -6859,6 +6871,7 @@ impl<'c> Fleet<'c> {
             // A standby's wait takes no part in a handoff's scripted end or fault: its store holds neither hook.
             inner: DutyCounted {
                 counts: counts.keys.clone(),
+                hosts: DutyHosts::default(),
                 drops: DutyDrops::default(),
                 moves: DutyMoves::default(),
                 unknowns: DutyUnknowns::default(),
@@ -6883,6 +6896,7 @@ impl<'c> Fleet<'c> {
         DutyCounted {
             inner: self.store.clone(),
             counts: self.duty_counts.clone(),
+            hosts: self.duty_hosts.clone(),
             drops: self.duty_drops.clone(),
             moves: self.duty_moves.clone(),
             unknowns: self.duty_unknowns.clone(),
@@ -6896,7 +6910,18 @@ impl<'c> Fleet<'c> {
 
     /// The serving duties' requests on cell `at`'s records as the untouched-shard check reads them, with zero rounds.
     fn duty_views(&self, at: usize) -> oracles::Views {
+        self.duty_views_beside(at, self.holder_host(at))
+    }
+
+    fn holder_host(&self, at: usize) -> Option<Host> {
+        (self.topology.members.get(self.cells[at].holder)).map(|member| member.host)
+    }
+
+    /// `duty_views_beside` computes [`Fleet::duty_views`] with `holder` as the serving host: a request of a duty
+    /// store that names another host counts in `deposed`.
+    fn duty_views_beside(&self, at: usize, holder: Option<Host>) -> oracles::Views {
         let counts = self.duty_counts.borrow();
+        let hosts = self.duty_hosts.borrow();
         let drops = self.duty_drops.borrow();
         let moves = self.duty_moves.borrow();
         let cell = &self.cells[at];
@@ -6905,29 +6930,52 @@ impl<'c> Fleet<'c> {
             let Some(&(reads, writes)) = counts.get(&key) else {
                 continue;
             };
+            let beside =
+                (hosts.iter()).filter(|((host, of), _)| *of == key && Some(*host) != holder);
+            let apart = beside.fold(Sent::default(), |sum, (_, sent)| Sent {
+                reads: sum.reads + sent.reads,
+                writes: sum.writes + sent.writes,
+                drops: sum.drops + sent.drops,
+            });
             // A volume-record write that is no drop of ended pairs counts with the shard-record and page writes.
-            let dropped = drops.get(&key).map_or(0, |drops| drops.0);
-            let read = match key {
-                Key::Volume(_) => &mut views.volume,
-                Key::Shard(_) => &mut views.shard,
-                _ => &mut views.other,
+            let dropped = drops.get(&key).map_or(0, |drops| drops.0) - apart.drops;
+            let deposed = &mut views.deposed;
+            let (read, read_apart) = match key {
+                Key::Volume(_) => (&mut views.volume, &mut deposed.volume),
+                Key::Shard(_) => (&mut views.shard, &mut deposed.shard),
+                _ => (&mut views.other, &mut deposed.other),
             };
-            *read += reads;
+            *read += reads - apart.reads;
+            *read_apart += apart.reads;
+            let moved = moves.count_beside(&key, holder);
             views.drops += dropped;
-            views.moved += moves.count(&key);
-            views.writes += writes - dropped;
+            views.moved += moves.count(&key) - moved;
+            views.writes += writes - apart.writes - dropped;
+            views.deposed.moved += moved;
+            views.deposed.writes += apart.writes;
         }
         views
     }
 
+    /// `deposed_duties` counts the deposed tenures of cell `at` in `live` whose serving duties run.
+    fn deposed_duties(&self, live: &Live<'_>, at: usize) -> u64 {
+        let slots = self.deposed.iter().zip(live.iter().skip(self.cells.len()));
+        let runs = |serving: &Serving<'_>| serving.duties.is_some() && serving.duty_exit.is_none();
+        let of_cell =
+            slots.filter(|((cell, _), serving)| *cell == at && serving.as_ref().is_some_and(runs));
+        of_cell.count() as u64
+    }
+
     /// Cell `at`'s requests, records, duty requests and standby wait periods now, for the untouched-shard check.
-    fn sample(&self, at: usize) -> Sampled {
+    fn sample(&self, live: &Live<'_>, at: usize) -> Sampled {
         Sampled {
             at,
             requests: self.hosts_requests(at),
             seen: self.cells[at].seen(&self.store),
             round: self.round,
             duty: self.duty_views(at),
+            holder: self.holder_host(at),
+            deposed: self.deposed_duties(live, at),
             waits: self.cells[at].waits.len(),
         }
     }
@@ -6948,7 +6996,11 @@ impl<'c> Fleet<'c> {
             let serves = live[neighbor.at]
                 .as_ref()
                 .is_some_and(|serving| serving.owner.authority_report().state == State::Serving);
-            let (now, then) = (self.duty_views(neighbor.at), neighbor.duty);
+            let (now, then) = (
+                self.duty_views_beside(neighbor.at, neighbor.holder),
+                neighbor.duty,
+            );
+            let (apart, before) = (now.deposed, then.deposed);
             let watched = Watched {
                 shard: cell.placement.shard,
                 requested: self.hosts_requests(neighbor.at) != neighbor.requests,
@@ -6963,6 +7015,14 @@ impl<'c> Fleet<'c> {
                     rounds: self.round - neighbor.round,
                     faulted,
                     splits,
+                    deposed: oracles::DeposedViews {
+                        tenures: neighbor.deposed,
+                        volume: apart.volume - before.volume,
+                        shard: apart.shard - before.shard,
+                        other: apart.other - before.other,
+                        writes: apart.writes - before.writes,
+                        moved: apart.moved - before.moved,
+                    },
                 },
                 waits: (!self.hosts.is_empty())
                     .then(|| oracles::Waits::of(&cell.judged_waits(neighbor.waits))),
@@ -7847,19 +7907,43 @@ fn duties_acknowledged_each(
 pub(crate) type DutyCounts =
     std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<Key, (u64, u64)>>>;
 
+/// `DutyHosts` counts duty-store reads, writes and drops of ended pairs by key and by the host the store names.
+/// `Sent::writes` includes the drops.
+pub(crate) type DutyHosts =
+    std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<(Host, Key), Sent>>>;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Sent {
+    reads: u64,
+    writes: u64,
+    drops: u64,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Moves {
-    held: std::collections::BTreeMap<Key, (crate::storage::store::Version, u64)>,
+    held: std::collections::BTreeMap<(Option<Host>, Key), (crate::storage::store::Version, u64)>,
     batch: bool,
-    pending: Option<Key>,
+    pending: Option<(Option<Host>, Key)>,
 }
 
 impl Moves {
     pub(crate) fn count(&self, key: &Key) -> u64 {
-        self.held.get(key).map_or(0, |held| held.1)
+        let of_key = self.held.iter().filter(|((_, of), _)| of == key);
+        of_key.map(|(_, held)| held.1).sum()
     }
 
-    fn raise(&mut self, key: &Key, version: crate::storage::store::Version) -> bool {
+    /// `count_beside` returns the portion of the key's move count attributed to hosts other than `holder`.
+    fn count_beside(&self, key: &Key, holder: Option<Host>) -> u64 {
+        let beside = |host: &Option<Host>| host.is_some() && *host != holder;
+        let of_key = (self.held.iter()).filter(|((host, of), _)| of == key && beside(host));
+        of_key.map(|(_, held)| held.1).sum()
+    }
+
+    fn raise(
+        &mut self,
+        key: &(Option<Host>, Key),
+        version: crate::storage::store::Version,
+    ) -> bool {
         let above = (self.held.get(key)).is_none_or(|held| version > held.0);
         let held = self.held.entry(*key).or_insert((version, 0));
         held.0 = held.0.max(version);
@@ -7960,6 +8044,7 @@ pub(crate) const OTHER_NAMESPACE: crate::failover::records::Namespace =
 pub(crate) struct DutyCounted {
     pub(crate) inner: Shared,
     pub(crate) counts: DutyCounts,
+    pub(crate) hosts: DutyHosts,
     pub(crate) drops: DutyDrops,
     pub(crate) moves: DutyMoves,
     pub(crate) unknowns: DutyUnknowns,
@@ -7979,12 +8064,19 @@ impl Store for DutyCounted {
             return Err(crate::storage::store::Unavailable);
         }
         self.counts.borrow_mut().entry(*key).or_default().0 += 1;
+        if let Some(host) = self.host {
+            self.hosts
+                .borrow_mut()
+                .entry((host, *key))
+                .or_default()
+                .reads += 1;
+        }
         // An unavailable reply stands, and the aim waits for a read that returns a value.
         let read = Ok(self.inner.read(key)?);
         if let (Key::Volume(_), Ok(Some(item))) = (key, &read) {
             let mut moves = self.moves.borrow_mut();
-            if moves.raise(key, item.version) && moves.batch {
-                moves.pending = Some(*key);
+            if moves.raise(&(self.host, *key), item.version) && moves.batch {
+                moves.pending = Some((self.host, *key));
             }
         }
         let aimed = match (key, self.stale.aimed.get()) {
@@ -8044,6 +8136,13 @@ impl Store for DutyCounted {
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         self.counts.borrow_mut().entry(*key).or_default().1 += 1;
+        if let Some(host) = self.host {
+            self.hosts
+                .borrow_mut()
+                .entry((host, *key))
+                .or_default()
+                .writes += 1;
+        }
         let conditioned = match write {
             Write::Create(_) => None,
             Write::Exact { expect, .. } => {
@@ -8058,6 +8157,13 @@ impl Store for DutyCounted {
         let drop = read.filter(|read| drops_ended_pairs(read, value));
         if drop.is_some() {
             self.drops.borrow_mut().entry(*key).or_default().0 += 1;
+            if let Some(host) = self.host {
+                self.hosts
+                    .borrow_mut()
+                    .entry((host, *key))
+                    .or_default()
+                    .drops += 1;
+            }
         }
         waves::end_before_transfer(&self.ends, &self.inner, key, write);
         if handoff_faults::dead(&self.fault, self.cell) {
@@ -8077,7 +8183,7 @@ impl Store for DutyCounted {
         };
         handoff_faults::answered(&self.fault, before, &self.inner, key, outcome);
         if let (Key::Volume(_), Outcome::Committed(version)) = (key, outcome) {
-            self.moves.borrow_mut().raise(key, version);
+            self.moves.borrow_mut().raise(&(self.host, *key), version);
         }
         if let Some(read) = drop {
             // The store committed this drop inside this call when the key's versions grew and the last holds the

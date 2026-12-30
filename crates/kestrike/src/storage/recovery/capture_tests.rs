@@ -909,6 +909,23 @@ fn a_refused_visit_carries_the_side_list_mark_its_guard_read() {
     let got =
         cases.map(|(stood, standing, _)| (stood, standing, pass_standing(stood, standing, visit)));
     assert_eq!(got, cases);
+    let unsettled = [
+        (Stood::Active, Clear, Ok(0)),
+        (Stood::Overflowed, Overflowed, Err(Abandoned)),
+        (Stood::Unwound, Clear, Err(Abandoned)),
+    ];
+    for (stood, mark, cursor) in unsettled {
+        let left = pass_standing(stood, Standing::CapturePoisoned, |s, counter| {
+            let visits = [visit(s, counter), visit(s, counter)];
+            let found = s.pool().capture_membership_lock().unwrap();
+            (visits, found.cursor(), s.pool().capture.is_poisoned())
+        });
+        assert_eq!(
+            left,
+            ([refused(Poisoned, mark); 2], cursor, true),
+            "{stood:?}: a refused visit leaves the pass and the mutex as it found them"
+        );
+    }
     let later = pass_standing(Stood::Overflowed, Standing::Free, |s, counter| {
         visit(s, counter + 1)
     });
@@ -1084,6 +1101,103 @@ fn a_pressed_pass_writes_at_the_fast_interval_and_the_next_pass_starts_paced() {
     assert_eq!(p.unit_price(), None);
     p.submitted_run(fast, 32).unwrap();
     assert!(!p.unit_due(fast + 32 * 40_960 - 1, 65536));
+}
+#[test]
+fn a_graded_pass_pressed_half_writes_at_twice_the_fast_interval_and_pressed_at_the_fast_interval() {
+    let graded = CaptureConfig {
+        paced_unit_ns: 122_071,
+        fast_unit_ns: 30_518,
+        q_cap: 65536,
+        ..config()
+    };
+    assert_eq!(2 * 30_518, 61_036);
+    let mut p = CapturePolicy::new(graded, 0, &mut engine()).unwrap();
+    assert!(p.graded());
+    p.press_half(0);
+    assert_eq!(p.unit_price(), None, "no pass is in flight");
+    p.started(1_000).unwrap();
+    p.submitted_run(1_000, 64).unwrap();
+    let paced = 1_000 + 64 * 122_071;
+    assert!(!p.unit_due(paced - 1, 65536) && p.unit_due(paced, 65536));
+    p.submitted_run(paced, 64).unwrap();
+    let half = paced + 10;
+    assert!(!p.unit_due(half, 65536));
+    p.press_half(half);
+    assert_eq!(p.unit_price(), Some((61_036, 122_071)));
+    assert!(p.unit_due(half, 65536) && !p.pressed());
+    p.submitted_run(half, 64).unwrap();
+    let next = half + 64 * 61_036;
+    assert!(!p.unit_due(next - 1, 65536) && p.unit_due(next, 65536));
+    p.press(next);
+    assert_eq!(p.unit_price(), Some((30_518, 122_071)));
+    assert!(p.pressed());
+    p.submitted_run(next, 64).unwrap();
+    let fast = next + 64 * 30_518;
+    assert!(!p.unit_due(fast - 1, 65536) && p.unit_due(fast, 65536));
+    p.press_half(fast);
+    assert_eq!(
+        p.unit_price(),
+        Some((30_518, 122_071)),
+        "a half press behind the boost keeps the fast interval"
+    );
+    p.finished();
+    p.started(fast).unwrap();
+    assert_eq!(p.unit_price(), None, "the next pass starts paced");
+    let twofold = CaptureConfig {
+        paced_unit_ns: 40_960,
+        fast_unit_ns: 20_480,
+        q_cap: 65536,
+        ..config()
+    };
+    let mut p = CapturePolicy::new(twofold, 0, &mut engine()).unwrap();
+    p.started(0).unwrap();
+    p.press_half(0);
+    assert!(
+        !p.graded() && p.unit_price().is_none(),
+        "a policy whose fast interval is half its paced one has no interval between the two"
+    );
+}
+#[test]
+fn a_spread_pass_keeps_the_long_interval_until_a_hurry_or_a_press_and_the_next_pass_spreads_again()
+{
+    let config = CaptureConfig {
+        paced_unit_ns: 122_071,
+        fast_unit_ns: 122_071,
+        q_cap: 65536,
+        ..config()
+    };
+    let made = || CapturePolicy::new(config, 0, &mut engine()).unwrap();
+    let due = |p: &mut CapturePolicy, at: u64| {
+        assert!(!p.unit_due(at - 1, 65536) && p.unit_due(at, 65536), "{at}");
+    };
+    let mut p = made().spreading(3_906_250);
+    assert_eq!(p.paced_unit_ns(), 3_906_250);
+    p.hurry(0);
+    p.started(1_000).unwrap();
+    p.submitted_run(1_000, 64).unwrap();
+    let spread = 1_000 + 64 * 3_906_250;
+    due(&mut p, spread);
+    p.submitted_run(spread, 64).unwrap();
+    p.hurry(spread + 7);
+    assert!(p.unit_due(spread + 7, 65536) && p.unit_price().is_none());
+    p.submitted_run(spread + 7, 64).unwrap();
+    let paced = spread + 7 + 64 * 122_071;
+    p.hurry(paced - 1);
+    due(&mut p, paced);
+    p.finished();
+    p.started(paced).unwrap();
+    p.submitted_run(paced, 1).unwrap();
+    due(&mut p, paced + 3_906_250);
+    p.press(paced + 1);
+    assert!(p.unit_due(paced + 1, 65536) && p.pressed());
+    p.submitted_run(paced + 1, 1).unwrap();
+    due(&mut p, paced + 1 + 122_071);
+
+    let mut p = made();
+    p.started(0).unwrap();
+    p.submitted_run(0, 64).unwrap();
+    p.hurry(1);
+    due(&mut p, 64 * 122_071);
 }
 #[test]
 fn q_cap_rule_survives_paced_burst() {
@@ -2340,7 +2454,7 @@ fn production_fill_publishes_under_a_poisoned_capture_mutex() {
 fn a_poisoned_capture_mutex_ends_the_hold_of_the_pass_it_abandons() {
     use super::super::publication_tests::{DEADLINE, filled, ready_with};
     use super::super::volume_fixture::{Device, arena_with};
-    use crate::storage::FillPublishError;
+    use crate::storage::{FillPublishError, SuffixShort};
     let tenure = (crate::net::ownership::Shard::new(7).unwrap(), 2);
     for walk in [false, true] {
         let s = ready_with(4, 16, 8);
@@ -2373,7 +2487,7 @@ fn a_poisoned_capture_mutex_ends_the_hold_of_the_pass_it_abandons() {
                 Ok(()),
                 Err(CaptureError::Released),
                 Ok(2),
-                Err(FillPublishError::History)
+                Err(FillPublishError::History(SuffixShort::Unopened))
             ),
             "premise: a fill released the first pass and the second pass refuses a fill while it holds the suffix"
         );

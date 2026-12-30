@@ -1323,4 +1323,42 @@ pub(crate) proof fn each_planted_payload_start_breaks_its_contract() {
     assert(!call_ensures(crate::geometry::payload_device_start, (1u64, 3u64, 1u64, 1u64, 4096u32), Some(8193u64)));
 }
 
+/// The control of the metadata tiling: the contract refuses the answers of
+/// planted forms. Five units under blocks of 8192 bytes leave half a block,
+/// so a form that drops the remainder answers two blocks. One unit under
+/// blocks of 4096 bytes is one block, which a form without the two root
+/// slots' bound returns. Two units under blocks of 4096 bytes are the two
+/// slots, which a form whose bound is strict refuses. Blocks of 2048 bytes
+/// are shorter than a device transfer.
+pub(crate) proof fn each_planted_tiling_breaks_its_contract() {
+    assert(!call_ensures(crate::layout::tile, (5u64, 8192u64), Ok::<u64, crate::layout::TileRefusal>(2u64)));
+    assert(!call_ensures(crate::layout::tile, (1u64, 4096u64), Ok::<u64, crate::layout::TileRefusal>(1u64)));
+    assert(!call_ensures(crate::layout::tile, (2u64, 4096u64), Err::<u64, crate::layout::TileRefusal>(crate::layout::TileRefusal::TooFewBlocks)));
+    assert(!call_ensures(crate::layout::tile, (2u64, 2048u64), Ok::<u64, crate::layout::TileRefusal>(4u64)));
+}
+
+/// The control of the RESET's slot order: the contract refuses the first
+/// slot that planted forms choose. Slot A holds the higher generation under
+/// a lower root sequence, and a form that compares the sequences alone
+/// writes over it first. With equal generations a form that compares them
+/// alone writes over A's higher sequence. With equal roots a form whose
+/// comparison is not strict starts at B.
+pub(crate) proof fn each_planted_reset_order_breaks_its_contract() {
+    assert(!call_ensures(crate::layout::first_slot, (Some((5u64, 0u64)), Some((4u64, 9u64))), crate::layout::Slot::A));
+    assert(!call_ensures(crate::layout::first_slot, (Some((5u64, 2u64)), Some((5u64, 1u64))), crate::layout::Slot::A));
+    assert(!call_ensures(crate::layout::first_slot, (Some((5u64, 1u64)), Some((5u64, 1u64))), crate::layout::Slot::B));
+}
+
+/// A one-byte payload under a 72-unit window follows a 116-byte header
+/// and occupies one window. A floor count claims no window holds that byte.
+/// The window lies in a gap of the layout, of the record length and of the
+/// handoff, and the contract that closes each gap takes it.
+pub(crate) proof fn a_floor_count_fails_in_a_layout_gap() {
+    let input = (1u64, 294_912u64);
+    assert(call_requires(crate::arithmetic::extent_counts, input));
+    assert(!call_ensures(crate::arithmetic::extent_counts, input, (116u64, 0u64, 0u64)));
+    assert(call_requires(crate::arithmetic::payload_of, (117u64, 294_912u64)));
+    handoff(294_912, 1, 116, 0, 1, 4096, 1, 116, 0, 0, true, 1);
+}
+
 } // verus!

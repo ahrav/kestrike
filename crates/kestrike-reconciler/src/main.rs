@@ -13,6 +13,11 @@
 //!
 //! `format-set` loads no configuration: it prints the format set this program's build declares through
 //! `kestrike::failover::rollout::print::word`, reads no file a configuration names, and sends no request.
+//!
+//! `sealed` and `report` are functions of the library (`viewers`): each loads its configuration with
+//! `config::load_unguarded`, prints its own lines and returns its exit code, so the dispatch hands each its
+//! words and ends with what it returns. Neither takes a file lock or a lock of the state directory, writes a
+//! file or sends a request.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -32,17 +37,18 @@ use kestrike_reconciler::process;
 use kestrike_reconciler::run::{self, Exit};
 use kestrike_reconciler::signal;
 use kestrike_reconciler::state::{LockedState, StateError};
-use kestrike_reconciler::{directory, status};
+use kestrike_reconciler::{base, directory, status, viewers};
 
 const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
 
-const FORMATS: [Format; 10] = [
+const FORMATS: [Format; 11] = [
     Format::Family(Family::ShardRecord, Access::Reads),
     Format::Family(Family::VolumeRecord, Access::Reads),
     Format::Family(Family::Census, Access::Reads),
     Format::Family(Family::Receipt, Access::Reads),
     Format::Family(Family::Watermark, Access::Both),
     Format::Family(Family::AttachmentEra, Access::Reads),
+    Format::Family(Family::Report, Access::Reads),
     Format::Own(
         "configuration",
         Versions::one(config::FORMAT),
@@ -53,7 +59,14 @@ const FORMATS: [Format; 10] = [
         Versions::both(directory::READS.0, directory::READS.1),
         Access::Reads,
     ),
-    Format::Own(status::JSON, Versions::one(status::FORMAT), Access::Writes),
+    Format::Own(
+        status::JSON,
+        Versions {
+            reads: (base::HELD, status::FORMAT),
+            writes: (status::FORMAT, status::FORMAT),
+        },
+        Access::Both,
+    ),
     Format::Own(status::SEALED, Versions::one(SCHEMA as u32), Access::Writes),
 ];
 
@@ -113,6 +126,10 @@ fn main() -> ExitCode {
             return ExitCode::from(install(&order));
         }
         Command::FormatSet => return ExitCode::from(print::word("kestrike-reconciler")),
+        Command::Sealed { config, field } => {
+            return ExitCode::from(viewers::sealed(&config, field.as_ref()));
+        }
+        Command::Report { config, file } => return ExitCode::from(viewers::report(&config, &file)),
         Command::Init { config } => (config, config::load, init),
         Command::Run { config } => (config, config::load, run),
         Command::Verdict { config } => (config, config::load_unguarded, verdict),

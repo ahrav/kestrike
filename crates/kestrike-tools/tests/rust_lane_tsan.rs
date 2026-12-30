@@ -615,6 +615,7 @@ fn replay(ran: &Ran) -> Vec<Vec<String>> {
 
 #[test]
 fn a_tsan_lane_ends_ahead_of_the_removal_of_a_report_directory_that_holds_a_mount() {
+    const ID: &str = "rust_lane_tsan::a_tsan_lane_ends_ahead_of_the_removal_of_a_report_directory_that_holds_a_mount";
     let lane = Lane::new();
     let options = Tsan {
         held: Some("tsan-control/held"),
@@ -627,7 +628,9 @@ fn a_tsan_lane_ends_ahead_of_the_removal_of_a_report_directory_that_holds_a_moun
         .expect("in lane scratch");
     let held = evidence.join("tsan-control/held");
     let tree = ran.evidence.join("tsan-control");
-    lane.mount_kept(&ran.step, utf8(evidence), utf8(&held), &tree);
+    if lane.mount_kept(&ran.step, utf8(evidence), utf8(&held), &tree) {
+        println!("body ran {ID}");
+    }
 }
 
 #[test]
