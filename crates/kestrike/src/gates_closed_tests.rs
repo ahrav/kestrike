@@ -79,12 +79,12 @@
 //!    the lab clock's private provider and the value the provision returns) and no other, each under its own
 //!    name, so an item that reaches the binary through it is
 //!    one the clause reads. In the tree as it stands the door is the one path to an item of a crate-private
-//!    module: the client, the store session's five functions, the stop guard, the lab clock, the provision
+//!    module: the store session's five functions, the stop guard, the lab clock, the provision
 //!    and the withheld attach with its three
 //!    types. The clause reads spelled names and
-//!    the door's contents, and it does not hold that: a public glob re-export of `soak::store`, of
+//!    the door's contents, and it does not hold that: a public glob re-export of the store session's module, of
 //!    `net::serving`, of the fixture's module or of the door itself, which spells no item's name, and a wider
-//!    visibility of `soak::store`, of `net::serving`, of the store session's module or of the withheld
+//!    visibility of `net::serving`, of the store session's module or of the withheld
 //!    attach's module, each give an item a
 //!    second public path and pass. The
 //!    listing stands in the public module `host::config`, where a lab build

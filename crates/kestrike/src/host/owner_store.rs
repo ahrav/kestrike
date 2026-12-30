@@ -12,7 +12,7 @@
 //!   [`first_log`], the three that sweep or write the log, take the lock exclusively, and the client
 //!   [`opened`] returns keeps that borrow for its life, so the log has one writer in the process and no
 //!   first record is written beside a client. The file lock keeps every other process's writer out under
-//!   the two conditions the lab door states of it.
+//!   the condition the lab door states of it.
 //! - RESET-RECORDS-THE-LOG: a host records the empty watermark before its first client opens, and only
 //!   then. [`first_log`] records it, where the log's name links nothing, and its one caller is the reset of
 //!   a cycle's start, behind its emptying: a host that seeds nothing opens behind its reset as the host
