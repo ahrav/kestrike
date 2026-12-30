@@ -593,7 +593,7 @@ pub struct RetainedCensus {
     pub packets: u32,
 }
 
-/// Microseconds of turn time the maintenance stage rests after the storage reported no more work. Ahead of that time a released PUT, a PUT admitted as a run waiter under the cap, a wake pass in which a parked GET leaves, a successful publication or invalidation the owner forwards, a replay that reaches `Live` and a resume that reopens admission end the rest. Changes the owner does not forward wait out the rest: an expiry, a fill attempt dropped outside the owner, a mark a lease drop parked, a reservation that leaves the volume short, and a placement that splits a free run into fewer whole charges each meet the next call by at most the rest, a deferral of [`MAINTAIN_PASS_TURNS`] turns, and the calls its stage needs to reach it. Lookups refuse an object from its deadline on. An expired object keeps its slot, its units and its index entry until a call's sweep reads the volume short or owes the index a pass.
+/// Microseconds of turn time the maintenance stage rests after the storage reported no more work. Ahead of that time a released PUT, a PUT admitted as a run waiter under the cap, a wake pass in which a parked GET leaves, a successful publication or invalidation the owner forwards, a replay that reaches `Live` and a resume that reopens admission end the rest. Changes the owner does not forward wait out the rest: an expiry, a fill attempt dropped outside the owner, a mark a lease drop parked, a reservation that leaves the volume short, and a placement that splits a free run into fewer whole charges each meet the next call by at most the rest, a deferral of [`MAINTAIN_PASS_TURNS`] turns or, on a full volume, of [`MAINTAIN_PASS_US`] microseconds, and the calls its stage needs to reach it. Lookups refuse an object from its deadline on. An expired object keeps its slot, its units and its index entry until a call's sweep reads the volume short or owes the index a pass.
 pub(crate) const MAINTAIN_REST_US: u64 = 1_000;
 
 /// An ended fill's publication, a PUT BEGIN or a fragment of a longer body can defer maintenance for at most this many consecutive turns, and such a fragment the checking threads' verdicts for at most as many.
@@ -602,8 +602,11 @@ pub(crate) const MAINTAIN_PASS_TURNS: u32 = 4;
 /// A claimed fragment defers maintenance and the checking threads' verdicts only when its body has more than `SHORT_FRAGMENTS` fragments.
 const SHORT_FRAGMENTS: u32 = 2;
 
-/// An ended fill's publication or a PUT BEGIN can defer maintenance only if fewer than this many microseconds of turn time have elapsed since the last turn that reached the stage.
+/// An ended fill's publication, a PUT BEGIN or a volume at its marks can defer maintenance only if fewer than this many microseconds of turn time have elapsed since the last turn that reached the stage.
 pub(crate) const MAINTAIN_PASS_US: u64 = 15;
+
+/// A volume at its marks defers maintenance only while fewer than this many PUT PREPAREs came since the last turn that reached the stage. A full volume lacks one slot and its units behind each fill, so without the deferral every turn calls for the one victim.
+pub(crate) const MAINTAIN_PASS_PREPARES: u32 = 8;
 
 /// While the maintenance stage rests until a watermark moves, a turn reads the watermarks once this many microseconds of turn time have passed since the last read.
 pub(super) const MAINTAIN_LOOK_US: u64 = 2;
@@ -921,6 +924,10 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     maintain_passed: u32,
     /// The turn time of the last turn that reached the maintenance stage.
     maintained_us: u64,
+    /// The PUT PREPAREs taken since then.
+    maintain_prepares: u32,
+    /// Whether the last maintenance call left a volume with no room above its marks and no need under their line, with nothing else to work for, and no event has asked for a call since ([`Owner::full_passes`]).
+    maintain_full: bool,
     /// The turn time of the last watermark read of a rest that waits for a watermark.
     maintain_looked_us: u64,
     /// Consecutive turns of that rest that passed the watermark read.
@@ -2191,6 +2198,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             copied_out: 0,
             maintain_passed: 0,
             maintained_us: 0,
+            maintain_prepares: 0,
+            maintain_full: false,
             maintain_looked_us: 0,
             maintain_look_passed: 0,
             maintain_owed: false,
@@ -3097,6 +3106,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.ownership_view.rebind(active);
         }
         self.authority_seen = seen;
+        self.maintain_full = false;
         if let Some(exit) = self.exit.as_mut().filter(|_| withdrawn) {
             exit.withdrawn();
         }
@@ -3725,6 +3735,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     if let Some(need) = OwnerConfig::need(&report) {
                         self.maintain_pressed = need;
                     }
+                    self.maintain_full = self.maintain_room == 0
+                        && !self.maintain_pressed
+                        && report.lets_turns_pass()
+                        && report
+                            .domain
+                            .is_some_and(|domain| self.takes_a_pass(&domain));
                     if report.headroom.ran {
                         self.put.window_rests(report.window_resting);
                     }
@@ -3736,7 +3752,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 }
             }
             Err(error) => {
-                self.maintain_owed = true;
+                (self.maintain_owed, self.maintain_full) = (true, false);
                 self.report.maintenance_refused += 1;
                 self.report.last_maintenance_refusal = Some(error);
             }
@@ -3795,23 +3811,51 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     fn maintenance_waits(&mut self, now_us: u64) -> bool {
+        let unpublished = self.put.take_unpublished();
+        self.maintain_full &= !unpublished && self.admission == Admission::Open;
+        let recent = now_us.saturating_sub(self.maintained_us) < MAINTAIN_PASS_US;
         let ends = (self.turn_ended || self.turn_begun)
             && !self.maintain_owed
             && self.maintain_room > u64::from(self.put.live())
-            && now_us.saturating_sub(self.maintained_us) < MAINTAIN_PASS_US;
+            && recent;
         // A fragment passes a call that is owed as well: a full volume owes one in nearly every turn.
         let behind = self.units_short.saturating_add(self.put.taken_units());
         let fragment = self.leaves_for_fragments() && behind <= self.largest_units;
-        let waits = (ends || fragment)
-            && self.maintain_passed < MAINTAIN_PASS_TURNS
-            && !self.put.waits_for_run();
+        let few = (ends || fragment) && self.maintain_passed < MAINTAIN_PASS_TURNS;
+        let waits = (few || (self.full_passes() && recent)) && !self.put.waits_for_run();
         if waits {
             self.maintain_passed += 1;
         } else {
-            self.maintain_passed = 0;
+            (self.maintain_passed, self.maintain_prepares) = (0, 0);
             self.maintained_us = now_us;
         }
         waits
+    }
+
+    /// Whether the volume of `domain` holds free what its uploads can claim before the next maintenance call, and as much of the retired allowance (`FloorTerms::claimed_in_passes`). A slot mark as small as its floor does not.
+    fn takes_a_pass(&self, domain: &crate::storage::DomainReport) -> bool {
+        let put = &self.config.put;
+        let small = put.small_puts.min(put.puts);
+        let claimed = (self.volume.storage().floor_terms()).and_then(|terms| {
+            terms.claimed_in_passes(put.puts - small, small, MAINTAIN_PASS_PREPARES)
+        });
+        let retired = domain.retired_limit.saturating_sub(domain.retired_units);
+        claimed.is_some_and(|(slots, units)| {
+            domain.free_slots as u64 >= slots && domain.claimable_units.min(retired) >= units
+        })
+    }
+
+    /// Whether a full volume lets this turn pass: it has no room above its marks ([`Self::room`]) and stands above their line ([`OwnerConfig::need`]), its last call left it nothing else to work for ([`MaintainReport::lets_turns_pass`](crate::storage::MaintainReport::lets_turns_pass)), and fewer than [`MAINTAIN_PASS_PREPARES`] PREPAREs came behind that call. The marks hold the volume's room meanwhile.
+    ///
+    /// The next look is [`maintenance_waits`](Self::maintenance_waits) itself, which every turn makes: the turn of the last of those PREPAREs calls, and so does the first turn [`MAINTAIN_PASS_US`] past the last call, whatever it holds. An INVALIDATE, a local publication, a parked GET that left its fill, an upload that ended unpublished, a drain, a withdrawal and a reopened admission each end the passes in their own turn.
+    fn full_passes(&self) -> bool {
+        self.maintain_full && self.maintain_prepares < MAINTAIN_PASS_PREPARES
+    }
+
+    /// Ends the maintenance stage's rest and the passes of a full volume, so that this turn's stage makes its call.
+    fn call_for_maintenance(&mut self) {
+        self.maintain_rest_until_us = None;
+        self.maintain_full = false;
     }
 
     fn receive_batch(&mut self, now_us: u64) {
@@ -3973,6 +4017,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.turn_begun |= is_put_begin(lease.bytes());
             if is_put_prepare(lease.bytes()) {
                 self.maintain_room = self.maintain_room.saturating_sub(1);
+                self.maintain_prepares = self.maintain_prepares.saturating_add(1);
             }
             let outcome = self.accept(lease.bytes(), meta, prepared, tag, now_us);
             self.tally(outcome);
@@ -5696,7 +5741,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 .read_refused(&mut self.requests, id, status, now_us);
         }
         if left {
-            self.maintain_rest_until_us = None;
+            self.call_for_maintenance();
         }
     }
 
@@ -6489,7 +6534,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let lease = published?;
         self.published_locally = true;
         self.maintain_room = 0;
-        self.maintain_rest_until_us = None;
+        self.call_for_maintenance();
         Ok(lease)
     }
 
@@ -6552,7 +6597,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.put.revoked();
         }
         let invalidation = removed?;
-        self.maintain_rest_until_us = None;
+        self.call_for_maintenance();
         Ok(invalidation)
     }
 
@@ -7416,7 +7461,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         moved: Result<crate::storage::Readiness, crate::storage::ReadinessError>,
     ) {
         if moved == Ok(crate::storage::Readiness::Live) {
-            self.maintain_rest_until_us = None;
+            self.call_for_maintenance();
         }
     }
 
@@ -7872,7 +7917,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         if reopen {
             self.admission = Admission::Open;
-            self.maintain_rest_until_us = None;
+            self.call_for_maintenance();
         }
         if let Some(exit) = self.exit.as_mut() {
             exit.resumed(reason);
