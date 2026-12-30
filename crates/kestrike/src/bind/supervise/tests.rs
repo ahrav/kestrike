@@ -4748,8 +4748,9 @@ fn sealed_run(
 /// test evaluator as its contract view, in the order the file held them, under the catalog's own row. The
 /// evaluator's time for a report is the report's sequence number. The three rows of these cases count
 /// reports and read no time, so a firing names the sequence of the report it fired on. A row with a window
-/// in time keeps every rise in its window under such a clock, which can add a firing and takes none away, so
-/// a silence the control reads of such a row stands.
+/// in time keeps every rise in its window under such a clock: no rise leaves its sum, so a silence the
+/// control reads of such a row stands, and no latch clears, so two bursts can read as one firing and no
+/// case counts the firings of such a row.
 fn fired(id: &str, reports: &[HostReport]) -> Vec<Fired> {
     let record = |report: &HostReport| Input::Record {
         at_us: report.sequence,
@@ -5095,12 +5096,11 @@ const REFUSES_AT_ONCE: &str = "f=final,b,x=3";
 /// and tells the refusals apart ([`refusal_count`]): the reports show the first, the second and the third
 /// refusal, in that order, and the record's first three ends are reruns of exit 3. The catalog's test
 /// evaluator, given each report's contract view under the catalog's own row, fires once over every report
-/// read: on the third report that carries a refusal, the boot's fourth on this tree, sealed where the third
-/// child starts, 3 s in. That report carries the third refusal's entry where the child's final status
-/// reached the agent ahead of the seal's turn, and the second refusal's where it did not; the case holds
-/// either. The report behind the firing carries the third refusal's entry and raises nothing more. The
-/// seal is a test build's, under the crate-test gate; outside the tests a lab build alone seals, and no
-/// build of a deployment does.
+/// read: on the third report that carries a refusal, whichever of the three counts the timers give that
+/// report. A later report carries the third refusal's count. The refusal is a bump that the client did not
+/// send: a store request the class refused ends no cycle, so an owner's process behind it exits as the
+/// rerun the stub exits with. The seal is a test build's, under the crate-test gate; outside the tests a lab
+/// build alone seals, and no build of a deployment does.
 ///
 /// Under the plant that withholds each end's final status the children write their `Starting` status alone
 /// and exit the same way: the record's first three ends are the same reruns, the reports the script read,
@@ -5176,8 +5176,8 @@ fn a_fresh_refusal_at_every_start_fires_fresh_refused_once_on_the_reports_its_su
 /// in the boot's second report alone ([`displaced`]): the successor's status replaced it while it was
 /// fresh. `fresh-refused` fires on none: the row reads a refusal on three reports in a row, and one report
 /// carried this one. A refusal that no later status replaces stands in each seal for which the agent reads
-/// it fresh, three at the most, so the row can fire on one refusal that stays unreplaced; this case holds
-/// the refusal that the next start cured.
+/// it fresh, three seals a period apart and four where the agent took it on a seal's own turn, so the row
+/// can fire on one refusal that stays unreplaced; this case holds the refusal that the next start cured.
 #[test]
 fn a_fresh_refusal_the_next_start_cured_stands_in_fewer_than_three_sealed_reports_and_fresh_refused_stays_silent()
  {
