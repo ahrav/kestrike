@@ -4760,7 +4760,9 @@ record may be split across two blocks. One journal command is outstanding at
 a time, starts at the durable end and carries at most `RUN = 2` blocks, so a
 block lands only below the durable end plus `RUN`, and a host loss leaves any
 subset of one command's blocks on the medium. Each block names its command by
-the command's first LSN. A
+the command's first LSN. One terminal ends a command: `complete` that of a
+command of one block, and `completeRun` that of a command of several, which
+the ring's scheduler offers. A
 block below the certified end may be damaged. So may a landed block above
 it. Host loss keeps the open block
 and every unlanded attempt from the successor; the successor's fence ends the
@@ -4871,7 +4873,9 @@ behind it. Nothing on the medium tells it from a torn command, so the load
 takes the hole for the tail, installs, and drops the acknowledged records from
 that block on (`run-lostBlockInsideItsCommand`, which stands behind the ring's
 cases in the family's order). The certified end bounds the loss: a hole below
-it is damage whatever stands behind it.
+it is damage whatever stands behind it. The blocks of a command that one
+terminal ended are lost the same way, durable as they were:
+`run-completedRunLosesItsFirstBlock` of the ring's section holds that state.
 
 | Property | Guarantee |
 |---|---|
@@ -4900,7 +4904,7 @@ it is damage whatever stands behind it.
 | `TransferNamesOwnCheckpoint` | At every planned transfer the record names a checkpoint cut at the tenure's start or above, so the recovery replays the tenure's own suffix alone, and no pass is under way whose publish would name another cut. `transfer-before-publish`, a second tenure that hands over its predecessor's checkpoint with none of its own, and `standing-leaves-pass`, whose pass is still under way over an earlier checkpoint, break it at the transfer. |
 | `TransferKeepsRecord` | In the phases `sealed` and `transferred` the record's cut, checkpoint and chain, and whether it names a checkpoint, are as the stop of all mutations left them, which the ghost `sealedRecord` holds: the certify behind the stop and the transfer's write change none of the four, and the recovery reads them all. The tenure's own suffix, whose certified end can rise in that interval, is no part of it. The property holds of the schedules of `drainStep`: `landAsked`, which that scheduler leaves out, writes the record in `sealed` where a Publish stands asked and not landed at the stop. `transfer-moves-cut-at-transfer`, `transfer-drops-checkpoint-at-transfer`, `transfer-lowers-standing-cut` and `transfer-drops-chain` break it at the transfer. `certify-moves-sealed-cut` breaks it at the certify behind the stop. |
 
-[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 247 cases, twelve of them
+[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 252 cases, twelve of them
 over the second module, `suffixClosed`, and seventeen over [attempt.qnt](attempt.qnt). `UNCERTIFIED` is 4,
 which never binds inside one tenure of `J = 4` blocks, except in
 `UncertifiedBounded`, the `uncertifiedCap` run and the `cap-skipped` mutant,
@@ -5176,6 +5180,36 @@ of the closed end, that a later block on the unit ends a pending attempt, so
 `displaced` meets a unit that holds the landing block already only at a
 `complete` and at the two late landings.
 
+One terminal ends a command of several blocks. `completeRun(n)`, for `n` from
+2 to `RUN`, takes the first `n` pending blocks from the durable end, lands
+them and moves the durable end over all of them in one step, as `written` of
+`storage/recovery/suffix.rs` does for the blocks that `take_within` sent. Each
+block takes the command's first LSN as its name, by the `sent` that `land`
+uses. The command ends ahead of the region's first unit, where `take_within`
+ends it (`turns`), so no block behind its first lies there. The completion
+ends each hidden attempt of the command (COMPLETED-LANDS-NO-LATER), and the
+room follows the durable end as at a `complete`: the room is taken over a
+posted success and never over a sent block. The step stands in `ringStep`
+alone. The free scheduler `step`, `drainStep` and every recorded recipe end
+one block a terminal, so their states and counts stand as they were.
+
+What a completed command says of a load: a hole inside it is the tail. The
+blocks behind the hole name the hole's own command, so nothing on the medium
+shows that the hole's block was durable, and the load leaves them out with no
+report, durable and acknowledged as they were. What is left out lies at or
+above the certified end: below it a hole is damage and the load is refused
+(`LostBlockReported`), and `UncertifiedBounded` bounds the blocks above it.
+`completed-safety` searches `safety` under `ringStep` for seven free turns
+behind a root of eighteen steps on the tenure's second lap: a turning tenure
+has published at cut 2 with a capacity of 6, certified through 4 and reserved
+through 6, so a command of blocks 4 and 5 takes the units of blocks 0 and 1:
+429,514 distinct states. Six of the seven turns take a split fill, its seal,
+the terminal of its two blocks, a fault, the loss of the host and the load.
+Its witness `witnessRunTurned` reaches a `completeRun` of a turning tenure on
+units that the tenure wrote. The search of `ring-safety` reaches no such
+terminal: behind its root the next two blocks are 3 and 4, which one command
+does not carry.
+
 `AttemptsApart` joins `safety`. `ring-safety` searches `safety` under
 `ringStep` for seven free turns behind a root of fourteen steps, at which a
 turning tenure has published at cut 1, completed blocks 0 to 2 and reserved
@@ -5224,6 +5258,25 @@ behind the publish, and the next takeover does not load the entry.
 | `mutant-ended-ring-raises-at-a-publication` | Breaks `HistoryNotReused`: an ended ring gets room as a turning one does, block 4 takes the unit of block 0, and the stray attempt of block 0 lands over it. |
 | `mutant-room-over-a-pending-block` | Breaks `HistoryNotReused`: the publish at cut 1 gives the room over block 0 while its write is out, the write then ends with a made-up completion, block 4 takes that unit, and the stray attempt lands over it. |
 | `mutant-lap-block-is-damage` | Breaks `DamageFromFault`: a load that takes a block of the suffix's session on the hole's unit for a checked block of that suffix reports damage on `tornRunInTheSecondTurn`, where the unit holds the lap before and no fault damaged a block. |
+| `run-completedRunLosesItsFirstBlock` | A turning tenure on its second lap seals blocks 4 and 5, a fill each, and one terminal ends their command: both are durable under the name 4, on the units of blocks 0 and 1, and the certified end is 4. A fault damages block 4. The load takes the hole at 4 for the tail, reports no damage, leaves the durable fill of block 5 out and serves, and the certified end of the lost suffix stays 4. |
+| `mutant-terminal-counts-an-uncarried-block` | Breaks `DamageFromFault`: a terminal that counts two blocks where its command carried block 4 alone moves the durable end over block 5, which no command wrote. The certified end follows it, and the load after the host's loss finds a hole below that end where no fault damaged a block. A writer whose terminal counts the run's limit and not the blocks that it sent does this. |
+
+What the ring's cases do not say:
+
+- A command of several blocks that ends in another way than a posted success
+  strays its first block alone: `abandon` takes the lowest pending block, and
+  the other blocks of that command stay pending with no stray attempt of
+  their own. [The displaced writer model](#displaced-writer-model) ends each
+  block of a command by one end.
+- `RUN` is 2, so a command of three blocks or more, up to the 16 or 256 that
+  a writer sends, is no state.
+- No search behind a root of the ring runs eight free turns. At eight,
+  `ClosedEndExact` fails on a load that is right: a late landing of a stray or
+  a hidden attempt puts a whole copy over a block that a fault damaged, the
+  load reads that copy and raises the certified end past it, and the ghost
+  `damagedLsns` keeps each LSN that a fault ever damaged. The schedule is the
+  root of `completed-safety`, a fill, `seal`, `abandon`, `land`, `corrupt`,
+  `landStray`, `lose` and `recover`; it holds no `completeRun`.
 
 ### Closed end of an earlier suffix
 
@@ -5540,7 +5593,8 @@ crash timing, installation into a live owner or the sealed encoding.
 495 steps in all. Thirty-six traces of 429 steps use the replay below: the recipe of each
 run of the two tables ahead of the ring's section, four planned-exit
 runs among them. The other four use the manifest replay above. The
-ring's thirteen runs and `lostBlockInsideItsCommand` have no trace. The
+ring's thirteen runs, `lostBlockInsideItsCommand` and
+`completedRunLosesItsFirstBlock` have no trace. The
 mutants, which run on an altered model text, have no trace,
 `suffix-mutant-release-before-durable` and every other one whose recipe is
 its own among them. Each trace carries its recipe, its step count, the

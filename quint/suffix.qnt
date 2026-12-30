@@ -11,7 +11,9 @@
 /// applies: a block of another LSN on the unit, a damaged block or a missing one is a hole. One journal command is
 /// outstanding at a time and carries at most `RUN` blocks from the durable end, so a block lands only below the durable
 /// end plus `RUN`, and a host loss leaves any subset of a command's blocks on the medium. Each block names its
-/// command by the command's first LSN. A suffix's first hole is damage where it lies below the certified end or a
+/// command by the command's first LSN. One terminal ends a command: `complete` that of a command of one block, and
+/// `completeRun` that of a command of several, which the scheduler of the ring offers. A suffix's first hole is
+/// damage where it lies below the certified end or a
 /// valid block of a later command stands behind it, a command that started once the hole's block was durable; every
 /// other first hole is the tail, a valid block of the hole's own command behind it included. A tenure whose ring
 /// turns leaves the block of the lap before, of its own
@@ -361,6 +363,30 @@ module suffix {
     live' = live, ever' = ever, nextId' = nextId, payload' = payload, sameGhost,
     held' = held.exclude(releases(b)),
   }
+  /// One terminal ends a command of `n` blocks: the first `n` pending blocks from the durable end land and complete
+  /// together, each under the command's first LSN, and the durable prefix passes them all. A command ends ahead of
+  /// the region's first unit, so no block behind its first lies there. The completion ends each hidden attempt of
+  /// the command, and a tombstone whose record's last part lies in the command releases its unit.
+  action completeRun(n: int): bool = {
+    val carried = pending.filter(b => durable <= b.lsn and b.lsn < durable + n)
+    val marks = durable.to(durable + n - 1).filter(l => liveAt.keys().contains(l))
+    def firstParts(b: Block): Set[int] = carried.filter(p => p.lsn == b.lsn - 1).fold(Set(), (acc, p) =>
+      acc.union(p.recs.foldl(Set(), (t, r) => if (r.kind != "ins" and r.split) t.union(Set(r.oldUnit)) else t)))
+    all {
+      tenureOpen, 2 <= n, n <= RUN, carried.size() == n, (durable + 1).to(durable + n - 1).forall(l => l % J != 0),
+      tick("completeRun"), phase' = phase, sameRecord,
+      lsnHead' = lsnHead, open' = open, reserved' = reserved, start' = start, capacity' = room(seenFloor, durable + n),
+      sameAsked, sameReach, stray' = stray,
+      hidden' = hidden.filter(h => carried.forall(b => b.lsn != h.lsn)),
+      region' = carried.fold(region, (kept, b) => kept.set(b.lsn % J, sent(b))),
+      replaced' = carried.fold(-1, (high, b) => if (displaced(b) > high) displaced(b) else high),
+      pending' = pending.exclude(carried), durable' = durable + n, certified' = certified, liveAt' = liveAt, before' = before,
+      durableLive' = if (marks.size() == 0) durableLive
+        else liveAt.get(marks.fold(durable, (high, l) => if (l > high) l else high)),
+      live' = live, ever' = ever, nextId' = nextId, payload' = payload, sameGhost,
+      held' = held.exclude(carried.fold(Set(), (freed, b) => freed.union(releases(b)).union(firstParts(b)))),
+    }
+  }
   action certify: bool = all {
     tenureOpen, certified < durable, tick("certify"), phase' = phase, sameLog, sameRecord, sameLive, sameRing,
     region' = region, pending' = pending, replaced' = replaced, durable' = durable, certified' = durable,
@@ -697,12 +723,14 @@ module suffix {
     fallBack,
   }
 
-  /// The free scheduler of a tenure whose ring may turn: the step that turns it, a write that ends without a posted
-  /// completion and its attempt's late landing, a hidden attempt, and a Publish that the store leaves unanswered,
-  /// lands or not, and the tenure's later sight of the record.
+  /// The free scheduler of a tenure whose ring may turn: the step that turns it, the one terminal of a command of
+  /// several blocks, a write that ends without a posted completion and its attempt's late landing, a hidden attempt,
+  /// and a Publish that the store leaves unanswered, lands or not, and the tenure's later sight of the record.
   action ringStep = any {
     step,
     turnOn,
+    nondet n = 2.to(RUN).oneOf()
+    completeRun(n),
     nondet b = pending.union(Set(none)).oneOf()
     any { abandon(b), hide(b) },
     nondet b = stray.union(hidden).union(Set(none)).oneOf()
@@ -865,6 +893,8 @@ module suffix {
   val witnessWrapped = ev == "land" and replaced >= 0
   /// A block of a tenure whose ring turns completes on a unit that the same tenure wrote.
   val witnessTurned = ev == "complete" and ring == "turns" and replaced >= origin
+  /// One terminal ends a command of two blocks of a tenure whose ring turns, on units that the same tenure wrote.
+  val witnessRunTurned = ev == "completeRun" and ring == "turns" and replaced >= origin + 1
   /// The tenure's sight of a Publish that landed unanswered raises its capacity past its first `J` blocks.
   val witnessSettledRaise = ev == "settle" and capacity > origin + J
   /// A successor falls back behind a lost tenure whose live set was nonempty, and the next incarnation opens cold.

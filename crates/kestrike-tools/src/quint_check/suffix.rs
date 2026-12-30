@@ -623,6 +623,32 @@ const COMMAND_RUNS: &[(&str, Recipe, &str)] = &[
 const RING_TURNS: usize = 7;
 const RING_WITNESSES: &[&str] = &["witnessTurned", "witnessSettledRaise"];
 
+/// One terminal ends the command of blocks 4 and 5, a fill each, and both are durable under the name 4.
+const COMPLETED_RUN: &[&str] = &[FILL_X, "seal", FILL_Y, "seal", "completeRun(2)"];
+/// A fault damages block 4 of the completed command, whose block 5 stands behind it. The certified end is 4, so the
+/// load takes the hole for the tail and leaves the durable block 5 out.
+#[rustfmt::skip]
+const COMPLETED_RUNS: &[(&str, Recipe, &str)] = &[
+    ("completedRunLosesItsFirstBlock", &[SECOND_LAP, COMPLETED_RUN, &["corrupt(0)", "lose", "recover"]],
+     concat!(r#"ev == "recover" and not(damage) and phase == "serving" and recovered.size() == 0 "#,
+             "and excludedIds == Set(1, 2) and droppedIds == Set() and before.size() == 2 ",
+             "and chain[0].certified == 4 and blockAt(4).damaged and blockAt(5).lsn == 5 ",
+             "and blockAt(5).command == 4 and not(blockAt(5).damaged)")),
+];
+/// The terminal of a command that carried block 4 alone counts block 5 as well, which no command wrote: the
+/// certified end passes it, and the next load finds a hole below that end where no fault was.
+#[rustfmt::skip]
+const COMPLETED_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
+    ("terminal-counts-an-uncarried-block", "DamageFromFault",
+     &[SECOND_LAP, &[FILL_X, "seal", "completeRun(2)", "certify", "lose", "recover"]],
+     &[("carried.size() == n, (durable + 1)", "carried.size() >= 1, (durable + 1)")]),
+];
+/// The free turns behind the second lap. Six of them take a split fill, its seal, the terminal of its two blocks, a
+/// fault, the loss of the host and the load. At eight the search meets a load that `ClosedEndExact` refuses with no
+/// fault of the load: a late landing puts a whole copy over a damaged block, and the ghost keeps the damage.
+const COMPLETED_TURNS: usize = 7;
+const COMPLETED_WITNESSES: &[&str] = &["witnessRunTurned"];
+
 const FALLBACK_TURNS: usize = 7;
 const FALLBACK_WITNESSES: &[&str] = &["witnessWarmBehindDrop", "witnessColdAgain"];
 const DRAIN_ROOT: &[&str] = &[FILL_X, "seal", COMPLETE, "certify"];
@@ -892,6 +918,7 @@ fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     for &(name, recipe, outcome) in COMMAND_RUNS {
         cases.extend(run_cases(name, &recipe.concat(), outcome, &[])?);
     }
+    completed_cases(&mut cases)?;
     let replay = CaseFields {
         command: Command::Replay,
         family: FAMILY.into(),
@@ -961,26 +988,31 @@ fn fallback_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The cases of a tenure whose ring turns: the free scheduler `ringStep` behind a root that stands two blocks short
-/// of the tenure's first second use, its witnesses, the directed runs and the mutants.
-fn ring_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
-    let root = [TURNED, NEAR_WRAP].concat();
-    let bound = root.len() + RING_TURNS;
+/// The free scheduler `ringStep` for `turns` steps behind `root`, as the search `suffix-<name>-safety`, and its
+/// witnesses.
+fn ring_search(
+    cases: &mut Vec<Case>,
+    name: &str,
+    root: &[&str],
+    turns: usize,
+    witnesses: &[&str],
+) -> Result<(), Refusal> {
+    let bound = root.len() + turns;
     let prefix: Vec<_> = root.iter().copied().map(String::from).collect();
     let common = CaseFields {
         step: Some("prefixed".into()),
         settings: settings(bound, &[]),
         extra: prefixed(&prefix, Some("ringStep")),
-        ..forms::declaration(FAMILY, "suffix-ring-safety".into())
+        ..forms::declaration(FAMILY, format!("suffix-{name}-safety"))
     };
     cases.push(Case::try_from(CaseFields {
         invariant: Some("safety".into()),
         depth: Some(Depth::after(&Integer::from(bound))),
         ..common.clone()
     })?);
-    for witness in RING_WITNESSES {
+    for witness in witnesses {
         cases.push(Case::try_from(CaseFields {
-            name: format!("suffix-ring-reach-{witness}"),
+            name: format!("suffix-{name}-reach-{witness}"),
             invariant: Some("unreached".into()),
             expected: Expected::Violation,
             after: Some(Integer::from(root.len() + 1)),
@@ -988,6 +1020,34 @@ fn ring_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
             ..common.clone()
         })?);
     }
+    Ok(())
+}
+
+/// The cases of a command of two blocks that one terminal ends: the free scheduler `ringStep` behind a root on the
+/// tenure's second lap, where such a command writes units that the tenure wrote before, its witness, the directed run
+/// and the mutant.
+fn completed_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
+    ring_search(
+        cases,
+        "completed",
+        SECOND_LAP,
+        COMPLETED_TURNS,
+        COMPLETED_WITNESSES,
+    )?;
+    for &(name, recipe, outcome) in COMPLETED_RUNS {
+        cases.extend(run_cases(name, &recipe.concat(), outcome, &[])?);
+    }
+    for &(name, property, recipe, mutations) in COMPLETED_MUTANTS {
+        cases.push(mutant(name, property, recipe, mutations, &[])?);
+    }
+    Ok(())
+}
+
+/// The cases of a tenure whose ring turns: the free scheduler `ringStep` behind a root that stands two blocks short
+/// of the tenure's first second use, its witnesses, the directed runs and the mutants.
+fn ring_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
+    let root = [TURNED, NEAR_WRAP].concat();
+    ring_search(cases, "ring", &root, RING_TURNS, RING_WITNESSES)?;
     for &(name, recipe, outcome) in RING_RUNS {
         let recipe = recipe.concat();
         cases.extend(run_cases(name, &recipe, outcome, &[])?);
