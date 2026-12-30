@@ -44,6 +44,7 @@ use super::instant;
 use super::instants::Given;
 use super::owner::{Admitting, Attacher, Direct, Inside, Restarting, Stored, Tenured};
 use super::relay::Relayed;
+use super::successor::DETACH;
 use crate::bind::FreshRecords;
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT, Registrant};
 use crate::failover::identity::{Exhid, Key as PairKey};
@@ -1844,6 +1845,11 @@ fn stated_pair(tenure: &Members, role: &str) -> Result<Pair, String> {
 pub(crate) fn successor_stated(text: &str, scope: (&str, u64)) -> Result<Succeeded, String> {
     let record = stated(text)?;
     let top = record.as_object().ok_or("the record holds no object")?;
+    if top.contains_key(DETACH) {
+        return Err(format!(
+            "the record holds the member {DETACH}: its takeover stands behind no detach of this host"
+        ));
+    }
     if (self::text(top, "run")?, number(top, "cycle")?) != scope {
         return Err("the record names another run or cycle".to_owned());
     }

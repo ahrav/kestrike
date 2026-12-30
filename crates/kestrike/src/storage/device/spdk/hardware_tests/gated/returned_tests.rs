@@ -2311,3 +2311,22 @@ fn a_served_write_keeps_exit_3_where_the_owner_s_tenure_states_no_end() {
         assert_eq!(read, exit, "{medium:?}");
     }
 }
+
+/// A takeover on a mark that the exercise made stands behind no detach of this host, so its record names no peer for a
+/// returned owner, whatever the member `detach` holds. The same record without the member is the peer's: a reader that
+/// passed over the member would take the one for the other.
+#[test]
+fn the_peer_s_record_with_the_member_detach_is_refused_by_the_member_s_name() {
+    use super::returned::successor_stated;
+    let record = successor_of(peer(), own(), (CYCLE, 1, FIRST_SESSION), INSTANCE);
+    let stated = successor_stated(&record, (RUN, CYCLE)).unwrap();
+    assert_eq!(stated.session, Some(FIRST_SESSION));
+    let why =
+        "the record holds the member detach: its takeover stands behind no detach of this host";
+    for detach in [json!("none"), Value::Null] {
+        let mut value: Value = serde_json::from_str(record.trim_end()).unwrap();
+        value["detach"] = detach;
+        let refused = successor_stated(&line(&value), (RUN, CYCLE)).err();
+        assert_eq!(refused.as_deref(), Some(why), "{value}");
+    }
+}

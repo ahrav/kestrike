@@ -45,6 +45,12 @@ impl Form {
         }
     }
 
+    /// Whether the successor of this form is the second host's, which takes over from a former that stays attached: no
+    /// detach stands behind the mark that it starts from, so the exercise makes that mark.
+    pub(crate) fn made(self) -> bool {
+        matches!(self, Self::Foreign | Self::Refused)
+    }
+
     /// `read` takes the form that `var` names. An unset and an empty variable arm nothing.
     ///
     /// # Errors

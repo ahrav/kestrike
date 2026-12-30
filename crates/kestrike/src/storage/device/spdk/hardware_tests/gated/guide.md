@@ -344,9 +344,30 @@ provider detaches the former's volume ahead of the successor's start.
 | `foreign` | the second host of the pair preempts the former, which submits nothing behind its loss |
 | `refused` | as `foreign`, but the former then writes once more to each named extent |
 
-A tenure runs alike under the three words. No command here runs the second host's part of `foreign` and
-`refused`, or the former's last write of `refused`. The second host's commands `successor_start`,
-`successor_restart` and their two owner cases exit 2 for each of the three words.
+A former's tenure runs alike under the three words. No command here runs the former's last write of `refused`.
+
+**The second host's start.** For `foreign` and `refused` the successor is the second host's: `successor_start` and its
+owner take the two words as the gated `start` and owner take the three, for the same shape, and `successor_start` hands
+the word to its unit. They exit 2 for `self`, whose successor is the former's own host, and `successor_restart` and its
+owner exit 2 for each of the three, all ahead of the takeover's five words and of any launch.
+
+In these two forms the former stays attached and serves up to the fence. The product's takeover starts from a mark that
+the zone loop writes behind a detach alone, so the exercise makes that mark: it gives `successor_start` an end time and
+two listings that leave the former's instance out, in the place of the provider's readings, and the start plays the
+zone loop's acts `end` and `mark` on them. The made words are a false word of the control plane. Four rules hold:
+
+- Made words go to a start armed `foreign` or `refused` and to no other. A start with no form gets the provider's
+  readings alone.
+- An armed start never stands behind a detach of the former.
+- The mark is made by this test build alone, into the carried copy of the store alone, for the cell's dedicated volume
+  and its four named extents.
+- The caller gives the five words: the cell's act that starts the second host's owner. No command here can tell made
+  words from the provider's, so the word decides what the record says of them.
+
+The record `cell-successor.<ordinal>` of such a start says so, a refused one's too: its `zone_loop` holds a sentence of
+its own and its member `detach` reads `none`. [The successor's cases](#the-successors-cases) state both. The rule on one
+form a cycle holds the second host's starts to one another. Its directory holds no record of the former's form, so no
+command holds its word to the former's.
 
 The gated `start` and the owner act on the word, and `start` hands it to its owner's unit only where it is set.
 Another word exits 2 with the variable, the value and the three words, there and at `fill`, `reuse`, `kill` and
@@ -2749,6 +2770,9 @@ same names and bytes.
   | `KESTRIKE_CELL_DETACHED_US` | the reading at which the provider's detach of A returned |
   | `KESTRIKE_CELL_LISTING_FIRST`, `KESTRIKE_CELL_LISTING_SECOND` | `<reading>:<volume>:<row>,<row>`: the reading taken ahead of an attachment listing, the ID of the volume that was listed, and the instance ID of each attachment record the provider returned, each 1 to 63 bytes of `!` to `~` with no comma |
 
+  A start armed `foreign` or `refused` by `KESTRIKE_CELL_TAKEOVER` gets made words in the place of the last three:
+  [The takeover's word](#the-takeovers-word) states them.
+
   The three readings are microseconds of Unix time on one clock. The mark's settle time is the zone loop's
   default, 300 seconds: the first listing's reading stands at least that far behind the detach's, and the
   second's at least that far behind the first's. Each listing names the bound volume and holds B's instance,
@@ -2796,7 +2820,8 @@ same names and bytes.
   names, whatever it holds, shows that an owner entered, and the restart is refused. So a
   caller may ask a start whose bind was refused again, and a
   restart behind a start that entered a tenure and left no accepted takeover, another restart among them,
-  is refused. `successor_start` reads no record of the starts ahead of it beyond what every gated start
+  is refused. So is a restart behind a takeover on a made mark, whose record holds the member `detach`.
+  `successor_start` reads no record of the starts ahead of it beyond what every gated start
   reads, so it may be asked again behind a
   refused bind of its own as well.
   `successor_restart` judges the start its launch made as `successor_start` does, and exits 1 as well where
@@ -2820,7 +2845,11 @@ as its start record and its `cell-successor` state them, `boot_id`, the boot its
 states, and `tries`, the count of start records with no tenure that stand between the two; the three are
 null where the restart was refused ahead of them. Each `at_us` is a reading of the
 host's Unix time in microseconds. The three sentences are fixed text that every takeover's record holds, a
-refused one among them. The record's reader refuses a member that is missing or unknown in the record, in
+refused one among them. `zone_loop` has one text for a start with no form, a played mark behind the provider's
+detach, and another for a start armed `foreign` or `refused`, a made mark with no detach of the former behind it. The
+record of the second alone holds one member more, `detach`, whose one value is `none`. The record's reader takes the
+member and its sentence together or neither, and `successor_start` exits 1 where the record states another mark than
+the start's word gives. The record's reader refuses a member that is missing or unknown in the record, in
 `successor`, `former` and `behind`, and in each Report, listing, act and carried file; it reads no member
 of a `pair` beyond `host_id` and `key` and no member of a row beyond what the Report's bytes give. It
 refuses an act out of order, a reading of an act or a Report that is no number or that stands below the

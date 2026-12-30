@@ -476,36 +476,37 @@ fn each_command_of_the_exercise_ends_at_a_word_of_no_form_ahead_of_its_own_varia
     }
 }
 
-/// The commands of the second host behind the provider's detach refuse each word of a form, and a word of none, ahead
-/// of the launch, the entry and the form's record: the word is the last variable each reads, behind the start's one
-/// reading of the values it passes to its unit. An unset or empty word leaves them as they were.
+/// The commands of the second host refuse each word that gives none of their starts a mark: `self` and a word of none
+/// at a start that takes the volume over, and every word at a restart. The word is then the last variable each reads,
+/// behind the start's one reading of the values it passes to its unit: ahead of the takeover's five words, the launch,
+/// the entry and the form's record. For `foreign` and `refused` the start and its owner go on to those five words, which
+/// are unset here, and an unset or empty word leaves each command as it was.
 #[test]
-fn the_second_host_s_commands_refuse_each_form_ahead_of_their_other_variables() {
-    let commands: [fn(Var<'_>) -> i32; 4] = [
-        successor::start_command,
-        successor::restart_command,
-        successor::owner_command,
-        successor::restart_owner_command,
+fn the_second_host_s_commands_refuse_a_word_with_no_mark_ahead_of_their_other_variables() {
+    type Case = fn(Var<'_>) -> i32;
+    let commands: [(Case, bool); 4] = [
+        (successor::start_command, true),
+        (successor::owner_command, true),
+        (successor::restart_command, false),
+        (successor::restart_owner_command, false),
     ];
-    for (at, command) in commands.into_iter().enumerate() {
+    for (at, (command, takes)) in commands.into_iter().enumerate() {
         for word in ["self", "foreign", "refused", "selff"] {
             let (exit, read) = told(command, word);
-            let last = read.last().map(String::as_str);
-            let expected = (2, Some("KESTRIKE_CELL_TAKEOVER"));
-            assert_eq!((exit, last), expected, "command {at}, {word}");
+            let at_word = read
+                .iter()
+                .position(|name| name == "KESTRIKE_CELL_TAKEOVER");
+            let behind = &read[at_word.unwrap() + 1..];
+            let goes_on = takes && matches!(word, "foreign" | "refused");
+            assert_eq!((exit, behind.is_empty()), (2, !goes_on), "{at}, {word}");
+            let words = successor::Words::names();
+            let own = behind.iter().all(|name| words.contains(name));
+            assert!(own, "command {at}, {word}: {behind:?}");
         }
         let (_, read) = told(command, "");
         let last = read.last().map(String::as_str);
         assert_ne!(last, Some("KESTRIKE_CELL_TAKEOVER"), "command {at}");
     }
-    let unarmed = |word: &'static str| {
-        let var =
-            move |name: &str| (name == "KESTRIKE_CELL_TAKEOVER").then(|| OsString::from(word));
-        successor::unarmed(&var)
-    };
-    let why = "KESTRIKE_CELL_TAKEOVER: self: the second host's commands take no form of a takeover";
-    assert_eq!(unarmed("self"), Err(why.to_owned()));
-    assert_eq!(unarmed(""), Ok(()));
 }
 
 /// The first tenure of a cycle is the lowest start that the listing named by an owner's record, also where that

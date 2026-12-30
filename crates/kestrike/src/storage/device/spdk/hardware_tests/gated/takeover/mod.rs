@@ -30,6 +30,10 @@
 //! - OWN-START: each ask and each answer states the digest of its start's record. The disk's side takes the digest of its
 //!   own once, at the tenure's entry, and takes no ask of another. So an ask that an earlier launch left under the same
 //!   ordinal and session has no block written.
+//! - MADE-MARK: in the forms `foreign` and `refused` the second host takes over from a former that stays attached and
+//!   serves, on a mark that the exercise makes: no detach stands behind it. The start's word alone arms that
+//!   ([`Form::made`]), and the record of such a start says so by a sentence and a member that no other record holds. So a
+//!   cycle of these forms is read for the device's answer to the preempt and for no step of the product's takeover.
 
 mod adapter;
 mod adapter_tests;

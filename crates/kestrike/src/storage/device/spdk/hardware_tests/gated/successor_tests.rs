@@ -11,7 +11,8 @@ use super::commands_tests::{
 };
 use super::owner::Tenured;
 use super::owner_tests::{Doubled, Run, record, rig, shape, shard_record, tenured_by};
-use super::successor::{self, ACTS, Listed, Record, SETTLE_US, Taking, Words};
+use super::successor::{self, ACTS, Listed, Record, SETTLE_US, Stated, Taking, Words};
+use super::takeover::Form;
 use crate::bind::FreshRecords;
 use crate::bind::authority_tests::{Placement, Setup, owner_setup};
 use crate::failover::attachments::InstanceId;
@@ -686,14 +687,26 @@ fn taken_over() -> (Former, Doubled, Succeeded, LocalRecord) {
     taken_over_at(1, |_| {})
 }
 
+fn taken_over_as(given: Option<Form>) -> (Former, Doubled, Succeeded, LocalRecord) {
+    taken_over_of(given, 1, |_| {})
+}
+
 fn taken_over_at(
+    ordinal: u64,
+    lay: impl FnOnce(&Setup),
+) -> (Former, Doubled, Succeeded, LocalRecord) {
+    taken_over_of(None, ordinal, lay)
+}
+
+fn taken_over_of(
+    given: Option<Form>,
     ordinal: u64,
     lay: impl FnOnce(&Setup),
 ) -> (Former, Doubled, Succeeded, LocalRecord) {
     let mut doubled = Doubled::new();
     let former = former(&mut doubled, false);
     let arena = shape().arena(TestPlatform::heap(4096));
-    let taking = taking(Some(words(former.session)));
+    let taking = taking(Some(words(former.session))).armed(given);
     let mut setup = owner_setup();
     let record = laid(&mut setup, successor::pair());
     carried(&former.setup, &setup);
@@ -2154,4 +2167,258 @@ fn a_restart_answers_as_before_where_the_start_between_lost_no_record() {
         (&1.into(), &1.into()),
         "one try stands between the takeover and the restart: {value}"
     );
+}
+
+const FORMS: [Form; 2] = [Form::Foreign, Form::Refused];
+
+/// The line that `taking` writes for a start 1 of the run `run` with no tenure and the open `open`.
+fn lined(taking: &Taking, (open, code): (&str, &str)) -> String {
+    taking.line(&Stated {
+        run: "run",
+        cycle: 7,
+        ordinal: 1,
+        instance: SUCCESSOR_INSTANCE,
+        pair: successor::pair(),
+        open,
+        code,
+        session: None,
+    })
+}
+
+/// The record of a start with no form whose open was refused at the mark, with no act and no Report.
+const PLAYED_LINE: &str = concat!(
+    r#"{"acts":[],"carried":null,"cycle":7,"detached_us":1700000000000000,"form":1,"former":null,"listings":[{"at_us":1700000300000000,"instances":["i-0bbbbbbbbbbbbbbb0"],"volume":"vol-0123456789abcdef0"},{"at_us":1700000600000000,"instances":["i-0bbbbbbbbbbbbbbb0"],"volume":"vol-0123456789abcdef0"}],"open":"refused","ordinal":1,"reason_code":"mark","reports":[],"run":"run","settle_us":300000000,"start":"takeover","store":"carried","successor":{"attempts":null,"generation":null,"host":2,"instance":"i-0bbbbbbbbbbbbbbb0","pair":{"host_id":"02020202020202020202020202020202","key":4294967298},"session":null},"waits":"the enrollment ran in a first call of the product's wait and the takeover in a second one, as a standby's process that was started again between the two","writers":"one host at a time wrote the store: the former owner's directory was copied and no two hosts wrote one store","zone_loop":"the harness established the mark this takeover starts from: it played the zone loop's record writes through the product's reconciler behind the provider's detach and both listings, with no attach recorded ahead of the attach, no end ahead of the detach, no live nomination, no fresh listing of its own and no host report read. The last listing that the product takes behind its read of the volume record is the second listing given again, so the exercise shows nothing of an attach between the two: the caller holds every attachment of the volume and lists them once more behind this act"}"#,
+    "\n"
+);
+
+/// The record of a start with no form is one fixed text, byte for byte. A start armed `foreign` or `refused` parts from
+/// it in two members alone: the sentence on its mark, held here by its count of bytes and its digest, and `detach` with
+/// its one value. Rejected: a writer that states the played mark for such a start, and one that leaves the member out.
+#[test]
+fn a_made_mark_s_record_parts_from_a_played_one_in_its_sentence_and_the_member_detach_alone() {
+    assert_eq!(successor::MADE.len(), 456);
+    let digest = super::super::cell::tools::sha256_of(successor::MADE.as_bytes());
+    assert_eq!(&digest[..12], "80fd482372dc");
+    let open = ("refused", "mark");
+    let taking = |form| self::taking(Some(words((1 << 32) | 2))).armed(form);
+    let unarmed = self::taking(Some(words((1 << 32) | 2)));
+    assert_eq!(lined(&unarmed, open), PLAYED_LINE);
+    assert_eq!(lined(&taking(None), open), PLAYED_LINE);
+    for form in FORMS {
+        let line = lined(&taking(Some(form)), open);
+        let mut value: serde_json::Value = serde_json::from_str(PLAYED_LINE.trim_end()).unwrap();
+        value["zone_loop"] = successor::MADE.into();
+        value["detach"] = "none".into();
+        assert_eq!(line, format!("{value}\n"), "{form:?}");
+        assert!(Record::parse(&line).unwrap().made, "{form:?}");
+        assert!(!line.contains(successor::PLAYED), "{form:?}");
+        let restart: serde_json::Value =
+            serde_json::from_str(&lined(&self::taking(None).armed(Some(form)), open)).unwrap();
+        assert_eq!(restart["start"], "restart");
+        assert_eq!(restart.get("detach"), None, "{form:?}: a restart");
+    }
+}
+
+/// The reader takes each of the two pairings whole and says which one it read. It refuses each crossing of them,
+/// another value of the member, and the member in a restart's record.
+#[test]
+fn the_reader_admits_the_two_whole_pairings_of_the_mark_s_sentence_and_the_member_detach_alone() {
+    let open = ("refused", "mark");
+    let line = lined(&taking(Some(words((1 << 32) | 2))), open);
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let read = |sentence: &str, detach: Option<serde_json::Value>| {
+        let mut value = value.clone();
+        value["zone_loop"] = sentence.into();
+        if let Some(detach) = detach {
+            value["detach"] = detach;
+        }
+        Record::parse(&format!("{value}\n")).map(|record| record.made)
+    };
+    let (played, made) = (successor::PLAYED, successor::MADE);
+    let none = || Some("none".into());
+    assert_eq!(read(played, None), Ok(false));
+    assert_eq!(read(made, none()), Ok(true));
+    let crossed = Err("zone_loop states another sentence".to_owned());
+    assert_eq!(read(played, none()), crossed);
+    assert_eq!(read(made, None), crossed);
+    let another = Err("detach states another word than none".to_owned());
+    assert_eq!(read(made, Some("".into())), another);
+    assert_eq!(read(made, Some("provider".into())), another);
+    let untold = Err("detach is no text".to_owned());
+    assert_eq!(read(made, Some(serde_json::Value::Null)), untold);
+    assert_eq!(read(played, Some(serde_json::Value::Null)), untold);
+
+    let line = lined(&taking(None), open);
+    assert!(!Record::parse(&line).unwrap().made);
+    let mut restart: serde_json::Value = serde_json::from_str(&line).unwrap();
+    restart["detach"] = "none".into();
+    let refused = Record::parse(&format!("{restart}\n")).unwrap_err();
+    assert!(refused.contains("other members"), "{refused}");
+}
+
+/// A takeover on a made mark, over a former whose registration holds. Its record is the one that its open record
+/// stands beside, and the start's own read takes it for the start's form alone. A played mark's record passes for a start
+/// of no form alone.
+#[test]
+fn a_start_s_read_of_its_record_takes_the_mark_that_its_form_gives_and_no_other() {
+    for given in [None, Some(Form::Foreign), Some(Form::Refused)] {
+        let (_former, _doubled, took, _) = taken_over_as(given);
+        let dir = &took.setup.state;
+        let (value, parsed) = successor_record(&took.setup, 1);
+        assert_eq!(parsed.made, given.is_some(), "{value}");
+        assert_eq!(outcomes(&parsed), played(6), "{value}");
+        parsed.held_to(&opening(dir, 1)).unwrap();
+        for form in [None, Some(Form::Foreign), Some(Form::Refused)] {
+            let expected = i32::from(form.is_some() != given.is_some());
+            let read = successor::recorded_as(dir, (true, form), 0);
+            assert_eq!(read, expected, "a record of {given:?} read as {form:?}");
+        }
+        assert_eq!(
+            successor::recorded(dir, true, 0),
+            i32::from(given.is_some())
+        );
+    }
+}
+
+/// A start armed `foreign` or `refused` whose open is refused, here at the mark, states the made mark as well: the
+/// record says what the exercise was given, whatever became of it.
+#[test]
+fn a_refused_start_on_a_made_mark_states_the_made_mark() {
+    for form in FORMS {
+        let mut doubled = Doubled::new();
+        let former = former(&mut doubled, false);
+        let mut near = words(former.session);
+        near.listings[1].at_us -= 1;
+        let taking = taking(Some(near)).armed(Some(form));
+        let refused = refused_over((former, doubled), &taking, own(), unspoiled);
+        assert_eq!(refused.took.tenured.code, "mark", "{form:?}");
+        let (value, parsed) = successor_record(&refused.took.setup, 1);
+        assert!(parsed.made, "{value}");
+        assert_eq!(value["open"], "refused", "{value}");
+        assert_eq!(value["zone_loop"], successor::MADE, "{value}");
+        parsed
+            .held_to(&opening(&refused.took.setup.state, 1))
+            .unwrap();
+    }
+}
+
+/// A restart stands behind a takeover of the provider's detach and behind no takeover on a made mark: it is refused
+/// ahead of the device, and its record names no takeover. The other side is the restart that `restarted` makes behind a
+/// start of no form.
+#[test]
+fn a_restart_behind_a_takeover_on_a_made_mark_is_refused_ahead_of_the_device() {
+    let (former, mut doubled, took, record) = taken_over_as(Some(Form::Foreign));
+    let before = doubled.registry().borrow().log.len();
+    let again = restarted((&former, &mut doubled, took, &record));
+    let tenured = &again.tenured;
+    let why = "a restart follows an accepted takeover: start 1 took over on a mark that the exercise made, and no \
+               restart stands behind one";
+    assert_eq!(
+        (
+            tenured.open,
+            tenured.code.as_str(),
+            tenured.reason.as_deref()
+        ),
+        (Opened::Refused, "carried", Some(why)),
+        "{tenured:?}"
+    );
+    assert_eq!(doubled.registry().borrow().log.len(), before);
+    assert_eq!(again.drivers, 0);
+    let (value, parsed) = successor_record(&again.setup, 2);
+    assert_eq!(parsed.behind, None, "{value}");
+    let (former, mut doubled, took, record) = taken_over_as(None);
+    let again = restarted((&former, &mut doubled, took, &record));
+    assert_eq!(again.tenured.open, Opened::Warm, "{:?}", again.tenured);
+}
+
+/// The start over a launch that leaves the records of a takeover: it exits 0 where the record states the mark that the
+/// start's word gives and 1 elsewhere, and hands the word to its owner's unit. A start that read its record as one of no
+/// form would fail every armed start behind its accepted open. The start needs the host's PID namespace, and the case
+/// returns with no row where the process runs in another one.
+#[test]
+fn an_armed_start_takes_the_record_of_a_made_mark_behind_its_launch_and_hands_its_unit_the_word() {
+    use super::commands_tests::{Lingering, custody};
+    let host = super::super::cell::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: an admitted start needs the host's PID namespace");
+        return;
+    }
+    let takeover = |given: Option<Form>| {
+        let (_former, _doubled, took, _) = taken_over_as(given);
+        took.setup
+    };
+    let left = [None, Some(Form::Foreign)].map(|given| (given, takeover(given)));
+    for word in [None, Some(Form::Foreign), Some(Form::Refused)] {
+        for (given, from) in &left {
+            let mut cycle = custody::Cycle::new();
+            cycle.manifested();
+            let stated = STATED.map(|(short, value)| (short, value.to_owned()));
+            let armed = word.map(|word| ("TAKEOVER", word.word().to_owned()));
+            let words = stated.into_iter().chain(armed);
+            cycle
+                .vars
+                .extend(words.map(|(short, value)| (format!("KESTRIKE_CELL_{short}"), value)));
+            let to = cycle.state.clone();
+            let handed = std::cell::RefCell::new(Vec::new());
+            let launch: super::commands::Launch<'_, Lingering> = &|_, _, _, _, owner, _| {
+                handed.borrow_mut().extend(owner.passed());
+                for kind in ["start", "open", "successor"] {
+                    let name = format!("cell-{kind}.1");
+                    std::fs::copy(from.state.join(&name), to.join(&name)).unwrap();
+                }
+                0
+            };
+            let units = |_: &super::super::cell::inputs::Base| Lingering {
+                ran: Vec::new(),
+                stopped: Vec::new(),
+                unit: String::new(),
+            };
+            let caller = (super::super::cell::commands::own_euid(), (0, &host));
+            let exit = successor::start_over(&cycle.var(), true, caller, units, launch);
+            let expected = i32::from(word.is_some() != given.is_some());
+            assert_eq!(exit, expected, "{word:?} over a record of {given:?}");
+            let handed = handed.take();
+            let passed = handed
+                .iter()
+                .find(|(name, _)| name == "KESTRIKE_CELL_TAKEOVER");
+            let passed = passed.map(|(_, value)| value.as_str());
+            assert_eq!(passed, word.map(Form::word));
+        }
+    }
+}
+
+/// The owner's command takes the mark from the word: `foreign` and `refused` give the made one and no word the played
+/// one. The word `self` fits neither pairing, since that form's successor is the former's own host, and a restart takes
+/// no word. Each refusal stands ahead of the takeover's five words.
+#[test]
+fn the_owner_s_command_takes_its_mark_from_the_word_and_refuses_self_and_a_restart_s_word() {
+    let read = |word: &'static str, takes: bool| {
+        let var = move |name: &str| {
+            let short = name.strip_prefix("KESTRIKE_CELL_")?;
+            if short == "TAKEOVER" {
+                return Some(std::ffi::OsString::from(word));
+            }
+            assert!(
+                matches!(word, "" | "foreign" | "refused") && takes,
+                "{word}: a refusal reads {short}"
+            );
+            let held = STATED.iter().find(|(name, _)| *name == short)?;
+            Some(std::ffi::OsString::from(held.1))
+        };
+        let taking = successor::taking_of(&var, takes)?;
+        let line = lined(&taking, ("refused", "host"));
+        Record::parse(&line).map(|record| record.made)
+    };
+    assert_eq!(read("", true), Ok(false));
+    assert_eq!(read("foreign", true), Ok(true));
+    assert_eq!(read("refused", true), Ok(true));
+    assert_eq!(read("", false), Ok(false));
+    let own = "KESTRIKE_CELL_TAKEOVER: self: the successor of this form is the former's own host";
+    assert_eq!(read("self", true), Err(own.to_owned()));
+    for word in ["self", "foreign", "refused"] {
+        let restart = format!(
+            "KESTRIKE_CELL_TAKEOVER: {word}: the second host's restart takes no form of a takeover"
+        );
+        assert_eq!(read(word, false), Err(restart));
+    }
 }
