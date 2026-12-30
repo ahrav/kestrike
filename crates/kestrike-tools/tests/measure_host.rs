@@ -37,8 +37,9 @@ const JOURNAL: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/journal.rs");
 const BOUNDED: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/binding/bounded.rs");
+/// The cell's binding file, which holds `queue_noted`: the cell's `device.rs` calls it under the name `queued` where it writes the member `queue`.
 const DEVICE: &str =
-    include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/device.rs");
+    include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/binding.rs");
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const GENERATOR: &str = "{\"pattern_bytes\":67108864,\"pattern_us\":2660739,\"hit_bytes\":6303744,\"compared_bytes\":6305472,\"span_us\":1000000,\"share_ppm\":249999}";
 const FIVE: &str = "[\"load\",\"steady\",\"saturation\",\"restart\",\"refill\"]";
