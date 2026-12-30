@@ -43,10 +43,17 @@
 //!   takeover wrote, and C withdraws on that record ahead of the preempt, with no write held: the witness's label
 //!   is the cut's doing.
 //!
-//! What the history does not show. C makes no store write inside the cut: its held fill is never published, so no
-//! suffix step and no Publish is due, and the tally counts refused reads alone. It runs no PUT through a client,
-//! so it shows nothing of the journal room a load of PUTs needs behind a reserved end that the store no longer
-//! moves.
+//! - The journal's reading ([`fills_inside_the_cut`]): a cut-off owner that takes fills sends one suffix step on
+//!   the read its duties held at the cut, that step's write ends unknown, and no step follows while the views are
+//!   refused. The reading a PUT's PREPARE takes of the journal then refuses, so a load of PUTs reaches the device
+//!   only for as long as the journal's room behind the last committed end lasts.
+//!
+//! What the history does not show. In the witness C makes no store write inside the cut: its held fill is never
+//! published. It runs no PUT through a client: the fills of the journal's reading are local ones, which the
+//! storage publishes past the point where a PUT's PREPARE is refused. The authority of these histories issues one
+//! Report in its tenure, at its gate, under a window that does not end, so the history shows nothing of a periodic
+//! Report that reads the loss of the reservation ahead of a command's status, and its clock counts rounds and no
+//! time of a nomination.
 //!
 //! The history is written by hand, draws nothing and binds no trace or model, so it carries no trace-replay credit.
 //! It judges no history through the oracle: D serves nothing here, and what a deposed tenure's write leaves on the
@@ -75,6 +82,8 @@ const TURNS: u64 = 64;
 const BEHIND: u64 = 4;
 /// The actor of C's own reach of the store, the one the outage names.
 const C_ACTOR: u32 = 1;
+/// The most fills C takes inside the cut in the journal's reading.
+const FILLS: u8 = 200;
 
 /// When the reconciler enrolls D and names it standby.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -377,4 +386,79 @@ fn the_tally_of_a_cut_off_owner_names_the_end_of_its_store_cycle_ahead_of_the_pr
              of two: {rounds_ahead} rounds ahead of the preempt"
         );
     }
+}
+
+/// What the journal of a cut-off owner read while the owner took fills.
+#[derive(Debug)]
+struct Room {
+    /// The fills C published inside the cut while the PUT admission's reading of the journal admitted one more.
+    admitted: u8,
+    /// The fills C published inside the cut.
+    published: u8,
+    /// The end of the store cycle that the tally names behind the fills.
+    cycle: Option<CycleEnd>,
+}
+
+/// C under its duties, cut off from the store as in [`run`], takes local fills of keys outside the seeded cut,
+/// one a round, until one is refused or [`FILLS`] are published. Ahead of each fill it reads the journal as a
+/// PUT's PREPARE reads it (`Storage::suffix_admits`), and behind each it turns once. It asserts that the reading
+/// admits a PUT ahead of the cut, that it never admits one again behind its first refusal, and that no turn names
+/// an exit or records a withdrawal.
+fn fills_inside_the_cut() -> Room {
+    let mut world = World::new(OBJECTS, false);
+    serve_taken(&mut world, c_host(), |world, c, _| {
+        world.designate_fresh();
+        let _inline = Inline::set();
+        let mut cut = Cut::over(world, c);
+        cut.open();
+        let admits = |cut: &Cut<'_, '_>| cut.c.storage.suffix_admits(1) == Some(Ok(()));
+        assert!(admits(&cut), "ahead of the cut the journal admits a PUT");
+        cut.faults.borrow_mut().outage(Some(C_ACTOR), 0, u64::MAX);
+        let (mut admitted, mut published, mut refused) = (0, 0, false);
+        for n in 0..FILLS {
+            let admitting = admits(&cut);
+            assert!(
+                !(refused && admitting),
+                "behind its first refusal the reading admits no PUT while the cut stands"
+            );
+            refused |= !admitting;
+            if !cut.c.fill(world, OBJECTS + 2 + n) {
+                break;
+            }
+            published += 1;
+            admitted += u8::from(admitting);
+            let turned = (cut.turn(), cut.c.owner.authority_withdrawal());
+            assert_eq!(
+                turned,
+                (None, None),
+                "the duties name no exit and the authority records no withdrawal"
+            );
+        }
+        assert!(refused, "the reading refused a PUT inside {FILLS} fills");
+        let cycle = cut.duties.observed().store.as_ref().and_then(CycleEnd::of);
+        Room {
+            admitted,
+            published,
+            cycle,
+        }
+    })
+}
+
+/// A cut-off owner's journal stops admitting PUTs. The suffix step that the first fills make due is sent on the
+/// read the duties held at the cut, and its one write ends unknown, so the tally then names an unknown write, the
+/// end that outranks an unavailable read. No step follows while the views are refused, the log's reserved end
+/// stands where the store last moved it, and the reading a PUT's PREPARE takes of the journal refuses from then
+/// on, here ahead of the last fill the storage itself still published. The library names no exit behind the
+/// unknown write and records no withdrawal. So a load of PUTs reaches the device of a cut-off owner only for as
+/// long as the journal's room behind the last committed end lasts: behind it a PUT ends refused ahead of any
+/// claim, and no write of it is in flight at a preempt. A journal whose room the store's refusals did not bound
+/// would admit every fill, and the case would fail at its reading of a refusal.
+#[test]
+fn the_journal_of_a_cut_off_owner_stops_admitting_puts_behind_one_step_of_unknown_outcome() {
+    let room = fills_inside_the_cut();
+    assert!(
+        room.admitted > 0 && room.admitted < room.published && room.published < FILLS,
+        "the reading admitted some fills and refused ahead of the storage's own refusal: {room:?}"
+    );
+    assert_eq!(room.cycle, Some(CycleEnd::Unknown), "{room:?}");
 }
