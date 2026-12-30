@@ -2525,7 +2525,7 @@ second, which carry 134,033 such fills alone. One run each, and no volume ran:
 
 The longer region costs such an owner a longer start behind a crash. On 12,800
 GiB with objects of 1,024 bytes a start of 8,700,000 keys asks its host for
-8,197,109,951 bytes over 262,147 blocks and for 5,793,050,146 over 65,539. How
+9,215,740,559 bytes over 262,147 blocks and for 6,571,824,090 over 65,539. How
 long it takes behind a full region is simulated alone: no rotating volume was
 started so. On a simulated device that gave 500,000,000 bytes a second it took
 7.7 s, and 3.9 s over the shorter region. At 16,000,000 keys it took 9.7 s and
