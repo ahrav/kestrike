@@ -284,16 +284,39 @@ fn reduced(name: &str, old: &str, new: &str) -> String {
 #[test]
 fn the_replacement_cases_hold_the_recorded_searches_of_coverage_preserve_over_their_own_module() {
     let prefix = "join-coverage-replacement-";
-    let models = [
+    // Each copy holds its model's two steps and its witnesses as two comments.
+    let held = |text: String, marks: [(&str, &str); 4]| {
+        let text = marks.iter().fold(text, |text, (old, new)| {
+            assert_eq!(text.matches(old).count(), 1, "{old}");
+            text.replace(old, new)
+        });
+        assert_eq!(text.matches("/*").count(), 2);
+        assert_eq!(text.matches("*/").count(), 2);
+        text
+    };
+    let coverage = [
+        ("  action step = any {\n", "  /* action step = any {\n"),
         (
-            "coverage.qnt",
-            reduced(
-                "coverage.qnt",
-                "  pure val REQUESTS = 6\n",
-                "  pure val REQUESTS = 13\n",
-            ),
+            "answer(t, WIDE, v) },\n  }\n",
+            "answer(t, WIDE, v) },\n  } */\n",
         ),
-        ("preserve.qnt", first_module("preserve.qnt")),
+        ("  val witnessFencedAll = ", "  /* val witnessFencedAll = "),
+        ("pages.get(p).sat)\n}\n", "pages.get(p).sat) */\n}\n"),
+    ];
+    let limited = reduced(
+        "coverage.qnt",
+        "  pure val REQUESTS = 6\n",
+        "  pure val REQUESTS = 13\n",
+    );
+    let preserve = [
+        ("  action step = any {\n", "  /* action step = any {\n"),
+        ("    corrupt(u),\n  }\n", "    corrupt(u),\n  } */\n"),
+        ("  val witnessWarm = ", "  /* val witnessWarm = "),
+        ("st.live.get(k) != 0)\n}\n", "st.live.get(k) != 0) */\n}\n"),
+    ];
+    let models = [
+        ("coverage.qnt", held(limited, coverage)),
+        ("preserve.qnt", held(first_module("preserve.qnt"), preserve)),
     ];
     let cases = listed(prefix);
     assert_eq!(cases.len(), REPLACEMENT.len());
@@ -315,31 +338,31 @@ const PUBLICATION: [(&str, &str, Replaced, &str); 7] = [
         "safety",
         "safety",
         None,
-        "0d69d7b9d6bf3f6b4f5cb5c6a7434c57e4288858cd0b508991d9c93dedf9d608",
+        "997ef445ad4db4ac5003bb9eff2885ffe9c39d9653329acbff093b9aefd87c88",
     ),
     (
         "reach-witnessLostBeforeCommit",
         "witnessLostBeforeCommit",
         None,
-        "4965640e124c3e8c5114cd2e010d33d840f7ed922a5f8b1edae1e5c25be07751",
+        "45b066cf5776426924c8610e55a427d0feec8ce9f4bb58f0013f33a0b97a1424",
     ),
     (
         "reach-witnessUnknownPublishRecovered",
         "witnessUnknownPublishRecovered",
         None,
-        "d093caf7aefea305226def75c109c1ea98888526e359dd4a23de095b6c0405fd",
+        "19ccdc3d8160bd50f1a6d7eccf262df9a9ad3bc54273cd4e9f1637550bf35c40",
     ),
     (
         "reach-witnessLostAfterCommit",
         "witnessLostAfterCommit",
         None,
-        "fff53c8662bf70460c5994675a8c85bc327959900c8f3ba09ad24e007c22973c",
+        "f13ae4e1316631c0e93149379d9e7a20a757419d15534cfe4a59e012167d09dc",
     ),
     (
         "reach-witnessAppliedBehindLoss",
         "witnessAppliedBehindLoss",
         None,
-        "7f151d9326d02e43ee5c721b6ff14fb86d9ff7c40c8b7ab6aa9f5145c4aea5af",
+        "2008efe04e6e71202d4da82fad6c9ebafa6b0450234d5141ae5995c4f98a32d7",
     ),
     (
         "mutant-publish-before-read-back",
@@ -348,7 +371,7 @@ const PUBLICATION: [(&str, &str, Replaced, &str); 7] = [
             "pub == 0, back == STAGE, joint(\"submit\"),",
             "pub == 0, joint(\"submit\"),",
         )),
-        "996d2673686655ad27fd5f255995ec82235fb824954cdfbb739b7d5c22423681",
+        "85e3dfdd9107664239dbd04a86c7f1af1f5568b8c57f4bc1f3627c3c287a6e2a",
     ),
     (
         "mutant-replay-from-earlier-cut",
@@ -357,7 +380,7 @@ const PUBLICATION: [(&str, &str, Replaced, &str); 7] = [
             "if (not(commits)) keepS else if (waits) S::publishPass else S::landAsked,",
             "keepS,",
         )),
-        "26ecadad5372fa15379105582884c6ab348535ea16d7e5aa7fec10d7389fea05",
+        "8021315faa7dfd8d7c6e31f4ffbb2fbbb7a670f7446aaf16a1b80ebcf4d42e60",
     ),
 ];
 
