@@ -828,9 +828,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Some(Err(mismatch)) if mismatch.retires() => Err(mismatch),
             _ => match effects.attachments(&volume) {
                 Ok(listed) => {
-                    if listed.iter().any(|id| id == instance.as_str()) {
-                        self.survey.debts.sighted(volume);
-                    }
+                    self.survey.debts.shown(tick.view, volume, &listed);
                     self.saw(&mut tick.fresh, volume, &listed);
                     check(&listed, &instance, [])
                 }
