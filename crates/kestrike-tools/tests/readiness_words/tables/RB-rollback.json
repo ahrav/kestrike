@@ -1901,7 +1901,7 @@
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"step": "1", "field": "Action"}, {"flat": true}],
    "in": ["has no such key, and that artifact's maintenance evicts down to its key ([the code at step 1](#the-code-at-step-1)).",
-          "On an `nvme` or `hdd` volume, `units` of the record's `layout:` line equal those of the earlier artifact's `kestrike-inspect plan` over the owner file's values, or the procedure ends for that volume."],
+          "Under an artifact from before `57913167b1`, `units` of the record's `layout:` line equal those of its `kestrike-inspect plan` over the owner file's values, or the procedure ends for that volume."],
    "out": ["at most 16,384"]},
   {"case": "a_committed_rollback_ends_for_a_local_volume_whose_delta_region_its_artifact_does_not_lay_out",
    "document": "docs/runbooks/failover/RB-rollback.md",
