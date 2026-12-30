@@ -5463,7 +5463,9 @@ data of each drive it names.
 - The owner's rules on `--shape` and `--dir` are held ahead of the first write: a shape record whose members the
   owner's input check refuses, and a DIR under `/run` or `/var/run` or on a file system on which no owner keeps its
   state, `tmpfs` among them, end the command at exit 2. A shape whose pools or whose attach pass the owner's memory
-  bounds is refused by the owner alone, behind the first condition, and its pair is void.
+  bounds is refused by the owner alone, behind the first condition. Its pair is void where the owner's own record
+  shows the drive free. An owner refused ahead of that record ends the command, which asks for a reboot by a
+  platform reset and no kexec.
 - Give `--raw-cpus` the processors that the ceilings' sweeps ran on. Each drive takes an equal slice of the list, and
   a rung of N queues runs on the first N processors of its slice. Where the drive's sweep names a device queue for
   each of those, `run` holds them to the ceiling's rung ahead of the first write, by the count of distinct device
@@ -5473,7 +5475,10 @@ data of each drive it names.
 - A fill at saturation takes several drives as well. Both sides leave out each drive's own part of the burst's
   bytes, and each counts once the last drive has ended its part.
 - Where the command ends with no proof that an owner gave its drive back, reboot the host before you name the drive
-  again, by a platform reset and no kexec: [`start`](#owners-in-step) states the rule and its reason. A drive that is not back within 60 seconds has no such proof.
+  again, by a platform reset and no kexec: [`start`](#owners-in-step) states the rule and its
+  reason. The command waits for a drive up to 60 seconds from the end of its owners. It looks once behind that
+  minute too, so a drive that came back late is taken where the command finds it then, and a run that finds none
+  ends and names it.
 
 ### Owners in step
 

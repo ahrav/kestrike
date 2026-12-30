@@ -50,17 +50,20 @@ The cache's side is the measure's short run, load to saturation, of the class ch
 compare. Its workload is KIND's with a rate of half or nine tenths of the ceiling, 1.10 for mixed at
 saturation, as many requests in flight as the ceiling took or the shape's read operations where those are
 fewer, and a population that the volume and the owner's keys hold, since the measure evicts nothing. The bound
-on the keys is an estimate from the largest count that ran: an owner that refuses the plan voids its pair. The
-cache runs with checksums and fencing in force.
+on the keys is an estimate from the largest count that ran: an owner that refuses the plan voids its pair
+where its own record shows the drive free. One refused ahead of that record ends the command, which asks for
+a reboot by a platform reset and no kexec. The cache runs with checksums and fencing in force.
 DIR is a new directory: an absolute path with no .. in it, below directories that no other user can write,
 outside /run and /var/run and on a file system on which an owner keeps its state, so not on tmpfs. It keeps the
 series, written as each side ends, its records and the owners' files. --shape is held to the owner's rules on its
 members ahead of the first write; the owner alone holds it to the bounds of its memory.
 The first condition writes the drives at the paths that the call names. Each later one finds a drive by its
-serial, within 60 seconds of the owners' end, and only behind an owner whose own record shows that it gave the
-drive back: else the command ends, names the drive and asks for a reboot. SIGINT, SIGTERM and SIGHUP end the
-command behind the side at work; the owners are closed and never signalled. A drive that answers nothing can
-hold the command behind its limits.
+serial, waits for it up to 60 seconds from the owners' end or, ahead of the first owner, from the command's
+own start, and starts only behind an owner whose own record shows that it gave the drive back. An owner that ran
+and has no such record ends the command, which names the drive and asks for that reboot. A drive that is not
+found ends the command too, by its serial, and asks for none. SIGINT, SIGTERM and SIGHUP end the command behind
+the side at work; the owners are closed and never signalled. A drive that answers nothing can hold the command
+behind its limits.
 Exit 0: the series was judged, whatever its states. Exit 1: the command or the judge refused, with the cause on
 standard error. Exit 2: a usage fault, an input that does not read or that no side could follow, or an entry at
 DIR; no drive is written.
