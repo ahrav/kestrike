@@ -480,7 +480,8 @@
 //!   unit for the running boot and has the service manager send `SIGKILL` to the unit's control group,
 //!   part 1 of the step. Once the unit reads `failed` or `inactive` it prints its readiness line,
 //!   `owner killed and its unit held stopped: unit=U state=S`. It then holds the unit masked for
-//!   `KESTRIKE_HOLD_SECONDS`, a word of a run by hand as the serve time is, and releases the binding.
+//!   `KESTRIKE_HOLD_SECONDS`, a word of a run by hand as the serve time is, which it read ahead of its
+//!   start, and releases the binding.
 //!   Where the word is unset the hold is 2,820 s: the deadline and the grace of the standby's case in
 //!   the profile and a start margin of 120 s. The hold counts from the readiness line and the standby's
 //!   deadline from its own case's start, so no release of the owner's binding stands inside a standby's
@@ -3574,6 +3575,17 @@ const START_MARGIN_SECONDS: u64 = 120;
 /// standby's case that starts later than the margin can outlast the hold by what it started late.
 const HOLD_SECONDS: u64 = 2_400 + 300 + START_MARGIN_SECONDS;
 
+/// The owner's hold of a takeover's cycle in seconds, as `word` gives `KESTRIKE_HOLD_SECONDS`:
+/// [`HOLD_SECONDS`] where the word is unset.
+///
+/// # Errors
+///
+/// The refusal's line, by the word's name, for a value that is set and is no whole number, a value that
+/// is no text among them ([`counted`]).
+fn hold_seconds(word: &dyn Fn(&str) -> Option<String>) -> Result<u64, String> {
+    counted(word, "KESTRIKE_HOLD_SECONDS", HOLD_SECONDS)
+}
+
 /// Which owner host of a takeover's cycle a case runs on.
 #[derive(Clone, Copy)]
 enum Side {
@@ -3587,16 +3599,18 @@ enum Side {
 /// One owner host's part of the step `successor`, as the module's text states it for the two cases of
 /// the profile `owner-standby-takeover`.
 fn succeeded(side: Side) {
+    // Ahead of every act on the host: the two times read as numbers, each refused by its word's name,
+    // and the owner's hold for the owner's side alone.
+    let serve = Duration::from_secs(serve_seconds());
+    let hold = matches!(side, Side::Owner).then(|| {
+        let hold = hold_seconds(&word);
+        Duration::from_secs(hold.unwrap_or_else(|refused| panic!("{refused}; see the module docs")))
+    });
     let word = |name: &str| {
         std::env::var(name).unwrap_or_else(|_| panic!("set {name}; see the module docs"))
     };
-    let seconds = |name: &str, unset: u64| {
-        let read = std::env::var(name).map_or(unset, |text| text.parse().unwrap());
-        Duration::from_secs(read)
-    };
     let (binary, config) = (word("KESTRIKE_OWNER_BINARY"), word("KESTRIKE_OWNER_CONFIG"));
     let (bind, state) = (word("KESTRIKE_OWNER_BIND"), word("KESTRIKE_OWNER_STATE"));
-    let serve = seconds("KESTRIKE_SERVE_SECONDS", 600);
     let bind: Vec<&str> = bind.split(' ').collect();
     let unit = unit_of(&config).unwrap_or_else(|| panic!("{config} names no unit"));
     let mappings = std::path::Path::new(&state).join(crate::bind::MAPPINGS_NAME);
@@ -3644,7 +3658,7 @@ fn succeeded(side: Side) {
             eprintln!("owner killed and its unit held stopped: unit={unit} state={ended}");
             // The unit stays masked: the mask is the running boot's, and the release below is the
             // case's last act on the host.
-            std::thread::sleep(seconds("KESTRIKE_HOLD_SECONDS", HOLD_SECONDS));
+            std::thread::sleep(hold.expect("the owner's hold, read ahead of the start"));
         }
         Side::Standby => {
             let waits = waiting(&out).expect("start printed a child that waits");
@@ -3766,6 +3780,29 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
         serve + UNIT_STATE_SECONDS + HOLD_SECONDS <= owner.0,
         "the serve time, the wait for the unit's state and the hold fit the deadline"
     );
+}
+
+/// The owner's hold is read as a whole number by its word's name: 2,820 s where the word is unset, a
+/// number as it stands, 0 among them, and a refusal by `KESTRIKE_HOLD_SECONDS` for a text that is no
+/// number and for a value that is no text, which the word's reader gives with a character no number
+/// holds. A reader that took a value that is no text for unset would hold the default behind it, and
+/// one that parsed with no name would end a case behind its kill with no word of the cause.
+#[test]
+fn the_owner_s_hold_is_a_whole_number_refused_by_its_word_s_name() {
+    use std::os::unix::ffi::OsStrExt;
+    let held = |value: Option<&str>| {
+        hold_seconds(&|name| {
+            assert_eq!(name, "KESTRIKE_HOLD_SECONDS");
+            value.map(str::to_owned)
+        })
+    };
+    assert_eq!(held(None), Ok(2_820));
+    assert_eq!((held(Some("0")), held(Some("45"))), (Ok(0), Ok(45)));
+    let mistyped = Err("KESTRIKE_HOLD_SECONDS=45s is no whole number".to_owned());
+    assert_eq!(held(Some("45s")), mistyped);
+    let unread = std::ffi::OsStr::from_bytes(b"4\xff5").to_string_lossy();
+    let refused = held(Some(&unread)).expect_err("a value that is no text");
+    assert!(refused.starts_with("KESTRIKE_HOLD_SECONDS=4"), "{refused}");
 }
 
 /// The owner-side cases take the bind's witness from the first line of `start`'s standard output alone,
