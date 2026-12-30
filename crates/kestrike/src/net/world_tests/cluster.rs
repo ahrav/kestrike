@@ -1959,11 +1959,11 @@ struct Part<'s, 'm> {
     /// The coverage store's client under versioned sessions: the owner
     /// writes its coverage pages through it.
     store: Option<StoreClient<Shared, MemLog>>,
-    /// The INVALIDATEs client 0 sent whose INVALIDATED it is yet to take,
-    /// oldest first. One the owner never acknowledges, and one whose
-    /// INVALIDATED a link, the owner's reply queue or the client's inbox
-    /// dropped, stays for the length of the run, so the list holds at most
-    /// one entry for each INVALIDATE the run sent.
+    /// The invalidates client 0's driver accepted whose terminal is yet to
+    /// be collected, oldest first. Each leaves the list when its terminal
+    /// is collected, acknowledged or not: one whose acknowledgment never
+    /// reaches the driver ends at its deadline or at its endpoint's next
+    /// session.
     invalidating: Vec<Invalidating>,
     /// Under the unremoved plant, the key and newest version of each
     /// acknowledgment client 0 took, in the order it took them.
@@ -2022,11 +2022,11 @@ trait Cell {
     /// own read.
     fn get(&mut self, client: usize, key: u8, issued: (u32, u32), probe: bool, now: u64) -> u64;
     fn put(&mut self, key: u8, version: u32, object: Vec<u8>, probe: bool, now: u64) -> u64;
-    /// Invalidates `key`. Under versioned sessions client 0 sends an
-    /// INVALIDATE, `APPLIED` when the client took the frame, and the
-    /// acknowledgment reaches `checker` behind the event in which client
-    /// 0's driver ends the invalidate. Otherwise the call invalidates at
-    /// the owner and reports the
+    /// Invalidates `key`. Under versioned sessions the call submits client
+    /// 0's invalidate to its driver, `APPLIED` when the driver accepted
+    /// the submit, and the acknowledgment reaches `checker` behind the
+    /// event in which client 0's driver ends the invalidate. Otherwise the
+    /// call invalidates at the owner and reports the
     /// result to `checker`; `APPLIED` when the owner removed an object. A
     /// failed read of the index before the call, or a binding of bytes no
     /// upload of `key` wrote, refuses the invalidation.
