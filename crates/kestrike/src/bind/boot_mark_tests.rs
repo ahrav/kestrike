@@ -2040,7 +2040,14 @@ fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads(
 ///   words in the process's name, behind no rename, no unlink and no directory sync, and the mark stands at
 ///   the process's name by its inode and its bytes; the row holds that the answer was spent. Where the name
 ///   links nothing and the directory's sync fails, the sync's error is the refusal. Each row holds that the
-///   action behind the pin ran.
+///   action behind the pin ran. Where the first look there reads a link count of 0 by the look's scripted
+///   count while the name still resolves, and the entry is unlinked behind the pin of the look that
+///   follows, that look finds the removal's own file once more with no link left: the removal ends `ok`
+///   behind the directory's sync, behind no return and no unlink, and the row holds that the count and the
+///   action behind the pin were spent.
+/// - The entry at the process's name is gone ahead of the removal's look there. The look finds a name that
+///   links nothing, the removal renames back, and the return fails: `return: NotFound`, behind no directory
+///   sync, with no entry left.
 /// - A look finds the entry on another mount, by the comparison's scripted answer of two mount IDs. The
 ///   rows bind no file: the case of a removal under a mount holds the kernel's part. At the mark's name the
 ///   removal ends at that look, with the look's words in the mark's name, and the mark stands at its name.
@@ -2057,7 +2064,10 @@ fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads(
 /// them fails it too: its line names the mark's name, and the entry that stays stands at the process's. A
 /// removal that reads a failed look there as a name that links nothing answers `ok` over the other
 /// writer's mark, and one that drops the error of the sync behind a name that links nothing answers `ok`
-/// with the sync failed: each fails its row. A
+/// with the sync failed: each fails its row. A removal that refuses where the look behind a lost link
+/// finds its own file once more answers in the process's name where `ok` is required, and one that takes a
+/// name that links nothing at its first look there for removed answers `ok` where the return's refusal is
+/// required. A
 /// removal whose look at either name reads no mount fails
 /// the rows of the scripted answer, in a run that mounts nothing: it leaves that answer unspent, and it
 /// unlinks its file or answers `Displaced`. So does one that unlinks an entry behind a look that found it
@@ -2068,7 +2078,7 @@ fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads(
 /// which admits beside the lift's file.
 #[test]
 fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_nothing() {
-    use super::held_directory::{MOUNTED, PINNED};
+    use super::held_directory::{LINKS, MOUNTED, PINNED};
     /// A row of a removal whose file lost its link: whether another writer's mark takes the process's name
     /// behind the pin, whether the comparison answers two mount IDs at the look that follows, the run's
     /// script and the answer.
@@ -2250,6 +2260,48 @@ fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_
                 assert_eq!(state.entries(), stands, "{row}");
             }
         }
+
+        // The file's unlink is under way across both looks at the process's name. The first reads a link
+        // count of 0 by the look's scripted count while the name still resolves, and behind the pin of the
+        // second the entry is unlinked, so that look finds the removal's own file once more with no link
+        // left.
+        let state = State::new();
+        let (_, _, run) = removal(&state, lift);
+        let at = aside(&state);
+        let mut counted = at_step(RecordStep::Probe, 2, || LINKS.set(Some(0)));
+        let mut going = at_step(RecordStep::Probe, 3, move || {
+            let at = at.clone();
+            PINNED.set(Some(Box::new(move || fs::remove_file(&at).unwrap())));
+        });
+        let hook = move |step| {
+            counted(step);
+            going(step);
+        };
+        let (answer, reached) = scripted_run(&[], hook, run);
+        let left = (LINKS.take().is_some(), PINNED.take().is_some());
+        assert_eq!(
+            (told(answer).as_str(), left),
+            ("ok", (false, false)),
+            "lift: {lift}"
+        );
+        let looked = [RecordStep::Probe, RecordStep::Rename, RecordStep::Probe];
+        assert_eq!(
+            steps(&reached),
+            [&looked[..], &looked[2..], &REMOVAL[4..]].concat(),
+            "lift: {lift}"
+        );
+        assert_eq!(state.entries(), [], "lift: {lift}");
+
+        // The entry at the process's name is gone ahead of the removal's look there: the look finds a name
+        // that links nothing, and the return fails over it.
+        let state = State::new();
+        let (_, _, run) = removal(&state, lift);
+        let at = aside(&state);
+        let losing = at_step(RecordStep::Probe, 2, move || fs::remove_file(&at).unwrap());
+        let (answer, reached) = scripted_run(&[], losing, run);
+        assert_eq!(told(answer), "return: NotFound", "lift: {lift}");
+        assert_eq!(steps(&reached), RETURN[..4], "lift: {lift}");
+        assert_eq!(state.entries(), [], "lift: {lift}");
 
         // The comparison answers two mount IDs at the look at the mark's name.
         let state = State::new();

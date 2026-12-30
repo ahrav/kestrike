@@ -132,6 +132,9 @@ thread_local! {
     pub(crate) static UNREAD: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// Setting `MOUNTED` to `Some((file, directory))` makes the next [`HeldDirectory::mounts`] on this thread answer those two mount IDs with no `statx`, so the next mount comparison in [`HeldDirectory::placed`] answers an entry on another mount where they differ.
     pub(crate) static MOUNTED: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
+    /// Setting `LINKS` to `Some(count)` makes the next [`HeldDirectory::link_placed`] on this thread that
+    /// reads its two files answer by that link count of the caller's file, which it leaves as it is.
+    pub(crate) static LINKS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     /// Setting `UNCOMPARED` to `Some(errno)` makes the next comparison of a reopened file with its pin on this thread fail with that errno.
     pub(crate) static UNCOMPARED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// Setting `UNPLACED` to `Some((directory, errno))` makes the next [`Place::of`] on this thread whose
@@ -694,6 +697,10 @@ impl HeldDirectory {
         let named = stated(Opened::Named(name), &pinned)?;
         let own = stated(Opened::Descriptor(file), file)?;
         let (named, of) = ((named.dev(), named.ino()), (own.dev(), own.ino()));
+        #[cfg(test)]
+        if let Some(links) = LINKS.take() {
+            return Ok(PlacedLink::of(named, of, links));
+        }
         Ok(PlacedLink::of(named, of, own.nlink()))
     }
 
