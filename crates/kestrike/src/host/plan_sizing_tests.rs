@@ -1921,9 +1921,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(slots as u64),
         grouped(units)
     ));
+    let waited_ms = caps.put.run_wait_us / 1_000;
     page.states(&format!(
-        "its PUTs stand together, each up to {} ms, and then end failed with none of their bytes sent.",
-        caps.put.run_wait_us / 1_000
+        "its PUTs stand together, each up to {waited_ms} ms, and then end failed with none of their bytes sent."
+    ));
+    let carried_ms = (((kept_ms - 40) * 10).div_ceil(9) + waited_ms).div_ceil(3);
+    page.states(&format!(
+        "At nine tenths of the kind's rate that wait carries a store of up to {carried_ms} ms a call, and beside a \
+         slower one a full owner refuses fills."
     ));
     page.states(&format!(
         "The recovery line's `slow-store-calls` counts calls above {} ms alone, so it says nothing of such a store.",
