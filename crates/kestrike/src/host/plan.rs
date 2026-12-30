@@ -683,13 +683,7 @@ fn carried(layout: &Layout, (paced, fast): (u64, u64)) -> Option<u64> {
 
 /// The read windows the plan funds for a warm load at the attach shape's `buffer_bytes`: those of one
 /// [`READ_LEN`], and no fewer than [`WARM_READS`]. A warm load reads its checkpoint and its suffixes in windows
-/// of one maintenance buffer and keeps a read outstanding for each funded window.
-///
-/// The arena's maintenance pool holds more buffers than these: one for each of the 16 reads a warm load keeps
-/// outstanding at the most ([`AttachShape::maintenance`]). Sixteen funded windows of 262,144 bytes would charge
-/// 104,857,600 bytes to the start's budget, which a start at the coverage ceiling does not hold, so the plan
-/// funds these windows alone and the pool's other buffers, fourteen of 262,144 bytes, stand free through a
-/// planned owner's warm load.
+/// of one maintenance buffer.
 fn warm_windows(buffer_bytes: u32) -> usize {
     (READ_LEN / u64::from(buffer_bytes)).max(WARM_READS) as usize
 }
