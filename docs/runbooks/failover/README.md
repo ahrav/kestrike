@@ -864,8 +864,10 @@ sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow 
 A host report entry carries the fields of
 `crates/kestrike/src/failover/report/contract.json` (`entries.recovery.*`,
 `entries.flip`, `entries.withdrawal`, `entries.registrants`, `entries.exit.status`
-and the rest), one entry per owner process and volume. An alarm names the
-series (writer host, shard, volume) whose entry fired. The tool that shows an
+and the rest), one entry for each volume: the reading of its one owner, or, on
+a drive that two owners serve, of the owner of range 0. The reading of the
+second owner stands in `second_owners`, which no alarm row reads. An alarm
+names the series (writer host, shard, volume) whose entry fired. The tool that shows an
 operator a host report (`{report_viewer}`) is the word `report` of the
 reconciler's program
 ([the reconciler guide](../../agents/reconciler.md#commands)):
@@ -882,7 +884,11 @@ bytes to the report reader under the report key that the directory file
 holds for the host in the report's header, and prints the report as JSON
 under the contract's field names and labels: the header, the host part
 and each entry under `entries`, so `entries.exit.status` reads
-`jq '.entries[] | .exit.status'`. It prints no key, takes no file lock and
+`jq '.entries[] | .exit.status'`. It prints the members that its own build
+names: a program of the build before report schema 16 prints such a report
+with exit 0 and leaves out `get_refusals`, `unanswered` and `second_owners`,
+so read a report with a program at least as new as the build that sealed it.
+It prints no key, takes no file lock and
 writes nothing. It runs as `{reconciler_user}` on `{reconciler_host}`,
 since the directory file holds the keys: the command line needs a sudo
 rule of its own there, which allows exactly that line as
@@ -960,19 +966,48 @@ of gets with status 7 (`RequestPressure`) since the owner's tenure began,
 under six causes. A report of schema 16 carries the counts. Under a lower
 schema each reads null, which is an unknown count and never 0. A restart and a
 handover each start a new tenure, whose counts begin at 0, so take a
-difference only between two entries that read the same `tenure`. The owner
-writes the last counts of a tenure into the journal of its unit, in the line
-`get-refusals` ([the hosted client's guide](../../agents/hosted-client.md)).
+difference only between two entries that read the same `tenure`. A count that
+reads 4,294,967,294 stands for that many or more, so a difference with it is
+unknown. The owner writes the last counts of a tenure, whole, into the journal
+of its unit, in the line `get-refusals`
+([the hosted client's guide](../../agents/hosted-client.md)).
 A client may ask a refused get again, and an owner at its limit refuses by
-design, so no alarm reads these counts.
+design, so no alarm reads these counts. The counts `reads` and `table` are the
+exception by their meaning and have no alarm either: where a client reports
+status 7, read both in the entry and take the row below.
 
 | Count | What was at its limit | What to do |
 | --- | --- | --- |
 | `deadline` | The host's network allowance: the owner sends at a rate held to it, and the get's bytes could not leave in time. | Give the host more allowance or fewer owners, or let the service wait longer. |
-| `peer` | The gets that the owner gives one client. | Lower the gets that this client keeps in flight, or give the owner more: on `ebs`, provision more operations and bytes a second on the volume and state them as the owner's `volume_iops` and `volume_bytes_per_sec`, which set its gets. |
+| `peer` | The gets that the owner gives one client. A drive that stops or answers slowly counts here as well: it holds the owner's gets, and each further get finds no place. | Where `entries.served` fell while this count rose, look at the drive first. Else lower the gets that this client keeps in flight, or give the owner more: on `ebs`, provision more operations and bytes a second on the volume and state them as the owner's `volume_iops` and `volume_bytes_per_sec`, which set its gets. |
 | `reads`, `table` | The owner's reads and read buffers, or its request table. A planned owner reaches `peer` first and should read 0 here. | Send the entry to `{escalation_owner}`. |
 | `busy` | The get's wire slot, which another request of its client still held. A get sent again while the slot is held counts again. | Nothing at the owner. |
 | `followers` | The gets that may wait for one put of a missing key. | Nothing at the owner. |
+
+**Why an owner refused puts.** `put_refusals` of an entry counts the refused
+puts of the tenure under seven causes, by the rules of `get_refusals` above. No
+alarm reads them. The status is what the client read.
+
+| Count | Status | What was at its limit |
+| --- | --- | --- |
+| `journal` | 5, or 3 while the tenure's log has not opened | The journal's room, or the bound of the tenure's log. Where `entries.roll_due` reads true, the log stands at its bound and `handoff-due` fires. |
+| `slots` | 9 | The object slots. `volume-slot-bound` fires where units stand free beside it; read `entries.holdings`. |
+| `runs` | 9 | The runs of free units of the put's size. A sound owner at its planned load reads above 0. |
+| `retired` | 9 | The units of removed objects that no journal record has given back. No owner of the tests came there: send the entry to `{escalation_owner}`. |
+| `class`, `client` | 7 | The puts of one size class, or of one client. A sound owner at its planned load reads above 0. |
+| `other` | 3, 7, 9 or 25 | A cause with no count of its own; the contract's note of the field lists them. |
+
+**Three more counts that no alarm of their own reads.** `entries.fills_waiting`
+is a level: the puts that the owner has taken and that wait for room. By its plan
+and its store a sound owner reads above 0 in none or in nearly all of its
+reports, and refuses nothing for it. `entries.store_silent` counts asks that
+stand in `entries.store.unknown` as well, which `store-unknown-rate` reads: go by
+[RB-store-degraded](RB-store-degraded.md). `entries.exceeded` holds the four
+times that the provider held I/O back over a limit, since the volume was
+attached. Take the difference of two reports of one tenure that stand two
+seconds or more apart. A rise of a `volume_` time asks for more provisioned
+operations or bytes a second on the volume, a rise of an `instance_` time for a
+larger instance or fewer volumes on it.
 
 ### Reading a store record
 

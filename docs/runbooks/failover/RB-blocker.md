@@ -663,7 +663,8 @@ then takes the tenure, and the first one's bump is refused behind it, in five of
   out), or the owner entry reads
   `entries.withdrawal` `unheld` with `entries.flip` false (a tenure that withdrew while serving: no recovery check
   is set, and `hold-no-holder-serving` pages on that entry where its `entries.registrants` reads `not-holder` and its
-  phase reads `withdrawn`. A tenure of shared reach stays withdrawn and polling with no exit. A
+  phase reads `withdrawn`. A page of `hold-no-holder` for the same shard behind it, from the next start's park, is
+  the same cause: go on with the entry that is open. A tenure of shared reach stays withdrawn and polling with no exit. A
   record-basis tenure, which a shard of single reach has, does not: the poll that withdraws it ends its
   incarnation as a rerun on the same turn, and the next incarnation reads the records again).
 - **Target proof:** the volume of the alarm's series is the shard record's active volume (step 2 of
@@ -2163,7 +2164,8 @@ and blocks ended stands in no line and in no report.
   reports: a later start that held matches as well. Say so in the escalation. With
   no such line the lowest unit, the lowest LSN and the device's answer are unread. On every other build the
   command that shows an incarnation's open line reads `TBD - BLOCKS EXECUTION`, and so does the read of the
-  device's error for a warm load's read: no report field carries it. A disputed count above zero fires
+  device's error for a warm load's read: the report counts the failed command in `entries.read_failed` and
+  carries no status of it. A disputed count above zero fires
   `unit-disputed` or `block-disputed`, and [RB-route-device](RB-route-device.md) takes it with the volume's
   status. Where a suffix's
   `end - start` is above the delta region's `M - (9 + K*S)` blocks (`delta_blocks` in `failover/records.rs`), the
@@ -3353,7 +3355,9 @@ observer classes; host probes are one class, so the detector does not take such 
 `owner-stalled` (ticket, this slug) opens this section. It reads `entries.served` on an entry of role `owner` in
 phase `serving`, and it fires on the sixth consecutive report of one tenure that shows no rise behind a baseline
 report. The baseline is the tenure's first report, a report whose count rose, or the first report behind one
-that stood outside the row's filter or carried no count. The report holds no count of reads offered, so the row
+that stood outside the row's filter or carried no count. The report holds no count of reads offered (the gets
+that the owner refused stand in `entries.get_refusals`,
+[why an owner refused gets](README.md#reading-a-host-report)), so the row
 fires on an idle owner as it fires on a stalled one, and step T1 tells the two apart from the client's side. The
 count is of completed reads alone, so the row fires as well on an owner that answers every read without
 completing one, as a miss does; step T1's client-side read shows those answers. The row fires once on a flat
@@ -3548,7 +3552,8 @@ record the entry and escalate to `{escalation_owner}` with it.
   report of the tenure; where no such window can be established, record the stamps, the sequences and the
   boots, escalate to `{escalation_owner}` and stop. A read was
   answered with an error: the owner answers,
-  so this is no stall of this procedure and no idle owner; record the answers, escalate to `{escalation_owner}`
+  so this is no stall of this procedure and no idle owner; record the answers and the entry's six counts of
+  `entries.get_refusals`, escalate to `{escalation_owner}`
   and stop, and step T2 does not run. The shard record names another owner than ahead of the flat run: the
   shard moved, and its clients may still name the former owner. Take [RB-handoff](RB-handoff.md) step C1 for
   them ahead of a diagnosis of an idle owner. The client-side read covers every client that can send a read for the
