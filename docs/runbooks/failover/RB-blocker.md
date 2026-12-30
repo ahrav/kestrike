@@ -811,7 +811,7 @@ labelled `Starting` status or that notice: a refused run longer than the grace e
 together outlast
 it while the agent takes no final status of them. The row fires again only where an accepted report of the
 host seals without the entry between the latch's end and the next final status the agent takes. A sync that supports the latch no longer and an agent restart end the entry
-as well, and so does, on a lab host, the emptying of the supervisor's record file while its supervisor runs, which a `reset` of the store makes and every other cut of that file makes as well, since that supervisor's agent reads its record shorter than its own appends left it and drops the statuses it holds of the volume; a final status that reaches that agent behind the emptying latches anew. So a report without the entry shows neither a rerun nor a cleared fault. The agent leaves
+as well, and so does, on a lab host, the emptying of the supervisor's record file while its supervisor runs, which a `reset` of the store makes, and every other cut that leaves that file shorter than its supervisor's own appends left it, since that supervisor's agent then reads its record shorter and drops the statuses it holds of the volume; a final held status that reaches that agent behind the emptying can latch anew. So a report without the entry shows neither a rerun nor a cleared fault. The agent leaves
 a status row of the held incarnation as it stood. Over an earlier incarnation's row, or with no row of the
 volume, it writes a `Starting` row of the held incarnation at the receipt, labelled held where a latch of the
 volume stood; where the shard record names a standby on another host, the health bit reads that row as it reads

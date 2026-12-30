@@ -81,8 +81,9 @@
 //!   them. The length is kept by
 //!   count and not read behind an append, so a line appended behind the emptying hides nothing: the file
 //!   then holds that line alone, short of the count by what was cut. A record that held no byte when it
-//!   was emptied tells nothing. One that was renamed away or replaced under its name is read no more:
-//!   the descriptor reads the old file, so the emptying of a new file under the name is missed. The
+//!   was emptied tells nothing. Where the file was renamed away or replaced under its name, the
+//!   descriptor still reads the old file and reads no file under the name, so the emptying of a new file
+//!   under the name is missed. The
 //!   supervisor's agent asks ahead of each of its
 //!   turns (ERASED-ON-RESET of `agent`); nothing of the answer reaches a start.
 //!

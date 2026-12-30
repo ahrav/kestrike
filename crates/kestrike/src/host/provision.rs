@@ -46,7 +46,7 @@
 //!   directory behind the walk sends nothing of `init` into a directory no check judged. A start
 //!   resolves the path again, by the loader's own rules, so a reset holds the key file twice, through that
 //!   descriptor and by the `keys` path as it reads when the reset opens it, and refuses on a path it
-//!   cannot open ([`Provision::kept`]). The state directory has no
+//!   cannot open, other than one that names no file ([`Provision::kept`]). The state directory has no
 //!   case folding: a lookup there matches a name byte for byte, which no code checks. Of an owner's entry the
 //!   refusal of names tells the spellings by
 //!   ASCII case and by such an ending and no more, a guard beyond that premise: a file system that gives a

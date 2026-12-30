@@ -101,11 +101,14 @@
 //!   the next child reports, whenever its child wrote it: a status that the shell reads from the pipe
 //!   behind the reset, one that the shell published to the cell ahead of the reset and that a turn takes
 //!   ahead of its question to the record, and a final status whose hand-over was pending. A record that
-//!   held no byte at its emptying tells nothing, and the agent keeps what it holds; one that was renamed
-//!   away or replaced under its name is read no more, since the descriptor reads the old file, so a reset
-//!   that empties a new file under the name is missed. And the sign is the record's and not the store's:
-//!   every cut of the record's file while the supervisor holds it reads as the sign, a rotation that
-//!   copies and truncates among them, and what the agent drops then is not restored by the next status.
+//!   held no byte at its emptying tells nothing, and the agent keeps what it holds; where the record's
+//!   file was renamed away or replaced under its name, the supervisor's descriptor still reads the old
+//!   file and reads no file under the name, so a reset that empties a new file under the name is missed.
+//!   And the sign is the record's and not the store's: a cut of the record's file that leaves it shorter
+//!   than the supervisor's own count at the supervisor's next reading of its length reads as the sign,
+//!   whatever made the cut, a rotation that copies and truncates among them; two cuts between two
+//!   readings read as one sign, a cut that another hand filled again up to the count reads as none, and
+//!   what the agent drops at the sign is not restored by the next status.
 //! - ATTEMPTS-SINCE-BOOT: a report counts a volume's recovery attempts since its writer's boot
 //!   (`Recovery::attempts` of `failover::report`), and an owner process counts its own incarnation's. This
 //!   agent's writer lives through the supervision's children, so the sealer sums the highest counts of the
