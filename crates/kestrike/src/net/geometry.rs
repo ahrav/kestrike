@@ -6,7 +6,7 @@
 
 use std::ops::Range;
 
-use crate::storage::ReadSpan;
+use crate::storage::{AttachShape, ReadSpan};
 
 /// Bytes of every wire fragment except a transfer's last, which carries the exact remainder.
 pub const FRAGMENT_LEN: u32 = 8192;
@@ -23,7 +23,7 @@ const _: () =
     assert!(GET_WINDOW as u64 == crate::storage::EXTENT_PAYLOAD / FRAGMENT_LEN as u64 + 1);
 
 /// The most backing buffers one fragment intersects, and so the whole response buffers a network read reserves while it holds one command; a read that reads ahead reserves one more per command ahead.
-pub const BUFFERS_PER_READ: u32 = 2;
+pub const BUFFERS_PER_READ: u32 = AttachShape::BUFFERS_PER_READ;
 
 /// The GET records a volume's reads back at once: the lesser of its read operation records and its response buffers over one read's, [`BUFFERS_PER_READ`] and one for each of the `read_ahead` commands the volume reads ahead.
 pub(crate) fn read_backed(read_ops: u32, response_buffers: u32, read_ahead: u8) -> u32 {
