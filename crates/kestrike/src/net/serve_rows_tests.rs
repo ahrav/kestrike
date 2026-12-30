@@ -493,7 +493,7 @@ fn a_wake_and_an_end_empty_their_requests_answer_behind_an_earlier_one() {
     }
 }
 
-/// A ring's history under the check that [`polled`] runs behind each poll. Two requests of one session stand live, and the ring of three entries drains one frame in each millisecond while a poll runs each half of one. Up to the fifth poll each poll's receive step brings two frames of the first request and one of the second; the first request then wakes, and up to the ninth poll each step brings two frames of the second, which then ends with an ERROR. Each frame queues an answer, shares one or drops with the count; no PARKED frame names the first request behind its wake or the second behind its end, and the second's ERROR leaves once. Behind at least one poll the ring queued two live answers, of the two requests, so the check compared entries.
+/// A ring's history under the check that [`polled`] runs behind each poll. Two requests of one session stand live, and the ring of three entries drains one frame in each millisecond while a poll runs each half of one. Up to the fifth poll each poll's receive step brings two frames of the first request and one of the second; the first request then wakes, and up to the ninth poll each step brings two frames of the second, which then ends with an ERROR. Each frame queues an answer, shares one or drops with the count; no PARKED frame names the first request from the poll of its wake on or the second from the poll of its end on, since the wake and the end each run ahead of that poll's send, with an answer of the request queued and a token of the pacer free; and the second's ERROR leaves once. Behind at least one poll the ring queued two live answers, of the two requests, so the check compared entries.
 #[test]
 fn a_ring_queues_one_live_answer_for_a_request_behind_every_poll() {
     let mut core = ringed(3, 1);
@@ -550,7 +550,7 @@ fn a_ring_queues_one_live_answer_for_a_request_behind_every_poll() {
     );
     let stale = |&&(poll, kind, request): &&(u64, Kind, u64)| {
         kind == Kind::Parked
-            && ((request == wires[0] && poll > wake) || (request == wires[1] && poll > end))
+            && ((request == wires[0] && poll >= wake) || (request == wires[1] && poll >= end))
     };
     let errors: Vec<_> = (sent.iter())
         .filter(|(_, kind, _)| *kind != Kind::Parked)
@@ -558,7 +558,7 @@ fn a_ring_queues_one_live_answer_for_a_request_behind_every_poll() {
         .collect();
     assert!(
         sent.iter().filter(stale).count() == 0 && errors == [(Kind::Error, wires[1])],
-        "no PARKED frame names a request behind its wake or its end, and the ended request's ERROR leaves once: {sent:?}"
+        "no PARKED frame names a request from the poll of its wake or of its end on, and the ended request's ERROR leaves once: {sent:?}"
     );
 }
 
