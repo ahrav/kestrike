@@ -21,7 +21,15 @@
 //! `SPDK_PKG_CONFIG_PATH`, default `/usr/local/lib/pkgconfig`, and fails,
 //! naming this prerequisite, when the metadata, an archive, the pinned
 //! version or the headers the bindings were generated from are missing or
-//! differ. The pinned install is SPDK tag `v25.05.1` (commit
+//! differ; the headers differ where their digest, which this section states
+//! below, is not the selected record's. The `cc` that `PATH` names must be GCC
+//! for the build, for `native/install.sh record`, and so for the last step of
+//! `native/install.sh build`, and for `regenerate.sh`: the header digest
+//! reads GCC's form of a listing and refuses, by row L1 of the table in
+//! `native/header-digest.sh`, a driver whose probe fails or answers otherwise
+//! than GCC's does. The row proves no more of the driver. `CC` selects the
+//! compiler of SPDK
+//! alone and does not meet this. The pinned install is SPDK tag `v25.05.1` (commit
 //! `44b23be7c35469bc0aba4b942c08c935125e2315`) with its `dpdk` submodule at
 //! `cf36799c473a686fa14fde9af97f917a2125d3d5`. Build with
 //! `crates/spdk-sys/native/install.sh build PREFIX`.
@@ -104,12 +112,15 @@
 //! flags do not open with its include root, and with that flag forced in,
 //! the C library's headers under the root would enter the digest, which no
 //! record holds. The other is a prefix outside the closed form in which the
-//! build reads `pkg-config`'s answers, which `native/answer.rs` states as a
+//! build reads `pkg-config`'s answers, which the reader, the tools crate's
+//! `src/tools/native_install/reader.rs`, states as a
 //! table: an answer is at most 65,536 bytes, words of the bytes 0x21 to 0x7E
 //! without the backslash, parted by spaces and ended by its one line feed,
-//! and a variable's answer is one word. The build refuses every other answer
-//! by its query and the row, so an install stands under a path of plain
-//! ASCII that holds no space. pkgconf 1.8.0, the `pkg-config` this was
+//! a variable's answer is one word, and the answer of a directory variable,
+//! the library directory and the include root, opens with a slash. The build
+//! refuses every other answer by its query and the row, so an install stands
+//! under a path of plain ASCII that holds no space.
+//! pkgconf 1.8.0, the `pkg-config` this was
 //! measured on, prints
 //! a variable's value as the metadata file holds it, and in the flags it
 //! writes a backslash ahead of a
@@ -130,8 +141,10 @@
 //! prefix, the `prefix` variable of its libdpdk metadata, read at the prefix
 //! of the record the install selects. An install whose headers differ from
 //! that record's in their prefix alone has the record's digest and passes the
-//! header check, and one whose headers differ in a byte outside the quoted
-//! lead of a path at its prefix is refused.
+//! header check. The digest is the SHA-256 of the stream of each header's
+//! name, a NUL byte and the header's bytes, in byte order of the names, with
+//! no length of a header in it. The check holds an install to that stream and
+//! claims no more: two sets of headers that give one stream pass alike.
 //! The record's prefix is its include root without the final `/include`;
 //! where the install's include root is another path than its prefix and
 //! `/include`, or the record's does not end in `/include`, the build compares
@@ -560,7 +573,7 @@ mod ena_stop_tests;
 mod kept_tests;
 
 #[cfg(test)]
-#[path = "../native/answer.rs"]
+#[path = "../../kestrike-tools/src/tools/native_install/reader.rs"]
 mod answer;
 
 #[cfg(test)]
