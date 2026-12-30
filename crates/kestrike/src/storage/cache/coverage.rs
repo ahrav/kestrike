@@ -2636,7 +2636,7 @@ impl Fencing {
 
     /// Fences every page not yet fenced, each as [`Fencing::fence`] does, with the pages' reads issued as one
     /// [`Client::read_until`] in page order, each page checked as its read returns, and then the writes of the pages
-    /// whose reads passed their checks as one [`Client::replace_all`]. Each page's write conditions on its own read,
+    /// whose reads passed their checks as one [`Client::fence_within`]. Each page's write conditions on its own read,
     /// so the per-page order of FENCE-BEFORE-USE and CARRY-FORWARD holds for every page. [`Progress::Done`] once
     /// every page is fenced, and [`Progress::Unresolved`] when a page's read returned no value or its write failed
     /// its condition, had an unknown outcome, was throttled or returned [`Refusal::Unsent`]; those pages stay unfenced
