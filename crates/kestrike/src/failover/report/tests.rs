@@ -5973,7 +5973,7 @@ fn exit_status_and_build_identity() {
     tracker.refused(k, Stale::Target);
     assert_eq!(tracker.last(), Some(resumed), "after a refusal");
 
-    let build = BuildIdentity::running();
+    let running = std::thread::spawn(BuildIdentity::running);
     let mut exe =
         std::io::BufReader::new(std::fs::File::open(std::env::current_exe().unwrap()).unwrap());
     let mut hash = Sha256::new();
@@ -5987,6 +5987,7 @@ fn exit_status_and_build_identity() {
         std::io::BufRead::consume(&mut exe, read);
     }
     let digest: [u8; 32] = hash.finalize().into();
+    let build = running.join().expect("the build reads its own executable");
     assert_eq!(
         build,
         BuildIdentity {
