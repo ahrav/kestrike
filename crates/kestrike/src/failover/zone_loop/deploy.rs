@@ -755,7 +755,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     false => None,
                 };
                 let completable = records.map(|records| {
-                    restart::completable(&records.record, &records.active.layout).is_ok()
+                    restart::record_fits(&records.record, &records.active.layout).is_ok()
                 });
                 Some(ShardFact {
                     shard: seen.shard,

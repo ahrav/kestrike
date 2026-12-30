@@ -963,7 +963,8 @@ pub struct HostFact<'a> {
 /// `enrolled` holds when the active volume record shows a live attach of the record's named standby with an
 /// enrolled pair.
 /// `capped` holds when the survey's row reads `ShardState::Protected` and carries a bound in `closed`.
-/// `completable` indicates whether a host can complete on the shard's record.
+/// `completable` indicates whether the shard's record fits its active volume: the volume's layout holds the
+/// checkpoint the record names, and the record's page cap holds an empty coverage page.
 #[derive(Debug, Clone, Copy)]
 pub struct ShardFact<'a> {
     pub shard: Shard,
