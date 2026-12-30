@@ -539,6 +539,7 @@ pub(super) fn failure(error: &ObserverError) -> bool {
         | ObserverError::Undecodable { .. }
         | ObserverError::Malformed { .. }
         | ObserverError::Line { .. }
+        | ObserverError::Unterminated { .. }
         | ObserverError::Depth { .. }
         | ObserverError::Event(_) => false,
     }

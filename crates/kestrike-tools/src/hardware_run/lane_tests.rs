@@ -701,6 +701,7 @@ fn each_kind_of_observer_error_is_a_recorded_failure_or_an_error_of_the_case() {
             },
             false,
         ),
+        (ObserverError::Unterminated { log: log() }, false),
         (ObserverError::Depth { key: log() }, false),
         (ObserverError::Event(EventError::Missing("role")), false),
     ];
