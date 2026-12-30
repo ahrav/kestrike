@@ -1081,11 +1081,12 @@ pub(crate) fn keeping(
 
 /// `limit` counts visible entries per shard. The return value counts overflow links per chain.
 ///
-/// The sizing model assumes `B = next_power_of_two(ceil(N / 7))` base buckets for `N` visible entries per shard,
-/// `14 * (1 + D)` pairs per chain of depth `D`, and `N` keys placed independently and uniformly, so that one base
-/// bucket receives `Bin(N, 1 / B)` keys. Under that model `B * P(Bin(N, 1 / B) > 14 * (1 + D))` bounds the
-/// probability that some chain of a full shard receives more keys than it has pairs: `8.8e-7` at depth 1 for
-/// `N = 14336`, `1.8e-6` at depth 1 for `N = 28672`, and `1.1e-14` at depth 2 for `N = 1835008`.
+/// The sizing model assumes the base buckets `B` that [`shape`] gives `N` visible entries per shard at the
+/// depth, `14 * (1 + D)` pairs per chain of depth `D`, and `N` keys placed independently and uniformly, so that
+/// one base bucket receives `Bin(N, 1 / B)` keys. Under that model `B * P(Bin(N, 1 / B) > 14 * (1 + D))` bounds
+/// the probability that some chain of a full shard receives more keys than it has pairs: `8.8e-7` at depth 1
+/// for `N = 14336`, `1.8e-6` at depth 1 for `N = 28672`, and at depth 2 `1.1e-14` for `N = 1835008` and
+/// `1.3e-13` for `N = 1966080`, the most entries that 262,144 base buckets take.
 fn links(limit: usize) -> usize {
     if limit.saturating_mul(SHARDS) > ONE_LINK {
         2
@@ -1110,18 +1111,33 @@ fn shards(storage: &ValidatedConfig, fills: usize) -> ([usize; SHARDS], [usize; 
     ([room; SHARDS], [fills; SHARDS])
 }
 
+/// The base load and the overflow reserve of a shard whose chains follow `depth` links.
+///
+/// A shard of one link keeps a base bucket for each 7 visible entries at the most and an overflow bucket for
+/// each 14. A shard of two links keeps a base bucket for each 7.5 visible entries at the most and an overflow
+/// bucket for each 56. A chain links an overflow bucket when a key arrives at 14 held pairs and returns it once
+/// a removal empties it, so the buckets in use follow the chains that passed 14 keys while a key of that
+/// arrival still stands, and no key count. A publication that finds the reserve spent is refused `IndexFull`
+/// and changes nothing.
+fn shape(depth: usize) -> (Ratio, Ratio) {
+    let ratio = |numerator, denominator| Ratio {
+        numerator,
+        denominator,
+    };
+    match depth {
+        1 => (ratio(1, 2), ratio(1, 1)),
+        _ => (ratio(15, 28), ratio(1, 4)),
+    }
+}
+
 fn shard_config<'a>(limits: &'a [usize; SHARDS], fills: &'a [usize; SHARDS]) -> IndexConfig<'a> {
+    let depth = links(limits[0]);
+    let (load, overflow) = shape(depth);
     IndexConfig {
         shards: ShardLimits::Explicit(limits),
-        load: Ratio {
-            numerator: 1,
-            denominator: 2,
-        },
-        overflow: Ratio {
-            numerator: 1,
-            denominator: 1,
-        },
-        depth: links(limits[0]),
+        load,
+        overflow,
+        depth,
         batch_max: 4,
         fills,
     }
