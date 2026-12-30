@@ -15,8 +15,8 @@
 //! hooks, the build script and a bare `--commit`. [`ranged`] reads each commit's tree by the
 //! same rule and compares its port list and its shell files with its first parent's.
 //!
-//! Where a doc of this tool says that a tree holds a file or a line at a path, the listing of
-//! that tree gives an entry there, and no path is looked up in the tree.
+//! Where a doc or a comment of this tool says that a tree holds a file or a line at a path, the
+//! listing of that tree gives an entry there, and no path is looked up in the tree.
 
 pub const NAME: &str = "no-python";
 
