@@ -20,6 +20,11 @@
 //! - ONE-ARM: The case observes the arm's word once ([`check_under`]) and hands that one value to the cell's
 //!   check and to its own reader of the two words, so the verdict it prints was given under the arm it
 //!   judged the reading by.
+//! - ONE-QUESTION: On its plain road the case hands the cell's check one question ([`held_ahead`]), which
+//!   that check asks where it would refuse an opened owner with no pattern record: whether the cycle's first
+//!   start was held ahead of its open, by that start's own records in the directory the cell's check holds.
+//!   It answers by the instant that [`check_by`] admitted, which the [`Witness`] carries, and reads no word.
+//!   A no leaves the cell's refusal, exit 2 with no line.
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -35,8 +40,9 @@ use super::super::cell::commands::{
 use super::super::cell::exercise::{Exercise, last_start, record_name};
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::measure::{clock_us, tagged};
+use super::super::cell::owner::Opened;
 use super::super::cell::pattern::Pattern;
-use super::super::cell::rules::Opening;
+use super::super::cell::rules::{Arm, Composition, Event, Opening};
 use super::super::cell::state;
 use super::super::cell::tools::Printed;
 use super::commands::{judging, usage, written};
@@ -61,7 +67,8 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
         let answers = listened(seen, base, answering);
         let calls = connected(seen, remote);
         let seams = (answers, calls);
-        super::covered::checked(var, caller, seams, remote, &mut clock_us, printed)
+        let under = seen.under();
+        super::covered::checked(var, caller, seams, remote, under, &mut clock_us, printed)
     };
     check_under(var, caller.0, cell, &mut Printed)
 }
@@ -123,14 +130,22 @@ struct Seen {
 
 /// The witness of one cell's check, which the seams the gated command hands that check fill from inside it.
 /// `noted` holds nothing where no seam ran, and nothing an invocation can be tied by where two notes differ. `armed` is
-/// the refusal of a cycle that a takeover arms.
+/// the refusal of a cycle that a takeover arms. `under` is the instant that [`check_by`] admitted for this check, or
+/// none: the question of a cycle held in its first start ([`held_ahead`]) takes it from here, so the proof and the
+/// reading are judged by one read of the word.
 #[derive(Default)]
 pub(crate) struct Witness {
     noted: std::cell::RefCell<Option<Result<Seen, ()>>>,
     armed: std::cell::RefCell<Option<String>>,
+    under: Option<Instant>,
 }
 
 impl Witness {
+    /// The instant that [`check_by`] admitted for the check this witness was made for.
+    pub(crate) fn under(&self) -> Option<Instant> {
+        self.under
+    }
+
     /// `unarmed` holds the cycle in the directory of `base` to no form, up to its last start ([`takeover::judges`]). An
     /// owner states the form of its start ahead of its open record, so behind the check's choice of an open the form of
     /// that open's start stands. A refusal stays here, and [`check_by`] ends with 2 for it.
@@ -207,7 +222,10 @@ pub(crate) fn check_by(
     };
     let held = instant.map(|instant| (instant, Held::admitted(var, owner)));
     let mut printed = Vec::new();
-    let seen = Witness::default();
+    let seen = Witness {
+        under: instant,
+        ..Witness::default()
+    };
     let exit = cell(&mut printed, &seen);
     if let Some(why) = seen.armed.take() {
         return usage(&why);
@@ -409,6 +427,64 @@ fn read(held: &Held, instant: Instant, result: &Value) -> Read {
         line: report.line(),
         fact,
     }
+}
+
+/// The kinds of the records that an owner writes only behind an accepted open, or beside one: the open record,
+/// the ready record, an armed owner's endings record and the loaded record. An entry at one of these names
+/// for a start says that its owner opened.
+const OPENED_BY: [&str; 4] = ["open", "ready", "endings", "loaded"];
+
+/// `held_ahead` answers the question that the cell's check asks where it would refuse an opened owner with no
+/// pattern record ([`commands::Seam::asking`]): whether the cycle's first start was held ahead of its open, so
+/// that no fill could be sent. `instant` is the instant that [`check_by`] admitted; `exercise` is the cell's
+/// own, whose state directory is the one that check holds; `last` is its last start and `open` that start's
+/// open record.
+///
+/// The answer is yes only where each of these holds. The instant is one whose write an open issues
+/// ([`Instant::opens`]). The last start is 2 and opened warm or cold under the cache's own owner, the
+/// exercise names no event and its arm is `event`. The writes record replays for that start inside the
+/// exercise's bytes ([`reading::record`]), its header states the start 1 and that instant, it is no record of
+/// a point, and its writer's start and tenure records stand as the header states them ([`written`]). The trip
+/// record is taken beside it as a reading takes it ([`reading::tripped`]): the wrapper appends the hold's
+/// line ahead of the trip record and from that line on passes no command to the device and hands on no
+/// write's completion, so the owner of the start 1 opened nothing behind it. And no entry stands for the
+/// start 1 at a name of [`OPENED_BY`]. The proof is that start's records and never the absence of the
+/// pattern record: every read that fails, and every lookup that does not find its name vacant, is a no.
+pub(crate) fn held_ahead(
+    instant: Option<Instant>,
+    exercise: &Exercise,
+    last: u64,
+    open: &Opening,
+) -> bool {
+    let Some(instant) = instant.filter(|instant| instant.opens()) else {
+        return false;
+    };
+    let own = matches!(open.composition, Composition::Cache { .. });
+    let plain = (exercise.event, exercise.arm) == (Event::Plain, Arm::Event);
+    if last != 2 || open.open == Opened::Refused || !own || !plain {
+        return false;
+    }
+    let (dir, base) = (exercise.base.state.as_path(), &exercise.base);
+    let by = Start {
+        run: base.run.clone(),
+        cycle: base.cycle,
+        ordinal: last,
+    };
+    let Ok(replay) = reading::record(dir, &by, base.bytes) else {
+        return false;
+    };
+    let stated = (replay.header.ordinal, replay.header.instant) == (1, instant);
+    let held = stated
+        && !replay.pointed
+        && written(Armed::Later(instant, 1), base).is_ok()
+        && matches!(reading::tripped(dir, &replay), Ok(Some(_)));
+    // `hold::left` answers for the first kind of the cell's owner records that stands, and the took record
+    // stands at every such cut ahead of two of these four, so each of the four names is looked up here.
+    let vacant = |kind: &&str| {
+        let entry = std::fs::symlink_metadata(dir.join(record_name(kind, 1)));
+        entry.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    };
+    held && OPENED_BY.iter().all(vacant)
 }
 
 /// The one line of `tag` in `text`, the output of the cell's check.

@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::super::cell::binding::Host;
 use super::super::cell::channel::{Call, Replied};
-use super::super::cell::commands::{Put, Seam, Var, check_as, check_with, last_open, pinned, told};
+use super::super::cell::commands::{Put, Seam, Var, check_with, last_open, pinned, told};
 use super::super::cell::exercise::Exercise;
 use super::super::cell::ledger::{Book, LEDGER, Ledger, Line};
 use super::super::cell::ops::{Op, Request};
@@ -17,8 +17,9 @@ use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::{Arm, Event, Opening};
 use super::super::cell::said::Deferred;
 use super::super::cell::state;
-use super::check::{failed_as, stated};
+use super::check::{failed_as, held_ahead, stated};
 use super::commands::usage;
+use super::instant::Instant;
 
 pub(crate) const COVERED: &str = "check:covered-fill";
 
@@ -215,6 +216,10 @@ fn rechecked(exercise: &Exercise, open: &Opening) -> Result<bool, String> {
     Ok(ledger.lines.iter().any(judged))
 }
 
+/// `checked` is the cell's check as the gated check's command runs it. Under the event `replace` in the event
+/// arm it holds the cell's report back and runs the step [`covered_as`] behind a status of 0. Every other check
+/// is the cell's own, handed one question ([`held_ahead`]) for the place where it would refuse an opened owner
+/// with no pattern record: `under` is the instant the gated check admitted, which the question answers by.
 pub(crate) fn checked<C: Call, D: Call>(
     var: Var<'_>,
     caller: (u32, (u32, &Host)),
@@ -223,13 +228,20 @@ pub(crate) fn checked<C: Call, D: Call>(
         impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
     ),
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<D, String>,
+    under: Option<Instant>,
     clock: &mut dyn FnMut() -> Option<u64>,
     printed: &mut Vec<u8>,
 ) -> i32 {
     let _said = Deferred::begin();
     let exercise = match Exercise::read(var) {
         Ok(exercise) if (exercise.event, exercise.arm) == (Event::Replace, Arm::Event) => exercise,
-        _ => return check_as(var, caller, (listening, connect_cell), clock, printed),
+        _ => {
+            let held = |exercise: &Exercise, last: u64, open: &Opening| {
+                held_ahead(under, exercise, last, open)
+            };
+            let (seams, handed) = ((listening, connect_cell), (Seam::asking(&held), None));
+            return check_with(var, caller, seams, clock, printed, handed);
+        }
     };
     let (mut report, mut kept, mut held) = (None, None, None);
     let mut hold = |_: &Path, name: &str, bytes: &[u8], _: Put| {

@@ -146,12 +146,24 @@ impl Cell {
         (run, workload): (Run<'_>, &[u8]),
         commands: impl FnOnce() -> T + Send,
     ) -> (Tenured, T) {
+        self.started(run.ordinal);
+        self.serving((rig, doubled), (run, workload), commands)
+    }
+
+    /// `serving` is [`Cell::commanded`] behind the write of the start's record: the tenure and ready records of
+    /// a start whose record already stands, the owner's tenure, and `commands` beside it once the open record
+    /// stands. A case that laid the start record itself calls it, so that the record stands once.
+    pub(super) fn serving<T: Send>(
+        &self,
+        (rig, doubled): (&mut Sim<'_>, &mut Doubled),
+        (run, workload): (Run<'_>, &[u8]),
+        commands: impl FnOnce() -> T + Send,
+    ) -> (Tenured, T) {
         use super::super::cell::commands::readied;
         use super::super::cell::exercise::tenure_record;
         use super::super::cell::tools::sha256_of;
         use super::commands_tests::{Raised, SPAN};
         let ordinal = run.ordinal;
-        self.started(ordinal);
         self.lodge("tenure", ordinal, tenure_record(&self.base, ordinal));
         readied(&self.base, ordinal, &sha256_of(workload)).unwrap();
         let requested = std::sync::atomic::AtomicBool::new(false);

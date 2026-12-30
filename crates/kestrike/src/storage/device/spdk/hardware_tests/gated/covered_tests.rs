@@ -642,7 +642,7 @@ fn the_command_runs_the_cell_s_check_and_the_step_through_one_composition() {
     let source = include_str!("check.rs");
     let command = &source[source.find("\npub(crate) fn check_command(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
-    let call = "super::covered::checked(var, caller, seams, remote, &mut clock_us, printed)";
+    let call = "super::covered::checked(var, caller, seams, remote, under, &mut clock_us, printed)";
     assert_eq!(command.matches("let seams = (answers, calls);").count(), 1);
     assert_eq!(command.matches(call).count(), 1, "{command}");
     assert_eq!(command.matches("check_as(").count(), 0, "{command}");
@@ -874,8 +874,16 @@ fn whole_cycle(cycled: &Cycled) -> Option<Checked> {
             };
             let seams = (commands::answering, connected);
             let step = standing(unstated.then_some(Replied::Refused));
-            let cell = |var: Var<'_>, printed: &mut Vec<u8>, _: &Witness| {
-                checked(var, caller, seams, step, &mut clock_us, printed)
+            let cell = |var: Var<'_>, printed: &mut Vec<u8>, seen: &Witness| {
+                checked(
+                    var,
+                    caller,
+                    seams,
+                    step,
+                    seen.under(),
+                    &mut clock_us,
+                    printed,
+                )
             };
             let mut out = Vec::new();
             let exit = check_under(&var, own_euid(), cell, &mut out);

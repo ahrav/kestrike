@@ -1007,7 +1007,9 @@ that the entry it took is not the mark. So each reader looks at the mark's name,
 then at the mark's name again, and takes no trip record while a removal of its mark can still return the
 mark. `start` and
 the owner exit 2, the reading states no unit and its reason, and the check reads `check:reading`, also
-beside a report that an earlier reading made of that trip record. One fact comes ahead of that code: where
+beside a report that an earlier reading made of that trip record. In a cycle held at `activation-write` or
+`root-slot-write`, which has no pattern record, the cell's check refuses first: the check exits 2 and
+prints no line. One fact comes ahead of that code: where
 a completed write's piece fails its comparison, the check reads `check:completed-write`. The held unit is
 credited in neither case. No step takes a mark away but the
 publish that made it, behind its own return, and a wipe; nothing promotes a trip record that stands
@@ -1127,9 +1129,34 @@ writes that entry, `authority-refused-*`, when it refuses with a request to repl
 RetainedRefusal at the head of `crates/kestrike/src/failover/fresh.rs`). A tenure that is interrupted at its
 activation write has refused nothing, so the next start takes the cache's restart sequence and opens cold.
 The definition of the exercise `power-interruption` at its version 2 states a cycle of `activation-write` as
-one whose second `start` is refused with `local` and `Retained`. That refusal does not occur at this tree:
-such a cycle runs through its `check` as every other cycle does, with the held unit's reading judged as in
-every other cycle.
+one whose second `start` is refused with `local` and `Retained`. That refusal does not occur at this tree.
+
+A cycle of either state has no fill: its first owner parks ahead of its open, `fill` refuses a start with
+no open record, and no `fill` stands between the second `start` and `check`. So no `cell-pattern` stands.
+The cell's check refuses a warm or cold open with no pattern record; at that place it asks the case `check`
+whether the cycle's first start was held ahead of its open. The case answers yes only by that start's own
+records, read through the directory the cell's check holds. `cell-writes` replays for the start 2 inside
+the exercise's bytes; its header states the start 1 and the instant of the check's word; it is no record
+of a point; the start record and the tenure record of its writer stand as the header states them; and
+`cell-trip` is taken beside it as a reading takes it, beside no `cell-trip-pending` and no mark moved
+aside. No entry stands at `cell-open.1`, `cell-ready.1`, `cell-endings.1` or `cell-loaded.1`, each by a
+lookup that found none: a lookup that fails clears no name. `cell-took.1`, `cell-gated.1` and
+`cell-status.1` may stand, since an owner writes them ahead of its open. The last start is 2 and opened
+warm or cold under the cache's own owner, `KESTRIKE_CELL_EVENT` is unset and the arm is `event`. The
+instant is the one the case read once, ahead of the cell's check. Behind a yes the cell's check takes one
+of two histories: no `ledger`, or a `ledger` that holds its header line alone, as an earlier check of the
+cycle left it. It then judges with no act of the pattern counted as sent. A miss of every key passes rule
+1, and a hit of any key reads `check:1`. Rule 3 judges the second open as in every cycle: a cold open
+passes where no clean stop, no owner file and no named checkpoint stands. The held unit's reading is judged
+behind the cell's result, as in every other cycle. The check writes no `cell-pattern`: it creates the
+`ledger` where none stood and publishes `cell-check.2`. Where the answer is no, or the `ledger` holds a
+row, a torn tail or a header with no line feed, the cell's check exits 2 with `the owner of start 2 opened
+and no pattern record stands`, and the case prints no line. A missing `cell-trip`, one beside its pending
+mark, and a `cell-writes` of another run, cycle, start record or instant are such refusals at these two
+states, where a cycle with a pattern record reads `check:reading`. The records show that the first owner
+held its write ahead of its open and handed the device no later command. They do not show what the device
+holds, which the reading states, or that a device's second `start` opens cold behind such a cut, which the
+simulated disk alone shows.
 
 ### What the device must hold ahead of a cycle
 
@@ -1647,7 +1674,11 @@ The case runs the cell's own check and prints:
 - the cell's `CLOCK` line as it stands;
 - under `event` with an instant, where a report stands, one `READING` line that states the report.
 
-A status other than 0 of the cell's check passes through, and the case then prints no line. The case reads
+A status other than 0 of the cell's check passes through, and the case then prints no line. One refusal of
+the cell's check is the case's to answer: behind a warm or cold open with no pattern record the cell's check
+asks the case whether the cycle's first start was held ahead of its open, as
+[The hold and the trip record](#the-hold-and-the-trip-record) states with what the cell's check then
+judges. The case reads
 the two words as the writes record's reader does: an arm's word that is neither `event` nor `control` exits 2
 ahead of the cell's check, and so does, under the event arm, an instant's word that neither reader takes,
 `root-slot-landed`, and a word of a crash's instant. The check under `event` judges the reading of a cycle
@@ -1656,7 +1687,8 @@ the check with no hold and no reading, the cell's pass standing as an event chec
 the case reads no instant's word, so a word that ends a gated `start`
 there, by the crash's reader, which knows no arm, ends no `check`. A `cell-writes` of another instant
 than the check's word, which a `start` under that word refuses with 2, is judged here: it reads
-`check:reading`. Behind a status of 0 of the cell's check the case itself exits 1, with the reason told:
+`check:reading`. In a cycle with no pattern record the cell's check refuses first, and the check exits 2.
+Behind a status of 0 of the cell's check the case itself exits 1, with the reason told:
 with nothing printed where the cell's output holds no one `RESULT` line and one `CLOCK` line or its result is
 no object with a format version and a verdict, and where a line does not print. The cell's report
 `cell-check.<ordinal>` keeps the cell's object.
@@ -1737,7 +1769,9 @@ what the writes ahead of the held write left at that piece alone: what they left
 nothing of it, so a fault elsewhere that a write behind the held write's line repairs, as a whole write
 over a unit that a shorter write left in part, takes no held piece's image away. The check reads `check:reading` as well where the trip record is none the reading takes, as
 stated above, where the report states a unit and no trip record stands or the reverse, and where the
-report's unit is not of the trip record that stands or states other classes than its reads give. Where the
+report's unit is not of the trip record that stands or states other classes than its reads give. Each of
+these reads so behind a status of 0 of the cell's check alone: at the two states of the first `start` a
+trip record that is not taken ends the check with 2 ahead of them. Where the
 cell's `ok` is false, the cell's `reason_code` stands, and the `READING` line still states the held unit.
 Under `control`, and with no instant,
 the case reads no report and prints the cell's verdict, whatever `cell-reading` holds.

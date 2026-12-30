@@ -574,7 +574,10 @@ record, an open record of the last start with no tenure record, and a warm or co
 and, where the last open names no owner file, a record of an earlier start. check exits 2 too behind a warm
 or cold open with no pattern record, which it reads ahead of the end record; a check that is given the takeover
 boundary holds the peer's ledger to the cell's seed and key count and judges a successor ahead of that cell's
-own fill, with no pattern record and no ledger. fill and check exit 2 too where the
+own fill, with no pattern record and no ledger; and where the gated check shows that the cycle's first start
+was held ahead of its open, at activation-write or root-slot-write, check judges the second start with no
+pattern record, over no ledger or over a ledger that holds its header line alone, and a hit of any key then
+fails rule 1, since no act was sent. fill and check exit 2 too where the
 pattern record that they read ahead of the ledger cannot be read or names another workload, seed or key count.
 stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
