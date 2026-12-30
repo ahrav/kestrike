@@ -11713,6 +11713,7 @@
         "bind::release_same_key_tests::a_release_whose_every_recorded_route_stands_starts_no_route_batch",
         "bind::release_same_key_tests::a_failed_route_read_fails_the_network_step_with_the_record_kept_and_no_route_command",
         "bind::release_same_key_tests::an_unreadable_line_of_the_complete_listing_fails_the_network_step_ahead_of_the_routes",
+        "bind::release_same_key_tests::a_line_an_index_leads_fails_a_release_at_its_network_step_ahead_of_every_route_command",
         "bind::release_same_key_tests::a_route_read_whose_link_listing_holds_no_device_at_the_index_fails_the_network_step_ahead_of_the_routes",
         "bind::release_same_key_tests::a_line_of_the_eni_s_listing_the_strict_read_refuses_counts_as_no_identical_route",
         "bind::release_same_key_tests::an_appended_route_keeps_its_place_ahead_of_a_replaced_route_through_its_gateway",

@@ -2412,8 +2412,9 @@ impl Kernel for FakeKernel {
         }
     }
 
-    /// The fake bounds no output: it notes the bound the run was asked
-    /// with and runs the program as [`run`](Kernel::run) does.
+    /// The fake notes the bound the run was asked with and runs the
+    /// program as [`run`](Kernel::run) does, under `run`'s own bound on a
+    /// process's output.
     fn run_within(
         &self,
         program: &str,
@@ -2448,7 +2449,10 @@ impl Kernel for FakeKernel {
     /// nothing where no case did: a real tool fed no command prints
     /// nothing. `-force -batch -`, which runs every line, is a neighbor
     /// read's run of keyed proxy lookups
-    /// ([`looked_up`](FakeKernel::looked_up)).
+    /// ([`looked_up`](FakeKernel::looked_up)). A process that prints more
+    /// than the tool runner captures of a tool's standard output
+    /// (`LIMITS` in `tool.rs`) fails as `FileTooLarge`, behind its
+    /// commands, as the runner stops such a tool.
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
         if args.contains(&"-force") {
             return self.looked_up(input);
@@ -2517,6 +2521,12 @@ impl Kernel for FakeKernel {
                 self.restore_network(&line);
                 replay_control::after(phase, &line, true);
             }
+        }
+        if stdout.len() > super::tool::LIMITS.stdout {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "the process printed past the tool runner's standard-output bound",
+            ));
         }
         Ok(stdout)
     }
