@@ -68,7 +68,7 @@ use super::contained;
 use super::handle::LeftBehind;
 use super::handle::{Handle, PortRead, Recoveries, Shell};
 use super::lock::{Ending, Report};
-use super::trust::{client_inventory, elsewhere, owned, pinned, private, trust};
+use super::trust::{client_record, elsewhere, owned, pinned, private, trust};
 use super::worded::{Worded, short_of};
 use crate::bind::{
     BootMarkRefusal, MAPPINGS_NAME, Mappings, MappingsError, OtherDirectory, OwnerLock,
@@ -659,7 +659,7 @@ where
         })
     })?;
     // A CLIENT'S INVENTORY: the role is held here, on the mappings this start decoded, ahead of the rig's return and so of every stage.
-    client_inventory(&mappings)
+    client_record(&guard, &mappings)
         .map_err(|cause| refused(format!("{:?}: {cause}", config.mappings)))?;
     Ok(Rig {
         stages,
