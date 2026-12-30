@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 109 |
+| Revision | 110 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -441,9 +441,9 @@ driver's stop, inside the 30 s of the drain and under the 40 s of the unit's `Ti
 that ended closes the volume's admission and is no stop by itself. A stop still disables the controller with
 commands open in four cases: a command is still out at the 500 ms, whether or not others ended in the wait; the
 device shows a loss; the clock gives no sample; and the stop of a deposed owner whose withdrawal named a
-successor, which does not wait. An owner that states its volume's two rates has open at most one write for each
-large PUT its plan holds: 32 for an `io2` volume of 32,000 operations a second or more, 48 where that volume also
-keeps the free slots of 48 large PUTs, and 23 for one of 16,000. Its table
+successor, which does not wait. An owner that states its volume's two rates has open at most
+62 writes for an `io2` volume of 32,000 operations a second or more, 49 where that volume also keeps the free slots
+of 48 large PUTs, and 23 for one of 16,000. Its table
 holds at most the commands its volume ends in half the Report deadline less 5 ms and at most the commands of 6
 ms of its stated operations, and at least the 16 of an owner with no stated rate, and the plan refuses a rate
 that ends fewer ([Under a stated rate](../../sizing.md#under-a-stated-rate)).
