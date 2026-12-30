@@ -2222,7 +2222,8 @@ fn settle_killed_takes_the_record_of_one_ask_and_waits_for_no_terminal() {
     }
     assert_eq!(
         Form::read(&var_of(&[])),
-        Err("KESTRIKE_CELL_SETTLE".to_owned())
+        Err("KESTRIKE_CELL_SETTLE is not set".to_owned()),
+        "an unset variable is told as the cell's reader tells one"
     );
 }
 
@@ -2618,18 +2619,14 @@ fn quiet_reads_the_delay_s_record_of_the_directory_it_took_where_the_path_names_
     std::fs::rename(&moved, dir).unwrap();
 }
 
-/// The replacement identity preserves the fixture's run and cycle and uses the serial from `sample(None)`.
-fn identified(cycle: &Cycle, namespace: &str, bytes: u64) {
+/// The replacement identity preserves the fixture's run and cycle and states `namespace`, `serial` and `bytes`.
+fn identified(cycle: &Cycle, (namespace, serial): (&str, &str), bytes: u64) {
     use super::super::cell::record::{IDENTITY, identity};
-    let serial = crate::bind::mappings_tests::sample(None)
-        .nvme
-        .unwrap()
-        .serial;
     let stated = super::super::cell::inputs::Base {
         bytes,
         ..cycle.base().clone()
     };
-    let record = identity(&stated, &serial, namespace);
+    let record = identity(&stated, serial, namespace);
     state::publish(cycle.dir(), IDENTITY, record.as_bytes()).unwrap();
 }
 
@@ -2637,17 +2634,27 @@ fn identified(cycle: &Cycle, namespace: &str, bytes: u64) {
 fn settle_in_either_form_and_quiet_exit_2_ahead_of_any_write_over_an_identity_record_of_another_device_or_byte_count()
  {
     let (device, bytes) = ("nvme1n1", 1_u64 << 30);
+    // The serial that the directory's mappings record names, and the serial of another volume.
+    let serial = crate::bind::mappings_tests::sample(None)
+        .nvme
+        .unwrap()
+        .serial;
+    let other = "vol0fedcba9876543210";
+    assert_ne!(serial, other);
+    // A boot can give the volume another kernel name than its identity record holds, so the record's own
+    // namespace is taken and the serial holds the device: `quiet` of the form `killed` runs behind that boot.
     let identities = [
-        (device, bytes, true),
-        ("nvme2n1", bytes, false),
-        (device, 2 * bytes, false),
+        ((device, serial.as_str()), bytes, true),
+        (("nvme2n1", serial.as_str()), bytes, true),
+        ((device, other), bytes, false),
+        ((device, serial.as_str()), 2 * bytes, false),
     ];
     let commands = [
         ("SETTLED", Some(Form::Settled)),
         ("ASKED", Some(Form::Killed)),
         ("QUIET", None),
     ];
-    for (namespace, count, same) in identities {
+    for (named, count, same) in identities {
         for (tag, form) in commands {
             let cycle = Cycle::new();
             let (dir, base) = (cycle.dir(), cycle.base());
@@ -2656,11 +2663,16 @@ fn settle_in_either_form_and_quiet_exit_2_ahead_of_any_write_over_an_identity_re
                 (Path::new("/dev/nvme1n1"), bytes),
                 "the device and the byte count that the cycle's commands name"
             );
+            assert_eq!(
+                super::super::cell::binding::exercise_serial(dir),
+                Ok(Some(serial.clone())),
+                "premise: the directory's mappings record names the cycle's serial"
+            );
             cycle.started(1, &late(TIMEOUT_US));
             opened(&cycle, 1, SESSION);
             let end_us = STATED_US + 2_000_000;
             delayed(dir, &Delayed::name(base), (STATED_US, end_us), 300);
-            identified(&cycle, namespace, count);
+            identified(&cycle, named, count);
             let entries = || {
                 let names = std::fs::read_dir(dir).unwrap();
                 let names = names.map(|entry| entry.unwrap().file_name());
@@ -2679,12 +2691,14 @@ fn settle_in_either_form_and_quiet_exit_2_ahead_of_any_write_over_an_identity_re
                 },
             );
             let lodged = ["ask", "settle"].map(|kind| dir.join(record_name(kind, 1)).exists());
-            let stated = format!("{tag} over the identity of {namespace} and {count} bytes");
+            let (namespace, serial) = named;
+            let stated =
+                format!("{tag} over the identity of {namespace}, {serial} and {count} bytes");
             if same {
                 assert_eq!(
                     (waited.exit, waited.out.starts_with(&format!("\n{tag} "))),
                     (0, true),
-                    "{stated}: the directory of the command's own device and byte count is taken: {}",
+                    "{stated}: the directory of the command's own volume and byte count is taken: {}",
                     waited.out
                 );
                 assert_eq!(lodged, [form.is_some(); 2], "{stated}");

@@ -110,9 +110,10 @@ pub(crate) fn settle_command(var: Var<'_>) -> i32 {
 /// names later; the hold lasts as long as the returned file.
 ///
 /// `held` holds the directory it took to the identity record that stands in it, as [`serial_held`] reads it
-/// through the hold: a record of the run, the cycle, the device and the byte count of `base`, beside which a
-/// mappings record, where one stands, names the same device. So a command reads no record of another device's
-/// directory that states the same run and cycle.
+/// through the hold: a record of the run, the cycle and the byte count of `base`, whose serial a mappings
+/// record, where one stands, names as well. The record's own namespace is taken: a boot can give the volume
+/// another kernel name than the record holds, and `quiet` of a killed cycle runs behind that boot. So a
+/// command reads no record of another volume's directory that states the same run and cycle.
 ///
 /// # Errors
 ///

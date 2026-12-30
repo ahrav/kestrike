@@ -51,7 +51,8 @@ impl Form {
     ///
     /// # Errors
     ///
-    /// `read` returns the variable's name where it is unset, no UTF-8 text or another word than the two.
+    /// `read` returns [`Reader::text`]'s error where the variable is unset or holds no UTF-8 text, and the
+    /// variable's name for another word than the two.
     pub(crate) fn read(var: Var<'_>) -> Result<Self, String> {
         let word = Reader(var).text(SETTLE)?;
         [Self::Settled, Self::Killed]
