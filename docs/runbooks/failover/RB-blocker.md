@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 258 |
+| Revision | 259 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for an owner that no rollback restarts, the shard serves on its own host on the earlier build, or the procedure ends at step B1's blocked shell or restart or at its escalation; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the `build.digest` of the last report in which an entry read `serving` for the volume, which names the last serving build only behind step M1's check that the two digests are equal. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, an owner that no rollback restarts, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -1297,7 +1297,9 @@ three. The command that starts a host's agent again reads `TBD - BLOCKS EXECUTIO
   active volume ends. The standby took the shard over and its own entry reads
   `entries.metadata` `foreign-format` or `unsupported`, or `entries.metadata` `unloadable` with
   `entries.load_refusal` `stale-write` or `unreadable`: return to step 2 for the successor's entry, which the shard
-  record now names owner, and route it through step 3 by its own labels.
+  record now names owner, and route it through step 3 by its own labels. Where the hold stands past the Timeout and the
+  shard record still names the held owner at the same tenure, take this step's Action again at each
+  `{held_owner_review}` and add each reading to the escalation.
 - **Retry or reconcile:** none for the operator.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the health bit, the record before and after.
@@ -1535,13 +1537,23 @@ so that a pair the clock withholds holds the load whatever else the conversion r
 [RB-activation](RB-activation.md#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake)
 step 9 holds that change to this order and to the other conditions of a composition that drops.
 
+Beside the refusal, a count of unread markers above 0 by itself shows no failed device read.
+`entries.retention.suffix_unread` also counts the region end of each suffix recorded longer than its region and the
+first position that a replay which refused its limits leaves unread, and it and `entries.retention.unread_units` count
+a block and a unit whose two reads differ (`Retention` in `failover/report.rs`). Record what was observed apart from
+what the verdict predicts: the clear, or the checkpoint that is kept, as a read of the shard record shows it, and the
+successor's own load as its own entry shows it. Neither count authorizes a clear by hand or a retry.
+
 A build that introduces an incompatibility of cause `Limit`, one that is no numeric limit among them, reopens
 cold each device whose saved state it cannot take and whose refusal meets every condition above, so such a build
 is rolled out in steps, each sized by the origin's load and the refill. A wave of such a build halts
 `load-damage` at its first restart that reopens cold over a shard record that named a checkpoint at the
 restart's admission ([RB-wave](RB-wave.md) step 5). A device whose shard record is spent holds
-in its place. The step size is a working value, unmeasured until an `ebs` target for refill time
-and origin load is sealed and measured.
+in its place. The step size is a working value, and no measurement sets it. The two bounds on the origin's load that
+this repository holds are not its bounds, and neither stands for the other. `ebs.origin-load` of
+`verification/measurement/targets/targets-ebs.json` is the measurement frame's: a count of requests in the span of one
+restart, beside `ebs.refill-time` in seconds. `origin-load` of `verification/readiness/gamedays.json` is the game day's:
+a rate in requests a second, whose value is not set.
 
 ## A planned restart held on the next start's composition
 
@@ -3020,7 +3032,8 @@ While the remedy is open, the operator does not:
   ([reading the reconciler status](README.md#reading-the-reconciler-status)): each row whose `state` reads
   `Replacing`, with its `phase` (`Open`, `Issued` or `Created`) and its `volume`, which names the created volume
   at `Created` and reads `null` before; and each row whose `state` reads `ReplacementHeld` with `blocker`
-  `CorrelatedHold`. Count the zone's `replacements_inflight_max` units as the loop counts them (`fn replacements`
+  `CorrelatedHold`. The label `Created` shows that the attempt's create call, or the read that settled it, returned
+  that volume, and no more: it says nothing of an attach, of a format or of the shard record. Count the zone's `replacements_inflight_max` units as the loop counts them (`fn replacements`
   and `pending` in `failover/zone_loop/plan.rs`, REPLACE): a receipt holds one unit where it is pending, reads
   `held: false` and stands at `Issued` or `Created`, whatever its shard's row reads. A receipt is pending where
   its request's generation is above its shard record's generation. Beside a shard record of single reach two more

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 77 |
+| Revision | 78 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -243,7 +243,9 @@ refused writes none: its counts stand in `entries.retention` and in the owner's 
   is the series' baseline, which fires nothing and is defects of the tenure all the same.
   A count that stands still across two
   readings of one tenure (`entries.tenure`) shows no newly counted read, not a healed volume, and the defects it
-  counted stand; go to step G2.
+  counted stand; go to step G2. Keep three statements apart in what you write: no slot damage detected, which the
+  account of a warm load gives and this count does not; no new counted read failure, which a count of `read-defect`
+  that stands still gives; and payloads verified for named keys, which a read of those keys alone gives.
   `read-failed`, `write-failed` and `holds-refused` fire on a rise of their count. A count that stands still
   across two readings of one tenure shows no newly failed command, not a healed device, and the first reading of
   a tenure follows the rule of `read-defect` above; go to step G2.
