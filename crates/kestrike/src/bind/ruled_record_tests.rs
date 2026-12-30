@@ -20,18 +20,20 @@ use super::lock::{STAND_IN_OVERFLOW, overflow_uid};
 use super::mappings::{MAPPINGS_NAME, Mappings, MappingsError};
 use super::replay_control::ahead_of;
 
-fn mode(path: &Path, bits: u32) {
+pub(super) fn mode(path: &Path, bits: u32) {
     fs::set_permissions(path, Permissions::from_mode(bits)).unwrap();
 }
 
-fn unruled<T>(result: &Result<T, BindError>) -> Option<Unruled> {
+/// The rule's refusal that `result` carries, where it carries one.
+pub(super) fn unruled<T>(result: &Result<T, BindError>) -> Option<Unruled> {
     match result {
         Err(BindError::Mappings(MappingsError::Io(error))) => Unruled::of(error).cloned(),
         _ => None,
     }
 }
 
-fn refusal(path: PathBuf, mode: u32) -> Option<Unruled> {
+/// The rule's refusal of the file at `path`, which the case's own user owns, at `mode`.
+pub(super) fn refusal(path: PathBuf, mode: u32) -> Option<Unruled> {
     let owner = euid();
     Some(Unruled { path, owner, mode })
 }

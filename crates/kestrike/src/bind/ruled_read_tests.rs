@@ -9,17 +9,18 @@ use std::net::Ipv4Addr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use super::binder::{BindError, Binder, Unruled, mappings_path};
+use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{
     bind_beside, bind_eni, kernel_logs, new_binder, observed, stale_gateway, without_effects,
 };
 use super::fixture::{
     ENI_BDF, FakeKernel, FakeMetadata, Fixture, acquired_once_free, device_acquired_once_free,
-    euid, owner_dir, record_at,
+    owner_dir, record_at,
 };
 use super::mappings::MappingsError;
 use super::mappings_tests::sample;
 use super::replay_control;
+use super::ruled_record_tests::{mode, refusal, unruled};
 
 /// Bytes that are no mappings record: a read that decodes them answers with the record's fault.
 const NO_RECORD: &[u8] = b"no record\n";
@@ -28,17 +29,13 @@ fn mode_of(path: &Path) -> u32 {
     fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
 }
 
-fn set_mode(path: &Path, mode: u32) {
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-}
-
 /// Another owner's state directory `name` of `fixture` as the tool makes one, holding an inventory the
 /// tool's writer wrote. The inventory records the fixture's controller and no ENI, so it names no
 /// device of a bind of the ENI alone.
 fn other_owner(fixture: &Fixture, name: &str) -> PathBuf {
     let dir = fixture.root.join(name);
     owner_dir(&dir).unwrap();
-    set_mode(&dir, 0o700);
+    mode(&dir, 0o700);
     sample(None).write(&mappings_path(&dir)).unwrap();
     dir
 }
@@ -54,7 +51,7 @@ fn widened_behind_the_pin(
 ) -> replay_control::Ahead {
     let private = fixture.root.join("private-copy");
     fs::copy(name, &private).unwrap();
-    set_mode(&private, 0o600);
+    mode(&private, 0o600);
     let (pinned, name) = (fs::File::open(name).unwrap(), name.to_owned());
     replay_control::ahead_of(phase, move || {
         let widen = Box::new(move || {
@@ -89,20 +86,6 @@ fn bound(fixture: &Fixture) -> Binder<FakeKernel> {
         "premise: the bind flushed the stale gateway and solicited it"
     );
     binder
-}
-
-/// The rule's refusal of the file at `path`, which the case's own user owns, at `mode`.
-fn unruled(path: &Path, mode: u32) -> Option<Unruled> {
-    let (path, owner) = (path.to_owned(), euid());
-    Some(Unruled { path, owner, mode })
-}
-
-/// The rule's refusal that `result` carries, where it carries one.
-fn refusal<T>(result: &Result<T, BindError>) -> Option<Unruled> {
-    match result {
-        Err(BindError::Mappings(MappingsError::Io(error))) => Unruled::of(error).cloned(),
-        _ => None,
-    }
 }
 
 /// Whether `result` is the fault of a record that was read and did not decode.
@@ -161,12 +144,12 @@ fn a_release_refuses_its_record_that_others_can_write_ahead_of_its_decode() {
     let own = mappings_path(&fixture.state_dir());
     let record = fs::read(&own).unwrap();
     fs::write(&own, NO_RECORD).unwrap();
-    set_mode(&own, 0o666);
+    mode(&own, 0o666);
     let (tried, nothing) = tried_release(&fixture, &binder, &[]);
-    assert_eq!(refusal(&tried), unruled(&own, 0o666), "{tried:?}");
+    assert_eq!(unruled(&tried), refusal(own.clone(), 0o666), "{tried:?}");
     assert!(nothing, "the release wrote or moved");
     assert_eq!(mode_of(&own), 0o666, "the refused file stands as planted");
-    set_mode(&own, 0o600);
+    mode(&own, 0o600);
     let (tried, nothing) = tried_release(&fixture, &binder, &[]);
     assert!(undecoded(&tried), "the same bytes at 0600: {tried:?}");
     assert!(nothing, "the release wrote or moved");
@@ -192,16 +175,16 @@ fn a_consult_refuses_an_inventory_that_others_can_write_ahead_of_its_decode() {
             false => tried_bind(fixture, &binder, &others),
             true => tried_release(fixture, &binder, &others),
         };
-        set_mode(&inventory, 0o666);
+        mode(&inventory, 0o666);
         let (answer, nothing) = tried(&fixture);
         assert_eq!(
-            refusal(&answer),
-            unruled(&inventory, 0o666),
+            unruled(&answer),
+            refusal(inventory.clone(), 0o666),
             "{call}: {answer:?}"
         );
         assert!(nothing, "{call} recorded, wrote or moved");
         assert_eq!(mode_of(&inventory), 0o666, "the refused file stands");
-        set_mode(&inventory, 0o600);
+        mode(&inventory, 0o600);
         let (answer, nothing) = tried(&fixture);
         assert!(
             undecoded(&answer),
@@ -228,8 +211,8 @@ fn the_rule_judges_the_file_the_read_opened_and_no_look_at_its_name() {
     let (tried, nothing) = tried_bind(&fixture, &binder, std::slice::from_ref(&other));
     drop(widened);
     assert_eq!(
-        refusal(&tried),
-        unruled(&inventory, 0o666),
+        unruled(&tried),
+        refusal(inventory.clone(), 0o666),
         "the consult: {tried:?}"
     );
     assert!(nothing, "the bind recorded, wrote or moved");
@@ -246,8 +229,8 @@ fn the_rule_judges_the_file_the_read_opened_and_no_look_at_its_name() {
     let (tried, nothing) = tried_release(&fixture, &binder, &[]);
     drop(widened);
     assert_eq!(
-        refusal(&tried),
-        unruled(&own, 0o666),
+        unruled(&tried),
+        refusal(own.clone(), 0o666),
         "the release: {tried:?}"
     );
     assert!(nothing, "the release wrote or moved");
