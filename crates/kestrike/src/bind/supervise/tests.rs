@@ -3469,6 +3469,9 @@ fn a_candidate_that_is_no_regular_file_gives_no_digest_and_is_opened_for_no_data
 /// a record would send its signal. Where the record passes that rule and a directory stands at the kill
 /// file's name, the kill is refused at its removal of the earlier kill file and the directory stands: a
 /// kill that sent its signal ahead of that removal would end the child. The child runs behind both.
+/// Each record the case writes stands at a stated mode, 0600 but for the one its group can write,
+/// whatever the caller's umask leaves a new file: under a umask that leaves the group its write, a
+/// record at the umask's mode would be refused by the rule in every row.
 /// The first child has started a process that
 /// sleeps, a child of its shell and no child of the case's process: behind the open of a descriptor of
 /// it the case reads by hand that its parent is the first child, then its start tick, then that the
@@ -3556,9 +3559,16 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                     (newer, "no child", false),
                     (empty, "no child", true),
                 ];
+                // Each record the case writes stands at a stated mode, whatever the caller's umask leaves a
+                // new file: `kill` refuses a record that its group or others can write.
+                let wrote = |record: String, mode: u32| {
+                    let named = other.join(RECORD_NAME);
+                    fs::write(&named, record).unwrap();
+                    fs::set_permissions(&named, fs::Permissions::from_mode(mode)).unwrap();
+                };
                 for (record, cause, runs_on) in changed {
                     assert_ne!(record, line, "{cause}");
-                    fs::write(other.join(RECORD_NAME), format!("{record}\n")).unwrap();
+                    wrote(format!("{record}\n"), 0o600);
                     let runs = recorded(&other).unwrap();
                     assert_eq!(runs.last().map(super::running), Some(runs_on), "{cause}");
                     let refused = super::kill(&other).expect_err(cause);
@@ -3585,10 +3595,8 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                 // The first child's own line in a record that its group can write is refused unread, and an
                 // earlier kill's note stands as it stood.
                 let earlier = "an earlier kill's note\n";
-                fs::write(other.join(RECORD_NAME), format!("{line}\n")).unwrap();
+                wrote(format!("{line}\n"), 0o660);
                 fs::write(other.join(KILL_NAME), earlier).unwrap();
-                let shared = fs::Permissions::from_mode(0o660);
-                fs::set_permissions(other.join(RECORD_NAME), shared).unwrap();
                 let refused = super::kill(&other).expect_err("a record that its group can write");
                 let Unkilled::Record(unruled) = &refused else {
                     panic!("{refused}");
@@ -3606,7 +3614,7 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                 fs::remove_file(other.join(KILL_NAME)).unwrap();
                 // The same line in a record of the directory's rule, with a directory at the kill file's
                 // name: the kill is refused at its removal of the earlier kill file, ahead of its signal.
-                fs::write(other.join(RECORD_NAME), format!("{line}\n")).unwrap();
+                wrote(format!("{line}\n"), 0o600);
                 DirBuilder::new().create(other.join(KILL_NAME)).unwrap();
                 let refused = super::kill(&other).expect_err("a kill file that does not unlink");
                 assert!(matches!(refused, Unkilled::Earlier(_)), "{refused}");
@@ -3653,7 +3661,7 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                 assert_ne!(field(&older, "at_us="), field(&line, "at_us="));
                 let record =
                     format!("{older}\n{head} pid={keeper} started={started} command=sleep 90\n");
-                fs::write(other.join(RECORD_NAME), record).unwrap();
+                wrote(record, 0o600);
                 // The kill's one hold: behind the record's pin the directory is renamed and a new one laid at
                 // its path, and the note stands beside the record that was read.
                 let moved = stage.dir.join("moved");

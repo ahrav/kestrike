@@ -2133,6 +2133,10 @@ fn killed_by_the_word() {
         "end volume=vol-0a incarnation=6 at_us=60 exit=0 label=stopped\n",
     );
     std::fs::write(&record, ended).expect("the record");
+    // The record stands at mode 0600 from here on, whatever the caller's umask left it: `kill` refuses a
+    // record that its group or others can write, and each later write keeps the file and its mode.
+    let private = std::fs::Permissions::from_mode(0o600);
+    std::fs::set_permissions(&record, private).expect("the record's mode");
     let none = run(&BOUND);
     let line = "kestrike-owner: kill: the supervisor's record shows no child that runs\n";
     assert_eq!(
