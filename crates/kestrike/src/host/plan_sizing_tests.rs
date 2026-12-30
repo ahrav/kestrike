@@ -461,11 +461,32 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "The lists take {an_entry} bytes an entry and {a_region} bytes for each {region} payload units"
     ));
     page.states(&format!(
-        "{} bytes an entry for its copy of the cut, {} bytes for each unit of the checkpoint slot",
-        super::super::CUT_AN_ENTRY,
+        "its copy of the cut in chunks of 65,536 bytes, which hold 744 entries each and take 24 bytes of a list, \
+         one chunk more and 24 bytes for each chunk of the copy, 96 at the least, which each turn's check holds \
+         free while the copy's last chunk fills, {} bytes for each unit of the checkpoint slot, and a \
+         thirty-second of that sum",
         grouped(crate::storage::checkpoint::PER_UNIT as u64)
     ));
     let pass = |entries: usize| (entries.div_ceil(744) * (65_536 + 24), 88 * entries);
+    // A pass's charges at three sizings, worked from the copy's form and the slot's units.
+    let charges = |keys: u64| {
+        let sizing = sized(64 * GIB, keys, 1024);
+        let entries = sizing.layout.entries as usize;
+        let (copy, _) = pass(entries);
+        let reserve = 65_536 + entries.div_ceil(744).max(4) * 24;
+        let sum = copy + reserve + sizing.layout.slot_units as usize * 4_105;
+        assert_eq!(sizing.headroom, sum + sum / 32, "{keys} keys");
+        grouped(sizing.headroom as u64)
+    };
+    let most = most_keys(64 * GIB, 1_024);
+    page.states(&format!(
+        "On a volume of 64 GiB with objects of 1,024 bytes it is {} bytes at 1,024 keys, {} at 100,000 and {} \
+         at {}",
+        charges(1_024),
+        charges(100_000),
+        charges(most),
+        grouped(most)
+    ));
     let mut given = Cut::provided(4_160, &EngineBudget::unlimited());
     let room = given.side_list().capacity() * size_of::<u64>();
     assert_eq!((given.bytes(), room), pass(4_160));
@@ -736,13 +757,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let headroom = serving.capture.map(|(_, headroom, _)| headroom.limit());
     assert_eq!(
         headroom,
-        Some(BUDGET),
-        "a second budget of the start's size"
+        Some(plan.headroom()),
+        "a tenure's capture budget is the plan's headroom"
     );
-    page.states("for each tenure a second budget of the same size, the capture's headroom");
+    assert!(plan.headroom() < BUDGET && plan.allowance() == BUDGET);
+    page.states("for each tenure a second budget, the capture's headroom");
     page.states(&format!(
-        "bound a role's charges at {} bytes together",
-        grouped((example.engine_budget + 2 * BUDGET) as u64)
+        "bound a role's charges at {} bytes together at 1,024 keys on 1 GiB",
+        grouped(plan.budgets())
     ));
     let mut top = sized(GIB, 1_834_944, 1024);
     let lane = if cfg!(target_arch = "x86_64") { 8 } else { 0 };

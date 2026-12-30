@@ -248,10 +248,11 @@ const EARLIER: &str = "f0e1d2c3-b4a5-4968-8776-5a4b3c2d1e0f";
 /// The mark's name in a state directory.
 const MARK: &str = "cell-unstopped";
 /// The bytes the plan's budgets admit to one owner: 268,435,456 for the storage's engine, 1,073,741,824 for
-/// the start and 1,073,741,824 for the capture's headroom.
-const BUDGETS: u64 = 2_415_919_104;
-/// A `meminfo` text whose `MemAvailable` is [`BUDGETS`]: 2,359,296 kB.
-const HELD_MEMINFO: &str = "MemTotal:       16000000 kB\nMemAvailable:    2359296 kB\n";
+/// the start and 329,898 for the capture's headroom, a pass's charges over the lab layout's 1,156 entries.
+const BUDGETS: u64 = 1_342_507_178;
+/// A `meminfo` text whose `MemAvailable` is the fewest kB that hold [`BUDGETS`]: 1,311,043 kB, which are 854
+/// bytes more.
+const HELD_MEMINFO: &str = "MemTotal:       16000000 kB\nMemAvailable:    1311043 kB\n";
 
 /// Held across each run of this module: a run installs the process's one stop guard.
 static RUNS: Mutex<()> = Mutex::new(());
@@ -735,14 +736,14 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
     let said = |what: &str| format!("kestrike-owner: run: {what}\n");
     let short = |available: u64| {
         said(&format!(
-            "the host reports {available} bytes of memory available, fewer than the 2415919104 bytes the \
+            "the host reports {available} bytes of memory available, fewer than the 1342507178 bytes the \
              plan's budgets admit to one owner"
         ))
     };
     let unstarted = (1, 0, true);
     assert_eq!(
         given(&config, Ok(BUDGETS - 1)),
-        (1, short(2_415_919_103), String::new(), unstarted),
+        (1, short(1_342_507_177), String::new(), unstarted),
         "a start that admits a host one byte under the budgets, or that takes no reading, goes on"
     );
     assert_eq!(
@@ -826,25 +827,26 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
         "a process's own run that reads another host's meminfo, or none, goes on"
     );
     assert_eq!(
-        own(Some("MemAvailable:    2359295 kB\n")),
-        (1, short(2_415_918_080)),
+        own(Some("MemAvailable:    1311042 kB\n")),
+        (1, short(1_342_507_008)),
         "a process's own run that reads no meminfo of its host goes on, and one that takes the kernel's \
-         count for bytes names 2359295"
+         count for bytes names 1311042"
     );
     let over = format!(
-        "the host reports 2415918080 bytes of memory, fewer than the 2415919104 bytes the budgets of its \
-         owners admit: this start's {} 2415919104 bytes",
+        "the host reports 1342507008 bytes of memory, fewer than the 1342507178 bytes the budgets of its \
+         owners admit: this start's {} 1342507178 bytes",
         config.display()
     );
     assert_eq!(
         own(Some(
-            "MemTotal:        2359295 kB\nMemAvailable:    2359296 kB\n"
+            "MemTotal:        1311042 kB\nMemAvailable:    1311043 kB\n"
         )),
         (1, said(&over)),
         "a process's own run that enters no budgets in its host's table goes on"
     );
     let (host, trees) = identity_host(Some(("i-0123456789abcdef0", BOOT)));
-    let meminfo = "MemTotal:        2359296 kB\nMemAvailable:    2359296 kB\n";
+    // 1,311,043 kB are 1,342,508,032 bytes, 854 above the budgets, so an entry of 855 bytes beside them passes it.
+    let meminfo = "MemTotal:        1311043 kB\nMemAvailable:    1311043 kB\n";
     std::fs::write(host.proc.join("meminfo"), meminfo).expect("the host's meminfo");
     let locks = trees.join("locks");
     let beside = || {
@@ -856,7 +858,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
             checks: 0,
             bind: &|_| Ok(None),
         };
-        let entered = OwnerBudgets::enter(&host, &locks, Path::new("/beside.conf"), 1, &seating);
+        let entered = OwnerBudgets::enter(&host, &locks, Path::new("/beside.conf"), 855, &seating);
         entered.map(drop).map_err(|refused| refused.to_string())
     };
     let run = || {
@@ -874,8 +876,8 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
         std::thread::scope(|scope| scope.spawn(run).join().expect("the run's thread"))
     };
     let standing = format!(
-        "the host reports 2415919104 bytes of memory, fewer than the 2415919105 bytes the budgets of its \
-         owners admit: {} 2415919104 bytes, this start's /beside.conf 1 bytes",
+        "the host reports 1342508032 bytes of memory, fewer than the 1342508033 bytes the budgets of its \
+         owners admit: {} 1342507178 bytes, this start's /beside.conf 855 bytes",
         config.display()
     );
     assert_eq!(
@@ -1181,7 +1183,7 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
     let before = snapshot([&files, &state]);
     let (host, trees) = identity_host(Some(("i-0123456789abcdef0", BOOT)));
     std::fs::write(host.proc.join("meminfo"), HELD_MEMINFO)
-        .expect("a meminfo that reports the plan's budgets exactly");
+        .expect("a meminfo that reports the fewest kB that hold the plan's budgets");
     let run = || {
         let mut direct = Vec::new();
         let (out, err) = (Kept::default(), Kept::default());

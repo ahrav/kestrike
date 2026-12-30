@@ -197,7 +197,7 @@ use crate::net::{
 };
 
 use crate::storage::checkpoint::{
-    PER_UNIT, READ_LEN, SlotReader, SuffixBounds, SuffixLimits, WINDOWS, removes_a_block,
+    Cut, PER_UNIT, READ_LEN, SlotReader, SuffixBounds, SuffixLimits, WINDOWS, removes_a_block,
 };
 use crate::storage::device::{MAX_COMMAND, kind_block_write};
 use crate::storage::page_coverage::loaded_within;
@@ -341,7 +341,6 @@ const STATED: [&str; 2] = [RATE[0], RATE[1]];
 const WINDOW: u32 = 16;
 const RESERVE_UNITS: u64 = 1;
 const WARM_AN_ENTRY: usize = 136;
-const CUT_AN_ENTRY: usize = 88;
 const TERMS_MARGIN: usize = 32;
 /// Shards of the index.
 const SHARDS: usize = 1;
@@ -721,8 +720,12 @@ fn warm_terms(
     terms.checked_add(terms / TERMS_MARGIN)
 }
 
+/// A capture pass's charges for `layout`: the room the walk's copy of a cut of every entry takes in the pass's
+/// checks, by the storage's own count ([`Cut::room`]), the unit buffers of a stage that fills the checkpoint slot,
+/// and a thirty-second of their sum. A tenure whose capture budget holds them keeps its kept unit buffers
+/// through each walk turn and stages each cut (`turn_budget` in `duties_capture.rs`, `StagedCheckpoint::encode`).
 fn pass_bytes(layout: &Layout) -> Option<usize> {
-    let copy = (layout.entries as usize).checked_mul(CUT_AN_ENTRY)?;
+    let copy = Cut::room(layout.entries as usize)?;
     let stage = (layout.slot_units as usize).checked_mul(PER_UNIT)?;
     let sum = copy.checked_add(stage)?;
     sum.checked_add(sum / TERMS_MARGIN)
@@ -1500,10 +1503,8 @@ impl Plan {
         let fixed = (side.used(), backing, storage.place_bytes(), queue);
         let terms = warm_terms(&layout, payload, guard, shape.buffer_bytes, fixed);
         let passes = pass_bytes(&layout);
-        let (Some(allowance), Some(headroom)) = (
-            terms.map(|terms| terms.max(BUDGET)),
-            passes.map(|pass| pass.max(BUDGET)),
-        ) else {
+        let (Some(allowance), Some(headroom)) = (terms.map(|terms| terms.max(BUDGET)), passes)
+        else {
             return Err(sizing(format!(
                 "a warm start's charges or a capture pass's for {slots} entries pass their type"
             )));

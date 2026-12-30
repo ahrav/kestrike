@@ -4439,13 +4439,15 @@ fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_the_next_a_time_cei
         policy.extent_words,
     );
     assert_eq!(bounds, (2_245, 2_245, 2_245, 2_245));
-    // The starts of successive passes are 60 seconds apart.
+    // The starts of successive passes are 60 seconds apart. The headroom is a pass's charges: four chunks of the
+    // copy for the 2,245 entries, the last chunk's reserve and the slot's 56 units, 557,752 bytes, and a
+    // thirty-second.
     let paced = (
         policy.time_ceiling_ns,
         policy.paced_unit_ns,
         headroom.limit(),
     );
-    assert_eq!(paced, (60_000_000_000, 122_071, 1 << 30));
+    assert_eq!(paced, (60_000_000_000, 122_071, 575_181));
     let roll = serving.roll.map(|(cap, least_us)| (cap.cap_us(), least_us));
     assert_eq!(roll, Some((10_000_000, 50_000_000)));
     assert!(roll.is_some_and(|(_, least_us)| least_us * 1_000 < paced.0));
@@ -10734,12 +10736,13 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
     assert!(past.refusal.contains(lifted), "{}", past.refusal);
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
     let lane = if cfg!(target_arch = "x86_64") { 8 } else { 0 };
-    assert_eq!(most.budgets(), 3_061_871_940 + lane);
+    // The absent key's budget, the start's 1,719,694,660 bytes and a pass's 356,392,630 over 1,835,008 entries.
+    assert_eq!(most.budgets(), 2_344_522_746 + lane);
     let plan = keyed(1_835_008, 303_971_680).expect("the sizing plans at its charge");
     assert_eq!(plan.storage.engine_budget().limit(), 303_971_680);
     let start = plan.allowance() as u64;
     assert!(start > 3 << 29, "{start}");
-    assert_eq!(plan.budgets(), 303_971_680 + (1 << 30) + start);
+    assert_eq!(plan.budgets(), 303_971_680 + plan.headroom() as u64 + start);
     let under = keyed(1_835_008, 303_971_679).expect_err("one byte under the charge");
     assert_eq!(under.keys, named);
     let limit =
@@ -10750,12 +10753,22 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
         (widest.keys, widest.refusal.as_str()),
         (&["engine_bytes"][..], "the owner's budgets pass their type")
     );
-    let wide = keyed(1_024, u64::MAX - (2 << 30)).expect("the widest sum");
+    // At 1,024 keys the start stands at 1,073,741,824 bytes and a pass charges 329,898.
+    let wide = keyed(1_024, u64::MAX - (1 << 30) - 329_898).expect("the widest sum");
     assert_eq!(wide.budgets(), u64::MAX);
 }
 
+/// A pass's charges for a layout of `entries` entries and `units` slot units, worked from the copy's form: a chunk
+/// of 65,536 bytes with its 24 bytes of a list for each 744 entries, the chunk and the list's growth that a walk's
+/// check holds free while the last chunk fills, 4,105 bytes a unit buffer, and a thirty-second of the sum.
+fn pass_charges(entries: usize, units: usize) -> usize {
+    let chunks = entries.div_ceil(744);
+    let sum = chunks * (65_536 + 24) + 65_536 + chunks.max(4) * 24 + units * 4_105;
+    sum + sum / 32
+}
+
 #[test]
-fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_allowance_at_its_charges_and_both_follow_the_entries_past_it()
+fn the_capture_s_headroom_holds_a_pass_s_charges_at_each_sizing_and_the_start_s_allowance_its_charges_past_one_gib()
  {
     let present = [
         (1 << 30, KIB, 1_834_944),
@@ -10767,10 +10780,12 @@ fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_all
         let plan = sized(volume, object, keys).expect("the sizing plans");
         let past = sized(volume, object, keys + 1).expect_err("one key more");
         assert!(past.refusal.starts_with(ENGINE), "{}", past.refusal);
-        assert_eq!(plan.headroom(), 1 << 30, "{volume} {object}");
+        let layout = plan.layout();
+        let pass = pass_charges(layout.entries as usize, layout.slot_units as usize);
+        assert_eq!(plan.headroom(), pass, "{volume} {object}");
         let start = plan.allowance() as u64;
-        assert_eq!(plan.budgets(), (1 << 28) + (1 << 30) + start);
-        start
+        assert_eq!(plan.budgets(), (1 << 28) + pass as u64 + start);
+        (start, pass)
     });
     // The start's allowance passes one GiB at these sizings: it holds a full delta region and the coverage's
     // share beside the entries' terms.
@@ -10779,7 +10794,7 @@ fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_all
         false => [0; 4],
     };
     assert_eq!(
-        found,
+        found.map(|(start, _)| start),
         [
             1_719_589_060 + lane[0],
             1_713_543_201 + lane[1],
@@ -10787,9 +10802,15 @@ fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_all
             1_709_054_521 + lane[3]
         ]
     );
+    // 1,835,008 entries take 2,467 chunks and a slot of 44,758 units: 345,592,854 bytes and a thirty-second.
+    assert_eq!(found[0].1, 356_392_630);
     let small = sized(1 << 30, KIB, 100_000).expect("the sizing plans");
+    let layout = small.layout();
+    // No floor stands under the headroom: a sizing whose pass charges some 20,700,000 bytes holds those.
+    let pass = pass_charges(layout.entries as usize, layout.slot_units as usize);
+    assert!((20_000_000..21_000_000).contains(&pass), "{pass}");
     let flat = (small.allowance(), small.headroom(), small.budgets());
-    assert_eq!(flat, (1 << 30, 1 << 30, 2_415_919_104));
+    assert_eq!(flat, (1 << 30, pass, (1 << 28) + (1 << 30) + pass as u64));
     let keyed = |keys_max, engine_bytes| {
         planned(&Config {
             volume_bytes: 128 << 30,

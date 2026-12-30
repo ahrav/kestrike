@@ -3469,6 +3469,38 @@ fn a_walk_turn_of_one_extent_members_reserves_at_most_the_turn_s_reserve() {
     assert!(chunks > 8, "premise: the chunk list grew twice");
 }
 
+/// [`Cut::room`] is the most a walk turn's check counts for a provided copy: the chunks' bytes with the turn's
+/// reserve, which they reach while the last chunk fills and pass at no fill. The figures are worked from the copy's
+/// form: a chunk of 65,536 bytes with its 24 bytes of a list for each 744 members of one extent, and behind the
+/// last chunk one chunk more with the list's growth, 24 bytes for each chunk and 96 at the least. A room of the
+/// members' own 88 bytes each falls short of every row, and a budget of it gives a pass's kept unit buffers up in
+/// the turns that fill the last chunk.
+#[test]
+fn a_provided_cut_s_bytes_and_turn_reserve_reach_its_room_and_never_pass_it() {
+    use crate::storage::EngineBudget;
+    let worked = [
+        (0, 65_632),
+        (1, 131_192),
+        (744, 131_192),
+        (745, 196_752),
+        (4_420, 459_040),
+    ];
+    for (members, room) in worked {
+        assert_eq!(Cut::room(members), Some(room), "{members} members");
+        assert!(room > 88 * members, "{members} members");
+        let budget = EngineBudget::new(room);
+        let mut cut = Cut::provided(members, &budget);
+        let mut most = cut.bytes() + cut.turn_reserve();
+        for slot in 0..members {
+            cut.push(&entry(slot, 2, 0), &budget)
+                .expect("the room holds each member");
+            most = most.max(cut.bytes() + cut.turn_reserve());
+        }
+        assert_eq!(most, room, "{members} members");
+    }
+    assert_eq!(Cut::room(usize::MAX), None);
+}
+
 #[test]
 fn a_recycled_cut_refills_its_chunks_and_encodes_its_own_members() {
     use crate::storage::EngineBudget;

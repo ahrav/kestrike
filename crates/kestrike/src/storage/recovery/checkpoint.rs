@@ -770,6 +770,21 @@ impl Cut {
         cut
     }
 
+    /// The most bytes the copy of a cut of `members` members, of one extent each, stands for in a walk turn's
+    /// check: the chunks [`provided`](Self::provided) reserves for them with their places in the chunk list, which
+    /// [`bytes`](Self::bytes) counts, and the reserve of the turns that fill the last of those chunks, which
+    /// [`turn_reserve`](Self::turn_reserve) counts, one chunk more and the list's growth for it. A budget of this
+    /// room and a stage's units holds both through every turn of a walk and through the encode, which checks the
+    /// chunks alone beside the units. `None` where the sum passes `usize`.
+    pub(crate) fn room(members: usize) -> Option<usize> {
+        let chunk = CHUNK * size_of::<u64>();
+        let listed = size_of::<Vec<u64>>();
+        let chunks = members.div_ceil(CHUNK / MEMBER);
+        let held = chunks.checked_mul(chunk + listed)?;
+        let reserve = chunks.max(4).checked_mul(listed)?.checked_add(chunk)?;
+        held.checked_add(reserve)
+    }
+
     pub(crate) fn side_list(&mut self) -> &mut SideList {
         &mut self.saved
     }

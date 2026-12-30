@@ -3345,7 +3345,7 @@ mod plan_word {
             "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=253888 engine_bytes=268435456\n\
              layout units=4228 slots=4 slot_units=30 entries=1156 delta_blocks=4099\n\
              engine charge_bytes={} budget_bytes=268435456\n\
-             budgets start_bytes=1073741824 headroom_bytes=1073741824 sum_bytes=2415919104\n\
+             budgets start_bytes=1073741824 headroom_bytes=329898 sum_bytes=1342507178\n\
              rest objects=1024 placed_bytes=253952\n\
              journal ebs_blocks_a_second={} nvme_blocks_a_second={} hdd_blocks_a_second={}\n",
             charge(1 << 30, 1024, 253_888),
@@ -3445,7 +3445,7 @@ mod plan_word {
         assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
         assert_eq!(
             lines[3],
-            "budgets start_bytes=1722326945 headroom_bytes=1073741824 sum_bytes=3332939681"
+            "budgets start_bytes=1722326945 headroom_bytes=357729456 sum_bytes=2616927313"
         );
         let large = ["137438953472", "20000000", "1024"];
         let (ended, printed, said) = keyed(large, "4294967296");
