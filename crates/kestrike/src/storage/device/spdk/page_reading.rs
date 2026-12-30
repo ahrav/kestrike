@@ -31,16 +31,15 @@ pub const BOUND_US: u64 = 1_000_000;
 
 /// How long a reading of the [`Ask`] may take from its request, in microseconds, before it is written as
 /// one that did not return: three times the raw volume case's bound, judged as that bound is. A serving
-/// owner requests the same page by itself, and the hardware cases' cell gives two marks, one read on an
-/// `io2` volume and one on an `st1` volume, of about a second: a page that is asked for sooner than its
-/// mark behind the last one's end meets a hold. The marks say when an ask meets a hold, and not how long
-/// the hold lasts. Such a hold can stand twice ahead of the ask's own page, once for a command of the
-/// owner's that was out at the request and once for the ask's command behind it, so the bound allows for
-/// the two only where each clears in about a second, and the third second is an allowance that no run
-/// has shown. The bound promises no answer inside the word's wait: a request that the ask takes later
-/// than four seconds behind the word's start has less than three seconds before the ask's end at two
-/// seconds behind the deadline (TWO-SECONDS of [`Ask`]), and where its answer has not left by then it ends
-/// there with none.
+/// owner requests the same page by itself, and the hardware cases' cell gives the time in which a volume
+/// ends a page, 990 ms on an `io2` volume and 1,000 ms on an `st1` volume, each read on one volume: a
+/// volume ends a page at the later of its ask and that time behind the last page's end. Such a hold can
+/// stand twice ahead of the ask's own page, once for a command of the owner's that was out at the request
+/// and once for the ask's command behind it. The bound allows for the two and for a third second that no
+/// run has shown: no case runs an owner on a device. The bound promises no answer inside the word's wait:
+/// a request that the ask takes later than four seconds behind the word's start has less than three
+/// seconds before the ask's end at two seconds behind the deadline (TWO-SECONDS of [`Ask`]), and where its
+/// answer has not left by then it ends there with none.
 const ASK_BOUND_US: u64 = 3 * BOUND_US;
 
 /// The one line of a reading that gave no page, `at` a span's `open` or `close`, with its `state`, one
