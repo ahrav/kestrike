@@ -26,7 +26,7 @@ use super::super::super::cell::exercise::{Exercise, preceding, record_name, rese
 use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::measure::{clock_us, inside, persisted_by, tagged};
 use super::super::super::cell::owner::{FORM, Opened};
-use super::super::super::cell::rules::Opening;
+use super::super::super::cell::rules::{Event, Opening};
 use super::super::super::cell::state;
 use super::super::super::cell::tools::Printed;
 use super::super::authority::holder_synced;
@@ -239,23 +239,8 @@ impl Asked {
     /// nothing over. 1 for a record that does not read or hold beside the start's open, that is of another start or states
     /// a played mark, or that states no pair of the former.
     fn overtaken(&self, form: Form) -> Result<Issuer, Cut> {
-        let name = overtaking::record_name(self.ordinal);
-        let named = |why: String| unmet(format!("{name}: {why}"));
-        let text = state::read(&self.exercise.base.state, &name)
-            .map_err(|error| named(format!("{:?}", error.kind())))?;
-        let Some(text) = text else {
-            let elsewhere = first_host(Some(form)).err().unwrap_or_default();
-            return Err((2, elsewhere));
-        };
-        let record = overtaking::Record::parse(&text).map_err(named)?;
-        record.held_to(&self.open).map_err(named)?;
-        let former = record
-            .hosts
-            .0
-            .filter(|_| record.made && record.ordinal == self.ordinal);
-        let none = || named("it states no takeover of this start on a made mark".to_owned());
-        let (host_id, key) = former.ok_or_else(none)?;
-        Ok(Issuer { host_id, key })
+        let former = overtaken(&self.exercise.base, (self.ordinal, &self.open)).map_err(unmet)?;
+        former.ok_or_else(|| (2, first_host(Some(form)).err().unwrap_or_default()))
     }
 
     fn read<T: Answer>(&self) -> Result<Option<T>, Cut> {
@@ -305,6 +290,34 @@ impl Asked {
             ))),
         }
     }
+}
+
+/// `overtaken` returns `Ok(Some(issuer))` for the `Issuer` from which start `ordinal` took over the volume. A missing
+/// successor record yields `Ok(None)`.
+///
+/// # Errors
+///
+/// Read and parse errors identify the successor record by name. A parsed record must match `open` and `ordinal` and
+/// state a made mark.
+pub(super) fn overtaken(
+    base: &Base,
+    (ordinal, open): (u64, &Opening),
+) -> Result<Option<Issuer>, String> {
+    let name = overtaking::record_name(ordinal);
+    let named = |why: String| format!("{name}: {why}");
+    let text = state::read(&base.state, &name);
+    let Some(text) = text.map_err(|error| named(format!("{:?}", error.kind())))? else {
+        return Ok(None);
+    };
+    let record = overtaking::Record::parse(&text).map_err(named)?;
+    record.held_to(open).map_err(named)?;
+    let former = record
+        .hosts
+        .0
+        .filter(|_| record.made && record.ordinal == ordinal);
+    let none = || named("it states no takeover of this start on a made mark".to_owned());
+    let (host_id, key) = former.ok_or_else(none)?;
+    Ok(Some(Issuer { host_id, key }))
 }
 
 fn cut((exit, why): Cut) -> i32 {
@@ -544,6 +557,34 @@ pub(crate) fn first_host(form: Option<Form>) -> Result<(), String> {
     match form {
         None | Some(Form::Own) => Ok(()),
         Some(form) => Err(Reader::refused(TAKEOVER, form.word(), rule)),
+    }
+}
+
+/// `paired` returns `Ok(())` when `form` has no made mark. With a made mark and a successor record for start
+/// `ordinal`, `paired` requires `Event::Successor`.
+///
+/// # Errors
+///
+/// For a made mark with a missing successor record, `paired` returns the result of `first_host(form)`. A read error
+/// names the record. An event mismatch names the `EVENT` variable.
+pub(crate) fn paired(exercise: &Exercise, ordinal: u64, form: Option<Form>) -> Result<(), String> {
+    if !form.is_some_and(Form::made) {
+        return Ok(());
+    }
+    let name = overtaking::record_name(ordinal);
+    let read = state::read(&exercise.base.state, &name);
+    if read
+        .map_err(|error| format!("{name}: {:?}", error.kind()))?
+        .is_none()
+    {
+        return first_host(form);
+    }
+    match exercise.event {
+        Event::Successor => Ok(()),
+        _ => Err(format!(
+            "{}: the check of a takeover on a made mark takes the event successor, with the peer's records and the boundary record",
+            Reader::name("EVENT")
+        )),
     }
 }
 

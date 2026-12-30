@@ -804,3 +804,155 @@ fn a_refused_successor_s_record_holds_both_refusals_its_volume_its_probe_and_no_
     let both = refused_with(|value| value["silent"] = json!("ended"));
     named(both, silent, "two replies and a word");
 }
+
+pub(crate) const PREEMPTED: &str = concat!(
+    r#"{"cycle":4,"excluded_by":"preempt","#,
+    r#""former":{"cell":"i-0123456789abcdef0","session":8589934594},"#,
+    r#""former_end":{"at":"2026-12-24T10:00:03Z","#,
+    r#""cause":"Exit::Retire(Target { generation: ShardGeneration(1), owner: Host(1), attempts: 1 })"},"#,
+    r#""invalidated":[[3,1]],"#,
+    r#""last_acknowledged":{"at":"2026-12-24T09:59:30Z","key":7,"seq":31},"last_seq":31,"#,
+    r#""ledger":{"bytes":2048,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},"#,
+    r#""limits":["store-carried","one-store-writer","no-invalidation-asked","no-write-ruled-out","#,
+    r#""ended-former-unasked","mark-made","no-detach","no-common-clock"],"#,
+    r#""listened":false,"#,
+    r#""pending":{"bytes":1024,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},"#,
+    r#""replies":[],"run":"made-run-1","silent":"ended","store":"carried","#,
+    r#""successor":{"cell":"i-0fedcba9876543210","session":12884901890}}"#,
+    "\n"
+);
+
+pub(crate) fn preempted() -> Record {
+    let digest = |text: &str| text.to_owned();
+    Record {
+        excluded: Excluded::Preempt {
+            listened: false,
+            pending: (
+                1024,
+                digest("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+            ),
+            ledger: (
+                2048,
+                digest("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+            ),
+        },
+        replies: Vec::new(),
+        silent: Some(Silent::Ended),
+        former_end: Some((
+            Some(super::boundary::DEPOSED.to_owned()),
+            "2026-12-24T10:00:03Z".to_owned(),
+        )),
+        ..probed()
+    }
+}
+
+fn preempted_with(change: impl FnOnce(&mut Value)) -> Result<Record, String> {
+    let mut value: Value = serde_json::from_str(PREEMPTED.trim_end()).unwrap();
+    change(&mut value);
+    Record::parse(&format!("{value}\n"))
+}
+
+#[test]
+fn a_record_of_a_preempt_reads_from_its_canonical_line_and_writes_that_line() {
+    assert_eq!(Record::parse(PREEMPTED), Ok(preempted()));
+    assert_eq!(preempted().line(), PREEMPTED);
+    let marked = Record {
+        successor: (probed().successor.0, None),
+        silent: None,
+        former_end: None,
+        ..preempted()
+    };
+    assert!(marked.line().contains(r#""former_end":null"#));
+    assert_eq!(Record::parse(&marked.line()), Ok(marked));
+    let answered = Record {
+        replies: vec![(Op::Fill, Outcome::Refused), (Op::Get, Outcome::Miss)],
+        silent: None,
+        former_end: None,
+        ..preempted()
+    };
+    assert_eq!(Record::parse(&answered.line()), Ok(answered));
+    for member in [
+        "cycle",
+        "former",
+        "former_end",
+        "invalidated",
+        "last_acknowledged",
+        "last_seq",
+        "ledger",
+        "listened",
+        "pending",
+        "replies",
+        "run",
+        "successor",
+    ] {
+        let without = preempted_with(|value| drop(value.as_object_mut().unwrap().remove(member)));
+        let members = Err("the boundary record's members".to_owned());
+        assert_eq!(without, members, "{member}");
+    }
+    assert_eq!(
+        preempted_with(|value| value["more"] = json!(1)),
+        Err("the boundary record's members".to_owned())
+    );
+    for member in ["pending", "ledger"] {
+        for stated in [
+            json!(null),
+            json!({"bytes": 1024}),
+            json!({"bytes": "1024", "sha256": "e3b0"}),
+            json!({"bytes": 1024, "sha256": "e3b0"}),
+            json!([1024, "e3b0"]),
+        ] {
+            let read = preempted_with(|value| value[member] = stated.clone());
+            let refused = Err(format!("the boundary record's {member}"));
+            assert_eq!(read, refused, "{member} as {stated}");
+        }
+    }
+    let unheard = preempted_with(|value| value["listened"] = json!("no"));
+    assert_eq!(unheard, Err("the boundary record's listened".to_owned()));
+    assert_eq!(Record::parse(PROBED), Ok(probed()));
+    assert_eq!(
+        (probed().line(), ended().line()),
+        (PROBED.to_owned(), ENDED.to_owned())
+    );
+}
+
+#[test]
+fn a_member_or_a_limit_of_one_takeover_form_in_the_other_is_refused_by_its_name() {
+    let listing: Value = serde_json::from_str(PROBED.trim_end()).unwrap();
+    let preempt: Value = serde_json::from_str(PREEMPTED.trim_end()).unwrap();
+    let crossed = |what: &str, of: &str, own: &str| {
+        Err(format!(
+            "the boundary record's {what}: it belongs to a record of the form {of}, and this one states {own}"
+        ))
+    };
+    for member in ["asked", "at", "detached", "marked"] {
+        let read = preempted_with(|value| value[member] = listing[member].clone());
+        assert_eq!(read, crossed(member, "listing", "preempt"), "{member}");
+    }
+    let read = changed(|value| value["pending"] = preempt["pending"].clone());
+    assert_eq!(read, crossed("pending", "preempt", "listing"));
+    let read = preempted_with(|value| value["limits"] = listing["limits"].clone());
+    let word = "limits: zone-loop-played";
+    assert_eq!(read, crossed(word, "listing", "preempt"));
+    for (at, word) in ["mark-made", "no-detach", "no-common-clock"]
+        .into_iter()
+        .enumerate()
+    {
+        let read = changed(|value| {
+            let limits = value["limits"].as_array_mut().unwrap();
+            limits.push(json!(word));
+        });
+        let named = format!("limits: {word}");
+        assert_eq!(read, crossed(&named, "preempt", "listing"), "word {at}");
+    }
+    let read = changed(|value| value["excluded_by"] = json!("preempt"));
+    assert_eq!(read, crossed("asked", "listing", "preempt"));
+    let read = preempted_with(|value| value["excluded_by"] = json!("listing"));
+    assert_eq!(read, crossed("pending", "preempt", "listing"));
+    let formed = Err("the boundary record's excluded_by, store or limits".to_owned());
+    let read = preempted_with(|value| value["store"] = json!("one-host"));
+    assert_eq!(read, formed);
+    let read = preempted_with(|value| drop(value["limits"].as_array_mut().unwrap().pop()));
+    assert_eq!(read, formed);
+    let read = preempted_with(|value| value["excluded_by"] = json!("refused"));
+    assert_eq!(read, formed);
+}

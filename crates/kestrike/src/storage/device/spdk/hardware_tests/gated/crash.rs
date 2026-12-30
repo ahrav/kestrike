@@ -3390,11 +3390,6 @@ pub(crate) fn checking<C: Call>(
 ) -> i32 {
     let _said = super::super::cell::said::Deferred::begin();
     let form = taking.map(|taking| taking.form);
-    if exercise.arm == Arm::Event
-        && let Err(why) = takeover::first_host(form)
-    {
-        return usage(&why);
-    }
     let held = {
         let mut inputs = vec![("WORKLOAD", exercise.workload.as_path())];
         if let Some((open, ledger)) = &exercise.peer {
@@ -3413,6 +3408,11 @@ pub(crate) fn checking<C: Call>(
         Err(error) => return usage(&format!("the state directory: {:?}", error.kind())),
     };
     if let Err(why) = takeover::judges(&exercise.base, start, form) {
+        return usage(&why);
+    }
+    if exercise.arm == Arm::Event
+        && let Err(why) = takeover::paired(&exercise, start, form)
+    {
         return usage(&why);
     }
     let launch = super::reading::launched(&exercise.base.state, start);

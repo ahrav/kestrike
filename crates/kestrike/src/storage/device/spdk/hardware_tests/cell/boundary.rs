@@ -27,12 +27,39 @@ pub(crate) const REFUSED_LIMITS: [&str; 3] = [
     "provider-answer-stated",
     "volume-record-laid",
 ];
+/// The successor opens a copy of the former's store while the former serves up to the fence. `mark-made` identifies the harness mark where takeover began. `no-detach` records that the former stayed attached at that mark. `no-common-clock` records that ledger length orders events across hosts.
+pub(crate) const PREEMPT_LIMITS: [&str; 8] = [
+    "store-carried",
+    "one-store-writer",
+    "no-invalidation-asked",
+    "no-write-ruled-out",
+    "ended-former-unasked",
+    "mark-made",
+    "no-detach",
+    "no-common-clock",
+];
+/// `APART` maps each takeover form's `excluded_by` value to the members and `limits` values unique to that form.
+const APART: [(&str, &[&str], &[&str]); 2] = [
+    (
+        "listing",
+        &["asked", "at", "detached", "marked"],
+        &["zone-loop-played"],
+    ),
+    (
+        "preempt",
+        &["pending"],
+        &["mark-made", "no-detach", "no-common-clock"],
+    ),
+];
 pub(crate) const PROVIDER_CODE: &str = "VolumeInUse";
 pub(crate) const PRODUCT_REFUSAL: &str = "SingleReach";
 pub(crate) const UNMARKED: &str = "KESTRIKE_CELL_BOUNDARY: unset: a successor under the gated owner is judged by its takeover boundary";
 /// `left` requires the gated owner's end-record `cause` to match the full string, including `DeviceRequest`, to recognize device loss.
 pub(crate) const LOST_DEVICE: &str = "Exit::Rerun(ControllerEvent): DeviceRequest";
+pub(crate) const DEPOSED: &str =
+    "Exit::Retire(Target { generation: ShardGeneration(1), owner: Host(1), attempts: 1 })";
 const MEMBERS: usize = 18;
+const PREEMPT_MEMBERS: usize = 15;
 const REFUSED_MEMBERS: usize = 12;
 const ASKS: [Op; 2] = [Op::Fill, Op::Get];
 
@@ -85,6 +112,11 @@ pub(crate) enum Excluded {
         marked: String,
         listened: bool,
         ledger: Option<(u64, String)>,
+    },
+    Preempt {
+        listened: bool,
+        pending: (u64, String),
+        ledger: (u64, String),
     },
     Refused {
         asked: String,
@@ -174,6 +206,60 @@ fn replied(entries: Vec<(Value, Value)>) -> Option<Vec<(Op, Outcome)>> {
     replies.filter(|replies| replies.len() == entries.len())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Listing,
+    Preempt,
+    Refused { laid: bool },
+}
+
+impl Kind {
+    fn members(self) -> usize {
+        match self {
+            Self::Listing => MEMBERS,
+            Self::Preempt => PREEMPT_MEMBERS,
+            Self::Refused { .. } => REFUSED_MEMBERS,
+        }
+    }
+}
+
+fn crossed(
+    object: &serde_json::Map<String, Value>,
+    excluded_by: Option<&str>,
+    limits: &[&str],
+) -> Option<String> {
+    let (own, other) = match excluded_by? {
+        "listing" => (&APART[0], &APART[1]),
+        "preempt" => (&APART[1], &APART[0]),
+        _ => return None,
+    };
+    let member = other.1.iter().find(|member| object.contains_key(**member));
+    let word = other.2.iter().find(|word| limits.contains(word));
+    let what = match (member, word) {
+        (Some(member), _) => (*member).to_owned(),
+        (None, Some(word)) => format!("limits: {word}"),
+        (None, None) => return None,
+    };
+    Some(refused(&format!(
+        "{what}: it belongs to a record of the form {}, and this one states {}",
+        other.0, own.0
+    )))
+}
+
+fn filed(value: Option<&Value>, what: &str) -> Result<Option<(u64, String)>, String> {
+    match value {
+        Some(Value::Null) => Ok(None),
+        Some(Value::Object(closed)) if closed.len() == 2 => {
+            let bytes = closed.get("bytes").and_then(Value::as_u64);
+            let digest = closed.get("sha256").and_then(Value::as_str);
+            let digest = digest.filter(|digest| super::units::digest_formed(digest));
+            let closed = bytes.zip(digest).ok_or_else(|| refused(what))?;
+            Ok(Some((closed.0, closed.1.to_owned())))
+        }
+        _ => Err(refused(what)),
+    }
+}
+
 fn listed(object: &serde_json::Map<String, Value>) -> Result<Excluded, String> {
     let asked = timed(object.get("asked"), "asked")?;
     let detached = timed(object.get("detached"), "detached")?;
@@ -193,17 +279,7 @@ fn listed(object: &serde_json::Map<String, Value>) -> Result<Excluded, String> {
     let marked = timed(object.get("marked"), "marked")?;
     let listened = object.get("listened").and_then(Value::as_bool);
     let listened = listened.ok_or_else(|| refused("listened"))?;
-    let ledger = match object.get("ledger") {
-        Some(Value::Null) => None,
-        Some(Value::Object(closed)) if closed.len() == 2 => {
-            let bytes = closed.get("bytes").and_then(Value::as_u64);
-            let digest = closed.get("sha256").and_then(Value::as_str);
-            let digest = digest.filter(|digest| super::units::digest_formed(digest));
-            let closed = bytes.zip(digest).ok_or_else(|| refused("ledger"))?;
-            Some((closed.0, closed.1.to_owned()))
-        }
-        _ => return Err(refused("ledger")),
-    };
+    let ledger = filed(object.get("ledger"), "ledger")?;
     Ok(Excluded::Listing {
         asked,
         detached,
@@ -211,6 +287,17 @@ fn listed(object: &serde_json::Map<String, Value>) -> Result<Excluded, String> {
         marked,
         listened,
         ledger,
+    })
+}
+
+fn preempted(object: &serde_json::Map<String, Value>) -> Result<Excluded, String> {
+    let listened = object.get("listened").and_then(Value::as_bool);
+    let listened = listened.ok_or_else(|| refused("listened"))?;
+    let stated = |member: &str| filed(object.get(member), member)?.ok_or_else(|| refused(member));
+    Ok(Excluded::Preempt {
+        listened,
+        pending: stated("pending")?,
+        ledger: stated("ledger")?,
     })
 }
 
@@ -270,20 +357,24 @@ impl Record {
         let limits: Option<Vec<&str>> = (object.get("limits").and_then(Value::as_array))
             .and_then(|limits| limits.iter().map(Value::as_str).collect());
         let limits = limits.unwrap_or_default();
-        let form = match (word("excluded_by"), word("store")) {
-            (Some("listing"), Some("carried")) if limits == LIMITS => Some((MEMBERS, false)),
+        if let Some(why) = crossed(object, word("excluded_by"), &limits) {
+            return Err(why);
+        }
+        let kind = match (word("excluded_by"), word("store")) {
+            (Some("listing"), Some("carried")) if limits == LIMITS => Some(Kind::Listing),
+            (Some("preempt"), Some("carried")) if limits == PREEMPT_LIMITS => Some(Kind::Preempt),
             (Some("refused"), Some("one-host")) if limits == REFUSED_LIMITS => {
-                Some((REFUSED_MEMBERS, true))
+                Some(Kind::Refused { laid: true })
             }
             (Some("refused"), Some("one-host")) if limits == REFUSED_LIMITS[..2] => {
-                Some((REFUSED_MEMBERS, false))
+                Some(Kind::Refused { laid: false })
             }
             _ => None,
         };
-        let Some((members, laid)) = form else {
+        let Some(kind) = kind else {
             return Err(refused("excluded_by, store or limits"));
         };
-        if object.len() != members + usize::from(silent.is_some()) {
+        if object.len() != kind.members() + usize::from(silent.is_some()) {
             return Err(refused("members"));
         }
         let run = word("run").filter(|run| super::ledger::named(run));
@@ -296,11 +387,12 @@ impl Record {
         let former = (former.1.map(|session| (former.0, session)))
             .filter(|former| former.0 != successor.0)
             .ok_or_else(|| refused("former"))?;
-        let excluded = match members {
-            MEMBERS => listed(object)?,
-            _ => kept_out(object, laid)?,
+        let excluded = match kind {
+            Kind::Listing => listed(object)?,
+            Kind::Preempt => preempted(object)?,
+            Kind::Refused { laid } => kept_out(object, laid)?,
         };
-        let taken = matches!(excluded, Excluded::Listing { .. });
+        let taken = !matches!(kind, Kind::Refused { .. });
         if !taken && successor.1.is_some() {
             return Err(refused(
                 "successor: a refused successor opened under no session",
@@ -450,6 +542,24 @@ impl Record {
                 value["store"] = "carried".into();
                 value["limits"] = serde_json::json!(LIMITS);
             }
+            Excluded::Preempt {
+                listened,
+                pending,
+                ledger,
+            } => {
+                let filed = |(bytes, digest): &(u64, String)| serde_json::json!({"bytes": bytes, "sha256": digest});
+                value["invalidated"] = serde_json::json!(self.invalidated);
+                value["listened"] = (*listened).into();
+                value["pending"] = filed(pending);
+                value["ledger"] = filed(ledger);
+                value["former_end"] = serde_json::json!(
+                    (self.former_end.as_ref())
+                        .map(|(cause, at)| serde_json::json!({"cause": cause, "at": at}))
+                );
+                value["excluded_by"] = "preempt".into();
+                value["store"] = "carried".into();
+                value["limits"] = serde_json::json!(PREEMPT_LIMITS);
+            }
             Excluded::Refused {
                 asked,
                 volume,
@@ -476,14 +586,14 @@ impl Record {
     pub(crate) fn asked_mut(&mut self) -> &mut String {
         match &mut self.excluded {
             Excluded::Listing { asked, .. } => asked,
-            Excluded::Refused { .. } => panic!("a refused record states no detach"),
+            _ => panic!("the record states no detach"),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn listened_mut(&mut self) -> &mut bool {
         match &mut self.excluded {
-            Excluded::Listing { listened, .. } => listened,
+            Excluded::Listing { listened, .. } | Excluded::Preempt { listened, .. } => listened,
             Excluded::Refused { .. } => panic!("a refused record states no look at mark"),
         }
     }
@@ -492,13 +602,12 @@ impl Record {
     pub(crate) fn ledger_mut(&mut self) -> &mut Option<(u64, String)> {
         match &mut self.excluded {
             Excluded::Listing { ledger, .. } => ledger,
-            Excluded::Refused { .. } => panic!("a refused record closes no ledger"),
+            _ => panic!("the record's probe closes no ledger"),
         }
     }
 
-    /// `taken_over` is true for a listing record, whose successor opened the former owner's store.
     pub(crate) fn taken_over(&self) -> bool {
-        matches!(self.excluded, Excluded::Listing { .. })
+        !matches!(self.excluded, Excluded::Refused { .. })
     }
 
     /// `alone` builds the refused successor's boundary on the former owner's `cell`, using `state` as the state directory.
@@ -557,7 +666,7 @@ impl Record {
         let last = self.last_acknowledged.as_ref()?;
         let late = match &self.excluded {
             Excluded::Listing { at, .. } => last.at > at[1],
-            Excluded::Refused { .. } => false,
+            Excluded::Preempt { .. } | Excluded::Refused { .. } => false,
         };
         match late {
             true => last.seq.checked_sub(1),
@@ -565,23 +674,28 @@ impl Record {
         }
     }
 
-    /// `left` is the former's own end, its cause and its instant, where the record shows a former that the product ended on the loss of its device between the detach's ask and the boundary: nobody listened at `mark` and at `probe`, the end record's cause is [`LOST_DEVICE`], and its instant lies at or behind the last acknowledgment's and the ask's and ahead of the second listing's. A record with no acknowledged line shows no such end.
+    /// `left` returns the former's end cause and instant `at` when `silent` is `Some(Silent::Ended)` and `listened` is false. `Listing` requires `LOST_DEVICE`, a last acknowledgment with `last_acknowledged.at <= at`, and `asked <= at < listings[1]`. `Preempt` requires `DEPOSED`.
     fn left(&self) -> Option<(&str, &str)> {
-        let Excluded::Listing {
-            asked,
-            at: listings,
-            listened,
-            ..
-        } = &self.excluded
-        else {
-            return None;
-        };
         let (cause, at) = self.former_end.as_ref()?;
-        let acknowledged = &self.last_acknowledged.as_ref()?.at;
-        let unheard = self.silent == Some(Silent::Ended) && !listened;
-        let lost = cause.as_deref() == Some(LOST_DEVICE);
-        let between = acknowledged <= at && asked <= at && at < &listings[1];
-        (unheard && lost && between).then_some((LOST_DEVICE, at.as_str()))
+        let ended = self.silent == Some(Silent::Ended);
+        match &self.excluded {
+            Excluded::Listing {
+                asked,
+                at: listings,
+                listened,
+                ..
+            } => {
+                let acknowledged = &self.last_acknowledged.as_ref()?.at;
+                let lost = cause.as_deref() == Some(LOST_DEVICE);
+                let between = acknowledged <= at && asked <= at && at < &listings[1];
+                (ended && !listened && lost && between).then_some((LOST_DEVICE, at.as_str()))
+            }
+            Excluded::Preempt { listened, .. } => {
+                let deposed = cause.as_deref() == Some(DEPOSED);
+                (ended && !listened && deposed).then_some((DEPOSED, at.as_str()))
+            }
+            Excluded::Refused { .. } => None,
+        }
     }
 
     fn takeover(&self, store: Store) -> Result<Takeover<'_>, String> {
@@ -710,6 +824,44 @@ pub(crate) fn closed(path: &std::path::Path) -> std::io::Result<(u64, String)> {
     Ok((bytes, super::tools::sha256_through(&file)?))
 }
 
+/// `begun` returns the zero-based index of the last line in the `pending.0`-byte prefix (`None` for the header alone), together with the byte length and SHA-256 of the entire rendered ledger.
+///
+/// # Errors
+///
+/// `begun` returns `Err` unless a row ends at byte `pending.0` and the rows up to it hash to `pending.1`.
+pub(crate) fn begun(
+    ledger: &Ledger,
+    pending: &(u64, String),
+) -> Result<(Option<u64>, (u64, String)), String> {
+    use sha2::Digest;
+    let rendered = |row: serde_json::Result<String>| row.map_err(|error| error.to_string());
+    let header = std::iter::once(rendered(serde_json::to_string(&ledger.header)));
+    let lines = (ledger.lines.iter()).map(|line| rendered(serde_json::to_string(line)));
+    let (mut whole, mut bytes, mut ahead) = (sha2::Sha256::new(), 0_u64, None);
+    for (row, text) in header.chain(lines).enumerate() {
+        let text = text? + "\n";
+        whole.update(text.as_bytes());
+        bytes += text.len() as u64;
+        if bytes == pending.0 {
+            ahead = Some((row as u64, super::tools::hex(&whole.clone().finalize())));
+        }
+    }
+    let Some((row, digest)) = ahead else {
+        return Err(format!(
+            "the ledger holds no row that ends at byte {}, the length that the pending record states",
+            pending.0
+        ));
+    };
+    if digest != pending.1 {
+        return Err(format!(
+            "the ledger's first {} bytes have another SHA-256 than the pending record states",
+            pending.0
+        ));
+    }
+    let whole = super::tools::hex(&whole.finalize());
+    Ok((row.checked_sub(1), (bytes, whole)))
+}
+
 pub(crate) fn boundary<'r>(
     record: &'r Record,
     base: &Base,
@@ -719,13 +871,30 @@ pub(crate) fn boundary<'r>(
     let name = Reader::name(BOUNDARY);
     let named = |why: String| format!("{name}: {why}");
     let cell = instance().ok_or_else(|| named("this host's instance ID is unread".to_owned()))?;
-    let ledger = match &record.excluded {
-        Excluded::Listing { ledger, .. } => ledger,
+    let (ledger, pending, reader) = match &record.excluded {
+        Excluded::Listing { ledger, .. } => (ledger.as_ref(), None, "probe closed"),
+        Excluded::Preempt {
+            ledger, pending, ..
+        } => (Some(ledger), Some(pending), "mark read"),
         Excluded::Refused { volume, probe, .. } => {
             let judged = (base.state.as_path(), last);
             return record.alone(&cell, judged, (volume, probe)).map_err(named);
         }
     };
+    let made = super::super::gated::takeover::made_at(base, last).map_err(named)?;
+    match (made, pending.is_some()) {
+        (true, true) | (false, false) => {}
+        (true, false) => {
+            return Err(named(format!(
+                "start {last} took over on a made mark, and the boundary record states a listing behind a detach"
+            )));
+        }
+        (false, true) => {
+            return Err(named(format!(
+                "the boundary record states a preempt, and start {last} was given no form that takes a made mark"
+            )));
+        }
+    }
     let succeeding = cell == record.successor.0;
     let taken = (record.successor.1)
         .filter(|taken| succeeding && open.open != Opened::Refused && open.session != Some(*taken));
@@ -740,11 +909,24 @@ pub(crate) fn boundary<'r>(
         }
     };
     if let Some((former, read)) = peer.filter(|_| succeeding) {
-        if Some(read) != ledger.as_ref() {
-            return Err(named(
-                "the peer's ledger is another file than the one the former's probe closed, by its length or its SHA-256"
-                    .to_owned(),
-            ));
+        if Some(read) != ledger {
+            return Err(named(format!(
+                "the peer's ledger is another file than the one the former's {reader}, by its length or its SHA-256"
+            )));
+        }
+        if let Some(pending) = pending {
+            let (last, rendered) = begun(former, pending).map_err(named)?;
+            if rendered != *read {
+                return Err(named(
+                    "the peer's ledger holds other bytes than the rows its writer renders, so its beginning is unread"
+                        .to_owned(),
+                ));
+            }
+            if last != record.last_acknowledged.as_ref().map(|last| last.seq) {
+                return Err(named(refused(
+                    "last_seq: it is the last line of the ledger's beginning that pending states",
+                )));
+            }
         }
         record.stated(former).map_err(named)?;
     }

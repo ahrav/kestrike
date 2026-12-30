@@ -25,6 +25,7 @@ use super::super::cell::state;
 use super::super::cell::tools::Printed;
 use super::commands::usage;
 use super::crash::{filled, sessioned};
+use super::takeover::{self, Form};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
 use crate::failover::reconcile::{Binding, ReconcileError, Reconciler, StandbyGate};
@@ -80,16 +81,24 @@ pub(super) fn dated(time: SystemTime) -> Option<String> {
 pub(super) struct Words {
     former: String,
     successor: String,
-    asked: String,
-    detached: String,
-    at: [String; 2],
+    detach: Option<Detach>,
 }
+
+type Detach = (String, String, [String; 2]);
 
 fn named(short: &str, holds: bool) -> Result<(), String> {
     holds.then_some(()).ok_or_else(|| Reader::name(short))
 }
 
-pub(super) fn words(var: Var<'_>) -> Result<Words, String> {
+fn preempting(var: Var<'_>) -> Result<Option<Form>, String> {
+    let rule = "the successor of this form is the former's own host, and the two share one state directory";
+    match Form::read(var)? {
+        Some(Form::Own) => Err(Reader::refused(takeover::TAKEOVER, Form::Own.word(), rule)),
+        form => Ok(form),
+    }
+}
+
+pub(super) fn words(var: Var<'_>, preempt: bool) -> Result<Words, String> {
     let reader = Reader(var);
     let formed = |short: &str, form: fn(&str) -> bool| {
         let word = reader.text(short)?;
@@ -97,11 +106,25 @@ pub(super) fn words(var: Var<'_>) -> Result<Words, String> {
     };
     let (former, successor) = (formed(FORMER, celled)?, formed(SUCCESSOR, celled)?);
     named(SUCCESSOR, former != successor)?;
-    let (asked, detached) = (formed(ASKED, instant)?, formed(DETACHED, instant)?);
-    named(DETACHED, asked <= detached)?;
-    let at = [formed(LISTED[0], instant)?, formed(LISTED[1], instant)?];
-    named(LISTED[0], detached < at[0])?;
-    named(LISTED[1], at[0] < at[1])?;
+    let detach = match preempt {
+        true => {
+            let rule = "unset: the former stayed attached behind the mark of a preempt";
+            for short in [ASKED, DETACHED, LISTED[0], LISTED[1]] {
+                if let Some(word) = reader.set(short)? {
+                    return Err(Reader::refused(short, &word, rule));
+                }
+            }
+            None
+        }
+        false => {
+            let (asked, detached) = (formed(ASKED, instant)?, formed(DETACHED, instant)?);
+            named(DETACHED, asked <= detached)?;
+            let at = [formed(LISTED[0], instant)?, formed(LISTED[1], instant)?];
+            named(LISTED[0], detached < at[0])?;
+            named(LISTED[1], at[0] < at[1])?;
+            Some((asked, detached, at))
+        }
+    };
     if boundary::instance().as_deref() != Some(former.as_str()) {
         let name = Reader::name(FORMER);
         return Err(format!("{name}: it is this host's own instance ID"));
@@ -109,9 +132,7 @@ pub(super) fn words(var: Var<'_>) -> Result<Words, String> {
     Ok(Words {
         former,
         successor,
-        asked,
-        detached,
-        at,
+        detach,
     })
 }
 
@@ -174,8 +195,10 @@ pub(super) fn marking(
         Ok(admitted) => admitted,
         Err(exit) => return exit,
     };
-    let taken = words(var).and_then(|words| {
+    let taken = preempting(var).and_then(|form| {
+        let words = words(var, form.is_some())?;
         let (last, opening) = last_open(&exercise, &exercise.snapshot()?)?;
+        takeover::matched(base, last, form)?;
         Ok((words, last, opening))
     });
     let (words, last, opening) = match taken {
@@ -186,14 +209,38 @@ pub(super) fn marking(
         Ok(session) => session,
         Err(why) => return failed(&why),
     };
-    let (last_acknowledged, invalidated, book) = match acknowledged(dir, &exercise) {
+    let read = match acknowledged(dir, &exercise) {
         Ok(read) => read,
         Err(why) => return usage(&why),
     };
-    let seen = dated(now).ok_or("the wall clock".to_owned());
-    let seen = seen.and_then(|marked| Ok((marked, listening(dir)?)));
-    let (marked, listened) = match seen {
-        Ok(seen) => seen,
+    let stated = match words.detach {
+        Some((asked, detached, at)) => {
+            let marked = dated(now).ok_or("the wall clock".to_owned());
+            marked.and_then(|marked| {
+                let listened = listening(dir)?;
+                let excluded = Excluded::Listing {
+                    asked,
+                    detached,
+                    at,
+                    marked,
+                    listened,
+                    ledger: None,
+                };
+                Ok((read, excluded))
+            })
+        }
+        None => begun(read, dir, (base, last)).and_then(|(read, pending, ledger)| {
+            let listened = listening(dir)?;
+            let excluded = Excluded::Preempt {
+                listened,
+                pending,
+                ledger,
+            };
+            Ok((read, excluded))
+        }),
+    };
+    let ((last_acknowledged, invalidated, book), excluded) = match stated {
+        Ok(stated) => stated,
         Err(why) => return failed(&why),
     };
     let record = Record {
@@ -203,14 +250,7 @@ pub(super) fn marking(
         successor: (words.successor, None),
         last_acknowledged,
         invalidated,
-        excluded: Excluded::Listing {
-            asked: words.asked,
-            detached: words.detached,
-            at: words.at,
-            marked,
-            listened,
-            ledger: None,
-        },
+        excluded,
         replies: Vec::new(),
         silent: None,
         former_end: None,
@@ -233,6 +273,35 @@ pub(super) fn marking(
 }
 
 type Acknowledged = (Option<Last>, Vec<(u64, u64)>, Option<(Ledger, Book)>);
+
+type Closed = (u64, String);
+
+fn begun(
+    (marked, _, book): Acknowledged,
+    dir: &Path,
+    (base, last): (&Base, u64),
+) -> Result<(Acknowledged, Closed, Closed), String> {
+    let pending = takeover::answered(base, last, base.bytes)?;
+    let (ledger, book) = book.ok_or("the cycle holds no ledger")?;
+    let (line, whole) = boundary::begun(&ledger, &pending)?;
+    let read = boundary::closed(&dir.join(LEDGER));
+    if read.map_err(|error| format!("the ledger: {:?}", error.kind()))? != whole {
+        return Err(
+            "the ledger's file holds other bytes than the rows its writer renders".to_owned(),
+        );
+    }
+    let mut ahead = ledger.clone();
+    let lines = line.and_then(|seq| usize::try_from(seq).ok()?.checked_add(1));
+    ahead.lines.truncate(lines.unwrap_or(0));
+    let at = marked.map(|last| last.at);
+    let last = ahead.lines.last().zip(at).map(|(line, at)| Last {
+        seq: line.seq,
+        key: line.key,
+        at,
+    });
+    let read = (last, invalidations(&ahead), Some((ledger, book)));
+    Ok((read, pending, whole))
+}
 
 fn acknowledged(dir: &Path, exercise: &Exercise) -> Result<Acknowledged, String> {
     let found = |what: &str| match std::fs::symlink_metadata(dir.join(LEDGER)) {
@@ -750,13 +819,20 @@ pub(super) fn probing<C: Call>(
         Err(exit) => return exit,
     };
     let taken = Reader(var).number(SESSION).and_then(|session| {
+        let form = preempting(var)?;
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(&exercise, &workload)?;
+        takeover::matched(base, last, form)?;
         let name = record_name(KIND, last);
         let read = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()));
         let text = read?.ok_or_else(|| format!("{name} does not stand: mark has not run"))?;
         let record = Record::parse(&text).map_err(|why| format!("{name}: {why}"))?;
+        if matches!(record.excluded, Excluded::Preempt { .. }) != form.is_some() {
+            return Err(format!(
+                "{name}: its excluded_by is another than the takeover's word gives"
+            ));
+        }
         let record = unprobed(record, session, accepted(last, &opening)?)?;
         Ok((pattern, last, opening, record, session))
     });

@@ -40,11 +40,13 @@ use super::super::check::failed_as;
 use super::super::crash::{Verdict, stood};
 use super::super::instants::{self, recorded};
 use super::super::reading::launched;
+use super::super::successor as overtaking;
 use super::block::ranges;
-use super::commands::former;
-use super::fence::Fence;
+use super::commands::{former, overtaken};
+use super::fence::{Fence, Issuer};
 use super::form::Form;
 use super::records::{Answer, Of, Overwrite, Pending, Readback};
+use super::store::Closed;
 use crate::failover::evidence::Pair;
 
 /// The records of one kind that the starts of the cycle left, up to the judged one and in their order, each with its
@@ -61,13 +63,35 @@ pub(crate) struct Taking {
     pub(crate) own: Pair,
 }
 
+/// `Former` is whom the judged start took the volume over from. `Own` holds the interrupted start of this directory
+/// ([`former`]), and `Foreign` holds the pair from the start's successor record ([`overtaken`]).
+enum Former {
+    Own(Result<u64, String>),
+    Foreign(Result<Issuer, String>),
+}
+
+impl Former {
+    fn of(base: &Base, ordinal: u64, form: Form) -> Self {
+        if !form.made() {
+            return Self::Own(former(base, ordinal));
+        }
+        let open = opening(&base.state, ordinal, base);
+        let unopened = || format!("{} does not stand", record_name("open", ordinal));
+        let stated = open
+            .and_then(|open| open.ok_or_else(unopened))
+            .and_then(|(open, _)| overtaken(base, (ordinal, &open)));
+        let unrecorded = || absent("successor", ordinal, "successor_start");
+        Self::Foreign(stated.and_then(|former| former.ok_or_else(unrecorded)))
+    }
+}
+
 /// The records of one cycle's takeover as the check of the start `ordinal` reads them. `fence` is that start's own, and
 /// `former` the start that it took over.
 pub(crate) struct Taken {
     taking: Taking,
     arm: Arm,
     ordinal: u64,
-    former: Result<u64, String>,
+    former: Former,
     fence: Result<Option<Fence>, String>,
     pending: Listed<Pending>,
     overwrite: Listed<Overwrite>,
@@ -138,6 +162,29 @@ fn absent(kind: &str, ordinal: u64, step: &str) -> String {
     format!("{name} does not stand: the step {step} asks for it")
 }
 
+/// `answered` returns the length and SHA-256 of the ledger from the stream's record of the start `ordinal`.
+///
+/// # Errors
+///
+/// `answered` propagates errors from [`taken`]. If the record is absent or its `ledger` is absent or null, the error
+/// names the record.
+pub(crate) fn answered(base: &Base, ordinal: u64, bound: u64) -> Result<(u64, String), String> {
+    let record = taken::<Pending>(base, ordinal, bound)?;
+    let record = record.ok_or_else(|| absent(Pending::KIND, ordinal, "pending"))?;
+    match record.ledger {
+        Some(Some(Closed { bytes, sha256 })) => Ok((bytes, sha256)),
+        _ => Err(format!(
+            "{} states no reading of the ledger",
+            record_name(Pending::KIND, ordinal)
+        )),
+    }
+}
+
+fn missed(result: &Value) -> bool {
+    let keys = result["inherited"]["missed"].as_array();
+    result["reason_code"] == "check:3" && keys.is_some_and(|keys| !keys.is_empty())
+}
+
 impl Taken {
     pub(crate) fn of(exercise: &Exercise, ordinal: u64, taking: Taking) -> Self {
         let (base, bound) = (&exercise.base, taking.bound);
@@ -145,7 +192,7 @@ impl Taken {
             taking,
             arm: exercise.arm,
             ordinal,
-            former: former(base, ordinal),
+            former: Former::of(base, ordinal, taking.form),
             fence: taken(base, ordinal, bound),
             pending: listed(base, ordinal, bound),
             overwrite: listed(base, ordinal, bound),
@@ -188,6 +235,10 @@ impl Taken {
             return (report, verdict);
         };
         let event = self.arm == Arm::Event;
+        if event && self.taking.form.made() && missed(&result) {
+            failed_as(&mut result, "check:missed-fill");
+            report["result"] = result.clone();
+        }
         let unplaced = self.placed().err().filter(|_| event);
         let holds = unplaced.is_none() && result["ok"] == true;
         let failed = self.failing().filter(|_| holds);
@@ -232,11 +283,17 @@ impl Taken {
     fn placed(&self) -> Result<(), String> {
         let ordinal = self.ordinal;
         let fence = self.fence.as_ref().map_err(String::clone)?;
-        fence
+        let fence = fence
             .as_ref()
-            .ok_or_else(|| absent(Fence::KIND, ordinal, "successor"))?
-            .preempted(self.taking.own)?;
-        let former = *self.former.as_ref().map_err(String::clone)?;
+            .ok_or_else(|| absent(Fence::KIND, ordinal, "successor"))?;
+        let former = match &self.former {
+            Former::Foreign(former) => {
+                let former = former.as_ref().map_err(String::clone)?;
+                return fence.took(overtaking::pair(), former);
+            }
+            Former::Own(former) => *former.as_ref().map_err(String::clone)?,
+        };
+        fence.preempted(self.taking.own)?;
         if let Some(why) = refusal(&self.pending) {
             return Err(why.clone());
         }
