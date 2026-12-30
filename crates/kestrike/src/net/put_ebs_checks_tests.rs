@@ -299,7 +299,7 @@ fn an_owner_that_closes_with_verdicts_owed_takes_each_and_frees_its_packets() {
 
 #[test]
 fn a_record_whose_command_ended_waits_for_its_last_verdict_on_the_waiting_uploads_road_too() {
-    for wrong in [false, true] {
+    for (wrong, full) in [(false, false), (true, false), (false, true), (true, true)] {
         scene_roomy_on(JOINING, OWNER, &PRINCIPALS, |mut scene| {
             scene.owner.lend_ahead(true);
             scene.owner.track_put_validation();
@@ -335,6 +335,9 @@ fn a_record_whose_command_ended_waits_for_its_last_verdict_on_the_waiting_upload
                 "wrong {wrong}: the ended command alone ends no upload"
             );
             assert!(!scene.visible(NAME), "wrong {wrong}");
+            if full {
+                scene.owner.bound_open_writes(0);
+            }
             HELD_PLACES.with(|held| {
                 let mut held = held.borrow_mut();
                 held.as_mut().expect("the hold").extend(taken);
@@ -343,7 +346,7 @@ fn a_record_whose_command_ended_waits_for_its_last_verdict_on_the_waiting_upload
             HELD_PLACES.with(|held| *held.borrow_mut() = None);
             scene.turns(10);
             let replies = scene.replies(PEER);
-            assert_eq!(scene.live(), 0, "wrong {wrong}");
+            assert_eq!(scene.live(), 0, "wrong {wrong}, no command free {full}");
             assert_eq!(scene.visible(NAME), !wrong);
             if wrong {
                 assert_eq!(errors(&replies), [Status::IntegrityError as u16]);
