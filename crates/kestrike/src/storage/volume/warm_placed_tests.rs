@@ -344,6 +344,37 @@ fn a_warm_start_joins_fills_to_a_page_at_once_over_the_form_that_states_places_a
 }
 
 #[test]
+fn a_checkpoint_row_of_a_record_with_no_row_on_a_page_names_no_unit_in_a_member_s_former_slot() {
+    let (store, buffers) = (media(MEDIA), arena_maintaining(2, maintenance_len()));
+    let storage = sharing();
+    storage.pool().tail_units().permit();
+    let mut dev = attached(&storage, &buffers, &store);
+    let slot = |n: u16| {
+        let mut reader = storage.register().unwrap();
+        let lease = lookup(&mut reader, &wide_key(n), 4).expect("the key is published");
+        lease.id().slot_index()
+    };
+    let page = open_page(&storage, 2);
+    publish(&storage, &mut dev, (1, MEMBER), Some(page));
+    publish(&storage, &mut dev, (2, MEMBER), Some(page));
+    let former = slot(1);
+    invalidate(&storage, 1);
+    crate::storage::publication_tests::drain(&storage);
+    let mut later = 3..=storage.pool().records().len() as u16 + 1;
+    let later = later.find(|&n| {
+        publish(&storage, &mut dev, (n, PLAIN), None);
+        slot(n) == former
+    });
+    let later = later.expect("premise: a later record takes the slot");
+    end_page(&storage, page, 0);
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    let (cut, _) = walk(&storage, counter);
+    let found = data_rows(&staged(&dev, &cut).1);
+    assert_eq!(row_of(&found, later), (160, 0), "no row, no unit");
+    assert_eq!(row_of(&found, 2), (TAIL, page.unit()), "a row and its unit");
+}
+
+#[test]
 fn a_load_with_no_leave_to_write_serves_its_members_and_states_places_for_them_alone() {
     let (store, buffers) = (media(MEDIA), arena_maintaining(2, maintenance_len()));
     let storage = sharing();
@@ -766,6 +797,7 @@ fn a_load_holds_to_its_room_the_pages_of_installed_members_and_counts_apart_each
 
 mod sealed {
     crate::storage::volume_fixture::sealed_too! {
+        a_checkpoint_row_of_a_record_with_no_row_on_a_page_names_no_unit_in_a_member_s_former_slot,
         a_load_with_no_leave_to_write_serves_its_members_and_states_places_for_them_alone,
         a_member_that_a_fill_installed_is_written_with_its_unit_and_hit_at_it_behind_a_warm_load,
         a_warm_start_joins_fills_to_a_page_at_once_over_the_form_that_states_places_alone,

@@ -662,6 +662,70 @@ fn a_restart_with_no_leave_to_write_reads_each_member_whole_and_gives_a_later_fi
     }
 }
 
+fn put<'s>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, '_>,
+    n: u8,
+    len: usize,
+) -> usize {
+    let mut fill = reserve(storage, &key(n), 0, len).unwrap();
+    let taken = fill.receive(&mut dev.volume, &bytes(len, u64::from(n)), &mut ample_io());
+    assert_eq!(taken, Ok(len));
+    dev.volume.flush_writes();
+    drive(&mut dev.volume, &dev.control);
+    let slot = fill.id().slot_index();
+    assert_eq!(publish(dev, fill), Ok(()));
+    slot
+}
+
+#[test]
+fn a_record_with_no_row_in_a_member_s_former_slot_is_captured_and_recorded_with_no_place() {
+    const ALONE: usize = 3_000;
+    let a = first_tenure();
+    let (suffix, later) = {
+        let (storage, arena) = (sharing(0), buffers());
+        let mut dev = second(&storage, &arena, &a);
+        let captured = |slot: usize| {
+            let pool = storage.pool();
+            let mut access = pool.lock().unwrap();
+            let captured = pool.capture_entry(&mut access.tables(), slot);
+            access.release();
+            captured.unwrap().1.place
+        };
+        let former = put(&storage, &mut dev, 2, BODY);
+        assert!(captured(former).is_some(), "an entry with a row");
+        emptied(&storage, &mut dev, &[2]);
+        let mut later = 4..60;
+        let later = later.find(|&n| put(&storage, &mut dev, n, ALONE) == former);
+        let later = later.expect("premise: a later record takes the slot");
+        assert_eq!(captured(former), None, "an entry with no row");
+        let member = put(&storage, &mut dev, 3, BODY);
+        assert!(captured(member).is_some(), "a later entry with a row");
+        assert!(
+            settle(&storage, &mut dev),
+            "premise: each record is durable"
+        );
+        (recorded(&storage), later)
+    };
+    let (storage, arena) = (sharing(0), buffers());
+    let named = ShardRecord {
+        checkpoint: Some(a.named),
+        ancestry: Ancestry::new(&[suffix]).unwrap(),
+        ..record()
+    };
+    let source = (&named, layout(), session_at(3, 6));
+    let mut dev = warm_device(&storage, &arena, &a.media, source, None, None).expect("warm");
+    let mut reader = storage.register().unwrap();
+    for (n, len, has_row) in [(later, ALONE, false), (3, BODY, true)] {
+        let lease = lookup(&mut reader, &key(n), 4).expect("the record is replayed");
+        let place = storage.pool().tail_places().get(lease.id().slot_index());
+        assert_eq!(place.is_some(), has_row, "key {n}");
+        let read = read_back(&mut dev.volume, &dev.control, &lease);
+        assert_eq!(read.status, ReadStatus::Complete, "key {n}");
+        assert!(read.bytes == bytes(len, u64::from(n)), "key {n}");
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     End(usize),
@@ -2213,6 +2277,7 @@ mod sealed {
         a_member_that_ends_ahead_of_its_page_gives_its_hold_back_once_behind_the_page_s_terminal,
         a_member_invalidated_ahead_of_its_page_leaves_one_entry_and_one_hold_behind_a_restart,
         a_restart_with_no_leave_to_write_reads_each_member_whole_and_gives_a_later_fill_its_own_units,
+        a_record_with_no_row_in_a_member_s_former_slot_is_captured_and_recorded_with_no_place,
         a_kill_behind_each_step_of_two_members_leaves_whole_objects_or_misses,
         a_page_opens_beside_a_free_unit_0_and_a_restart_names_it,
         a_fill_refused_at_its_page_s_promise_holds_nothing,

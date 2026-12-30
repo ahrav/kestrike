@@ -319,7 +319,9 @@ impl Pool {
         entry.tail = tables.tail(slot);
         Ok(Captured {
             visited: ident & word::VISITED != 0,
-            place: self.tail_places().get(slot),
+            // A record without a row has no place: its slot's line of the table stays untouched.
+            place: super::tail_page::tail_len(entry.tail)
+                .and_then(|_| self.tail_places().get(slot)),
         })
     }
     /// The identity of `id`, a member, as its record header carries it, read under the caller's pool hold.
