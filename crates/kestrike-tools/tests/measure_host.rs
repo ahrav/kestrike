@@ -86,6 +86,23 @@ fn moved(samples: &str, from: u64, by: u64) -> String {
     text
 }
 
+/// `laid` moves each `begin_us` and `end_us` of a record that `judge` wrote by `by` microseconds, so
+/// the samples that `judge` reads can end inside the first minute of a boot.
+fn laid(record: &str, by: u64) -> String {
+    let mut text = String::new();
+    for part in record.split_inclusive("_us\": ") {
+        let instant = ["\"begin_us\": ", "\"end_us\": "]
+            .iter()
+            .any(|name| text.ends_with(name));
+        let digits = part.bytes().take_while(u8::is_ascii_digit).count();
+        match part[..digits].parse::<u64>() {
+            Ok(number) if instant => text += &format!("{}{}", number + by, &part[digits..]),
+            _ => text += part,
+        }
+    }
+    text
+}
+
 fn workload(kind: &str) -> String {
     let weighed = WORKLOAD.replace("\"weights\": [0, 1]", "\"weights\": [1, 4]");
     let capped = weighed.replace("\"refill_cap_s\": 60", "\"refill_cap_s\": 1");
@@ -2910,12 +2927,13 @@ fn share_reads_ten_records_that_judge_wrote_of_a_shape_that_states_best_fit_and_
         let unit = &mut case.units[0];
         set(&mut unit.record, "shape", &stated);
         set(&mut unit.record, "shape_selected", "true");
-        unit.samples = shifted(&long, start(slots(pair).1) + 55_001_000);
+        unit.samples = long.clone();
         case.write();
         let path = case.scratch.0.join("host-record");
         let (code, _, err) = ended(started(&case.words(&path)));
         assert_eq!((code, err.as_str()), (Some(0), ""));
-        fs::read_to_string(path).expect("the judge's record")
+        let record = fs::read_to_string(path).expect("the judge's record");
+        laid(&record, start(slots(pair).1) + 55_001_000)
     });
     let judged: Vec<String> = judged.collect();
     let first = parse(judged[0].as_bytes()).expect("the record is one JSON value");
