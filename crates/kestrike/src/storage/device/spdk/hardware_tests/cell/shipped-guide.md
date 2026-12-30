@@ -77,6 +77,7 @@ name and its rule, and the device stays with its driver.
 | the plan of a volume with stated rates | `VOLUME_IOPS` and `VOLUME_BYTES_PER_SEC`, both or neither |
 | every byte of every hit compared | `COMPARE=whole`. Unset, the peer compares the first and the last 64 bytes of each hit and one hit in 64 whole, and `CLASS` has to be `characterization` |
 | each answer on its own | `ANSWERS=<dir>`, 56 bytes a send. The last 8 hold the reading of the clock ahead of the send's first write |
+| gets of the same keys for more than an hour | `TTL_S=<seconds>`, the life of each object that the peers put, 3600 where unset. A get behind its end misses |
 | an attachment listing that takes its time | `LISTING_MS=<ms>`, 0 to 1000 |
 | the owner's check of a body that lay in its buffers | `CHANGED_BYTE=1`: one fill of each paced phase carries one changed byte. `changed_byte` states how the owner dropped it, and no phase of the run is a row |
 | 2 to 8 owners of one local drive in one process | `OWNERS=<n>` with `OWNERS_STATE`, `OWNERS_SEATS` and `OWNERS_RECORD`. Each owner's life ends in its `cell-shipped`, and the line `cell-owners` states the process |

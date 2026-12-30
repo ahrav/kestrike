@@ -28,7 +28,6 @@ const PUT_AHEAD: u8 = 0x01;
 const WAIT_NS: u64 = 10_000_000_000;
 /// The wait for the answer of an INVALIDATE, which is sent once.
 const ONCE_NS: u64 = 1_000_000_000;
-const TTL_MS: u32 = 3_600_000;
 /// A piece of work ahead of its need begins only while the next send is at least this far away.
 const CLEAR_NS: u64 = 2_500;
 /// How far ahead of its instant a watched lane makes a first frame: longer than a processor stands still and than the lane's own work holds its thread.
@@ -332,6 +331,8 @@ pub(super) struct Ahead<'e> {
     lines: LaidLines,
     changes: bool,
     prepares: Prepares,
+    /// The life that each PREPARE states for its object.
+    ttl_ms: u32,
     /// The `put_ahead` word of the owner's session READY.
     takes: u16,
     cut_ahead: u16,
@@ -363,7 +364,7 @@ impl<'e> Ahead<'e> {
         wire: &'e Wire,
         (bodies, classes): (&'e [u8], &'e [Class]),
         lines: LaidLines,
-        prepares: Prepares,
+        (prepares, ttl_ms): (Prepares, u32),
     ) -> Result<Self, String> {
         let (principal, key) = &wire.peers[lane];
         let entry = [KeyEntry {
@@ -408,6 +409,7 @@ impl<'e> Ahead<'e> {
             lines,
             changes: false,
             prepares,
+            ttl_ms,
             takes: 0,
             cut_ahead: 0,
             greeted: 0,
@@ -573,7 +575,7 @@ impl<'e> Ahead<'e> {
                         0
                     },
                     allocation: put.serial,
-                    remaining_ms: TTL_MS,
+                    remaining_ms: self.ttl_ms,
                     count: FragmentGeometry::cut_fragments(cut, class.staged() as u64) as u32,
                     grant: put.ahead.max(u32::from(put.whole)),
                     offset: u64::from(FRAGMENT_LEN - cut),
@@ -1746,7 +1748,7 @@ pub(super) fn run(
     (bodies, classes): (&[u8], &[Class]),
     (cpu, form, lines): (Option<usize>, Form, LaidLines),
     changes: bool,
-    prepares: Prepares,
+    prepares: (Prepares, u32),
     shared: &Shared,
 ) -> Result<(), String> {
     seat(cpu)?;

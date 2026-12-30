@@ -10,8 +10,8 @@ use super::loads::{self, Answer, End, Pace, Peer as _, Planned, Stated, Told};
 use super::memory::{Far, Memory, Rings};
 use super::ops::{Class, Compare, Op};
 use super::peer::{
-    ASK_AGAIN_US, Form, GETS, LARGE as LARGE_PUTS, LaidLines, Peer, Phase, Prepares, Setup, Watch,
-    Wire,
+    ASK_AGAIN_US, Form, GETS, LARGE as LARGE_PUTS, LaidLines, Peer, Phase, Prepares, Setup, TTL_MS,
+    Watch, Wire,
 };
 use crate::net::owner_tests::{OWNER, PRINCIPALS, entries, packet_arena};
 use crate::net::put_tests::fenced_coverage;
@@ -193,6 +193,7 @@ struct Asked {
     lines: LaidLines,
     changes: bool,
     prepares: Prepares,
+    ttl_ms: u32,
     /// `PutConfig::ahead` and `PutConfig::ahead_large` of the owner.
     ahead: (u32, u32),
     /// Whether the owner holds one place fewer for each peer's gets than the peer is told.
@@ -209,6 +210,7 @@ const PLAIN: Asked = Asked {
     lines: LaidLines::Cache,
     changes: false,
     prepares: Prepares::Authority,
+    ttl_ms: TTL_MS,
     ahead: (0, 0),
     short: false,
 };
@@ -303,6 +305,7 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
             lines: asked.lines,
             changes: asked.changes,
             prepares: asked.prepares,
+            ttl_ms: asked.ttl_ms,
         };
         body(Scene {
             owner,
@@ -610,6 +613,27 @@ fn all_forms_send_the_same_frames_for_the_same_requests() {
         .collect();
     assert_eq!(order, expected);
     assert_eq!((&sent[1], &sent[2]), (&sent[0], &sent[0]));
+}
+
+#[test]
+fn each_form_puts_an_object_for_the_life_that_the_run_names() {
+    for ttl_ms in [TTL_MS, 21_600_000] {
+        each(Asked { ttl_ms, ..PLAIN }, |mut scene| {
+            ready(&mut scene);
+            scene.seen.borrow_mut().clear();
+            scene.answered(&[send(Op::Fill, 1, 0), send(Op::Fill, 2, 1)]);
+            let seen = scene.seen.borrow();
+            let prepares = seen
+                .iter()
+                .filter(|(sent, _)| sent.kind == Kind::PutPrepare);
+            let lives: Vec<u32> = prepares.map(|(sent, _)| sent.remaining_ms).collect();
+            assert!(lives.len() >= 2, "{lives:?}");
+            assert!(
+                lives.iter().all(|life| *life == ttl_ms),
+                "{ttl_ms}: {lives:?}"
+            );
+        });
+    }
 }
 
 /// The sends begin 5 ms behind the phase, which leaves the peer time to lay their bodies. The first fill of a class tells

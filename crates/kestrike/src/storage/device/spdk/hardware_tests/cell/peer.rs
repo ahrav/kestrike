@@ -259,6 +259,8 @@ pub(crate) struct Setup<'e> {
     /// The first thread changes one byte of one laid body in each paced phase.
     pub(crate) changes: bool,
     pub(crate) prepares: Prepares,
+    /// The life that each PREPARE states for its object.
+    pub(crate) ttl_ms: u32,
 }
 
 /// Where the cache lines of a fragment's body stand once a session of `ahead` has written them into a posted buffer.
@@ -367,7 +369,8 @@ const LEAD_NS: u64 = 50_000_000;
 pub(super) const NEAR_NS: u64 = 2_000;
 const WAIT_US: u64 = 10_000_000;
 const INVALIDATE_WAIT_US: u64 = 1_000_000;
-const TTL_MS: u32 = 3_600_000;
+/// How long an object lives that a peer puts, where the run names no life of its own.
+pub(crate) const TTL_MS: u32 = 3_600_000;
 const OPENINGS: u32 = 64;
 const BOXES: u32 = 4096;
 const SOURCES: u32 = 1024;
@@ -468,6 +471,7 @@ impl<'s> Peer<'s> {
             lines,
             changes,
             prepares,
+            ttl_ms,
         } = setup;
         let mut peer = Self {
             threads: Vec::with_capacity(PEERS),
@@ -505,14 +509,14 @@ impl<'s> Peer<'s> {
                 .spawn_scoped(scope, move || {
                     let load = (bodies, classes);
                     let ran = match form {
-                        Form::Client => run(theirs, &wire, load, cpu, &state),
+                        Form::Client => run(theirs, &wire, load, (cpu, ttl_ms), &state),
                         _ => super::ahead::run(
                             theirs,
                             &wire,
                             load,
                             (cpu, form, lines),
                             changes,
-                            prepares,
+                            (prepares, ttl_ms),
                             &state,
                         ),
                     };
@@ -852,7 +856,7 @@ fn run(
     lanes: Vec<(usize, Port)>,
     wire: &Wire,
     (bodies, classes): (&[u8], &[Class]),
-    cpu: Option<usize>,
+    (cpu, ttl_ms): (Option<usize>, u32),
     shared: &Shared,
 ) -> Result<(), String> {
     seat(cpu)?;
@@ -971,6 +975,7 @@ fn run(
         bounds,
         bodies,
         classes,
+        ttl_ms,
         flights: Vec::new(),
         wires: HashMap::new(),
         retiring: Vec::new(),
@@ -999,6 +1004,7 @@ struct Turn<'m, 'e> {
     bounds: [u32; 3],
     bodies: &'e [u8],
     classes: &'e [Class],
+    ttl_ms: u32,
     flights: Vec<Option<Flight>>,
     free: Vec<usize>,
     /// The flight of each request, by its session, whether it is an INVALIDATE, and the number its frames carry.
@@ -1294,7 +1300,7 @@ impl Turn<'_, '_> {
                 (Op::Fill, Some(id)) => {
                     if !flight.prepared {
                         let (metadata, body) = (class.metadata as u32, class.body as u32);
-                        match client.prepare(id, metadata, body, TTL_MS) {
+                        match client.prepare(id, metadata, body, self.ttl_ms) {
                             Ok(()) => flight.prepared = true,
                             Err(PrepareRefused::Phase) => {}
                             Err(refused) => {

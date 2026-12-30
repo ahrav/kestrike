@@ -16,7 +16,7 @@ use super::owner_tests::Scratch;
 use super::owners::{
     Laid, Lease, Member, Offered, Ranges, Served, judged, lived, phase, record, run, seated,
 };
-use super::peer::{Prepares, Form, LaidLines, Watch};
+use super::peer::{Prepares, Form, LaidLines, TTL_MS, Watch};
 use super::shipped::{Behind, Device, KILLED, Plan, Report, Seats, Sizes};
 use super::sim::Sim;
 use super::timed::Row;
@@ -1047,6 +1047,7 @@ fn seated_as(
         lines: LaidLines::Cache,
         changes: false,
         prepares: Prepares::Authority,
+        ttl_ms: TTL_MS,
     };
     let at = (setup.state.as_path(), instance);
     Plan::of_owner(&SIZES, &drive.drive, at, seats, 0, of).unwrap()
@@ -1061,7 +1062,7 @@ fn the_seats_of_two_and_of_four_owners_of_a_drive_are_stated_by_role_with_one_pr
         placed(&ground, 2, 1, 13, (&[14, 15, 16, 17, 18, 19], &[20, 21])),
     ];
     let stated = seated(&two.iter().collect::<Vec<_>>(), 22).unwrap();
-    let owner = |turn: u32, lane: &[usize], checks: &[usize], peers: &[usize]| serde_json::json!({"turn": turn, "lane": lane, "checks": checks, "peers": peers, "watcher": null, "laid_lines": "cache", "changed_byte": false, "large_prepares": "authority", "node": 0});
+    let owner = |turn: u32, lane: &[usize], checks: &[usize], peers: &[usize]| serde_json::json!({"turn": turn, "lane": lane, "checks": checks, "peers": peers, "watcher": null, "laid_lines": "cache", "changed_byte": false, "large_prepares": "authority", "ttl_s": 3600, "node": 0});
     let nine = serde_json::json!({
         "custody": 22,
         "processors": 19,
@@ -1152,6 +1153,20 @@ const TWO: [(&str, &str); 4] = [
     ("OWNERS_SEATS", "4/5-10/11,12;13/14-19/20,21"),
     ("OWNERS_RECORD", "/var/tmp/owners.json"),
 ];
+
+/// Rejects a run whose word for the objects' life stays behind in the plan of its peers, and one that names none and lays for another time than an hour.
+#[test]
+fn the_peers_of_each_owner_put_for_the_life_that_the_run_s_word_states() {
+    let lives = |words: &[(&str, &str)]| {
+        let turned = turned_by(&[&TWO[..], words].concat()).unwrap();
+        let seats = &turned.several.as_ref().unwrap().seats;
+        let seats = seats.iter().map(|seat| seat.seats(&turned, DeviceKind::Nvme));
+        seats.map(|seats| seats.unwrap().ttl_ms).collect::<Vec<_>>()
+    };
+    assert_eq!(lives(&[]), [3_600_000; 2]);
+    assert_eq!(lives(&[("TTL_S", "21600")]), [21_600_000; 2]);
+    assert_eq!(lives(&[("TTL_S", "4294967")]), [4_294_967_000; 2]);
+}
 
 /// Rejects a run of several owners whose plans keep the listing that answers at once.
 #[test]
