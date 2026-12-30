@@ -210,16 +210,17 @@ use spdk_sys as sys;
 
 use super::burst::{Burst, BurstError, BurstRefusal, Port, Unproven};
 use super::dataplane::{
-    Claimed, DataplaneError, StartupReport, Unstopped, allowed_devices, attach_port, claim,
-    current, start_port, stations, stop_allowed, stop_port,
+    Claimed, DataplaneError, POOLS, StartupReport, Unstopped, allowed_devices, attach_port, claim,
+    current, owners_devices, start_port, stations, stop_allowed, stop_port,
 };
-use super::dma::{DmaObserved, DmaPolicy, DmaReport, NativeDma};
+use super::dma::{DmaObserved, DmaPolicy, DmaReport};
 use super::ena::{
     EnaPort, PortError, PortReading, Unclosed, identified, registers_at, unkept, unmarked,
     unported, unreset, unstopped,
 };
 use super::env::{
-    EnvConfig, EnvError, Environment, Reservation, Unfinished, echo, probe_words, probed,
+    EnvConfig, EnvError, Environment, PciAddress, Reservation, Unfinished, echo, probe_words,
+    probed,
 };
 use super::handoff::Handoff;
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
@@ -814,6 +815,11 @@ pub enum Returned<'b, 'e> {
 pub(crate) trait Stages<P: Platform> {
     /// Whether `mappings` are this host's, from this boot.
     fn current(&mut self, mappings: &Mappings) -> Result<(), DataplaneError>;
+    fn several(
+        &mut self,
+        drive: &Mappings,
+        owners: &[Mappings],
+    ) -> Result<Vec<PciAddress>, DataplaneError>;
     /// Reserves the process's one environment: `None` where another start holds or spent it.
     fn reserve(&mut self) -> Option<Reservation<'static>>;
     /// The calling thread's core, which owns the environment.
@@ -1125,9 +1131,14 @@ pub(crate) struct Native {
     custody: Custody,
     /// When `held` is `Some`, the arena maps its file in the start's directory and the native environment takes that directory as its hugepage directory.
     held: Option<Arc<HeldStart>>,
+    observed: Option<DmaObserved>,
 }
 
 impl Native {
+    fn posture(&self) -> DmaObserved {
+        self.observed.unwrap_or_else(DmaObserved::of_host)
+    }
+
     /// The native calls for a start that writes the environment's native
     /// log itself: its environment stage echoes none of that
     /// log, so the start's own rule for its lines decides where it stands. The
@@ -1176,6 +1187,14 @@ impl<P: Platform> Stages<P> for Native {
         current(&Host::system(), mappings)
     }
 
+    fn several(
+        &mut self,
+        drive: &Mappings,
+        owners: &[Mappings],
+    ) -> Result<Vec<PciAddress>, DataplaneError> {
+        owners_devices(&Host::system(), drive, owners)
+    }
+
     fn reserve(&mut self) -> Option<Reservation<'static>> {
         Environment::reserve()
     }
@@ -1185,7 +1204,7 @@ impl<P: Platform> Stages<P> for Native {
     }
 
     fn observed(&mut self) -> DmaObserved {
-        DmaObserved::read(&NativeDma)
+        self.posture()
     }
 
     fn arena(
@@ -1282,7 +1301,7 @@ impl<P: Platform> Stages<P> for Native {
         device: &DeviceLease,
         budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError> {
-        PacketMempool::header(arena, registration, device, c"kestrike-hdr", budget)
+        PacketMempool::header(arena, registration, device, POOLS[0], budget)
     }
 
     fn payload_pool<'a>(
@@ -1293,8 +1312,7 @@ impl<P: Platform> Stages<P> for Native {
         descriptors: u32,
         budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError> {
-        let name = c"kestrike-pay";
-        PacketMempool::payload(arena, registration, device, name, descriptors, budget)
+        PacketMempool::payload(arena, registration, device, POOLS[1], descriptors, budget)
     }
 
     fn receive_pool<'a>(
@@ -1304,7 +1322,7 @@ impl<P: Platform> Stages<P> for Native {
         device: &DeviceLease,
         budget: &mut EngineBudget,
     ) -> Result<PacketMempool<'a>, MempoolError> {
-        PacketMempool::receive(view, registration, device, c"kestrike-rx", budget)
+        PacketMempool::receive(view, registration, device, POOLS[2], budget)
     }
 
     fn start_port(
@@ -1359,7 +1377,7 @@ impl<P: Platform> Stages<P> for Native {
     fn stop_allowed(&mut self, env: &Environment, mappings: &Mappings) -> Result<(), Unstopped> {
         let port = |bdf: &str| EnaPort::read(env, bdf);
         let host = Host::system();
-        let framed = DmaObserved::read(&NativeDma).frames() != Some(false);
+        let framed = self.posture().frames() != Some(false);
         let files = self.held.is_some();
         let probed = |bdf: &str| framed && probed(env.probe_log(), bdf);
         let stopped = stop_allowed(&host, mappings, port, Command::open, registers_at, probed);
@@ -1579,6 +1597,7 @@ impl<P: Platform> Stages<P> for Native {
 )]
 pub fn bring_up<P, C, B, R>(
     config: &DataplaneConfig<'_>,
+    observed: DmaObserved,
     mappings: &Mappings,
     mark: MarkKeeper<'_>,
     held: Option<Arc<HeldStart>>,
@@ -1594,7 +1613,7 @@ where
     C: CallerStage<P>,
     B: for<'b, 'e> FnOnce(Dataplane<'b, 'e, P>, &mut C) -> (Returned<'b, 'e>, R),
 {
-    if config.dma.allow_no_iommu && held.is_none() {
+    if observed.listed(config.dma) && held.is_none() {
         return Ended {
             body: Err(StartError::Unheld),
             release: Ok(ReleaseReport::default()),
@@ -1603,6 +1622,7 @@ where
     run(
         &mut Native {
             held,
+            observed: Some(observed),
             ..Native::default()
         },
         config,
@@ -1802,7 +1822,7 @@ where
         mappings,
         supervisor,
         lines,
-        contained: observed.frames() == Some(false),
+        contained: observed.contained(),
         ran: Vec::new(),
         platform: PhantomData,
     };
@@ -2373,6 +2393,8 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
         }
     }
 }
+
+pub(crate) mod several;
 
 #[cfg(test)]
 #[path = "bringup_custody_tests.rs"]

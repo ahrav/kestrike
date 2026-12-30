@@ -82,6 +82,7 @@
 //! for each of its state directories returns its devices to their kernel
 //! drivers.
 
+mod end_to_end;
 mod hit_gate;
 mod lent;
 mod raw_wire;
@@ -97,8 +98,8 @@ use super::Datagrams;
 use super::adapters::{ID, fills_written};
 use super::client::{Client, ClientMemory, GetRefused, SessionState};
 use super::ena_hardware_tests::{
-    BATCH, CLIENT_PORT, IgnoredTerm, OWNER_PORT, PATIENCE, POOLS, SPDK, Unexpected, mappings,
-    now_us, peer, recovery_watch, reservations, served, served_alone,
+    BATCH, CLIENT_PORT, IgnoredTerm, OWNER_PORT, PATIENCE, POOLS, SPDK, Unexpected, count_apart,
+    mappings, now_us, peer, recovery_watch, reservations, served, served_alone,
 };
 use super::fetch::{FragmentLease, Outcome, Releases};
 use super::frame::Status;
@@ -610,12 +611,13 @@ fn serve_the_volume<'e>(
     clients: usize,
 ) -> EnaPort<'e> {
     let Dataplane {
-        transport: burst,
+        transport: mut burst,
         view,
         arena,
         pools,
         ..
     } = dataplane;
+    count_apart(&mut burst);
     let disk = lent(&mut controller.disk).expect("the stage attached it");
     let allowances = burst.port().allowances();
     let mut volume = Volume::attach(

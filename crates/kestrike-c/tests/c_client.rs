@@ -13,9 +13,13 @@
 //! each run a `serve` to its end over `c_client/scripted.c`, a stand-in for
 //! the library whose start answers with no runtime behind it, and the hold's
 //! case runs one to its hold behind a stop that the stand-in reports as
-//! contained. The service's
-//! loop, its steps and its threads run against a started runtime alone, on
-//! the lab's host pair.
+//! contained. The two peers' case reads from the stand-in what the start of
+//! a line with a second `--peer` was given, and the peers' fact's case asks
+//! a `serve` over the stand-in its `status` and reads the rows the
+//! stand-in's script gives. A step of a request passes against a started
+//! runtime alone, and so run the service's threads, on the lab's host pair:
+//! over the stand-in the one `miss` of the peers' fact's case fails and
+//! leaves its fact.
 //!
 //! The cases need `cc`, `readelf`, `/bin/sh` with `flock`, `kill` and `sleep`
 //! on its default path, a procfs at `/proc`, and the native install, and a
@@ -37,10 +41,11 @@ mod shipped;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{self, BufRead, BufReader, ErrorKind, PipeReader, Read};
+use std::io::{self, BufRead, BufReader, ErrorKind, PipeReader, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::os::unix::net::{SocketAddr, UnixDatagram};
+use std::os::unix::net::{SocketAddr, UnixDatagram, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Output, Stdio};
 use std::sync::OnceLock;
@@ -196,7 +201,7 @@ fn stopped(id: u32) {
     shipped::output(kill.arg(id.to_string()));
 }
 
-/// Starts `service`, the service over the stand-in, with the scene's words as
+/// Starts `service`, the service over the stand-in, with `words` as
 /// a service manager runs a unit, under `scripts`, the stand-in's scripts,
 /// each the name of its environment variable and its word. The unit's notify
 /// socket is a datagram socket of this call's own, under the first free name
@@ -204,7 +209,7 @@ fn stopped(id: u32) {
 /// whose read waits [`TURN`]; its standard output is a pipe, whose read end
 /// this returns behind the unit and the socket, and its error stream is piped.
 fn unit(
-    scene: &Scene,
+    words: &[String],
     service: &Path,
     scripts: &[(&str, &str)],
 ) -> (Child, UnixDatagram, PipeReader) {
@@ -222,7 +227,7 @@ fn unit(
     waits.expect("the notify socket's wait is set");
     let (out, room) = io::pipe().expect("a pipe is made");
     let mut run = Command::new(service);
-    run.args(scene.words(&scene.key)).env_clear();
+    run.args(words).env_clear();
     run.env("NOTIFY_SOCKET", format!("@{name}"));
     run.envs(scripts.iter().copied());
     run.stdin(Stdio::null()).stdout(room).stderr(Stdio::piped());
@@ -230,7 +235,8 @@ fn unit(
     (run.spawn().expect("the service starts"), manager, out)
 }
 
-/// Runs `service`, the service over the stand-in, as [`unit`] starts it: its
+/// Runs `service`, the service over the stand-in, with the scene's words as
+/// [`unit`] starts it: its
 /// standard output is a pipe that this call reads to its end, and the first
 /// datagram is answered
 /// with the stop. The service's ignored signals are read at that datagram,
@@ -259,7 +265,8 @@ fn unit(
 /// is still up at [`LIMIT`], which ends it.
 fn served(scene: &Scene, service: &Path, late: Option<Duration>) -> Served {
     let script = if late.is_some() { "late" } else { "inside" };
-    let (mut unit, manager, mut out) = unit(scene, service, &[("KESTRIKE_SCRIPT_READY", script)]);
+    let words = scene.words(&scene.key);
+    let (mut unit, manager, mut out) = unit(&words, service, &[("KESTRIKE_SCRIPT_READY", script)]);
     if let Some(late) = late {
         let mut first = [0];
         if out.read_exact(&mut first).is_err() || first != *b"\n" {
@@ -325,8 +332,9 @@ fn killed(id: u32) {
     let _ = kill.arg(id.to_string()).status();
 }
 
-/// Runs `service` over the stand-in under its stop script `contained`, as
-/// [`unit`] starts it, and stops it where the service manager is told ready.
+/// Runs `service` over the stand-in under its stop script `contained`, with
+/// the scene's words as [`unit`] starts it, and stops it where the service
+/// manager is told ready.
 /// It then reads the service's error stream to the stand-in's word of the
 /// hold, [`HELD`], or to the stream's end, whichever comes first. A second
 /// thread ends the service at [`LIMIT`], which ends its stream, so a
@@ -344,7 +352,7 @@ fn held(scene: &Scene, service: &Path) -> Vec<String> {
         ("KESTRIKE_SCRIPT_STOP", "contained"),
     ];
     // The pipe of the service's standard output stays open to the hold: its lines are left unread.
-    let (mut unit, manager, _out) = unit(scene, service, &scripts);
+    let (mut unit, manager, _out) = unit(&scene.words(&scene.key), service, &scripts);
     let (began, mut datagram) = (Instant::now(), [0; 64]);
     while manager.recv(&mut datagram).is_err() {
         let ended = unit.try_wait().expect("the service is waited for");
@@ -373,6 +381,80 @@ fn held(scene: &Scene, service: &Path) -> Vec<String> {
     let _ = unit.kill();
     let _ = unit.wait();
     said
+}
+
+/// Runs `service`, the service over the stand-in, with `words` under
+/// `scripts` as [`unit`] starts it and, once the service manager is told
+/// ready, sends it each line of `lines` on a connection of its own to the
+/// state directory's socket, reached through the open directory as the
+/// service binds it. It then stops the service and waits for its end, which
+/// is an exit of its own and no signal's, whatever its status.
+/// Returns each line's reply without its line feed, and the service's error
+/// stream.
+///
+/// # Panics
+///
+/// Panics where the service ends ahead of its first datagram, with its
+/// status and its error stream, or is still silent at [`LIMIT`], where it
+/// is still up at [`LIMIT`] behind its stop, either of which ends it, where
+/// a signal ended it, and where a line got no whole reply.
+fn asked(
+    scene: &Scene,
+    words: &[String],
+    service: &Path,
+    scripts: &[(&str, &str)],
+    lines: &[&str],
+) -> (Vec<String>, String) {
+    // The pipe of the service's standard output stays open to its end: its two lines are left unread.
+    let (mut unit, manager, _out) = unit(words, service, scripts);
+    let waited = |unit: &mut Child, began: Instant, step: &str| {
+        let ended = unit.try_wait().expect("the service is waited for");
+        if ended.is_none() && began.elapsed() > LIMIT {
+            let _ = unit.kill();
+            panic!("the service was still up {LIMIT:?} behind {step}");
+        }
+        ended
+    };
+    let (began, mut datagram) = (Instant::now(), [0; 64]);
+    while manager.recv(&mut datagram).is_err() {
+        if let Some(status) = waited(&mut unit, began, "its start, with no datagram") {
+            let left = unit.wait_with_output().expect("the service's streams");
+            let said = String::from_utf8_lossy(&left.stderr);
+            panic!("the service ended ahead of its first datagram, at {status:?}: {said}");
+        }
+    }
+    let state = fs::File::open(&scene.state).expect("the state directory");
+    let socket = format!("/proc/self/fd/{}/requests", state.as_raw_fd());
+    let reply = |line: &&str| {
+        let mut asker = UnixStream::connect(&socket)?;
+        asker.set_read_timeout(Some(LIMIT))?;
+        asker.write_all(format!("{line}\n").as_bytes())?;
+        let mut reply = String::new();
+        asker.read_to_string(&mut reply).map(|_| reply)
+    };
+    let replies: Vec<io::Result<String>> = lines.iter().map(reply).collect();
+    stopped(unit.id());
+    let began = Instant::now();
+    let status = loop {
+        if let Some(status) = waited(&mut unit, began, "its stop") {
+            break status;
+        }
+        thread::sleep(TURN);
+    };
+    let mut err = String::new();
+    let mut stream = unit.stderr.take().expect("the error stream's pipe");
+    let read = stream.read_to_string(&mut err);
+    read.expect("the service's error stream is read");
+    let exited = status.code().is_some();
+    assert!(
+        exited,
+        "a signal ended the service: {status:?}, which said {err:?}"
+    );
+    let whole = |(reply, line): (io::Result<String>, &&str)| match reply {
+        Ok(reply) if reply.ends_with('\n') => reply[..reply.len() - 1].to_owned(),
+        reply => panic!("`{line}` got no whole reply: {reply:?}, and the service said {err:?}"),
+    };
+    (replies.into_iter().zip(lines).map(whole).collect(), err)
 }
 
 /// A whole command line of `serve`, with a scene's three paths for `STATE`,
@@ -486,7 +568,7 @@ native/hosted.rs :: bootstrap_retry_us: BOOTSTRAP_RETRY_US, :: c_words.h :: clie
 native/hosted.rs :: bootstrap_attempts: BOOTSTRAP_ATTEMPTS, :: c_words.h :: client->bootstrap_attempts = BOOTSTRAP_ATTEMPTS;
 native/hosted.rs :: batch: batch.min(self.reserve).min(INVALIDATED_INBOX), :: c_words.h :: client->batch = INVALIDATED_INBOX;
 native/hosted.rs :: key_epoch: credential.epoch, :: c_words.h :: config->key_epoch = EPOCH;
-native/hosted.rs :: endpoints: vec![0], :: c_words.h :: start->endpoint = 0;
+native/hosted.rs :: endpoints: vec![0], :: c_words.h :: start->endpoints[peer] = peer;
 native/hosted.rs :: key_function: KeyFunction::KeyNumber, :: c_words.h :: config->key_function = KESTRIKE_KEY_FUNCTION_KEY_NUMBER;
 native/hosted.rs :: entries: words::ENTRIES.max(self.slots), :: c_words.h :: config->entries = read[SLOTS] > ENTRIES ? (uint32_t)read[SLOTS] : ENTRIES;
 native/hosted.rs :: metadata_cap: words::METADATA, :: c_words.h :: config->metadata_cap = METADATA;
@@ -568,9 +650,9 @@ mod program {
     use kestrike::storage::{BufferConfig, HugepageSize, NodeMask, PoolKind, PoolSpec};
 
     use super::{
-        HELD, HOLDS, OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS, bound,
-        client, entries, held, keyed, probed, ran, reload, scripted, served, shipped, symlink,
-        valued,
+        HELD, HOLDS, OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS, asked,
+        bound, client, entries, held, keyed, probed, ran, reload, scripted, served, shipped,
+        symlink, valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
@@ -770,6 +852,91 @@ mod program {
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 
+    /// The word `--peer` stands once or twice: a second peer names the
+    /// standby of the words' one slot. A whole line with a second peer
+    /// passes the closed table and reaches the library's start, whose load
+    /// takes its record and answers, as it answers the line of one peer,
+    /// with the header's number for the mappings that do not stand, 109.
+    /// That line's first pool holds two buffers: the load asks a buffer for
+    /// each client's puts, and the same line with the scene's one buffer
+    /// reads 102, the number of the pools, so the load counted two clients.
+    /// A second peer at the first one's address passes the table on any
+    /// other port: two ports of one address are two peers. Eight ports
+    /// behind the first one's the line reads 109 as well, and one port
+    /// behind it 106, the number of the peers, by which the library
+    /// refuses two peers whose source ports meet. The reload host reads 109
+    /// through both its loads. The number 109 stands ahead of every native
+    /// step, so no line here reaches the start's driver stage, which holds
+    /// the receive pool to both clients' fetch boxes.
+    /// A third peer, a peer named twice by one address and one port, and a
+    /// second peer whose port is above a port's range end either program at
+    /// status 2, as a line with no peer does, with a usage line that states
+    /// the second peer as a word that may stand, nothing on standard output
+    /// and the state directory as it stood.
+    ///
+    /// The case rejects a table that takes one `--peer` alone, one that
+    /// takes a third, one that takes a peer twice, one that drops a second
+    /// peer it cannot read, one that tells two peers apart by their
+    /// addresses alone or refuses two ports of one address, and a record
+    /// that holds one client for two peers.
+    #[test]
+    fn a_second_peer_reaches_the_start_and_a_third_or_one_named_twice_is_refused() {
+        let scene = Scene::made();
+        let whole = scene.words(&scene.key);
+        let paired = valued(&whole, "--pool", "read-response:2x16384");
+        let with = |line: &[String], more: &str| {
+            let more = more.split(' ').map(str::to_owned);
+            line.iter().cloned().chain(more).collect::<Vec<_>>()
+        };
+        let started = |number: u32| {
+            let said = format!("c_client: the start returned {number}\n");
+            (Some(1), String::new(), said)
+        };
+        let reloaded = "RELOAD first=109 reload=ok second=109 stop=none held=none\n";
+        let reloaded = (Some(1), reloaded.to_owned(), String::new());
+        for second in ["10.0.2.8:9000", "10.0.2.7:9008"] {
+            let line = with(&paired, &format!("--peer {second}"));
+            assert_eq!(
+                ran(client(), &line),
+                started(109),
+                "a second peer at {second}"
+            );
+            assert_eq!(ran(reload(), &line), reloaded, "a second peer at {second}");
+        }
+        let single = with(&whole, "--peer 10.0.2.8:9000");
+        assert_eq!(
+            ran(client(), &single),
+            started(102),
+            "one buffer for two clients"
+        );
+        let near = with(&paired, "--peer 10.0.2.7:9001");
+        assert_eq!(
+            ran(client(), &near),
+            started(106),
+            "a second peer one port on"
+        );
+        let peer = whole.iter().position(|word| word == "--peer");
+        let peer = peer.expect("its peer");
+        let refused = [
+            [&whole[..peer], &whole[peer + 2..]].concat(),
+            with(&paired, "--peer 10.0.2.8:9000 --peer 10.0.2.9:9000"),
+            with(&paired, "--peer 10.0.2.7:9000"),
+            with(&paired, "--peer 10.0.2.8:65536"),
+        ];
+        let words = "--state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> [--peer <IPv4>:<port>] --shard <number> ";
+        scene.seeded();
+        for line in &refused {
+            for (program, name) in [(client(), "c_client"), (reload(), "c_reload")] {
+                let (status, out, err) = ran(program, line);
+                let usage = format!("usage: {name} serve {words}");
+                assert!(err.starts_with(&usage), "{name} {line:?}: {err}");
+                assert_eq!((status, out.as_str()), (Some(2), ""), "{name} {line:?}");
+                scene.kept(&["c_client.lock", "end"], &format!("{name} {line:?}"));
+            }
+        }
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
     /// The service tells the service manager that it is ready only behind
     /// a `READY` line whose write and flush returned inside the line's
     /// bound, one bound over its wait for room and its write. Both runs
@@ -881,6 +1048,94 @@ mod program {
             [HOLDS, HELD],
             "the hold's line, then the word: {said:?}"
         );
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// The start of a line with two `--peer` words is given both peers in
+    /// the words' order, a client record for each, the second as the first,
+    /// and one slot under the words' shard whose endpoints are 0 and 1. The
+    /// start is the stand-in's, which writes what it was given on the error
+    /// stream under its script `told`, and the service is stopped where the
+    /// service manager is told ready. The line expected is worked by hand
+    /// from the words and from the numbers the header and `c_words.h` state:
+    /// a client's members in the header's order are the fetch, upload and
+    /// bootstrap retry times, 3000, 3000 and 5000 microseconds, the words'
+    /// endpoint 1, principal 7 and 64 slots, the window of 32, 30 fetch
+    /// resends, the fetch window of 32, 2048 fetch boxes for 64 slots, 20
+    /// upload and 4 bootstrap resends, and the words' batch of 8. The line
+    /// of one peer is the control: its start is given the one peer, one
+    /// client and the endpoint 0 alone.
+    ///
+    /// The case rejects a record that counts two clients and leaves the
+    /// second unwritten, a slot that lists one endpoint or one twice, a
+    /// record of two endpoints for a line of one peer, and peers in another
+    /// order than the words'.
+    #[test]
+    fn the_start_of_a_line_of_two_peers_is_given_both_a_client_for_each_and_one_slot_of_both() {
+        let scene = Scene::made();
+        let service = scripted(&scene.own);
+        let one = scene.words(&scene.key);
+        let second = ["--peer", "10.0.2.8:9000"].map(str::to_owned);
+        let two = [&one[..], &second[..]].concat();
+        let given = |words: &[String]| {
+            let script = [("KESTRIKE_SCRIPT_START", "told")];
+            asked(&scene, words, &service, &script, &[]).1
+        };
+        let client = "3000:3000:5000:1:7:64:32:30:32:2048:20:4:8";
+        let peers = "peers=10.0.2.7:9000,10.0.2.8:9000";
+        let both = format!("scripted: start {peers} clients={client},{client} slots=1:0:1\n");
+        assert_eq!(given(&two), both);
+        let alone = format!("scripted: start peers=10.0.2.7:9000 clients={client} slots=1:0\n");
+        assert_eq!(given(&one), alone);
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// The answer of `status` holds the fact `peers` behind its other
+    /// facts: the rows the library's rows' call gives, a comma apart, each
+    /// row its members in the header's order, a colon apart, the two
+    /// members of 16 bytes as 32 hexadecimal digits. The service runs over
+    /// the stand-in, whose rows' call answers as its script says, and each
+    /// run asks one `status`. Under a count of two the answer holds the
+    /// stand-in's two rows, written here by hand from the members that
+    /// `c_client/scripted.c` names: the first row's numbers are 11 to 20 in
+    /// the header's order, and the second's are the largest of 64 bits, the
+    /// first past 32 bits and then the eight largest of 32 bits, downwards.
+    /// That run first asks a `miss`, which fails over the stand-in and
+    /// leaves its fact, so the answer shows the rows behind a fact of a
+    /// step. Under a count of one the answer holds the first row alone, and
+    /// with no script, a count of zero, the fact is empty. A call that is
+    /// refused, the count's or the rows', and a count above the two peers a
+    /// line names, at either call, each read `failed code=check:peers`.
+    ///
+    /// The case rejects an answer that exchanges two members or two rows,
+    /// cuts a member to 32 bits, prints a byte without its leading zero or
+    /// a byte above 127 as more than two digits, prints two rows whatever
+    /// the count, puts the fact ahead of a step's fact, and reads rows that
+    /// a refused call or a count above its array left unwritten.
+    #[test]
+    fn status_answers_the_peers_rows_member_for_member_and_its_code_where_their_read_fails() {
+        let scene = Scene::made();
+        let service = scripted(&scene.own);
+        let words = scene.words(&scene.key);
+        let answered = |script: Option<&str>, lines: &[&str]| {
+            let script = script.map(|answers| ("KESTRIKE_SCRIPT_PEERS", answers));
+            let (mut replies, err) = asked(&scene, &words, &service, script.as_slice(), lines);
+            assert_eq!(err, "", "the error stream under {script:?}");
+            replies.pop().expect("the reply of the last line")
+        };
+        let first = "11:12:13:14:15:16:17:18:19:20:000102030405060708090a0b0c0d0e0f:00102030405060708090a0b0c0d0e0f0";
+        let second = "18446744073709551615:4294967296:4294967295:4294967294:4294967293:4294967292:4294967291:4294967290:4294967289:4294967288:fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0:808182838485868788898a8b8c8d8e8f";
+        let behind = answered(Some("2"), &["miss --seed 1 --limit-ms 1000", "status"]);
+        assert_eq!(behind, format!("ok miss=255.1:Gone peers={first},{second}"));
+        assert_eq!(
+            answered(Some("1"), &["status"]),
+            format!("ok peers={first}")
+        );
+        assert_eq!(answered(None, &["status"]), "ok peers=");
+        for script in ["refused", "2,refused", "3", "3,2", "2,3"] {
+            let failed = answered(Some(script), &["status"]);
+            assert_eq!(failed, "failed code=check:peers", "under {script}");
+        }
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 

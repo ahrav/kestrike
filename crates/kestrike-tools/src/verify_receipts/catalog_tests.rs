@@ -5435,7 +5435,9 @@ fn copied(from: &Path, to: &Path) {
 /// tree's `commands_tests` is `cell_unit`'s alone. A `unit_test!` in a file outside the
 /// trees, which a tree can mount by a path, and a keeper that hands its tests elsewhere
 /// than the tree's list says, each leave no test of `storage` with a proved target. So does
-/// a file beside the trees of `cell_unit` that names one of that target's root macros, and
+/// a file beside the trees of `cell_unit` that names one of that target's root macros: the
+/// check's reader of a root macro's name in a file of the tree speaks first for that plant,
+/// inside the forms of `storage`, ahead of the rule on the roots laid later. And
 /// a tree of `cell_unit` whose `mod` line stands under an attribute the check does not
 /// read leaves no test of that tree with one.
 #[test]
@@ -5523,8 +5525,10 @@ fn a_test_of_a_storage_keeper_is_the_library_s_and_its_neighbour_storage_unit_s(
     let journal = fs::read_to_string(&beside_trees).unwrap();
     fs::write(&beside_trees, format!("{journal}\ncell_unit_test! {{}}\n")).unwrap();
     let named = "crates/kestrike/src/storage/device/spdk/hardware_tests/io2_journal/mod.rs \
-                 names cell_unit_test!, a root macro of cell_unit, and its module's tests \
-                 build in the library's target";
+                 holds a name that ends in _unit_test, as each root macro's does, other than \
+                 through $crate, or names unit_test! other than to define or call it: a test \
+                 handed on by such a name can go to another target than the one of the \
+                 unit_test! in scope";
     let expected = [
         unproved(kept, "kestrike", named),
         unproved(moved, "storage_unit", named),
@@ -5545,4 +5549,64 @@ fn a_test_of_a_storage_keeper_is_the_library_s_and_its_neighbour_storage_unit_s(
         unproved(moved, "storage_unit", handed),
     ];
     assert_eq!(judged(&[kept], "storage_unit", &[moved]), expected);
+}
+
+/// A keeper of a tree below a wrapped declaration: `storage/mod.rs` wraps the declaration of
+/// a module that mounts the keeper `publication_tests.rs` a second time, and a unit target
+/// that keeps the keeper's tests drops the wrap with the module. The selector's check
+/// reports it beside the forms of the tree's own `unit_test!` definitions, which stay as
+/// they were, so an admission that read those forms alone would admit both tests.
+#[test]
+fn a_test_of_a_tree_whose_keeper_stands_below_a_wrapped_declaration_is_unproved() {
+    let top = Scratch::new("catalog-wrapped-keeper");
+    let source = top.0.join("crates/kestrike/src");
+    let storage = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike/src/storage");
+    copied(&storage, &source.join("storage"));
+    let manifest = "[package]\nname = \"kestrike\"\n\n[[test]]\nname = \"storage_unit\"\n\
+                    path = \"src/storage_unit.rs\"\n";
+    fs::write(top.0.join("crates/kestrike/Cargo.toml"), manifest).unwrap();
+    for root in ["lib.rs", "storage_unit.rs"] {
+        fs::write(source.join(root), SPLIT_ROOT).unwrap();
+    }
+    // The crate's root as the check holds it: the one definition of the wrap's macro, and the
+    // `unit_test!` of the modules below.
+    let wrap = "#[cfg(test)]\nmacro_rules! test_module {\n    ($visibility:vis mod $name:ident;) => {\n        \
+                unit_test! { #[cfg(any())] fn dropped() {} $visibility mod $name; }\n    };\n}\n";
+    let definition = "#[cfg(test)]\nmacro_rules! unit_test {\n    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };\n}\n";
+    fs::write(
+        source.join("mod.rs"),
+        format!("{wrap}{definition}\npub mod storage;\n"),
+    )
+    .unwrap();
+    for file in ["publication_tests.rs", "hit_tests.rs"] {
+        let path = source.join("storage").join(file);
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(
+            path,
+            format!("{text}\n#[test]\nfn planted_by_the_case() {{}}\n"),
+        )
+        .unwrap();
+    }
+    let kept = "storage::publication_tests::planted_by_the_case";
+    let moved = "storage::hit_tests::planted_by_the_case";
+    let judged = || {
+        let inventory = split_inventory(&[kept], ("storage_unit", &[moved]), &[]);
+        let records = [cites("a", &[kept, moved], &[])];
+        of_record(&judging_at(&top, &inventory, &records).unwrap(), "a")
+    };
+    assert_eq!(judged(), []);
+    let again = "#[path = \"publication_tests.rs\"]\nmod twin;\n";
+    fs::write(source.join("storage/again.rs"), again).unwrap();
+    let tree = source.join("storage/mod.rs");
+    let lines = fs::read_to_string(&tree).unwrap();
+    let wrapped = format!("{lines}\n#[cfg(test)]\ntest_module! {{ mod again; }}\n");
+    fs::write(&tree, wrapped).unwrap();
+    let below = "crates/kestrike/src/storage/mod.rs declares the keeper again inside a call that \
+                 hands it to the unit_test! in scope there, so a unit target that keeps tests \
+                 of the keeper drops the module";
+    let expected = [
+        unproved(kept, "kestrike", below),
+        unproved(moved, "storage_unit", below),
+    ];
+    assert_eq!(judged(), expected);
 }

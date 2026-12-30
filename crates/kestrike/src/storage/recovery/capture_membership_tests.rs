@@ -131,7 +131,7 @@ impl Pass {
             .take()
             .expect("premise: the slot holds a member");
         let asked = self.capture.needs_save(step, slot);
-        self.capture.removed(step, member.clone());
+        self.capture.removed(step, member.clone(), None);
         (member, asked)
     }
 
