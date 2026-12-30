@@ -204,9 +204,12 @@ fn a_joined_get_that_waits_for_a_read_seat_reads_the_version_it_joined() {
 }
 
 /// An INVALIDATE removes the key's object while the GET waits for the seat, and client 0 opens a new upload of
-/// the key, whose fill a missed lookup could join. The GET ends `Missing` when the seat comes and parks behind
-/// no later fill. An owner that read the waiting GET by its key as it reads a GET that never parked would park
-/// it a second time, behind another producer than the one it joined.
+/// the key, whose fill a missed lookup could join. The GET ends when the seat comes, under the owner's status
+/// `Missing`, and parks behind no later fill. The client's outcome reads `Missing` under the owner's `Missing`
+/// and under its `Expired` alike, so the case reads the status off the owner's count of the ERROR frames it
+/// sent: one of `Missing` and none of `Expired`. An owner that read the waiting GET by its key as it reads a GET
+/// that never parked would park it a second time, behind another producer than the one it joined, and one that
+/// ended every waiting GET whose lookup found no object as `Expired` would send that status.
 #[test]
 fn a_joined_get_whose_version_is_removed_while_it_waits_for_a_read_seat_ends_missing_and_parks_no_more()
  {
@@ -215,11 +218,22 @@ fn a_joined_get_whose_version_is_removed_while_it_waits_for_a_read_seat_ends_mis
         let mut budget = crate::storage::WorkBudget::new(1 << 12);
         scene.owner.invalidate(&key(NAME), 4, &mut budget).unwrap();
         let (later, _) = open_upload(&mut scene);
+        let sent = |scene: &Scene<'_, '_>| {
+            let report = scene.owner.serve_report();
+            [Status::Missing, Status::Expired].map(|status| report.errors_of(status))
+        };
+        let before = sent(&scene);
         let (outcome, bytes) = seated(&mut scene, &waiting);
         assert_eq!(
             (outcome, bytes.len(), parked(&scene)),
             (Some(Outcome::Missing), 0, 0),
             "the GET whose version an INVALIDATE removed ends Missing and follows no later upload"
+        );
+        let after = sent(&scene);
+        assert_eq!(
+            [after[0] - before[0], after[1] - before[1]],
+            [1, 0],
+            "the owner ended the GET with its status Missing, and sent no Expired"
         );
         assert_eq!(
             scene.clients[0].put_outcome(later),
