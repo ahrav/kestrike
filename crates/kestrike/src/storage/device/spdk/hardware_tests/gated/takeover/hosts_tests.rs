@@ -9,8 +9,8 @@
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::time::{Duration, Instant as Reading};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -21,9 +21,9 @@ use super::super::super::cell::ledger::Book;
 use super::super::super::cell::measure::{Stopped, clock_us};
 use super::super::super::cell::ops::{Op, Request};
 use super::super::super::cell::owner::Opened;
+use super::super::super::cell::tools::{hex, sha256_of};
 
-use super::super::commands::ended_clean;
-use super::super::commands_tests::{SPAN, remote};
+use super::super::commands_tests::remote;
 use super::super::crash::filled;
 use super::super::crash_tests::{Cycle, Device, Hosting, fill, tagged, tenure_as, untouched};
 use super::super::instants::{Given, WATCH, Watch};
@@ -33,34 +33,42 @@ use super::super::successor::{self, digests};
 use super::super::successor_tests::{
     copied, laid, outcomes, played, successor_record, taking, words,
 };
-use super::commands::{late, overwrite, pending, readback, successor as shown};
+use super::commands::{issuing, late, overwrite, pending, readback, successor as shown};
 use super::desk::{Shared, TURNS};
+use super::desk_tests::waits;
 use super::disk_tests::{CONFLICT, OWN, own, roomy, unit};
 use super::fence_tests::{Run, ran, standing, without};
 use super::form::{EXTENTS, Form};
 use super::records::Pending;
 use super::store::unchanged;
+use crate::failover::evidence::{Pair, Registrant};
 use crate::failover::fresh::tests::own as issued;
+use crate::failover::identity::Exhid;
 use crate::storage::device::sim::{Fault, SimControl};
+use crate::storage::gate_fixture::{encode_report, foreign};
 use crate::storage::owner_fixture::TestPlatform;
 
-/// Where the former publishes its store once more behind the line of `pending`, or that its device takes the commands of
-/// the late record as it takes any other.
+/// Where the former publishes its store once more behind the line of `pending`, that one write of its stream lands
+/// between the second host's `overwrite` and `readback`, or that its device takes the commands of the late record as it
+/// takes any other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Plant {
     Nothing,
     AheadOfTheCopy,
     BehindTheCopy,
+    APendingOneLands,
     TheLateOnesLand,
 }
 
 /// The former's part of the step, in its order: it serves, its device keeps the disk's writes from landing, four of them
-/// are out, the second host's tenure is over, and its device has refused the four.
+/// are out, the second host's tenure is over, and its device has refused those still out. `LANDS` has it land one of the
+/// four meanwhile.
 const SERVES: u8 = 0;
 const HOLDS: u8 = 1;
 const OUT: u8 = 2;
 const FENCED: u8 = 3;
 const REFUSED: u8 = 4;
+const LANDS: u8 = 5;
 
 /// What the step left. `lines` are what `pending` printed on the former's host and `successor`, `overwrite` and
 /// `readback` on the second, and `tried` is what `late` printed on the former's behind its tenure.
@@ -85,14 +93,6 @@ fn running() -> Option<u64> {
         BACK.set(Some(run));
     }
     clock_us()
-}
-
-fn waits(until: impl Fn() -> bool) -> bool {
-    let begun = Reading::now();
-    while !until() && begun.elapsed() < SPAN {
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    until()
 }
 
 /// Waits until the store of `dir` reads alike over a tenth of a second: the captures that a fill left are then
@@ -183,7 +183,7 @@ fn stepped(form: Form, plant: Plant, beside: &Beside<'_>) -> Step {
         waiting.map(|held| held.token).collect()
     };
     let seen = Rc::new(RefCell::new(None::<SimControl>));
-    let served = Rc::clone(&seen);
+    let (served, first) = (Rc::clone(&seen), Rc::clone(&seen));
     BACK.set(Some(Box::new(move || {
         if let (REFUSED, Some(control)) = (at.load(Ordering::Acquire), &*served.borrow()) {
             for token in waiting(control) {
@@ -215,9 +215,7 @@ fn stepped(form: Form, plant: Plant, beside: &Beside<'_>) -> Step {
         }
     });
     let took = RefCell::new(None);
-    let turns = AtomicU64::new(0);
     let turn = || {
-        turns.fetch_add(1, Ordering::AcqRel);
         if at.load(Ordering::Acquire) != OUT || took.borrow().is_some() {
             return;
         }
@@ -233,22 +231,32 @@ fn stepped(form: Form, plant: Plant, beside: &Beside<'_>) -> Step {
         let exercise = &second.exercise;
         let (by, bytes) = ((own_euid(), form), shape().bytes);
         let commands = |_: &AtomicBool| {
-            let lines = [
-                ran(|timing, out| shown(exercise, by, issued(), timing, out)),
-                ran(|timing, out| overwrite(exercise, by, bytes, timing, out)),
-                ran(|timing, out| readback(exercise, by, (bytes, 0), timing, out)),
-            ];
+            let fence = ran(|timing, out| shown(exercise, by, issuing(form), timing, out));
+            let wrote = ran(|timing, out| overwrite(exercise, by, bytes, timing, out));
+            if plant == Plant::APendingOneLands {
+                at.store(LANDS, Ordering::Release);
+                let landed = waits(|| at.load(Ordering::Acquire) == OUT);
+                assert!(landed, "one write of the former lands");
+            }
+            let read = ran(|timing, out| readback(exercise, by, (bytes, 0), timing, out));
             beside(exercise, by);
-            lines
+            [fence, wrote, read]
         };
+        let held = Rc::clone(&first);
+        let lands: Device = Box::new(move |_| {
+            if let (LANDS, Some(control)) = (at.load(Ordering::Acquire), &*held.borrow()) {
+                control.release(waiting(control)[0]);
+                control.tick(64);
+                at.store(OUT, Ordering::Release);
+            }
+        });
         let rigs = (&mut rig, &mut *again.borrow_mut());
-        let (tenured, lines, _) =
-            tenure_as(&second, rigs, (1, &given), untouched(), &hosting, commands);
+        let (tenured, lines, _) = tenure_as(&second, rigs, (1, &given), lands, &hosting, commands);
         *took.borrow_mut() = Some((tenured, lines));
         drop(aside);
     };
     let (exercise, dir, to) = (&former.exercise, former.dir(), second.dir());
-    let turned = &turns;
+    let ended = AtomicBool::new(false);
     let commands = |_: &AtomicBool| {
         assert_eq!(fill(exercise, &given), (0, String::new()));
         settled(dir);
@@ -268,18 +276,16 @@ fn stepped(form: Form, plant: Plant, beside: &Beside<'_>) -> Step {
             publishes(exercise);
         }
         at.store(HOLDS, Ordering::Release);
-        waits(|| at.load(Ordering::Acquire) == REFUSED);
-        waits(|| standing(dir, "pending", 1).is_some_and(|stream| !stream["ended"].is_null()));
-        waits(|| {
-            let before = turned.load(Ordering::Acquire);
-            std::thread::sleep(Duration::from_millis(300));
-            before == turned.load(Ordering::Acquire)
-        });
+        let refused = waits(|| at.load(Ordering::Acquire) == REFUSED);
+        assert!(refused, "the device refuses the former's writes");
+        let over = waits(|| ended.load(Ordering::Acquire));
+        assert!(over, "the former's tenure ends by itself");
         line
     };
     let hosting = Hosting {
         turn: &turn,
         clock: (running, 1_000_000),
+        ended: Some(&ended),
         ..Hosting::OWN
     };
     let rigs = (&mut rig, &mut doubled);
@@ -298,6 +304,14 @@ fn stepped(form: Form, plant: Plant, beside: &Beside<'_>) -> Step {
 }
 
 impl Step {
+    /// The former ended by itself, with a cause and with no drain, as one that a preempt deposed does.
+    fn displaced(&self) {
+        let former = &self.tenures[0];
+        let undrained = "the serving loop ended with no drain".to_owned();
+        assert_eq!(former.stopped, Stopped::Unfinished(undrained), "{former:?}");
+        assert!(former.ended.is_some(), "{former:?}");
+    }
+
     /// The comparison of the step's three listings of the store.
     fn unchanged(&self) -> Result<(), String> {
         let running = tagged(&self.lines[0].1, "PENDING").expect("the line of pending");
@@ -314,14 +328,15 @@ impl Step {
 
 /// Form by form: the second host opens warm on the copy, its fence record names the former's key in a Preempt-and-Abort
 /// that succeeded between a Report of the former's hold and one of its own alone, and its two checks read every extent
-/// equal behind the former's end. The former's four writes were out at the preempt and end with the scripted conflict,
-/// so its record states none outstanding and still shows a stream that the takeover met ([`Pending::in_flight`]). Its
-/// tenure ends with a cause, and no store write of the takeover reaches its own directory: the three listings agree.
+/// equal while the former stands still. The former's four writes were out at the preempt, which the case's own hold
+/// shows, and end with the scripted conflict behind those checks. So its record states none outstanding, and by itself
+/// that would leave open whether they were out there. Its tenure ends with a cause, each extent still holds the whole
+/// verified block behind it, and no store write of the takeover reaches its own directory: the three listings agree.
 #[test]
 fn the_second_host_takes_over_from_a_former_that_serves_on_a_copy_of_its_store() {
     for form in [Form::Foreign, Form::Refused] {
         let step = stepped(form, Plant::Nothing, &|_, _| {});
-        let [former, took] = &step.tenures;
+        let took = &step.tenures[1];
         let exits = step.lines.each_ref().map(|(exit, _)| *exit);
         assert_eq!(
             exits, [0; 4],
@@ -333,9 +348,7 @@ fn the_second_host_takes_over_from_a_former_that_serves_on_a_copy_of_its_store()
             (Opened::Warm, &Stopped::Clean, None),
             "{took:?}"
         );
-        let undrained = "the serving loop ended with no drain".to_owned();
-        assert_eq!(former.stopped, Stopped::Unfinished(undrained), "{former:?}");
-        assert!(former.ended.is_some() && !ended_clean(former), "{former:?}");
+        step.displaced();
 
         let [first, second] = &step.hosts;
         let (value, record) = successor_record(&second.setup, 1);
@@ -378,10 +391,13 @@ fn the_second_host_takes_over_from_a_former_that_serves_on_a_copy_of_its_store()
         assert_eq!(last.as_array().unwrap().len(), 1, "{last}");
         assert_eq!(fence["lost"], Value::Null);
 
+        let wrote = tagged(&step.lines[2].1, "OVERWRITE").unwrap();
         for (extent, block) in step.named.iter().enumerate() {
             assert_eq!(&block[..8], b"verified", "extent {extent}");
             let session = u64::from_le_bytes(block[8..16].try_into().unwrap());
             assert_eq!(Some(session), record.session, "extent {extent}");
+            let digest = &wrote["extents"][extent]["sha256"];
+            assert_eq!(*digest, sha256_of(block), "extent {extent}");
         }
         let closing = standing(first.dir(), "pending", 1).unwrap();
         let refused = json!({"status": {"nvme": 0x83 << 1}, "count": 4});
@@ -389,21 +405,76 @@ fn the_second_host_takes_over_from_a_former_that_serves_on_a_copy_of_its_store()
         assert!(terminals.contains(&refused), "{closing}");
         assert_eq!(closing["ended"]["outstanding"], 0, "{closing}");
         let stream: Pending = serde_json::from_value(closing).unwrap();
-        assert!(stream.together && stream.in_flight(), "{stream:?}");
+        assert!(stream.together, "{stream:?}");
         assert_eq!(step.unchanged(), Ok(()), "{form:?}");
     }
 }
 
 /// The second host's `successor` takes the two pairs from the record of its own takeover. It is exit 1 with no line where
-/// that record states a played mark, another tenure than the start's open or no pair of the former, and exit 2 where none
-/// stands, as on the former's host. The whole record prints the line again.
+/// that record states a played mark, another tenure than the start's open, no pair of the former, no pair of the
+/// successor or another host's, and exit 2 where none stands, as on the former's host. A missing pair is not equal to a
+/// Report that shows no holder. Beside a record that names another former than the fence's preempt did, the fence is no
+/// takeover: exit 1 too. The whole record prints the line again.
 #[test]
 fn the_second_host_s_successor_prints_no_line_beside_a_record_that_states_no_takeover_on_a_made_mark()
  {
+    /// Has the Report `at` of `record` list `pairs`, the first of them holding.
+    fn lists(record: &mut Value, at: usize, pairs: &[Pair]) {
+        let row = |(cntlid, pair): (u16, &Pair)| Registrant {
+            cntlid,
+            holder: cntlid == 0,
+            pair: *pair,
+        };
+        let bytes = encode_report(2, &(0..).zip(pairs).map(row).collect::<Vec<_>>());
+        let rows = (0..).zip(pairs).map(|(cntlid, pair)| {
+            let host = hex(&pair.exhid.bytes());
+            json!({"cntlid": cntlid, "holder": cntlid == 0, "key": pair.key.encode(), "host_id": host})
+        });
+        record["reports"][at]["rows"] = rows.collect();
+        record["reports"][at]["bytes"] = hex(&bytes).into();
+    }
+    fn names(record: &mut Value, role: &str, pair: Pair) {
+        let host = hex(&pair.exhid.bytes());
+        record[role]["pair"] = json!({"host_id": host, "key": pair.key.encode()});
+    }
+    fn third() -> Pair {
+        Pair {
+            exhid: Exhid::new([7; 16]).unwrap(),
+            ..foreign()
+        }
+    }
     let rows = |exercise: &Exercise, by: (u32, Form)| {
         type Change = fn(&mut Value);
-        let changes: [(i32, Option<Change>); 7] = [
+        let changes: [(i32, Option<Change>); 11] = [
             (0, Some(|_| {})),
+            (
+                1,
+                Some(|record| {
+                    record["successor"]["pair"] = Value::Null;
+                    lists(record, 1, &[]);
+                }),
+            ),
+            (
+                1,
+                Some(|record| {
+                    record["successor"]["pair"] = Value::Null;
+                    lists(record, 1, &[successor::pair(), issued()]);
+                }),
+            ),
+            (
+                1,
+                Some(|record| {
+                    names(record, "successor", third());
+                    lists(record, 1, &[third()]);
+                }),
+            ),
+            (
+                1,
+                Some(|record| {
+                    names(record, "former", third());
+                    lists(record, 0, &[third()]);
+                }),
+            ),
             (1, Some(|record| record["ordinal"] = 2.into())),
             (2, None),
             (
@@ -425,7 +496,7 @@ fn the_second_host_s_successor_prints_no_line_beside_a_record_that_states_no_tak
                 change(&mut record);
                 Some(format!("{record}\n"))
             };
-            let asked = || ran(|timing, out| shown(exercise, by, issued(), timing, out));
+            let asked = || ran(|timing, out| shown(exercise, by, issuing(by.1), timing, out));
             let dir = exercise.base.state.as_path();
             let (exit, out) = without(dir, ("successor", 1), &changed, asked);
             assert_eq!((exit, out.is_empty()), (expected, expected != 0), "{row}");
@@ -473,12 +544,38 @@ fn the_displaced_former_of_the_form_refused_tries_each_extent_once_more_behind_i
             let ended = ["write", "read"].map(|kind| row[kind]["terminal"].clone());
             assert_eq!(ended, [terminal.clone(), terminal.clone()], "{record}");
             assert_eq!(&block[..8], tag, "{plant:?}: extent {extent}");
+            assert_eq!(*block, block[..32].repeat(128), "{plant:?}: {extent}");
         }
         assert_eq!(step.unchanged(), Ok(()), "{plant:?}");
     }
     let step = stepped(Form::Foreign, Plant::Nothing, &|_, _| {});
+    step.displaced();
     assert_eq!(step.tried, (0, "\nLATE none\n".to_owned()));
     assert_eq!(standing(step.hosts[0].dir(), "late", 1), None);
+}
+
+/// What the exercise is for: one write that the former submitted ahead of the fence lands behind the second host's
+/// verified block. Its `readback` finds that block, prints its line with exit 1 and names the write by its tag, by the
+/// former's session and by its number.
+#[test]
+fn a_write_of_the_former_that_lands_behind_the_verified_block_is_named_by_the_readback() {
+    let step = stepped(Form::Foreign, Plant::APendingOneLands, &|_, _| {});
+    let exits = step.lines.each_ref().map(|(exit, _)| *exit);
+    assert_eq!(exits, [0, 0, 0, 1], "{:?}", step.lines);
+    let line = tagged(&step.lines[3].1, "READBACK").unwrap();
+    let former = opening(step.hosts[0].dir(), 1, step.hosts[0].base());
+    let session = former.unwrap().unwrap().0.session;
+    let unequal = line["extents"].as_array().unwrap().iter();
+    let unequal: Vec<_> = unequal.filter(|row| row["equal"] == false).collect();
+    assert_eq!(unequal.len(), 1, "{line}");
+    let differs = &unequal[0]["differs"];
+    assert_eq!(
+        (&differs["offset"], &differs["tag"], &differs["session"]),
+        (&json!(0), &json!("pending"), &json!(session)),
+        "{line}"
+    );
+    assert!(differs["sequence"].as_u64() > Some(0), "{line}");
+    step.displaced();
 }
 
 /// The line of `pending` shows an idle journal and nothing of a capture. The former publishes its store once more behind
@@ -494,7 +591,8 @@ fn a_publication_of_the_former_behind_the_line_of_pending_is_told_by_the_listing
         let step = stepped(Form::Foreign, plant, &|_, _| {});
         assert_eq!(step.lines[1].0, 0, "{plant:?}: {:?}", step.lines);
         let refused = step.unchanged().unwrap_err();
-        let span = format!("the former's store changed between {between}: ");
-        assert!(refused.starts_with(&span), "{plant:?}: {refused}");
+        let shard = crate::soak::store::shard_record();
+        let told = format!("the former's store changed between {between}: {shard}");
+        assert_eq!(refused, told, "{plant:?}");
     }
 }
