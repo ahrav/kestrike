@@ -3305,10 +3305,10 @@ mod plan_word {
   --kind is the kind that the mappings of the owner's host record of its device; without it the plan is of kind ebs; with nvme or hdd it is the plan of an owner's start on that kind, which takes neither rate, so a rate beside it is refused by both keys, as at a start
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values and the kind where it is given
   every other key of an owner's configuration is held at the values of an owner of one client, with a registrant_max of 8 and a report_deadline_us of 100000, either of which can move the arena's pages, and a plan of kind ebs is of a volume with no mapped device: exit 0 judges these values for the planned kind alone
-  for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, and kept_places, the object slots of an ebs owner that such a place backs; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them; with kind hdd a seventh line, queue, follows, with open_writes, the most writes that the owner holds open at its device, and open_writes_at_64_entries, that count on a host whose EBS controller gives a queue pair 64 entries, where a large read leaves in parts and each write as one command
+  for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, kept_places, the object slots of an ebs or nvme owner that such a place backs, and tails_lack_bytes, the bytes by which engine_bytes falls short of the tables of shared tail pages, 0 where no figure is known, and - where the plan has the tables or its kind asks for none: a volume with an object on such a page refuses a start whose plan lacks them; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them; with kind hdd a seventh line, queue, follows, with open_writes, the most writes that the owner holds open at its device, and open_writes_at_64_entries, that count on a host whose EBS controller gives a queue pair 64 entries, where a large read leaves in parts and each write as one command
   the owner's process takes more of its host's pool than the arena's pages: the native libraries take a share of their own, which is read at a start and is no figure of the plan; step 9 of docs/runbooks/failover/RB-activation.md names the line in which a start prints how far the free pages fell over the arena and that share together
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
-  --config stands alone and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind= and body_check_threads=, the checking threads that the plan asks; an owner whose driver keeps fewer commands runs lower bounds than these; for a device of kind hdd open_writes_at_64_entries= ends the line, the open writes of a start whose controller gives a queue pair 64 entries
+  --config stands alone and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind=, body_check_threads=, the checking threads that the plan asks, and tails_lack_bytes=, as on the line engine; an owner whose driver keeps fewer commands runs lower bounds than these; for a device of kind hdd open_writes_at_64_entries= ends the line, the open writes of a start whose controller gives a queue pair 64 entries
   exit 0: the plan's figures are printed
   exit 1: the plan refuses the values
   exit 2: an argument, or an answer that cannot be written";
@@ -3374,7 +3374,7 @@ mod plan_word {
         let one_extent = format!(
             "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=253888 engine_bytes=268435456\n\
              layout units=4228 slots=4 slot_units=30 entries=1156 delta_blocks=4099\n\
-             engine charge_bytes={} budget_bytes=268435456 kept_places=1156\n\
+             engine charge_bytes={} budget_bytes=268435456 kept_places=1156 tails_lack_bytes=-\n\
              budgets start_bytes=1073741824 headroom_bytes=1073741824 sum_bytes=2415919104\n\
              rest objects=1024 placed_bytes=253952\n\
              journal ebs_blocks_a_second={} nvme_blocks_a_second={} hdd_blocks_a_second={}\n\
@@ -3491,6 +3491,44 @@ mod plan_word {
 
     /// On a 2 GiB volume with 1,024-byte objects, 1,835,008 keys exceed the default 256 MiB engine budget but fit
     /// within 512 MiB.
+    fn engine_of(kind: &str, sizing: [&str; 3], engine: &str) -> (u64, String) {
+        let words = [
+            "--kind",
+            kind,
+            "--engine-bytes",
+            engine,
+            "--volume-bytes",
+            sizing[0],
+            "--keys-max",
+            sizing[1],
+            "--object-bytes",
+            sizing[2],
+        ];
+        let (ended, printed, said) = run(&words.map(OsStr::new));
+        assert_eq!((ended, said.as_str()), (Some(0), ""), "{printed}");
+        let line = printed.lines().nth(2).expect("the engine line");
+        let (charge, rest) = line.split_once(" budget_bytes=").expect("the budget");
+        let charge = charge.strip_prefix("engine charge_bytes=");
+        let (_, lack) = rest.split_once(" tails_lack_bytes=").expect("the lack");
+        (charge.unwrap().parse().unwrap(), lack.to_owned())
+    }
+
+    #[test]
+    fn plan_prints_the_bytes_that_the_engine_budget_lacks_for_the_tables_of_shared_pages() {
+        let sizing = ["17179869184", "1000000", "4096"];
+        for kind in ["nvme", "hdd"] {
+            let (charge, lack) = engine_of(kind, sizing, "1073741824");
+            assert_eq!(lack, "-", "{kind} at an ample budget");
+            let at = |engine: u64| engine_of(kind, sizing, &engine.to_string());
+            assert_eq!(at(charge), (charge, "-".to_owned()), "{kind} at the charge");
+            let (without, lack) = at(charge - 4_097);
+            assert_eq!(lack, "4097", "{kind} below it");
+            assert!(without <= charge - 4_097, "{kind}: {without} of {charge}");
+        }
+        let (_, lack) = engine_of("ebs", sizing, "1073741824");
+        assert_eq!(lack, "-", "an owner on ebs asks for no tables");
+    }
+
     #[test]
     fn plan_judges_the_engine_charge_against_the_engine_bytes_it_is_given() {
         let sizing = ["2147483648", "1835008", "1024"];
@@ -3514,7 +3552,7 @@ mod plan_word {
         assert!(lines[1].ends_with(" delta_blocks=16387"), "{}", lines[1]);
         let engine = lines[2].split_once(" budget_bytes=");
         let (charge, budget) = engine.expect("the engine line's budget");
-        assert_eq!(budget, "536870912 kept_places=1260770");
+        assert_eq!(budget, "536870912 kept_places=1260770 tails_lack_bytes=-");
         let charge = charge.strip_prefix("engine charge_bytes=");
         let charge: u64 = charge.expect("the engine line's charge").parse().unwrap();
         assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
@@ -3612,7 +3650,7 @@ mod plan_word {
             ebs,
             (
                 [Some(1), Some(16), Some(8)],
-                "ebs body_check_threads=0\n".to_owned()
+                "ebs body_check_threads=0 tails_lack_bytes=-\n".to_owned()
             )
         );
         let nvme = line(DeviceKind::Nvme, "");
@@ -3620,19 +3658,24 @@ mod plan_word {
             nvme,
             (
                 [Some(2), Some(192), Some(168)],
-                "nvme body_check_threads=3\n".to_owned()
+                "nvme body_check_threads=3 tails_lack_bytes=-\n".to_owned()
             )
         );
         let (hdd, rest) = line(DeviceKind::Hdd, "");
         assert_eq!(hdd, [Some(1), Some(48), Some(8)]);
         assert_eq!(
             rest,
-            "hdd body_check_threads=0 open_writes_at_64_entries=16\n"
+            "hdd body_check_threads=0 tails_lack_bytes=- open_writes_at_64_entries=16\n"
         );
+        let sizing = ["1073741824", "1024", "253888"];
+        let (charge, _) = engine_of("nvme", sizing, "268435456");
+        let short = format!("engine_bytes={}\n", charge - 4_097);
+        let (_, rest) = line(DeviceKind::Nvme, &short);
+        assert_eq!(rest, "nvme body_check_threads=3 tails_lack_bytes=4097\n");
         let rates = "volume_iops=256000\nvolume_bytes_per_sec=4194304000\n";
         let (rated, rest) = line(DeviceKind::Ebs, rates);
         assert_eq!((rated[1], rated[2]), (Some(192), Some(128)));
-        assert_eq!(rest, "ebs body_check_threads=1\n");
+        assert_eq!(rest, "ebs body_check_threads=1 tails_lack_bytes=-\n");
         let (ended, printed, said) = asked(DeviceKind::Hdd, rates);
         assert_eq!(
             (ended, said.as_str()),
