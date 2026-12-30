@@ -1240,9 +1240,19 @@ queue under [Landing](../DECISIONS.md#landing). Keep the batch order,
 base commit, pull request heads, merged tree and gate profile with the result.
 Check them again before publishing to `main`.
 
+For each merge in the batch, check out that merge and run
+`bash scripts/tool.sh verify-receipts admit --base HEAD^1`,
+`bash scripts/ci-scan-weakened-tests.sh --base HEAD^1` and
+`bash scripts/tool.sh measurement-frame check --base HEAD^1`.
+The first parent isolates each pull request and its acknowledgements.
+A failure holds the batch. At the last merge run
+`bash scripts/tool.sh no-python --commit HEAD --since "$base"` with
+`base` set to the reserved batch base. It walks the first-parent chain.
+Run the full suite and the remaining commands there once.
+
 | Job | Judgment | Cover |
 | --- | --- | --- |
-| `workspace` | the atomic-site census check and the census library's cases | At each landing run `bash scripts/tool.sh classify-atomics check`. Count `classify_atomics::` once in the `kestrike-tools` library suite. A split suite must cover those cases with the same settings. |
+| `workspace` | the atomic-site census check | At each landing run `bash scripts/tool.sh classify-atomics check`. The suite runs `classify_atomics::` in the `kestrike-tools` library. A split suite must include `cargo test --locked -p kestrike-tools --lib` or shards that together cover that target. Do not repeat the census cases in a second command. |
 | `rust-gate` | the Verus trust inventory | every landing: `bash scripts/tool.sh judge-verus reconcile` |
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
 | `workspace` | format, check and clippy, the peak bound, the protocol contract case, the lab step's lints and lab cases, the lane case of the lab guard, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
