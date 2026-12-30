@@ -54,8 +54,7 @@ struct Part {
     header: Header,
     /// Whether the body gives the checksum that its header states.
     sound: bool,
-    /// The owner's turn and the receive call that took it. The owner judges the bodies of one call together, and one that it
-    /// sets aside with the bodies of a later call of the same turn.
+    /// The owner's turn and the receive call that took it.
     taken: (u64, u64),
 }
 
@@ -98,13 +97,6 @@ impl<'a> Datagrams<'a> for Tapped<'a> {
             for frame in bytes.chunks(if packed { HEADER_LEN } else { bytes.len() }) {
                 let frame = parse(Crc32c::detect(), frame, false).expect("a canonical frame");
                 (self.seen.borrow_mut()).push((frame.header(), frame.body_crc()));
-                if frame.header().kind == Kind::PutData {
-                    self.parts.borrow_mut().push(Part {
-                        header: frame.header(),
-                        sound: frame.check_body(Crc32c::detect()).is_ok(),
-                        taken: self.taken,
-                    });
-                }
             }
         }
         for lease in &mut into[..count] {
@@ -119,6 +111,17 @@ impl<'a> Datagrams<'a> for Tapped<'a> {
             if lost && times > 0 {
                 self.loses.set((key, index, times - 1));
                 *lease = None;
+            }
+        }
+        for lease in into[..count].iter().flatten() {
+            if lease.bytes()[KIND_AT] == Kind::PutData as u8 {
+                let frame =
+                    parse(Crc32c::detect(), lease.bytes(), false).expect("a canonical frame");
+                self.parts.borrow_mut().push(Part {
+                    header: frame.header(),
+                    sound: frame.check_body(Crc32c::detect()).is_ok(),
+                    taken: self.taken,
+                });
             }
         }
         Ok(count)
@@ -1277,10 +1280,11 @@ fn a_body_whose_laid_lines_were_pushed_out_to_memory_is_stored_as_the_load_has_i
 /// stood still over the fills' instant changes no byte, and the case draws again.
 ///
 /// Each draw reads all four keys back and fails if the owner stored a changed body. The rings lose no datagram, so the
-/// changed one reaches the owner in each draw. An owner that stood still can take a sound copy of the fragment in the
-/// same receive call or, where it set the fragment aside, in a later call of the same turn. The copy then takes the place
-/// of the changed fragment, whose body the owner declines unread. Each draw holds the owner's refusals to that, and the
-/// case draws again only where the owner left the changed body unread.
+/// changed one of a draw reaches the owner. Where the owner stood still, a sound copy of the fragment can come in the same
+/// receive call or in a later call of the same turn. The copy then takes the place of the changed fragment, whose body
+/// the owner declines unread. A fragment that the owner took ahead of its grant can keep its place instead, and the owner
+/// declines the copy. Each draw holds the owner's counts to that. Beside such a copy a refusal is no evidence of its own,
+/// so the case draws again until the changed fragment stood alone in its turn.
 #[test]
 fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_without_it() {
     const AT: u64 = 5_000_000;
@@ -1342,7 +1346,8 @@ fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_wi
                 let declines = declined(&scene) - before.1;
                 let refusals = refused(&scene) - before.0;
                 let parts = scene.parts.borrow();
-                let spoilt: Vec<_> = (parts.iter().filter(|part| !part.sound))
+                let arrived: Vec<_> = parts.iter().filter(|part| !part.sound).collect();
+                let spoilt: Vec<_> = (arrived.iter())
                     .map(|spoilt| {
                         let copies = parts.iter().filter(|part| {
                             part.sound
@@ -1353,32 +1358,39 @@ fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_wi
                         [beside.count(), copies.count()]
                     })
                     .collect();
-                drop(parts);
                 let counts = format!(
                     "{ahead:?} {class}: {refusals} refused, {declines} declined, {} changed, and beside each changed datagram that arrived the sound copies of its call and of its turn: {spoilt:?}",
                     changed.len()
                 );
-                assert_eq!(spoilt.len(), changed.len(), "a datagram is lost: {counts}");
+                assert!(
+                    (arrived.iter().map(|part| part.header.key))
+                        .eq(changed.iter().map(|(at, ..)| sends[*at].key)),
+                    "the changed datagram of the fill that states it is lost: {counts}"
+                );
+                drop(parts);
                 let judged = refusals == changed.len() as u64;
                 let unread = refusals == 0 && declines > 0;
                 assert!(
                     match spoilt[..] {
                         [[0, 0]] | [] => judged,
-                        [[0, _]] => judged || unread,
-                        _ => unread,
+                        [[beside, _]] => unread || judged && (beside == 0 || ahead.0 > 0),
+                        _ => false,
                     },
                     "{counts}"
                 );
+                let alone = spoilt == [[0, 0]];
                 let hits = scene.answered(&gets);
                 let hits: Vec<_> = hits.iter().map(|answer| answer.end_kind).collect();
                 assert_eq!(hits, [End::Hit; 4], "{class} {changes}");
                 drawn_so_far.push(counts);
-                (changed, refusals, said, stated.offered)
+                (changed, refusals, said, stated.offered, alone)
             };
             if changes {
-                let drawn = (0..20).map(|_| draw()).find(|drawn| drawn.1 > 0);
-                let Some((changed, refusals, said, offered)) = drawn else {
-                    panic!("no draw in which the owner read a changed body: {drawn_so_far:#?}");
+                let drawn = (0..20).map(|_| draw()).find(|drawn| drawn.4);
+                let Some((changed, refusals, said, offered, _)) = drawn else {
+                    panic!(
+                        "no draw whose changed fragment stood alone in its turn: {drawn_so_far:#?}"
+                    );
                 };
                 let middle = [LARGE.min(crate::net::FRAGMENT_LEN), SMALL][usize::from(class)] / 2;
                 let [(at, byte, copied)] = changed[..] else {
@@ -1391,7 +1403,7 @@ fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_wi
                     json!({"send": at, "byte": middle, "ended": stored, "owner_dropped": owner});
                 assert_eq!((said, offered), (record, 3), "{class}");
             } else {
-                let (changed, refusals, said, offered) = draw();
+                let (changed, refusals, said, offered, _) = draw();
                 assert_eq!((&changed[..], refusals), (&[][..], 0), "{class}");
                 assert_eq!((said, offered), (Value::Null, 4), "{class}");
             }
