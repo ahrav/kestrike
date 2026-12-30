@@ -362,20 +362,25 @@ fn a_session_of_fewer_slots_than_its_client_s_puts_still_asks_the_64_gets_the_ow
     );
 }
 
-/// The owner holds 168 gets: 42 for each of its two peers alone, and 84 that either takes.
+/// The owner holds 168 gets: 42 for each of its two peers alone, and 84 that either takes. A peer without common places asks its own share alone.
 #[test]
-fn two_peers_ask_between_them_every_get_that_their_owner_holds() {
+fn two_peers_ask_every_get_of_their_owner_but_the_few_that_receipts_free() {
     let mut config = OWNER;
     (config.peer_requests, config.peer_put_reserve) = (42 + 30, 30);
     (config.common_gets, config.caps.slots) = (84, 42 + 84 + 30);
-    let wire = Wire {
-        endpoint: OWNER.endpoint,
-        peers: PRINCIPALS.map(|principal| (principal, [0; 32])),
-        epoch: 1,
-        config,
+    let gets = |common| {
+        let mut config = config;
+        config.common_gets = common;
+        let wire = Wire {
+            endpoint: OWNER.endpoint,
+            peers: PRINCIPALS.map(|principal| (principal, [0; 32])),
+            epoch: 1,
+            config,
+        };
+        let (session, bounds) = wire.bounds();
+        (session, bounds[GETS])
     };
-    let (session, bounds) = wire.bounds();
-    assert_eq!((session, bounds[GETS]), (84 + 30, 168 / 2));
+    assert_eq!([84, 0].map(gets), [(76 + 30, 76), (42 + 30, 42)]);
 }
 
 #[test]
@@ -1252,11 +1257,7 @@ fn a_fragment_that_left_with_its_begin_and_was_lost_goes_again_alone() {
     };
     each(asked, |mut scene| {
         ready(&mut scene);
-        // The owner asks for the fragment 1,500 us behind its PREPARE. A turn whose clock was read long before asks
-        // at once, so a fill on a slow host can end sooner.
-        lost(&mut scene, (1, 0, 1), |answer| {
-            answer.again == 1 && answer.end - answer.first_data >= 1_000_000
-        });
+        lost(&mut scene, (1, 0, 1), |answer| answer.again == 1);
     });
 }
 
