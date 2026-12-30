@@ -1076,14 +1076,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 !differs || UNSEEN.with(std::cell::Cell::get).is_some(),
                 "the kept projection differs from a run on the turn's inputs: {asked:?}"
             );
-            (
-                capture.lets,
-                capture.due_ahead,
-                capture.takes_ns,
-                capture.slow,
-                capture.paced_lets,
-            ) = ran;
-            capture.asked = Some(asked);
             let (kepts, runs, differed) = AHEAD_TURNS.with(std::cell::Cell::get);
             let turns = (
                 kepts + u64::from(kept),
@@ -1113,6 +1105,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let record = self.read.as_ref().map(Read::value)?;
         let named = (record.checkpoint).filter(|named| named.session == session)?;
         Some((named, record.cut))
+    }
+
+    /// The views of the shard and volume records that these duties submitted, the outstanding one included.
+    pub const fn views(&self) -> u64 {
+        self.views
     }
 
     /// The checkpoint that the duties' last read of the shard record names, with its slot's version.

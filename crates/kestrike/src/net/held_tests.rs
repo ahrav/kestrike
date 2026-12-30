@@ -14,6 +14,7 @@ struct Held {
     page: u16,
     entry: Entry,
     asker: Asker,
+    removed: bool,
 }
 
 #[derive(Default)]
@@ -29,17 +30,25 @@ impl Model {
         self.on_pages.len() + self.ended.len() + self.kept.len()
     }
 
+    fn removed(&self) -> impl Iterator<Item = &Held> {
+        self.on_pages.iter().filter(|held| held.removed)
+    }
+
+    fn unremoved(&self) -> Vec<Entry> {
+        let mut waiting: Vec<_> = (self.on_pages.iter())
+            .filter(|held| !held.removed)
+            .collect();
+        waiting.sort_by_key(|held| held.page);
+        distinct(waiting.iter().map(|held| held.entry))
+    }
+
     fn next_page(&self, after: Option<u16>, waiting: &[u16]) -> Option<u16> {
         let free = |page: &u16| {
             after.is_none_or(|after| *page > after)
                 && !waiting.contains(page)
                 && !self.flights.iter().any(|(flying, _)| flying == page)
         };
-        self.on_pages
-            .iter()
-            .map(|held| held.page)
-            .filter(free)
-            .min()
+        self.removed().map(|held| held.page).filter(free).min()
     }
 
     fn kept_of(&self, peer: u16) -> Vec<u64> {
@@ -74,9 +83,9 @@ fn the_index_by_page_ends_the_pairs_that_a_walk_of_every_pair_ends() {
         let (mut pairs, mut model) = (HeldPairs::new(PEERS), Model::default());
         for request in 0..4_000_u64 {
             let page = below(PAGES) as u16 * 300;
-            match below(16) {
+            match below(18) {
                 0..=8 if model.len() < INVALIDATIONS => {
-                    let held = Held {
+                    let mut held = Held {
                         page,
                         entry: entry(page, below(24)),
                         asker: Asker {
@@ -85,11 +94,14 @@ fn the_index_by_page_ends_the_pairs_that_a_walk_of_every_pair_ends() {
                             request,
                             sequence: request,
                         },
+                        removed: below(3) != 0,
                     };
                     let twin = pairs.find(page, |pair| pair.entry == held.entry);
                     let equal = |other: &Held| other.page == page && other.entry == held.entry;
-                    assert_eq!(twin.is_some(), model.on_pages.iter().any(equal));
-                    pairs.hold(page, held.entry, Some(held.asker), twin);
+                    let first = model.on_pages.iter().find(|other| equal(other));
+                    assert_eq!(twin.is_some(), first.is_some());
+                    pairs.hold(page, held.entry, Some(held.asker), twin, held.removed);
+                    held.removed = first.map_or(held.removed, |first| first.removed);
                     model.on_pages.push(held);
                 }
                 9 => {
@@ -98,7 +110,7 @@ fn the_index_by_page_ends_the_pairs_that_a_walk_of_every_pair_ends() {
                     let next = pairs.next_page(after, &waiting);
                     assert_eq!(next, model.next_page(after, &waiting), "seed {seed}");
                     if let Some(next) = next {
-                        let on = model.on_pages.iter().filter(|held| held.page == next);
+                        let on = model.removed().filter(|held| held.page == next);
                         let carried = distinct(on.map(|held| held.entry));
                         let (entries, count) = pairs.carry(next);
                         assert_eq!(entries, carried, "each entry once");
@@ -118,8 +130,9 @@ fn the_index_by_page_ends_the_pairs_that_a_walk_of_every_pair_ends() {
                     }
                     let all = below(4) == 0;
                     pairs.commit(page, all);
-                    let ends =
-                        |held: &Held| held.page == page && (all || carried.contains(&held.entry));
+                    let ends = |held: &Held| {
+                        held.removed && held.page == page && (all || carried.contains(&held.entry))
+                    };
                     let (ended, left) = model.on_pages.iter().partition(|held| ends(held));
                     model.on_pages = left;
                     let mut ended: Vec<Held> = ended;
@@ -166,6 +179,35 @@ fn the_index_by_page_ends_the_pairs_that_a_walk_of_every_pair_ends() {
                         model.kept.remove(at);
                     }
                 }
+                15 | 16 => {
+                    let waiting = model.unremoved();
+                    let (mut at, skipped) = (0, below(3) as usize);
+                    for entry in waiting.iter().take(skipped) {
+                        let (skips, count) = pairs.unremoved_at(at).expect("a waiting entry");
+                        assert_eq!(skips, *entry, "seed {seed}");
+                        at += count;
+                    }
+                    let next = pairs.unremoved_at(at);
+                    let entry = waiting.get(skipped).copied();
+                    assert_eq!(next.map(|(entry, _)| entry), entry, "seed {seed}");
+                    let Some((entry, count)) = next else {
+                        continue;
+                    };
+                    let removed = below(4) != 0;
+                    pairs.end_unremoved((at, count), removed);
+                    let (mut moved, left): (Vec<Held>, _) =
+                        (model.on_pages.iter()).partition(|held| held.entry == entry);
+                    assert_eq!(
+                        moved.len(),
+                        count,
+                        "seed {seed}: the entry's repeats go with it"
+                    );
+                    model.on_pages = left;
+                    if removed {
+                        moved.iter_mut().for_each(|held| held.removed = true);
+                        model.on_pages.extend(moved);
+                    }
+                }
                 _ if below(40) == 0 => {
                     pairs.drop_waiting();
                     pairs.land_all();
@@ -179,8 +221,12 @@ fn the_index_by_page_ends_the_pairs_that_a_walk_of_every_pair_ends() {
                 }
             }
             assert_eq!(
-                (pairs.waiting(), pairs.len()),
-                (model.on_pages.len(), model.len()),
+                (
+                    pairs.waiting(),
+                    pairs.waiting() + pairs.unremoved(),
+                    pairs.len()
+                ),
+                (model.removed().count(), model.on_pages.len(), model.len()),
                 "seed {seed} at step {request}"
             );
             let mut kept: Vec<u64> = (0..PEERS).flat_map(|peer| model.kept_of(peer)).collect();

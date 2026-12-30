@@ -24,10 +24,11 @@ use crate::red_green::evidence::tests::{Lease, write_leased};
 const GIT_LIMIT: Duration = Duration::from_secs(30);
 
 /// Rust sources under `COMPILED` embed these files with `include_str!` or `include_bytes!`.
-const EMBEDDED: [&str; 6] = [
+const EMBEDDED: [&str; 7] = [
     "scripts/hardware-profiles.json",
     "scripts/recovery-package-lines.json",
     "scripts/test-inventory.json",
+    "tla/Recovery.tla",
     "verification/obligations.json",
     "verification/pairs/model.pict",
     "verification/pairs/rows.tsv",
@@ -44,7 +45,7 @@ const COMMITTER: [&str; 8] = [
     "core.hooksPath=",
 ];
 
-const FILES: [&str; 17] = [
+const FILES: [&str; 18] = [
     "Cargo.toml",
     "crates/kestrike/src/lib.rs",
     "crates/spdk-sys/src/lib.rs",
@@ -58,6 +59,7 @@ const FILES: [&str; 17] = [
     "scripts/hardware-profiles.json",
     "scripts/recovery-package-lines.json",
     "scripts/test-inventory.json",
+    "tla/Recovery.tla",
     "verification/obligations.json",
     "verification/pairs/model.pict",
     "verification/pairs/rows.tsv",

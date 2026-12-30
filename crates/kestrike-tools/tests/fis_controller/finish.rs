@@ -557,7 +557,9 @@ fn a_case_whose_exit_event_the_lane_could_not_append_is_not_called_passing() {
 /// three INCONCLUSIVE. So is the lane's `killed` event that
 /// holds `ended`, the status of a leader that had ended ahead of the lane's send: that leader
 /// died by a signal of its own, and a controller that takes every `killed` event of the case
-/// calls it INCONCLUSIVE. An exit of -6 beside a kill the lane
+/// calls it INCONCLUSIVE. So is the object that holds `ended` alone, which a lane with no
+/// observer log stores of such a kill in the null's place: a controller that reads it as that
+/// null calls it INCONCLUSIVE. An exit of -6 beside a kill the lane
 /// could not record is DISPROVEN by signal 6. A death by signal 6 in an entry behind the
 /// declared kill is still found, and a failed summary line in one entry stands ahead of an
 /// unread second entry. The declared kill is the lane's act whether or not it read the case's
@@ -574,7 +576,7 @@ fn a_death_by_a_signal_goes_ahead_of_an_unread_result_and_the_lane_s_declared_ki
         format!("the case's lane receipt is uncredited and its case died by signal {signal}")
     };
     let failed = "the case's lane receipt is uncredited and its test failed";
-    let rows: [(&str, &'static str, &str, String); 15] = [
+    let rows: [(&str, &'static str, &str, String); 16] = [
         (
             "a death by signal 6",
             r#"[{"id": "case", "exit": -6, "end": {"kind": "exit", "status": -6}}]"#,
@@ -613,6 +615,12 @@ fn a_death_by_a_signal_goes_ahead_of_an_unread_result_and_the_lane_s_declared_ki
             r#"[{"id": "case", "exit": -9, "killed": null, "end": null}]"#,
             "INCONCLUSIVE",
             unread.to_owned(),
+        ),
+        (
+            "a kill with no observer log behind a leader that had ended by a signal of its own",
+            r#"[{"id": "case", "exit": -9, "killed": {"ended": -9}, "end": null}]"#,
+            "DISPROVEN",
+            died(9),
         ),
         (
             "another signal beside a kill the lane could not record",

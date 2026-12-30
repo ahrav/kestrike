@@ -16,10 +16,7 @@
 //!   one form and the volume memory took it. The verdict of a volume is `VolumeMemory::health` for it. This
 //!   module holds no listing code, no one-form test and no verdict rule.
 //! - ONE-OBSERVATION: a run makes one observation, on a volume memory it makes for that observation (`observe`),
-//!   and keeps no count for the next run. The loop reads `Lost` only behind `loss_run` consecutive complete
-//!   observations of state `error`, so each run prints `Impaired` for a volume in state `error`.
-//! - The volume source returns the status `InsufficientData` for a volume that the provider reports with that
-//!   status and for a listed volume with no row in the status listing.
+//!   and keeps no count for the next run.
 //! - SURVEY-WRITES-NOTHING, for a command that makes source reads only: [`report`] reaches the provider through
 //!   `VolumeSource::volumes` alone, one call, and its one sink is the writer it is handed. Of the configuration it
 //!   takes the zone's bounds alone, which hold neither the state directory's path nor the store table's name, so

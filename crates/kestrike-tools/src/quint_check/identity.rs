@@ -13,17 +13,17 @@ const FAMILY_NAME: &str = "identity";
 const BOUND: &str = "6";
 
 #[rustfmt::skip]
-const WITNESSES: [&str; 23] = [
+const WITNESSES: [&str; 25] = [
     "witnessAdmitted", "witnessBusy", "witnessStale", "witnessExhausted", "witnessPeerPressure",
     "witnessTablePressure", "witnessEnded", "witnessEndedReplaced", "witnessUnbound", "witnessReleasedBound",
     "witnessReleasedBesideSuccessor", "witnessStaleRelease", "witnessReplaced",
     "witnessDrainingAfterReplacement", "witnessSuccessorBesideUnbound", "witnessReadmittedAfterReplacement",
     "witnessOlder", "witnessFresh", "witnessSame", "witnessWrongOperation", "witnessWrongOperationRow",
-    "witnessSuperseded", "witnessBusyOnPut",
+    "witnessSuperseded", "witnessBusyOnPut", "witnessGivenUp", "witnessAdmittedAgain",
 ];
 
 #[rustfmt::skip]
-const RUNS: [(&str, &[&str], &str); 3] = [
+const RUNS: [(&str, &[&str], &str); 4] = [
     ("identity-run-successor",
         &[r#"admit(1, 1, 1, "PUT", 1)"#, "end(1, 1)", "unbind(1, 1)", "refuse(1, 1, 1)",
           r#"admit(1, 1, 2, "GET", 2)"#, "release(1, 1, 1, 1)", "refuse(1, 1, 1)"],
@@ -36,11 +36,15 @@ const RUNS: [(&str, &[&str], &str); 3] = [
         &[r#"admit(1, 1, 1, "GET", 1)"#, "supersede(1, 1, 2)", r#"admit(1, 1, 2, "PUT", 2)"#, "refuse(1, 1, 3)",
           "release(1, 1, 1, 1)"],
         r#"st.ev.res == "Released" and st.admits.get((1, 1, 1, 2)) == 1 and st.wire.get((1, 1)).active == 2 and st.table.get(2).op == "PUT""#),
+    ("identity-run-given-up",
+        &[r#"admit(1, 1, 1, "GET", 1)"#, "end(1, 1)", "giveUp(1, 1)", "release(1, 1, 1, 1)",
+          r#"admit(1, 1, 1, "GET", 1)"#, "supersede(1, 1, 2)", "refuse(1, 1, 1)"],
+        r#"st.ev.res == "Stale" and st.admits.get((1, 1, 1, 1)) == 2 and st.given.get((1, 1, 1, 1)) == 1"#),
 ];
 
 /// Each mutant names its case and the invariant that rejects it.
 #[rustfmt::skip]
-const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 6] = [
+const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 8] = [
     ("OneAdmission", "OneAdmission",
         &[r#"admit(1, 1, 1, "GET", 1)"#, "end(1, 1)", "release(1, 1, 1, 1)", r#"admit(1, 1, 1, "GET", 1)"#],
         ("else if (g <= w.mark) \"Stale\"\n", "")),
@@ -56,6 +60,13 @@ const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 6] = [
         &[r#"admit(1, 1, 1, "GET", 1)"#, "end(1, 1)", "release(1, 1, 1, 1)", r#"admit(1, 1, 2, "GET", 1)"#,
           "end(1, 1)", "release(1, 1, 1, 1)"],
         ("val exact = tg == st.tgen.get(h)", "val exact = true")),
+    ("give-up-of-a-put", "OneAdmission",
+        &[r#"admit(1, 1, 1, "PUT", 1)"#, "end(1, 1)", "giveUp(1, 1)", "release(1, 1, 1, 1)",
+          r#"admit(1, 1, 1, "PUT", 1)"#],
+        ("st.table.get(h).ended, st.table.get(h).op == \"GET\",\n", "st.table.get(h).ended,\n")),
+    ("give-up-ahead-of-the-end", "OneBindingPerHandle", &[r#"admit(1, 1, 1, "GET", 1)"#, "giveUp(1, 1)"],
+        ("tick, h != 0, w.row != NOROW, st.table.get(h).ended, st.table.get(h).op == \"GET\",",
+         "tick, h != 0, st.table.get(h).op == \"GET\",")),
     ("supersede-keeps-binding", "OneBindingPerHandle", &[r#"admit(1, 1, 1, "GET", 1)"#, "supersede(1, 1, 2)"],
         ("        wire: st.wire.set((p, s), {...w, active: 0}),\n        table: st.table.setBy(h, r => {...r, ended: true, unbound: true}),",
          "        table: st.table.setBy(h, r => {...r, ended: true, unbound: true}),")),

@@ -1003,6 +1003,49 @@ fn a_flow_that_holds_its_fragments_past_the_gap_wait_draws_resends_from_the_next
     );
 }
 
+/// Each ACK of a GET is lost in a run of its own. The next receipt leaves at most one gap wait behind the first fragment it names, so the loss costs the GET five turns of 100 us and two of the link's, and no fragment leaves twice.
+#[test]
+fn a_lost_ack_costs_a_get_at_most_one_gap_wait_and_no_second_fragment() {
+    use super::fetch::GAP_WAIT_US;
+    use super::rules::{Chain, Effect, MANIFEST, Rule, Selector};
+
+    let object = payload(OBJECT, 48);
+    let run = |lost: Option<u32>| {
+        let storage = storage_of_31_fragments();
+        let mut c = on_eight_ports(&storage, &object);
+        let before = c.owner.serve_report();
+        let acks = Selector::All(vec![Selector::Kind(Kind::Ack), Selector::Toward(1)]);
+        let rule =
+            Rule::new(acks, Effect::Drop).window(lost.unwrap_or(0), u32::from(lost.is_some()));
+        let chain = Chain::new(vec![rule], &[1], &MANIFEST).expect("a chain within the manifest");
+        c.net.borrow_mut().set_rules(chain);
+        c.tap();
+        let begun = c.turn;
+        get_whole(&mut c, &object);
+        let turns = c.turn - begun;
+        let frames = data_frames(&c.tapped_chains()).len();
+        let retries = c.owner.serve_report().retries - before.retries;
+        let net = c.net.borrow();
+        let sent = net.rules().captures().iter();
+        let sent = sent.filter(|frame| frame.toward == 1 && frame.kind == Some(Kind::Ack));
+        (turns, frames, retries, sent.count() as u32)
+    };
+    let (clean, frames, retries, acks) = run(None);
+    assert_eq!((frames, retries), (31, 0), "premise: a clean GET");
+    assert!(
+        acks > 8,
+        "premise: an owner of small buffers needs its ACKs"
+    );
+    for lost in 0..acks {
+        let (turns, frames, retries, _) = run(Some(lost));
+        assert_eq!((frames, retries), (31, 0), "ACK {lost} of {acks} lost");
+        assert!(
+            turns <= clean + GAP_WAIT_US / 100 + 2,
+            "ACK {lost} of {acks} lost: {turns} turns for {clean}"
+        );
+    }
+}
+
 fn dead_flows(dead: &'static [u16]) -> Flows {
     let mut flows = Flows::delayed([0; 8]);
     flows.lose = Box::new(move |chain| {
