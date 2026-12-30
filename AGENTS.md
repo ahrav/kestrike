@@ -204,10 +204,8 @@ Beside the section, three rules hold:
   `crates/kestrike-tools/src/chaos_harness/`), or to an input of the harness or judge build digest, run
   `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
   A pass prints nothing and exits 0. Before you read a finding of a run by hand as the change's,
-  compare it with the same command's output at the ref's base, as the hook does
-  ([The pre-push rows](docs/agents/chaos.md#the-pre-push-rows)): a finding that the base's output
-  lacks is the change's, you still report a finding that both print, and an incomplete comparison
-  is no pass. At a tip with a contract, shared inputs are the
+  follow [the comparison rule](docs/agents/chaos.md#validate-the-contract).
+  At a tip with a contract, shared inputs are the
   tools crate's sources and build inputs and the files in the harness and judge digests, including the launcher, manifests, lockfile,
   Cargo configuration, toolchain file and workflow pin, the ledger and project, the checked claim `chaos/READINESS.md`, and
   run, receipt and fixture data under `chaos/runs/`, `chaos/receipts/`, `chaos/tests/`,

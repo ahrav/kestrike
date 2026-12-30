@@ -87,6 +87,12 @@ It prints one finding a line as `<row>: <code>: <detail>` and exits 1, or prints
 nothing and exits 0. Exit 2 means an input was unreadable, a flag lacks its
 companion, or the check itself failed.
 
+Before you read a finding of a run by hand as the change's,
+compare it with the same command's output at the ref's base, as the hook does
+([The pre-push rows](#the-pre-push-rows)): a finding that the base's output
+lacks is the change's, you still report a finding that both print, and an incomplete comparison
+is no pass.
+
 For a change under `chaos/` at a tip that holds the ledger, also run `bash scripts/tool.sh chaos-receipt-replay`,
 which runs each run receipt's judge again on its evidence, compares the
 receipt it writes with the stored one and must exit 0. It runs on Linux
