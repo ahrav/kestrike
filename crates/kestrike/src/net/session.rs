@@ -162,6 +162,7 @@ struct Handshake {
 
 impl Handshake {
     /// Whether `header` names this session: its epoch and both boot nonces.
+    #[inline(always)]
     fn names(&self, header: &Header) -> bool {
         self.epoch.get() == header.epoch
             && self.owner_nonce == header.owner_nonce
@@ -779,6 +780,7 @@ impl Sessions {
     /// # Errors
     ///
     /// `named` returns `Kind`, `Retired`, or `Mismatch` as in [`admit`](Self::admit).
+    #[inline(always)]
     fn named(&mut self, peer: PeerId, header: &Header) -> Result<Admitted, SessionReject> {
         if !self.admitted[usize::from(header.kind as u8)] {
             return Err(SessionReject::Kind);
@@ -1035,6 +1037,7 @@ fn following(word: usize, words: usize) -> usize {
 /// # Errors
 ///
 /// As [`accept`].
+#[inline]
 pub(super) fn asks(bits: &[u64], newest: &Newest, sequence: u64) -> Result<(), SessionReject> {
     let words = bits.len();
     if sequence == 0 {
