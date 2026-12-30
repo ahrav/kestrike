@@ -17,6 +17,7 @@ use crate::failover::zone_loop::tests::spread::Spread;
 use crate::host::config::{CLIENTS_MAX, Client, Config, ENGINE_BYTES, RESERVATION_COMMANDS};
 use crate::host::lane::Plane;
 use crate::net::ownership::Shard;
+use crate::net::{FRAGMENT_LEN, GAP_WAIT_US};
 use crate::storage::checkpoint::Cut;
 use crate::storage::page_coverage::{ENTRY_LEN, FENCE_SPAN_US, fence_fits, page_len};
 use crate::storage::store::dynamo::text;
@@ -1552,6 +1553,20 @@ fn the_sizing_page_states_the_plan_s_figures() {
     }
     let five = Plan::of(&listing(&stating(64_000), 5), CpuSet::empty(), None);
     let five = five.expect("five clients plan at the stated rate");
+    let sizes = [8_076_u64, 8_192, 15_743, 241_059];
+    let long = sizes.iter().filter(|size| **size > u64::from(FRAGMENT_LEN));
+    let of_each = 4_194_304_000 * 9 / 10 / sizes.iter().sum::<u64>();
+    let resting = (of_each * long.count() as u64 * GAP_WAIT_US).div_ceil(1_000_000);
+    page.states(&format!(
+        "keeps it, for up to {GAP_WAIT_US} microseconds where its client is not held up. Hits of {}, {}, {} and {} \
+         bytes in equal shares, at nine tenths of 4,194,304,000 bytes a second, hold {resting} of {} places so at the \
+         most: a figure worked out and not measured.",
+        grouped(sizes[0]),
+        grouped(sizes[1]),
+        grouped(sizes[2]),
+        grouped(sizes[3]),
+        five.shaped().gets
+    ));
     let (each, all) = (five.owner, five.shaped());
     let own = each.peer_requests - each.peer_put_reserve;
     assert_eq!(all.gets, 5 * own + each.common_gets);
