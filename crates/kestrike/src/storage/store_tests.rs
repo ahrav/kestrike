@@ -6900,3 +6900,79 @@ fn a_page_commit_that_regresses_beside_a_record_write_leaves_the_later_commits_o
     assert_eq!(sizes(&calls), [3]);
     assert!(owner.withdrawn());
 }
+
+/// A shard of `pages` pages whose page `prefix` stands empty in format 1 at its first version, as a build of that
+/// format created it, and a client that read every page and the shard record.
+fn beside_a_prefix_page(store: &Shared, pages: u16, prefix: u16) -> Beside {
+    let found = stored_page(1, 0, false, &[]);
+    let key = Key::Page(shard(), prefix);
+    let planted = store.clone().write(&key, &Write::Create(found));
+    assert!(matches!(planted, Outcome::Committed(_)), "{planted:?}");
+    let held = beside(store, pages);
+    let formats = held.2.iter().map(|read| read.value().format);
+    let prefixed: Vec<_> = formats
+        .enumerate()
+        .filter(|(_, format)| *format == PageFormat::Prefix)
+        .map(|(page, _)| page)
+        .collect();
+    assert_eq!(prefixed, [usize::from(prefix)], "one page read in format 1");
+    held
+}
+
+/// Each read page under fence 5 in format 2, whatever format it was read in.
+fn hashed(
+    reads: &[Read<CoveragePage>],
+) -> impl Iterator<Item = (&Read<CoveragePage>, CoveragePage)> {
+    fenced(reads).map(|(read, next)| {
+        let next = CoveragePage {
+            format: PageFormat::Hashed,
+            ..next
+        };
+        (read, next)
+    })
+}
+
+/// The results of `hashed` page writes beside a record write: page `refused` is refused by the page's successor
+/// rule with no request and stands at its first version, and every other page and the record commit.
+fn refused_alone(store: &Shared, held: Beside, refused: usize) {
+    let (mut owner, keys, reads, record, calls, _) = held;
+    let sent = store.0.borrow().requests(&keys[refused]);
+    let (pages, led) = owner.replace_beside(hashed(&reads), |client| {
+        client.replace(&record, *record.value()).map(drop)
+    });
+    let blocked = StoreError::Successor(SuccessorRule::Blocked);
+    for (page, written) in pages.into_iter().enumerate() {
+        let written = written.map(|read| read.value().fence);
+        let expected = if page == refused { Err(blocked) } else { Ok(5) };
+        assert_eq!(written, expected, "page {page}");
+    }
+    assert_eq!(led, Ok(()), "the record's write commits");
+    let named = (calls.borrow().iter()).any(|(keys_sent, _)| keys_sent.contains(&keys[refused]));
+    assert!(!named, "no store call names the refused page");
+    let store = store.0.borrow();
+    assert_eq!(store.requests(&keys[refused]), sent, "no request names it");
+    assert_eq!(store.commit_count(&keys[refused]), 1, "its version stands");
+}
+
+/// PAGE-WRITES: `replace_beside` holds the writes it stages ahead of the lead to the page's whole successor rule.
+/// Page 1 of three stands in format 1 and is offered in format 2 among the writes that leave with the lead: the
+/// rule refuses it before any request, and the two pages beside it and the record commit. Fails where the staged
+/// writes are held to the fence's rule, which leaves the format out.
+#[test]
+fn a_format_2_page_over_a_format_1_basis_staged_ahead_of_the_lead_is_refused_with_no_request() {
+    let store = Shared::new();
+    let held = beside_a_prefix_page(&store, 3, 1);
+    refused_alone(&store, held, 1);
+}
+
+/// PAGE-WRITES: `replace_beside` holds the writes that follow the lead to the page's whole successor rule. Fifteen
+/// writes leave with the lead, so the last of seventeen pages goes with the rest. It stands in format 1 and is
+/// offered in format 2: the rule refuses it before any request, and the sixteen pages ahead of it and the record
+/// commit. Fails where the writes behind the lead are held to the fence's rule, which leaves the format out.
+#[test]
+fn a_format_2_page_over_a_format_1_basis_behind_the_lead_s_run_is_refused_with_no_request() {
+    let store = Shared::new();
+    let pages = AT_ONCE as u16 + 1;
+    let held = beside_a_prefix_page(&store, pages, pages - 1);
+    refused_alone(&store, held, usize::from(pages - 1));
+}
