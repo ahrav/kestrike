@@ -49,7 +49,7 @@
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use super::agent::Agent;
 use super::exit::{Exit, Rerun};
@@ -755,7 +755,7 @@ struct Slots {
     full: AtomicBool,
     slots: Mutex<[Option<Status>; 2]>,
     other_version: AtomicU64,
-    gone: OnceLock<Gone>,
+    gone: Mutex<Option<Gone>>,
 }
 
 impl StatusCell {
@@ -796,13 +796,12 @@ impl StatusCell {
         self.0.other_version.swap(0, Ordering::Relaxed)
     }
 
-    /// The first call sets the cell owner's final status to `gone` for the rest of the process's lifetime.
-    pub fn leave(&self, gone: Gone) {
-        let _ = self.0.gone.set(gone);
+    pub fn leave(&self, gone: Option<Gone>) {
+        *self.0.gone.lock().unwrap_or_else(PoisonError::into_inner) = gone;
     }
 
     pub fn gone(&self) -> Option<Gone> {
-        self.0.gone.get().copied()
+        *self.0.gone.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// `take` returns one status written since the last take that left the cell empty, the first slot's ahead of

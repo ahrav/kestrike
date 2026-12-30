@@ -207,6 +207,7 @@ struct Owner<'s, E> {
     entry: Option<E>,
     label: Option<Ended>,
     word: Option<Ended>,
+    began: u64,
     seen: (u64, u64),
     asked_us: Option<u64>,
     /// The first reading at which every owner below this one had passed.
@@ -221,15 +222,21 @@ struct Owner<'s, E> {
 
 struct StopsAll<'o>(&'o [Owned<'o>]);
 
+fn fault(incarnation: Option<Incarnation>) -> Option<Gone> {
+    Some(Gone {
+        label: Some(Ended::Fault),
+        incarnation,
+    })
+}
+
 impl Drop for StopsAll<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
             for owned in self.0 {
                 owned.stop.store(true, Ordering::Release);
-                owned.cell.leave(Gone {
-                    label: Some(Ended::Fault),
-                    incarnation: None,
-                });
+                if owned.cell.gone().is_none() {
+                    owned.cell.leave(fault(None));
+                }
             }
         }
     }
@@ -264,6 +271,7 @@ pub fn run<H: Holding, E: Send>(
             entry: None,
             label: None,
             word: ended,
+            began: 0,
             seen: (0, 0),
             asked_us: None,
             due_us: None,
@@ -366,6 +374,7 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
         let count = pulse.statuses.load(Ordering::Acquire);
         if let Some(running) = owner.running.as_ref().filter(|_| count != owner.seen.0) {
             owner.seen = (count, now);
+            self.ranges[at].cell.leave(None);
             let (incarnation, served) = (running.incarnation, pulse.served.load(Ordering::Acquire));
             let _ = owner.core.step(Event::Status {
                 incarnation,
@@ -380,6 +389,9 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                     .unwrap_or_else(|payload| resume_unwind(payload));
                 owner.entry = ending.entry;
                 owner.label = ending.label;
+                if pulse.statuses.load(Ordering::Acquire) == owner.began {
+                    (self.ranges[at].cell).leave(fault(Some(running.incarnation)));
+                }
                 owner.ends += 1;
                 owner.held |= ending.held;
                 self.lost |= ending.lost;
@@ -488,7 +500,8 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                     });
                     match spawned {
                         Some(thread) => {
-                            owner.seen = (pulse.statuses.load(Ordering::Acquire), now);
+                            owner.began = pulse.statuses.load(Ordering::Acquire);
+                            owner.seen = (owner.began, now);
                             owner.asked_us = None;
                             owner.running = Some(Running {
                                 incarnation,
@@ -497,9 +510,11 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                             });
                             None
                         }
-                        None => owner
-                            .keeper
-                            .end(&mut owner.core, incarnation, now, ended, None),
+                        None => {
+                            owned.cell.leave(fault(Some(incarnation)));
+                            let keeper = &mut owner.keeper;
+                            keeper.end(&mut owner.core, incarnation, now, ended, None)
+                        }
                     }
                 }
                 Output::Publish { incarnation } => {
@@ -525,10 +540,12 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                     owner.exited = true;
                     let closed = self.over == Some(Over::Closed);
                     let out = owner.held || owner.done || self.lost || closed;
-                    owned.cell.leave(Gone {
-                        label: if out { Some(Ended::Fault) } else { owner.label },
-                        incarnation: owner.core.last(),
-                    });
+                    let last = owner.core.last();
+                    let own = Gone {
+                        label: owner.label,
+                        incarnation: last,
+                    };
+                    owned.cell.leave(if out { fault(last) } else { Some(own) });
                     None
                 }
             };

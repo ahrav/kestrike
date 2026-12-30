@@ -568,7 +568,9 @@ fn an_owner_whose_starts_are_all_refused_their_range_holds_its_neighbour_s_first
         assert!(stage.now() < 200 * S, "owner 1 starts within 200 s");
         if stage.at(Line::Served(1)).is_some() {
             stage.lent[0].store(false, Ordering::Release);
-            stage.stop.store(true, Ordering::Release);
+            if !stage.stop.swap(true, Ordering::AcqRel) {
+                assert_eq!(gone(&stage), [Some(Some(Ended::Fault)), None]);
+            }
         }
     };
     let body = |start: Start<'_, Seat<'_>, u64>| frame(&stage, start, PLANNED);
@@ -933,4 +935,46 @@ fn the_first_start_of_each_owner_carries_the_process_s_word_and_a_later_one_its_
     let fault = Some(Ended::Fault);
     assert_eq!(labels(0), [fault, Some(Ended::Stopped), None], "{lines:?}");
     assert_eq!(labels(1), [fault], "{lines:?}");
+}
+
+#[test]
+fn an_owner_whose_start_published_no_status_is_told_as_a_fault_until_a_later_start_publishes_one() {
+    let stage = Stage::default();
+    let seen: Mutex<Vec<[Option<Option<Ended>>; 2]>> = Mutex::default();
+    let mut script = || {
+        let mut seen = seen.lock().unwrap();
+        if seen.last() != Some(&gone(&stage)) {
+            seen.push(gone(&stage));
+        }
+        let served = stage.at(Line::Served(1));
+        if served.is_some_and(|served| stage.now() >= served + 3 * S) {
+            stage.stop.store(true, Ordering::Release);
+        }
+    };
+    let starts = AtomicU64::new(0);
+    let body = |start: Start<'_, Seat<'_>, u64>| {
+        let refused = start.owner == 1 && starts.fetch_add(1, Ordering::AcqRel) < 2;
+        if !refused {
+            return frame(&stage, start, PLANNED);
+        }
+        drop(start.seat);
+        stage.leave(1);
+        Ending {
+            label: None,
+            planned: false,
+            unpublished: None,
+            entry: None,
+            last: false,
+            held: false,
+            lost: false,
+            done: false,
+        }
+    };
+    assert_eq!(ran(&stage, 2, &mut script, &body), Over::Requested);
+    let fault = Some(Some(Ended::Fault));
+    let told: Vec<_> = seen.lock().unwrap().iter().map(|seen| seen[1]).collect();
+    assert!(
+        told.starts_with(&[None, fault, None]),
+        "the refused starts and then the one that serves: {told:?}"
+    );
 }

@@ -352,10 +352,10 @@ fn the_relay_of_two_owners_offers_the_end_of_one_again_each_period_and_never_as_
             assert_eq!(framed("a first frame"), own(relayed, Phase::Serving));
         }
         let ended = Instant::now();
-        cells[0].leave(Gone {
+        cells[0].leave(Some(Gone {
             label: Some(Ended::Fault),
             incarnation: None,
-        });
+        }));
         for (offer, least) in [(1, 1_900), (2, 2_900), (3, 3_900)] {
             let status = framed("the ended owner's frame");
             assert!(
@@ -368,6 +368,10 @@ fn the_relay_of_two_owners_offers_the_end_of_one_again_each_period_and_never_as_
                 (owners[0].named.volume, Phase::Parked, Some(Ended::Fault))
             );
         }
+        cells[0].leave(None);
+        published_to(&cells[0], own(&owners[0], Phase::Recovering));
+        let later = framed("the next start's frame");
+        assert_eq!(later, own(&owners[0], Phase::Recovering));
         drop(publishing);
         relaying.join().unwrap();
     });

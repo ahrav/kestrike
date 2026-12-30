@@ -1129,9 +1129,11 @@ The host report holds one entry for each owner, under its range's name and shard
 in the process keeps its entry for as long as the process lives: from about two seconds behind its last status the
 entry reads `entries.phase` `parked` and `entries.ended` `fault`, with no serving state unless the tenure had
 withdrawn or closed, and the counts and the recovery part of its last status. `owner-ended-fault` fires on it for that
-range alone, and a refusal that the recovery part names keeps its own alarm. Behind an asked stop, and where the
-process ends for want of room, `entries.ended` is the label of the owner's own end. The word `status` of the
-supervisor states no phase for a child of several owners: each `status` line of the record ends in `shard=`.
+range alone, and a refusal that the recovery part names keeps its own alarm. An owner whose starts are refused ahead
+of its first status, one behind another, has the same entry until one of its starts publishes a status. Behind an
+asked stop, and where the process ends for want of room, `entries.ended` is the label of the owner's own end. The word
+`status` of the supervisor states no phase for a child of several owners: each `status` line of the record ends in
+`shard=`.
 
 - Leave the process running while an owner of it serves. A restart ends every owner of the drive.
 - A line `owner <k> has not ended <n> s behind the stop of every owner: the process waits for its thread` sets no
