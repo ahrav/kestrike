@@ -237,7 +237,6 @@ pub enum Done {
     },
     Certify {
         possible: PossiblyNamed,
-        end: u64,
         certified: Result<Read<ShardRecord>, WriteRefused>,
     },
     /// The gate the job carried and [`Client::transfer`]'s result, or the enrollment read's refusal with no write:
@@ -435,7 +434,6 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             });
             Done::Certify {
                 possible,
-                end,
                 certified,
             }
         }

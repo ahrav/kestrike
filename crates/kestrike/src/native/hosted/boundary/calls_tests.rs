@@ -1676,6 +1676,8 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
         port_recoveries: Some(WIDE + 34),
         link: Link::Lost,
         poll_turns: WIDE + 36,
+        key_epoch: 37,
+        rekeys_decided: WIDE + 38,
     };
     // SAFETY: the record is integers alone, and zero is a value of each.
     let nothing: CountersRecord = unsafe { std::mem::zeroed() };
