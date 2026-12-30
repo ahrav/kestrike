@@ -4077,9 +4077,15 @@ refused as it read the file reads the same way, as the file `watermark` behind t
 of the three conditions that [Exit codes](#exit-codes) lists. A `watermark` that
 gains a second name during a run fails the next raise that writes in place:
 the store client withdraws under `Log`, the run exits 3, and the next start
-exits 4 with the line above. The refused file decodes and holds every raise
-the service recorded, so keep it and restore nothing: remove the file's
-other names, and start once `stat -c %h` on the file prints 1.
+exits 4 with the line above. A file refused for its second name alone
+decodes and holds every raise the service recorded, so keep it and restore
+nothing: remove the file's other names, and start once `stat -c %h` on the
+file prints 1. Behind the exit 3 the file can have another length than the
+service gave it as well, which the line does not show, since a raise looks
+at the names ahead of the length. The next start then exits 4 with a line
+for a file that did not load, `does not decode as a watermark` or
+`is longer than a watermark file can be, or its read ended short of its length`,
+in the place of the line above ([Exit codes](#exit-codes)).
 `find <mount point> -xdev -samefile <state>/watermark` lists the names on
 the file's mount. Take a backup of `watermark` as a copy (`cp`), which is a
 file of its own. `ln`, `cp -l` and `rsync --link-dest` give the same file a
