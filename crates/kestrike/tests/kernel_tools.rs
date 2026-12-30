@@ -428,8 +428,10 @@ fn a_settled_listing_run_ends_at_its_first_run_that_fails_and_starts_no_further_
          status) exit 3 ;; \
          bytes) printf '\\377\\n' ;; \
          esac";
-    let scratch = std::env::temp_dir().join(format!("settled-runs-{}", std::process::id()));
-    fs::create_dir_all(&scratch).expect("premise: the scratch directory is made");
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let owner = unsafe { libc::geteuid() };
+    // A directory that this case alone made, so no entry of another process stands in it.
+    let scratch = scratch::own_dir(&scratch::temp_base(owner), "settled-runs", 0o700);
     let before = children();
     let read = |failing: &str, run: &str| {
         let noted = scratch.join(format!("{failing}-{run}"));
@@ -497,8 +499,10 @@ fn a_settled_listing_run_of_a_program_with_no_batch_starts_one_process_a_command
          case \"$*\" in *fail*) exit 3 ;; esac; \
          printf '%s|' \"$@\"; echo; fed=$(cat; echo x); echo \"$(( ${#fed} - 1 ))\"";
     const COMMANDS: &str = "route show table all dev ens6 \nroute show table all \nrule show \n";
-    let scratch = std::env::temp_dir().join(format!("settled-commands-{}", std::process::id()));
-    fs::create_dir_all(&scratch).expect("premise: the scratch directory is made");
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let owner = unsafe { libc::geteuid() };
+    // A directory that this case alone made, so no entry of another process stands in it.
+    let scratch = scratch::own_dir(&scratch::temp_base(owner), "settled-commands", 0o700);
     let before = children();
     let read = |name: &str, options: &[&str], input: &str| {
         let noted = scratch.join(name);
