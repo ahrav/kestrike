@@ -724,6 +724,8 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("commands_tests.rs".to_owned(), 1),
         ("commands_tests/replaced.rs".to_owned(), 1),
         ("counted.rs".to_owned(), 1),
+        ("counted/sealed.rs".to_owned(), 1),
+        ("counted/sealed_tests.rs".to_owned(), 1),
         ("device.rs".to_owned(), 1),
         ("device_tests.rs".to_owned(), 1),
         ("exercise_tests.rs".to_owned(), 1),

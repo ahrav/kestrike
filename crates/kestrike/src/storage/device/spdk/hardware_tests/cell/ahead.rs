@@ -432,6 +432,10 @@ impl<'e> Ahead<'e> {
         self.port.closed()
     }
 
+    fn unsent(&self) -> bool {
+        (self.flights.iter().flatten()).any(|flight| flight.sent == 0 && !flight.watched)
+    }
+
     /// How far ahead of its instant this lane begins a send.
     fn near(&self) -> u64 {
         if self.port.watched() {
@@ -1817,28 +1821,38 @@ pub(super) fn run(
             }
             continue;
         };
+        let ordered = here.ordered();
         for unit in 0..3 {
             let (now, begin) = (clock()?, here.begin);
             #[cfg(test)]
             let made_ns = made_ns.saturating_add(sessions[0].early_ns);
+            let mut unflushed = Ok(());
             here.admit(
                 (now, now.saturating_add(made_ns)),
                 |planned| wire.kind(classes, planned),
                 |send, planned, kind| {
+                    if ordered && sessions.iter().any(Ahead::unsent) {
+                        return false;
+                    }
                     (0..count).any(|turn| {
                         let session = &mut sessions[(send + turn) % count];
                         let fills = session.held[LARGE] + session.held[SMALL];
-                        session.held.iter().sum::<u32>() < slots
+                        let started = session.held.iter().sum::<u32>() < slots
                             && session.held[kind] < bounds[kind]
                             && (kind == GETS || fills < uploads)
                             && session.start(
                                 (send, planned),
                                 kind,
                                 (now, begin.saturating_add(planned.at)),
-                            )
+                            );
+                        if started && ordered && unflushed.is_ok() {
+                            unflushed = session.flush(now);
+                        }
+                        started
                     })
                 },
             )?;
+            unflushed?;
             for kind in [GETS, LARGE, SMALL] {
                 shared.held(
                     kind,
