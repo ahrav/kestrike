@@ -389,6 +389,27 @@ impl io::Write for Writes {
     }
 }
 
+/// An error stream that takes nothing and answers each offer as interrupted, and keeps what it was
+/// offered. The third offer of one line it answers with another error, so a writer that offers a line again
+/// behind each interruption ends there and does not hold its case.
+#[derive(Default)]
+struct Interrupts(Vec<Vec<u8>>);
+
+impl io::Write for Interrupts {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.push(bytes.to_vec());
+        let offers = (self.0.iter()).filter(|offered| offered.as_slice() == bytes);
+        Err(match offers.count() {
+            1 | 2 => io::ErrorKind::Interrupted.into(),
+            _ => io::ErrorKind::BrokenPipe.into(),
+        })
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// A status of the run of `incarnation` in `phase` that carries the label `ended`, with nothing observed.
 fn status(incarnation: Incarnation, phase: Phase, ended: Option<Ended>) -> Status {
     let volume = VolumeId::new("vol-0a").unwrap();
@@ -400,6 +421,27 @@ fn status(incarnation: Incarnation, phase: Phase, ended: Option<Ended>) -> Statu
 
 /// The frames a case lays out for one start, each under the name the stub's step writes it by.
 type Laid<'l> = &'l dyn Fn(Incarnation, Option<Ended>) -> Vec<(&'static str, Status)>;
+
+/// A `Withdrawn` status of the run of `incarnation` ([`status`]) whose entry names `volume` and `shard` and
+/// holds the withdrawal label `label` beside the flip bit `flip`. An entry of `vol-0a` and shard 1, the
+/// status's own volume and shard, is the status's own; one of another volume or shard is not.
+fn withdrawn(
+    incarnation: Incarnation,
+    (volume, shard): (&str, u32),
+    (label, flip): (Withdrawal, bool),
+) -> Status {
+    let entry = VolumeEntry {
+        shard: Shard::new(shard).unwrap(),
+        serving: Some(serving::State::Withdrawn),
+        flip,
+        withdrawal: Some(label),
+        ..bare(volume, RecordedRole::Owner)
+    };
+    Status {
+        entry: Some(entry),
+        ..status(incarnation, Phase::Withdrawn, None)
+    }
+}
 
 /// What one supervision of a case runs over beside its stage and its acts.
 struct Staging<'s> {
@@ -1098,10 +1140,14 @@ fn a_child_that_ends_as_planned_starts_again_behind_the_first_backoff() {
 }
 
 /// A supervision over a stage with no key file whose program is a link to `sh` that is gone from the second
-/// start on, each child taking the act `first`, stopped once `starts` starts were asked for. Returns the
-/// stage, each start's incarnation and label, and the shell's writes behind its first, which is held to the
-/// refused read's line, whole in one write.
-fn unstarted(name: &str, first: &str, starts: usize) -> (Stage, Vec<(u64, Option<Ended>)>, Writes) {
+/// start on, each child taking the act `first`, stopped once `starts` starts were asked for, with `err` as
+/// the shell's error stream. Returns the stage and each start's incarnation and label.
+fn unstarted_over(
+    name: &str,
+    first: &str,
+    starts: usize,
+    err: &mut dyn io::Write,
+) -> (Stage, Vec<(u64, Option<Ended>)>) {
     let stage = Stage::new(name);
     let program = stage.dir.join("sh");
     std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
@@ -1122,7 +1168,6 @@ fn unstarted(name: &str, first: &str, starts: usize) -> (Stage, Vec<(u64, Option
         let own = [incarnation.as_str(), word(ended), first, status.as_str()];
         words.chain([dir]).chain(own.map(OsString::from)).collect()
     };
-    let mut err = Writes::default();
     let ended = supervise(Supervision {
         state: &stage.state,
         volume: stage.volume(),
@@ -1136,9 +1181,18 @@ fn unstarted(name: &str, first: &str, starts: usize) -> (Stage, Vec<(u64, Option
         time: &Source::INITIAL,
         cell: &StatusCell::default(),
         stop: &stop,
-        err: &mut err,
+        err,
     });
     assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+    (stage, asked.into_inner())
+}
+
+/// [`unstarted_over`] an error stream that keeps each write apart. Returns the stage, each start's
+/// incarnation and label, and the shell's writes behind its first, which is held to the refused read's line,
+/// whole in one write.
+fn unstarted(name: &str, first: &str, starts: usize) -> (Stage, Vec<(u64, Option<Ended>)>, Writes) {
+    let mut err = Writes::default();
+    let (stage, asked) = unstarted_over(name, first, starts, &mut err);
     let first = err.0.first().map(|write| String::from_utf8_lossy(write));
     assert_eq!(
         first.as_deref(),
@@ -1148,7 +1202,7 @@ fn unstarted(name: &str, first: &str, starts: usize) -> (Stage, Vec<(u64, Option
     let said = String::from_utf8(err.0.concat()).unwrap();
     behind_the_refusal(&said).unwrap_or_else(|refused| panic!("{refused}"));
     err.0.remove(0);
-    (stage, asked.into_inner(), err)
+    (stage, asked, err)
 }
 
 /// A start that makes no child is answered with that start's end under the label the start carried: the
@@ -1176,6 +1230,50 @@ fn a_start_that_makes_no_child_is_answered_under_the_label_it_carried() {
                 .collect();
             assert_eq!(lines.len(), 3, "{lines:?}");
             for (line, (incarnation, _)) in lines.iter().zip(&asked[1..]) {
+                let opening = format!(
+                    "kestrike-owner: supervise: incarnation {incarnation} did not start, and no child stands: "
+                );
+                assert!(line.starts_with(&opening), "{line}");
+                assert_eq!(line.find('\n'), Some(line.len() - 1), "{line:?}");
+            }
+            let record = stage.record();
+            let [start, end] = &record[..] else {
+                panic!("two lines: {record:#?}");
+            };
+            assert!(
+                start.starts_with("start volume=vol-0a incarnation="),
+                "{start}"
+            );
+            assert!(end.ends_with(" exit=4 label=held"), "{end}");
+        },
+    );
+}
+
+/// A line that the error stream answers as interrupted is offered once, and the shell goes on. Over a
+/// stream that takes nothing and answers `Interrupted`, a supervision of one start that made a child and
+/// three that made none runs to its stop: each later start carries the label of the first child's end, the
+/// record holds that child's two lines, and the stream was offered four lines, each once and whole, the
+/// refused read's and one for each start that made no child, in that order. A shell that handed a line to
+/// `write_all` would offer it again behind each interruption: the stream ends such a writer at a line's
+/// third offer, and the case would count twelve offers.
+#[test]
+fn a_line_the_error_stream_answers_as_interrupted_is_offered_once_and_the_shell_goes_on() {
+    exact_child::run(
+        "bind::supervise::tests::a_line_the_error_stream_answers_as_interrupted_is_offered_once_and_the_shell_goes_on",
+        CHILD_DEADLINE,
+        || {
+            let mut err = Interrupts::default();
+            let (stage, asked) =
+                unstarted_over("supervise-interrupted-line", "exit-4", 4, &mut err);
+            let labels: Vec<Option<Ended>> = asked.iter().map(|(_, ended)| *ended).collect();
+            let held = Some(Ended::Held);
+            assert_eq!(labels, [None, held, held, held]);
+            let offered: Vec<&str> = (err.0.iter())
+                .map(|offer| std::str::from_utf8(offer).unwrap())
+                .collect();
+            assert_eq!(offered.len(), 4, "one offer a line: {offered:#?}");
+            assert_eq!(offered[0], NO_AGENT);
+            for (line, (incarnation, _)) in offered[1..].iter().zip(&asked[1..]) {
                 let opening = format!(
                     "kestrike-owner: supervise: incarnation {incarnation} did not start, and no child stands: "
                 );
@@ -2064,15 +2162,7 @@ fn an_exit_hands_over_the_closing_status_the_cell_refused_and_the_next_child_sta
             let stage = Stage::new("supervise-normal-end");
             let cell = StatusCell::default();
             let withdrawn = |incarnation: Incarnation| {
-                let entry = VolumeEntry {
-                    serving: Some(serving::State::Withdrawn),
-                    withdrawal: Some(Withdrawal::Conflict),
-                    ..bare("vol-0a", RecordedRole::Owner)
-                };
-                Status {
-                    entry: Some(entry),
-                    ..status(incarnation, Phase::Withdrawn, None)
-                }
+                withdrawn(incarnation, ("vol-0a", 1), (Withdrawal::Conflict, false))
             };
             let closing = |incarnation: Incarnation| status(incarnation, Phase::Closing, None);
             let laid = |incarnation: Incarnation, ended: Option<Ended>| {
@@ -2143,16 +2233,7 @@ fn a_withdrawn_tenure_s_later_label_is_recorded_once_and_the_reader_returns_it()
             let stage = Stage::new("supervise-relabelled");
             let cell = StatusCell::default();
             let withdrawn = |incarnation: Incarnation, label: Withdrawal, flip: bool| {
-                let entry = VolumeEntry {
-                    serving: Some(serving::State::Withdrawn),
-                    flip,
-                    withdrawal: Some(label),
-                    ..bare("vol-0a", RecordedRole::Owner)
-                };
-                Status {
-                    entry: Some(entry),
-                    ..status(incarnation, Phase::Withdrawn, None)
-                }
+                withdrawn(incarnation, ("vol-0a", 1), (label, flip))
             };
             let laid = |incarnation: Incarnation, ended: Option<Ended>| {
                 let mut frames = tenure(incarnation, ended);
@@ -2180,6 +2261,71 @@ fn a_withdrawn_tenure_s_later_label_is_recorded_once_and_the_reader_returns_it()
             assert_eq!(stage.told(), told);
             let reading = newest(&stage.state).unwrap();
             assert_eq!(reading.withdrawal, Some(Withdrawal::Report));
+        },
+    );
+}
+
+/// The record takes the cause of a withdrawal from an entry that is the status's own alone. The first child
+/// writes two `Withdrawn` statuses of the supervised volume and shard and of its own incarnation whose
+/// entries are not their own, one of another shard and one of another volume, each with the cause
+/// `Conflict`, and exits. The record then holds one `status` line of the phase `Withdrawn` with no cause,
+/// the reader returns no label beside that end, and the cell holds the second of the two statuses as the
+/// child sent it, so an agent that takes it judges its entry itself. The second child writes the status
+/// of the other shard and then one whose entry is its own, under the same cause: the record holds the
+/// phase's line with no cause and a second line with the cause, and the reader returns that cause beside
+/// the end. A shell that read the cause of whatever entry a status carries would write `Conflict` into the
+/// first child's line and return it beside that child's end; one that dropped or changed such a status
+/// would leave the cell another status; one that wrote no line for it would leave the phase out; and one
+/// that took the foreign label for its child's would write no second line for the second child.
+#[test]
+fn a_withdrawn_status_whose_entry_is_not_its_own_writes_its_phase_line_with_no_cause() {
+    exact_child::run(
+        "bind::supervise::tests::a_withdrawn_status_whose_entry_is_not_its_own_writes_its_phase_line_with_no_cause",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-foreign-cause");
+            let cell = StatusCell::default();
+            let cause = (Withdrawal::Conflict, false);
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                let mut frames = tenure(incarnation, ended);
+                frames.push(("shard", withdrawn(incarnation, ("vol-0a", 7), cause)));
+                frames.push(("volume", withdrawn(incarnation, ("vol-0b", 1), cause)));
+                frames.push(("own", withdrawn(incarnation, ("vol-0a", 1), cause)));
+                frames
+            };
+            let first = "f=starting,f=serving,f=shard,f=volume,b,x=5";
+            let second = "w=go,f=starting,f=serving,f=shard,f=own,b,x=5";
+            let acts = [first, second, "serve"];
+            let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
+                stage.recorded("end ", " exit=5 label=deposed");
+                let first = Incarnation::new(stage.starts()[0].incarnation).unwrap();
+                let sent = withdrawn(first, ("vol-0b", 1), cause);
+                assert_eq!(cell.take(), Some(sent), "the cell holds the status as sent");
+                let reading = newest(&stage.state).unwrap();
+                assert_eq!(reading.withdrawal, None, "no label beside the first end");
+                stage.make("go");
+                until("the third start", || stage.starts().get(2).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let told = [
+                "start 1",
+                "status 1 phase=Starting",
+                "status 1 phase=Serving",
+                "status 1 phase=Withdrawn",
+                "end 1 exit=5 label=deposed",
+                "start 2",
+                "status 2 phase=Starting",
+                "status 2 phase=Serving",
+                "status 2 phase=Withdrawn",
+                "status 2 phase=Withdrawn withdrawal=Conflict",
+                "end 2 exit=5 label=deposed",
+                "start 3",
+                "end 3 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
+            let reading = newest(&stage.state).unwrap();
+            assert_eq!(reading.withdrawal, Some(Withdrawal::Conflict));
         },
     );
 }
