@@ -519,7 +519,11 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
     Ok(found)
 }
 
-fn canonical(path: &[u8]) -> bool {
+/// `canonical` holds for a path as Git writes an entry's path from the top of a tree: each
+/// component, the bytes between two `/` and at either end, is a name other than the empty one,
+/// `.` and `..`. The empty path, a leading and a trailing `/` and `//` each give an empty
+/// component.
+pub fn canonical(path: &[u8]) -> bool {
     let whole = |piece: &[u8]| !matches!(piece, b"" | b"." | b"..");
     path.split(|&byte| byte == b'/').all(whole)
 }

@@ -24,7 +24,7 @@ use crate::json::{Integer, Value};
 use crate::python::{int, returncode};
 use crate::red_green::tree::blob_id;
 use crate::text::{Text, text};
-use crate::tools::no_python::{STORED, reported};
+use crate::tools::no_python::{STORED, canonical, reported};
 
 /// `Tracked` groups tracked file names by directory.
 pub type Tracked = BTreeMap<Text, BTreeSet<Text>>;
@@ -135,7 +135,9 @@ impl Sources {
 /// or, for a `revision` that holds a colon, for the name and then for the commit of the id Git
 /// printed, as `resolved` states; it then lists the entry of `path` in the tree of the commit
 /// that lookup printed, with
-/// `ls-tree -z --full-tree <commit> -- :(literal)<path>`. An empty listing at exit 0 is the absent
+/// `ls-tree -z --full-tree <commit> -- :(literal)<path>`. A `path` of which a component is empty,
+/// `.` or `..` is a fault ahead of the listing: Git folds such a spelling and lists the entry
+/// under its own. An empty listing at exit 0 is the absent
 /// path. A listing that ends in any other way, or beside which Git reports an error, is a fault:
 /// Git lists nothing, at exit 1, below a tree it cannot read, so a failed listing shows nothing
 /// about the path. The frame so reads Git's answer and not its failure, and it reads the path of
@@ -175,7 +177,8 @@ impl Sources {
 /// and its standard error; a Git that does not start, or whose output cannot be waited for; an
 /// environment of `sources`
 /// that holds a name Git cannot be given; a `revision` that cannot be encoded as an argument and,
-/// behind the first lookup, a `path` that cannot; a listing that is not one record of a mode, a
+/// behind the first lookup, a `path` that cannot, or of which a component is empty, `.` or `..`;
+/// a listing that is not one record of a mode, a
 /// kind, a full object id and `path`, ended by a NUL; a size that is no decimal number or is
 /// negative; and a blob whose bytes differ in count from the size Git gave, or are the bytes of
 /// another blob than the entry names.
@@ -233,7 +236,8 @@ pub fn own_commit(sources: &Sources, id: &Text) -> Result<(), Refusal> {
 /// limit, for a size that is negative or no number and for a `cat-file -s` that ends otherwise
 /// than with exit 0; three times for an entry that `cat-file -t` does not read as a blob, by its
 /// exit or by its print; twice for a path the commit lacks, for an entry of another kind than a
-/// blob, for a listing off its form and for a listing that fails; once for a nonempty `revision`
+/// blob, for a listing off its form and for a listing that fails; once for a `path` of which a
+/// component is empty, `.` or `..`, and for a nonempty `revision`
 /// that [`own_commit`] refuses or whose lookup fails; and not at all for an empty one. A start
 /// beside which Git reports an error is the read's last.
 ///
@@ -403,7 +407,8 @@ fn object_id(reply: Option<Vec<u8>>) -> Option<Text> {
 /// names `revision`, the caller's own name of that commit, in its refusals and faults. It returns
 /// `Ok(None)` where Git's listing of the commit's tree holds no entry at `path`. `path` is encoded
 /// once, as the listing's pathspec behind [`LITERAL`], and the listing starts in the environment
-/// of [`unredirected`] without the variables of [`git::PATHSPEC_MODES`]. [`git_show`] states the
+/// of [`unredirected`] without the variables of [`git::PATHSPEC_MODES`]. `path` is held to
+/// [`canonical`] ahead of the listing. [`git_show`] states the
 /// refusals and the faults.
 fn blob_at(
     sources: &Sources,
@@ -416,6 +421,14 @@ fn blob_at(
     let Some(asked) = path.to_os() else {
         return Err(unencodable(&named));
     };
+    if !canonical(asked.as_bytes()) {
+        return Err(Refusal::fault(text!(
+            path.repr(),
+            " at ",
+            revision,
+            " is no path of a tree's entry: a component of it is empty, '.' or '..'"
+        )));
+    }
     let mut spec = OsString::from(LITERAL);
     spec.push(&asked);
     let listing = started(

@@ -2596,3 +2596,87 @@ fn each_git_child_whose_standard_error_is_read_starts_under_the_c_locale() {
         BTreeSet::from([Text::from("one.rs")])
     );
 }
+
+/// A path of which a component is empty, `.` or `..` is a fault ahead of the listing. The commit
+/// holds `docs/F` and `G`. Git folds such a spelling of a pathspec and lists the entry under its
+/// own, so the listing's record names another path than the caller's, and Git's own lookup of
+/// `<commit>:<path>` reads some of these spellings as the file, some as an absent path and some
+/// as a tree. `git_show` at `HEAD` and `held_show` at the commit's id return, for each, the
+/// fault that shows the path as the caller spelled it, and the lookup is the read's only start.
+/// The paths as Git prints them read as before: the two files, the directory as no readable
+/// blob, and a path the commit lacks and one below a file as `Ok(None)`. That rejects a reader
+/// that hands the spelling to the listing, which returns the fault of a listing off its form or
+/// an absent path for a file that stands, and one that folds the spelling and reads a file for
+/// a path that Git's own lookup calls absent.
+#[test]
+fn a_path_with_an_empty_a_dot_or_a_dot_dot_component_is_a_fault_ahead_of_the_listing() {
+    let scratch = repository("path-spelling", &[("docs/F", b"F\n"), ("G", b"G\n")]);
+    let root = &scratch.0;
+    let id = Text::from(commit(root, "Hold docs/F and G"));
+    let bin = Scratch::new("path-spelling-bin");
+    let log = bin.0.join("git.log");
+    let reader = Sources::new(root.clone(), root.clone(), git_stand_in(&bin.0, &log, ""));
+    let head = Text::from("HEAD");
+    let lookup = |name: &Text| {
+        format!(
+            "--no-replace-objects -c core.useReplaceRefs=false -C {} rev-parse --verify --quiet \
+             --end-of-options {name}^{{commit}}",
+            root.display()
+        )
+    };
+    for spelled in [
+        "./docs/F",
+        "./docs//F",
+        "./docs/../G",
+        "./G",
+        "docs//F",
+        "docs/./F",
+        "docs/../G",
+        "/docs/F",
+        "docs/F/",
+        "docs/",
+        "",
+        "./",
+        ".",
+        "/",
+        "../G",
+    ] {
+        let path = Text::from(spelled);
+        for (revision, read) in [
+            (&head, git_show(&reader, &head, &path)),
+            (&id, held_show(&reader, &id, &path)),
+        ] {
+            assert_eq!(
+                refused(read),
+                (
+                    Kind::Fault,
+                    format!(
+                        "'{spelled}' at {revision} is no path of a tree's entry: a component of \
+                         it is empty, '.' or '..'"
+                    )
+                ),
+                "{spelled}"
+            );
+        }
+        assert_eq!(logged(&log), [lookup(&head), lookup(&id)], "{spelled}");
+    }
+    assert_eq!(
+        git_show(&reader, &head, &Text::from("docs/F")),
+        Ok(Some(b"F\n".to_vec()))
+    );
+    assert_eq!(
+        held_show(&reader, &id, &Text::from("G")),
+        Ok(Some(b"G\n".to_vec()))
+    );
+    assert_eq!(
+        refused(git_show(&reader, &head, &Text::from("docs"))),
+        (Kind::Refused, "docs at HEAD is no readable blob".to_owned())
+    );
+    for lacked in ["absent", "docs/F/below"] {
+        assert_eq!(
+            git_show(&reader, &head, &Text::from(lacked)),
+            Ok(None),
+            "{lacked}"
+        );
+    }
+}
