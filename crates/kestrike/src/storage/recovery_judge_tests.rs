@@ -518,3 +518,42 @@ fn a_pad_s_empty_part_list_packs_to_its_mark_and_seals_again_to_the_pad_s_bytes(
         assert!(again == *pad, "{write:?}");
     }
 }
+
+#[test]
+fn a_block_of_short_removals_seals_again_to_its_bytes_in_each_form() {
+    use super::super::recovery::delta::Cause;
+    use super::super::recovery::delta_tests::{
+        SESSION, TAIL_UNIT, block, packed_bodies, placed, short_body, wide,
+    };
+    let crc = Crc32c::detect();
+    let (own, joined, alone) = (wide(1, 8, 1), placed(3, 24), wide(5, 40, 2));
+    let earlier = CaptureEntry {
+        session: SESSION - 2,
+        ..wide(2, 16, 1)
+    };
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let mut bodies = Vec::new();
+        for old in [&own, &earlier] {
+            for new in [None, Some((&alone, None)), Some((&joined, Some(TAIL_UNIT)))] {
+                for cause in [Cause::Evict, Cause::Invalidate, Cause::Expire] {
+                    bodies.push(short_body(old, cause, SESSION, new));
+                }
+            }
+        }
+        let units = packed_bodies(write, block(7), (0..).zip(bodies));
+        assert_eq!(units.len(), 1, "premise: one block");
+        let mut opened = *units[0];
+        let parts = delta::open(crc, write, block(7), SESSION, &mut opened, vec![]);
+        let parts = parts.expect("the reader accepts the block");
+        assert_eq!(parts.len(), 18, "{write:?}");
+        for (head, body) in &parts {
+            assert!(
+                Record::decode(head.kind, body).is_some(),
+                "{write:?}: {head:?}"
+            );
+        }
+        let mut again = [!0; UNIT_LEN];
+        delta::seal_under(crc, write, block(7), &packed(&parts), &mut again);
+        assert!(again == *units[0], "{write:?}");
+    }
+}

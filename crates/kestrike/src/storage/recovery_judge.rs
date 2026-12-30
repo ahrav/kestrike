@@ -687,6 +687,18 @@ fn packed(parts: &[Part]) -> Vec<u8> {
         let whole = (head.count == 1).then(|| Record::decode(head.kind, body));
         match whole.flatten() {
             Some(Record::Move(moved)) => moved.write(&mut payload),
+            Some(Record::Short { old, cause, new }) => {
+                let place = delta::place_of(head.kind, body);
+                old.write(cause, place.is_some(), &mut payload);
+                let (removed, inserted) = (None, new.as_ref());
+                Change {
+                    removed,
+                    inserted,
+                    place: None,
+                }
+                .write(&mut payload);
+                payload.extend(place.map(u64::to_le_bytes).into_iter().flatten());
+            }
             Some(record) => {
                 changed(&record).write(&mut payload);
                 let place = delta::place_of(head.kind, body).map(u64::to_le_bytes);
@@ -703,7 +715,7 @@ fn changed(record: &Record) -> Change<'_> {
         Record::Insert(entry) => (None, Some(entry)),
         Record::Remove { identity, cause } => (Some((identity, *cause)), None),
         Record::Replace { old, cause, new } => (Some((old, *cause)), Some(new)),
-        Record::Move(_) => (None, None),
+        Record::Move(_) | Record::Short { .. } => (None, None),
     };
     Change {
         removed,

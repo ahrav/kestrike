@@ -379,41 +379,10 @@ fn a_charge_of_the_reads_alone_or_of_half_the_widest_replay_is_too_low() {
     }
 }
 
-#[test]
-fn a_dense_suffix_of_8_216_blocks_replays_within_its_charge_and_above_the_records_of_1_027_blocks()
-{
-    use crate::storage::recovery::delta::{Block, PART_HEADER};
-    use crate::storage::recovery::delta_tests::packed_at;
-    // 41 one-extent INSERTs of 96 bytes take 3,936 of a block's 3,980 payload bytes.
-    const A_BLOCK: usize = 41;
-    const BLOCKS: usize = 8 * 1_027;
-    let entries = entries(SLOT);
-    let first = Record::Insert(suffix_entry(1, SLOT, 5, 0, &load_limits(SLOT)));
-    let part = PART_HEADER + first.body().unwrap().1.len();
-    assert_eq!(part, 96);
-    let count = BLOCKS * A_BLOCK;
-    let mut limits = load_limits(SLOT);
-    limits.slot_count = SLOT + count + 64;
-    (limits.payload_end, limits.n_max) = (8 * limits.slot_count as u64, limits.slot_count);
-    limits.extents = 1;
-    let insert = |serial| Record::Insert(suffix_entry(serial, SLOT, 5, 0, &limits));
-    let records: Vec<Record> = (1..=count).map(insert).collect();
-    let session = (3 << 32) | 2;
-    let mut blocks = Vec::new();
-    for (at, sealed) in records.chunks(A_BLOCK).enumerate() {
-        let first = Block {
-            shard: shard(),
-            session,
-            lsn: at as u64,
-        };
-        let packed = packed_at(first, ((at * A_BLOCK) as u64..).zip(sealed));
-        assert_eq!(packed.len(), 1, "block {at}");
-        blocks.extend(packed);
-    }
+fn dense(mut blocks: Vec<Box<[u8; UNIT_LEN]>>, limits: LoadLimits, what: &str) -> Replayed {
     let end = blocks.len() as u64;
-    assert_eq!(end, BLOCKS as u64);
     blocks.last_mut().unwrap()[UNIT_LEN / 2] ^= 1;
-    let (slot_layout, ck, mut bytes) = slot_image(&entries, false);
+    let (slot_layout, ck, mut bytes) = slot_image(&entries(SLOT), false);
     let layout = Layout {
         units: slot_layout.units + end + 2,
         ..slot_layout
@@ -424,15 +393,84 @@ fn a_dense_suffix_of_8_216_blocks_replays_within_its_charge_and_above_the_record
         bytes[at..at + IO_UNIT].copy_from_slice(&block[..]);
     }
     let ancestry = vec![Suffix {
-        session,
+        session: DENSE,
         start: 0,
         certified: end - 1,
         end,
     }];
-    let what = "8,216 dense blocks";
     let read = measured(&(layout, ck, ancestry, bytes), 0, limits, 4, false, what);
-    let held = SLOT + (BLOCKS - 1) * A_BLOCK;
     assert_eq!((read.blocks, read.raw), (end, end as usize * IO_UNIT));
+    read
+}
+
+const DENSE: u64 = (3 << 32) | 2;
+
+#[test]
+fn short_removals_of_8_216_blocks_replay_within_their_charge_alone_and_with_the_entries_they_bring()
+{
+    use crate::storage::recovery::delta::Block;
+    use crate::storage::recovery::delta_tests::{packed_bodies, short_body};
+    const BLOCKS: usize = 8 * 1_027;
+    for (what, brings, a_block) in [("removals", false, 159), ("fills", true, 37)] {
+        let count = BLOCKS * a_block;
+        let mut limits = load_limits(SLOT);
+        limits.slot_count = SLOT + 2 * count + 64;
+        (limits.payload_end, limits.n_max) = (8 * limits.slot_count as u64, limits.slot_count);
+        limits.extents = 1;
+        let record = |serial: usize| {
+            let mut gone = suffix_entry(count + serial, SLOT, 5, 0, &limits);
+            gone.session = DENSE;
+            let new = brings.then(|| suffix_entry(serial, SLOT, 5, 0, &limits));
+            let new = new.as_ref().map(|new| (new, None));
+            let body = short_body(&gone, Cause::Evict, DENSE, new);
+            (serial as u64 - 1, body)
+        };
+        let first = Block {
+            shard: shard(),
+            session: DENSE,
+            lsn: 0,
+        };
+        let blocks = packed_bodies(BlockWrite::Atomic, first, (1..=count).map(record));
+        assert!(blocks.len() > 8_000, "{what}: {} blocks", blocks.len());
+        let read = dense(blocks, limits, what);
+        assert_eq!((read.load.1, read.load.2), (0, true), "{what}: {read:?}");
+        assert!(charged(&read), "{what}: {read:?}");
+    }
+}
+
+#[test]
+fn a_dense_suffix_of_8_216_blocks_replays_within_its_charge_and_above_the_records_of_1_027_blocks()
+{
+    use crate::storage::recovery::delta::{Block, PART_HEADER};
+    use crate::storage::recovery::delta_tests::packed_at;
+    // 41 one-extent INSERTs of 96 bytes take 3,936 of a block's 3,980 payload bytes.
+    const A_BLOCK: usize = 41;
+    const BLOCKS: usize = 8 * 1_027;
+    let first = Record::Insert(suffix_entry(1, SLOT, 5, 0, &load_limits(SLOT)));
+    let part = PART_HEADER + first.body().unwrap().1.len();
+    assert_eq!(part, 96);
+    let count = BLOCKS * A_BLOCK;
+    let mut limits = load_limits(SLOT);
+    limits.slot_count = SLOT + count + 64;
+    (limits.payload_end, limits.n_max) = (8 * limits.slot_count as u64, limits.slot_count);
+    limits.extents = 1;
+    let insert = |serial| Record::Insert(suffix_entry(serial, SLOT, 5, 0, &limits));
+    let records: Vec<Record> = (1..=count).map(insert).collect();
+    let mut blocks = Vec::new();
+    for (at, sealed) in records.chunks(A_BLOCK).enumerate() {
+        let first = Block {
+            shard: shard(),
+            session: DENSE,
+            lsn: at as u64,
+        };
+        let packed = packed_at(first, ((at * A_BLOCK) as u64..).zip(sealed));
+        assert_eq!(packed.len(), 1, "block {at}");
+        blocks.extend(packed);
+    }
+    let end = blocks.len() as u64;
+    assert_eq!(end, BLOCKS as u64);
+    let read = dense(blocks, limits, "8,216 dense blocks");
+    let held = SLOT + (BLOCKS - 1) * A_BLOCK;
     assert_eq!((read.load, read.rereads), ((held, 0, true), 1), "{read:?}");
     let charged = read.charge;
     assert!(read.peak <= charged, "{read:?} within {charged}");
