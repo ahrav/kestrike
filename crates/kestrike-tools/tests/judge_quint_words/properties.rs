@@ -501,6 +501,7 @@ const MODELS: [(&str, &[&str]); 57] = [
             "RewritesAreFew",
             "SlotGoesBack",
             "SuccessorIsUntouched",
+            "UnsentCostsNoRecord",
             "anyDrive",
             "holdEnds",
             "progress",

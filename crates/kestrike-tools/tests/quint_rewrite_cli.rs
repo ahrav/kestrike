@@ -67,7 +67,7 @@ fn the_tool_lists_the_family_s_cases_with_the_outcomes_the_registry_pins() {
     listed_as_registered("rewrite", &CASES, "payload-", Some("tail-typecheck"));
 }
 
-const CASES: [(&str, &str); 112] = [
+const CASES: [(&str, &str); 114] = [
     ("rewrite-typecheck", "ok"),
     ("rewrite-safety", "ok safety"),
     ("rewrite-third-tenure-safety", "ok safety"),
@@ -210,6 +210,10 @@ const CASES: [(&str, &str); 112] = [
     ),
     (
         "rewrite-reach-reset-between-the-submits-then-warm",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-second-command-refused-and-the-record-stays",
         "violation unreached",
     ),
     (
@@ -407,6 +411,10 @@ const CASES: [(&str, &str); 112] = [
     (
         "rewrite-control-first-command-s-error-forgotten",
         "violation FailedRecordLeaves",
+    ),
+    (
+        "rewrite-control-unsent-second-command-costs-the-record",
+        "violation UnsentCostsNoRecord",
     ),
     (
         "rewrite-control-first-buffer-back-ahead-of-the-second-read",

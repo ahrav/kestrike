@@ -77,14 +77,15 @@ module rewrite {
   /// places to give, and `failed` the ones held for the attach.
   ///
   /// Ghosts: `out` and `overdue` are the rewrites with no terminal ahead of their deadline and behind it, and `ended`
-  /// the ones whose terminal was no success or came behind the deadline. `doubted` are the objects of which a rewrite's
+  /// the ones whose terminal was no success or came behind the deadline. `unwell` are the open ones of which a command
+  /// ended in no success. `doubted` are the objects of which a rewrite's
   /// buffer went to another hand with a block still to land, and `broken` the rules that a step broke.
   type State = {
     phase: str, tenure: int, lost: str, index: Set[Entry], named: Set[Entry], queue: List[Block], barred: Set[int],
     leaving: Set[Entry], free: Set[int], failed: Set[int], due: Set[Entry], hits: int -> Hit,
     rewrites: int -> Rewrite, askers: int -> Asker, flying: Set[Attempt], filling: Fill, issued: int,
     medium: int -> int -> int,
-    out: Set[Entry], overdue: Set[Entry], ended: Set[Entry], doubted: Set[int], broken: Set[str]
+    out: Set[Entry], overdue: Set[Entry], ended: Set[Entry], unwell: Set[Entry], doubted: Set[int], broken: Set[str]
   }
   var st: State
   var turn: int
@@ -146,7 +147,8 @@ module rewrite {
       hits: seats.mapBy(_ => NO_HIT),
       rewrites: PLACES.mapBy(_ => NO_REWRITE), askers: PLACES.mapBy(_ => NO_ASKER), flying: Set(),
       filling: NO_FILL, issued: 2,
-      medium: PLACES.mapBy(p => BLOCKS.mapBy(_ => p)), out: Set(), overdue: Set(), ended: Set(), doubted: Set(),
+      medium: PLACES.mapBy(p => BLOCKS.mapBy(_ => p)), out: Set(), overdue: Set(), ended: Set(), unwell: Set(),
+      doubted: Set(),
       broken: Set()},
     turn' = 0
   }
@@ -342,14 +344,17 @@ module rewrite {
       ended: if (bad) s.ended.union(Set(e)) else s.ended}
   /// The rewrite of place `p` stands as `r` behind the end of one of its commands. The place and both buffers are held
   /// until each of them has ended. There the record is marked where one was no success (`marks`), and the buffers go
-  /// back. `failed` is the same for the ghosts.
+  /// back. `failed` says for the ghosts that this end was no success.
   def behind(p: int, r: Rewrite, marks: bool, failed: bool): State = {
     val last = r.over == commands
     val each = r.over == commands
+    val spoiled = failed or st.unwell.contains(r.entry) or st.overdue.contains(r.entry)
     val held = withRewrite(st, p, if (last) NO_REWRITE else r)
     val marked = if (last and marks) lost(held, r.entry) else held
     val back = if (last) freed(loosened(marked, r.entry), p) else marked
-    if (each) closedOut(back, r.entry, failed) else back
+    val seen = {...back, unwell: if (failed and not(each)) st.unwell.union(Set(r.entry))
+      else if (each) st.unwell.exclude(Set(r.entry)) else st.unwell}
+    if (each) noted(closedOut(seen, r.entry, spoiled), "kept", spoiled or not(marks)) else seen
   }
   /// The end of command `c`, whose slot goes back.
   pure def ended(r: Rewrite, c: int, bad: bool): Rewrite =
@@ -361,7 +366,7 @@ module rewrite {
     val marks = r.bad and r.stage == "open"
     all {
       tick, serving, atDrive(r), away(r).contains(c), landing(r.entry, c) == Set(),
-      st' = quiet(behind(p, ended(r, c, false), marks, r.bad or st.overdue.contains(r.entry)))
+      st' = quiet(behind(p, ended(r, c, false), marks, false))
     }
   }
   /// An error of command `c`, whatever landed, or a short end with a block that did not land.
@@ -373,16 +378,18 @@ module rewrite {
       st' = quiet(behind(p, ended(r, c, bad), bad, true))
     }
   }
-  /// The second command does not leave behind the first one, since the owner's state or the record's listing went or
-  /// the first one ended badly. The rewrite then ends with the first one. A queue with no slot for the second one is
-  /// the cause that the decision takes away.
+  /// The second command does not leave behind the first one: the owner's state or the record's listing went, the first
+  /// one ended badly, or the driver refused it though it held a slot. The rewrite then ends with the first one. A
+  /// command that never left is no failure, so behind a good end of the first one the record stands as it stood. A
+  /// queue with no slot for the second one is the cause that the decision takes away.
   action cut(p: int): bool = {
     val r = rewrite(p)
     val went = st.lost != "none" or not(st.index.contains(r.entry)) or r.bad
+    val spoils = r.bad
     all {
-      tick, serving, half(p), went or not(seated(r)),
-      st' = quiet(noted(behind(p, {...r, slots: away(r).size(), over: r.over.union(unsent(r))}, r.bad, r.bad),
-        "half", went))
+      tick, serving, half(p),
+      st' = quiet(noted(behind(p, {...r, slots: away(r).size(), over: r.over.union(unsent(r)), bad: spoils}, spoils,
+        false), "half", went or seated(r)))
     }
   }
   /// The deadline of a rewrite with a command at the drive, which counts whether or not the hit that asked is still
@@ -464,7 +471,7 @@ module rewrite {
       named: st.queue.slice(0, n).foldl(st.named, (x, b) => x.exclude(b.gone).union(b.new)),
       flying: st.flying.map(a => {...a, loose: a.loose or kind == "kill"}),
       doubted: if (kind == "kill") st.doubted.union(st.flying.map(a => a.entry.id)) else st.doubted,
-      out: Set(), overdue: Set(), ended: Set()}
+      out: Set(), overdue: Set(), ended: Set(), unwell: Set()}
   }
   /// The next start on the same host. Its connect disables the controller, which ends each write that is still open and
   /// cuts the ones under way (`cut`). A warm open lists what the checkpoint and the journal name, less what the store
@@ -596,8 +603,7 @@ module rewrite {
     val r = rewrite(hit(h).entry.place)
     r.stage != "none" implies r.slots == commands.exclude(r.over).size()
   })
-  /// The second command follows the first one, or the owner's state or the record's listing went or the first one
-  /// ended badly. So no queue refuses the second half of a place whose first half is written.
+  /// No second command stays behind for want of a slot, while the first half of its record's place is written.
   val NoCommandIsLeftBehind = not(st.broken.contains("half"))
   /// Behind its terminal and behind a give-up a rewrite holds no slot.
   val SlotGoesBack = PLACES.forall(p => rewrite(p).stage == "none" implies rewrite(p).slots == 0)
@@ -614,11 +620,14 @@ module rewrite {
   val RewriteIsAlone = st.out.union(st.overdue).forall(e => readsOf(e.place) == Set())
   val RewritesAreFew = PLACES.filter(p => rewrite(p).stage != "none").size() <= LIMIT
   val RewriteYieldsToFills = not(st.broken.contains("fill"))
+  /// A record is marked for its rewrite only where a command of it ended in no success or the deadline passed. One
+  /// whose second command never left stays listed.
+  val UnsentCostsNoRecord = not(st.broken.contains("kept"))
   /// The rules that hold on each kind of `DRIVE`.
   val anyDrive = HitReturnsItsOwnBytes and RewriteChangesNoByte and RewriteNamesNothingAnew and OpenPlaceGoesToNobody
     and FailedRecordLeaves and FailedPlaceStaysHeld and FailedRecordIsNoSource and SuccessorIsUntouched
     and DeadlineIsNoEnd and RestartServesWholeOrMisses and NoHitWaitsForASlot and SlotGoesBack
     and HitWaitsForOneRewrite and NoReadStartsBehindTheDecision and AuthorityIsReadAgain and RewriteIsAlone
-    and RewritesAreFew and RewriteYieldsToFills and NoCommandIsLeftBehind
+    and RewritesAreFew and RewriteYieldsToFills and NoCommandIsLeftBehind and UnsentCostsNoRecord
   val safety = ListedObjectLiesWhole and anyDrive
 }

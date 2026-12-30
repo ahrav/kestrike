@@ -108,7 +108,7 @@ const STANDS: &str =
     "st.index == Set(FIRST, SECOND) and ListedObjectLiesWhole and st.doubted == Set()";
 
 #[rustfmt::skip]
-const RUNS: [(&str, Settings, Parts, &str); 36] = [
+const RUNS: [(&str, Settings, Parts, &str); 37] = [
     ("ends-well", &[], &[SENT, WELL],
      "st.index == Set(FIRST, SECOND) and st.ended == Set() and rewrite(1) == NO_REWRITE"),
     ("open-read-ends-first", &[],
@@ -178,6 +178,9 @@ const RUNS: [(&str, Settings, Parts, &str); 36] = [
     ("one-command-over-its-deadline", IN_TWO, &[BOTH_SENT, ASKED, FIRST_WELL, LATE, GONE, &["release(1)"]],
      "hit(1) == NO_HIT and rewrite(1).stage == \"overdue\" and rewrite(1).slots == 1 and st.index == Set(SECOND)"),
     ("reset-between-the-submits-then-warm", IN_TWO, &[FIRST_SENT, FIRST_HALF, RESET, WARM], STANDS),
+    ("second-command-refused-and-the-record-stays", IN_TWO,
+     &[FIRST_SENT, ASKED, CUT, FIRST_WELL, &["release(1)"]],
+     "hit(1).stage == \"reading\" and rewrite(1) == NO_REWRITE and st.failed == Set() and st.due == Set() and st.index == Set(FIRST, SECOND) and ListedObjectLiesWhole"),
     ("new-hit-waits-through-the-second-read", IN_TWO,
      &[ASKED, GATHERING, ASKED_TOO, GATHERED, OPEN, OPEN, FIRST_WELL, SECOND_WELL, &["release(2)"]],
      "hit(2).stage == \"reading\" and st.ended == Set() and rewrite(1) == NO_REWRITE"),
@@ -222,7 +225,7 @@ macro_rules! unread {
 }
 
 #[rustfmt::skip]
-const CONTROLS: [Control; 51] = [
+const CONTROLS: [Control; 52] = [
     ("source-read-in-part", BYTES, &[], &[ASKED, DECIDED, OPEN], &[("val whole = at == 1", "val whole = true")]),
     ("buffer-back-ahead-of-the-terminal", BYTES, &[], &[SENT, &["alter(1, 1, JUNK)"]],
      &[("val loose = false", "val loose = true")]),
@@ -319,6 +322,8 @@ const CONTROLS: [Control; 51] = [
      &[("val decides = asks and room == COMMANDS", "val decides = asks and room > 0")]),
     ("first-command-s-error-forgotten", LEAVES, IN_TWO, &[BOTH_SENT, &["endBadly(1, 0, \"error\")"], SECOND_WELL],
      &[("val marks = r.bad and r.stage == \"open\"", "val marks = false")]),
+    ("unsent-second-command-costs-the-record", "UnsentCostsNoRecord", IN_TWO, &[FIRST_SENT, CUT, FIRST_WELL],
+     &[("val spoils = r.bad", "val spoils = true")]),
     ("first-buffer-back-ahead-of-the-second-read", BYTES, IN_TWO, &[FIRST_SENT],
      &[("bytes: rewrite(e.place).bytes.set(1, byte)}", "bytes: NO_REWRITE.bytes.set(1, byte)}")]),
     ("second-piece-unchecked", BYTES, IN_TWO,
