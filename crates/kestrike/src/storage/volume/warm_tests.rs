@@ -7509,6 +7509,38 @@ fn a_warm_load_links_its_members_by_reading_and_so_does_the_load_of_what_it_capt
     }
 }
 
+/// 200 entries of twenty readings, whose slots and places run apart. The older reading leaves the tail first, and the
+/// members of one reading leave it by their places, so what the hand returns adjoins. The parts take three steps.
+#[test]
+fn a_warm_load_orders_the_members_of_one_age_by_place() {
+    use super::super::super::extent::ExtentLocator;
+    let (store, mut entries, _) = written_in(many, 200);
+    for (at, entry) in entries.iter_mut().enumerate() {
+        entry.allocation = (at as u64 * 37 % 512) << 32 | 1;
+        entry.deadline_ns -= at as u64 % 20 * 1_000_000;
+    }
+    let mut wanted: Vec<(u64, u64, usize)> = (entries.iter())
+        .map(|entry| {
+            let place = ExtentLocator::from_bits(entry.extents[0]).start_unit();
+            (entry.deadline_ns, place, entry.slot())
+        })
+        .collect();
+    wanted.sort_unstable();
+    let list = relaunch_in(
+        many,
+        &store,
+        &[],
+        |storage, _| handed(storage, entries),
+        |storage, volume, control| {
+            settle(volume, control);
+            live(storage, volume);
+            listed(storage)
+        },
+    );
+    let wanted: Vec<usize> = wanted.into_iter().map(|(.., slot)| slot).collect();
+    assert_eq!(list, wanted, "from the tail on");
+}
+
 fn joined_order() -> Vec<u64> {
     let starts = joined_starts();
     starts[50..].iter().chain(&starts[..50]).copied().collect()

@@ -78,7 +78,9 @@ use crate::storage::device::{
     DeviceAcceptance, DeviceStatus, Operation, assume_label, assume_supplies,
 };
 use crate::storage::gate_fixture::{Control, OwnerClock, Strategy, reserving_as};
-use crate::storage::owner_fixture::{LENT, set_clock, storage_watched, storage_watched_over};
+use crate::storage::owner_fixture::{
+    LENT, UNPLACED, set_clock, storage_watched, storage_watched_over,
+};
 use crate::storage::page_coverage::{Coverage, ENTRY_LEN, Fencing, page_len};
 use crate::storage::portable::scripted::{ScriptedClock, TEST_EARLIEST};
 use crate::storage::seeded::SplitMix64;
@@ -11853,6 +11855,8 @@ fn rested_behind(fill: &[u32], requests: BehindRest) -> Vec<Rested> {
     let mut rests = Vec::new();
     for turn in 0..STREAMS + 3 {
         let idle = turn > STREAMS;
+        // An earlier build left the volume: its free units lie apart, where a load by place gathers them.
+        UNPLACED.set(!idle);
         let before = last_suffix(&volume);
         let (mut rounds, mut open, mut refused) = (0_u64, false, 0_u32);
         let (mut fetch, mut upload, mut cut) = (None, None, None::<Volume>);

@@ -369,6 +369,12 @@ fn sized_config(
     config
 }
 
+thread_local! {
+    /// While `UNPLACED` is `true`, a warm load leaves the members of a part in the order of their installs, as a build
+    /// ahead of the order in parts did.
+    pub(crate) static UNPLACED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The PUTs the default fixtures cover: their `low_units` is the structural
 /// floor of this many promises, [`storage`]'s index grants this many fill
 /// records, and the owner tests' `OWNER.put.puts` equals it.

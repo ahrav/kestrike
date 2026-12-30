@@ -7,8 +7,8 @@
 //! decoded on the helpers; conversion on the helpers, in pieces of each destination's chunks; then on the owner's
 //! tick the collision check, which also groups each destination's publication pairs, and the held bitmap's marks, the
 //! allocator's hold, the slot installs, which link the members by the readings of their pairs
-//! ([`ByReading`](super::super::tables::ByReading)) or, on a single-place volume, leave their order to the order by
-//! place, the index publication, and the commit. The collision check and the marks run
+//! ([`ByReading`](super::super::tables::ByReading)) or, on a single-place volume, by slot, the order by place, over the
+//! whole list on a single-place volume and inside each part of one age on another, the index publication, and the commit. The collision check and the marks run
 //! on at most one scoped worker per lane, which takes the destinations dealt to it and its band, the installs split
 //! over one scoped worker for each lane that has an entry to install, and a publication tick runs one worker for each
 //! destination it takes, at most one per lane; the hold, the order by place and the commit run on the owner. A lane owns a slot range for the installs and a unit band
@@ -109,7 +109,10 @@
 //!   [`SPARES`](super::super::recovery::checkpoint::SPARES) emptied read buffers for the owner's copies, counted in
 //!   its estimate.
 //!   On a single-place volume, each tick of the order by place pauses before a region visit once it moved
-//!   [`ORDER_RUN`] members; the tick reads the lists by place directly.
+//!   [`ORDER_RUN`] members; the tick reads the lists by place directly. On another, the tick of the last
+//!   install takes the first step in a hold behind its own, and a step pauses behind the
+//!   first eight parts that bring it to as many members, and holds the places of eight parts, 16 bytes a member, where
+//!   the marks' band vectors, freed by then, held 24 bytes an entry.
 
 use std::sync::Arc;
 
@@ -132,6 +135,8 @@ use super::super::layout::record_len;
 use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
 use super::super::owner::{Pool, Rekey};
+#[cfg(test)]
+use super::super::owner_fixture::UNPLACED;
 use super::super::portable::recovery::{Recovery, Withheld, absent};
 use super::super::portable::{ClockContract, ClockReason, Reading};
 use super::super::prefetch::hint_read;
@@ -2653,10 +2658,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             };
         }
         if spent {
-            warm.stage = match by_place {
-                true => Stage::Order,
-                false => Stage::Publish,
-            };
+            warm.stage = Stage::Order;
+            if !by_place {
+                self.order();
+            }
         }
     }
 
@@ -2667,9 +2672,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(warm) = self.metadata.warm.as_mut() else {
             return access.release();
         };
-        let ordered = access
-            .tables()
-            .order_by_place(pool, &mut warm.walk, ORDER_RUN);
+        let mut tables = access.tables();
+        let ordered = match tables.places() {
+            #[cfg(test)]
+            0 if UNPLACED.get() => Ordered::Whole,
+            0 => tables.order_parts(&mut warm.readings, ORDER_RUN),
+            _ => tables.order_by_place(pool, &mut warm.walk, ORDER_RUN),
+        };
         access.release();
         match ordered {
             Ordered::Paused => {}
