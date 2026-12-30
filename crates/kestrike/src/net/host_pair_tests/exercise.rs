@@ -244,8 +244,10 @@
 //!    process of the unit's control group, the supervisor and the owner it started. No process of the
 //!    unit is asked to stop and none runs a stop. The part ends once
 //!    `systemctl show --property=ActiveState --value kestrike-owner@<i>.service` prints `failed` or
-//!    `inactive`. The unit stays masked through the cycle's release, whose last act on that host is
-//!    `systemctl unmask --runtime kestrike-owner@<i>.service`. The owner program's `kill` is not this
+//!    `inactive`. The unit stays masked through the cycle's release and for the rest of the running
+//!    boot: the mask is that boot's, the host's restoration is a boot, and no case unmasks the unit. On a
+//!    host that is not booted behind the cycle,
+//!    `systemctl unmask --runtime kestrike-owner@<i>.service` follows the release. The owner program's `kill` is not this
 //!    part's word: it ends the owner's child alone and leaves the supervisor to start the next.
 //! 2. On the standby's host: `kestrike-owner start --config FILE -- BIND-PROGRAM [WORD...]`, which ends
 //!    at 0 on a child that waits at the phase `Standby` and prints `standby_us`; then
@@ -469,8 +471,11 @@
 //!   unit for the running boot and has the service manager send `SIGKILL` to the unit's control group,
 //!   part 1 of the step. Once the unit reads `failed` or `inactive` it prints its readiness line,
 //!   `owner killed and its unit held stopped: unit=U state=S`. It then holds the unit masked for
-//!   `KESTRIKE_HOLD_SECONDS`, 1800 where unset, a word of a run by hand as the serve time is; unmasks
-//!   the unit; and releases the binding. It runs no `stop`: no process of the unit is left.
+//!   `KESTRIKE_HOLD_SECONDS`, a word of a run by hand as the serve time is, and releases the binding.
+//!   Where the word is unset the hold is 2,700 s, the deadline and the grace of the standby's case in
+//!   the profile, so no release of the owner's binding stands inside a standby's case that the lane
+//!   still runs; the serve time and that hold end inside the owner's own deadline. It runs no `stop`,
+//!   since no process of the unit is left, and no unmask: the mask ends with the running boot.
 //! - The standby's case runs `start`, which must name a child that waits (`standby_us`), prints
 //!   `standby supervised and waiting`, runs `nominate` and prints its report line as
 //!   `observe: nominate volume=...`, serves its time, runs `stop` and releases the binding. What
@@ -3236,6 +3241,11 @@ fn waiting(out: &str) -> Option<&str> {
     out.lines().find(named).filter(waits)
 }
 
+/// The owner's hold of a takeover's cycle where `KESTRIKE_HOLD_SECONDS` is unset, in seconds: the deadline
+/// and the grace of the standby's case in the profile, so the owner's binding stands through a standby's
+/// case that the lane still runs.
+const HOLD_SECONDS: u64 = 2_700;
+
 /// Which owner host of a takeover's cycle a case runs on.
 #[derive(Clone, Copy)]
 enum Side {
@@ -3306,9 +3316,9 @@ fn succeeded(side: Side) {
                 std::thread::sleep(Duration::from_millis(250));
             };
             eprintln!("owner killed and its unit held stopped: unit={unit} state={ended}");
-            std::thread::sleep(seconds("KESTRIKE_HOLD_SECONDS", 1800));
-            let (status, out) = ran("systemctl", &["unmask", "--runtime", &unit]);
-            assert_eq!(status, Some(0), "the unmask of {unit}: {out}");
+            // The unit stays masked: the mask is the running boot's, and the release below is the
+            // case's last act on the host.
+            std::thread::sleep(seconds("KESTRIKE_HOLD_SECONDS", HOLD_SECONDS));
         }
         Side::Standby => {
             let waits = waiting(&out).expect("start printed a child that waits");
@@ -3374,6 +3384,45 @@ fn a_takeover_s_cases_name_the_unit_of_a_conf_file_and_read_a_waiting_child_by_i
     let serves = format!("{bind}start volume=vol-0a incarnation=2 serving_us=1150\n");
     assert_eq!(waiting(&serves), None);
     assert_eq!(waiting(bind), None);
+}
+
+/// The owner's hold covers the standby's whole case, and the owner's own case fits its deadline. The
+/// numbers are the manifest's, read from the two cases' lines of `scripts/hardware-profiles.json`: the
+/// standby's case may run its deadline of 2,400 s and its grace of 300 s, and the owner's case serves
+/// 600 s and holds inside its deadline of 3,600 s. A hold of 1,800 s, under which the owner's case
+/// released its binding while the lane could still run the standby's, fails the first comparison, and
+/// one of an hour the second.
+#[test]
+fn the_owner_s_hold_of_a_takeover_covers_the_standby_s_case_and_fits_the_owner_s_deadline() {
+    let manifest = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/hardware-profiles.json"
+    );
+    let manifest = std::fs::read_to_string(manifest).expect("the hardware manifest");
+    let budget = |case: &str| {
+        let line = manifest.lines().find(|line| line.contains(case));
+        let line = line.unwrap_or_else(|| panic!("the manifest names {case}"));
+        let seconds = |word: &str| {
+            let behind = line.split_once(word).expect("the case's budget").1;
+            let digits = behind.split(|letter: char| !letter.is_ascii_digit());
+            digits.take(1).collect::<String>().parse::<u64>().unwrap()
+        };
+        (seconds("\"deadline\": "), seconds("\"grace\": "))
+    };
+    let standby =
+        budget("the_standby_of_a_takeover_waits_is_nominated_serves_and_releases_its_volume");
+    let owner = budget(
+        "the_owner_of_a_takeover_serves_is_killed_with_its_unit_held_and_releases_its_volume",
+    );
+    assert_eq!((standby, owner), ((2_400, 300), (3_600, 300)));
+    assert!(
+        HOLD_SECONDS >= standby.0 + standby.1,
+        "the hold covers the standby's case"
+    );
+    assert!(
+        600 + HOLD_SECONDS <= owner.0,
+        "the serve time and the hold fit the deadline"
+    );
 }
 
 /// The owner-side cases take the bind's witness from the first line of `start`'s standard output alone,
