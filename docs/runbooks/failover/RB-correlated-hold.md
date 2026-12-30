@@ -624,7 +624,7 @@ the lost shard, and every shard of the host is once its heartbeats stop.
   token EC2 dropped shows as two or more volumes under one token value ([RB-orphan-cleanup](RB-orphan-cleanup.md)).
   `Replacing` at `Open` for many ticks: the receipt waits for a free in-flight unit, the previous attempt's
   created volume read lost, or its attach host read lost or was listed retired, and the step retired the volume,
-  which moved the receipt to its next attempt, that attempt waits out its backoff, its `attempt` stands above `create_attempts_max`, where the step sends no create, its layout is one this build refuses ahead of its issue, where the step sends no create either, or the
+  which moved the receipt to its next attempt, that attempt waits out its backoff, its `attempt` stands above `create_attempts_max`, where the step sends no create, its layout is one this build refuses ahead of its issue, where the step sends no create either, or an earlier receipt of the shard refuses its start, at `Issued` or at `Created` with a volume that no shard record names, where `zones.events.errors.conflict` rises on each tick and step 2's Deviation has the act, or the
   tick's budget was spent before its create; the receipt read of step 2 shows the raised `attempt` and the
   bound, and a raised `attempt` names one more lost volume for the provider case where that volume lists in state
   `error`, as step 5's Deviation says.
