@@ -72,7 +72,7 @@ use super::datagram::{
 };
 use super::frame::{
     AUTHENTICATED_LEN, DATA_DIGEST_LEN, Direction, FLAGS_AT, Foreign, Frame, Header, InRun,
-    KIND_AT, Kind, Leader, MAX_SLOT_CAP, MAX_WINDOW, MacInput, PUT_AHEAD, Status,
+    KIND_AT, Kind, Leader, MAX_SLOT_CAP, MAX_WINDOW, MacInput, PUT_AHEAD, REQUEST_AT, Status,
     accepted_put_data, canonical_put_data, encode, encode_with_body_crc, following_put_data, parse,
     principal_and_key_epoch, put_body_at, put_data_header, raw_count_and_flags, raw_sequence,
     same_upload, seal,
@@ -4412,7 +4412,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             let Some(lease) = self.scratch[at].take() else {
                 continue;
             };
-            if !is_offered_data(lease.bytes()) || self.ages_deferred(lease.bytes(), meta) {
+            if !is_offered_data(lease.bytes())
+                || self.ages_deferred(lease.bytes(), meta)
+                || self.prepare_waits(0..self.deferred, lease.bytes(), meta)
+            {
                 self.scratch[self.deferred] = Some(lease);
                 self.meta[self.deferred] = meta;
                 self.deferred += 1;
@@ -4440,7 +4443,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 &mut front,
             ) {
                 (_, None) if lease.is_some_and(|lease| is_long(lease.bytes())) => front = Some(at),
-                (Some(count), Some(front)) if count <= SHORT_BODY => {
+                (Some(count), Some(front))
+                    if count <= SHORT_BODY
+                        && !lease.is_some_and(|lease| {
+                            self.prepare_waits(*front..at, lease.bytes(), self.meta[at])
+                        }) =>
+                {
                     self.scratch[*front..=at].rotate_right(1);
                     self.meta[*front..=at].rotate_right(1);
                     *front += 1;
@@ -4448,6 +4456,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 _ => {}
             }
         }
+    }
+
+    fn prepare_waits(&self, waiting: std::ops::Range<usize>, bytes: &[u8], meta: Received) -> bool {
+        let (leases, metas) = (&self.scratch[waiting.clone()], &self.meta[waiting]);
+        leases.iter().zip(metas).any(|(lease, before)| {
+            let own = |lease: &PacketLease<'_>| {
+                is_put_prepare(lease.bytes()) && raw_request(lease.bytes()) == raw_request(bytes)
+            };
+            before.peer == meta.peer && lease.as_ref().is_some_and(own)
+        })
     }
 
     fn ages_deferred(&self, bytes: &[u8], meta: Received) -> bool {
@@ -8340,6 +8358,12 @@ fn is_put_begin(bytes: &[u8]) -> bool {
 #[inline]
 fn is_put_prepare(bytes: &[u8]) -> bool {
     bytes.get(KIND_AT) == Some(&(Kind::PutPrepare as u8))
+}
+
+#[inline]
+fn raw_request(bytes: &[u8]) -> Option<u64> {
+    let field = bytes.get(REQUEST_AT..)?.first_chunk()?;
+    Some(u64::from_be_bytes(*field))
 }
 
 /// Whether the kind byte of `bytes` says GET; false for bytes that end before it.
