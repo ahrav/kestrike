@@ -118,6 +118,9 @@ const BEHIND: &[(&str, &str)] = &[
     ("tenure", "tenure.qnt"),
     ("saturation", "saturation.qnt"),
     ("join", "saturation.qnt"),
+    ("prefix", "prefix.qnt"),
+    ("join", "prefix.qnt"),
+    ("join", "joins.qnt"),
 ];
 
 /// `stands` requires [`BEHIND`] to name the recording exactly while its model differs from the checkout's.

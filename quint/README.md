@@ -3220,15 +3220,29 @@ compare-and-swap of the value it read that keeps the named slot. The set
 shrinks to a committed write's slot on that write's acknowledged success when
 its version is at least the newest the host knows and every other own write
 that has not succeeded was submitted before it, and every slot the shrink
-drops that a capture wrote enters the quarantine, which no later capture of
-the tenure places into; the slot named at the start, which no capture of the
-tenure wrote, goes free. The preservation model quarantines every slot a
-shrink drops; this model adds that exception for the start's slot, which rests
-on the END premise that the tenure's fence ended every earlier attempt. With no
-in-tenure barrier, a tenure of `SLOTS` slots publishes at most `SLOTS` captures.
-A stale unit attempt of an earlier capture may land on its slot
-whenever a later capture wrote that slot, and recovery reads the named slot
-and starts warm only when the slot holds the named capture's units.
+drops that a capture wrote enters the quarantine; the slot named at the start,
+which no capture of the tenure wrote, goes free. The preservation model
+quarantines every slot a shrink drops; this model adds that exception for the
+start's slot, which rests on the END premise that the tenure's fence ended
+every earlier attempt.
+
+A capture places into a quarantined slot while `reuses` stands. `drain` sets
+the flag ahead of the tenure's first write: the host builds every tenure's
+set to take a quarantined slot again (`PossiblyNamed::drained`), and a set
+built without it, as the replay's is, publishes at most `SLOTS` captures. A
+unit command of a capture that ends in another way than a posted success
+clears the flag (`placed` with `strays`, which `capture` draws while the flag
+stands), and the attempt of that command joins `loose`. A stale unit attempt
+is one of `loose`: it may land on its slot whenever a later capture wrote
+that slot. A unit command whose success the device posted lands no later,
+which is COMPLETED-LANDS-NO-LATER of `docs/storage-assumptions.md`, an
+assumption about the device. With the flag down no placement reads how a unit
+command ended, and `capture` takes each unit for one whose attempt may still
+land, as the model did for every unit before the flag.
+The capture whose unit command ended badly goes on and publishes,
+as the code's retry of a unit does; the model has no step for that retry.
+Recovery reads the named slot and starts warm only when the slot holds the
+named capture's units.
 
 The scheduler's `step` takes captures, applications, replies, reads, Confirms
 and stale unit attempts; the recovery read runs only in the directed recipes
@@ -3251,8 +3265,11 @@ of `storage::checkpoint`.
 
 [The prefix family](../crates/kestrike-tools/src/quint_check/prefix.rs) declares the cases: the first four
 properties and their conjunction at `BOUND = 8` steps, with `SLOTS = 3`,
-`NMAX = 2` and at most `CAPTURES = 4` captures; four reachability witnesses,
-each checked as the inverted invariant `not(witness)`; runs, each a recipe
+`NMAX = 2` and at most `CAPTURES = 4` captures, 503,550 distinct states
+each; six reachability witnesses, a capture into a quarantined slot
+(`witnessReused`) and a capture with a unit command that ended badly
+(`witnessStrayed`) among them, each checked as the inverted invariant
+`not(witness)`; runs, each a recipe
 checked with `BOUND` set to its length: `slotsExhausted` (two captures fill
 the slots outside the named one, and a third is refused with two units
 submitted), `entriesAboveCap` (a capture within the cap, then one above it
@@ -3271,12 +3288,24 @@ field-scoped condition it commits and `safety` must fail), `ceWarm` (a
 published capture with no stale attempt recovers warm) and `ceE4` (three
 captures publish and succeed, the first shrink frees slot 0 and the next two
 quarantine slots 1 and 0, a fourth capture is refused, and recovery starts
-warm), the last two checked with `NoStaleLoad` as well; and eleven mutations
+warm), `reusedBehindSuccess` (a tenure whose set was built by `drain`
+publishes three captures with every unit command ended in a posted success:
+the third goes into slot 1, which the second capture's success quarantined,
+and recovery starts warm) and `strayedKeepsTheQuarantine` (the same tenure
+with a unit command of its first capture ended badly: the third capture
+leaves slot 1 alone and takes slot 2), the last four checked with
+`NoStaleLoad` as well; and twelve mutations
 that must each break one property: a shrink that frees the slots it drops
-reuses slot 1 on a schedule of three published captures, and the first
-capture's attempt landing there breaks `NamedSlotHoldsItsCapture`, and with a
-recovery that starts warm whatever the slot holds the same schedule breaks
-`NoStaleLoad`, placement that ignores the set and placement
+whatever the flag reads reuses slot 1 on a schedule of three published
+captures, and the attempt of the first capture's failed unit command landing
+there breaks `NamedSlotHoldsItsCapture`, and with a recovery that starts warm
+whatever the slot holds the same schedule breaks `NoStaleLoad` (a shrink that
+frees a written slot was a planted fault while a tenure used each slot once;
+it is the code's rule now while the flag stands, and the mutant is that rule
+with no flag), a unit command's bad end that leaves the flag up lets the third
+capture of a draining tenure take slot 1 again, where the first capture's
+attempt lands (`stray-leaves-the-flag`, `NamedSlotHoldsItsCapture`),
+placement that ignores the set and placement
 against the named slot alone each break `NamedSlotHoldsItsCapture`, an
 unchecked entry count breaks `EntriesBounded`, a slot refusal that writes a
 unit, an entries refusal that writes a unit and a slot refusal that resubmits
@@ -3350,7 +3379,10 @@ setup's, and the model's cap of two entries is the layout's cap of 82 rows.
 The write of a call not yet made is compared as the slot, the capture and the
 version the driver is about to hand it. The stored record's chain is empty at
 every state, so the reader replays no suffix block. The model's `nextId`,
-`prior`, `priorSubmits`, `turn` and `pending` are compared nowhere.
+`prior`, `priorSubmits`, `turn`, `pending`, `reuses` and `loose` are compared
+nowhere. The replay's set is built without `drained`, and no trace takes
+`drain`, so `reuses` is down in every recorded state: the eight traces state
+a tenure that uses each slot once, and `loose` holds each unit they write.
 
 The difference that is ruled reads: "The model's `pending` holds the own
 writes whose reply the host awaits and drops a write at `unresolved`;
@@ -3378,8 +3410,9 @@ the set. The next Publish reuses the initial slot and quarantines the slot the
 late write named. The replay ends at the slot reader's report. It assumes the
 store double's exact-version semantics and intact unit writes.
 
-No trace takes `stale`, submits a write at a version the record has passed, has
-a success that leaves the set unshrunk, recovers cold or meets a damaged slot.
+No trace takes `stale` or `drain`, submits a write at a version the record has
+passed, has a success that leaves the set unshrunk, recovers cold or meets a
+damaged slot.
 A set that settles on a success while a later own write is unresolved therefore
 passes all eight; the unit test
 `a_success_settles_the_set_only_after_every_earlier_write` holds that rule.
