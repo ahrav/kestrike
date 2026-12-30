@@ -26,9 +26,13 @@
 //! - REQUEST-WITHIN-CALL: `store_request_deadline_us`, the deadline the owner's binary builds its store client
 //!   with for one request, is a count above zero and at most `store_deadline_us`, the deadline of one store
 //!   call that the periods were accepted under. A store call of the table's class is one request, or one
-//!   group of requests under one deadline, so a file this rule accepts states a client whose requests end
-//!   inside the store call's deadline. The watermark log's write behind a raised mark counts against the
-//!   same deadline, and no rule of the loader measures it.
+//!   group of requests under one deadline, so a file this rule accepts states a client whose request
+//!   timeout is no longer than the store call's deadline. That is a comparison of two values of the file
+//!   and no bound on elapsed time: the transport returns at its deadline plus the slack of its blocking
+//!   waits, the request is prepared ahead of the deadline's start, and a call on a connection that is new
+//!   or was idle fetches credentials, connects and shakes hands under that one timeout. That slack, the
+//!   work around the request and the watermark log's write behind a raised mark count against the same
+//!   deadline, and no rule of the loader measures them.
 //! - OWN-HOST-LISTED: the file names each owner host by a `host.<n>` line, its number with its instance,
 //!   and the own number, `host`, has such a line, which names the instance of `attachment`: the own host's
 //!   instance stands in the file twice, and a seed's record of the own host's first attach and the
@@ -271,7 +275,7 @@ pub enum ConfigError {
     /// The line at this number, counted from 1, holds no `=`.
     Line(usize),
     /// The line at this number, counted from 1, names a key outside the format, a `client.<n>` whose number does
-    /// not fit 32 bits among them.
+    /// not fit 32 bits and a `host.<n>` whose number is no host's among them.
     Unknown(usize),
     /// The key names a client at or past [`CLIENTS_MAX`], whatever number of 32 bits it holds.
     Clients(Key),
@@ -657,9 +661,13 @@ impl Config {
     /// `Line`, `Unknown`, `Clients` for a client at or past [`CLIENTS_MAX`] whose number fits 32 bits (a wider
     /// number names no client, and its line is `Unknown`), `Value` for a value that is no text, or `Repeated`;
     /// `Missing` or `Value` for the first field in the table's order that is absent or outside its type, the
-    /// clients behind `port`; `Value` for a rate of the volume that is present and no count above zero, then
-    /// `Rates` for one rate without the other; then `Limits`, `Bounds` and `Periods` from the constructors,
-    /// each with the keys it was handed. No file returns `Disagree`.
+    /// clients behind `port`; `Value` for the first `host.<n>` line, by number, whose value is no instance,
+    /// then `Missing` for an own host with no such line, `Own` for one whose line names another instance
+    /// than `attachment`, and `Twice` for two lines that name one instance; `Value` for an `engine_bytes`
+    /// or an `owners` outside its type, then `Endpoints`; `Value` for a rate of the volume that is present
+    /// and no count above zero, then `Rates` for one rate without the other; then `Limits` and `Bounds`
+    /// from the constructors, each with the keys it was handed, `PairCap`, `WindowSettle` and `Periods`;
+    /// and last `Request` for a request deadline above the store call's. No file returns `Disagree`.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         Self::parse(&read(path).map_err(ConfigError::File)?)
     }
