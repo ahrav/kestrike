@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use super::super::case_tests::{array, fields, object, text};
@@ -44,72 +45,57 @@ fn holds(name: &str) -> bool {
 fn every_case_gives_the_recorded_fields_argv_and_texts_while_their_models_are_recorded() {
     let mut cases = vec![forms::typecheck("join").unwrap()];
     cases.extend((FAMILY.module.cases)(None).unwrap());
-    assert_eq!(cases.len(), 41);
+    assert_eq!(cases.len(), 50);
     cases.retain(|case| !names_tests::added(&case.fields().name));
     assert_eq!(cases.len(), 26);
     holds_recording(&FAMILY, &cases, &RECORDED, holds);
 }
 
-const ADDED: &str = "join-coverage-preserve-mutant-acknowledged-entry-stays-live";
-const SIBLING: &str = "join-coverage-preserve-mutant-fallback-before-page-fence";
-/// The frozen `quint/join_check.py` renders the `case.qnt` of `ADDED` with this SHA-256 from
-/// the recorded `joins.qnt`.
-const ADDED_INSTANCE: &str = "abefa9fccd362494e1d7958fc225278d8b4e77b7bf80e5f5e8ca3620ca3394bd";
+type Replaced = Option<(&'static str, &'static str)>;
+
+/// Each row gives an added mutant of `coverage-preserve` as its name, its property, its replacement and the SHA-256
+/// of its `case.qnt`.
+const ADDED: [(&str, &str, Replaced, &str); 3] = [
+    (
+        "join-coverage-preserve-mutant-acknowledged-entry-stays-live",
+        "InvalidationNotReinstated",
+        Some((
+            "P::drop(r.k - 1, \"invalidate\")",
+            concat!(
+                "P::issuing, P::tick(\"invalidate\"), ",
+                "P::st' = { ...P::st, acked: P::st.acked.union(Set(P::st.live.get(r.k - 1))) }"
+            ),
+        )),
+        "ece38d0aa9c705ed8ecf75141449785da29d793385375618ac393192f3b7a4b6",
+    ),
+    (
+        "join-coverage-preserve-mutant-recover-reads-acks-alone",
+        "CoveredExcluded",
+        Some(("P::cover(r.k - 1)", "keepP")),
+        "81b2289f9bfafaa593d775bb46575c5a524c9b5747a01db0eea205ec929ff7fa",
+    ),
+    (
+        "join-coverage-preserve-mutant-cover-at-submission",
+        "ExclusionCovered",
+        Some((
+            "joint(\"invalidate\"), C::invalidate(P::st.srv, k + 1, 1), keepP,",
+            "joint(\"invalidate\"), C::invalidate(P::st.srv, k + 1, 1), P::cover(k),",
+        )),
+        "c990e1f62e7291e43823bc9808b1fa4a47c017007e4983f4088cb928ce9ed952",
+    ),
+];
 
 #[test]
-fn the_added_mutant_holds_the_recorded_search_of_its_projection_under_its_own_replacement() {
-    let named = |row: &&Value| fields(object(row).get("fields").unwrap()).name == SIBLING;
-    let recorded = object(RECORDED.cases.iter().find(named).unwrap());
-    let listed = |row: &Value| fields(object(row).get("fields").unwrap()).name == ADDED;
-    assert!(!RECORDED.cases.iter().any(listed));
-    let mut wanted = fields(recorded.get("fields").unwrap());
-    wanted.name = ADDED.into();
-    wanted.invariant = Some("InvalidationNotReinstated".into());
-    wanted.mutations = vec![(
-        "P::drop(r.k - 1, \"invalidate\")".into(),
-        concat!(
-            "P::issuing, P::tick(\"invalidate\"), ",
-            "P::st' = { ...P::st, acked: P::st.acked.union(Set(P::st.live.get(r.k - 1))) }"
-        )
-        .into(),
-    )];
-    let cases = (FAMILY.module.cases)(None).unwrap();
-    let case = cases.iter().find(|c| c.fields().name == ADDED).unwrap();
-    assert_eq!(case.fields(), &wanted);
-
-    let mut argv: Vec<&str> = array(recorded.get("argv").unwrap())
-        .iter()
-        .map(text)
-        .collect();
-    let at = argv.iter().position(|word| *word == "--invariant").unwrap();
-    assert_eq!(argv[at + 1], "DropCovered");
-    argv[at + 1] = "InvalidationNotReinstated";
-    let (quint, evidence) = (OsStr::new("quint"), Path::new("/evidence"));
-    let got = DISPATCH
-        .command(case, quint, evidence, Some(1), None)
-        .unwrap();
-    assert_eq!(got, argv.iter().map(OsString::from).collect::<Vec<_>>());
-
-    let texts = DISPATCH.inputs(case, &source()).unwrap();
-    let rows = array(recorded.get("texts").unwrap());
-    assert_eq!(texts.len(), rows.len());
-    for ((name, body), row) in texts.iter().zip(rows) {
-        let [file, digest] = array(row) else {
-            panic!("a text row is a name and a digest")
-        };
-        assert_eq!(name, text(file));
-        let digest = if name == "case.qnt" {
-            ADDED_INSTANCE
-        } else {
-            text(digest)
-        };
-        if holds(name) {
-            assert_eq!(hex(body.as_bytes()), digest, "{name}");
-        }
+fn each_added_mutant_holds_the_recorded_search_of_its_projection_under_its_own_replacement() {
+    let models = ["coverage.qnt", "preserve.qnt"].map(|name| (name, first_module(name)));
+    let twin = "join-coverage-preserve-mutant-fallback-before-page-fence";
+    let cases = listed("join-coverage-preserve-mutant-");
+    for (name, property, replaced, digest) in ADDED {
+        let case = cases.iter().find(|case| case.fields().name == name);
+        let case = case.expect(name);
+        holds_twin(case, twin, 19, property, replaced, &models, digest);
     }
 }
-
-type Replaced = Option<(&'static str, &'static str)>;
 
 /// Each row gives a case of `coverage-replacement` as its name, its invariant or witness, its replacement and the
 /// SHA-256 of its `case.qnt`.
@@ -218,64 +204,184 @@ const REPLACEMENT: [(&str, &str, Replaced, &str); 14] = [
     ),
 ];
 
+/// Holds `case` to the recorded row of `twin`, a case under the same root: its fields and its
+/// argv are the row's under the case's own name, `bound`, `property` and replacement. Its texts are `models` and a
+/// `case.qnt` whose SHA-256 is `digest`.
+fn holds_twin(
+    case: &Case,
+    twin: &str,
+    bound: u64,
+    property: &str,
+    replaced: Replaced,
+    models: &[(&str, String)],
+    digest: &str,
+) {
+    let name = &case.fields().name;
+    let named = |row: &&Value| fields(object(row).get("fields").unwrap()).name == twin;
+    let recorded = object(RECORDED.cases.iter().find(named).expect(twin));
+    let mut wanted = fields(recorded.get("fields").unwrap());
+    let invariant = wanted.invariant.clone().unwrap();
+    wanted.name = name.clone();
+    wanted.settings.insert("BOUND".into(), bound.to_string());
+    if let Some((_, witness)) = twin.split_once("-reach-") {
+        wanted.extra = wanted.extra.replace(witness, property);
+    }
+    if wanted.depth.is_some() {
+        wanted.depth = Some(Depth::from(crate::json::Integer::from(bound + 1)));
+    }
+    if name == "join-pass-publication-safety" {
+        wanted.deadline = Some(5400_u64.into());
+    }
+    if let Some((old, new)) = replaced {
+        wanted.invariant = Some(property.into());
+        wanted.mutations = vec![(old.into(), new.into())];
+    }
+    assert_eq!(case.fields(), &wanted, "against {twin}");
+
+    let argv = array(recorded.get("argv").unwrap()).iter().map(text);
+    let wanted: Vec<OsString> = argv
+        .map(|word| match replaced {
+            Some(_) if word == invariant => property.into(),
+            _ => word.into(),
+        })
+        .collect();
+    let (quint, evidence) = (OsStr::new("quint"), Path::new("/evidence"));
+    let got = DISPATCH.command(case, quint, evidence, Some(1), None);
+    assert_eq!(got.unwrap(), wanted, "{name} against {twin}");
+
+    let texts = DISPATCH.inputs(case, &source()).unwrap();
+    let ((file, body), copies) = texts.split_last().unwrap();
+    let copies = copies.iter().map(|(name, body)| (name.as_str(), body));
+    assert!(
+        copies.eq(models.iter().map(|(name, body)| (*name, body))),
+        "{name}"
+    );
+    assert_eq!(file, "case.qnt");
+    assert_eq!(hex(body.as_bytes()), digest, "{name}");
+}
+
+/// The join family's cases whose names open with `prefix`, in their order.
+fn listed(prefix: &str) -> Vec<Case> {
+    let mut cases = (FAMILY.module.cases)(None).unwrap();
+    cases.retain(|case| case.fields().name.starts_with(prefix));
+    cases
+}
+
+/// The first module of the model `name`, through its closing line: the copy that a join takes of a source.
+fn first_module(name: &str) -> String {
+    let mut model = read(&source(), name).unwrap();
+    model.truncate(model.find("\n}\n").unwrap() + "\n}\n".len());
+    model
+}
+
+/// The first module of `name` with its one `old` as `new`.
+fn reduced(name: &str, old: &str, new: &str) -> String {
+    let model = first_module(name);
+    assert_eq!(model.matches(old).count(), 1);
+    model.replace(old, new)
+}
+
 #[test]
 fn the_replacement_cases_hold_the_recorded_searches_of_coverage_preserve_over_their_own_module() {
-    let recorded = |name: &str| {
-        let name = format!("join-coverage-preserve-{name}");
-        let named = |row: &&Value| fields(object(row).get("fields").unwrap()).name == name;
-        object(RECORDED.cases.iter().find(named).unwrap())
-    };
-    let cases = DISPATCH.cases(&source()).unwrap();
     let prefix = "join-coverage-replacement-";
-    let listed: Vec<&Case> = (cases.iter())
-        .filter(|case| case.fields().name.starts_with(prefix))
-        .collect();
-    assert_eq!(listed.len(), REPLACEMENT.len());
-    let model = |name| read(&source(), name).unwrap();
-    let limit = "  pure val REQUESTS = 6\n";
-    assert_eq!(model("coverage.qnt").matches(limit).count(), 1);
-    let coverage = model("coverage.qnt").replace(limit, "  pure val REQUESTS = 13\n");
-    for (case, (name, property, replaced, digest)) in listed.into_iter().zip(REPLACEMENT) {
-        let witness = "witnessAckedExcludedRetained";
+    let models = [
+        (
+            "coverage.qnt",
+            reduced(
+                "coverage.qnt",
+                "  pure val REQUESTS = 6\n",
+                "  pure val REQUESTS = 13\n",
+            ),
+        ),
+        ("preserve.qnt", first_module("preserve.qnt")),
+    ];
+    let cases = listed(prefix);
+    assert_eq!(cases.len(), REPLACEMENT.len());
+    for (case, (name, property, replaced, digest)) in cases.iter().zip(REPLACEMENT) {
+        assert_eq!(case.fields().name, format!("{prefix}{name}"));
         let twin = match name.split('-').next().unwrap() {
-            "safety" => "safety",
-            "reach" => "reach-witnessAckedExcludedRetained",
-            _ => "mutant-fallback-before-page-fence",
+            "safety" => "join-coverage-preserve-safety",
+            "reach" => "join-coverage-preserve-reach-witnessAckedExcludedRetained",
+            _ => "join-coverage-preserve-mutant-fallback-before-page-fence",
         };
-        let recorded = recorded(twin);
-        let mut wanted = fields(recorded.get("fields").unwrap());
-        let invariant = wanted.invariant.clone().unwrap();
-        wanted.name = format!("{prefix}{name}");
-        wanted.settings.insert("BOUND".into(), "51".into());
-        wanted.extra = wanted.extra.replace(witness, property);
-        if name == "safety" {
-            wanted.depth = Some(Depth::from(crate::json::Integer::from(52_u64)));
-        }
-        if let Some((old, new)) = replaced {
-            wanted.invariant = Some(property.into());
-            wanted.mutations = vec![(old.into(), new.into())];
-        }
-        assert_eq!(case.fields(), &wanted);
+        holds_twin(case, twin, 51, property, replaced, &models, digest);
+    }
+}
 
-        let argv = array(recorded.get("argv").unwrap()).iter().map(text);
-        let wanted: Vec<OsString> = argv
-            .map(|word| match replaced {
-                Some(_) if word == invariant => property.into(),
-                _ => word.into(),
-            })
-            .collect();
-        let (quint, evidence) = (OsStr::new("quint"), Path::new("/evidence"));
-        let got = DISPATCH.command(case, quint, evidence, Some(1), None);
-        assert_eq!(got.unwrap(), wanted, "{name}");
+/// Each row gives a case of `pass-publication` as its name, its invariant or witness, its replacement and the SHA-256 of
+/// its `case.qnt`.
+const PUBLICATION: [(&str, &str, Replaced, &str); 7] = [
+    (
+        "safety",
+        "safety",
+        None,
+        "1fcb429e87eb7d3f24805fb3b5c2c1a38d7cb3160085926dc46b1b3e48a2da19",
+    ),
+    (
+        "reach-witnessLostBeforeCommit",
+        "witnessLostBeforeCommit",
+        None,
+        "05d283902f22b2c8e7375894f656b7457d557f723ee7522f6e2597baa3879336",
+    ),
+    (
+        "reach-witnessUnknownPublishRecovered",
+        "witnessUnknownPublishRecovered",
+        None,
+        "d3ccb855e706e3a7a190115b54c8dfd870ff8cbd7c308b38067cbcf5b279a137",
+    ),
+    (
+        "reach-witnessLostAfterCommit",
+        "witnessLostAfterCommit",
+        None,
+        "a8180bf0400184017ab18d50c8ec04de511ff8280d393fd4f501b20ebe625a15",
+    ),
+    (
+        "reach-witnessAppliedBehindLoss",
+        "witnessAppliedBehindLoss",
+        None,
+        "b678b2cbdcb52c038723dd3a45d1fc0216bf5310f34996d01ca93d15752a5244",
+    ),
+    (
+        "mutant-publish-before-read-back",
+        "NamedCutGivesOneMembership",
+        Some((
+            "pub == 0, back == STAGE, joint(\"submit\"),",
+            "pub == 0, joint(\"submit\"),",
+        )),
+        "b97126fa91c79d7a2da75176107ae94a789deffdfc49591ec91092f38f6461c0",
+    ),
+    (
+        "mutant-replay-from-earlier-cut",
+        "NamedCutGivesOneMembership",
+        Some((
+            "if (not(commits)) keepS else if (waits) S::publishPass else S::landAsked,",
+            "keepS,",
+        )),
+        "ea07c570f144dac19774323607fd2f12ed77421d830e2f2eea8285fbeb4ac096",
+    ),
+];
 
-        let texts = DISPATCH.inputs(case, &source()).unwrap();
-        let [first, second, (file, body)] = &texts[..] else {
-            panic!("{name}: a replacement case holds two models and its module")
+#[test]
+fn the_publication_cases_hold_the_recorded_searches_of_capture_suffix_over_their_own_module() {
+    let prefix = "join-pass-publication-";
+    let models = [
+        (
+            "capture.qnt",
+            reduced("capture.qnt", "pure val CAP = 2", "pure val CAP = 1"),
+        ),
+        ("suffix.qnt", first_module("suffix.qnt")),
+        ("prefix.qnt", first_module("prefix.qnt")),
+    ];
+    let cases = listed(prefix);
+    assert_eq!(cases.len(), PUBLICATION.len());
+    for (case, (name, property, replaced, digest)) in cases.iter().zip(PUBLICATION) {
+        assert_eq!(case.fields().name, format!("{prefix}{name}"));
+        let twin = match name.split('-').next().unwrap() {
+            "safety" => "join-capture-suffix-safety",
+            "reach" => "join-capture-suffix-reach-witnessLostMidPass",
+            _ => "join-capture-suffix-mutant-release-ignores-hold",
         };
-        assert_eq!(first, &("coverage.qnt".to_owned(), coverage.clone()));
-        assert_eq!(second, &("preserve.qnt".to_owned(), model("preserve.qnt")));
-        assert_eq!(file, "case.qnt");
-        assert_eq!(hex(body.as_bytes()), digest, "{name}");
+        holds_twin(case, twin, 27, property, replaced, &models, digest);
     }
 }
 
@@ -461,7 +567,7 @@ fn a_module_name_is_literal_text_and_a_module_whose_braces_a_mutation_removes_re
 
 #[test]
 fn every_declared_projection_runs_its_scheduler_after_its_prefix() {
-    let cases = DISPATCH.cases(&source()).unwrap();
+    let cases = (FAMILY.module.cases)(None).unwrap();
     for row in PROJECTIONS {
         let bound: usize = row.bound.parse().unwrap();
         let step = if row.prefix.is_empty() {
@@ -530,7 +636,7 @@ fn every_reduction_and_mutation_target_occurs_once_in_its_file() {
     for row in PROJECTIONS {
         let module = module_text(&joins, row.module).unwrap();
         for &(file, old, _) in row.reductions {
-            let text = read(&source(), file).unwrap();
+            let text = first_module(file);
             assert_eq!(text.matches(old).count(), 1, "{} {old}", row.name);
         }
         for &(mutant, _, _, mutations) in row.mutants {
@@ -566,7 +672,7 @@ fn made_rows() -> [Row; 2] {
     let first = Row {
         name: "a",
         module: "made",
-        sources: ["one.qnt", "two.qnt"],
+        sources: &["one.qnt", "two.qnt"],
         reductions: &[("one.qnt", "x = 2", "x = 1")],
         ..PROJECTIONS[2]
     };
@@ -657,12 +763,13 @@ fn a_case_takes_the_first_row_its_name_opens_and_mutates_the_cut_module_ahead_of
 }
 
 #[test]
-fn every_row_names_two_distinct_sources_apart_from_the_joins_file_and_the_case_file() {
+fn every_row_names_two_or_more_distinct_sources_apart_from_the_joins_file_and_the_case_file() {
     for row in PROJECTIONS {
-        let [first, second] = row.sources;
-        assert_ne!(first, second, "{}", row.name);
+        let distinct: HashSet<_> = row.sources.iter().collect();
+        assert!(row.sources.len() >= 2, "{}", row.name);
+        assert_eq!(distinct.len(), row.sources.len(), "{}", row.name);
         for source in row.sources {
-            assert!(!["joins.qnt", "case.qnt"].contains(&source), "{}", row.name);
+            assert!(!["joins.qnt", "case.qnt"].contains(source), "{}", row.name);
         }
     }
 }
@@ -689,7 +796,7 @@ fn no_join_mutant_repeats_a_registered_mutant() {
             .filter(|c| !c.fields().mutations.is_empty())
             .count()
     };
-    assert_eq!(mutated(&join), 14);
+    assert_eq!(mutated(&join), 18);
     assert!(mutated(&others) > 0);
     assert_eq!(repeats(&join, &others), None);
     let twin = join
