@@ -198,7 +198,6 @@ struct Asked {
     ttl_ms: u32,
     /// `PutConfig::ahead` and `PutConfig::ahead_large` of the owner.
     ahead: (u32, u32),
-    /// Whether the owner holds one place fewer for each peer's gets than the peer is told.
     short: bool,
     step_ns: u64,
 }
@@ -321,8 +320,15 @@ fn ground<R>(asked: Asked, body: impl FnOnce(Ground<'_, '_, '_>) -> R) -> R {
         loses: Rc::clone(&loses),
     };
     let mut budget = EngineBudget::new(1 << 26);
+    if asked.short {
+        (
+            config.caps.slots,
+            config.peer_requests,
+            config.request_slots,
+        ) = (3, 3, 6);
+    }
     let told = config;
-    config.peer_put_reserve += u32::from(asked.short);
+    config.peer_put_reserve += 2 * u32::from(asked.short);
     let mut owner = Owner::start(config, bundle, keys, transport, &receive, &mut budget)
         .map_err(|refused| refused.error)
         .expect("the owner starts over the rings");
@@ -874,7 +880,7 @@ fn a_get_refused_for_want_of_a_place_is_asked_again_and_keeps_its_first_instant(
         |mut scene| {
             ready(&mut scene);
             scene.answered(&[send(Op::Fill, 1, 0)]);
-            let begin = scene.peer.offer(&[send(Op::Get, 1, 0); 4]);
+            let begin = scene.peer.offer(&[send(Op::Get, 1, 0); 6]);
             let begin = begin.expect("the peer takes the phase");
             let clock = || loads::clock().expect("the monotonic clock reads");
             while clock() < begin + 5_000_000 {
