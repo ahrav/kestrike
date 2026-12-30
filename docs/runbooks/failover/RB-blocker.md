@@ -270,8 +270,10 @@ with the agent, which keeps it in memory.
   the row's pass on; the volume reads of the next branch do not apply to it. State `LossUnconfirmed` beside a record
   of shared reach: the active volume reads lost and the loop
   has not confirmed the loss, beside another impaired or lost volume before its confirmation, or alone in a view
-  that is incomplete on the tick, whose run of complete views is below the loss run, or on a tick that left a
-  shard of the zone unread (`assess` in `failover/zone_loop/plan.rs`; the state is
+  that is incomplete on the tick, whose run of complete views is below the loss run, on a tick that left a
+  shard of the zone unread, or beside a volume with no health that the zone's records name, which is another
+  shard's active volume, the spare its record names or the volume that its receipt of a later generation records
+  as created (`assess` in `failover/zone_loop/plan.rs`; the state is
   `ShardState::LossUnconfirmed` in `zone_loop/status.rs`); read the volume's state and status as
   [RB-correlated-hold](RB-correlated-hold.md) step 1 does, read-only, and do not assume the loss will be confirmed.
   Read `complete.store` in `loss_ticks` documents in a row, 2 by default, this one first. Where one of them reads false, the row is no unresolved
@@ -282,7 +284,10 @@ with the agent, which keeps it in memory.
   that zone meets at one lost send in 125. Take the unread shards by the `store-unread` row of the store guide
   ([RB-route-store](RB-route-store.md)) and keep this ticket open beside it.
   The last of those `loss_ticks` documents still reads `LossUnconfirmed`, and each of them reads `complete.store`
-  true: no step of this procedure confirms or
+  true: read `part.volumes.unknown` in them. Above 0, a volume with no health holds the loss: find it by the
+  records and by `kestrike-reconciler verdict`, as
+  [step A1 of RB-correlated-hold](RB-correlated-hold.md#step-a1-watch-the-replacement) reads them in its
+  Deviation, and name it in the escalation. In either case no step of this procedure confirms or
   refutes a loss; escalate to `{escalation_owner}` with the row and the volume's state and status, and stop. The
   blocker `LossUnconfirmed` under state `StandbyUnknown` or `NoCandidate` is another case
   (`Blocker::LossUnconfirmed`): the named standby's host, or for `NoCandidate` the one host the shard's start may

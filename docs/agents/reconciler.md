@@ -2076,6 +2076,16 @@ A tick's status line
 prints `store` and `volumes` in `complete=` where the tick read every shard,
 every lookup and a complete volume listing, so a zone's
 journal gives its `q`: the share of its status lines that print both.
+Such a tick is still no complete view for a lone loss while a volume that
+the zone's records name has no health: another shard's active volume, the
+spare its record names, or the volume that its receipt of a later
+generation records as created. The tick's document then counts that volume
+under `part.volumes.unknown`, and the lost volume's shard reads
+`LossUnconfirmed` on it. A loop that acts ends that wait where the first
+shard's own volume reads available again: it withdraws that attempt and
+retires the created volume, and the second loss is decided once
+`loss_ticks` complete views follow the retirement. This service acts on
+nothing, so here the state stands until a person acts.
 This service writes no receipt, so the decision lasts
 for its tick alone: the shard's row reads `Replacing` at `Open` on each tick
 that is the second or a later one of such a run, and `LossUnconfirmed` on
@@ -2984,16 +2994,24 @@ volume of this zone that no listed row's records name counts under
 `part.unnamed_volumes` and raises the ticket `volume-unnamed` at its third
 status, where a row of its own shard would page `volume-lost`.
 
-`part.volumes.unknown` also counts an active volume of this zone that the
+`part.volumes.unknown` also counts a volume of this zone that the
 tick's complete listing leaves out, as it does a deleted volume, or shows
 in a state other than `error` with no status value: the status
-`insufficient-data`, or no row in the status listing. The loop gives such
-a volume no health. Its shard's row reads as it does over an available
-volume, and no line of the tick names it. The ticket `volume-unjudged`
+`insufficient-data`, or no row in the status listing. It counts so each
+volume that the tick's loss judgements read, once: a read shard's active
+volume, the spare its record names, the volume that its receipt of a later
+generation records as created, and, on a tick whose judgements look it up,
+a listed volume with no status value that no read record names, each
+while its own record reads short of retired. The loop gives such
+a volume no health. The row of an active volume's shard reads as it does
+over an available volume, and no line of the tick names the volume. The
+ticket `volume-unjudged`
 fires once the count stands above zero on 36 statuses in a row. At the
 default tick of 10 s that is 6 minutes, one more than the 5 minutes between
 two of EC2's volume status checks, so one new volume's wait for its first
-check raises none by itself. Three things can bring the run to 36:
+check raises none by itself, a replacement's created volume among them,
+which counts from the first tick whose loss judgements read it. Three things
+can bring the run to 36:
 six failed listings directly around the wait, a second volume whose wait
 overlaps the first one's, and a shard record that no tick reads, beside
 which no status ends the run. At a tick under 8.4 s the 5 minutes alone
@@ -4550,7 +4568,15 @@ The files:
   from format 9 on, and a reader that requires them refuses a document of
   a lower format by its `format`. A plan under the warm-up hold admits no
   start and gives no slot a step, so its rows name no limit and its
-  `unit_holders` are the slots that `inflight` counts. This service's
+  `unit_holders` are the slots that `inflight` counts. A slot claims its
+  unit only while its shard's row reads a state other than `OwnerUnknown`
+  and `StandbyUnknown` (`owed` in `plan`,
+  `crates/kestrike/src/failover/zone_loop/plan.rs`). This service reads
+  no host report, so the row of each sound shard reads `OwnerUnknown` and
+  its slot counts no unit. The row of a shard whose active volume turns
+  impaired or lost leaves that state, so on that tick its census slot
+  takes a unit, `inflight` rises by one and `unit_holders` lists the
+  slot, with no step behind it. This service's
   loop stays under that hold in a run whose every admitted directory
   listed a host in the zone, as the paragraph on the report source below
   states.
@@ -4996,7 +5022,7 @@ columns read this way:
 | `.part.tick` | no new status is accepted | - | - | - | - | `status-late` (ticket) | its own age: `observed_at_us`, the service's wall clock at the tick's start, against the reader's clock. The row needs one accepted status of the zone, and fires once more than 20 s pass behind the last one on the evaluator's clock | the zone and the service: `.observed_at_us` is the document's wall-clock time | RB-control-plane step 1: tell an outage from a stopped service; beside a unit that is active, its section on a late status |
 | `.part.unnamed_volumes` | > 0 | 3 | - | `.part.flags.store` false; `.part.flags.volumes` false | - | `volume-unnamed` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart | none: no shard names the volume, and the document prints no id of the stranded volume | RB-volume-unnamed step 1: find the stranded volume |
 | `.part.volumes.lost` | > 0 | 1 | - | - | - | `volume-lost` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | near: a shard row's `state` is a clue (`Replacing`, `ReplacementHeld`, `LossUnconfirmed`, `ReplacementExhausted`, `RetirementRequested` in front of a lost volume, `VolumeImpaired` where the count is carried, or `Protected` or `Initial` for a retained loss), and a counted shard can read a state with no sign of loss; the shard record's `active:` line names the volume, and the document prints no id of the lost volume | decision table of RB-route-device: read the shard rows' state, then step G1 (the zone's volumes joined with their status checks) |
-| `.part.volumes.unknown` | > 0 | 36 | - | `.part.flags.store` false | - | `volume-unjudged` (ticket) | the condition on this tick. The row needs 36 accepted statuses in a row that meet it: read 35 more documents one tick apart | no shard and no volume: the count is the zone's. The zone's joined volume listing names each volume with no status value, and a shard record's `active:` line that names no listed volume names one the listing leaves out | decision table of RB-route-device: read complete.volumes, then step G1's joined listing and its rows 6 and 8 for each active volume with no status value or no row |
+| `.part.volumes.unknown` | > 0 | 36 | - | `.part.flags.store` false | - | `volume-unjudged` (ticket) | the condition on this tick. The row needs 36 accepted statuses in a row that meet it: read 35 more documents one tick apart | no shard and no volume: the count is the zone's. The zone's joined volume listing names each volume with no status value, and an `active:` or `spare:` line of a shard record, or the `phase:` line of a later receipt, that names no listed volume names one the listing leaves out | decision table of RB-route-device: read complete.volumes, then step G1's joined listing and its rows 6 and 8 for each volume that a record names with no status value or no row |
 
 ## Failed reads
 
