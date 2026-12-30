@@ -6360,8 +6360,8 @@ fn an_entry_s_step_runs_under_the_owner_lock_ahead_of_the_tenure_record_of_the_o
     assert_eq!(published(Some((0, &|| Ok(())))), none);
 }
 
-/// A gated owner writes ten of these records of its start behind that start's tenure record, the fixture owner
-/// writes its hold record there, and no other command writes one of the eleven. Where one of them is the one owner
+/// A gated owner writes eleven of these records of its start behind that start's tenure record, the fixture owner
+/// writes its hold record there, and no other command writes one of the twelve. Where one of them is the one owner
 /// record that stands of the last start, an owner of that start has run: a second owner is refused at its entry and
 /// leaves no tenure record, whether the entry is empty, ends in a cut line or is a link to no entry. With no such
 /// entry, and beside its staging name alone, the owner enters. Beside a tenure record the entry changes no answer, as
@@ -10817,13 +10817,13 @@ fn an_owner_enters_within_its_reserve_and_is_refused_behind_its_attach_past_the_
 #[test]
 fn an_owner_whose_step_leaves_two_names_enters_only_with_room_for_them() {
     use super::exercise::SCAN_ENTRIES;
-    let _quiet = super::binding::spawn_quiet();
     for (room, enters) in [(15, true), (14, false), (13, false)] {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), base(scratch.path()));
         started(&scratch.anchored(), 1);
-        let lock = acquired_once_free(dir).unwrap();
         filled_to(dir, SCAN_ENTRIES - room);
+        let _quiet = super::binding::spawn_quiet();
+        let lock = acquired_once_free(dir).unwrap();
         let step = || {
             for name in ["cell-takeover.1", "cell-armed.1"] {
                 std::fs::File::create_new(dir.join(name)).unwrap();

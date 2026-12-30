@@ -55,7 +55,8 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
     checked_for(var, (0, (own_euid(), &Host::system())), &mut Printed)
 }
 
-/// `checked_for` is [`check_command`] over a state directory of `owner`, for the caller and the output it is given.
+/// `checked_for` is [`check_command`] for `caller`: the owner that the state directory must have, the user that runs the
+/// command and its host. `out` takes the lines.
 pub(crate) fn checked_for(var: Var<'_>, caller: (u32, (u32, &Host)), out: &mut impl Write) -> i32 {
     if let Err(why) = takeover::unarmed(var) {
         return usage(&why);

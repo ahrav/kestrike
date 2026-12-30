@@ -7548,7 +7548,8 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
     use super::super::cell::commands::{refusal as refused_open, took_record};
     use super::super::cell::exercise::{Ended, end_record, open_record};
     use super::super::cell::units::ready_record;
-    let left = |dir: &Path, ordinal: u64| {
+    const ROWS: usize = 18;
+    let left = |dir: &Path, ordinal: u64| -> [(&str, String); ROWS] {
         let base = base(dir);
         [
             ("open", open_record(&base, ordinal, &refused_open("host"))),
@@ -7585,7 +7586,7 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
         (json!(false), json!(UNREAD)),
     );
     let first = Armed::First(HELD);
-    for at in 0..17 {
+    for at in 0..ROWS {
         // The start 1 left one record of its owner's and no tenure record; the start 2 finds no writes record.
         let scratch = Scratch::new();
         let dir = scratch.path();
