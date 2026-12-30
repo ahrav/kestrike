@@ -279,8 +279,8 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   coverage page write that carried the entry or committed the entry's page saturated, with that write in flight and its coverage open
   (`crates/kestrike/src/net/owner.rs`, the documentation of `Owner::cover_end`:
   "So `Done` alone does not mean an entry was acknowledged: the entries appended to `acknowledged` are the acknowledgment.";
-  `NoAckBeforeAuthoritative`:
-  "queues an INVALIDATE's INVALIDATED only once it applies the acknowledged success of a page write that carried the INVALIDATE's entry or committed the entry's page saturated").
+  `NoAckBeforeAuthoritative` of the same file says it of `Owner::cover_commit`, the form of that step which a program
+  calls, in words that stand in the tree that holds this record).
   The coverage layer and the owner differ on where the acknowledgment point lies. The coverage layer names
   its own point, the
   `Done` of a page write (`crates/kestrike/src/storage/cache/coverage.rs`, the module's invariants:
