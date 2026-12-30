@@ -161,7 +161,8 @@
 //!   another directory is not these cases'. No plain case holds the two readings: they are of the bound
 //!   host alone.
 //! - `KESTRIKE_OWNER_DEFAULT_BINARY`, for the first case alone, is a default build of the owner program.
-//! - `KESTRIKE_SERVE_SECONDS` is the time from the readiness line to the stop, 600 where unset. It is a
+//! - `KESTRIKE_SERVE_SECONDS` is the time from the readiness line to the stop, 600 where unset; a value
+//!   that is set and is no whole number, one that is no text among them, is refused by name. It is a
 //!   word of a run by hand: neither profile declares it, and the lane hands a case no `KESTRIKE_` word
 //!   that its profile does not declare, so a lane's run serves the 600 seconds. In the second case the
 //!   wait of `supervised-restart` can move the stop past that time.
@@ -306,8 +307,28 @@ impl Load {
 /// The value of the variable `name` of the process's environment, as text. A value that is no text is
 /// given with the replacement character in the place of what does not read: no number holds one, so such
 /// a word is refused where it is read as a number, and never read as unset.
-fn word(name: &str) -> Option<String> {
+pub(super) fn word(name: &str) -> Option<String> {
     std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+}
+
+/// The whole number that the word `name` holds as `word` gives it, or `unset` where it is not set.
+///
+/// # Errors
+///
+/// The refusal's line, by the word's name, for a value that is set and is no whole number of 64 bits.
+/// A value that is no text is one: `word` gives it with a character that no number holds, so it is
+/// refused and never read as unset.
+pub(super) fn counted(
+    word: &dyn Fn(&str) -> Option<String>,
+    name: &str,
+    unset: u64,
+) -> Result<u64, String> {
+    match word(name) {
+        None => Ok(unset),
+        Some(text) => text
+            .parse()
+            .map_err(|_| format!("{name}={text} is no whole number")),
+    }
 }
 
 /// The load of the process's environment, or a panic with the refusal's line.
@@ -1943,6 +1964,46 @@ fn a_load_that_no_run_ends_stops_itself_on_sigterm_and_ends_at_0() {
     assert_eq!(owner, &read);
 }
 
+/// The case whose child reads three words that are no text.
+const WORDS_CASE: &str =
+    "net::host_pair_tests::exercise::a_word_that_is_set_and_is_no_text_is_refused_by_its_name";
+
+/// A word that is set and is no text is refused by its name, and never read as unset. A process that
+/// runs this case alone is given the load's count of keys, the serve time of the owner-side cases and
+/// the client's index each as the one byte 0xff, and reads them as the cases do, from its environment.
+/// The load is refused at its count of keys, and the serve time and the index each by name. A reader
+/// that took a value that is no text as unset would say that the count is not set, and would give the
+/// serve time and the index their values where unset, 600 seconds and client 0.
+#[test]
+fn a_word_that_is_set_and_is_no_text_is_refused_by_its_name() {
+    use std::os::unix::ffi::OsStrExt;
+
+    if exact_child::is_child(WORDS_CASE) {
+        exact_child::report(&format!("{:?}", Load::of(&word).err()));
+        for (name, unset) in [("KESTRIKE_SERVE_SECONDS", 600), ("KESTRIKE_CLIENT", 0)] {
+            exact_child::report(&format!("{:?}", counted(&word, name, unset)));
+        }
+        return;
+    }
+    let damaged = std::ffi::OsStr::from_bytes(b"\xff");
+    let words = [
+        ("KESTRIKE_EXERCISE_KEYS", damaged),
+        ("KESTRIKE_SERVE_SECONDS", damaged),
+        ("KESTRIKE_CLIENT", damaged),
+    ];
+    let child = exact_child::ExactChild::spawn(WORDS_CASE, &words).expect("the child starts");
+    let outcome = child.finish(Instant::now() + Duration::from_secs(60));
+    let exact_child::Outcome::Completed { reports } = &outcome else {
+        panic!("the process ended at status 0: {outcome:?}");
+    };
+    let refused = [
+        "Some(\"KESTRIKE_EXERCISE_KEYS=\u{fffd} is no whole number up to 255\")",
+        "Err(\"KESTRIKE_SERVE_SECONDS=\u{fffd} is no whole number\")",
+        "Err(\"KESTRIKE_CLIENT=\u{fffd} is no whole number\")",
+    ];
+    assert_eq!(reports[..], refused.map(str::to_owned));
+}
+
 /// The case whose child lets its body unwind under the load's handler.
 const UNWIND_CASE: &str = "net::host_pair_tests::exercise::the_handler_stands_through_a_fallback_stop_behind_a_body_that_unwound";
 
@@ -2038,12 +2099,13 @@ fn supervised(beside: Beside) {
         Beside::Refusal(word) => (Some(word), false),
         Beside::Kill => (None, true),
     };
+    let seconds = counted(&self::word, "KESTRIKE_SERVE_SECONDS", 600)
+        .unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
     let word = |name: &str| {
         std::env::var(name).unwrap_or_else(|_| panic!("set {name}; see the module docs"))
     };
     let (binary, config) = (word("KESTRIKE_OWNER_BINARY"), word("KESTRIKE_OWNER_CONFIG"));
     let (bind, state) = (word("KESTRIKE_OWNER_BIND"), word("KESTRIKE_OWNER_STATE"));
-    let seconds = std::env::var("KESTRIKE_SERVE_SECONDS").map_or(600, |text| text.parse().unwrap());
     let serve = Duration::from_secs(seconds);
     let bind: Vec<&str> = bind.split(' ').collect();
     let mappings = std::path::Path::new(&state).join(crate::bind::MAPPINGS_NAME);

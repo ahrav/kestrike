@@ -823,9 +823,12 @@ fn peers() -> Vec<Ipv4Addr> {
         .collect()
 }
 
-/// This client's index among the owner's peers, from `KESTRIKE_CLIENT` (0 by default).
+/// This client's index among the owner's peers, from `KESTRIKE_CLIENT` (0 by default). A value that is
+/// set and is no whole number, one that is no text among them, is refused by the word's name.
 fn client_index() -> usize {
-    std::env::var("KESTRIKE_CLIENT").map_or(0, |text| text.parse().unwrap())
+    let index = exercise::counted(&exercise::word, "KESTRIKE_CLIENT", 0);
+    let index = index.unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
+    usize::try_from(index).expect("an index of this host's width")
 }
 
 trait Pump<'m, D: Datagrams<'m>> {
