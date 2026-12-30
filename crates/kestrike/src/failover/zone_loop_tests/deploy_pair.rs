@@ -228,7 +228,8 @@ fn a_wave_of_the_loop_admits_no_restart_beside_an_unplanned_withdrawal_of_the_ow
  {
     let whole = rolled(Shape::Whole);
     assert_eq!(whole.admitted, [(2, CANARY), (4, NEXT)]);
-    assert_eq!(whole.last, Some((State::Done, None)));
+    let unread = Some(Reason::HitsUnread);
+    assert_eq!(whole.last, Some((State::Done, unread)));
     let own = rolled(Shape::CanaryOwnerWithdrawn);
     assert_eq!((own.last, &own.admitted[..]), (HALTED, &[(2, CANARY)][..]));
     let paired = rolled(Shape::PairedOwnerWithdrawn);
