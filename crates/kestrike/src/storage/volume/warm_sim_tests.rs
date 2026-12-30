@@ -356,12 +356,11 @@ pub(crate) fn caller_never_maintains(why: &'static str) -> CallerNeverMaintains 
     )
 }
 
-/// The predicate treats `main` and names containing the test-path separator `::` as case-thread names.
+/// `never_maintained` uses this predicate to check the calling thread before reading `CALLER_NEVER_MAINTAINS`.
 fn on_a_case_thread() -> bool {
     let thread = std::thread::current();
-    thread
-        .name()
-        .is_some_and(|name| name == "main" || name.contains("::"))
+    let named = |name: &str| name == "main" || name.contains("::") || name.starts_with("owner-");
+    thread.name().is_some_and(named)
 }
 
 /// The composed fixture must read `CALLER_NEVER_MAINTAINS` on the case thread that holds its guard.
@@ -1585,6 +1584,7 @@ pub(crate) fn checkpoint_entries(
         n_max: descriptor.slot_count,
         record_chunk_len: storage.record.chunk_len(),
         extents: crate::storage::geometry::EXTENT_LIMIT as usize,
+        tails: false,
     };
     let checkpoint = Checkpoint {
         shard,
@@ -2112,28 +2112,27 @@ fn warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_pred
             load(volume, control);
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
             assert_eq!(submitted(control, Operation::Write).len(), 0);
-            assert_eq!(
-                volume.recovery_report().warm.omitted,
-                1,
-                "the invalidated entry is omitted"
-            );
-            assert_eq!(
-                units(storage).0,
-                writer.0,
-                "its units stay out of the free set"
-            );
-            assert!(
-                first_publish(storage, volume) > 0,
-                "the first Publish returns its units"
-            );
+            let omitted = volume.recovery_report().warm.omitted;
+            let free = units(storage).0;
+            let returned = first_publish(storage, volume);
             live(storage, volume);
             let served = hits(storage, volume, control, &entries);
-            assert_eq!(
-                served.len(),
-                entries.len() - 1,
-                "every other entry of S serves"
+            let others = entries.iter().map(|entry| entry.key);
+            let lost: Vec<_> = others
+                .filter(|key| *key != invalidated && !served.contains(key))
+                .collect();
+            assert!(
+                lost.is_empty(),
+                "the standby lost {} other entries of S",
+                lost.len()
             );
-            assert!(!served.contains(&invalidated));
+            assert!(
+                !served.contains(&invalidated),
+                "the standby serves the entry whose INVALIDATE the predecessor acknowledged"
+            );
+            assert_eq!(omitted, 1, "the invalidated entry is omitted");
+            assert_eq!(free, writer.0, "its units stay out of the free set");
+            assert!(returned > 0, "the first Publish returns its units");
             assert_eq!(
                 store.borrow()[..self::prefix() as usize * IO_UNIT],
                 prefix[..],
@@ -2524,7 +2523,7 @@ pub(crate) fn wall(truth: u64, (below, above): (u64, u64)) -> Box<dyn PhysicalCl
 /// checkpoint unit, and the unit is the simulated device's, where a unit never written reads as zero bytes. A warm
 /// load from the record therefore reports one failed unit, which fails its header's magic, and restores from the
 /// suffix alone.
-pub(super) fn named() -> NamedCheckpoint {
+pub(in crate::storage::volume) fn named() -> NamedCheckpoint {
     NamedCheckpoint {
         slot: 0,
         session: predecessor_session().get(),
@@ -2724,20 +2723,56 @@ fn restarted<R>(
 pub(super) fn restarted_over<R>(
     records: &Shared,
     device: (SimDisk, SimControl),
+    clock: (Box<dyn PhysicalClock>, u64),
+    body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
+) -> Result<R, MetadataOutcome> {
+    opened_on(Opening::Restart, storage(1), records, device, clock, body)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::storage::volume) enum Opening {
+    Restart,
+    Takeover,
+}
+
+pub(in crate::storage::volume) fn opened_on<R>(
+    opening: Opening,
+    storage: Storage<TestPlatform>,
+    records: &Shared,
+    device: (SimDisk, SimControl),
     (clock, mono): (Box<dyn PhysicalClock>, u64),
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
 ) -> Result<R, MetadataOutcome> {
-    let mut card = restart_tests::Card::new();
-    let taken = restart_tests::restart()
-        .run(&mut client(records), &restart_tests::sample(), &mut card)
-        .unwrap_or_else(|refused| panic!("the restart: {:?}", refused.check));
-    assert!(taken.warm().is_some(), "the record names the checkpoint");
-    let own = taken.fenced().own();
+    let named = restart_tests::shard_now(records).checkpoint.is_some();
     let bounds = gate_fixture::bounds_of(gate_fixture::limits());
-    let (authority, fencing) =
-        crate::storage::ServingAuthority::restarted(bounds, Box::new(ZeroClock), taken);
+    let (warm, own, (authority, fencing)) = match opening {
+        Opening::Restart => {
+            let mut card = restart_tests::Card::new();
+            let taken = restart_tests::restart()
+                .run(&mut client(records), &restart_tests::sample(), &mut card)
+                .unwrap_or_else(|refused| panic!("the restart: {:?}", refused.check));
+            let (warm, own) = (taken.warm().is_some(), taken.fenced().own());
+            let restarted =
+                crate::storage::ServingAuthority::restarted(bounds, Box::new(ZeroClock), taken);
+            (warm, own, restarted)
+        }
+        Opening::Takeover => {
+            let mut card = Card::new(c_pair(), &a_holds_c_registered());
+            fence_owner(records);
+            let taken = takeover_of(records, c_host())
+                .run(&mut client(records), &stored_c(), &mut card)
+                .expect("the takeover");
+            let (warm, own) = (taken.warm().is_some(), taken.fenced().own());
+            let restarted =
+                crate::storage::ServingAuthority::restarted(bounds, Box::new(ZeroClock), taken);
+            (warm, own, restarted)
+        }
+    };
+    assert_eq!(
+        warm, named,
+        "the load is warm where the record names a checkpoint"
+    );
     assert!(fencing.coverage().is_some(), "every page is fenced");
-    let storage = storage(1);
     storage.platform.ticks(&[Some(mono)]);
     let buffers = gate_fixture::arena_with(4, 9);
     let (mut volume, control, _) =
@@ -2746,7 +2781,13 @@ pub(super) fn restarted_over<R>(
     load(&mut volume, &control);
     let result = match volume.metadata_outcome() {
         MetadataOutcome::Open => {
-            replayed(&storage, &mut volume);
+            match named {
+                true => replayed(&storage, &mut volume),
+                false => assert_eq!(
+                    volume.begin_replay(storage.feed_contract(), 0),
+                    Ok(crate::storage::Readiness::Live)
+                ),
+            }
             Ok(body(&storage, &mut volume, &control))
         }
         other => Err(other),

@@ -31,8 +31,9 @@
 //! `reconcile::REPAIR_SETTLE_ROUNDS` in a reconciler scenario, `within_share` HOST-SHARE over each host's seeded
 //! roles, or in a reconciler scenario over the shape's static roles bound and each host's round-sampled peak of roles,
 //! `untouched` the shards that serve through another shard's recovery, whose only store requests are their own
-//! duties' record views and, in a host scenario, their standby's wait, at most two record reads and no write a view
-//! period, and `census` fleet oracle F4 in a reconciler scenario.
+//! duties' record views, one record view of each deposed tenure of the shard and, in a host scenario, their
+//! standby's wait, at most two record reads and no write a view period, and `census` fleet oracle F4 in a reconciler
+//! scenario.
 //! A run on the `az` or the `large` layout also fills `fenced` from `oracles::fenced_before_admission`: each tenure's
 //! fence commits precede its first admitted operation.
 //!
@@ -2428,7 +2429,8 @@ pub(crate) struct Recording {
     pub(crate) tape: Vec<u8>,
 }
 
-/// A wait or a pre-loss sweep that spent its budget with its condition still false.
+/// A wait or a pre-loss sweep that spent its budget with its condition still false, or a volume loss that
+/// [`Fleet::record_loss`] refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Stall {
     pub(crate) identity: String,
@@ -4635,6 +4637,9 @@ struct Fleet<'c> {
     unparked: Vec<usize>,
     /// The restart grace the ended-target handoff set on every agent, which an agent built later takes too.
     grace_us: Option<u64>,
+    /// With `hands_last_read` set, a host hands its agent the last records it read even when `unread` is true and
+    /// `reread_period()` is set.
+    hands_last_read: bool,
     /// Each running host rereads its zone's shard records at this interval, measured in host rounds.
     reread: Option<u64>,
     /// The deploy wave's links, controller and log, in a scenario whose duties take planned requests.
@@ -4892,6 +4897,7 @@ impl<'c> Fleet<'c> {
             unparked: Vec::new(),
             waves: waves::Waves::start(),
             grace_us: None,
+            hands_last_read: false,
             reread: None,
             cycles: cycles::CycleLog::default(),
             zone_requests: Vec::new(),
@@ -8207,6 +8213,10 @@ impl Store for DutyCounted {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 impl crate::storage::store::sim::Armed for DutyCounted {
@@ -8273,6 +8283,10 @@ impl<S: Store> Store for HostOut<S> {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 

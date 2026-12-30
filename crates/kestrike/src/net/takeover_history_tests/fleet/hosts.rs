@@ -17,7 +17,7 @@ use std::num::NonZeroU64;
 use crate::failover::arbiter::{ArbiterBounds, Clock};
 use crate::failover::detect::DetectBounds;
 use crate::failover::detect::beat::{self, BeatError, BeatKey};
-use crate::failover::detect::host::{Reading, Revalidated, WatchBounds, WatchRefusal};
+use crate::failover::detect::host::{Reading, Revalidated, SyncBounds, WatchBounds, WatchRefusal};
 use crate::failover::detect::probe::{self, Message, ProbeError, ProbeKey};
 use crate::failover::loss::Phase;
 use crate::failover::records::{self, Host, Reach, ShardRecord, VolumeId};
@@ -295,8 +295,11 @@ pub(crate) enum Scenario {
     /// [`ZONE_DOWN_ROUNDS`] rounds and returns.
     ZonePaused,
     /// The warm earlier-format volume of [`Scenario::EarlierFormat`] under a shard seeded with no standby. s3's boot
-    /// restart parks with its retirement request, which reaches no status row of the zone loop, so the loop reserves
-    /// a standby for s3 and plans its attach record on the refused volume. At loop 0's first `RecordAttach` step of
+    /// restart parks with its retirement request. `host::incarnation::settle` returns that request's parked status
+    /// with its entry, which a driver's park publishes; the stepped fleet publishes no parked status of a request,
+    /// so the request reaches no status row of the zone loop, and the scenario holds only under that silence: the
+    /// loop reserves a standby for s3 and plans its attach record on the refused volume. At loop 0's first
+    /// `RecordAttach` step of
     /// s3 the operator serves the request through RB-retirement exit B, with the spare on the host that step
     /// records, and the flip's shard write is delayed: the store parks it, its reply is unknown, and it applies
     /// behind the step's shard read and page-0 read and ahead of the step's volume write
@@ -1453,6 +1456,7 @@ pub(crate) fn watch_bounds() -> WatchBounds {
         shards: 32,
         per_tick: 4,
         self_suspect: crate::host::agent::SELF_SUSPECT,
+        sync: None,
     }
 }
 
@@ -1488,6 +1492,7 @@ pub(crate) struct HostActor {
     pub(super) records: Vec<ShardRecord>,
     /// Whether the next turn passes the host's records and the zone's placement to the agent's sync.
     resync: bool,
+    unread: bool,
     /// The heartbeats carried to the host, each with the round its agent reads it in.
     pub(super) inbox: Vec<(u64, Vec<u8>)>,
     probes: Vec<(u64, [u8; probe::LEN])>,
@@ -4362,11 +4367,14 @@ impl<'c> Fleet<'c> {
         self.hosts[member].resync = true;
     }
 
+    fn reread_period(&self) -> Option<u64> {
+        self.config.scenario.reread().or(self.reread)
+    }
+
     /// When `reread_due` returns `true`, `agent_turn` rereads `member`'s zone records before collecting statuses.
     fn reread_due(&self, member: usize) -> bool {
         let since = self.round - self.host_start;
-        let due = (self.config.scenario.reread().or(self.reread))
-            .is_some_and(|period| since.is_multiple_of(period));
+        let due = (self.reread_period()).is_some_and(|period| since.is_multiple_of(period));
         due && self.hosts[member].up == Up::Running
     }
 
@@ -4423,6 +4431,7 @@ impl<'c> Fleet<'c> {
     pub(super) fn boot_host(&mut self, member: usize) {
         let keys = Keys::of(&host_key(self.topology.members[member].host));
         let build = self.agent_build();
+        let reread = self.reread_period();
         let host = &mut self.hosts[member];
         host.boot += 1;
         host.up = Up::Running;
@@ -4434,10 +4443,17 @@ impl<'c> Fleet<'c> {
         let writer =
             report::tests::writer_for(host.host, &host_key(host.host), host.nonce(), period);
         let booted_at_us = u64::from(host.boot) * 1_000_000;
+        let bounds = WatchBounds {
+            sync: reread.map(|rounds| SyncBounds {
+                period: rounds * ROUND_US,
+                late: H / 2,
+            }),
+            ..watch_bounds()
+        };
         let agent = Agent::new(
             (&HostGate::qualified(), &Source::INITIAL),
             (host.host, host.nonce(), booted_at_us),
-            watch_bounds(),
+            bounds,
             keys,
             (writer, build, None),
         );
@@ -4473,6 +4489,7 @@ impl<'c> Fleet<'c> {
                 agent: None,
                 records: Vec::new(),
                 resync: false,
+                unread: false,
                 inbox: Vec::new(),
                 probes: Vec::new(),
                 watch: None,
@@ -4574,7 +4591,9 @@ impl<'c> Fleet<'c> {
             self.sync(member);
         }
         let statuses = self.statuses(live, member, t);
-        let resync = std::mem::take(&mut self.hosts[member].resync);
+        let unread = std::mem::take(&mut self.hosts[member].unread);
+        let whole = !unread || self.reread_period().is_none() || self.hands_last_read;
+        let resync = std::mem::take(&mut self.hosts[member].resync) && whole;
         let zone = self.topology.members[member].zone;
         let headroom = self.headroom(live, member);
         let over_limit = !self.planted && self.config.planted_at(Plant::SampleOverLimit, member);
@@ -4634,6 +4653,8 @@ impl<'c> Fleet<'c> {
             clock: Clock::Trusted { sampled_at: t },
             wall_us: t,
             host: sample,
+            unread: None,
+            attempts: None,
         };
         // A case's watch reads the slice this turn hands the agent, at the hand itself: each status of the
         // watched volume, in the slice's order, with the round. A status a case builds through
@@ -7154,6 +7175,7 @@ impl<'c> Fleet<'c> {
             .read::<ShardRecord>(Key::Shard(shard));
         let kill = self.config.profile == super::Profile::Arm(super::faults::Hostile::StoreKill);
         let Some(read) = viewed(member, read, kill) else {
+            self.hosts[member].unread = true;
             return;
         };
         let records = &mut self.hosts[member].records;
@@ -7283,8 +7305,8 @@ impl<'c> Fleet<'c> {
                     }
                 }
             }
-            let (short, cell) = (self.swept < eligible, &mut self.cells[at]);
-            cut |= short && cell.fenced_tenure(tenure, &cell.record_read());
+            let cell = &mut self.cells[at];
+            cut |= cell.fenced_tenure(tenure, &cell.record_read());
             if cut {
                 cell.unserved.retain(|(of, _)| *of != tenure);
             }

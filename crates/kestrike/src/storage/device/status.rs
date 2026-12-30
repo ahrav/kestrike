@@ -15,7 +15,7 @@ pub enum DeviceStatus {
     Nvme(u16),
     /// A kernel I/O result: bytes transferred when non-negative, a negated `errno` otherwise.
     Kernel(i32),
-    /// The device accepted only a prefix of a long write's parts, and every part of that prefix finished.
+    /// The device accepted only a prefix of a command's parts, and every part of that prefix finished.
     Unsent,
 }
 
@@ -53,6 +53,13 @@ impl DeviceStatus {
     /// An NVMe completion signals Unrecovered Read Error with status code type 2 (media and data integrity errors) and status code 0x81.
     pub fn unrecovered_read(self) -> bool {
         matches!(self, Self::Nvme(raw) if raw & NVME_STATUS_MASK == (2 << 9) | (0x81 << 1))
+    }
+
+    /// The driver treats Invalid Log Page (command-specific 0x09) and Invalid Field in Command (generic 0x02) as log page refusals.
+    pub(crate) fn refuses_log_page(self) -> bool {
+        const INVALID_LOG_PAGE: u16 = (1 << 9) | (0x09 << 1);
+        const INVALID_FIELD: u16 = 0x02 << 1;
+        matches!(self, Self::Nvme(raw) if matches!(raw & NVME_STATUS_MASK, INVALID_LOG_PAGE | INVALID_FIELD))
     }
 
     /// Classifies a completion for a command that requested `requested` bytes.

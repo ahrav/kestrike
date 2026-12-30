@@ -73,6 +73,7 @@ use super::portable::PortableExpiry;
 use super::prefetch::{LINE, hint, hint_read};
 use super::recovery::{JournalHold, JournalWords, NO_RECORD};
 use super::slot::Record;
+use super::tail_page::{TailPlaces, TailUnits, unit_words};
 use super::volume::VolumeWatermarks;
 use super::word;
 
@@ -432,8 +433,12 @@ pub struct TableInventory {
     pub lifetimes: (usize, usize),
     /// Offset and count of the `O` 8-byte record generations.
     pub generations: (usize, usize),
+    /// Offset and word count of the tail units' count table; the count is zero while `shared_tails` is false.
+    pub tail_units: (usize, usize),
     /// Offset and count of the `O` 8-byte cache versions.
     pub versions: (usize, usize),
+    /// Offset and count of the slots' tail places; the count is zero while `shared_tails` is false.
+    pub tail_places: (usize, usize),
     /// Offset and count of the `O` 8-byte insert steps.
     pub steps: (usize, usize),
     /// Offset and word count of the kept-bytes table, with [`PLACE_WORDS`] words per place.
@@ -695,10 +700,15 @@ impl Tables<'_> {
         }
     }
 
-    /// Returns the length of `slot`'s held record modulo [`IO_UNIT`].
     #[inline(always)]
     pub(crate) fn tail(&self, slot: usize) -> u16 {
-        self.tails[slot] & TAIL_BITS
+        let len = self.tails[slot] & TAIL_BITS;
+        // SAFETY: as for `Self::blocks`; the place table holds only atomics.
+        let places = unsafe { self.image.tail_places(self.control) };
+        match places.ends_apart(slot) {
+            true => IO_UNIT as u16 + len,
+            false => len,
+        }
     }
 
     /// The identity of `slot`'s current incarnation, which owns its
@@ -816,9 +826,12 @@ impl Tables<'_> {
         }
     }
 
+    /// Whether `slot`'s units count in the domain's `apart_units`. A slot charged there holds at least one unit, so
+    /// a count of zero answers for every slot, and the link's line, cold by the time most slots return, stays
+    /// unread.
     #[inline(always)]
     pub(crate) fn is_apart(&self, slot: usize) -> bool {
-        self.policy_next[slot] == POLICY_APART
+        self.domain.apart_units != 0 && self.policy_next[slot] == POLICY_APART
     }
 
     /// Whether `apart_units + units <= limit`. A sum past `u64::MAX` reads
@@ -903,6 +916,12 @@ impl Tables<'_> {
     pub(crate) fn ordered(&self) -> Option<usize> {
         let (head, _) = self.state.order;
         (head != POLICY_NONE).then_some(head as usize)
+    }
+
+    /// Whether `slot`, a retired one, stands in the order: its link names the next slot, or it is the last.
+    #[inline(always)]
+    pub(crate) fn stands(&self, slot: usize) -> bool {
+        self.records[slot].prev() != POLICY_NONE || self.state.order.1 as usize == slot
     }
 
     /// `order_slots` returns the order's slots from head to tail.
@@ -1044,9 +1063,27 @@ impl TableImage {
         let keys = layout.field::<[u8; 32]>(slot_count)?;
         let deadlines = layout.field::<u64>(slot_count)?;
         let lifetimes = layout.field::<u32>(slot_count)?;
+        let (tail_units, tail_places) = match volume.shared_tails {
+            true => (
+                unit_words(config.geometry().payload_units(), slot_count)
+                    .ok_or(ControlLayoutOverflow)?,
+                slot_count,
+            ),
+            false => (0, 0),
+        };
         let generations = layout.field::<AtomicU64>(slot_count)?;
+        layout.field::<AtomicU64>(tail_units)?;
         let versions = layout.field::<AtomicU64>(slot_count)?;
+        layout.field::<AtomicU64>(tail_places)?;
         let steps = layout.field::<AtomicU64>(slot_count)?;
+        debug_assert_eq!(
+            (
+                generations.gap::<AtomicU64>(versions.offset()).len(),
+                versions.gap::<AtomicU64>(steps.offset()).len(),
+            ),
+            (tail_units, tail_places),
+            "the tail tables fill the bytes behind the generations and behind the versions"
+        );
         let kept = layout.field::<AtomicU64>(
             (volume.kept_tails.checked_mul(PLACE_WORDS)).ok_or(ControlLayoutOverflow)?,
         )?;
@@ -1130,7 +1167,9 @@ impl TableImage {
             deadlines: entry(self.deadlines),
             lifetimes: entry(self.lifetimes),
             generations: entry(self.generations),
+            tail_units: entry(self.tail_units_field()),
             versions: entry(self.versions),
+            tail_places: entry(self.tail_places_field()),
             steps: entry(self.steps),
             kept: entry(self.kept_field()),
             watermarks: entry(self.watermarks),
@@ -1249,6 +1288,9 @@ impl TableImage {
             self.versions.init(control, |_| AtomicU64::new(0));
             self.steps.init(control, |_| AtomicU64::new(0));
             self.kept_field().init(control, |_| AtomicU64::new(0));
+            self.tail_units_field().init(control, |_| AtomicU64::new(0));
+            self.tail_places_field()
+                .init(control, |_| AtomicU64::new(0));
             self.watermarks.init(control, |_| volume.maintenance);
             self.block_lists.init(control, |_| ArenaLists::EMPTY);
             self.block_words.init(control, |_| 0);
@@ -1376,6 +1418,39 @@ impl TableImage {
     #[inline(always)]
     fn kept_field(&self) -> Field<AtomicU64> {
         self.steps.gap(self.watermarks.offset())
+    }
+
+    #[inline(always)]
+    fn tail_units_field(&self) -> Field<AtomicU64> {
+        self.generations.gap(self.versions.offset())
+    }
+
+    #[inline(always)]
+    pub(crate) fn shares_tails(&self) -> bool {
+        self.tail_units_field().len() != 0
+    }
+
+    #[inline(always)]
+    fn tail_places_field(&self) -> Field<AtomicU64> {
+        self.versions.gap(self.steps.offset())
+    }
+
+    /// # Safety
+    ///
+    /// As for [`try_lock`](Self::try_lock).
+    #[inline(always)]
+    pub(crate) unsafe fn tail_units<'a>(&self, control: &'a Mapping) -> TailUnits<'a> {
+        // SAFETY: as for `try_lock`; the table holds only atomics.
+        TailUnits(unsafe { self.tail_units_field().as_slice(control) })
+    }
+
+    /// # Safety
+    ///
+    /// As for [`try_lock`](Self::try_lock).
+    #[inline(always)]
+    pub(crate) unsafe fn tail_places<'a>(&self, control: &'a Mapping) -> TailPlaces<'a> {
+        // SAFETY: as for `try_lock`; the table holds only atomics.
+        TailPlaces(unsafe { self.tail_places_field().as_slice(control) })
     }
 
     /// # Safety
@@ -1675,6 +1750,8 @@ mod tests {
         },
     }
 
+    /// Marking one retired slot as waiting preserves the word's summary bit if another retired slot in the word
+    /// remains outside the waiting set.
     #[test]
     fn the_retired_summary_marks_each_word_that_holds_a_retired_slot_outside_the_waiting_set() {
         const SLOTS: usize = 4096 + 192;

@@ -230,7 +230,12 @@
 //!   mark is: it refuses the start the same way unless it is stale, and
 //!   a stale one stays where it stands. A listing of the mappings'
 //!   directory that fails behind the lock refuses the start as well, by
-//!   a line that names the listing and no reboot. No word of the
+//!   a line that names the listing and no reboot, and so does an entry
+//!   at the mark's name or at a process's name that is no regular file,
+//!   does not read or is not held by the directory's mount (it stands on
+//!   another mount, the kernel gives no mount ID for it, or its mount
+//!   does not read), by a line that names the entry's read and no
+//!   reboot. No word of the
 //!   program lifts a mark of the running boot: the reboot is the
 //!   operator's act. The start's
 //!   polling thread reads the mark again and lays the start's own ahead
@@ -464,7 +469,9 @@ use crate::host::config::FileError;
 use crate::host::keys::{KeysError, PrincipalKeys};
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::serving::Serving;
-use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, UploadConfig};
+use crate::net::{
+    CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, GET_WINDOW, KeyError, UploadConfig,
+};
 use crate::storage::device::connect::{file_size_signal_blocked, hold_once};
 use crate::storage::{
     BufferConfig, HugepageSize, LinuxPlatform, NodeMask, Platform, PoolKind, PoolSpec,
@@ -478,6 +485,8 @@ mod contained;
 mod handle;
 #[cfg(all(test, not(loom)))]
 mod handle_tests;
+#[cfg(all(test, not(loom)))]
+mod hardware_tests;
 mod lock;
 #[cfg(all(test, not(loom)))]
 mod lock_tests;
@@ -506,7 +515,7 @@ pub use runtime::{
 use runtime::{Observer, Rig, Wire};
 #[cfg(test)]
 pub(crate) use trust::{UNFOLLOWED, WALKED};
-use trust::{client_inventory, elsewhere, held_by, owned, pinned, private, trust, two_mounts};
+use trust::{client_record, elsewhere, held_by, owned, pinned, private, trust, two_mounts};
 
 /// The usage line of every refused command line.
 pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       kestrike-client --version\n       kestrike-client format-set\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535, and --recovery-ms and --teardown-ms each 1000 to 86400000; a number is decimal digits with no sign and no leading zero, and 0 for zero; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
@@ -590,10 +599,6 @@ const LOCK_TURN: Duration = Duration::from_millis(10);
 /// The record value of an arena's backing where the words give the arena no
 /// valid configuration.
 const UNBACKED: &str = "none";
-/// The window of the program's client: the fragments one request holds, in
-/// its session's caps and in its fetch core, whose boxes are the words'
-/// slots times this.
-const WINDOW: u32 = 16;
 /// The retry time of the program's client for its uploads, with the
 /// resends of an upload's frame, and its retry time for the handshake,
 /// each time in microseconds.
@@ -799,7 +804,7 @@ impl Start {
     /// runtime and for its one client, the words' endpoint and slots for
     /// that client, one slot that holds that client's endpoint under the
     /// words' shard number, and the program's own values for what the words
-    /// do not give. Those are a window of [`WINDOW`] fragments with as many fetch
+    /// do not give. Those are a window of [`GET_WINDOW`] fragments with as many fetch
     /// boxes for each slot, the engine's two defaults by name for the fetch
     /// ladder, the program's retry times, a batch of the dataplane's, held
     /// under the words' reserve, above which the engine's client refuses a
@@ -816,13 +821,13 @@ impl Start {
             principal: self.principal,
             caps: Caps {
                 slots: self.slots,
-                window: WINDOW,
+                window: GET_WINDOW,
             },
             fetch: FetchConfig {
                 retry_us: FetchConfig::DEFAULT_RETRY_US,
                 attempts: FetchConfig::DEFAULT_ATTEMPTS,
-                window: WINDOW,
-                boxes: self.slots.saturating_mul(WINDOW),
+                window: GET_WINDOW,
+                boxes: self.slots.saturating_mul(GET_WINDOW),
             },
             upload: UploadConfig {
                 retry_us: UPLOAD_RETRY_US,
@@ -901,7 +906,13 @@ pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
         (Err(_), _) => Err(KeysError::File(FileError::Open)),
         (Ok(_), Err(_)) => Err(KeysError::File(FileError::Kind)),
     };
-    let keys = keys.map_err(|error| refused(&format_args!("{error:?}")))?;
+    let keys = keys.map_err(|error| match &error {
+        KeysError::Ring(KeyError::Unknown { principal }) => refused(&format_args!(
+            "{error:?}: the file holds a line of principal {principal}, and --principal names {}",
+            words.principal
+        )),
+        _ => refused(&format_args!("{error:?}")),
+    })?;
     keys.with_view(|view| {
         let key = view.entries.first();
         let key = key.and_then(|entry| <[u8; 32]>::try_from(entry.key).ok());
@@ -2446,6 +2457,11 @@ fn failed_at(refused: &StartError) -> String {
     }
 }
 
+fn no_shard(words: &Start, refused: &StartError) -> Option<String> {
+    let slots = matches!(refused, StartError::Config(ConfigError::Slots));
+    (slots && words.shard == 0).then(|| "--shard 0 is no shard number: ".to_owned())
+}
+
 fn stale(words: &Start, refused: &StartError) -> Option<String> {
     let StartError::Config(ConfigError::Mappings(said)) = refused else {
         return None;
@@ -2674,8 +2690,9 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
             )),
         },
         Some(error) => {
-            let stale = stale(words, error).unwrap_or_default();
-            unsaid.push(format!("the start failed: {stale}{error:?}"));
+            let named = stale(words, error).or_else(|| no_shard(words, error));
+            let named = named.unwrap_or_default();
+            unsaid.push(format!("the start failed: {named}{error:?}"));
         }
         None => {}
     }
@@ -3164,7 +3181,8 @@ pub(crate) fn admitted_on(
     }
     let mappings = mappings.map_err(|error| format!("the mappings: {named:?}: {error}"))?;
     // A CLIENT'S INVENTORY: the role is held here, on the mappings this start decoded, ahead of the guard, the first count and every stage.
-    client_inventory(&mappings).map_err(|refused| format!("the mappings: {named:?}: {refused}"))?;
+    client_record(&lock, &mappings)
+        .map_err(|refused| format!("the mappings: {named:?}: {refused}"))?;
     let run = identity(Path::new(RUN))?;
     Ok(((lock, own), mappings, run))
 }

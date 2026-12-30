@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 37 |
+| Revision | 42 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write and the mark of a lost disk that one host reaches while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
 | Entry conditions | A zone event in which new attaches or replacements would add risk, a return decided under an installed wave ([RB-rollback](RB-rollback.md) step 2), an installed wave or rollback that can still admit restarts past [RB-wave](RB-wave.md)'s rule on `{wave_hosts}` and the unhealthy hosts, or whose unhealthy hosts cannot be counted, or its end. |
 | Global abort | The directory file holds other edits than the flag and the version. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{evidence_store}` to read the runs' Evidence for the reason and the setter of a hold read under the lock, and to write this run's claim and, at completion or rollback, its end if it relies on an inherited hold, and the abandonment record of such a run as step 1 states it, for which its two persons hold that lock and use that step's searches, with a search under the lock by its execution's name at any `version` ahead of its first claim, and a search by `zone` and directory `version` to read that claim back under the lock and to read other runs' Evidence ahead of a clear (step 1); where the operator file does not state the properties that step 1's Action asks of that store and of its search, the search cannot be completed and the hold stays set; `{evidence_store_wait}` for the sum of that step's operations in that store under the lock; `{state_dir}`; the state and `InvocationID` of the unit `kestrike-reconciler` on `{reconciler_host}`, read by the command of step 2's check (steps 1 and 2); `{store_read_role}` for step 2's record reads; for a clear beside a `Replacing` row, `{ec2_read_role}` for the state of its volume, `{config}` for `replacements_inflight_max`, and root on `{reconciler_host}` for the read of which build runs; `{report_viewer}` for step 2's read of an owner's last host report (the tool is `TBD - BLOCKS EXECUTION`); the hand-over of the two lines of step 1's `install` to the controller of an installed wave (`TBD - BLOCKS EXECUTION`). The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{evidence_store}` to read the runs' Evidence for the reason and the setter of a hold read under the lock, and to write this run's claim and, at completion or rollback, its end if it relies on an inherited hold, and the abandonment record of such a run as step 1 states it, for which its two persons hold that lock and use that step's searches, with a search under the lock by its execution's name at any `version` ahead of its first claim, and a search by `zone` and directory `version` to read that claim back under the lock and to read other runs' Evidence ahead of a clear (step 1); where the operator file does not state the properties that step 1's Action asks of that store and of its search, the search cannot be completed and the hold stays set; `{evidence_store_wait}` for the sum of that step's operations in that store under the lock; `{state_dir}`; the state and `InvocationID` of the unit `kestrike-reconciler` on `{reconciler_host}`, read by the command of step 2's check (steps 1 and 2); `{store_read_role}` for step 2's record reads; for a clear beside a `Replacing` row, `{ec2_read_role}` for the state of its volume, `{config}` for `replacements_inflight_max`, and root on `{reconciler_host}` for the read of which build runs; `{report_viewer}` for step 2's read of an owner's last host report (the file that holds that report is `TBD - BLOCKS EXECUTION`); the hand-over of the two lines of step 1's `install` to the controller of an installed wave (`TBD - BLOCKS EXECUTION`). The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` and `{approver}` |
 | Highest effect and overlays | REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED |
 | Execution ownership | `{oncall}` executes; `{approver}` observes. |
@@ -83,6 +83,16 @@ serves on the target, and kept for twice the life that the rollout wants to have
 one shard on them
 (`failover::rollout::tests::bad_build::a_zone_hold_of_two_lives_behind_the_first_restart_bounds_a_build_whose_owners_end_to_one_shard`).
 `wave-held` rises at its bound meanwhile and names this hold. Mint the wave's authorization to outlast it.
+
+The same hold bounds a build that, some time behind a host's restart, takes out the owners that the host stands by
+for. The gate stops the wave once such an owner has been out for longer than one observation window, so the build
+stands by then on each host restarted ahead of it: with a fault 300 seconds behind the restart, on four hosts, and at
+three unhealthy owner hosts no standby takes over. With the hold kept 400 seconds behind the first restart it stood on one host in
+each of six simulated zones of 8 to 24 hosts, the shards that it took out were taken over, and a `Rollback` brought
+every host back
+(`failover::zone_loop::tests::bad_build::a_zone_hold_of_40_ticks_behind_the_first_restart_keeps_a_fault_that_shows_at_300_s_to_one_host`).
+Each color goes out by a `Start` of its own: give the next one only once the color before it has
+served as long as a fault should have had to show.
 
 The hold
 takes back
@@ -467,7 +477,7 @@ escalate to `{escalation_owner}` with the rows.
 - **Timeout:** one tick.
 - **Deviation:** a document that counts reads `refused` or `unread` under `directory_read.outcome`: the loop
   refused the file, or could not read it, and the two take different acts; leave
-  the unit running, since a restart admits the file on disk with no comparison, and
+  the unit running, since a restart stops on a file that fails a check, and
   follow the README's rule, and ahead of a restore that writes `false` make the read if this step's Rollback
   asks for it. Where the file that the loop refused is itself a restore that this step's Rollback orders, make
   no repair of it by that rule and follow that Rollback. A run cannot complete the search for its claim's
@@ -723,8 +733,8 @@ escalate to `{escalation_owner}` with the rows.
   an owner the loop counts as lost: the owner reads lost, or it holds
   no live attach of the active volume (`need_of`). That reading does not show that no owner serves the shard: read
   the shard record and the owner's last host report ([reading a host report](README.md#reading-a-host-report)), as
-  step G1 of [RB-route-standby-capacity](RB-route-standby-capacity.md) states, before concluding it. The tool that
-  shows a host report is `TBD - BLOCKS EXECUTION`: until it exists, whether an owner still serves such a shard
+  step G1 of [RB-route-standby-capacity](RB-route-standby-capacity.md) states, before concluding it. The file that
+  holds a host's report is `TBD - BLOCKS EXECUTION`: until one exists, whether an owner still serves such a shard
   stays undecided. A fresh need waits until a candidate that already holds a live attach entry of the active
   volume is reserved and designated, which the hold allows where that entry needs no `Attach`, or until the hold
   clears and a new attach starts.

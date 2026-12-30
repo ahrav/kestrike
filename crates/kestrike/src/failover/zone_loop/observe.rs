@@ -1,8 +1,8 @@
 //! One tick's observation of a zone, with the completeness of each source.
 //!
 //! - OBSERVE-ORDER: [`ZoneLoop::observe`] reads each zone host's report, the instance listing, the volume listing,
-//!   the census `Key::Standbys(zone)`, and then shard by shard the shard record, its active volume's record, its
-//!   spare's record when named, and its receipt `Key::Replacement(shard)`, then the record of the volume a `Shared`
+//!   the census `Key::Standbys(zone)`, and then, for one group of shards at a time, the shard records, the records of
+//!   their active volumes and named spares, and their receipts `Key::Replacement(shard)`, then the record of the volume a `Shared`
 //!   shard's later-generation receipt names when its volume ID differs from the active ID and any spare ID
 //!   (CENSUS-COVERS in `failover::standbys`). When a read shard's active volume has an error run on the tick
 //!   (`VolumeMemory::erring`), or a read Shared shard holds a receipt of a later generation, the call then reads the
@@ -12,7 +12,7 @@
 //!   a failure. On any other call whose volume listing, census and shard reads all succeeded, `ZoneLoop::count_unnamed`
 //!   runs last. For `ZoneView::unnamed`, it reads records for listed impaired or lost volumes missing from both the
 //!   records already read and the loop's `uncounted` set.
-//!   Each read is its own request, so the observation is advisory: every `Reconciler` step rereads the records its
+//!   One tick's reads see the store at different times, so the observation is advisory: every `Reconciler` step rereads the records its
 //!   write depends on.
 //! - READ-ROTATION: For a nonempty directory, the tick reads each shard once in directory order, wrapping at the
 //!   end. It starts at the shard `ZoneLoop::read_from` holds where the directory lists that shard, and at index
@@ -244,6 +244,7 @@ pub struct ShardRecords {
 #[derive(Debug, Clone)]
 pub struct ShardView {
     pub shard: Shard,
+    pub owner: Option<Host>,
     /// `None` when the store holds no shard record for the shard.
     pub records: Result<Option<ShardRecords>, Source>,
 }
@@ -252,14 +253,15 @@ pub struct ShardView {
 pub enum Exit {
     /// The survey holds a pending volume-loss receipt, or holds zero pending receipts.
     Outside,
-    /// The receipt's cause names another owner than the shard record, or page 0 reads [`PageZero::Fenced`].
+    /// `receipt.cause.names(&self.record)` returns `false`, page 0 reads [`PageZero::Fenced`], or the shard record
+    /// names a standby while page 0 reads [`PageZero::Unfenced`].
     Ended,
     /// The page read failed, the store holds zero bytes for page 0, the page reads [`PageZero::Unjudged`], or the
     /// survey skipped the read.
     Unread,
     /// Page 0 reads [`PageZero::Sealed`].
     Sealed,
-    /// Page 0 reads [`PageZero::Unfenced`].
+    /// Page 0 reads [`PageZero::Unfenced`], and the shard record names no standby.
     Unfenced,
 }
 
@@ -314,6 +316,22 @@ pub(crate) fn active_in(shards: &[&ShardView], shard: Shard) -> Option<ActiveVol
 }
 
 impl ZoneView {
+    fn records_foreign(&self) -> bool {
+        let read = (self.shards.iter()).filter_map(|shard| shard.records.as_ref().ok()?.as_ref());
+        let mut bound = read
+            .flat_map(|records| {
+                let live = records.active.live_attaches();
+                live.filter_map(|(_, host)| records.active.latest(host)?.1.instance)
+            })
+            .peekable();
+        if bound.peek().is_none() {
+            return false;
+        }
+        let hosts = self.directory.zone_hosts();
+        let listed: BTreeSet<InstanceId> = hosts.map(|entry| entry.instance).collect();
+        !bound.any(|instance| listed.contains(&instance))
+    }
+
     /// Given an `Ok` volume listing, `listing` returns the first matching row's attachments if all rows matching
     /// `volume` agree up to attachment order, each attachment ID parses as an `InstanceId`, and every matching
     /// `InUse` row lists at least one attachment.
@@ -354,6 +372,11 @@ pub struct Observation {
 }
 
 impl Observation {
+    pub fn records_foreign(&self) -> Option<bool> {
+        let view = self.zone.as_ref().ok().filter(|_| self.answered)?;
+        Some(view.records_foreign())
+    }
+
     /// The source that left the whole zone unobserved: the directory, or the census.
     pub fn unobserved(&self) -> Option<Source> {
         match &self.zone {
@@ -576,6 +599,7 @@ impl ShardRecords {
         match self.page_zero {
             Some(Ok(PageZero::Fenced)) => Exit::Ended,
             Some(Ok(PageZero::Sealed)) => Exit::Sealed,
+            Some(Ok(PageZero::Unfenced)) if self.record.standby.is_some() => Exit::Ended,
             Some(Ok(PageZero::Unfenced)) => Exit::Unfenced,
             Some(Ok(PageZero::Unjudged) | Err(_)) | None => Exit::Unread,
         }
@@ -918,12 +942,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let width = self.reconciler.width(VOLUME_MAX).min(AT_ONCE);
         let mut shards: Vec<ShardView> = Vec::with_capacity(order.len());
         for group in order.chunks(width) {
-            let records = match &census {
+            shards.extend(match &census {
                 Ok(_) => self.shard_records(group, &entries, (&live, &lost), sources),
-                Err(source) => group.iter().map(|_| Err(*source)).collect(),
-            };
-            let views = group.iter().zip(records);
-            shards.extend(views.map(|(&shard, records)| ShardView { shard, records }));
+                Err(source) => {
+                    let unread = |&shard: &Shard| ShardView {
+                        shard,
+                        owner: None,
+                        records: Err(*source),
+                    };
+                    group.iter().map(unread).collect()
+                }
+            });
         }
         let read = |shard: &ShardView| shard.records.is_ok() && page_error(shard).is_none();
         let mut unread = shards.iter().skip(1).filter(|shard| !read(shard));
@@ -1184,11 +1213,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         entries: &BTreeMap<Shard, Vec<(Host, &VolumeEntry)>>,
         (live, lost): (&BTreeSet<Host>, &BTreeSet<Host>),
         sources: &mut impl VolumeSource,
-    ) -> Vec<Result<Option<ShardRecords>, Source>> {
+    ) -> Vec<ShardView> {
         let keys: Vec<Key> = group.iter().map(|&shard| Key::Shard(shard)).collect();
         let records = self.read_all::<ShardRecord>(&keys, SINGLE_REACH_LEN, sources);
         let records: Vec<Result<Option<ShardRecord>, Source>> =
             records.into_iter().map(present).collect();
+        let owner =
+            |read: &Result<Option<ShardRecord>, Source>| Some(read.as_ref().ok()?.as_ref()?.owner);
+        let owners: Vec<Option<Host>> = records.iter().map(owner).collect();
         let read = || (records.iter()).filter_map(|read| read.as_ref().ok()?.as_ref());
         for record in read() {
             self.named.insert(record.active);
@@ -1290,7 +1322,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             });
             Ok(())
         });
-        held
+        let views = group.iter().zip(owners).zip(held);
+        views
+            .map(|((&shard, owner), records)| ShardView {
+                shard,
+                owner,
+                records,
+            })
+            .collect()
     }
 
     fn reported(
@@ -1404,7 +1443,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut read: Vec<&mut ShardRecords> = (shards.iter_mut())
             .filter_map(|shard| shard.records.as_mut().ok()?.as_mut())
             .collect();
-        let subjects: Vec<(VolumeId, BTreeSet<VolumeId>, Reach)> = (read.iter())
+        let subjects: Vec<(VolumeId, BTreeSet<VolumeId>)> = (read.iter())
             .map(|records| {
                 let record = &records.record;
                 let repair = created(record, records.receipt.as_ref());
@@ -1413,7 +1452,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let own = [Some(record.active), repair, lookup.unrecorded(records)];
                 let own = own.into_iter().flatten();
                 let own = own.chain(owned.into_iter().flatten().copied());
-                (record.active, own.collect(), record.reach)
+                (record.active, own.collect())
             })
             .collect();
         let judged = self.volumes.judge_each(&subjects, &lookup.named, tick);
@@ -1668,9 +1707,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let at = at.unwrap_or_else(|at| {
             let none = BTreeSet::new();
             let read = self.shard_records(&[shard], &BTreeMap::new(), (&none, &none), sources);
-            let unanswered = Err(Source::Store(StoreError::Unavailable));
-            let records = read.into_iter().next().unwrap_or(unanswered);
-            omitted.insert(at, ShardView { shard, records });
+            let unanswered = ShardView {
+                shard,
+                owner: None,
+                records: Err(Source::Store(StoreError::Unavailable)),
+            };
+            omitted.insert(at, read.into_iter().next().unwrap_or(unanswered));
             at
         });
         omitted[at].records.is_ok()

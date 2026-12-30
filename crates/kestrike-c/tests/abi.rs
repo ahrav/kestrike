@@ -21,10 +21,12 @@
 //! compilers and, but for the rows of [`LITERAL`], by Rust. The interface's
 //! generation, the table's `KESTRIKE_ABI_VERSION`, moves in every change
 //! that moves a committed row, a row of the table or the list. No case here
-//! enforces that rule: the number reads 4 since the pool of small receives
-//! has its row, `KESTRIKE_POOL_RECEIVE_SMALL`. The controls plant a defect
-//! for each check and show that it then fails, and [`pins::PLANTS`] names
-//! three stored patches, each beside the case that reads it red.
+//! enforces that rule: the cases hold the table's number, 4, equal to the
+//! boundary's constant, the header's, its initializer's second head word and
+//! the version call's answer, and they pass a change that moves a row and
+//! not the number. The controls plant a defect for each check and show
+//! that it then fails, and [`pins::PLANTS`] names three stored patches, each
+//! beside the case that reads it red.
 //!
 //! The header, the probe, the committed rows and the plants are read from
 //! the checkout under test at run time. The Rust readings are the ones

@@ -969,6 +969,7 @@ pub struct Client<S, L> {
     /// `beside` holds page writes during [`Client::replace_beside`] and is `None` otherwise.
     beside: Option<Beside>,
     asking: bool,
+    again: Option<(u64, u64)>,
     patient: bool,
     silent: u64,
 }
@@ -1013,6 +1014,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             watch: None,
             beside: None,
             asking: false,
+            again: None,
             patient: true,
             silent: 0,
         })
@@ -1063,12 +1065,23 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.store.call_times()
     }
 
+    pub(crate) fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
+
     /// During `step`, the client uses ASK-GIVES-WAY for each exact-version write. The scope ends when `step`
     /// returns or unwinds.
     pub(crate) fn asking<T>(&mut self, step: impl FnOnce(&mut Self) -> T) -> T {
         let outer = std::mem::replace(&mut self.asking, true);
         let stepped = panic::catch_unwind(AssertUnwindSafe(|| step(&mut *self)));
         self.asking = outer;
+        stepped.unwrap_or_else(|payload| panic::resume_unwind(payload))
+    }
+
+    pub(crate) fn again<T>(&mut self, holds: (u64, u64), step: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = self.again.replace(holds);
+        let stepped = panic::catch_unwind(AssertUnwindSafe(|| step(&mut *self)));
+        self.again = outer;
         stepped.unwrap_or_else(|payload| panic::resume_unwind(payload))
     }
 
@@ -1585,7 +1598,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         let mut held = self.beside.take().unwrap_or_default();
         let last = held.issued.len();
         held.issued.push((key, write));
-        let ask = self.ask();
+        let ask = self.first_ask();
         let (outcomes, pace) = match ask {
             Some(ask) => self.store.write_asked(&held.issued, ask),
             None => (self.store.write_all(&held.issued), Pace::Slow),
@@ -1597,7 +1610,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.answer(group, Some(&mut outcomes), &mut held.results);
         let outcome = outcomes.next().unwrap_or(Outcome::Unknown);
         let judged = match ask {
-            Some(ask) => self.judge_asked(&key, &write, (outcome, pace), ask),
+            Some(ask) => self.judge_first(&key, &write, (outcome, pace), ask),
             None => self.judge_one(&key, &write, outcome),
         };
         self.beside = Some(held);
@@ -1772,13 +1785,13 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 client.settle_beside(adopted)
             });
         }
-        let (write, submitted) = match self.ask() {
+        let (write, submitted) = match self.first_ask() {
             Some(ask) => {
                 let alone = [(read.key, write)];
                 let (outcomes, pace) = self.store.write_asked(&alone, ask);
                 let outcome = whole(outcomes, 1).pop().unwrap_or(Outcome::Unknown);
                 let [(key, write)] = alone;
-                let judged = self.judge_asked(&key, &write, (outcome, pace), ask);
+                let judged = self.judge_first(&key, &write, (outcome, pace), ask);
                 (write, judged)
             }
             None => {
@@ -2228,6 +2241,24 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         })
     }
 
+    fn first_ask(&self) -> Option<Ask> {
+        self.ask().or(self.again.map(|_| Ask::Full))
+    }
+
+    fn judge_first(
+        &mut self,
+        key: &Key,
+        write: &Write,
+        (outcome, pace): (Outcome, Pace),
+        ask: Ask,
+    ) -> Result<Version, StoreError> {
+        match (outcome, self.again) {
+            (Outcome::Throttled, Some(holds)) => self.asked_again(key, write, holds),
+            _ if self.asking => self.judge_asked(key, write, (outcome, pace), ask),
+            _ => self.judge_one(key, write, outcome),
+        }
+    }
+
     /// After a silent short ask, an admitted client sends the second ask (ASK-GIVES-WAY).
     fn judge_asked(
         &mut self,
@@ -2253,6 +2284,36 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         match self.judge_one(key, write, outcome) {
             Err(StoreError::Refused(_)) => Err(StoreError::Unknown),
             judged => judged,
+        }
+    }
+
+    fn asked_again(
+        &mut self,
+        key: &Key,
+        write: &Write,
+        (first, longest): (u64, u64),
+    ) -> Result<Version, StoreError> {
+        let mut hold = first.max(1);
+        loop {
+            self.tally.add(key, Tallied::Unknown);
+            self.admit().map_err(|_| StoreError::Unknown)?;
+            if self.store.pause(hold).is_none() {
+                return Err(StoreError::Unknown);
+            }
+            let again = [(*key, write.clone())];
+            let (outcomes, _) = self.store.write_asked(&again, Ask::Rest);
+            let outcome = whole(outcomes, 1).pop().unwrap_or(Outcome::Unknown);
+            if outcome != Outcome::Throttled {
+                return match self.judge_one(key, write, outcome) {
+                    Err(StoreError::Refused(_)) => Err(StoreError::Unknown),
+                    judged => judged,
+                };
+            }
+            if hold >= longest {
+                self.tally.add(key, Tallied::Unknown);
+                return Err(StoreError::Unknown);
+            }
+            hold = hold.saturating_mul(2).min(longest);
         }
     }
 
@@ -2398,6 +2459,8 @@ fn whole<T>(mut results: Vec<T>, asked: usize) -> Vec<T> {
     }
     results
 }
+#[cfg(test)]
+mod again_tests;
 #[cfg(test)]
 mod ask_tests;
 #[cfg(test)]

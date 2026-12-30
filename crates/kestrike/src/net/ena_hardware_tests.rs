@@ -97,7 +97,7 @@ use std::net::Ipv4Addr;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -124,9 +124,9 @@ use crate::native::mock::{self, Forged, MockPort, iova};
 use crate::native::registration_tests::Recorder;
 use crate::native::{
     ArenaRegistration, BUS_MASTER, Burst, CAUSE_TURNS, CallerStage, Cause, Dataplane,
-    DataplaneConfig, DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Handoff, Link,
-    MarkKeeper, Native, OpsReport, Port, PortError, RecoveryStage, RecoveryWatch, Release,
-    ReleaseStage, Returned, Role, Stages, StartError, StartupReport, Station, StopFailure,
+    DataplaneConfig, DataplaneError, DeviceStopped, DmaObserved, DmaPolicy, EnaPort, Ended,
+    Handoff, Link, MarkKeeper, Native, OpsReport, Port, PortError, RecoveryStage, RecoveryWatch,
+    Release, ReleaseStage, Returned, Role, Stages, StartError, StartupReport, Station, StopFailure,
     Supervisor, Unregistered, Watchdog, Wire, bring_up, ignore_write_signals, in_reach, run,
     watched,
 };
@@ -135,12 +135,12 @@ use crate::storage::owner_fixture::{
     Device, SimControl, TestPlatform, arena_on, heap_storage_on, publish,
 };
 use crate::storage::{
-    BufferArena, BufferConfig, CacheVersion, Crc32c, EngineBudget, HugepageSize, NodeMask,
+    BufferArena, BufferConfig, CacheVersion, CpuSet, Crc32c, EngineBudget, HugepageSize, NodeMask,
     Platform, PoolKind, PoolSpec,
 };
 
-pub(super) const OWNER_PORT: u16 = 7000;
-pub(super) const CLIENT_PORT: u16 = 9000;
+pub(crate) const OWNER_PORT: u16 = 7000;
+pub(crate) const CLIENT_PORT: u16 = 9000;
 const RECEIVE: u32 = 1024;
 const RESERVE: u32 = 600;
 pub(super) const BATCH: usize = 8;
@@ -232,7 +232,7 @@ fn object(n: usize) -> Vec<u8> {
 /// so no other user can replace the record's entry or the lock's. The file
 /// itself is read through [`locked`], which admits it by its owner and its
 /// mode. Neither check proves anything of the record's contents.
-pub(super) fn mappings() -> (Mappings, &'static mut OwnerLock) {
+pub(crate) fn mappings() -> (Mappings, &'static mut OwnerLock) {
     let path =
         std::env::var("KESTRIKE_MAPPINGS").expect("set KESTRIKE_MAPPINGS; see the module docs");
     let path = Path::new(&path);
@@ -503,7 +503,7 @@ pub(super) fn now_us(start: Instant) -> u64 {
 /// What every role starts its dataplane with: the pools on 2 MiB pages of
 /// node 0, this host's base `port` and its `peers`, on a host the no-IOMMU
 /// allowlist admits.
-fn config(port: u16, peers: &[(Ipv4Addr, u16)]) -> DataplaneConfig<'_> {
+pub(crate) fn config(port: u16, peers: &[(Ipv4Addr, u16)]) -> DataplaneConfig<'_> {
     DataplaneConfig {
         arena: BufferConfig {
             hugepage: HugepageSize::TwoMiB,
@@ -618,10 +618,6 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
 
     fn stop(&mut self) -> Result<Option<DeviceStopped>, C::Error> {
         self.0.stop()
-    }
-
-    fn holds(&self, bdf: &str) -> bool {
-        self.0.holds(bdf)
     }
 
     fn detach(&mut self, undone: &Unregistered<'_>) -> Result<(), C::Error> {
@@ -1270,12 +1266,14 @@ fn started<C: CallerStage<TestPlatform>>(
     let lock = match mark {
         MarkKeeper::Start(lock) | MarkKeeper::Caller(lock) => lock,
     };
-    let held = (config.dma.allow_no_iommu).then(|| {
+    let observed = DmaObserved::of_host();
+    let held = observed.listed(config.dma).then(|| {
         let start = lock.held_start(config.hugepage_dir);
         Arc::new(start.expect("the state directory reads"))
     });
     let ended = bring_up(
         config,
+        observed,
         inventory,
         mark,
         held.clone(),
@@ -2117,15 +2115,40 @@ fn the_owner_serves() {
     });
 }
 
+/// Has the reads of `burst`'s egress count made by a thread of the case's process, as an owner's process has, on every CPU but the calling thread's. The thread ends once the burst drops.
+pub(super) fn count_apart<P: Port>(burst: &mut Burst<'_, P>) {
+    let (marks, marked) = mpsc::sync_channel(1);
+    let wake = move || !matches!(marks.try_send(()), Err(mpsc::TrySendError::Full(())));
+    let reader = burst.read_apart(wake).expect("the port reads a count");
+    // SAFETY: both calls read plain values of the host and of this thread.
+    let (cpus, here) = unsafe {
+        (
+            libc::sysconf(libc::_SC_NPROCESSORS_ONLN),
+            libc::sched_getcpu(),
+        )
+    };
+    let others: Vec<usize> = (0..cpus.max(0) as usize)
+        .filter(|cpu| i32::try_from(*cpu) != Ok(here))
+        .collect();
+    std::thread::spawn(move || {
+        let placed = CpuSet::from_cpus(&others).map(|cpus| cpus.apply_current());
+        eprintln!("egress count: read apart, placed {placed:?}");
+        while marked.recv().is_ok() {
+            reader.answer();
+        }
+    });
+}
+
 /// The body of [`the_owner_serves`] over the started `dataplane`: it serves
 /// for `seconds`, closes, drains and shuts down, and returns the port.
 fn serve_bodies<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>, seconds: u64) -> EnaPort<'e> {
     let Dataplane {
-        transport: burst,
+        transport: mut burst,
         view,
         arena,
         ..
     } = dataplane;
+    count_apart(&mut burst);
     let storage = heap_storage_on(3 << 20, 512 << 10);
     let mut device = Device::new(&storage, arena);
     for n in 0..BODIES.len() {

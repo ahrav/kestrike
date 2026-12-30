@@ -1175,10 +1175,16 @@ impl Store for LocalStore {
             }
         }
     }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
 }
 
-const SHARD: u32 = 1;
-const HOST: u64 = 1;
+pub(crate) const SHARD: u32 = 1;
+/// The fleet host number of the store's one holder: the host each client of the store hands its holder, and the
+/// owner an open holds the shard record to. A reader inside the crate takes it from here with no store opened.
+pub(crate) const HOST: u64 = 1;
 const NAMESPACE: Namespace = Namespace::new(*b"kestrike-soak-v1").expect("nonzero namespace");
 
 fn worded(error: &io::Error) -> String {
@@ -2065,6 +2071,10 @@ impl Store for Shared {
 
     fn instance(&self) -> Instance {
         self.with(|held| held.store.instance())
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        None
     }
 }
 

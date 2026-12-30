@@ -72,4 +72,4 @@ pub(crate) use index::RunNode;
 pub use locator::{ExtentLocator, LOCATOR_LEN_LIMIT, LOCATOR_START_LIMIT, LocatorError};
 pub(crate) use partition::HeldPhase;
 pub use partition::{LedgerOverflow, RawPartition};
-pub(crate) use parts::{PARTS, part_count};
+pub(crate) use parts::{GROUP_UNITS, PARTS, part_count};

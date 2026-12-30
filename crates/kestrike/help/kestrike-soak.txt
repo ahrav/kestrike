@@ -301,7 +301,9 @@ record of another format ends the run at exit status 2 with
 remedy line that names step 9 of RB-wave.
 
 SIGTERM asks a run to stop in order once the run has printed `owner serving
-until`; ahead of that line it can end the process where it stands. SIGINT
+until`; ahead of that line it can end the process where it stands. A run
+that lays the mark of the boot takes the signals from ahead of the mark on,
+and a request ahead of that line ends it ahead of its attach. SIGINT
 and SIGHUP ask the same from that line on, each where the run was not
 started with it ignored, as under `nohup`. The line names each of the two
 that the run took, as `owner serving until 60s or SIGTERM, SIGINT, SIGHUP`,
@@ -564,6 +566,7 @@ kind, the first failure stands.
 
 The soak run opens the receipt after it acquires the state directory's owner
 lock and before it accesses a device. The open refuses a block device, a
+file on a hugetlbfs mount, where a run's device memory is held, a
 FIFO with no reader, a regular file that another run holds as its receipt,
 a regular receipt beside which a partial receipt stands or whose name holds
 another entry than the opened one, a regular receipt of another user for a
@@ -612,12 +615,13 @@ requests mode `0666`. The umask clears permission bits unless the directory
 has a default ACL, in which case the receipt inherits that ACL with
 permissions limited by `0666`.
 
-The soak run maps four 2 MiB hugepages on NUMA node 0 for its DMA arena at
-every `KESTRIKE_N_REG` it admits: its two reservation buffers hold 4 KiB
+The soak run maps its DMA arena from 2 MiB hugepages on NUMA node 0, two on
+kind `nvme` and four on `ebs` and `hdd`, at every `KESTRIKE_N_REG` it
+admits: its two reservation buffers hold 4 KiB
 each up to 62 registrants and at most 256 KiB each, at 4,094. DPDK's own
 allocations draw from the same hugepage pool. In IOMMU mode the arena's
 registration requires a memlock limit of at least the arena's extent,
-8 MiB for four hugepages. The limit is the soft `RLIMIT_MEMLOCK` of the
+4 MiB for two hugepages and 8 MiB for four. The limit is the soft `RLIMIT_MEMLOCK` of the
 running thread. A thread that holds `CAP_IPC_LOCK` effective in the initial
 user namespace has no such limit; the capability in a child user namespace
 keeps the soft limit.
@@ -707,7 +711,8 @@ Exit status, each with what stands behind it:
      error. A refused word, a missing or invalid environment value, a
      refused environment name, a
      refused state directory, one on tmpfs or ramfs among them, a refused
-     owner lock, a mappings file of another owner or one that another user
+     owner lock, a mark of the running boot under
+     KESTRIKE_ALLOW_NO_IOMMU=1, a mappings file of another owner or one that another user
      can write, and a mapping whose kind is not ruled supported on its reach
      come ahead of the receipt's
      open: the run makes no receipt, and a receipt that stands keeps its
@@ -727,7 +732,9 @@ Exit status, each with what stands behind it:
      this stop the run recorded the failure` and that failure behind it,
      and no cause line and no act: start no run, release, bind or zeroing
      on the volume, and escalate with the line and the receipt. A stop that
-     is refused behind an error of the run prints the stop's error alone.
+     is refused behind an error of the run prints one line as well, the
+     stop's error with `ahead of this stop the run ended with:` and that
+     error behind it.
      In the device
      acceptance mode the status is a usage or composition error, or a stop
      or teardown error behind a printed record or refusal; the mode opens
@@ -765,8 +772,10 @@ behind that second Report. The pair of the state directory is the measure:
 a clean end also takes away the registration that an earlier run from the
 same state directory left, and it ends no registration under another host
 ID or another key. A run from a new state directory removes the old pair
-in no end, and the old pair then stays until the steps of RB-bind-volume
-remove it. Any other answer leaves the stop and the teardown as they are
+in no end, and the old pair then stays until a clean end of a run from its
+own state directory removes it; where that directory is gone, the steps of
+RB-bind-volume end in an escalation. Any other answer leaves the stop and
+the teardown as they are
 and ends the run with exit status 2 behind one line that names the host ID
 and the key and says what this run sent and read. The line starts
 `kestrike-soak: release: the run sent no unregister: ` where the
@@ -803,9 +812,13 @@ volume's stop stays unproven or the quiesced volume keeps its driver, the
 run prints, ahead of the park's notice, the failure it recorded with its
 cause, or that it recorded none, and then the park's own act. The driver's
 parks print the same ahead of their notice: a controller whose stop stays
-unproven or gives no proof, a refused attach that keeps its controller, and
-a teardown that outlasts its watchdog. A run that ended on an error names
-that error in the failure's place. The notice is two lines, `kestrike:
+unproven or gives no proof, a refused attach that keeps its controller, a
+run that panics between its attach and its proven stop, and a teardown that
+outlasts its watchdog. So do the release's two parks, where
+its command table stays unquiesced or still owns a command. At the
+release's parks and the driver's, a run that ended on an error names that
+error in the failure's place, and the line of the release is such an
+error. The notice is two lines, `kestrike:
 <reason>; custody stays held until the host is contained` and `kestrike:
 SIGKILL, another fatal signal or a unit's stop timeout ends this custody,
 and none of them proves the device contained`; the notice is attempted
@@ -814,18 +827,39 @@ the thread's timed wait, the thread keeps its custody and makes no later
 attempt until its park returns. A parked process ignores
 SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt, hangup and quit do
 not end it, and it takes SIGTERM without closing. While the process is
-parked, send it no signal and start no release, bind, zeroing or run on
-the host: the park holds the
-custody of commands the device still owns.
+parked, start no release, bind, zeroing or run on the host: the park holds
+the custody of commands the device still owns. Send it no signal either,
+but where the run keeps its device memory in files, as below: there its act
+is the end of the process by SIGKILL and then the act of a killed run. The
+device acceptance mode prints that act ahead of its notice, and none where
+its memory stands in no file.
 
 A run that SIGKILL or another fatal signal ends with commands open, at
 work or parked, leaves the volume's controller enabled, and nothing stops
-those commands until a later start's connect disables it. On a host
-without an IOMMU they go on over the memory that the run held, which the
-kernel gives to other processes: an open read overwrites that memory, and
-an open write puts its bytes on the volume. Run the soak on a host that
-serves nothing else, and restart the host behind such an end ahead of any
-other use of it.
+those commands until a later start's connect disables it. On a host without a
+guest IOMMU they go on over the memory that the run held: an open read
+overwrites that memory, and an open write puts its bytes on the volume.
+Under `KESTRIKE_ALLOW_NO_IOMMU=1` both modes take that memory from files
+under `/dev/hugepages/kestrike-held-<device>-<inode>`, named by the
+numbers of the state directory, and lay the mark of the boot, the entry
+`cell-unstopped` of the state directory, ahead of it. The kernel gives the
+pages of a standing file to no other process. A start whose native library
+left no file in that directory attaches nothing and ends with exit status 2
+and a line that opens `kestrike-soak: the native library made no file in`.
+An end that showed the
+controller stopped, or gave it no memory, removes the files and lifts the
+mark. A kill and a park leave both, and the mark then refuses the next run
+over the directory in that boot, ahead of its receipt, with exit status 2
+and a line that opens `kestrike-soak: cell-unstopped holds this boot's id`.
+Remove neither: a soak lifts no mark of an earlier start. Run the soak on a
+host that serves nothing else. Behind a kill, and behind a park once SIGKILL
+has ended the process, start once the owner whose
+configuration names the state directory: it proves each recorded device
+quiet and lifts the mark, and its line ends `the next start goes on`. That
+owner can then end `ended rerun: Rerun(Records)` over what the soak wrote,
+which is no fault; stop it ahead of the next soak. Where no owner's
+configuration names the directory, and where the proof is refused,
+restart the host ahead of any other use of it.
 
 Outside the answer to --version or -V, the program writes each
 `kestrike-soak:` line to standard error within a bound of 30 seconds, and

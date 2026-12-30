@@ -199,6 +199,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
+    /// `None` before the lane has adopted a completion that carries its monitors.
     pub fn store_pace(&self) -> Option<StorePace> {
         let monitors = self.lane.monitors()?;
         Some(StorePace {
@@ -283,7 +284,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// tenure when the owner's state names an exit ([`serve::ended`](super::super::serve::ended)), as the serving
     /// loop reads it after the duties. The period, phase and exit test reads the turn's time, the serving machine's
     /// state and the owner's loss, poison and closed-transport flags and its volume's metadata outcome, so a turn
-    /// between statuses returns from it. A turn that builds a
+    /// between statuses returns from it. The period is due on the turn's sample, and a status of the period can
+    /// come one turn late (TURN-SAMPLE in `duties.rs`). A turn that builds a
     /// status takes one serving-clock reading, which dates the status's ages and its entry. When the held cell
     /// refuses a status, a later turn builds the next one, and the status of the turn that ends the tenure waits for
     /// [`Duties::take_unpublished`].

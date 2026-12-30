@@ -18,7 +18,7 @@ use super::port_counts::{
 };
 use super::{
     Custody, Gate, KEY, PROMPT, Scripted, WORD_ONLY, dark_start, get, link_config, link_heard,
-    link_up, put, two_invalidates_meet_a_frame_set_aside,
+    link_up, put, stop_returned, two_invalidates_meet_a_frame_set_aside,
 };
 use crate::native::bringup::{ReleaseReport, ReleaseStage};
 use crate::native::mock::{self, Counted, MockPort};
@@ -299,7 +299,8 @@ fn a_poll_whose_receive_and_send_both_fail_counts_once_and_keeps_the_later_numbe
     assert_eq!(turn(false), both, "a poll the transport served");
     assert_eq!(failed(), (receives, sends), "no call failed in it");
     drop(shut);
-    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+    assert_eq!(report.outcome, Outcome::Stopped);
     assert_eq!(four(&handle.counters()), both, "behind the stop");
 }
 

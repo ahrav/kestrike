@@ -232,7 +232,7 @@ fn a_listed_volume_with_no_status_row_prints_insufficient_data_and_no_verdict_in
 
 /// One observation is below the loop's loss run, so a volume in state `error` never prints `Lost`.
 #[test]
-fn a_volume_in_state_error_prints_impaired_or_none_under_insufficient_data() {
+fn a_volume_in_state_error_prints_impaired_under_every_status() {
     let scratch = Scratch::new("verdict-error");
     let service = load(&scratch.config(|_| {})).unwrap();
     let listing = vec![
@@ -250,7 +250,7 @@ fn a_volume_in_state_error_prints_impaired_or_none_under_insufficient_data() {
         "volume=vol-0a state=Error status=Ok verdict=Impaired\n",
         "volume=vol-0b state=Error status=Warning verdict=Impaired\n",
         "volume=vol-0c state=Error status=Impaired verdict=Impaired\n",
-        "volume=vol-0d state=Error status=InsufficientData verdict=none\n",
+        "volume=vol-0d state=Error status=InsufficientData verdict=Impaired\n",
     ];
     assert_eq!(text, head("complete", Some(4)) + &lines.concat());
     assert_eq!(code, 0);
@@ -774,6 +774,10 @@ const DISPATCH: &str = r#"    let (config, load, serve): (_, Load, fn(&Service) 
             return ExitCode::from(install(&order));
         }
         Command::FormatSet => return ExitCode::from(print::word("kestrike-reconciler")),
+        Command::Sealed { config, field } => {
+            return ExitCode::from(viewers::sealed(&config, field.as_ref()));
+        }
+        Command::Report { config, file } => return ExitCode::from(viewers::report(&config, &file)),
         Command::Init { config } => (config, config::load, init),
         Command::Run { config } => (config, config::load, run),
         Command::Verdict { config } => (config, config::load_unguarded, verdict),

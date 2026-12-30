@@ -216,17 +216,21 @@ pub(super) fn climbed(
 
 type Read<'r> = &'r dyn Fn(&str) -> Result<String, String>;
 
-/// `spread` returns the count of distinct device queues, and of the odd ones among them, for the
-/// rung at `rung`. With `climb` set to the rung's climb, `spread` reads the first N entries of the
-/// climb's `processor_queues` for a rung of N queues, or the rung's `queue_ids` when the climb's
-/// `processor_queues` is null or absent and `queue_ids` is present and non-null. If `climb` is
-/// `None` or both fields are null or absent, `spread` reads the first N entries of the
+pub(in super::super) fn spread(queues: &BTreeSet<u64>) -> String {
+    let odd = queues.iter().filter(|queue| **queue % 2 == 1).count();
+    format!("{} device queues, {odd} of them odd", queues.len())
+}
+
+/// With `climb` set to the rung's climb, `rung_queues` reads the first N entries of the climb's
+/// `processor_queues` for a rung of N queues, or each of the rung's `queue_ids` less one when the
+/// climb's `processor_queues` is null or absent and `queue_ids` is present and non-null. If
+/// `climb` is `None` or both fields are null or absent, it reads the first N entries of the
 /// `processor_queues` of the drive whose serial the rung names.
-pub(in super::super) fn spread(
+pub(in super::super) fn rung_queues(
     record: &Doc,
     climb: Option<&str>,
     rung: &str,
-) -> Result<String, String> {
+) -> Result<BTreeSet<u64>, String> {
     let serial = record.text(&format!("{rung}.serial"))?;
     let own = |at: &usize| record.text(&format!("drives.{at}.serial")) == Ok(serial);
     let at = (0..record.count("drives")?).find(own);
@@ -242,22 +246,18 @@ pub(in super::super) fn spread(
         let queue = |own: u64| record.number(&format!("{map}.{own}.1"));
         queues.map(queue).collect()
     };
-    let queues = match (map, ids) {
-        (Some(map), _) => first(&map)?,
+    match (map, ids) {
+        (Some(map), _) => first(&map),
         (None, Some(ids)) => {
             let queue = |own: usize| {
                 let id = record.number(&format!("{ids}.{own}"))?;
                 let none = || format!("{} names the queue ID 0 at {ids}", record.name);
                 id.checked_sub(1).ok_or_else(none)
             };
-            (0..record.count(&ids)?)
-                .map(queue)
-                .collect::<Result<_, _>>()?
+            (0..record.count(&ids)?).map(queue).collect()
         }
-        (None, None) => first(&format!("drives.{at}.processor_queues"))?,
-    };
-    let odd = queues.iter().filter(|queue| **queue % 2 == 1).count();
-    Ok(format!("{} device queues, {odd} of them odd", queues.len()))
+        (None, None) => first(&format!("drives.{at}.processor_queues")),
+    }
 }
 
 fn place(
@@ -271,7 +271,7 @@ fn place(
         let queues = record.number(&format!("{path}.queues"))?;
         Ok(format!("depth {depth} on {queues} queues"))
     };
-    let queues = |rung: &str| spread(record, climb, rung);
+    let queues = |rung: &str| Ok(spread(&rung_queues(record, climb, rung)?));
     Ok([
         ("road", over(&road)?),
         ("rung", over(&shape)?),
@@ -285,10 +285,18 @@ pub(super) fn left_out(
 ) -> Result<Option<(&'static str, String)>, String> {
     let count = |value: &Value| matches!(value, Value::Integer(_));
     let part = |name: &str| stated(record, &format!("{settled}.{name}"), count);
-    Ok(match record.at(settled)? {
-        Value::Null => None,
-        _ => Some((BURST, burst(&part("burst_s")?, &part("burst_bytes")?))),
-    })
+    match record.at(settled)? {
+        Value::Null => Ok(None),
+        Value::Object(_) => {
+            let burst = burst(&part("burst_s")?, &part("burst_bytes")?);
+            Ok(Some((BURST, burst)))
+        }
+        _ => Err(format!("{} holds another form of {settled}", record.name)),
+    }
+}
+
+pub(super) fn as_asked(offered: f64, asked: f64) -> bool {
+    (offered - asked).abs() <= OFFERED_WITHIN * asked
 }
 
 pub(super) fn burst(seconds: &str, bytes: &str) -> String {
@@ -316,7 +324,7 @@ pub(super) fn raw(of: String, side: &Side, series: &Series) -> Result<Settings, 
         _ => {
             let rate = |name: &str| record.number(&format!("{path}.pacing.{name}"));
             let (asked, offered) = (rate("asked_per_s")?, rate("offered_per_s")?);
-            let within = asked.abs_diff(offered) as f64 <= OFFERED_WITHIN * asked as f64;
+            let within = as_asked(offered as f64, asked as f64);
             Ok(format!(
                 "{} requests a second",
                 if within { asked } else { offered }
@@ -459,7 +467,10 @@ pub(super) fn build(of: String, record: &Doc, kind: &str) -> Result<Settings, St
     };
     let fills = |value: &Value| count(value) || *value == Value::Text(UNSTATED.to_owned());
     let shape = |value: &Value| match value {
-        Value::Object(held) => held.iter().all(|(_, value)| count(value)),
+        Value::Object(held) => held.iter().all(|(name, value)| match name.as_str() {
+            "best_fit" | "hold_full" => matches!(value, Value::Bool(_)),
+            _ => count(value),
+        }),
         _ => false,
     };
     let own = |path: &str| {
