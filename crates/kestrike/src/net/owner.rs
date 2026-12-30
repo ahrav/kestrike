@@ -5699,7 +5699,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
-    /// Starts the read of `version`, the version request `id` of `peer` joined at its fill's end and then waited for a seat on with no right held: a lookup of `key` that joins no fill, whose read begins only where the object it finds is `version`. Where another object replaced it the read is declined and the request ends `RequestPressure`, the status of a declined read, so its reader asks again; where the key holds no object it ends with the lookup's status, `Missing`. The request therefore reads the version it joined or ends, and reads no other version's bytes. A read that again finds no seat goes back to its list with its version.
+    /// Starts the read of `version`, the version request `id` of `peer` joined at its fill's end and then waited for a seat on with no right held: a lookup of `key` that joins no fill, whose read begins only where the object it finds is `version`. Where another object replaced it the read is declined and the request ends `RequestPressure`, the status of a declined read, so its reader asks again; where the key holds no live object it ends with the lookup's status, `Missing` or `Expired`. The request therefore reads the version it joined or ends, and reads no other version's bytes. A read that again finds no seat goes back to its list with its version.
     fn read_version(
         &mut self,
         (id, peer): (RequestId, PeerId),
