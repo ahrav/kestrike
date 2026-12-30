@@ -817,6 +817,21 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.upload.first(&self.requests, id)
     }
 
+    #[inline]
+    pub(crate) fn rest_put(&mut self, id: RequestId, tag: u32) -> bool {
+        self.upload.rest(&self.requests, id, tag)
+    }
+
+    #[inline]
+    pub(crate) fn drain_rested(&mut self, each: impl FnMut(u32)) {
+        self.upload.drain_rested(each);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn put_idle(&self, id: RequestId, supplied: u32) -> bool {
+        self.upload.idle(&self.requests, id, supplied)
+    }
+
     /// Upload `id`'s fill serial, cumulative receipt base and grant.
     #[cfg(test)]
     pub(super) fn put_receipt(&self, id: RequestId) -> Option<(u64, u32, u32)> {
@@ -902,6 +917,17 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     /// The transport's first take of a GET frame for `id` records the poll's `now_us`.
     pub(crate) fn first_taken_us(&self, id: RequestId) -> Option<u64> {
         self.fetch.first_taken_us(&self.requests, id)
+    }
+
+    /// `drain_touched` calls `each` once per distinct touched slot, in ascending slot order.
+    #[inline]
+    pub(crate) fn drain_touched(&mut self, each: impl FnMut(u16)) {
+        self.fetch.drain_touched(each);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn holds_next(&self, id: RequestId) -> bool {
+        self.fetch.holds_next(&self.requests, id)
     }
 
     /// Ends request `id`. A GET ends at once, its outcome taking the time of the client's latest poll or admission, and sends its CANCEL. A PUT with a control frame in a chunk handed to a send call sends PUT CANCEL and settles on the owner's reply, or `Unknown` once retries run out; any other PUT ends `NotStarted`.
@@ -2094,11 +2120,9 @@ fn send_staged<'a, D: Datagrams<'a>>(
         }
     };
     let piece = |at: usize| {
-        at.checked_sub(fetched)
-            .and_then(|at| staged[at].2)
-            .and_then(|slot| slots.get(usize::from(slot)))
-            .and_then(SourceSlot::piece)
-            .map(|piece| (&header_tags[at], piece))
+        let slot = at.checked_sub(fetched).and_then(|at| staged[at].2)?;
+        let slot = slots.get(usize::from(slot))?;
+        Some((&header_tags[at], slot.piece()?, slot.resends()))
     };
     let (mut done, mut reached) = (0, 0);
     while done < frames.len() {
@@ -2113,18 +2137,23 @@ fn send_staged<'a, D: Datagrams<'a>>(
                 payload: [Payload::EMPTY, Payload::EMPTY],
             };
             let mut datagrams = [EMPTY; SEND_CHUNK];
+            let mut resends = [0; SEND_CHUNK];
             let (mut count, mut at) = (0, done);
             while count < SEND_CHUNK && at < frames.len() {
                 let end = cut(at);
                 let datagram = &mut datagrams[count];
                 datagram.header = frames[at..end].as_flattened();
-                if let Some((header_tag, piece)) = piece(at) {
+                if let Some((header_tag, piece, resend)) = piece(at) {
                     datagram.payload = [Payload::Inline(header_tag), Payload::Retained(piece)];
+                    resends[count] = resend;
                 }
                 (count, at) = (count + 1, end);
             }
             reached = at;
-            (transport.send(&datagrams[..count]), count)
+            (
+                transport.send_counted(&datagrams[..count], &resends[..count]),
+                count,
+            )
         };
         match sent {
             Ok(0) => {
@@ -2158,17 +2187,18 @@ fn send_staged<'a, D: Datagrams<'a>>(
 fn send_one<'a, D: Datagrams<'a>>(
     transport: &mut D,
     frames: &[[u8; HEADER_LEN]],
-    piece: Option<(&[u8; TAG_LEN], SourceRange<'_, 'a>)>,
+    piece: Option<(&[u8; TAG_LEN], SourceRange<'_, 'a>, u8)>,
 ) -> Result<usize, DatagramError> {
+    let resend = piece.as_ref().map_or(0, |(_, _, resend)| *resend);
     let datagram = Outgoing {
         peer: OWNER,
         header: frames.as_flattened(),
         payload: match piece {
-            Some((header_tag, piece)) => [Payload::Inline(header_tag), Payload::Retained(piece)],
+            Some((header_tag, piece, _)) => [Payload::Inline(header_tag), Payload::Retained(piece)],
             None => [Payload::EMPTY, Payload::EMPTY],
         },
     };
-    transport.send(std::slice::from_ref(&datagram))
+    transport.send_counted(std::slice::from_ref(&datagram), &[resend])
 }
 
 fn received_invalidated(invalidated: &mut VecDeque<Invalidated>, header: &Header) -> Taken {

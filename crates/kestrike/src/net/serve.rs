@@ -680,7 +680,7 @@ enum Source {
         rounds: u8,
         /// The crc32c of the fragment's payload, from the retained chunks.
         body_crc: u32,
-        /// The fragment's body digest from its chunk's delivery, when the fragment lies within one chunk whose digests were cached.
+        /// The fragment's body digest, when the row of the chunk that holds the fragment's last byte cached it.
         digest: Option<[u8; DATA_DIGEST_LEN]>,
     },
 }
@@ -702,7 +702,7 @@ pub struct ServeCore {
     replies: Box<[Option<Reply>]>,
     /// Each peer's oldest queued reply and queued count.
     reply_heads: Box<[(u32, u32)]>,
-    /// `queued` counts entries across all peer rings, including emptied entries that still occupy a slot.
+    /// Ring entries queued over every peer, emptied ones included until their ring passes them; a reply round runs only while this is positive.
     queued: u32,
     /// Ring entries that hold a published fill's first PUT RESULT, from its queueing until a send takes it or the ring drops it.
     put_results: u32,
@@ -764,7 +764,7 @@ pub struct ServeCore {
     window_crcs: Box<[u32]>,
     /// Entries of one row: the most windows one chunk spans.
     windows: usize,
-    /// The body digests of the fragments each retained chunk holds whole within its row's span, in the chunk's row of `fragments` entries: entry `i` is fragment `first + i`, where `first` is the fragment holding the chunk's first payload byte.
+    /// Each retained chunk has a row of `fragments` entries for body digests. Slot `i` corresponds to fragment `first + i`, where `first` contains the chunk's first payload byte. The row caches digests for fragments that end in the chunk.
     digests: Box<[[u8; DATA_DIGEST_LEN]]>,
     /// One word per row: bit `i` is set while entry `i` of the row holds the digest of the retained chunk's fragment.
     digest_valid: Box<[u64]>,
@@ -981,6 +981,11 @@ impl ServeCore {
         self.shaper.control(now_us, exceeded);
     }
 
+    /// Starts the count's comparison anew behind a restart of the transport's device ([`Shaper::forget_exceeded`]).
+    pub(super) fn forget_exceeded(&mut self) {
+        self.shaper.forget_exceeded();
+    }
+
     pub(super) fn take_ends(&mut self) -> bool {
         std::mem::take(&mut self.ended_since_scan)
     }
@@ -1079,22 +1084,6 @@ impl ServeCore {
         let width = self.config.replies;
         let (head, len) = &mut self.reply_heads[usize::from(peer)];
         *head = if *head + 1 == width { 0 } else { *head + 1 };
-        *len -= 1;
-        self.queued -= 1;
-        self.reply_busy[usize::from(peer) / 64] &= !(u64::from(*len == 0) << (peer % 64));
-    }
-
-    #[inline]
-    fn trim_reply(&mut self, peer: u16, at: usize) {
-        let width = self.config.replies;
-        let (head, len) = &mut self.reply_heads[usize::from(peer)];
-        let mut newest = *head + *len - 1;
-        if newest >= width {
-            newest -= width;
-        }
-        if at != usize::from(peer) * width as usize + newest as usize {
-            return;
-        }
         *len -= 1;
         self.queued -= 1;
         self.reply_busy[usize::from(peer) / 64] &= !(u64::from(*len == 0) << (peer % 64));
@@ -1602,7 +1591,6 @@ impl ServeCore {
         let authority = |terminal: &Terminal| matches!(terminal, Terminal::Put(put) if put.kind == Kind::PutAuthority);
         if let Some(at) = self.queued_at(peer, epoch, request, key, authority) {
             self.replies[at] = None;
-            self.trim_reply(peer.0, at);
         }
     }
 
@@ -2905,7 +2893,7 @@ impl ServeCore {
         }
     }
 
-    /// Returns the body digest of fragment `index` when `pieces` place the entire fragment in one retained chunk and the chunk's row caches the digest.
+    /// Returns the body digest of fragment `index` when the row of the last chunk in `pieces` caches it.
     #[inline(always)]
     fn cached_digest<C>(
         &self,
@@ -2915,7 +2903,7 @@ impl ServeCore {
         if self.fragments == 0 {
             return None;
         }
-        let [Some((held, _)), None] = pieces else {
+        let ([Some((held, _)), None] | [Some(_), Some((held, _))]) = pieces else {
             return None;
         };
         let first = (held.range.start / u64::from(FRAGMENT_LEN)) as u32;

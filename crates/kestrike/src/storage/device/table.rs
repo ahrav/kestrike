@@ -127,6 +127,16 @@ impl<'a> ReadDone<'a> {
         fits
     }
 
+    pub(crate) fn join(&mut self, tail: &[u8]) -> bool {
+        let start = self.len as usize;
+        let behind = (self.buffer.bytes_mut()).get_mut(start..start + tail.len());
+        behind.is_some_and(|behind| {
+            behind.copy_from_slice(tail);
+            self.len += tail.len() as u32;
+            true
+        })
+    }
+
     /// The buffer, no longer presented as a read result.
     pub fn into_buffer(self) -> Buffer<'a> {
         self.buffer
@@ -1819,6 +1829,18 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     pub fn service_disk(&mut self) {
         if custody::reaches_driver(self.admission) {
             self.disk.service();
+        }
+    }
+
+    /// A stopped table returns `false` regardless of [`Disk::service_waits`].
+    pub(crate) fn service_waits(&self) -> bool {
+        custody::reaches_driver(self.admission) && self.disk.service_waits()
+    }
+
+    pub(crate) fn statistics_handle(&self) -> Option<super::StatisticsHandle> {
+        match custody::reaches_driver(self.admission) {
+            true => self.disk.statistics_handle(),
+            false => None,
         }
     }
 
