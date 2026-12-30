@@ -10,6 +10,7 @@
 //!   [`PartEnd::Unsent`] says that the device took only a prefix of the parts. The driver withheld the rest, so
 //!   the status covers the prefix alone and the caller ends the write there.
 
+use super::super::IO_UNIT;
 use super::status::DeviceStatus;
 
 /// What the end of one part means for its command.
@@ -44,6 +45,68 @@ pub(crate) struct Parts {
 /// The parts a write of `len` bytes takes where one part carries at most `transfer` bytes; `transfer` is positive.
 pub(crate) fn count(len: u32, transfer: u32) -> u32 {
     len.div_ceil(transfer)
+}
+
+/// The bytes of each part but the last, where `len` bytes leave in [`count`] parts of at most `most` bytes each:
+/// the equal share, rounded up to whole [`IO_UNIT`]s. `most` is a positive number of whole units.
+///
+/// EVEN-PARTS: no part of a command above `most` holds less than half of `most`. An `st1` volume joins adjoining
+/// writes of 32 KiB and more, and counts a shorter one as an operation of its own, of the 500 it gives a second.
+/// Parts of a fixed length would leave such an end behind most commands.
+pub(crate) fn share(len: u32, most: u32) -> u32 {
+    len.div_ceil(count(len, most))
+        .next_multiple_of(IO_UNIT as u32)
+}
+
+pub(crate) fn of_table(commands: u32, each: u32, long: u32) -> Option<u32> {
+    let rest = commands.checked_sub(1)?;
+    rest.checked_mul(each)?.checked_add(long.max(each))
+}
+
+/// The length of the parts of a write, by the rate at which the driver sends bytes of such writes.
+///
+/// WIDE-NEAR-FULL-RATE: an `st1` volume lends a store of operations above its steady rate, and the parts of a write
+/// draw on it. A window of [`Pace::WINDOW_NS`] in which the driver sent `limit` bytes a second or more makes the
+/// parts of the writes behind it hold up to twice the kind's length, and a window below it ends that. With no
+/// `limit` the parts keep the kind's length.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Pace {
+    limit: Option<u64>,
+    since: u64,
+    bytes: u64,
+    wide: bool,
+}
+
+impl Pace {
+    pub(crate) const WINDOW_NS: u64 = 250_000_000;
+
+    pub(crate) const fn at(limit: Option<u64>) -> Self {
+        Self {
+            limit,
+            since: 0,
+            bytes: 0,
+            wide: false,
+        }
+    }
+
+    /// The most bytes of one part of a write that leaves at `now_ns`, where the kind's parts hold `part` bytes.
+    pub(crate) fn most(&mut self, now_ns: u64, part: u32) -> u32 {
+        let Some(limit) = self.limit else {
+            return part;
+        };
+        let elapsed = now_ns.saturating_sub(self.since);
+        if elapsed >= Self::WINDOW_NS {
+            let sent = u128::from(self.bytes) * 1_000_000_000;
+            self.wide = sent >= u128::from(limit) * u128::from(elapsed);
+            (self.since, self.bytes) = (now_ns, 0);
+        }
+        part << u32::from(self.wide)
+    }
+
+    /// Counts a write of `len` bytes that the device took.
+    pub(crate) fn sent(&mut self, len: u32) {
+        self.bytes += u64::from(len);
+    }
 }
 
 impl Parts {

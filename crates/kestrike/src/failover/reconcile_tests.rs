@@ -3848,9 +3848,9 @@ fn the_standby_persists_before_enrollment_and_returns_the_enrolled_pair() {
     let before = commits(&store, Key::Volume(active));
     assert_eq!(
         enroll_standby(&gate, sid(), &standby, &wide(), &mut host_client, |_| {
-            Err(AdmissionError::DurableWrite)
+            Err(AdmissionError::UNWRITTEN)
         }),
-        Err(StandbyRefusal::Persist(AdmissionError::DurableWrite))
+        Err(StandbyRefusal::Persist(AdmissionError::UNWRITTEN))
     );
     assert_eq!(
         enroll_standby(&gate, sid(), &standby, &wide(), &mut host_client, |_| {

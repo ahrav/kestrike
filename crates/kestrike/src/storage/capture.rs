@@ -482,15 +482,14 @@ fn history(verdict: Result<(), SuffixRefusal>) -> Result<(), FillReserveError> {
 
 /// The journal's room for the records of `puts` PUTs as `log` stands
 /// ([`SuffixLog::admits_puts`](super::recovery::suffix::SuffixLog::admits_puts)): short as `Unopened` under a
-/// required log that never opened, which holds no layout, and as `Room` otherwise.
+/// required log that never opened, which holds no layout, and as `Room` otherwise
+/// ([`SuffixLog::shortage`](super::recovery::suffix::SuffixLog::shortage)).
 /// [`Storage::suffix_admits`] and [`Storage::admits_prepare`] give this one answer.
 fn room(log: &mut super::recovery::suffix::SuffixLog, puts: u32) -> Result<(), SuffixShort> {
     if log.admits_puts(u64::from(puts)) {
         Ok(())
-    } else if log.required() && log.layout().is_none() {
-        Err(SuffixShort::Unopened)
     } else {
-        Err(SuffixShort::Room)
+        Err(log.shortage())
     }
 }
 
@@ -1107,6 +1106,11 @@ impl<P: Platform> Storage<P> {
 
     pub(crate) fn asks_certified(&self) -> bool {
         self.is_live() && self.returns.asks.load(Ordering::Relaxed)
+    }
+
+    /// Returns `true` when the request reported by [`asks_certified`](Self::asks_certified) serves a claim.
+    pub(crate) fn presses_certified(&self) -> bool {
+        self.is_live() && self.returns.presses.load(Ordering::Relaxed)
     }
 
     /// Whether a retired slot awaits its return, so a claim refused for room may find that room behind the next

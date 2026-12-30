@@ -144,7 +144,7 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
                         match fill_bytes_until(owner, storage, &mut filling, fill, deadline) {
                             None => {}
                             Some(Ok(())) => filled = n,
-                            Some(Err(FillPublishError::History)) => {
+                            Some(Err(FillPublishError::History(_))) => {
                                 capture.policy.changed_bytes(u64::MAX);
                                 asked += 1;
                             }

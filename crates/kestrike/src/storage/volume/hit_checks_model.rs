@@ -95,7 +95,7 @@ fn fold(places: &[Arc<Place>]) -> impl FnOnce(RawChunk, &mut HitResult) -> u32 +
         let (base, len) = (raw.base, raw.len);
         assert_eq!(len, 1, "a chunk of the model holds one byte");
         if let Some(noted) = raw.noted.filter(|_| raw.part + 1 == raw.parts) {
-            result[0] = made(&noted.note);
+            (result[0], result[4]) = (1, made(&noted.note));
         }
         let (place, at) = places
             .iter()
@@ -138,7 +138,7 @@ fn sums(row: &[loom::sync::atomic::AtomicU32]) -> Vec<u32> {
     row.iter().map(|sum| sum.load(Ordering::Relaxed)).collect()
 }
 
-/// Waits for the job, which comes back with the sums `expected` and with the note and the first result word of `noted`.
+/// Waits for the job, which comes back with the sums `expected` and with the note and the last result word of `noted`.
 fn until_back<R: Rules>(
     lent: &Lent<Buffer, R>,
     hits: &mut HitChecks,
@@ -161,7 +161,7 @@ fn until_back<R: Rules>(
                 );
                 if let Some((_, result)) = noted {
                     assert_eq!(
-                        back.result()[0],
+                        back.result()[4],
                         result,
                         "a result was read ahead of its write"
                     );
@@ -175,7 +175,7 @@ fn until_back<R: Rules>(
 
 fn two_jobs_through_one_place<R: Rules>() {
     model(|| {
-        let (mut hits, taker) = HitChecks::start(1, 1, 2, Crc32c::detect()).expect("a ring");
+        let (mut hits, taker) = HitChecks::one(1, 1, 2, Crc32c::detect()).expect("a ring");
         let (first, second) = (Buffer::new([1, 2]), Buffer::new([7, 8]));
         let places = vec![Arc::clone(&first.0), Arc::clone(&second.0)];
         let thread = thread::spawn(move || takes::<R>(taker, places, 4));
@@ -194,7 +194,7 @@ fn two_jobs_through_one_place<R: Rules>() {
 
 fn one_noted_job<R: Rules>(preemptions: usize) {
     bounded(preemptions, || {
-        let (mut hits, taker) = HitChecks::start(1, 1, 1, Crc32c::detect()).expect("a ring");
+        let (mut hits, taker) = HitChecks::one(1, 1, 1, Crc32c::detect()).expect("a ring");
         let buffer = Buffer::new([5, 0]);
         let places = vec![Arc::clone(&buffer.0)];
         let thread = thread::spawn(move || takes::<R>(taker, places, 1));
@@ -216,7 +216,7 @@ fn one_noted_job<R: Rules>(preemptions: usize) {
 
 fn an_early_end<R: Rules>(lingers: bool) {
     model(move || {
-        let (mut hits, taker) = HitChecks::start(1, 1, 2, Crc32c::detect()).expect("a ring");
+        let (mut hits, taker) = HitChecks::one(1, 1, 2, Crc32c::detect()).expect("a ring");
         let buffer = Buffer::new([1, 2]);
         let places = vec![Arc::clone(&buffer.0)];
         let chunks = if lingers { 4 } else { 2 };
@@ -247,7 +247,7 @@ fn an_early_end<R: Rules>(lingers: bool) {
 
 fn one_place_asked_for_two_jobs<R: Rules>() {
     model(|| {
-        let (mut hits, taker) = HitChecks::start(1, 1, 1, Crc32c::detect()).expect("a ring");
+        let (mut hits, taker) = HitChecks::one(1, 1, 1, Crc32c::detect()).expect("a ring");
         let (first, second) = (Buffer::new([1, 0]), Buffer::new([7, 0]));
         let places = vec![Arc::clone(&first.0), Arc::clone(&second.0)];
         let (first, second) = (Lent::<_, R>::new(first), Lent::<_, R>::new(second));
@@ -336,7 +336,7 @@ fn negative_control_a_place_given_a_second_job_with_the_first_out_mixes_their_su
 #[test]
 fn a_taker_that_ends_with_a_job_out_leaves_the_job_and_its_bytes_to_the_owner() {
     model(|| {
-        let (mut hits, mut taker) = HitChecks::start(1, 1, 2, Crc32c::detect()).expect("a ring");
+        let (mut hits, mut taker) = HitChecks::one(1, 1, 2, Crc32c::detect()).expect("a ring");
         let buffer = Buffer::new([1, 2]);
         let places = vec![Arc::clone(&buffer.0)];
         let thread = thread::spawn(move || {

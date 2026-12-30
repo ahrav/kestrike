@@ -1,12 +1,12 @@
 //! These tests cover owner admission of PUT DATA frames between header-tag and frame-tag verification.
 
-use super::datagram::HEADER_LEN;
-use super::frame::{Kind, Status};
+use super::datagram::{HEADER_LEN, PeerId};
+use super::frame::{AUTHENTICATED_LEN, BODY_CRC_AT, Direction, Kind, Status};
 use super::frame_tests::reseal;
 use super::geometry::FRAGMENT_LEN;
-use super::owner::{DropReason, HELD_PLACES};
-use super::owner_tests::{PRINCIPALS, key, payload};
-use super::put_tests::{Scene, error, ready_upload, request, scene};
+use super::owner::{DropReason, HELD_PLACES, HOLD_VERDICTS};
+use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
+use super::put_tests::{Scene, cancel, error, ready_upload, ready_upload_from, request, scene};
 use crate::storage::WorkBudget;
 
 const BODY_AT: usize = HEADER_LEN + 16;
@@ -296,4 +296,124 @@ fn a_rekey_between_the_claim_and_the_check_is_refused_while_the_upload_lives() {
         assert!(kinds.contains(&Kind::PutResult), "{kinds:?}");
         assert_eq!(scene.fetch(5), object);
     });
+}
+
+struct VerdictsHeld;
+
+fn hold_verdicts() -> VerdictsHeld {
+    HOLD_VERDICTS.set(true);
+    VerdictsHeld
+}
+
+impl Drop for VerdictsHeld {
+    fn drop(&mut self) {
+        HOLD_VERDICTS.set(false);
+    }
+}
+
+/// `restated` returns `datagram` with another body checksum in its header, under a header checksum, a frame tag and a header tag made over the changed header.
+fn restated(scene: &Scene<'_, '_>, datagram: &[u8]) -> Vec<u8> {
+    let mut bytes = datagram.to_vec();
+    bytes[BODY_CRC_AT] ^= 0x40;
+    reseal(&mut bytes);
+    let ring = &scene.rings[1];
+    let to_owner = (OWNER.endpoint, Direction::ClientToOwner);
+    let mut head: [u8; HEADER_LEN] = bytes[..HEADER_LEN].try_into().unwrap();
+    let body = &bytes[BODY_AT..];
+    let mut digest = [0; 16];
+    let input = ring
+        .mac_input(PeerId(0), &head, [body, &[]], to_owner, &mut digest)
+        .unwrap();
+    let tag = ring.tag(PeerId(0), &input).unwrap();
+    head[AUTHENTICATED_LEN..].copy_from_slice(&tag);
+    ring.datagram(PeerId(0), to_owner, &head, body)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sent {
+    Whole,
+    Changed,
+    Restated,
+}
+
+/// The owner's checker has eight places, the window's four for each of two uploads. Each ended upload here leaves four checks out: its four fragments are claimed with every verdict held, and a PUT CANCEL ends it. Behind two ended uploads no place is free, and the checker refuses the first fragment of the next upload, which the owner then checks in the hand-over. A whole frame is acknowledged while the eight verdicts are out, and the upload publishes its object. A frame with a changed body is counted `Unauthenticated` and refused alone: the genuine frame takes its place. A frame that states another body checksum under its own tags ends the upload `IntegrityError`. Behind one ended upload four places are free: the checker takes the frame, and no ACK comes ahead of its verdict. An owner that dropped a frame its checker refused would acknowledge none while a verdict is out.
+#[test]
+fn a_fragment_the_full_checker_refuses_is_checked_in_its_hand_over() {
+    let rows = [
+        (1, Sent::Whole),
+        (2, Sent::Whole),
+        (2, Sent::Changed),
+        (2, Sent::Restated),
+    ];
+    for (ended, sent) in rows {
+        scene(&PRINCIPALS, |mut scene| {
+            let case = format!("{ended} uploads ended, {sent:?}");
+            let held = hold_verdicts();
+            for generation in 1..=ended {
+                let object = payload(4 * FRAGMENT_LEN as usize, 70 + generation);
+                let at = request(1, generation);
+                let serial = ready_upload_from(&mut scene, 1, at, 5, &object);
+                for index in 0..4 {
+                    let (header, body) = scene.fragment_from(1, at, serial, 5, &object, index);
+                    scene.inject_edited(1, &header, &body, |_| {});
+                    scene.turns(2);
+                }
+                let ends = scene.frame(1, Kind::PutCancel, at, 5, cancel(serial));
+                scene.inject(1, &ends);
+                scene.turns(4);
+                let replies = scene.replies(1);
+                let answers: Vec<_> = replies.iter().map(|reply| reply.kind).collect();
+                assert_eq!(
+                    (answers, replies.iter().find_map(error)),
+                    (vec![Kind::PutError], Some(Status::Cancelled)),
+                    "{case}: premise: no verdict came, and the cancel ends the upload"
+                );
+            }
+            let object = payload(2 * FRAGMENT_LEN as usize, 75);
+            let at = request(1, ended + 1);
+            let serial = ready_upload_from(&mut scene, 1, at, 5, &object);
+            let (header, body) = scene.fragment_from(1, at, serial, 5, &object, 0);
+            let whole = scene.sealed(1, &header, &body, |_| {});
+            let frame = match sent {
+                Sent::Whole => whole.clone(),
+                Sent::Changed => {
+                    let mut changed = whole.clone();
+                    changed[BODY_AT + 77] ^= 1;
+                    changed
+                }
+                Sent::Restated => restated(&scene, &whole),
+            };
+            let unauthenticated = dropped(&scene, DropReason::Unauthenticated);
+            scene.nets[1].borrow_mut().inject(1, &frame);
+            scene.turns(4);
+            let replies = scene.replies(1);
+            let acks: Vec<_> = (replies.iter())
+                .filter(|reply| reply.kind == Kind::PutAck)
+                .map(|reply| reply.index)
+                .collect();
+            let errors: Vec<_> = replies.iter().filter_map(error).collect();
+            let refused = dropped(&scene, DropReason::Unauthenticated) - unauthenticated;
+            let expected = match (ended, sent) {
+                (1, _) => (vec![], vec![], 0, 1),
+                (_, Sent::Whole) => (vec![1], vec![], 0, 1),
+                (_, Sent::Changed) => (vec![], vec![], 1, 1),
+                (_, Sent::Restated) => (vec![], vec![Status::IntegrityError], 0, 0),
+            };
+            assert_eq!((acks, errors, refused, scene.live()), expected, "{case}");
+            drop(held);
+            if sent == Sent::Restated {
+                assert!(!scene.visible(5), "{case}: nothing is published");
+                return;
+            }
+            if sent == Sent::Changed {
+                scene.nets[1].borrow_mut().inject(1, &whole);
+            }
+            let (header, body) = scene.fragment_from(1, at, serial, 5, &object, 1);
+            scene.inject_edited(1, &header, &body, |_| {});
+            scene.turns(20);
+            let kinds: Vec<_> = scene.replies(1).iter().map(|reply| reply.kind).collect();
+            assert!(kinds.contains(&Kind::PutResult), "{case}: {kinds:?}");
+            assert_eq!(scene.fetch(5), object, "{case}");
+        });
+    }
 }

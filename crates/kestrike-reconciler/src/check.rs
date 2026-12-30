@@ -116,6 +116,17 @@ impl fmt::Display for Unread {
     }
 }
 
+/// Each variant explains why the retirement rule refuses `--lost` for a host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unlost {
+    /// `--lost` requires the candidate to set the host to `retired`.
+    Unretired,
+    /// The compared directory lists the host `draining`, which `--retire` alone retires.
+    Drained,
+    /// `--lost` requires comparison with an earlier directory.
+    Uncompared,
+}
+
 #[derive(Debug)]
 pub enum Refused {
     Config(ConfigError),
@@ -127,7 +138,7 @@ pub enum Refused {
         unnamed: Vec<Host>,
         unretired: Vec<Host>,
         undrained: Vec<Host>,
-        unlost: Vec<Host>,
+        unlost: Vec<(Host, Unlost)>,
     },
     Compared(PathBuf),
     Pair,
@@ -194,12 +205,21 @@ impl fmt::Display for Refused {
                          and no `--lost {host}` names that host"
                     )
                 });
-                let unlost = unlost.iter().map(|host| {
-                    format!(
-                        "`--lost {}` names a host that it does not set to `retired` over a compared directory that \
-                         does not list it `draining`",
-                        host.get()
-                    )
+                let unlost = unlost.iter().map(|(host, cause)| {
+                    let host = host.get();
+                    match cause {
+                        Unlost::Unretired => {
+                            format!("`--lost {host}` names a host that it does not set to `retired`")
+                        }
+                        Unlost::Drained => format!(
+                            "`--lost {host}` names a host that the compared directory lists `draining`, which \
+                             `--retire {host}` alone retires"
+                        ),
+                        Unlost::Uncompared => format!(
+                            "`--lost {host}` names a host where the candidate is compared with no earlier \
+                             directory, which lists no state for it"
+                        ),
+                    }
                 });
                 let parts: Vec<String> = unnamed
                     .chain(unretired)
@@ -231,9 +251,9 @@ impl fmt::Display for Refused {
                 let parts: Vec<String> = unkept.iter().map(ToString::to_string).collect();
                 write!(
                     f,
-                    "refused: under `--uncompared` a candidate keeps every host that directory file {} lists, with \
-                     its row and its keys, and changes only the host that the file's error names; {}; the error \
-                     reads: {fails}",
+                    "refused: under `--uncompared` a candidate keeps every host and every shard that directory file \
+                     {} lists, with its row and its keys, and the file's `zone_hold` and `host_roles_max`, and \
+                     changes only what the file's error names; {}; the error reads: {fails}",
                     compared.display(),
                     parts.join("; ")
                 )
@@ -537,10 +557,13 @@ pub(crate) fn judge(
         apart(&undrained, &words.lost),
         apart(&words.lost, &undrained),
     );
-    if ![&unnamed, &unretired, &undrained, &unlost]
-        .iter()
-        .all(|hosts| hosts.is_empty())
-    {
+    let cause = |host: &Host| match &held {
+        _ if !retired.contains(host) => Unlost::Unretired,
+        Some(_) => Unlost::Drained,
+        None => Unlost::Uncompared,
+    };
+    let unlost: Vec<(Host, Unlost)> = unlost.iter().map(|host| (*host, cause(host))).collect();
+    if !(unnamed.is_empty() && unretired.is_empty() && undrained.is_empty() && unlost.is_empty()) {
         return Err(Refused::Retire {
             unnamed,
             unretired,

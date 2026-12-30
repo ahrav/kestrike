@@ -2277,16 +2277,19 @@ fn a_publisher_s_sample_gives_each_acknowledgment_with_no_end_yet_the_journal_en
     });
     assert_eq!(appended.ok(), Some(true));
     // Two acts are acknowledged and neither has an end yet: each acknowledgment's own try found the mutex held.
+    // The open block holds a record, so the sample states the journal's end one block past the head: a sample that
+    // stated the head there would show a reader of the record an idle journal over an unwritten record.
     let mut ends = Vec::new();
     let (unwritten, pending) = sampled(&storage, &mut ends, 2).expect("the try succeeds");
     assert_eq!(
         (
             unwritten.persisted,
             unwritten.head,
+            unwritten.end,
             pending,
             ends.as_slice()
         ),
-        (0, 0, false, &[1, 1][..]),
+        (0, 0, Some(1), false, &[1, 1][..]),
         "each late acknowledgment takes the end of the publisher's own try, one block past the head"
     );
     assert_eq!(
@@ -2304,8 +2307,13 @@ fn a_publisher_s_sample_gives_each_acknowledgment_with_no_end_yet_the_journal_en
     let mut ends = vec![1];
     let (journal, _) = sampled(&storage, &mut ends, 3).expect("the try succeeds");
     assert_eq!(
-        (journal.persisted, journal.head, ends.as_slice()),
-        (1, 1, &[1, 1, 1][..])
+        (
+            journal.persisted,
+            journal.head,
+            journal.end,
+            ends.as_slice()
+        ),
+        (1, 1, Some(1), &[1, 1, 1][..])
     );
     assert_eq!(
         owed(&ends, journal.persisted),

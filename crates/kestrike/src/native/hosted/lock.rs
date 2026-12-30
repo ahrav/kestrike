@@ -130,6 +130,27 @@ pub struct Refused {
     pub attempted_us: u64,
 }
 
+/// The refusal as one line for a log: the cause by its name and what it says of the call. A refused call queued no request, so a service hands the refusal up or submits again.
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let said = match self.cause {
+            Refusal::Busy => "the completion table holds no free entry",
+            Refusal::Invalid => {
+                "the deadline is not after the call, the versions are out of order, a length is above its cap, the time to live is zero, or a put's lengths differ from the bytes written on its loan"
+            }
+            Refusal::Stopped => {
+                "admission is closed: the runtime's stop began, or its polling thread has ended"
+            }
+            Refusal::Contained => {
+                "the runtime is contained: admission is closed from its containment on, in the stop's place where a stop began ahead of it"
+            }
+        };
+        write!(f, "the call is refused as {:?}: {said}", self.cause)
+    }
+}
+
+impl std::error::Error for Refused {}
+
 /// What the polling thread publishes at the end of a turn, for the request it holds under `started`, the key the request's start carried.
 #[derive(Debug)]
 pub(crate) enum Report {
@@ -692,6 +713,11 @@ impl<T: Timer> Shared<T> {
         let table = self.timer.wait(table, &self.polling, until_us);
         self.polling_parked.store(false, Relaxed);
         drop(table);
+    }
+
+    /// Whether admission is closed, read in a section of its own. The polling thread asks it between two turns, where a recovery of its port falls due, and nowhere on a turn that owes none.
+    pub(crate) fn closed(&self) -> bool {
+        self.lock().closed()
     }
 
     /// Closes admission, as [`Table::close`] does, and wakes the polling thread where it is parked. AN EMPTY TURN TAKES NO LOCK: the storage clock's barrier stands directly behind the close's store of the word, with the table still locked, so the store is complete on every processor ahead of the section's release, as far as [`serialize_before_sample`]'s own text records for the target, and a turn whose second read missed it sampled its time ahead of that release.

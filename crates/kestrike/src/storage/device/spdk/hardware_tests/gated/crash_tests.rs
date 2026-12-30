@@ -29,9 +29,9 @@ use super::commands::counted;
 use super::commands_tests::{FIRST_BOOT, Raised, SPAN, based, rebooted, unhooked};
 use super::crash::{
     Handed, Interrupted, JUDGED, Lacking, MARKED, NO_IDENTITY, NODE_LATE, Noted, Reused, STOOD,
-    Shared, Signals, Stream, Timing, UNPROVEN_STOP, Word, checking, filled, filling, filling_with,
-    kill_run, kill_words, misses, owing, reported, reusing, ruled, settled, streamed, unreached,
-    watched,
+    Shared, Signals, StateDir, Stream, Timing, UNPROVEN_STOP, Word, checking, filled, filling,
+    filling_with, kill_run, kill_words, misses, owing, reported, reusing, ruled, settled, streamed,
+    unreached, watched,
 };
 use super::hold::Arming;
 use super::instant_tests::heard;
@@ -1793,6 +1793,88 @@ fn behind_a_kill<T: Send>(cycle: &Cycle, commands: impl FnOnce() -> T + Send) ->
         "{second:?}"
     );
     done
+}
+
+#[test]
+fn a_fill_a_reuse_and_a_check_act_in_the_directory_their_caller_hands_them_behind_another_at_the_state_path()
+ {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let given = Given::default();
+    let sent = cycle.acts.steps().count() as u64;
+    let handed = || {
+        let held = commands::state_held(dir, own_euid()).expect("the cycle's state directory");
+        (StateDir::Held(held), Swapped::of(dir))
+    };
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, filled, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        let (held, swapped) = handed();
+        let mut out = Vec::new();
+        let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+        let exit = filling(exercise, held, &given, commands::remote, timing, &mut out);
+        let planted = swapped.planted();
+        drop(swapped);
+        kill.store(true, Ordering::Release);
+        (exit, planted)
+    });
+    assert_eq!(
+        filled,
+        (0, Vec::new()),
+        "the fill sends its pattern from the handed directory and writes no entry at the state path"
+    );
+    assert_eq!(
+        cycle.ledger().lines.len() as u64,
+        sent,
+        "the row of each act stands in the handed directory's ledger"
+    );
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let commands = |_: &AtomicBool| {
+        let (held, swapped) = handed();
+        let reused = reusing(exercise, held, commands::remote, &mut clock_us);
+        let reused = (reused, swapped.planted());
+        drop(swapped);
+        let (held, swapped) = handed();
+        let seen = Seen {
+            boot: None,
+            host_time: false,
+        };
+        let (seams, mut out) = ((commands::answering, commands::remote), Vec::new());
+        let checked = checking(
+            exercise.clone(),
+            (held, None),
+            &seen,
+            seams,
+            &mut clock_us,
+            &mut out,
+        );
+        let checked = (checked, swapped.planted());
+        drop(swapped);
+        (reused, checked, String::from_utf8(out).unwrap())
+    };
+    let (second, (reused, checked, out), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (2, &given), commands);
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    assert_eq!(
+        (reused, checked),
+        ((0, Vec::new()), (0, Vec::new())),
+        "the reuse and the check exit 0 and write no entry at the state path: {out}"
+    );
+    let tally: Option<Reused> = recorded(dir, "reuse", 2, cycle.base()).unwrap();
+    assert!(tally.is_some(), "the reuse record of the handed directory");
+    let result = tagged(&out, "RESULT").expect("a RESULT line");
+    assert_eq!(result["ok"].as_bool(), Some(true), "{out}");
+    assert_eq!(
+        result_of(&cycle.report(2))["ok"].as_bool(),
+        Some(true),
+        "the check's report stands in the handed directory"
+    );
 }
 
 #[test]
