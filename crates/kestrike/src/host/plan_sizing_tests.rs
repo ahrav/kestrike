@@ -25,7 +25,7 @@ use crate::net::{FRAGMENT_LEN, GAP_WAIT_US};
 use crate::storage::checkpoint::Cut;
 use crate::storage::page_coverage::{ENTRY_LEN, FENCE_SPAN_US, fence_fits, page_len};
 use crate::storage::store::dynamo::text;
-use crate::storage::store::{ITEM_LIMIT, Key};
+use crate::storage::store::{AT_ONCE, ITEM_LIMIT, Key};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
     AttachShape, CapturePolicy, CpuSet, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, RATE_NEED_US,
@@ -3880,6 +3880,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     page.states(
         "three quarters of the room, on pages of 426 entries or more for each entry that a key takes.",
+    );
+    let brought = |call_ms: u64| grouped(AT_ONCE as u64 * 1000 / call_ms);
+    page.states(&format!(
+        "While a store call brings {AT_ONCE} keys or fewer, up to {} purges a second at a call of 10 ms and {} at \
+         one of 20 ms, the page count costs a purge nothing.",
+        brought(10),
+        brought(20)
+    ));
+    page.states(
+        "In runs of the owner's duties in virtual time over a store double, at 2,000 purges a second of evenly \
+         spread keys for 10 seconds, the longest wait at a store call of 10 ms was 41 ms on 16 pages, 80 ms on \
+         64, 179 ms on 430, 334 ms on 1,024 and 680 ms on 2,400. At a store call of 20 ms it was 81, 141, 565, \
+         1,282 and 2,831 ms.",
     );
     page.states(
         "At `D` new entries a second on one shard, one for each invalidation of a new key and one for each \
