@@ -2088,6 +2088,7 @@ fn an_ebs_journal_gathers_beside_full_volume_puts_and_seals_early_only_for_a_put
  {
     let _memory = super::holding_mib(490);
     let [each, gathered] = super::on_threads([1, 2_000_000], |flush_ns| {
+        let _pace = AskedTwice::held();
         puts_on_a_full_volume(flush_ns, 0, None).0
     });
     assert_eq!((each.failed, gathered.failed), (0, 0), "{gathered:?}");

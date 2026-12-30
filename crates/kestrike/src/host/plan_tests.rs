@@ -12985,7 +12985,12 @@ fn a_fill_of_five_units_behind_a_warm_load_takes_five_residents_on_each_of_ten_s
     let bodies = bodies.as_slice();
     let runs: Vec<_> = std::thread::scope(|scope| {
         let runs: Vec<_> = (1..=10_u64)
-            .map(|seed| scope.spawn(move || fills_behind_the_pool(bodies, seed)))
+            .map(|seed| {
+                scope.spawn(move || {
+                    let _pace = AskedTwice::held();
+                    fills_behind_the_pool(bodies, seed)
+                })
+            })
             .collect();
         (runs.into_iter())
             .map(|run| run.join().expect("the tenures of one set of keys end"))
