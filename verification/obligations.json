@@ -12680,12 +12680,13 @@
       "id": "fair-final-liveness-under-named-assumptions",
       "property": "P-N-151",
       "transition": "every behavior of the lifecycle model under the fairness its specification names",
-      "invariant": "under fair client, owner, Tick, Poll and delivery work, an advancing owner clock, an eventually supplying client and eventual device terminals, the upload reaches an outcome, an ended fill and read drain, and a decided upload closes; without deadlines or write faults the upload publishes and learns it; a stalled supplier, an expired result, a retained Unknown and an unproven stop each violate the property credit would otherwise claim",
+      "invariant": "under fair client, owner, Tick, Poll and delivery work, an advancing owner clock, an eventually supplying client and eventual device terminals, the upload reaches an outcome, an ended fill and read drain, and a decided upload closes; without deadlines or write faults the upload publishes and learns it, with a fragment sent ahead of READY as well; a stalled supplier, an expired result, a retained Unknown and an unproven stop each violate the property credit would otherwise claim",
       "job": "tlc",
       "module": "pr",
       "tests": [
         "live-drain",
-        "live-publish"
+        "live-publish",
+        "live-publish-early"
       ],
       "controls": [
         {
@@ -12705,7 +12706,7 @@
           "violation": "Drains"
         }
       ],
-      "reference": "The liveness cases in crates/kestrike-tools/src/tla_check/lifecycle.rs, checked with -lncheck final, no symmetry or constraints, and deadlock checking on with the named Finished and Held stutters; live-drain's Decides and Drains rest on the always-enabled owner deadline under Clock, and live-publish is the deadline-free check"
+      "reference": "The liveness cases in crates/kestrike-tools/src/tla_check/lifecycle.rs, checked with -lncheck final, no symmetry or constraints, and deadlock checking on with the named Finished and Held stutters; live-drain's Decides and Drains rest on the always-enabled owner deadline under Clock, and live-publish and live-publish-early are the deadline-free checks"
     },
     {
       "id": "fallback-decision-equals-its-reference-predicate-verified",
@@ -24813,7 +24814,7 @@
       "id": "reads-end-once-and-custody-drains-held",
       "property": "P-N-149",
       "transition": "read Done, PUT ending, source slot release and late device terminals in the lifecycle model",
-      "invariant": "a read gets at most one Done and no chunk after it, chunks hand off only after their verified terminal, a source slot frees only after retention and NIC access both end and an ended upload holds no slot it could send again, an ended fill holds no outstanding write, an unproven stop holds its commands, and a revoked serial's late terminal never ends its successor's write",
+      "invariant": "a read gets at most one Done and no chunk after it, chunks hand off only after their verified terminal, a source slot frees only after retention and NIC access both end and an ended upload holds no slot it could send again, an ended fill holds no outstanding write and no fragment that came ahead of its admission, an unproven stop holds its commands, and a revoked serial's late terminal never ends its successor's write",
       "job": "tlc",
       "module": "pr",
       "tests": [
@@ -24830,7 +24831,12 @@
         "NoLateOldWrite",
         "NoSuccessorPublication",
         "NoLossAfterSubmit",
-        "NoHeldStop"
+        "NoHeldStop",
+        "put-early",
+        "put-early-one-fragment",
+        "put-early-past-the-window",
+        "put-early-revocation",
+        "NoHeldTimeout"
       ],
       "controls": [
         {
@@ -24860,6 +24866,10 @@
         {
           "test": "untyped-read-version",
           "violation": "TypeOK"
+        },
+        {
+          "test": "held-behind-the-end",
+          "violation": "HeldGoesBack"
         }
       ],
       "reference": "tla/Lifecycle.tla at the bounds tla/Lifecycle.cfg and each case's settings state"
@@ -26376,8 +26386,8 @@
     {
       "id": "remote-put-publishes-only-complete-current-bytes",
       "property": "P-N-148",
-      "transition": "remote receipt, write completion, publication and RESULT in the lifecycle model",
-      "invariant": "publication by the PUT's serial needs every fragment credited once, every write range written, no conflicting duplicate, current authority and a volume that is not lost, and carries the bytes the client sent; a differing copy that reaches the owner after its credited copy fails the upload; a client Published needs that publication, a known failure means the serial never published, and a cancel alone fixes no outcome: a cancelled upload may still learn Published from the retained row, and close releases the upload, so a closed client's outcome is final",
+      "transition": "remote receipt, a fragment ahead of READY, the wait for a place, write completion, publication and RESULT in the lifecycle model",
+      "invariant": "publication by the PUT's serial needs every fragment credited once, every write range written, no conflicting duplicate, current authority and a volume that is not lost, and carries the bytes the client sent; a differing copy that reaches the owner after its credited copy fails the upload; toward a session that takes fragments ahead the client prepares with its BEGIN and supplies up to the session's count with no READY, and takes READY or RESULT as the first answer; the owner holds what comes in the wait for the upload's place, counts none of it ahead of the admission, and an INVALIDATE in that wait revokes the fill; a client Published needs that publication, a known failure means the serial never published, and a cancel alone fixes no outcome: a cancelled upload may still learn Published from the retained row, and close releases the upload, so a closed client's outcome is final",
       "job": "tlc",
       "module": "pr",
       "tests": [
@@ -26388,12 +26398,20 @@
         "put-loss-and-stop",
         "put-and-get",
         "put-result-expiry",
+        "put-early",
+        "put-early-one-fragment",
+        "put-early-past-the-window",
+        "put-early-revocation",
         "NoPublication",
         "NoPublication-zero-bytes",
         "NoFullReceiptWithHeldWrite",
         "NoUnknownPublication",
         "NoPublishedAfterCancel",
-        "NoConflict"
+        "NoConflict",
+        "NoResultWithNoReady",
+        "NoHeldAdmitted",
+        "NoHeldRevoked",
+        "NoLateCancel"
       ],
       "controls": [
         {
@@ -26427,6 +26445,14 @@
         {
           "test": "result-after-close",
           "violation": "ClosedIsFinal"
+        },
+        {
+          "test": "credit-ahead-of-admission",
+          "violation": "CreditBehindAdmission"
+        },
+        {
+          "test": "supply-past-the-count",
+          "violation": "SupplyWithinCount"
         }
       ],
       "reference": "tla/Lifecycle.tla at the bounds tla/Lifecycle.cfg and each case's settings state; witnesses are inverted invariants in tla/LifecycleMC.tla"
