@@ -1437,13 +1437,14 @@ fn a_strict_read_refuses_a_file_whose_interpreter_line_opens_what_ends_below_it(
     assert_eq!(found, Ok(vec!["held::case".to_owned()]));
 }
 
-/// A strict walk reads the files of its checkout. A module file that a `#[path]` attribute
-/// names and that resolves outside the checkout's top is refused with its path, and so is a
-/// root that is a link to a file outside it, of a library, of a target at a file of `src`
-/// and of a target under `tests`. What resolves inside the checkout is read as before: a
-/// module of another package, a root that is a link to a file of the checkout, and a
-/// package whose directory is a link to one inside it. The walk over a package's roots
-/// reads each file as before.
+/// A strict walk reads the files of its checkout. A module file that resolves outside the
+/// checkout's top is refused with its path: one that a `#[path]` attribute names, and one
+/// at its default place, `<name>.rs` or `<name>/mod.rs`, that is a link to a file outside.
+/// So is a root that is a link to a file outside it, of a library, of a target at a file of
+/// `src` and of a target under `tests`. What resolves inside the checkout is read as
+/// before: a module of another package, a module file and a root that are links to a file
+/// of the checkout, and a package whose directory is a link to one inside it. The walk over
+/// a package's roots reads each file as before.
 #[test]
 fn a_strict_walk_refuses_a_file_that_resolves_outside_its_checkout() {
     use std::os::unix::fs::symlink;
@@ -1454,7 +1455,7 @@ fn a_strict_walk_refuses_a_file_that_resolves_outside_its_checkout() {
     let declared = concat!(
         "#[path = \"../../../../outside/leaf.rs\"]\nmod leaf;\n",
         "#[path = \"../../other/src/shared.rs\"]\nmod shared;\n",
-        "mod plain;\n",
+        "mod plain;\nmod linked;\nmod deep;\nmod homed;\n",
     );
     for (file, text) in [
         ("outside/leaf.rs", test),
@@ -1468,10 +1469,13 @@ fn a_strict_walk_refuses_a_file_that_resolves_outside_its_checkout() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
-    for directory in ["r/src", "r/tests", "inner/src"] {
+    for directory in ["r/src", "r/tests", "inner/src", "k/src/deep"] {
         fs::create_dir_all(top.join("crates").join(directory)).unwrap();
     }
     let crates = top.join("crates");
+    symlink(outside.join("leaf.rs"), crates.join("k/src/linked.rs")).unwrap();
+    symlink(outside.join("leaf.rs"), crates.join("k/src/deep/mod.rs")).unwrap();
+    symlink("../../other/src/shared.rs", crates.join("k/src/homed.rs")).unwrap();
     symlink(outside.join("root.rs"), crates.join("r/src/lib.rs")).unwrap();
     symlink(outside.join("root.rs"), crates.join("r/tests/cases.rs")).unwrap();
     symlink("../../other/src/shared.rs", crates.join("inner/src/lib.rs")).unwrap();
@@ -1479,6 +1483,8 @@ fn a_strict_walk_refuses_a_file_that_resolves_outside_its_checkout() {
     let mut reader = Reader::new(&top);
     for (krate, id, start, file) in [
         ("k", "leaf::t", Start::Library, "outside/leaf.rs"),
+        ("k", "linked::t", Start::Library, "crates/k/src/linked.rs"),
+        ("k", "deep::t", Start::Library, "crates/k/src/deep/mod.rs"),
         ("r", "t", Start::Library, "crates/r/src/lib.rs"),
         ("r", "t", Start::Target("cases"), "crates/r/tests/cases.rs"),
         ("r", "t", Start::Source("lib.rs"), "crates/r/src/lib.rs"),
@@ -1498,6 +1504,7 @@ fn a_strict_walk_refuses_a_file_that_resolves_outside_its_checkout() {
     for (krate, id) in [
         ("k", "shared::t"),
         ("k", "plain::t"),
+        ("k", "homed::t"),
         ("inner", "t"),
         ("alias", "t"),
     ] {
