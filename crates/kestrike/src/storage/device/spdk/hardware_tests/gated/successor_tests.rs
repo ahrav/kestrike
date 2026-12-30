@@ -2471,8 +2471,8 @@ fn the_owner_s_command_takes_its_mark_from_the_word_and_refuses_self_and_a_resta
 /// The second host's start, its owner and `successor` take no made mark beside an instant that either of its two readers
 /// would hold, whichever variable names it: a start that took both would hold its own tenure and state a former that
 /// served. A state of the write path is held under the event arm alone, the default, and a point and a crash's instant,
-/// of a write or of a capture pass, under each arm. A stream is no held instant. The start and `successor` end with 2
-/// there and ask for no word beyond the
+/// of a write or of a capture pass, under each arm. A stream is no held instant, and neither is `late`. The start and
+/// `successor` end with 2 there and ask for no word beyond the
 /// four that name the form, the arm and the instant, where an admitted pairing takes them on to the exercise's words.
 #[test]
 fn a_made_mark_stands_beside_no_held_instant_at_the_second_host() {
@@ -2534,6 +2534,7 @@ fn a_made_mark_stands_beside_no_held_instant_at_the_second_host() {
             assert_eq!(read(form, &[held, control]), Err(why.clone()));
         }
         assert_eq!(read(form, &[("INSTANT", "streaming")]), Ok(()));
+        assert_eq!(read(form, &[("INSTANT", "late")]), Ok(()));
         assert_eq!(read(form, &[("INSTANT", "")]), Ok(()));
     }
 }

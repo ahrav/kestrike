@@ -1664,6 +1664,7 @@ pub(super) const OWN: Given = Given {
     leaves: false,
     ceiling_ns: None,
     takeover: Some(Form::Own),
+    timeout_us: None,
 };
 
 pub(super) fn roomy(arena: &BufferArena<TestPlatform>) -> Sim<'_> {
