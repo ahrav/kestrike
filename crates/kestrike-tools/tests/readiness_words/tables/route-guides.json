@@ -5336,7 +5336,7 @@
   {"case": "a_committed_route_guide_states_how_far_a_roll_takes_a_standing_checkpoint",
    "document": "docs/runbooks/failover/RB-route-deploy.md",
    "region": [{"flat": true}],
-   "in": ["at most half the delta region above that record's cut, 8,193 blocks under a plan of 4,096 keys or more: the roll takes that checkpoint"]},
+   "in": ["at most half the delta region above that record's cut, 8,193 blocks of a region of 16,387 and 32,769 of one of 65,539: the roll takes that checkpoint"]},
   {"case": "a_committed_route_guide_names_the_page_that_a_volume_which_refuses_every_write_fires",
    "document": "docs/runbooks/failover/RB-route-deploy.md",
    "region": [{"flat": true}],
