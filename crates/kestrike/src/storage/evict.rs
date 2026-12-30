@@ -35,8 +35,9 @@
 //! a hash pass, refusing a victim whose fingerprint has a current,
 //! undeparted replacement attempt (`Replacing`, attempt intact, incumbent
 //! visible). A stale identity is `Absent`; a busy shard gate is `Contended`
-//! and a poisoned one `Poisoned`, the candidate staying linked with the
-//! hand past it;
+//! and a poisoned one `Poisoned`, the candidate staying linked. The hand
+//! returns to a candidate that ended `Contended` or `History`, whose commit
+//! can succeed at the next step, and rests past one that ended otherwise;
 //! `Corrupt` poisons the shard gate.
 //! A found commit records the retirement through the ordinary path with
 //! `record_evicted`. When that path takes the pool gate, the same hold
@@ -125,7 +126,7 @@ const VISIT_UPDATES: usize = 1;
 /// one possible update (a detach or a visited clear).
 pub(crate) const SELECT_PER_VISIT: usize = VISIT_VISITS + VISIT_VALIDATIONS + VISIT_UPDATES;
 
-/// The selection part of the least allowance that makes one decision.
+/// The empty value of the word that names the member a busy pool gate kept the hand from.
 pub(super) const NO_HAND_BACK: u64 = u64::MAX;
 
 fn count_one(total: &AtomicU64) {
@@ -133,6 +134,7 @@ fn count_one(total: &AtomicU64) {
     total.store(count.saturating_add(1), Ordering::Relaxed);
 }
 
+/// The selection part of the least allowance that makes one decision.
 pub(crate) const SELECT_MIN: usize = SELECT_CONTROLS + SELECT_PER_VISIT;
 
 /// The final mark try: one gate attempt and one update.
@@ -142,6 +144,10 @@ const MARK_TRY: usize = 2;
 /// maintenance call, matching the maximum number of slot records a window
 /// step reads.
 pub(crate) const HAND_PASS: usize = PASS;
+
+/// The read residents in a row, with no victim between them, at whose last one a walk ends and takes it where
+/// evictions owe a mark ([`Admit::Owed`]). The row runs on through a walk that its visits ended.
+pub(crate) const READ_ROW: usize = 64;
 
 /// Why an eviction step did nothing at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,6 +268,8 @@ pub(crate) struct EvictReport {
 pub(crate) enum Admit {
     Rest,
     Policy,
+    /// Policy selection whose walk ends at the [`READ_ROW`]th read resident in a row and takes it.
+    Owed,
     Place(u32),
 }
 
@@ -325,7 +333,7 @@ impl<P: Platform> Storage<P> {
         budget: &mut WorkBudget,
         admit: impl FnOnce(&mut Tables<'_>, &mut WorkBudget) -> bool,
     ) -> Result<EvictReport, EvictError> {
-        self.removal_step(budget, HAND_PASS, |tables, budget| {
+        self.removal_step(budget, (HAND_PASS, None), |tables, budget| {
             match admit(tables, budget) {
                 true => Admit::Policy,
                 false => Admit::Rest,
@@ -333,9 +341,9 @@ impl<P: Platform> Storage<P> {
         })
     }
 
-    /// `admit` can return `Admit::Rest` to skip selection, `Admit::Policy` to request policy selection, or
-    /// `Admit::Place(units)` to request one window step with `units`. A policy selection visits at most `most`
-    /// members.
+    /// `admit` can return `Admit::Rest` to skip selection, `Admit::Policy` or `Admit::Owed` to request policy
+    /// selection, or `Admit::Place(units)` to request one window step with `units`. A policy selection visits at
+    /// most `most` members.
     ///
     /// # Errors
     ///
@@ -343,7 +351,7 @@ impl<P: Platform> Storage<P> {
     pub(crate) fn removal_step(
         &self,
         budget: &mut WorkBudget,
-        most: usize,
+        (most, at): (usize, Option<u64>),
         admit: impl FnOnce(&mut Tables<'_>, &mut WorkBudget) -> Admit,
     ) -> Result<EvictReport, EvictError> {
         let live = self.live_pool().ok_or(EvictError::TornDown)?;
@@ -355,11 +363,16 @@ impl<P: Platform> Storage<P> {
         let mut plain = None;
         let mut ordered = false;
         let mut counted = false;
+        let mut row = usize::MAX;
         let refuse_replacing = true;
-        let framed = self.framed_step(live, refuse_replacing, budget, |tables, budget| {
+        let framed = self.framed_step(live, (refuse_replacing, at), budget, |tables, budget| {
             let place = match admit(tables, budget) {
                 Admit::Rest => return None,
                 Admit::Policy => None,
+                Admit::Owed => {
+                    row = READ_ROW;
+                    None
+                }
                 Admit::Place(units) => Some(units),
             };
             let Some(steps) = budget.remaining().checked_sub(reserve) else {
@@ -409,7 +422,7 @@ impl<P: Platform> Storage<P> {
             let chosen = select_within_allowance(
                 tables,
                 live,
-                (visits, spare, bounded),
+                (visits, spare, bounded, row),
                 (round, newest),
                 &mut report,
                 &mut ahead,
@@ -455,7 +468,9 @@ impl<P: Platform> Storage<P> {
         {
             self.maintain.allowance.end();
         }
+        let tried_again = matches!(framed.commit, Some(Commit::History | Commit::Contended));
         if let Some(victim) = behind_refused
+            && !tried_again
             && !matches!(framed.commit, Some(Commit::Evicted { .. }))
         {
             match self.hand_past(live, victim, budget) {
@@ -464,8 +479,8 @@ impl<P: Platform> Storage<P> {
                 Err(error) => report.hand_gate = Some(error),
             }
         }
-        if let Some(victim) = plain
-            && matches!(framed.commit, Some(Commit::History | Commit::Contended))
+        if let Some(victim) = plain.or(behind_refused)
+            && tried_again
         {
             match self.hand_back(live, victim, budget) {
                 Ok(true) => {
@@ -495,7 +510,7 @@ impl<P: Platform> Storage<P> {
         let live = self.live_pool().ok_or(EvictError::TornDown)?;
         budget.preflight(SELECT_MIN + self.commit_bundle())?;
         let refuse_replacing = true;
-        let framed = self.framed_step(live, refuse_replacing, budget, |tables, _| {
+        let framed = self.framed_step(live, (refuse_replacing, None), budget, |tables, _| {
             if slot >= live.records().len() {
                 return None;
             }
@@ -526,7 +541,7 @@ impl<P: Platform> Storage<P> {
     pub(super) fn framed_step(
         &self,
         live: &Pool,
-        refuse_replacing: bool,
+        (refuse_replacing, at): (bool, Option<u64>),
         budget: &mut WorkBudget,
         choose: impl FnOnce(&mut Tables<'_>, &mut WorkBudget) -> Option<Victim>,
     ) -> Result<Framed, EvictError> {
@@ -561,7 +576,7 @@ impl<P: Platform> Storage<P> {
             if let Some(interpose) = INTERPOSE_BEFORE_COMMIT.with(std::cell::Cell::take) {
                 interpose();
             }
-            let commit = self.commit(live, &victim, refuse_replacing, budget);
+            let commit = self.commit(live, &victim, (refuse_replacing, at), budget);
             #[cfg(test)]
             if let Some(observe) = OBSERVE_COMMIT.with(std::cell::Cell::get) {
                 observe(victim.id, Some(commit));
@@ -679,14 +694,15 @@ impl<P: Platform> Storage<P> {
         &self,
         live: &Pool,
         victim: &Victim,
-        refuse_replacing: bool,
+        (refuse_replacing, at): (bool, Option<u64>),
         budget: &mut WorkBudget,
     ) -> Commit {
         let Victim {
             id: victim,
             fingerprint,
         } = *victim;
-        match self.remove_exact(fingerprint, victim, refuse_replacing, COMMIT_TRIES, budget) {
+        let step = (refuse_replacing, at);
+        match self.remove_exact(fingerprint, victim, step, COMMIT_TRIES, budget) {
             Ok(retirement) => {
                 // `expire_step` passes `false` for `refuse_replacing`, and its commit records `Departure::Expired`.
                 let retirement = if refuse_replacing {
@@ -816,12 +832,13 @@ impl Victim {
 /// If the hand's candidate tests fail, [`walk`] starts with the queue hand
 /// present on entry to `select`, and its counts add to the report values
 /// present then. A choice sets `ahead` to the member the hand then names.
-/// `bounded` is true when the allowance funds more visits than `visits`.
+/// `bounded` is true when the allowance funds more visits than `visits`. The walk ends at the `row`th read
+/// resident in a row.
 #[inline(always)]
 fn select(
     tables: &mut Tables<'_>,
     live: &Pool,
-    (visits, bounded, newest): (usize, bool, Newest<'_>),
+    (visits, bounded, row, newest): (usize, bool, usize, Newest<'_>),
     report: &mut EvictReport,
     ahead: &mut u32,
 ) -> Option<Victim> {
@@ -829,7 +846,7 @@ fn select(
         newest.restart(&mut tables.queue());
     }
     let at = tables.queue().start();
-    let carried = newest.sweep.resume(at);
+    let (carried, read) = newest.sweep.resume(at);
     let ordered = tables.places() != 0;
     if at != POLICY_NONE && visits != 0 {
         let records = live.records();
@@ -837,7 +854,8 @@ fn select(
         let record = &records[slot];
         let current = record.ident.load(Ordering::Relaxed) & read_bits(ordered);
         let newer = record.prev();
-        let others = tables.queue().members_len() >= 2;
+        // The last read resident of a row goes itself, so the step passes it to no other member.
+        let others = tables.queue().members_len() >= 2 && read + 1 < row;
         if candidate(current) && !newest.turns(tables.domain, at) {
             let victim = Victim::read(live, slot, word::incarnation(current));
             *ahead = newer;
@@ -874,10 +892,12 @@ fn select(
         live.records(),
         (visits, ordered, bounded),
         (newest, carried),
+        (read, row),
     );
     let kept = walked.held + walked.unpublished + walked.detached_seen + walked.newest;
     report.visited += walked.visited;
-    report.cleared += walked.visited - kept - usize::from(walked.found.is_some());
+    let unread = walked.found.is_some() && !walked.read;
+    report.cleared += walked.visited - kept - usize::from(unread);
     report.held += walked.held;
     report.unpublished += walked.unpublished;
     report.detached_seen += walked.detached_seen;
@@ -911,7 +931,7 @@ fn select(
 fn select_within_allowance(
     tables: &mut Tables<'_>,
     live: &Pool,
-    (visits, spare, bounded): (usize, usize, bool),
+    (visits, spare, bounded, row): (usize, usize, bool, usize),
     (round, newest): (&AllowanceRound, Newest<'_>),
     report: &mut EvictReport,
     ahead: &mut u32,
@@ -933,7 +953,7 @@ fn select_within_allowance(
         let members = tables.queue().members_len();
         (None, left.min(members), funded, rooms)
     } else {
-        let chosen = select(tables, live, (visits, bounded, newest), report, ahead)?;
+        let chosen = select(tables, live, (visits, bounded, row, newest), report, ahead)?;
         let units = tables.held_units(chosen.id.slot().0);
         if fits(units) {
             report.units = units as usize;
@@ -1314,9 +1334,11 @@ pub(super) struct SweepWords {
     start: AtomicU64,
     victims: std::sync::atomic::AtomicU32,
     loaded: AtomicU64,
-    /// The state of a walk that stopped at its caller's bound on members:
-    /// the member it stopped at in bits 8 through 39, its count of whole
-    /// passes in bits 2 and 3, `moved` in bit 1 and `whole` in bit 0; or
+    /// The state of a walk that its visits ended: the read residents it
+    /// passed in a row, at most [`READ_ROW`], in bits 40 through 47 and the
+    /// member it stopped at in bits 8 through 39. A walk that stopped at its
+    /// caller's bound on members sets bit 4 and leaves its count of whole
+    /// passes in bits 2 and 3, `moved` in bit 1 and `whole` in bit 0. Or
     /// [`NO_ROUND`].
     carried: AtomicU64,
 }
@@ -1331,17 +1353,22 @@ impl SweepWords {
         }
     }
 
-    fn carry(&self, at: u32, (whole, wholes, moved): (bool, usize, bool)) {
-        let state = (wholes as u64) << 2 | u64::from(moved) << 1 | u64::from(whole);
+    fn carry(&self, at: u32, pass: Option<(bool, usize, bool)>, read: usize) {
+        let state = pass.map_or(0, |(whole, wholes, moved)| {
+            1 << 4 | (wholes as u64) << 2 | u64::from(moved) << 1 | u64::from(whole)
+        });
+        let read = read.min(READ_ROW) as u64;
         self.carried
-            .store(u64::from(at) << 8 | state, Ordering::Relaxed);
+            .store(read << 40 | u64::from(at) << 8 | state, Ordering::Relaxed);
     }
 
-    /// `at` identifies the member the hand names when the walk resumes.
-    fn resume(&self, at: u32) -> Option<(bool, usize, bool)> {
+    /// `at` identifies the member the hand names when the walk resumes. The
+    /// answer is the pass's state, where the walk left it, and the read
+    /// residents of the row.
+    fn resume(&self, at: u32) -> (Option<(bool, usize, bool)>, usize) {
         let carried = self.carried.load(Ordering::Relaxed);
         if carried == NO_ROUND {
-            return None;
+            return (None, 0);
         }
         self.carried.store(NO_ROUND, Ordering::Relaxed);
         let state = (
@@ -1349,7 +1376,13 @@ impl SweepWords {
             (carried >> 2 & 3) as usize,
             carried & 2 != 0,
         );
-        (carried >> 8 == u64::from(at)).then_some(state)
+        match carried >> 8 & u64::from(u32::MAX) == u64::from(at) {
+            true => (
+                (carried & 1 << 4 != 0).then_some(state),
+                (carried >> 40) as usize,
+            ),
+            false => (None, 0),
+        }
     }
 
     fn read(&self) -> Sweep {
@@ -1443,6 +1476,8 @@ impl AllowanceRound {
 #[derive(Default)]
 struct Walked {
     found: Option<(usize, u32, u32)>,
+    /// `found` is the last read resident of a whole row, whose mark the walk cleared.
+    read: bool,
     visited: usize,
     held: usize,
     unpublished: usize,
@@ -1456,14 +1491,21 @@ struct Walked {
 /// number the allowance funds; the caller debits the visits made as one
 /// total when the walk ends.
 ///
-/// A bounded walk saves its state when `visited == visits` and
-/// `at != POLICY_NONE`; `carried` holds the state saved at the hand's member.
+/// A walk saves its row when `visited == visits` and `at != POLICY_NONE`, and
+/// a bounded one its pass beside it; `carried` and `read` hold what was saved
+/// at the hand's member.
+///
+/// The walk clears the mark of each read resident it passes and counts them
+/// in `read`. It takes the `row`th, or behind it the first one that
+/// [`Newest::keeps`] does not name. `row` is `usize::MAX` for a walk that passes
+/// every read resident.
 #[inline(never)]
 fn walk(
     mut queue: Queue<'_>,
     records: &[Record],
     (visits, ordered, bounded): (usize, bool, bool),
     (newest, carried): (Newest<'_>, Option<(bool, usize, bool)>),
+    (mut read, row): (usize, usize),
 ) -> Walked {
     let mut at = queue.start();
     let mut walked = Walked::default();
@@ -1473,9 +1515,8 @@ fn walk(
     while at != POLICY_NONE {
         if visited == visits {
             walked.budget_exhausted = true;
-            if bounded {
-                newest.sweep.carry(at, (whole, wholes, moved));
-            }
+            let pass = bounded.then_some((whole, wholes, moved));
+            newest.sweep.carry(at, pass, read);
             break;
         }
         visited += 1;
@@ -1518,15 +1559,24 @@ fn walk(
             }
             Visit::Clear => {
                 record.ident.fetch_and(!VISITED, Ordering::Relaxed);
+                read += 1;
+                if read >= row && !newest.keeps(queue.domain(), at) {
+                    queue.set_hand(newer);
+                    walked.found = Some((slot, word::incarnation(current), newer));
+                    walked.read = true;
+                    walked.visited = visited;
+                    return walked;
+                }
                 moved = true;
                 at = newer;
-                while at != POLICY_NONE && visited < visits {
+                while at != POLICY_NONE && visited < visits && read + 1 < row {
                     let record = &records[at as usize];
                     let current = record.ident.load(Ordering::Relaxed);
                     if !clearable(current) {
                         break;
                     }
                     visited += 1;
+                    read += 1;
                     record.ident.fetch_and(!VISITED, Ordering::Relaxed);
                     at = record.prev();
                 }

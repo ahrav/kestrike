@@ -220,7 +220,11 @@ fn a_failed_write_step_reads_as_unwritten_and_an_entry_behind_the_rename_stands(
         scripted(step);
         let refused = laid(&mut setup.lock, &lay);
         assert!(taken_failure(), "{step:?}: the lay reaches the step");
-        let durable = "DurableWrite".to_owned();
+        let cause = match stands {
+            true => "input/output error",
+            false => "Input/output error (os error 5)",
+        };
+        let durable = format!("DurableWrite(authority: write: {cause})");
         assert_eq!(refused, Err(Unlaid::Unwritten(durable)), "{step:?}");
         assert_eq!(path.exists(), stands, "{step:?}");
         if stands {
@@ -1313,7 +1317,12 @@ fn a_single_host_prepare_cut_between_two_writes_lays_all_three_files_at_its_next
                 matches!(&ended, Err(Unlaid::Unassigned(what)) if what.starts_with("assignment: ")),
                 "{row}: {ended:?}"
             ),
-            _ => assert_eq!(ended, Err(Unlaid::Unwritten("DurableWrite".to_owned()))),
+            _ => assert_eq!(
+                ended,
+                Err(Unlaid::Unwritten(
+                    "DurableWrite(authority: write: Input/output error (os error 5))".to_owned()
+                ))
+            ),
         }
         assert!(!setup.state.join("authority").exists(), "{row}");
         let tenured = opened(&setup, own());

@@ -177,7 +177,7 @@ pub use acceptance::{
 pub(crate) use acceptance::{Assumed, assume_label};
 pub use acceptance::{Exclusion, exclusion};
 pub(crate) use acceptance::{Named, OpenReport, Unreported};
-pub(crate) use arena::admitted as arena_admitted;
+pub(crate) use arena::{ARENA, admitted as arena_admitted};
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,
 };
@@ -223,17 +223,17 @@ pub use reservation::{
     parse_extended_report, report_exhid,
 };
 pub(crate) use shape::ShapeHeld;
-pub(crate) use shape::WALK_SLOTS_MOST;
 pub use shape::{
     AttachShape, DriverGrant, HostGrant, PUTS_ALL, PUTS_MAX, PutClass, RATE_NEED_US,
     REPORT_SERVICE_US, ReportShare, Rest, SMALL_EXTENT, ShapeMember, ShapeRefusal, Shaped,
 };
+pub(crate) use shape::{KindFacts, WALK_SLOTS_MOST};
 #[cfg(any(test, kestrike_lab))]
 pub use spdk::BoundClaim;
 #[cfg(test)]
 pub use spdk::CanaryError;
 #[cfg(any(test, kestrike_lab))]
-pub(crate) use spdk::QuietCertificate;
+pub(crate) use spdk::QuietProven;
 pub use spdk::connect;
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
@@ -242,11 +242,13 @@ pub use spdk::measure;
 pub(crate) use spdk::withheld;
 #[cfg(test)]
 pub(crate) use spdk::{
-    Call, Live, Scripted, bind_driver, calls, cell_cpus_of, grant_transfer, granted_transfer,
-    isolated, on_detach, pause, recorded_attach, recorded_serving_attach, scripted_attached,
-    scripted_connect_host_id, scripted_device_commanded, scripted_park, scripted_qpair_requests,
-    scripted_registers, scripted_reserving, scripted_silent, scripted_silent_over, scripted_table,
-    withdraw_with,
+    AbortOnUnwind, Call, Live, NextOwner, Scripted, bind_driver, calls, cell_cpus_of,
+    grant_transfer, granted_transfer, isolated, on_detach, pause, recorded_attach,
+    recorded_serving_attach, refuse_submit_as_gone, scripted_answers, scripted_attached,
+    scripted_connect_host_id, scripted_device_commanded, scripted_freed, scripted_medium,
+    scripted_park, scripted_qpair_requests, scripted_registers, scripted_registrants,
+    scripted_reservations, scripted_reserving, scripted_silent, scripted_silent_over,
+    scripted_table, scripted_writes, withdraw_with,
 };
 pub use spdk::{
     DRAIN_BOUND_US, DeviceClaim, Drive, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin,

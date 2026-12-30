@@ -295,8 +295,11 @@ pub(crate) enum Scenario {
     /// [`ZONE_DOWN_ROUNDS`] rounds and returns.
     ZonePaused,
     /// The warm earlier-format volume of [`Scenario::EarlierFormat`] under a shard seeded with no standby. s3's boot
-    /// restart parks with its retirement request, which reaches no status row of the zone loop, so the loop reserves
-    /// a standby for s3 and plans its attach record on the refused volume. At loop 0's first `RecordAttach` step of
+    /// restart parks with its retirement request. `host::incarnation::settle` returns that request's parked status
+    /// with its entry, which a driver's park publishes; the stepped fleet publishes no parked status of a request,
+    /// so the request reaches no status row of the zone loop, and the scenario holds only under that silence: the
+    /// loop reserves a standby for s3 and plans its attach record on the refused volume. At loop 0's first
+    /// `RecordAttach` step of
     /// s3 the operator serves the request through RB-retirement exit B, with the spare on the host that step
     /// records, and the flip's shard write is delayed: the store parks it, its reply is unknown, and it applies
     /// behind the step's shard read and page-0 read and ahead of the step's volume write
@@ -4635,6 +4638,8 @@ impl<'c> Fleet<'c> {
             clock: Clock::Trusted { sampled_at: t },
             wall_us: t,
             host: sample,
+            unread: None,
+            attempts: None,
         };
         // A case's watch reads the slice this turn hands the agent, at the hand itself: each status of the
         // watched volume, in the slice's order, with the round. A status a case builds through
@@ -7284,8 +7289,8 @@ impl<'c> Fleet<'c> {
                     }
                 }
             }
-            let (short, cell) = (self.swept < eligible, &mut self.cells[at]);
-            cut |= short && cell.fenced_tenure(tenure, &cell.record_read());
+            let cell = &mut self.cells[at];
+            cut |= cell.fenced_tenure(tenure, &cell.record_read());
             if cut {
                 cell.unserved.retain(|(of, _)| *of != tenure);
             }

@@ -123,10 +123,10 @@ nonzero `write_join`, the joined part of the case in `cell/measure_tests.rs`, th
 cases of rule 5 (two in `cell/rules_tests.rs` and one in `cell/returned_tests.rs`), and the head form's answer
 in the case of an input at a swept staging name (`cell/measure_steps_tests.rs`): the refusal of the input and
 the premise that the admission removes a file at such a name.
-The first item of the binding cases is six methods of the case kernel `Settled`: the start of a settled listing
-(`start_settled_listing`) and the five block-device methods (`open_device`, `device_geometry`, `block_size`,
-`set_block_size` and `sync_device`). The start commit's `Kernel` declares none of the six, so the start tree
-compiles `Settled` with the other methods of `Kernel`
+The first item of the binding cases is seven methods of the case kernel `Settled`: the start of a plain listing
+(`start_listing`), the start of a settled listing (`start_settled_listing`) and the five block-device methods
+(`open_device`, `device_geometry`, `block_size`, `set_block_size` and `sync_device`). The start commit's `Kernel`
+declares none of the seven, so the start tree compiles `Settled` with the other methods of `Kernel`
 alone. The second is the case `the_gated_ebs_binder_preserves_the_unread_model_answer`, which names the gated rig
 of `hardware_tests/gated/`, a module the start tree does not hold. The three cases of the write room are the
 commands in flight at the cut of

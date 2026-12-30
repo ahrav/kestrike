@@ -586,7 +586,7 @@ fn a_write_and_a_metadata_command_due_at_a_short_read_s_end_go_with_no_following
     scene.run_to(20_000);
     scene.get(&small);
     let second = join(&storage, &arena, &mut scene);
-    scene.volume.begin_write_turn(0);
+    scene.volume.begin_write_turn(0, 0);
     scene.run_to(21_000);
     assert_eq!(
         (
@@ -602,7 +602,7 @@ fn a_write_and_a_metadata_command_due_at_a_short_read_s_end_go_with_no_following
         1,
         "a write that waits for its submit holds the send back"
     );
-    scene.volume.begin_write_turn(8);
+    scene.volume.begin_write_turn(8, 0);
     scene.run_to(22_000);
     scene.settle();
     assert_eq!(
@@ -643,7 +643,7 @@ fn a_segment_longer_than_the_join_that_waits_behind_a_run_holds_the_following_re
 
     scene.run_to(10_000);
     scene.get(&small);
-    scene.volume.begin_write_turn(0);
+    scene.volume.begin_write_turn(0, 0);
     let short = join(&storage, &arena, &mut scene);
     let (long, set) = write_set(&storage, &mut scene.volume, 3);
     assert!(
@@ -665,7 +665,7 @@ fn a_segment_longer_than_the_join_that_waits_behind_a_run_holds_the_following_re
         "a segment longer than the join that waits behind a run holds the send back on an idle device"
     );
 
-    scene.volume.begin_write_turn(8);
+    scene.volume.begin_write_turn(8, 0);
     assert_eq!(
         offer(&arena, &mut scene, set),
         Ok(()),

@@ -15,7 +15,7 @@ pub enum DeviceStatus {
     Nvme(u16),
     /// A kernel I/O result: bytes transferred when non-negative, a negated `errno` otherwise.
     Kernel(i32),
-    /// The device accepted only a prefix of a long write's parts, and every part of that prefix finished.
+    /// The device accepted only a prefix of a command's parts, and every part of that prefix finished.
     Unsent,
 }
 

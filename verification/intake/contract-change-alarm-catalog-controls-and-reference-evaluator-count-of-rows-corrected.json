@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-alarm-catalog-controls-and-reference-evaluator-count-of-rows-corrected",
+  "kind": "contract-change",
+  "changed": "The invariant of alarm-catalog-controls-and-reference-evaluator in verification/obligations.json counts 105 rows where it counted 101: \"each of its 101 rows names a signal\" reads \"each of its 105 rows names a signal\". The catalog crates/kestrike/src/failover/report/alarms.json has held 105 rows since the change that added the four rows read-failed-byte, write-failed-byte, holds-refused and volume-slot-bound, and that change left the invariant's number at 101. The invariant states no clause for those four rows, and this change adds none: it corrects the count alone. No clause of the invariant, no row of the catalog, no test and no production code changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "alarm-catalog-controls-and-reference-evaluator",
+    "reason": "Its invariant states the count in the run \"each of its 105 rows names a signal\". The listed case failover::report::alarm_tests::the_shipped_catalog_validates holds the catalog to 105 rows by a number of its own and reads no text of the record, and no file under crates/ or scripts/ holds the run, so no case compares the invariant's number with the catalog. This change adds no such case."
+  }
+}

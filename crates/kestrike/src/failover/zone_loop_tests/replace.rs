@@ -4601,7 +4601,8 @@ fn a_second_lost_attach_record_write_leaves_the_slot_to_an_earlier_shard_once_it
     let waiting = [(1, None), (3, None)];
     let listed_us = cell.now_us;
     let settle_us = cell.bounds.config().detach_settle_us;
-    while cell.now_us < listed_us + settle_us {
+    let dated_us = listed_us + TICK;
+    while cell.now_us < dated_us + settle_us {
         assert_eq!(replace_hosts(&cell.survey()), waiting, "{}", cell.now_us);
         assert_eq!(charged_hosts(&cell), [(owner, 1)]);
         cell.now_us += TICK;
@@ -5140,8 +5141,8 @@ fn a_debt_ends_when_its_receipt_is_no_longer_pending() {
 /// absence, once `omit` has taken the replacement's attachment to its host from the listing. A failed listing
 /// counts for neither of the two listings: failed listings for longer than the settle time start no pair, and one
 /// at the settle time completes none. A whole listing inside the settle time ends no debt. Returns the `Replace`
-/// hosts of the survey at the second listing, a settle time behind the first, and the hosts of a survey whose
-/// debt ended.
+/// hosts of the survey at the second listing, a settle time behind the survey that follows the first and dates
+/// it, and the hosts of a survey whose debt ended.
 fn second_listing_behind(
     omit: impl FnOnce(&mut Cell, VolumeId, Host),
 ) -> [Vec<(u32, Option<Host>)>; 2] {
@@ -5170,7 +5171,8 @@ fn second_listing_behind(
     cell.now_us += TICK;
     let first_us = cell.now_us;
     assert_eq!(replace_hosts(&cell.survey()), held, "the first listing");
-    while cell.now_us + TICK < first_us + settle_us {
+    let dated_us = first_us + TICK;
+    while cell.now_us + TICK < dated_us + settle_us {
         cell.now_us += TICK;
         assert_eq!(
             replace_hosts(&cell.survey()),
@@ -5178,7 +5180,7 @@ fn second_listing_behind(
             "inside the settle time"
         );
     }
-    cell.now_us = first_us + settle_us;
+    cell.now_us = dated_us + settle_us;
     cell.fixture.world.faults.volumes = true;
     assert_eq!(
         replace_hosts(&cell.survey()),
@@ -5235,8 +5237,9 @@ fn a_listing_that_shows_the_instance_between_two_that_omit_it_starts_the_pair_ag
     cell.now_us += TICK;
     let first_us = cell.now_us;
     assert_eq!(replace_hosts(&cell.survey()), held, "the first listing");
-    absent_until(&mut cell, first_us + settle_us);
-    cell.now_us = first_us + settle_us;
+    let dated_us = first_us + TICK;
+    absent_until(&mut cell, dated_us + settle_us);
+    cell.now_us = dated_us + settle_us;
     let unreadable = String::new();
     *attachments_of(&mut cell, first) = vec![unreadable.clone(), instance.as_str().to_owned()];
     let sighted = cell.survey();
@@ -5251,8 +5254,8 @@ fn a_listing_that_shows_the_instance_between_two_that_omit_it_starts_the_pair_ag
     cell.now_us += TICK;
     let second_us = cell.now_us;
     assert_eq!(replace_hosts(&cell.survey()), held, "the pair starts again");
-    absent_until(&mut cell, second_us + settle_us);
-    cell.now_us = second_us + settle_us;
+    absent_until(&mut cell, second_us + TICK + settle_us);
+    cell.now_us = second_us + TICK + settle_us;
     assert_eq!(replace_hosts(&cell.survey()), free);
 }
 
@@ -5284,8 +5287,9 @@ enum Between {
 
 /// Surveys `one_slot_recorded`'s zone, its first replacement requested and its attachment gone from the listing,
 /// through one history: a whole listing that omits the debtor's instance, `between`'s reply one tick behind it,
-/// a refused listing with no sighting on each later tick, and a whole listing that omits the instance a settle
-/// time behind the first. A reply that shows no attachment of the debt's volume to its debtor comes once more,
+/// on the survey that dates that first absence, a refused listing with no sighting on each later tick, and a
+/// whole listing that omits the instance a settle time behind that date. A reply that shows no attachment of
+/// the debt's volume to its debtor comes once more,
 /// at that settle time and ahead of the whole listing, where the debt must still stand: a refused listing is no
 /// absence, whatever its sightings hold. Returns the cell at that second whole listing, the debtor and the
 /// `Replace` hosts of the survey there.
@@ -5306,7 +5310,6 @@ fn refused_between(between: Between) -> (Cell, Host, Vec<(u32, Option<Host>)>) {
     assert_eq!(replace_hosts(&cell.survey()), held, "attached");
     cell.fixture.world.detach(first, instance);
     cell.now_us += TICK;
-    let first_us = cell.now_us;
     assert_eq!(replace_hosts(&cell.survey()), held, "the first listing");
     let world = &mut cell.fixture.world;
     let on = |volume: VolumeId, id: &str| vec![(volume, vec![id.to_owned()])];
@@ -5341,14 +5344,15 @@ fn refused_between(between: Between) -> (Cell, Host, Vec<(u32, Option<Host>)>) {
         (world.faults.volumes, world.faults.sightings) = (true, sightings);
     }
     cell.now_us += TICK;
+    let dated_us = cell.now_us;
     assert_eq!(replace_hosts(&cell.survey()), held, "{between:?}");
     cell.fixture.world.faults.volumes = true;
-    while cell.now_us + TICK < first_us + settle_us {
+    while cell.now_us + TICK < dated_us + settle_us {
         cell.now_us += TICK;
         let refused = replace_hosts(&cell.survey());
         assert_eq!(refused, held, "{between:?}: a refused listing");
     }
-    cell.now_us = first_us + settle_us;
+    cell.now_us = dated_us + settle_us;
     if let Some(sightings) = again {
         cell.fixture.world.faults.sightings = sightings;
         let refused = replace_hosts(&cell.survey());
@@ -5360,8 +5364,9 @@ fn refused_between(between: Between) -> (Cell, Host, Vec<(u32, Option<Host>)>) {
 }
 
 /// SIGHTING-RESETS for a debt: a refused listing that showed the debt's volume on its debtor, between two whole
-/// listings a settle time apart that omit the instance, starts the pair again, so the debt stands at the second
-/// of them and ends a settle time behind it. The first row fails under a loop that hands a refused listing's
+/// listings that omit the instance, the second a settle time behind the date of the first, starts the pair
+/// again, so the debt stands at the second of them and ends a settle time behind the survey that follows it.
+/// The first row fails under a loop that hands a refused listing's
 /// sightings to no debt, where the debt ends at the second whole listing. The second row fails under a loop that
 /// reads the sightings its source kept and not the rows of a listing it refuses itself. The third row fails
 /// under a loop that reads a sighting's first entry alone, and under one that lets an entry with no instance
@@ -5376,14 +5381,15 @@ fn a_refused_listing_that_sights_the_instance_between_two_that_omit_it_starts_th
         let settle_us = cell.bounds.config().detach_settle_us;
         let second_us = cell.now_us;
         assert_eq!(second, held, "{between:?}: the second whole listing");
-        while cell.now_us + TICK < second_us + settle_us {
+        let dated_us = second_us + TICK;
+        while cell.now_us + TICK < dated_us + settle_us {
             cell.now_us += TICK;
             let inside = replace_hosts(&cell.survey());
             assert_eq!(inside, held, "{between:?}: {}", cell.now_us - second_us);
         }
-        cell.now_us = second_us + settle_us;
+        cell.now_us = dated_us + settle_us;
         let behind = replace_hosts(&cell.survey());
-        assert_eq!(behind, free, "{between:?}: a settle time behind it");
+        assert_eq!(behind, free, "{between:?}: a settle time behind its date");
     }
 }
 
@@ -5425,16 +5431,29 @@ fn a_step_s_read_that_shows_the_instance_starts_the_pair_of_omitting_listings_ag
     let settle_us = cell.bounds.config().detach_settle_us;
     let instance = super::directory::instance(owner.get());
     cell.now_us += TICK;
-    let first_us = cell.now_us;
-    let omitted = cell.survey();
-    assert_eq!(replace_host_of(&omitted, 3), None, "the first listing");
+    let listed = replace_host_of(&cell.survey(), 3);
+    assert_eq!(listed, None, "the first listing");
+    cell.now_us += TICK;
+    let dated_us = cell.now_us;
+    let dated = cell.survey();
+    assert_eq!(replace_host_of(&dated, 3), None, "the survey that dates it");
     cell.fixture.world.attach(first, instance);
-    let step = replace_step(&cell.actuate(&omitted), 1);
+    let step = replace_step(&cell.actuate(&dated), 1);
     assert_eq!(step.2, Some(Replaced::Named), "the step read the instance");
     cell.fixture.world.detach(first, instance);
-    cell.now_us = first_us + settle_us;
-    let second = cell.survey();
-    assert_eq!(replace_host_of(&second, 3), None, "a settle time later");
+    while cell.now_us < dated_us + settle_us {
+        cell.now_us += TICK;
+        let behind_us = cell.now_us - dated_us;
+        let later = replace_host_of(&cell.survey(), 3);
+        assert_eq!(later, None, "{behind_us} us behind the date");
+    }
+    assert_eq!(cell.now_us, dated_us + settle_us, "a settle time later");
+    cell.now_us += TICK;
+    let short = replace_host_of(&cell.survey(), 3);
+    assert_eq!(short, None, "one tick short of the pair the read started");
+    cell.now_us += TICK;
+    let ended = replace_host_of(&cell.survey(), 3);
+    assert_eq!(ended, Some(owner), "the pair the read started is due");
 }
 
 #[test]
@@ -5459,11 +5478,12 @@ fn an_attach_request_that_can_land_starts_the_pair_of_omitting_listings_again() 
         let first_us = cell.now_us;
         let listed = replace_host_of(&cell.survey(), 3);
         assert_eq!(listed, None, "{reply:?}: the first listing");
-        while cell.now_us + 2 * TICK < first_us + settle_us {
+        let dated_us = first_us + TICK;
+        while cell.now_us + 2 * TICK < dated_us + settle_us {
             cell.now_us += TICK;
             assert_eq!(replace_host_of(&cell.survey(), 3), None, "{reply:?}");
         }
-        cell.now_us = first_us + settle_us - TICK;
+        cell.now_us = dated_us + settle_us - TICK;
         cell.fixture.world.faults.attach.extend(fault);
         let (_, outcomes) = cell.tick();
         let requested = Some(Replaced::Requested(reply));
@@ -5471,10 +5491,369 @@ fn an_attach_request_that_can_land_starts_the_pair_of_omitting_listings_again() 
         cell.fixture
             .world
             .detach(first, super::directory::instance(owner.get()));
-        assert_eq!(cell.now_us, first_us + settle_us, "{reply:?}");
+        assert_eq!(cell.now_us, dated_us + settle_us, "{reply:?}");
         let host = if stands { None } else { Some(owner) };
         let behind = replace_host_of(&cell.survey(), 3);
         assert_eq!(behind, host, "{reply:?}: one tick behind the request");
+    }
+}
+
+/// What a row of `a_step_s_read_starts_a_debt_s_pair_again_for_its_debtor_s_instance_and_for_no_other_host_s`
+/// hands the step's read of the volume's attachments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// The debtor's instance alone.
+    Debtor,
+    /// The attacher's instance alone.
+    Attacher,
+    /// An entry with no instance and, behind it, the debtor's instance.
+    Behind,
+    /// The debtor's instance alone, on a step for which the plan names no host.
+    Unplanned,
+    /// An entry with no instance and, behind it, the attacher's instance.
+    Foreign,
+}
+
+/// The replacement step's read of a volume's attachments starts a debt's pair of omitting listings again where
+/// it holds the instance of the host the debt charges, and changes nothing where it holds another host's alone.
+/// The debt stands on the owner, by an attach record write that timed out and did not commit, and a peer
+/// records the zone's other host as the attacher between the survey that takes the debtor's first absence and
+/// that survey's step. The surveys behind the step omit shard 1, past the loop's restart read, so none of them
+/// binds the debt to the record's attacher. They read no volume listing until the survey a settle time behind
+/// the one that follows the first listing, which reads the listing whole: the pair that the first listing
+/// started is due there. Behind a read that showed the debtor's instance alone that listing is a first absence
+/// and the owner is still charged; behind a read that showed the attacher's instance alone it ends the debt and
+/// shard 3's replacement takes the owner's slot. `Debtor` and `Attacher` fail under a step that matches its read
+/// to the attacher of the record it read, and `Attacher` under a step that starts the pair again for any
+/// instance its read holds.
+///
+/// `Behind` and `Unplanned` read the owner still charged as `Debtor` does. In `Behind` the read holds an entry
+/// with no instance ahead of the debtor's: the row fails under a step that compares the read's first entry
+/// alone, and under one that drops a read that holds such an entry. In `Unplanned` the attachment gauge is full
+/// at the survey that takes the first absence, so the plan names no host for the step while the debt stands on
+/// the owner: the row fails under a step that matches its read to the plan's host, and under one that makes no
+/// match without a planned host.
+///
+/// In `Foreign` the read holds an entry with no instance ahead of the attacher's instance. The step rejects the
+/// volume for that entry, as it does in each row whose read holds the debtor's instance, and the read holds no
+/// instance of the debtor: the debt ends where the first pair is due, as in `Attacher`. The row fails under a
+/// step that starts the pair again wherever it rejects the volume for its read.
+#[test]
+fn a_step_s_read_starts_a_debt_s_pair_again_for_its_debtor_s_instance_and_for_no_other_host_s() {
+    use crate::failover::records::ERA;
+    for row in [
+        Shown::Debtor,
+        Shown::Attacher,
+        Shown::Behind,
+        Shown::Unplanned,
+        Shown::Foreign,
+    ] {
+        let shows_debtor = !matches!(row, Shown::Attacher | Shown::Foreign);
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            ..
+        } = one_slot(false);
+        let config = cell.bounds.config();
+        let (settle_us, max_us) = (config.detach_settle_us, config.debt_max_us);
+        // Past the loop's first `debt_max_us` no restart read is made, so a survey that omits shard 1 reads no
+        // record of it.
+        while cell.now_us < super::observe::START + max_us {
+            cell.tick();
+        }
+        cell.fixture.headroom.attachments = gauge(62);
+        cell.fault_next(Arm::Timeout { commit: false });
+        let (_, outcomes) = cell.tick();
+        let unknown = Verdict::Wait(Reason::Unknown);
+        assert_eq!(replace_step(&outcomes, 1), (Some(owner), unknown, None));
+        assert_eq!(attachers(&cell, first), [], "the write is lost");
+        let attacher = (1..=cell.fixture.hosts)
+            .map(crate::failover::sim::host)
+            .find(|host| *host != owner)
+            .expect("the zone's other host");
+        activate(&mut cell, attacher);
+        let planned = match row {
+            Shown::Unplanned => {
+                cell.fixture.headroom.attachments = gauge(64);
+                None
+            }
+            _ => Some(owner),
+        };
+        let first_us = cell.now_us;
+        let mut omitted = cell.survey();
+        let host = replace_host_of(&omitted, 1);
+        assert_eq!(host, planned, "{row:?}: the plan's host of the step");
+        assert_eq!(charged_hosts(&cell), [(owner, 1)], "the first listing");
+        // The reads where the pair is due take this gauge, whatever the row's first survey read.
+        cell.fixture.headroom.attachments = gauge(62);
+        peer(&cell).record_attach(first, attacher, ERA).unwrap();
+        assert_eq!(attachers(&cell, first), [attacher]);
+        let shown = if shows_debtor { owner } else { attacher };
+        let instance = super::directory::instance(shown.get());
+        let listed = !matches!(row, Shown::Behind | Shown::Foreign);
+        if listed {
+            cell.fixture.world.attach(first, instance);
+        } else {
+            let behind = vec![String::new(), instance.as_str().to_owned()];
+            let answers = &mut cell.fixture.world.faults.answers;
+            answers.entry(first).or_default().push_back(Ok(behind));
+        }
+        let plan = &mut omitted.edit().plan;
+        plan.steps.retain(|step| step.shard() == shard(1));
+        let step = replace_step(&cell.actuate(&omitted), 1);
+        let read = match row != Shown::Attacher {
+            true => (
+                planned,
+                Verdict::Alarm(Reason::Foreign),
+                Some(Replaced::Rejected),
+            ),
+            false => (planned, Verdict::Wait(Reason::Moved), None),
+        };
+        assert_eq!(step, read, "{row:?}: the step");
+        let answers = &cell.fixture.world.faults.answers;
+        let unread = answers.values().any(|queue| !queue.is_empty());
+        assert!(!unread, "{row:?}: the step read the reply queued for it");
+        if listed {
+            cell.fixture.world.detach(first, instance);
+        }
+        list_shard_1(&mut cell, false);
+        cell.drain(attacher);
+        cell.fixture.world.faults.volumes = true;
+        while cell.now_us < first_us + settle_us {
+            cell.now_us += TICK;
+            cell.survey();
+            let behind_us = cell.now_us - first_us;
+            assert_eq!(
+                charged_hosts(&cell),
+                [(owner, 1)],
+                "{row:?}: no listing {behind_us} us behind the first"
+            );
+        }
+        cell.fixture.world.faults.volumes = false;
+        cell.now_us += TICK;
+        assert_eq!(cell.now_us, first_us + TICK + settle_us);
+        let due = cell.survey();
+        let (charged, third) = match shows_debtor {
+            true => (vec![(owner, 1)], None),
+            false => (Vec::new(), Some(owner)),
+        };
+        assert_eq!(
+            charged_hosts(&cell),
+            charged,
+            "{row:?}: where the first pair is due"
+        );
+        assert_eq!(replace_hosts(&due), [(3, third)], "{row:?}");
+    }
+}
+
+/// What a row of `a_debt_s_first_absence_takes_the_loop_time_of_the_next_survey` puts between a debt's first
+/// omitting listing and the survey that follows it.
+#[derive(Debug, Clone, Copy)]
+enum Dated {
+    /// The next survey reads a whole listing that omits the instance.
+    Omits,
+    /// The next survey's listing fails, with no sighting.
+    Fails,
+    /// The step of the first survey reads the instance on the volume, which then leaves it; the next survey's
+    /// listing omits the instance.
+    Read,
+    /// The step of the first survey sends the attach request, which the control plane accepts, and the
+    /// attachment then leaves the volume; the next survey's listing omits the instance.
+    Reply,
+    /// The next survey starts a tick and a half behind the first listing and is handed a refused directory.
+    Late,
+}
+
+/// A debt's first omitting listing takes the loop time of the next survey, whatever that survey's listing
+/// shows, and the debt ends at a survey whose listing omits the instance a settle time or more behind that
+/// time. The case gives each survey its loop time and delays no read. It stands for a first survey whose volume
+/// read comes late behind its clock sample, as late as the next survey's sample: an end a settle time behind
+/// the first survey's own time would then stand less than a settle time behind that read.
+///
+/// In each row the debt stands on every survey up to one tick short of the settle time behind the dating
+/// survey, and one microsecond short of it, and ends at the survey that settle time behind it. For the first
+/// two rows the survey that follows the first listing dates it, so the debt stands at the survey a settle time
+/// behind the first listing's own, where a loop that keeps that survey's time ends it. `Omits` reads the debt
+/// standing at the dating survey under a listing that omits the instance. `Fails` dates the absence under a
+/// listing that fails: a loop that takes the date only from an omitting listing still charges the owner at the
+/// row's last survey. In `Read` and `Reply` the step of the first survey clears the absence while it has no time,
+/// so the next survey's listing is a first absence and the survey behind that one dates it: a loop whose step
+/// leaves an absence with no time standing ends the debt one tick ahead of the row's last survey.
+///
+/// In `Late` the survey that follows the first listing starts a tick and a half behind it and is handed a
+/// refused directory, so it reads no zone view. It dates the absence all the same: the debt stands at a survey
+/// a settle time behind the first listing's survey plus one period, where a loop that adds the period to that
+/// survey's time ends it, and it ends a settle time behind the late survey, where a loop that dates only under
+/// a zone view still charges the owner.
+#[test]
+fn a_debt_s_first_absence_takes_the_loop_time_of_the_next_survey() {
+    use crate::failover::zone_loop::sources::Unreachable;
+    for row in [
+        Dated::Omits,
+        Dated::Fails,
+        Dated::Read,
+        Dated::Reply,
+        Dated::Late,
+    ] {
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            ..
+        } = one_slot_recorded();
+        let held = [(1, Some(owner)), (3, None)];
+        let free = [(1, Some(owner)), (3, Some(owner))];
+        let settle_us = cell.bounds.config().detach_settle_us;
+        let instance = super::directory::instance(owner.get());
+        let first_us = cell.now_us;
+        let omitted = cell.survey();
+        assert_eq!(replace_hosts(&omitted), held, "{row:?}: the first listing");
+        let cleared = match row {
+            Dated::Omits | Dated::Fails | Dated::Late => None,
+            Dated::Read => {
+                cell.fixture.world.attach(first, instance);
+                Some(Replaced::Named)
+            }
+            Dated::Reply => Some(Replaced::Requested(AttachReply::Accepted)),
+        };
+        if cleared.is_some() {
+            let step = replace_step(&cell.actuate(&omitted), 1);
+            assert_eq!(step.2, cleared, "{row:?}: the first survey's step");
+            cell.fixture.world.detach(first, instance);
+        }
+        let late = matches!(row, Dated::Late);
+        cell.now_us += if late { TICK + TICK / 2 } else { TICK };
+        if late {
+            let world = &mut cell.fixture.world;
+            let unread = (cell.zone).survey(Err(Unreachable), world, cell.now_us);
+            assert!(unread.observation().zone.is_err(), "{row:?}: no zone view");
+            let charged = charged_hosts(&cell);
+            assert_eq!(charged, [(owner, 1)], "{row:?}: the refused survey");
+        } else {
+            cell.fixture.world.faults.volumes = matches!(row, Dated::Fails);
+            let next = replace_hosts(&cell.survey());
+            assert_eq!(next, held, "{row:?}: the survey behind the first listing");
+            cell.fixture.world.faults.volumes = false;
+        }
+        let dated_us = match cleared {
+            None if late => first_us + TICK + TICK / 2,
+            None => first_us + TICK,
+            Some(_) => first_us + 2 * TICK,
+        };
+        while cell.now_us + TICK < dated_us + settle_us {
+            cell.now_us += TICK;
+            let behind_us = cell.now_us - first_us;
+            let inside = replace_hosts(&cell.survey());
+            assert_eq!(inside, held, "{row:?}: {behind_us} us behind it");
+        }
+        if late {
+            cell.now_us = first_us + TICK + settle_us;
+            let period = replace_hosts(&cell.survey());
+            assert_eq!(period, held, "{row:?}: a settle time behind one period");
+        }
+        cell.now_us = dated_us + settle_us - 1;
+        let short = replace_hosts(&cell.survey());
+        assert_eq!(short, held, "{row:?}: one microsecond short");
+        cell.now_us = dated_us + settle_us;
+        let settled = replace_hosts(&cell.survey());
+        assert_eq!(settled, free, "{row:?}: a settle time behind the date");
+    }
+}
+
+/// What a row of `each_of_a_host_s_two_debts_keeps_its_own_pair_of_omitting_listings` puts behind the survey
+/// whose listing omits the host's instance on both volumes.
+#[derive(Debug, Clone, Copy)]
+enum Pair {
+    /// Nothing: the next survey dates both absences.
+    Both,
+    /// The step of shard 1 reads the owner's instance on the first volume, which then leaves it.
+    Read,
+    /// The step of shard 1 sends the first volume's attach request, which the control plane accepts, and the
+    /// attachment then leaves the volume.
+    Reply,
+}
+
+/// Each of a host's two debts keeps its own pair of omitting listings. Both replacements are recorded on the
+/// owner, and one survey's listing omits its instance on both volumes. With nothing between, the next survey
+/// dates both absences and both debts end a settle time behind it. Where the step of shard 1 reads the owner's
+/// instance on the first volume, or its attach request is accepted, the first volume's pair alone starts again:
+/// the second debt ends a settle time behind the survey that followed the first listing, and the first debt
+/// one tick of loop time behind the second, which is two surveys in the rows. `Both` fails under a loop that
+/// dates one absence a survey, `Read` under a step whose read clears every debt of the host, and `Reply` under
+/// a request that does. In `Read` and `Reply` the second volume shows the owner's instance behind the survey
+/// where its debt ends, through the last survey: a debt that has ended takes no sighting, so the last survey
+/// charges the owner nothing, where a step or a request that clears the other volume's debt in place of its
+/// own volume's still charges the owner one slot.
+#[test]
+fn each_of_a_host_s_two_debts_keeps_its_own_pair_of_omitting_listings() {
+    for row in [Pair::Both, Pair::Read, Pair::Reply] {
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            second,
+            ..
+        } = one_slot(false);
+        let settle_us = cell.bounds.config().detach_settle_us;
+        let instance = super::directory::instance(owner.get());
+        cell.fixture.headroom.attachments = gauge(61);
+        cell.tick();
+        for volume in [first, second] {
+            assert_eq!(attachers(&cell, volume), [owner], "{row:?}: {volume:?}");
+        }
+        let first_us = cell.now_us;
+        let mut omitted = cell.survey();
+        assert_eq!(charged_hosts(&cell), [(owner, 2)], "{row:?}: the listing");
+        let cleared = match row {
+            Pair::Both => None,
+            Pair::Read => {
+                cell.fixture.world.attach(first, instance);
+                Some(Replaced::Named)
+            }
+            Pair::Reply => Some(Replaced::Requested(AttachReply::Accepted)),
+        };
+        if cleared.is_some() {
+            let plan = &mut omitted.edit().plan;
+            plan.steps.retain(|step| step.shard() == shard(1));
+            let step = replace_step(&cell.actuate(&omitted), 1);
+            assert_eq!(step.2, cleared, "{row:?}: the step of shard 1");
+            cell.fixture.world.detach(first, instance);
+        }
+        let due_us = first_us + TICK + settle_us;
+        while cell.now_us + TICK < due_us {
+            cell.now_us += TICK;
+            cell.survey();
+            let behind_us = cell.now_us - first_us;
+            let charged = charged_hosts(&cell);
+            assert_eq!(charged, [(owner, 2)], "{row:?}: {behind_us} us behind it");
+        }
+        cell.now_us = due_us - 1;
+        cell.survey();
+        let short = charged_hosts(&cell);
+        assert_eq!(short, [(owner, 2)], "{row:?}: one microsecond short");
+        cell.now_us = due_us;
+        cell.survey();
+        let stands = match cleared {
+            None => Vec::new(),
+            Some(_) => vec![(owner, 1)],
+        };
+        let due = charged_hosts(&cell);
+        assert_eq!(due, stands, "{row:?}: a settle time behind the date");
+        if cleared.is_some() {
+            cell.fixture.world.attach(second, instance);
+            cell.now_us = due_us + TICK - 1;
+            cell.survey();
+            let short = charged_hosts(&cell);
+            assert_eq!(
+                short,
+                [(owner, 1)],
+                "{row:?}: short of the first volume's pair"
+            );
+            cell.now_us = due_us + TICK;
+            cell.survey();
+            assert_eq!(charged_hosts(&cell), [], "{row:?}: the first volume's pair");
+        }
     }
 }
 
@@ -5569,7 +5948,8 @@ fn a_restarted_loop_owes_the_slot_of_a_recorded_replacement_whose_shard_the_dire
     cell.fixture.headroom.attachments = gauge(62);
     surveys_until_free(&mut cell, owner);
     let settle_us = cell.bounds.config().detach_settle_us;
-    assert_eq!(cell.now_us, restarted_us + settle_us, "the listings' end");
+    let dated_us = restarted_us + TICK;
+    assert_eq!(cell.now_us, dated_us + settle_us, "the listings' end");
 }
 
 fn survey_reads(cell: &mut Cell) -> (Survey, Vec<Key>) {
@@ -6542,7 +6922,7 @@ fn an_attach_record_whose_debt_ended_on_absent_listings_starts_no_second_debt() 
         let settle = cell.bounds.config().detach_settle_us / TICK;
         let rounds = surveys_until_free(&mut cell, owner);
         assert!(
-            (settle - 1..=settle).contains(&rounds),
+            (settle..=settle + 1).contains(&rounds),
             "{history}: {rounds}"
         );
         let requests = attach_requests(&cell, first);

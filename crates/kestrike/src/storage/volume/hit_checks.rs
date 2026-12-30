@@ -153,8 +153,9 @@ impl Ring {
 }
 
 pub(super) struct Ticket {
+    lane: u16,
+    parts: u16,
     slot: u32,
-    parts: u32,
     seq: u64,
 }
 
@@ -177,21 +178,24 @@ pub(super) enum Settled<'h> {
     Ended,
 }
 
-pub(super) struct HitChecks {
+struct Lane {
     ring: Arc<Ring>,
     told: u64,
-    out: u32,
+    owed: u64,
+    uploads: u64,
     free: Vec<u32>,
     notes: Box<[Option<HitNote>]>,
+}
+
+pub(super) struct HitChecks {
+    lanes: Box<[Lane]>,
+    out: u32,
     kept: Box<[(u64, Option<HitNote>)]>,
 }
 
-impl HitChecks {
-    pub(super) fn charge(places: u32, reads: u32, parts: u32) -> Option<usize> {
-        if places == 0 || parts == 0 || u64::from(parts) >> DONE_BITS != 0 {
-            return None;
-        }
-        let (places, reads) = (places as usize, reads as usize);
+impl Lane {
+    fn charge(places: u32, parts: u32) -> Option<usize> {
+        let places = places as usize;
         let order = places.checked_next_power_of_two()?;
         let sums = places.checked_mul(parts as usize)?;
         let place = size_of::<Job>()
@@ -201,17 +205,10 @@ impl HitChecks {
         size_of::<Ring>()
             .checked_add(order.checked_mul(size_of::<AtomicU32>())?)?
             .checked_add(places.checked_mul(place)?)?
-            .checked_add(sums.checked_mul(size_of::<AtomicU32>())?)?
-            .checked_add(reads.checked_mul(size_of::<(u64, Option<HitNote>)>())?)
+            .checked_add(sums.checked_mul(size_of::<AtomicU32>())?)
     }
 
-    pub(super) fn start(
-        places: u32,
-        reads: u32,
-        parts: u32,
-        crc: Crc32c,
-    ) -> Option<(Self, HitTaker)> {
-        Self::charge(places, reads, parts)?;
+    fn start(places: u32, parts: u32, crc: Crc32c) -> (Self, HitTaker) {
         let ring = Arc::new(Ring::new(places, parts));
         let taker = HitTaker {
             ring: Arc::clone(&ring),
@@ -220,19 +217,61 @@ impl HitChecks {
             part: 0,
             result: Box::new([0; RESULT_WORDS]),
         };
-        let checks = Self {
+        let lane = Self {
             ring,
             told: 0,
-            out: 0,
+            owed: 0,
+            uploads: 0,
             free: (0..places).rev().collect(),
             notes: vec![None; places as usize].into_boxed_slice(),
+        };
+        (lane, taker)
+    }
+}
+
+impl HitChecks {
+    pub(super) fn charge(threads: usize, places: u32, reads: u32, parts: u32) -> Option<usize> {
+        if places == 0 || parts == 0 || u64::from(parts) >> DONE_BITS != 0 {
+            return None;
+        }
+        let threads = u16::try_from(threads).ok().filter(|&count| count > 0)?;
+        let share = places.div_ceil(u32::from(threads));
+        let lane = size_of::<Lane>().checked_add(Lane::charge(share, parts)?)?;
+        let kept = (reads as usize).checked_mul(size_of::<(u64, Option<HitNote>)>())?;
+        lane.checked_mul(usize::from(threads))?.checked_add(kept)
+    }
+
+    pub(super) fn start(
+        threads: usize,
+        places: u32,
+        reads: u32,
+        parts: u32,
+        crc: Crc32c,
+    ) -> Option<(Self, Vec<HitTaker>)> {
+        Self::charge(threads, places, reads, parts)?;
+        let share = places.div_ceil(threads as u32);
+        let (lanes, takers): (Vec<_>, _) =
+            (0..threads).map(|_| Lane::start(share, parts, crc)).unzip();
+        let checks = Self {
+            lanes: lanes.into_boxed_slice(),
+            out: 0,
             kept: vec![(0, None); reads as usize].into_boxed_slice(),
         };
-        Some((checks, taker))
+        Some((checks, takers))
     }
 
     pub(super) fn out(&self) -> u32 {
         self.out
+    }
+
+    pub(super) fn owed(&self) -> impl Iterator<Item = u64> + '_ {
+        self.lanes.iter().map(|lane| lane.owed)
+    }
+
+    pub(super) fn uploads_owe(&mut self, owed: impl Iterator<Item = u64>) {
+        for (lane, owed) in self.lanes.iter_mut().zip(owed) {
+            lane.uploads = owed;
+        }
     }
 
     pub(super) fn keep(&mut self, slot: u32, generation: u64, note: Option<HitNote>) {
@@ -247,9 +286,47 @@ impl HitChecks {
     }
 }
 
+#[cfg(test)]
+impl HitChecks {
+    pub(super) fn one(
+        places: u32,
+        reads: u32,
+        parts: u32,
+        crc: Crc32c,
+    ) -> Option<(Self, HitTaker)> {
+        let (checks, mut takers) = Self::start(1, places, reads, parts, crc)?;
+        Some((checks, takers.pop()?))
+    }
+}
+
 impl HitChecks {
     fn hand<R: Rules>(
         &mut self,
+        bytes: &[u8],
+        first: u32,
+        chunk: u32,
+        noted: Option<Noted>,
+    ) -> Option<Ticket> {
+        let count = self.lanes.len();
+        let least = (0..count).min_by_key(|&at| self.lanes[at].owed + self.lanes[at].uploads)?;
+        let ticket = (least..least + count).find_map(|at| {
+            let at = at % count;
+            self.lanes[at].hand::<R>(at as u16, bytes, first, chunk, noted)
+        })?;
+        self.out += 1;
+        Some(ticket)
+    }
+
+    fn give_back<R: Rules>(&mut self, ticket: Ticket) {
+        self.lanes[ticket.lane as usize].give_back::<R>(ticket);
+        self.out -= 1;
+    }
+}
+
+impl Lane {
+    fn hand<R: Rules>(
+        &mut self,
+        lane: u16,
         bytes: &[u8],
         first: u32,
         chunk: u32,
@@ -283,10 +360,11 @@ impl HitChecks {
         ring.order[self.told as usize & (ring.order.len() - 1)].store(slot, Ordering::Relaxed);
         self.told += 1;
         ring.told.0.store(self.told, Ordering::Release);
-        self.out += 1;
+        self.owed += u64::from(total);
         Some(Ticket {
+            lane,
+            parts: parts as u16,
             slot,
-            parts,
             seq: self.told,
         })
     }
@@ -308,7 +386,8 @@ impl HitChecks {
         if R::ONE_JOB {
             self.free.push(ticket.slot);
         }
-        self.out -= 1;
+        let job = &self.ring.jobs[ticket.slot as usize];
+        self.owed -= u64::from(job.total.load(Ordering::Relaxed));
     }
 }
 
@@ -462,17 +541,19 @@ impl<B: Arrived, R: Rules> Lent<B, R> {
         let Some(ticket) = self.ticket.take() else {
             return Settled::Free;
         };
-        let Some(back) = hits.back(&ticket) else {
+        let lane = ticket.lane as usize;
+        let Some(back) = hits.lanes[lane].back(&ticket) else {
             self.ticket.set(Some(ticket));
             return Settled::Out;
         };
         let (slot, parts) = (ticket.slot as usize, ticket.parts as usize);
         hits.give_back::<R>(ticket);
         if back {
+            let Lane { ring, notes, .. } = &hits.lanes[lane];
             Settled::Back(Back {
-                sums: &hits.ring.sums[slot * hits.ring.parts..][..parts],
-                note: hits.notes[slot].as_ref(),
-                result: &hits.ring.results[slot * RESULT_WORDS..][..RESULT_WORDS],
+                sums: &ring.sums[slot * ring.parts..][..parts],
+                note: notes[slot].as_ref(),
+                result: &ring.results[slot * RESULT_WORDS..][..RESULT_WORDS],
             })
         } else {
             Settled::Ended
@@ -553,19 +634,30 @@ pub enum ChecksApartRefusal {
 impl<P: super::super::os::Platform, D: super::super::device::Disk> super::Volume<'_, '_, P, D> {
     pub fn check_hits_apart(
         &mut self,
+        threads: usize,
         budget: &mut super::super::ledger::EngineBudget,
-    ) -> Result<HitTaker, ChecksApartRefusal> {
+    ) -> Result<Vec<HitTaker>, ChecksApartRefusal> {
         if self.hits.is_some() {
             return Err(ChecksApartRefusal::Given);
         }
         let shape = self.read_shape();
         let (buffers, reads, parts) = (shape.response_buffers, shape.read_ops, shape.read_windows);
-        let bytes = shape.hit_checks().ok_or(ChecksApartRefusal::Shape)?;
+        let bytes = (shape.hit_checks(threads)).ok_or(ChecksApartRefusal::Shape)?;
         budget.charge(bytes).map_err(ChecksApartRefusal::Budget)?;
-        let (checks, taker) =
-            HitChecks::start(buffers, reads, parts, self.crc).ok_or(ChecksApartRefusal::Shape)?;
+        let (checks, takers) = HitChecks::start(threads, buffers, reads, parts, self.crc)
+            .ok_or(ChecksApartRefusal::Shape)?;
         self.hits = Some(checks);
-        Ok(taker)
+        Ok(takers)
+    }
+
+    pub fn hit_bytes_owed(&self) -> impl Iterator<Item = u64> + '_ {
+        self.hits.iter().flat_map(HitChecks::owed)
+    }
+
+    pub fn uploads_owe(&mut self, owed: impl Iterator<Item = u64>) {
+        if let Some(hits) = &mut self.hits {
+            hits.uploads_owe(owed);
+        }
     }
 
     pub fn hit_jobs_out(&self) -> u32 {
@@ -575,7 +667,8 @@ impl<P: super::super::os::Platform, D: super::super::device::Disk> super::Volume
 
 impl super::attach::ReadShape {
     /// The bytes [`Volume::check_hits_apart`](super::Volume::check_hits_apart) charges for a volume of this shape, or `None` for a shape it refuses.
-    pub(crate) fn hit_checks(&self) -> Option<usize> {
-        HitChecks::charge(self.response_buffers, self.read_ops, self.read_windows)
+    pub(crate) fn hit_checks(&self, threads: usize) -> Option<usize> {
+        let (buffers, reads) = (self.response_buffers, self.read_ops);
+        HitChecks::charge(threads, buffers, reads, self.read_windows)
     }
 }

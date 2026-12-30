@@ -1,5 +1,6 @@
 use crate::storage::owner_fixture::{
     Device, Shape, arena, publish, sequence_storage_for_puts, storage, storage_filling,
+    storage_reading_ahead,
 };
 use crate::storage::{CpuSet, Crc32c, EngineBudget};
 
@@ -12,8 +13,8 @@ use super::hit_walk::{Keyed, ThreadWalk};
 use super::link::{Faults, network};
 use super::owner::DropReason;
 use super::owner_tests::{
-    Mux, OWNER, PRINCIPALS, RECEIPT_TURNS, client, collect, drive, entries, key, open, payload,
-    pool, start_on,
+    Mux, OWNER, PRINCIPALS, RECEIPT_TURNS, TestOwner, client, collect, drive, entries, key, open,
+    payload, pool, start_on,
 };
 use super::put_tests::{Scene, request, scene_roomy_over};
 use super::put_turn_tests::{THREE, Upload, free, piece, ready};
@@ -34,8 +35,9 @@ fn a_get_over_two_read_buffers(walked: bool) -> ((u64, u64), u64, u32) {
     let mut budget = EngineBudget::new(1 << 20);
     let mut taker = device
         .volume
-        .check_hits_apart(&mut budget)
-        .expect("the volume's one taker");
+        .check_hits_apart(1, &mut budget)
+        .expect("the volume's one taker")
+        .remove(0);
     let (mut owner, control) =
         start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
     let keys = KeyRing::load(&PRINCIPALS[..1], &entries()[..1], 1, &mut budget)
@@ -118,6 +120,138 @@ fn a_checking_thread_that_makes_the_sums_alone_leaves_every_digest_to_the_sender
     assert_eq!(staged, (0, 0b1111));
     assert!((folded as usize) < FRAGMENT);
     assert_eq!(taken, 4);
+}
+
+fn a_get_through_two_threads(epochs: [u32; 2], first: usize) -> (u64, u64) {
+    let (metadata, body) = (10, 3 * FRAGMENT + 5);
+    let storage = storage_reading_ahead(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let object = payload(metadata + body, 44);
+    let mut device = Device::new(&storage, &buffers);
+    publish(&storage, &mut device, &key(1), metadata, &object);
+    let mut budget = EngineBudget::new(1 << 20);
+    let mut takers = (device.volume)
+        .check_hits_apart(2, &mut budget)
+        .expect("a taker for each thread");
+    let (mut owner, control) =
+        start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
+    let mut threads = epochs.map(|epoch| {
+        let keys = KeyRing::load(&PRINCIPALS[..1], &entries()[..1], epoch, &mut budget)
+            .expect("the thread's copy of the keys");
+        (keys, ThreadWalk::new(Crc32c::detect()))
+    });
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let (now, wait) = (turn * 100, 30_000_000);
+    let id = client
+        .get(key(1), metadata as u32, body as u32, now, wait)
+        .unwrap();
+    let (mut bytes, mut turns, mut taken) = (Vec::new(), 0, [0; 2]);
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        20_000,
+        |clients| {
+            turns += 1;
+            for (wait, at) in [(40, first), (80, 1 - first)] {
+                let (keys, walk) = &mut threads[at];
+                while turns > wait && takers[at].take_one_with(&mut Keyed { walk, keys }) {
+                    taken[at] += 1;
+                }
+            }
+            collect(clients[0], id, &mut bytes);
+            assert!(turns > 40 || bytes.is_empty(), "no command is checked yet");
+            clients[0].outcome(id).is_some()
+        },
+    );
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    assert_eq!(bytes, object);
+    assert_eq!(taken, [2, 2], "premise: each thread took one command");
+    owner.staged_digests()
+}
+
+#[test]
+fn a_key_change_between_the_two_threads_of_one_hit_leaves_the_later_epoch_s_digests_to_the_sender()
+{
+    for first in [0, 1] {
+        for (epochs, made, sent) in [
+            ([1, 1], 0b1101, 0b0010),
+            ([1, 2], 0b0001, 0b1110),
+            ([2, 1], 0b1100, 0b0011),
+        ] {
+            assert_eq!(
+                a_get_through_two_threads(epochs, first),
+                (made, sent),
+                "keys of the epochs {epochs:?}, thread {first} first"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_owner_with_two_named_cpus_has_each_thread_hash_one_command_of_a_large_hit() {
+    let (metadata, body) = (10, 3 * FRAGMENT + 5);
+    let storage = storage_reading_ahead(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let object = payload(metadata + body, 44);
+    let mut device = Device::new(&storage, &buffers);
+    publish(&storage, &mut device, &key(1), metadata, &object);
+    let (mut owner, control) =
+        start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
+    let permitted = CpuSet::current().expect("the thread's affinity reads");
+    let cpus: Vec<usize> = permitted.cpus().take(2).collect();
+    let [_, _] = cpus[..] else {
+        return;
+    };
+    let mut budget = EngineBudget::new(1 << 20);
+    let plain = owner.start_bytes().expect("the owner's charges");
+    owner
+        .check_bodies_on(&cpus, &mut budget)
+        .expect("the checking threads start");
+    assert_eq!(owner.body_check_threads(), 2);
+    assert_eq!(owner.start_bytes(), Some(plain + budget.used()));
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let (now, wait) = (turn * 100, 600_000_000);
+    let id = client
+        .get(key(1), metadata as u32, body as u32, now, wait)
+        .unwrap();
+    let mut bytes = Vec::new();
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        6_000_000,
+        |clients| {
+            std::thread::yield_now();
+            collect(clients[0], id, &mut bytes);
+            clients[0].outcome(id).is_some()
+        },
+    );
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    assert_eq!(bytes, object);
+    let whole = object.len() as u64;
+    assert_eq!(owner.hits_hashed(), (whole, whole));
+    let each = owner.hits_hashed_by_thread();
+    assert!(
+        matches!(each[..], [one, two] if one > 0 && two > 0 && one + two == whole),
+        "{each:?} of {whole} bytes"
+    );
 }
 
 #[test]
@@ -538,4 +672,55 @@ fn a_wrong_tag_in_the_middle_fragment_of_a_fill_checked_on_the_thread_publishes_
             fills_cross_on_the_checking_thread(len, ahead, true);
         }
     }
+}
+
+/// Each checking thread has job and verdict queues of its own. The expected charges are equal steps: the
+/// second and the third thread add the same bytes, and a thread the owner charged before adds none.
+#[test]
+fn an_owner_charges_its_budget_for_the_queues_of_each_checking_thread_beyond_the_first() {
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let (_client_end, owner_end, _net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let device = Device::new(&storage, &buffers);
+    let (mut owner, _control) =
+        start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
+    let permitted = CpuSet::current().expect("the thread's affinity reads");
+    let cpu = permitted.cpus().last().expect("a permitted CPU");
+    let plain = owner.start_bytes().expect("the owner's charges");
+    let mut budget = EngineBudget::new(1 << 24);
+    let mut used = |owner: &mut TestOwner<'_, '_, '_>, threads: usize| {
+        let started = owner.check_bodies_on(&vec![cpu; threads], &mut budget);
+        started.expect("the checking threads start");
+        assert_eq!(owner.body_check_threads(), threads);
+        assert_eq!(owner.start_bytes(), Some(plain + budget.used()));
+        budget.used()
+    };
+    let one = used(&mut owner, 1);
+    let two = used(&mut owner, 2);
+    let three = used(&mut owner, 3);
+    assert!(
+        two > one,
+        "an owner that starts a second thread and charges the queues of one"
+    );
+    assert_eq!(
+        three - two,
+        two - one,
+        "each thread's queues are the same bytes"
+    );
+    assert_eq!(
+        used(&mut owner, 2),
+        three,
+        "the owner charged three threads' queues before"
+    );
+    let mut tight = EngineBudget::new(two - one - 1);
+    let refused = owner.check_bodies_on(&[cpu; 4], &mut tight);
+    let refused = refused.expect_err("a budget one byte short of a fourth thread's queues");
+    assert!(
+        refused
+            .to_string()
+            .contains("3 checking threads beyond the first"),
+        "{refused}"
+    );
+    assert_eq!((owner.body_check_threads(), tight.used()), (2, 0));
 }

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-soak-stop-proved-before-unregister-and-drain-a-panic-behind-the-attach",
+  "kind": "contract-change",
+  "changed": "The invariant of soak-stop-proved-before-unregister-and-drain spoke of runs that return. It now also holds a run and a device acceptance step that panic between the attach and the proven stop: each parks its thread with the controller attached (or_hold in storage/device/spdk/connect.rs, called by attach_and_bump in soak/bound.rs and by step in soak/acceptance.rs), where the unwind reached main before and the process ended with the controller enabled. The clauses on the drain, the unregistration and a refused stop stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "soak-stop-proved-before-unregister-and-drain",
+    "reason": "A panic behind the attach dropped the driver with no disable, and the end of the process then gave its pages back: the native library's exit handler unmaps its hugepages and the kernel frees the rest, both ahead of the kernel's own reset of the function. On a host with no IOMMU a controller goes on writing the pages of its open reads until its own disable, whatever its bus master bit reads, so another process could get those pages while the controller wrote them. The fault was read from the code and the pinned library's source, and the controller's behavior from runs on a device; no run has shown a soak that panicked. A kill and an abort of the process stay outside the record: no code of the process runs behind them."
+  }
+}

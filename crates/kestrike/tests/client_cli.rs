@@ -1797,7 +1797,7 @@ fn a_start_over_a_record_of_format_5_ends_as_over_the_same_record_of_format_4_an
     assert_ne!(output.status.code(), Some(0), "{stderr}");
     let unmarked = format!(
         "kestrike-client: the mappings: {mappings:?}: the file's `eni.mark` is missing, repeated, unknown \
-         or malformed\n"
+         or malformed, or holds a value this read refuses\n"
     );
     assert_eq!(stderr, unmarked);
     let _ = fs::remove_dir_all(&root);

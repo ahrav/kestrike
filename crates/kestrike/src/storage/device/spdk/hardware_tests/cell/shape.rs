@@ -68,6 +68,9 @@ pub(crate) struct Values {
     pub(crate) read_buffers: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) write_buffers: Option<u32>,
+    /// The read pool uses the host plan's `read_buffer_bytes` value when present and `buffer_bytes` otherwise.
+    #[serde(skip)]
+    pub(crate) read_buffer_bytes: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) fills: Option<u32>,
     /// `kept_tails` reports whether the host's plan configures kept tails for the volume's kind, regardless of the place count.
@@ -97,6 +100,7 @@ impl Values {
             hold_full: false,
             read_buffers: None,
             write_buffers: None,
+            read_buffer_bytes: None,
             fills: None,
             kept_tails: false,
         }
@@ -151,8 +155,9 @@ impl Values {
             count,
             buffer_len,
         };
+        let read_len = self.read_buffer_bytes.unwrap_or(self.buffer_bytes);
         let pools = [
-            pool(PoolKind::ReadResponse, slots, self.buffer_bytes),
+            pool(PoolKind::ReadResponse, slots, read_len),
             pool(PoolKind::ReceiveWrite, receive, self.buffer_bytes),
             pool(PoolKind::Maintenance, maintenance, self.buffer_bytes),
             pool(PoolKind::Reservation, 2, IO_UNIT as u32),
@@ -243,6 +248,7 @@ impl Record {
                 hold_full: hold_full.map_or(Ok(false), |field| field.boolean())?,
                 read_buffers: None,
                 write_buffers: None,
+                read_buffer_bytes: None,
                 fills: None,
                 kept_tails: false,
             })
@@ -265,6 +271,7 @@ impl Record {
         let read = |members: Value| Self::parse(members.to_string().as_bytes());
         let record = members.map(read).transpose()?;
         let (read_buffers, write_buffers) = super::binding::buffers(kind, rated)?.unzip();
+        let read_buffer_bytes = super::binding::read_buffer(kind, rated)?;
         let tick = super::binding::tick(kind, rated)?;
         let kept_tails = super::binding::keeps(kind, rated)?;
         let row = crate::storage::AttachShape::named(kind);
@@ -273,6 +280,7 @@ impl Record {
             values: Values {
                 read_buffers,
                 write_buffers,
+                read_buffer_bytes,
                 kept_tails,
                 best_fit: row.is_some_and(|row| row.best_fit),
                 hold_full: row.is_some_and(|row| row.hold_full),

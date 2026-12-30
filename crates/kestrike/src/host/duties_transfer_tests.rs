@@ -7053,3 +7053,143 @@ fn a_restart_sent_again_at_the_pass_s_publish_waits_for_the_publish() {
     );
     assert_eq!(again.passes, (2, 0), "{again:?}");
 }
+
+/// Which turn of [`request_held_to_its_deadline`] pauses between its sample and its steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Paused {
+    /// The turn that accepts the request.
+    AtTheReceipt,
+    /// The first turn of the waiting request that samples the clock less than the pause ahead of the deadline.
+    AheadOfTheDeadline,
+}
+
+/// What [`request_held_to_its_deadline`] read of its request: the sample of the turn that accepted it, the sample
+/// of the turn that resumed it with the reason, and the readings of the turn clock behind the sample that the
+/// accepting turn and the resuming turn each made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HeldRequest {
+    received: Option<u64>,
+    resumed: Option<(u64, crate::failover::report::Resume)>,
+    reads: (u32, u32),
+}
+
+/// The deadline of the request of [`request_held_to_its_deadline`].
+const HELD_DEADLINE_US: u32 = 40_000;
+
+/// The pause of [`request_held_to_its_deadline`], a tenth of its request's deadline.
+const HELD_PAUSE_US: u64 = 4_000;
+
+/// A restart request with its own deadline of [`HELD_DEADLINE_US`], under a cap far above it, whose first view the
+/// lane holds, so the request waits accepted until its deadline resumes it ahead of any drain stage. The turn
+/// `paused` names pauses for [`HELD_PAUSE_US`] between its sample and its steps, and the next turn samples the
+/// clock behind that pause.
+fn request_held_to_its_deadline(paused: Paused) -> HeldRequest {
+    use super::capture::nanos;
+    use super::capture_tests::policy_every;
+    use super::step_tests::{NEVER, step_duties};
+    use crate::failover::planned::Deadline;
+    use crate::host::serve::loop_tests::staged_over;
+    use crate::storage::owner_fixture::set_clock;
+
+    super::roll_tests::reset();
+    bindings();
+    let deadline_us = u64::from(HELD_DEADLINE_US);
+    let request = |record: &ShardRecord| {
+        let deadline = NonZeroU32::new(HELD_DEADLINE_US).unwrap();
+        sealed_by(record, Kind::Restart, 1, deadline)
+    };
+    let warm = crate::host::serve::tests::warm_volume_certified(0);
+    staged_over(warm, |mut stage| {
+        let cap = Deadline::new(1 << 40).unwrap();
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).requesting(key(), cap);
+        let (storage, store) = (stage.storage, stage.store.clone());
+        let skipped = Cell::new(0);
+        let mut delivered = false;
+        let mut held = HeldRequest {
+            received: None,
+            resumed: None,
+            reads: (0, 0),
+        };
+        let (served, _) = stage.serve_until(
+            |rounds, _, _| rounds.skip.set(rounds.skip.get() + skipped.take()),
+            |owner, now| {
+                if held.resumed.is_some() {
+                    return Some(Exit::Stopped);
+                }
+                set_clock(storage, &[Some(nanos(now))]);
+                if !delivered && duties.open() == super::Open::Opened {
+                    delivered = true;
+                    duties.deliver(&request(&record_of(&store)));
+                    duties.lane.inline_mut().hold();
+                }
+                let pauses = match (paused, held.received) {
+                    (Paused::AtTheReceipt, received) => received.is_none(),
+                    (Paused::AheadOfTheDeadline, Some(received)) => {
+                        now + HELD_PAUSE_US >= received + deadline_us
+                    }
+                    (Paused::AheadOfTheDeadline, None) => false,
+                };
+                let pause_us = if pauses { HELD_PAUSE_US } else { 0 };
+                let (exit, reads) =
+                    super::tests::turn_behind_a_pause(&mut duties, owner, now, pause_us);
+                if held.received.is_none() && last_bound() == Some(Binding::Accept) {
+                    (held.received, held.reads.0) = (Some(now), reads);
+                    skipped.set(pause_us);
+                } else if let Some(reason) = super::roll_tests::resumed_reason() {
+                    (held.resumed, held.reads.1) = (Some((now, reason)), reads);
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(super::roll_tests::starts(), 0, "no machine started");
+        held
+    })
+}
+
+/// An accepted request's capped deadline is judged on the clock at the roll's step. The turn here that samples
+/// the clock less than the pause ahead of the waiting request's deadline pauses past it before its steps: the
+/// request resumes `deadline` in that turn. Judging the deadline on the turn's sample would leave the request
+/// accepted into the next turn, behind its deadline. The turn that accepts a request reads the turn clock behind
+/// its sample twice, for the receipt and for the roll's step, and each turn of a waiting request once.
+#[test]
+fn a_waiting_request_whose_turn_pauses_past_its_deadline_resumes_in_that_turn() {
+    use crate::failover::report::Resume;
+    let held = request_held_to_its_deadline(Paused::AheadOfTheDeadline);
+    let due = held.received.expect("the request was accepted") + u64::from(HELD_DEADLINE_US);
+    let (resumed, reason) = held.resumed.expect("the request resumed");
+    assert_eq!(reason, Resume::Deadline);
+    assert!(
+        resumed < due && resumed + HELD_PAUSE_US >= due,
+        "the request resumed in the turn sampled at {resumed}, and its deadline is {due}: the resuming turn \
+         samples the clock ahead of the deadline and steps at or past it"
+    );
+    assert_eq!(
+        held.reads,
+        (2, 1),
+        "the readings of the clock behind the sample in the accepting turn and in the resuming turn"
+    );
+}
+
+/// A request's deadline counts from its receipt. The turn here that accepts the request pauses between its sample
+/// and its steps, and the request resumes `deadline` on the first turn sampled at or past its deadline behind the
+/// receipt. Counting the deadline from the accepting turn's sample would end it early by the pause.
+#[test]
+fn a_request_accepted_behind_a_pause_counts_its_deadline_from_its_receipt() {
+    use crate::failover::report::Resume;
+    let held = request_held_to_its_deadline(Paused::AtTheReceipt);
+    let received = held.received.expect("the request was accepted") + HELD_PAUSE_US;
+    let due = received + u64::from(HELD_DEADLINE_US);
+    let (resumed, reason) = held.resumed.expect("the request resumed");
+    assert_eq!(reason, Resume::Deadline);
+    let round = crate::host::serve::loop_tests::ROUND_US;
+    assert!(
+        (due..due + round).contains(&resumed),
+        "the request resumed in the turn sampled at {resumed}, and its deadline behind its receipt is {due}"
+    );
+    assert_eq!(
+        held.reads,
+        (2, 1),
+        "the readings of the clock behind the sample in the accepting turn and in the resuming turn"
+    );
+}

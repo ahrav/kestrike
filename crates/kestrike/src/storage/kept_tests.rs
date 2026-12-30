@@ -309,8 +309,9 @@ fn a_hit_whose_chunk_the_checking_thread_sums_answers_over_its_kept_bytes_and_re
     let buffers = arena();
     let mut dev = Device::new(&storage, &buffers);
     let mut taker = (dev.volume)
-        .check_hits_apart(&mut EngineBudget::new(1 << 24))
-        .unwrap();
+        .check_hits_apart(1, &mut EngineBudget::new(1 << 24))
+        .unwrap()
+        .remove(0);
     let payload = bytes(4_096, 31);
     let lease = published(&storage, &mut dev, &key(1), 0, &payload);
     let (status, answered, lens, jobs) = hit_apart(&mut dev, &mut taker, &lease);

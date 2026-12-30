@@ -289,7 +289,7 @@ fn each_broken_comparison_list_budget_weight_or_closure_is_refused_by_name() {
     let named = harness.clone();
     assert_eq!(
         refused(|d| member(d, "weights").insert(named.as_str(), integer(1000))),
-        format!("the weight 1000 of {harness} passes the pr profile's batch budget of 39")
+        format!("the weight 1000 of {harness} passes the pr profile's batch budget of 20")
     );
 }
 
@@ -458,17 +458,7 @@ fn each_profile_runs_in_the_batches_its_weights_cut_from_its_sorted_harnesses() 
         holding.iter().filter(|count| **count > 0).count() >= 2,
         "{holding:?}"
     );
-    assert!(holding.iter().all(|count| *count <= 2), "{holding:?}");
-    let last: Vec<&String> = cut
-        .last()
-        .expect("a batch")
-        .iter()
-        .filter(|name| heavy.contains(name))
-        .collect();
-    assert!(
-        last.len() == 1 && last[0].contains("::ownership_fields_round_trip_"),
-        "{last:?}"
-    );
+    assert!(holding.iter().all(|count| *count <= 1), "{holding:?}");
     assert_eq!(
         batch_files(1)[0].names(),
         ["kani.argv", "kani.txt", "kani.exit"]

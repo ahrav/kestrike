@@ -82,7 +82,6 @@ pub(crate) struct Staging {
     pub(crate) last_timeout: Option<(usize, u16)>,
     /// `event` retains the first controller event reported by a staged status.
     pub(crate) event: Option<ControllerEvent>,
-    /// The long writes whose parts hold records (PARTS-ONE-TERMINAL of `parts`).
     pub(crate) parts: Parts,
 }
 
@@ -136,7 +135,7 @@ impl Slots {
             timeouts: 0,
             last_timeout: None,
             event: None,
-            parts: Parts::holding(depth as usize / 2),
+            parts: Parts::holding(depth as usize),
         };
         let cell = NonNull::from(Box::leak(Box::new(UnsafeCell::new(staging))));
         let contexts: Box<[Context]> = (0..depth)

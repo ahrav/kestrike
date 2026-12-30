@@ -2876,18 +2876,18 @@ is `Exit::Retire` in the former owner's unit journal, which it prints when that 
 An acknowledged fill may be missing where it is among the last acknowledged: an acknowledged record behind the
 journal's first hole is lost as the unflushed tail (`docs/durability-guarantees.md`, the losses), and its key
 then answers a miss or its earlier version. A fill's acknowledgment follows its record's admission to the
-journal, and the journal holds at most 8 blocks that are not yet durable, the open block among them
+journal, and the journal holds at most 32 blocks that are not yet durable, the open block among them
 (`queue_blocks` of the tenure's bounds, `suffix_queue` of an `ebs` volume), each of 3,980 payload bytes, 3,970
-of them behind the block's head. The journal of an `ebs` owner turns inside its tenure and rests no open
-block: a block seals at the poll behind its first record once each block sealed ahead of it is written, and a
-full block seals at once. Neither moves the bound, since an append is refused while 8 blocks are not durable
+of them behind the block's head. The journal of an `ebs` owner turns inside its tenure. A full block seals at
+once, and an open one gathers for 2 ms (`suffix_flush_ns`). Neither moves the bound, since an append is refused while 32 blocks are not durable
 (`SuffixLog::record`). A fill's record
 takes 96 bytes at the least, 16 of them the header of a part, and a record may end in a block behind the one
-it begins in. Packed as tightly as that allows, the 8 blocks hold the ends of 42, 41, 41, 41, 41, 42, 41 and
-41 records: a cut takes at most 330 acknowledged fills, 2,719,200 bytes of objects at 8,240 bytes each. The
+it begins in. Packed as tightly as that allows, each of the 32 blocks holds the ends of 41 records, and the first
+and each fifth one behind it of 42: a cut takes at most 1,319 acknowledged fills, 10,868,560 bytes of objects at
+8,240 bytes each. The
 bound is the packing's and no measured maximum; replaced versions, sealed blocks and the PUT admission lower
 what a run can lose. It is a necessary test and no sufficient one: a fill that replaces its key's version
-takes 153 bytes, so 210 such fills take 32,130 bytes, more than the 31,760 that 8 blocks hold behind their
+takes 153 bytes, so 831 such fills take 127,143 bytes, more than the 127,040 that 32 blocks hold behind their
 heads, and the count passes them. The judge holds to it the missing fills together with every fill that the
 former owner acknowledged or served in a hit and whose
 `sent` line stands behind the first missing fill's acknowledgment, of any key and whatever became of it,

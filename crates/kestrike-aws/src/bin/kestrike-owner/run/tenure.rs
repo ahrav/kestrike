@@ -18,9 +18,10 @@
 //!   host the records name standby from one they name in no role. A stop request that lands in that turn
 //!   ends the run with the same status.
 //! - STOP-ORDER: the stop takes the disk side to its proven stop first, the driver or the fencer's table it
-//!   is handed or the controller no connect took, and then the port, whose stop proves its DMA off. Behind
-//!   either stop unproven, and behind a custody that holds its driver or dropped it, the process is kept
-//!   (`hold`): no later command is issued, nothing is released and no park follows. A park therefore
+//!   is handed or the controller no connect took, and then the port, whose stop proves its DMA off. A custody
+//!   that says the connect ran and refused names that same controller: the connect returns an attach error
+//!   only where it took no handle from the stage: where the stage held one it still holds it, and where it
+//!   held none the connect kept none. A park therefore
 //!   follows two proven stops, and a parked process holds a stopped controller and a stopped port until
 //!   the body returns them to the release.
 //! - CYCLE-ENDS-THE-RUN: a store request that ended unknown or failed as unavailable ends the cycle, also
@@ -102,7 +103,7 @@ use kestrike::failover::restart::LocalSource;
 use kestrike::host::cause::Cause;
 use kestrike::host::config::Config;
 use kestrike::host::cycle::CycleEnd;
-use kestrike::host::duties::{STATUS_US, StoppedFills, StrayedRoll};
+use kestrike::host::duties::{NamedVersion, STATUS_US, StoppedFills, StrayedRoll};
 use kestrike::host::incarnation::{
     Announce, Composition, Device, Ending, Held, Opening, Serving, Stopped,
 };
@@ -120,8 +121,8 @@ use kestrike::storage::device::connect::ConnectError;
 use kestrike::storage::store::{Client, Store, WatermarkLog};
 use kestrike::storage::{BootClock, CpuSet, LinuxPlatform, ServingClock, SpdkAttachError, Storage};
 
-use super::hold::hold;
-use super::lines::{kept_panic, said};
+use super::hold::Unproven;
+use super::lines::{kept_panic, said, tell};
 use super::stage::Stage;
 
 /// The tries of the `Starting` publication and of each hand-over of a final status. The one taker of this
@@ -130,7 +131,9 @@ use super::stage::Stage;
 const TRIES: NonZeroU32 = NonZeroU32::new(3).unwrap();
 /// The drain bound of each teardown, in microseconds of the turn clock.
 const PATIENCE_US: u64 = 30_000_000;
-/// How often a serving turn reads the store client's gain, in microseconds of the turn clock.
+/// How often a serving turn reads the store client's gain, in microseconds of the turn clock. The hook judges
+/// the period on the turn's sample, the one reading of the turn clock its turn hands it, so a read can come
+/// one turn late.
 const CHECK_US: u64 = 10_000;
 /// The longest one sleep of a park, in microseconds, so a stop request ends a park's call within it.
 const SLICE_US: u64 = 50_000;
@@ -169,6 +172,7 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) err: &'p Handoff,
     /// The write end of the supervisor's status pipe, where the run was given one (STATUSES-RELAYED).
     pub(crate) status: Option<&'p File>,
+    pub(crate) unproven: &'p Unproven,
 }
 
 /// How the body's incarnation ended.
@@ -402,6 +406,7 @@ where
         out,
         err,
         status,
+        unproven,
     } = parts;
     let (arena, registration) = (dataplane.arena, dataplane.registration);
     let volume = inputs.holder().volume;
@@ -444,6 +449,15 @@ where
                 format_args!(
                     "the controller granted {granted} of the {asked} queue pairs the plan asked: this owner \
                      serves over {granted}"
+                ),
+            );
+        }
+        if let Some((part, commands)) = pending.part_grant() {
+            said(
+                err,
+                format_args!(
+                    "part_bytes={part}: a read or a write above {part} bytes leaves as parts of {part} bytes, and \
+                     one queue pair holds {commands} commands"
                 ),
             );
         }
@@ -513,6 +527,7 @@ where
         execution: Execution::new([0; EXECUTION]),
         client,
         local: &mut local,
+        state: &config.state,
         plane: &mut listing,
         refusals: &mut refusals,
         device: Device {
@@ -565,6 +580,7 @@ where
     let mut held = None::<(&'static str, Option<String>)>;
     let mut rolling = None::<StrayedRoll>;
     let mut stopped = None::<StoppedFills>;
+    let mut told = None::<NamedVersion>;
     // The relay runs for as long as the incarnation holds this sender, which it drops at its return and
     // where it unwinds (STATUSES-RELAYED).
     let (publishing, published) = mpsc::channel::<Infallible>();
@@ -610,11 +626,13 @@ where
                 late.set(Some(cause.to_string()));
             }
         };
+        // This build keeps no restart's request to retire: the intake refuses, and the request comes back in the
+        // incarnation's end.
         incarnate(
             (gate, standby),
             composition,
             now_us,
-            (vet, lane, opened),
+            (vet, lane, opened, |_| false),
             |owner: &mut Owner<'_, '_, '_, _, _, _>, duties: &Duties<'_, _, _, _>, now: u64| {
                 if now.saturating_sub(checked) < CHECK_US {
                     return None;
@@ -634,6 +652,7 @@ where
                         said(err, format_args!("{fills}"));
                     }
                 }
+                tell(out, &mut told, duties.named_version(owner));
                 if duties.start_changed(&mut held)
                     && let Some(refusal) = duties.start_refused()
                 {
@@ -657,19 +676,32 @@ where
                 let (handed, transport) = match held {
                     Held::Driver { disk, transport } => (Some(LabHanded::Driver(disk)), transport),
                     Held::Table { table, transport } => (Some(LabHanded::Table(table)), transport),
-                    Held::Transport(transport) => (stage.take().map(LabHanded::Pending), transport),
-                    Held::Volume { .. } => hold("a volume that did not quiesce keeps its driver"),
-                    Held::Owner(_) => hold("an owner that did not shut down keeps its driver"),
-                    Held::Unwound(_) => hold("a release that unwound dropped its driver unstopped"),
+                    // Behind a connect that ran and refused, as where no connect ran, the handle the stage
+                    // holds is the controller to stop: the connect returns an attach error only where it
+                    // took no handle from the stage, and a refused install hands its driver back. Where
+                    // the stage held a handle it still holds it, and where it held none the connect kept
+                    // none.
+                    Held::Transport(transport) | Held::Refused(transport) => {
+                        (stage.take().map(LabHanded::Pending), transport)
+                    }
+                    Held::Volume { .. } => {
+                        unproven.hold("a volume that did not quiesce keeps its driver")
+                    }
+                    Held::Owner(_) => {
+                        unproven.hold("an owner that did not shut down keeps its driver")
+                    }
+                    Held::Unwound(_) => {
+                        unproven.hold("a release that unwound dropped its driver unstopped")
+                    }
                 };
                 if let Some(handed) = handed
                     && let Err(cause) = stage.halt(handed)
                 {
-                    hold(&cause);
+                    unproven.hold(&cause);
                 }
                 let mut port = transport.into_port();
                 if port.stop().is_err() {
-                    hold("the port's stop stayed unproven");
+                    unproven.hold("the port's stop stayed unproven");
                 }
                 stopped_port.set(Some(port));
                 Ok::<(), Infallible>(())
@@ -726,7 +758,7 @@ where
         (None, Some(port)) => Returned::Port(port),
         // A stop that returned handed its port over first, so no end reaches this arm with a port at
         // large; an end that did would have no port to give the release.
-        (None, None) => hold("the incarnation's stop handed no port back"),
+        (None, None) => unproven.hold("the incarnation's stop handed no port back"),
     };
     (returned, outcome)
 }

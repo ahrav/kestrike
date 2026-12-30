@@ -187,6 +187,7 @@ pub(crate) fn asked_of(depth: u16, pairs: Option<u32>) -> SpdkConfig {
     SpdkConfig {
         queue_depth: queue_depth(depth),
         queue_pairs: pairs.unwrap_or(CONFIG.queue_pairs),
+        timeout_io_us: None,
         ..CONFIG
     }
 }
@@ -238,7 +239,7 @@ pub(crate) fn io_shape(
         "read_ahead": storage.read_ahead,
         "metadata_commands": storage.metadata_commands,
         "reservation_commands": reservation_commands,
-        "buffer_bytes": arena.config().pool(PoolKind::ReadResponse).buffer_len,
+        "buffer_bytes": arena.config().pool(PoolKind::ReceiveWrite).buffer_len,
     })
 }
 
@@ -1078,7 +1079,10 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
         let io = polled(io_shape(storage, self.arena, table_depth, reserved), tick);
-        let (io, short) = queued(io, granted(disk.attach_facts()));
+        let granted = granted(disk.attach_facts());
+        let part = granted.map(|(_, queue)| queue.part);
+        let (mut io, short) = queued(io, granted);
+        io["part_bytes"] = serde_json::json!(part);
         self.io = Some(io);
         if short {
             let _ = self.stop_driver(disk);

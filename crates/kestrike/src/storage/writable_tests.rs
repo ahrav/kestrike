@@ -4618,6 +4618,81 @@ fn a_two_command_body_whose_last_run_ends_short_of_its_end_keeps_the_order_of_it
 }
 
 #[test]
+fn an_offer_shorter_than_a_two_command_body_s_rest_lends_each_piece_before_it_pulls_the_next() {
+    let (storage, buffers) = sixteen_chunk_storage();
+    let (mut dev, mut fill, payload, packets, mut pieces) =
+        sixteen_begun(&storage, &buffers, 43, SIXTEEN.0);
+    let lent = super::writable::LENT.get().1;
+    let mut seen = Vec::new();
+    let mut four =
+        (pieces.by_ref().take(4)).inspect(|_| seen.push(super::writable::LENT.get().1 - lent));
+    let offered = fill.lend_offer(&mut dev.volume, &mut four, &mut ample_io());
+    assert_eq!(
+        (
+            offered.map_err(|(taken, _, refusal)| (taken, refusal)),
+            seen
+        ),
+        (Ok(4), vec![0, 1, 1, 1]),
+        "the offer's first piece is lent ahead of the second's pull, and the segment's loop counts its three pieces at its end"
+    );
+    let mark = dev.control.logged();
+    let offered = fill.lend_offer(&mut dev.volume, &mut pieces, &mut ample_io());
+    assert_eq!(
+        offered.map_err(|(taken, _, refusal)| (taken, refusal)),
+        Ok(27)
+    );
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!(
+        write_lens_behind(&dev.control, mark),
+        sixteen_commands(SIXTEEN.0)
+    );
+    sixteen_stored(&storage, dev, fill, &payload);
+    drop(packets);
+}
+
+#[test]
+fn an_offer_of_unstated_length_that_ends_inside_the_second_segment_lends_its_pieces_in_order() {
+    let (storage, buffers) = sixteen_chunk_storage();
+    let (mut dev, mut fill, payload, packets, mut pieces) =
+        sixteen_begun(&storage, &buffers, 44, SIXTEEN.0);
+    let mark = dev.control.logged();
+    let before = super::volume_fixture::writes(&dev.control);
+    let lent = super::writable::LENT.get().1;
+    let mut left = 20;
+    let mut short = std::iter::from_fn(|| {
+        left -= usize::from(left > 0);
+        (left > 0).then(|| pieces.next()).flatten()
+    });
+    assert_eq!(
+        short.size_hint(),
+        (0, None),
+        "premise: the offer states no length"
+    );
+    let offered = fill.lend_offer(&mut dev.volume, &mut short, &mut ample_io());
+    assert_eq!(
+        (
+            offered.map_err(|(taken, _, refusal)| (taken, refusal)),
+            super::writable::LENT.get().1 - lent,
+            super::volume_fixture::writes(&dev.control) - before
+        ),
+        (Ok(19), 19, 0),
+        "fifteen pieces of the first segment and four of the second are lent, and no command left"
+    );
+    let offered = fill.lend_offer(&mut dev.volume, &mut pieces, &mut ample_io());
+    assert_eq!(
+        offered.map_err(|(taken, _, refusal)| (taken, refusal)),
+        Ok(12)
+    );
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!(
+        write_lens_behind(&dev.control, mark),
+        sixteen_commands(SIXTEEN.0)
+    );
+    sixteen_stored(&storage, dev, fill, &payload);
+    drop(packets);
+}
+
+#[test]
 fn a_revocation_or_a_cutoff_while_a_body_s_last_run_is_pulled_sends_no_command_and_refuses_the_run_s_first_piece()
  {
     for stop in [ReceiveError::Revoked, ReceiveError::Closed] {
@@ -7421,7 +7496,7 @@ fn an_open_run_leaves_ahead_of_a_lent_record_s_command_and_a_run_that_waits_keep
         "premise: the small record stands in an open run"
     );
     let mut lent = reserve(&storage, &lent_key, 0, large.len()).unwrap();
-    dev.volume.begin_write_turn(0);
+    dev.volume.begin_write_turn(0, 0);
     let (packets, taken) = offered_whole(&mut dev, &buffers, &mut lent, &large);
     assert_eq!(taken, packets.len(), "every piece of the record is lent");
     let staged = lent.receive(&mut dev.volume, &[], &mut ample_io());
@@ -7438,7 +7513,7 @@ fn an_open_run_leaves_ahead_of_a_lent_record_s_command_and_a_run_that_waits_keep
         packets.iter().all(|packet| packet.device_held()),
         "the staged list keeps its references"
     );
-    dev.volume.begin_write_turn(2);
+    dev.volume.begin_write_turn(2, 0);
     assert_eq!(lent.receive(&mut dev.volume, &[], &mut ample_io()), Ok(0));
     let at = |fill: &WritableFill<'_, '_, TestPlatform>| {
         super::volume_fixture::device_byte(&storage, locator_of(&storage, fill)) as u64
@@ -7685,3 +7760,6 @@ fn the_largest_record_lends_from_a_pool_of_32_packets_and_returns_each_at_its_te
     drop(lease);
     retire_all(&storage, &[k]);
 }
+
+#[path = "writable_parts_tests.rs"]
+mod parts;

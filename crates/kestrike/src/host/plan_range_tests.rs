@@ -63,6 +63,11 @@ fn a_plan_of_a_range_hands_the_driver_the_range_s_slice_and_changes_nothing_else
         length: 2_812_129_837_056,
     };
     assert_eq!(first.spdk().slice, Some(half));
+    assert_eq!(
+        first.spdk().timeout_io_us,
+        None,
+        "a shipped owner's polls read no clock and no command for a report that nothing reads"
+    );
     let drive = whole(DeviceKind::Nvme, "vol-0123456789abcde32");
     let rest = |plan: &Plan| {
         let spdk = plan.spdk();
