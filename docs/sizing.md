@@ -886,7 +886,11 @@ and its standby entries together. `HOST_ROLES_MAX` gives it as 10, and
 `standbys_per_host_max` bounds the standby entries at 10 by default
 (`crates/kestrike/src/failover/zone_loop/config.rs`), so a host that owns no
 shard, as one that replaced another, can fill each of its roles. The zone loop counts
-roles and reads nothing of what a role takes. So set `host_roles_max` no
+roles and reads nothing of what a role takes. Each role can come to be an
+owner's: a takeover makes an owner of a standby, and no step of the loop moves
+an owner back. In a simulated zone of 10 hosts that owned 4 shards each, a
+restart of one host after another left two hosts with 10 owners and four with
+none. So set `host_roles_max` no
 higher than each of the five allows on the host:
 
 - the network interfaces of the instance type, less the one the host keeps
