@@ -2715,7 +2715,7 @@
   {"case": "a_committed_blocker_runbook_keeps_what_a_refused_load_shows_apart_from_what_it_predicts",
    "document": "docs/runbooks/failover/RB-blocker.md",
    "region": [{"step": "H1", "field": "Deviation"}],
-   "ends": "Where the hold stands past the Timeout and the shard record still names this host owner, at whatever attempt, escalate to `{escalation_owner}` with the record and both entries, take this step's Action again at each `{held_owner_review}` and add each reading to that escalation."},
+   "ends": "Where the hold stands past the Timeout and the shard record still names this host owner, at whatever attempt, escalate to `{escalation_owner}` with the record and the entries read. At each `{held_owner_review}` read the shard record again and take this step's Action, with no standby's entry where the record names no standby, and add each reading to that escalation."},
   {"case": "a_committed_blocker_runbook_keeps_what_a_refused_load_shows_apart_from_what_it_predicts",
    "document": "docs/runbooks/failover/RB-blocker.md",
    "region": [{"step": "M2", "field": "Action"}],

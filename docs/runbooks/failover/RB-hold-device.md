@@ -247,8 +247,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   shard's active volume. In both cases record the successor's `(g, owner, E)`, confirm on a later report that the new
   owner's entry reads `serving`, and stop; the page is stale. Where no report shows that within `{recovery_wait}`, open
   [RB-blocker at step 1](RB-blocker.md#step-1-find-the-blocked-shard) for the shard. A warm load refused with a cause
-  the cold fallback
-  covers can be followed by a cold bootstrap
+  the cold fallback covers can be followed by a cold bootstrap
   ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): where the refusing tenure's clear of
   the named checkpoint commits, a bootstrap that an incarnation reaches over the cleared record is cold.
 - **Retry or reconcile:** none.

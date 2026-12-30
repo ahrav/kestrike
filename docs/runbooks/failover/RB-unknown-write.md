@@ -416,9 +416,9 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   left it. The closing write stands behind the last page fence (`close` in `failover/fresh.rs`), a first acquisition
   makes it as well, and its start took no tenure whether the write committed or not. The next start is the same-host
   restart, which goes on by itself while this host's pair still holds the reservation. Each such try takes one attempt
-  of the generation, of at most 2,147,483,646 (`ATTEMPTS_MAX`), and a write that stays throttled past the
-  client's own repeats reads `unknown` too, so a try can be lost with no other writer, and where the registration goes
-  between two tries the start parks `unheld` and a person
+  of the generation, of at most 2,147,483,646 (`ATTEMPTS_MAX`), and a write that stays throttled past the client's own
+  repeats reads `unknown` too, so a try can be lost with no other writer, and where the registration goes between two
+  tries the start parks `unheld` and a person
   takes [that section of RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding). Read whom step 2's record names
   owner:
   - the writer, on the same generation and active volume, at the attempt that bump acknowledged or a later

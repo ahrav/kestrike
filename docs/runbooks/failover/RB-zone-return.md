@@ -388,8 +388,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   the evidence of a lost tenure stands ([RB-retirement](RB-retirement.md#a-single-reach-shard)), and then a replacement
   state.
 - **Expected invariant:** every shard record still names the owner, the volume and the generation it named before
-  the outage, and a checkpoint, the one named at this read. So each restart of a record of `Shared` or `Attached`
-  reach can load warm where its own read still names one, and step 4 reads whether it did. The
+  the outage, and a checkpoint, the one named at this read. So each restart of a record of `Shared` or `Attached` reach
+  can load warm where its own read still names one, and step 4 reads whether it did. The
   joined listing reads the active volume of each such record available, as it reads the device of a record of
   `Instance` reach that it shows. For a record of `Instance` reach the owner's instance reads `running` or
   `pending` under the id the directory held at the read of `{zone_baseline}`, with a launch time no later than
@@ -701,22 +701,21 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   returned earlier took the shard over while its owner was still down, which step 3's comparison then records,
   and that host reads `restart` or `lineage` where its takeover's write committed and its next incarnation
   finished by the restart; `entries.recovery.outcome` says whether the arm completed), its tenure
-  `entries.tenure.g` and `entries.tenure.a`, `entries.coverage`, `entries.times.loaded_us`, the four fields of
-  the serving check (`entries.serving`, `entries.phase`, `entries.withheld` and `entries.refusal`), and the fields that
-  say how
+  `entries.tenure.g` and `entries.tenure.a`, `entries.coverage`, `entries.times.loaded_us`, the four fields of the
+  serving check (`entries.serving`, `entries.phase`, `entries.withheld` and `entries.refusal`), and the fields that say
+  how
   the volume loaded: `entries.readiness`, `entries.metadata`,
   `entries.load_refusal`, the retention account `entries.retention` with its `installed` and `first_damage`,
   `entries.times.retained_us`, and from two reports of one tenure `entries.read_defects` and `entries.read_errors`
   ([reading a host report](README.md#reading-a-host-report)). Then read each shard record of the batch strongly
   consistent, as step 2 reads it ([reading a store record](README.md#reading-a-store-record); the same decode,
-  `kestrike-record 'shard#<shard>'`): its owner, active volume, generation, attempt counter and named checkpoint, in
-  its `owner:`, `active:`, `generation:`, `attempts:` and `checkpoint:` lines. For hosts started together
+  `kestrike-record 'shard#<shard>'`): its owner, active volume, generation, attempt counter and named checkpoint, in its
+  `owner:`, `active:`, `generation:`, `attempts:` and `checkpoint:` lines. For hosts started together
   as a cycle, this read names the owner of each of their shards. Read the item `replacement#<shard>` of each
   shard of the batch the same way. No item shows, with no decode, that the shard has no receipt; the generation
   of an item's request is the `generation:` line of `kestrike-record 'replacement#<shard>'`. Read the zone's origin
-  request rate `{origin_rate_source}`. Save
-  that rate with the edges of the bucket that it counts, its coverage of that bucket, the selector as the source
-  resolved it and its scope; record a service-wide rate as not the zone's. With each
+  request rate `{origin_rate_source}`. Save that rate with the edges of the bucket that it counts, its coverage of that
+  bucket, the selector as the source resolved it and its scope; record a service-wide rate as not the zone's. With each
   read of this step, a later read of a pending entry included, read `holds.operator` in the current document
   and record it as read.
 - **Expected invariant:** the shard of a named row is asked one thing here and in the Deviation: its record names the
@@ -736,12 +735,11 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   `entries.tenure.a` twice the record's attempt counter; and the shard has no receipt, or one whose request's
   generation is not above the record's. The origin rate at most `{origin_load_budget}` above
   `{origin_baseline}`, on a rate that the Deviation does not leave "not established". The serving check reads four
-  fields of the owner entry at the record's owner, active
-  volume and tenure: `entries.serving` reads `serving`, `entries.phase` reads neither `held` nor `parked`,
-  `entries.withheld` reads false and `entries.refusal`
-  reads null. A held or parked entry keeps the serving state of the tenure that ended, so its phase is read ahead of
-  that state (`entry_class` in `failover/report/status/build.rs`). The four fields are a sample taken when the entry
-  was built, and each of them can change inside
+  fields of the owner entry at the record's owner, active volume and tenure: `entries.serving` reads `serving`,
+  `entries.phase` reads neither `held` nor `parked`, `entries.withheld` reads false and `entries.refusal` reads null. A
+  held or parked entry keeps the serving state of the tenure that ended, so its phase is read ahead of that state
+  (`entry_class` in `failover/report/status/build.rs`). The four fields are a sample taken when the entry was built, and
+  each of them can change inside
   one tenure. So take the entry from a report that advances when the step decides: read the host's report
   twice then, two sealing periods apart, each read
   behind the host's start, and take the entry from the later read where it shows the same `writer.boot` as
@@ -786,22 +784,18 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   neither passes nor fails. Three further statements stand apart from the check and from each other, each recorded on
   its own ground alone: no slot damage detected, on a null `first_damage` in this load's account; no new counted read
   failure, on `entries.read_defects` and `entries.read_errors` that both state a count and stand still across two
-  reports
-  of one tenure, the second of them below 254, where it stops counting; and payloads verified for named keys, on a
-  complete read of
-  each named key whose bytes equal those known for it.
+  reports of one tenure, the second of them below 254, where it stops counting; and payloads verified for named keys, on
+  a complete read of each named key whose bytes equal those known for it.
 - **Timeout:** `{restart_wait}`.
 - **Deviation:** the origin rate passes `{origin_load_budget}` above `{origin_baseline}`: pause the starts and
   escalate. A rate saved with no interval or no coverage, one whose bucket does not open behind the last start of the
-  batch, one whose coverage leaves out a part of its bucket, and a service-wide rate each leave the batch decision
-  "not established": start no further batch from it. A baseline that lacks one of the facts that the Entry conditions
-  ask of it leaves every batch so, and nobody supplies the fact behind the outage. The decision waits for a rate of the
-  zone that has none of these
-  faults, up to this step's Timeout. Behind it the batch is unverified as one that is still pending: escalate to
-  `{escalation_owner}` with the rates as saved. A
-  host of the batch does not run or report: the batch is not verified; start no further batch and
-  escalate to `{escalation_owner}`. An owner entry short of a completed recovery and `serving`, held, parked or failed
-  after
+  batch, one whose coverage leaves out a part of its bucket, and a service-wide rate each leave the batch decision "not
+  established": start no further batch from it. A baseline that lacks one of the facts that the Entry conditions ask of
+  it leaves every batch so, and nobody supplies the fact behind the outage. The decision waits for a rate of the zone
+  that has none of these faults, up to this step's Timeout. Behind it the batch is unverified as one that is still
+  pending: escalate to `{escalation_owner}` with the rates as saved. A host of the batch does not run or report: the
+  batch is not verified; start no further batch and escalate to `{escalation_owner}`. An owner entry short of a
+  completed recovery and `serving`, held, parked or failed after
   its fence: the batch is not verified either; start no further batch, keep the hold and open
   [RB-blocker](RB-blocker.md) for that shard. A warm load that refused is such an entry: it never reads `serving`.
   An owner entry that reads `serving` with `entries.withheld` true, or with a label in `entries.refusal`, keeps
@@ -866,21 +860,21 @@ ends the tenure short of `live`, so its entry never reads `serving`.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entries and each host report's `writer.boot` and `sequence` at each of the reads that the
   advance is judged by, including reports with no entries; the shard records, the receipt items and the rate as the
-  Action saves it; the checkpoint that each read of a shard record names, as the one named at that read, and the
-  source checkpoint of the load as not shown by the report;
+  Action saves it; the checkpoint that each read of a shard record names, as the one named at that read, and the source
+  checkpoint of the load as not shown by the report;
   `holds.operator` as each read of this step read it; and, apart from the serving
-  check, each hit an operator observed, with its key and its time. Beside them, one comparability record of the
-  baseline and the batch:
+  check, each hit an operator observed, with its key and its time. Beside them, one comparability record of the baseline
+  and the batch:
   - Routing definition in force at the baseline, with its members.
   - Routing definition in force at the batch, with its members.
-  - Same population: `yes`, `no` or `unknown`; `unknown` where a definition or its members were not read. No step
-    of this runbook reads a routing definition: name the source where another record gave one. This record decides no
+  - Same population: `yes`, `no` or `unknown`; `unknown` where a definition or its members were not read. No step of
+    this runbook reads a routing definition: name the source where another record gave one. This record decides no
     batch.
   - Evidence: what shows each definition and its members at its time.
   - Each rate or share cited beside the routing definition: its source, the rule that counted its numerator at the
     baseline and at the batch, the raw outcome counts and the denominator; `unknown` where a stratum of the stored
-    outcomes would have to be split. For the zone's origin request rate, the fields that the Action saves with it. A
-    hit share from a client's or a dashboard's feed is such a share and no reading of this runbook's own.
+    outcomes would have to be split. For the zone's origin request rate, the fields that the Action saves with it. A hit
+    share from a client's or a dashboard's feed is such a share and no reading of this runbook's own.
 
 ### Step 5: Clear the hold
 

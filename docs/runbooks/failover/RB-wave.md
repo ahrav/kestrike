@@ -909,9 +909,8 @@ Beside this step: [what the code does](#the-code-at-step-1).
   older image makes one, can be final for the warm set of the volume it opens, so an emergency return begins
   with a build at or above the floor: the artifact's warm load ends
   `entries.metadata` `unloadable` with `entries.load_refusal` `stale-write` and the cause `saved` over a slot
-  that states a pair or a hand, and where its composition calls the cold fallback and
-  the fallback's clear commits, the shard record names no checkpoint behind it, for the build that wrote the slot as for
-  every other, until a tenure
+  that states a pair or a hand, and where its composition calls the cold fallback and the fallback's clear commits, the
+  shard record names no checkpoint behind it, for the build that wrote the slot as for every other, until a tenure
   publishes a checkpoint of its own
   ([RB-rollback](RB-rollback.md#what-the-code-does) states both). An entry that reads those labels under a build below that floor says nothing of the device either way and shows that no clear committed: the record still names the checkpoint, and that artifact starts no more over the volume. The park over a wide shard record: where the target's set declares reads of shard record formats up to 7,
   record each shard whose stored record reads a format of 5, 6 or 7 that lies outside the shard record write
