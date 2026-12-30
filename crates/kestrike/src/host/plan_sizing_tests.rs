@@ -1431,6 +1431,26 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(u64::from(fine)),
         fast.shape.read_commands
     ));
+    page.states("On a volume that states 172,856 operations a second or more, and whose two rates afford eight, a put");
+    page.states(
+        "On one `io2` volume of 256,000 operations, at nine tenths of its rate with one put in twenty requests of four \
+         sizes, the 99th percentile of a put was 548 microseconds with every large put in four and 480 with every one \
+         in eight. With puts alone at that rate, on a second such volume, it was 703 in four and 1,253 in eight",
+    );
+    let few =
+        AttachShape::facts(DeviceKind::Ebs).few_cut(fast.shape.read_ahead, fast.shape.buffer_bytes);
+    let few = few.expect("a fast volume takes the word");
+    assert_eq!(few.parts, 8);
+    page.states(&format!(
+        "a put of such a record that finds at most {} other write commands open leaves in eight: commands of {} \
+         bytes, each in a write slot of its own.",
+        few.others,
+        grouped(u64::from(shape.buffer_bytes / few.parts))
+    ));
+    page.states(&format!(
+        "Beside {} or more, or with fewer than eight slots free, the put leaves in four.",
+        few.others + 1
+    ));
     // Each body behind its header of 108 bytes and 4 a window, to the end of its last block of 512 bytes.
     let read = [8_192_u64, 8_704, 15_872, 241_664];
     let hits = rates.1 * 9 / 10 * 4 / read.iter().sum::<u64>();

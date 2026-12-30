@@ -1405,14 +1405,27 @@ parts at nine tenths of that volume ask 151,300 read commands a second, so the
 places and a further get ends `Pressure`; the program that asked may submit it
 again.
 
-A put is cut in four at the most: a record of more than 131,072 bytes leaves in
-write commands of 65,536 bytes on this volume, each once its own fragments are
-in and checked, and the one with the record's header leaves last. A body of
-253,888 bytes arrives in 32 fragments, 8 to a command: its first write leaves
-with fragment 16 and its last with fragment 32, where its one write would
-leave. So each command of a get lies inside one write command. The writes
+The volume of 64,000 operations cuts a put in four at the most: a record of more
+than 131,072 bytes leaves in write commands of 65,536 bytes on this volume, each
+once its own fragments are in and checked, and the one with the record's header
+leaves last. A body of 253,888 bytes arrives in 32 fragments, 8 to a command: its
+first write leaves with fragment 16 and its last with fragment 32, where its one
+write would leave. So each command of a get lies inside one write command. The writes
 take no read slot, and a turn of the owner submits at most 16 of them where
 one command carries a whole record and a turn submits 8.
+
+On a volume that states 172,856 operations a second or more, and whose two rates
+afford eight, a put of such a record that finds at most 16 other write commands
+open leaves in eight: commands of 32,768 bytes, each in a write slot of its own.
+The owner reads the count once for a put, as its second 32,768 bytes begin, and
+counts the commands that other puts in eight have still to send. Beside 17 or
+more, or with fewer than eight slots free, the put leaves in four. On one `io2`
+volume of 256,000 operations, at nine tenths of its rate with one put in twenty
+requests of four sizes, the 99th percentile of a put was 548 microseconds with
+every large put in four and 480 with every one in eight. With puts alone at that
+rate, on a second such volume, it was 703 in four and 1,253 in eight: eight fill
+the write slots, so the count of open writes decides. A put in eight that this
+count chose was not read. One run each, by builds that cut every large put alike.
 
 An owner whose file states more than 2,980,000,000 bytes a second checks the
 bodies of its uploads and of its hits on one thread beside its own, bound to

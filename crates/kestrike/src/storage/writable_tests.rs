@@ -1586,7 +1586,7 @@ fn bytes_repeat_the_first_line_under_later_line_words_and_keep_prefixes() {
 }
 
 /// The extent `fill` holds.
-fn locator_of(
+pub(super) fn locator_of(
     storage: &Storage<TestPlatform>,
     fill: &WritableFill<'_, '_, TestPlatform>,
 ) -> ExtentLocator {

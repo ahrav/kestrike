@@ -305,6 +305,8 @@ pub(crate) struct KindFacts {
     pub(crate) read_parts: u32,
     /// The most read buffers that the longest transfer is cut in, each as long as a write command of a large fill.
     pub(crate) write_parts: u32,
+    /// Where a large write leaves in more commands than `write_parts` ([`few_cut`](Self::few_cut)).
+    pub(crate) few_writes: Option<FewWrites>,
     /// Whether one object's commands leave side by side. An `io2` volume at its limit was read to charge adjoining
     /// commands that stand one behind another on one queue pair as one operation of up to 262,144 bytes, and to end
     /// that joining at another command of 16,384 bytes or more between two of them.
@@ -330,6 +332,13 @@ pub(crate) struct KindFacts {
     pub(crate) put_ahead: u32,
     /// The plan states this value as `PutConfig::ahead_large`.
     pub(crate) put_ahead_large: u32,
+}
+
+/// A large write leaves in `parts` commands where at most `others` other write commands stand open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FewWrites {
+    pub(crate) others: u32,
+    pub(crate) parts: u32,
 }
 
 /// Where a kind's shape follows its grants.
@@ -638,6 +647,14 @@ impl KindFacts {
         let from = u64::from(buffer) * u64::from(self.write_parts - 1);
         holds.then_some((from, windows * self.write_parts / self.read_parts))
     }
+
+    /// `few_writes` of a volume whose read holds `few_writes.parts` commands, as its two stated rates afford, and whose write command carries a whole transfer. `read_ahead` is that of a grant of one extent (`HostGrant::extents`), which the owner's plan states.
+    pub(crate) fn few_cut(&self, read_ahead: u8, write: u32) -> Option<FewWrites> {
+        let holds = |few: &FewWrites| u32::from(read_ahead) + 1 == few.parts;
+        self.few_writes
+            .filter(holds)
+            .filter(|_| write == self.transfer)
+    }
 }
 
 impl ShapeHeld {
@@ -855,6 +872,10 @@ impl AttachShape {
                 reads: None,
                 read_parts: 8,
                 write_parts: 4,
+                few_writes: Some(FewWrites {
+                    others: 16,
+                    parts: 8,
+                }),
                 side_by_side: true,
                 best_fit: true,
                 hold_full: true,
@@ -884,6 +905,7 @@ impl AttachShape {
                 reads: None,
                 read_parts: 1,
                 write_parts: 1,
+                few_writes: None,
                 side_by_side: false,
                 best_fit: true,
                 hold_full: false,
@@ -913,6 +935,7 @@ impl AttachShape {
                 reads: Some(8),
                 read_parts: 1,
                 write_parts: 1,
+                few_writes: None,
                 side_by_side: false,
                 best_fit: false,
                 hold_full: false,

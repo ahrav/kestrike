@@ -378,6 +378,7 @@ struct Staging<'a> {
     set: WriteSet,
     /// The extent the staged segments belong to.
     locator: ExtentLocator,
+    cut: Cut,
     first: First<'a>,
     /// The later segment being filled, or full and waiting for its submit.
     current: Option<Buffer<'a>>,
@@ -416,6 +417,7 @@ impl<'a> Staging<'a> {
     fn new(
         set: WriteSet,
         locator: ExtentLocator,
+        cut: Cut,
         first: First<'a>,
         layout: &RecordLayout,
         crc: Crc32c,
@@ -423,6 +425,7 @@ impl<'a> Staging<'a> {
         Self {
             set,
             locator,
+            cut,
             first,
             current: None,
             index: 0,
@@ -436,6 +439,12 @@ impl<'a> Staging<'a> {
                 true => Tail::Owed,
                 false => Tail::Within,
             },
+        }
+    }
+
+    fn settle<P: Platform, D: Disk>(&mut self, volume: &mut Volume<'_, 'a, P, D>, at: u64) {
+        if !self.cut.stands && at == self.cut.bound(0) {
+            self.cut = Cut::of(volume.settle_cut(self.set), true);
         }
     }
 
@@ -994,7 +1003,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         let staging = (self.staging.as_ref()).filter(|_| volume.serves(self.storage))?;
         let progress = volume.write_progress(staging.set)?;
         let left = u64::from(progress.len_units - progress.submitted_units) * IO_UNIT as u64;
-        let cut = Cut::of(volume, &self.extent.layout);
+        let cut = staging.cut;
         let segment = cut.bound(0);
         let pair = volume.pairs_writes() && left > segment && left <= 2 * segment;
         pair.then_some(staging.set)
@@ -1106,7 +1115,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     pub fn lends<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> Option<usize> {
         let layout = &self.extent.layout;
         let (segment, chunk) = (
-            Cut::of(volume, layout).segment,
+            Cut::opening(volume, layout).bound(0),
             u64::from(layout.chunk_len()),
         );
         let lends = self.object.geometry.extents() == 1
@@ -1183,12 +1192,12 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         taken: &mut usize,
     ) -> Option<(NicHold<'a>, u32)> {
         let layout = self.extent.layout;
-        let cut = Cut::of(volume, &layout);
         let owed = self.admitted && self.stated != self.checked;
         let (closed, state) = (self.storage.closed(), &self.record.state);
         let Some(staging) = self.staging.as_mut().filter(|_| owed) else {
             return Some(pulled);
         };
+        let cut = staging.cut;
         let start = self.received - self.extent.offset;
         let header = layout.header_bytes() as u64;
         let (index, end) = (staging.index, cut.end(&layout, staging.index));
@@ -1282,8 +1291,14 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         }
         let extent = self.extent;
         let layout = &extent.layout;
-        let cut = Cut::of(volume, layout);
         let at = layout.header_bytes() as u64 + self.received - extent.offset;
+        if let Some(staging) = self.staging.as_mut() {
+            staging.settle(volume, at);
+        }
+        let cut = match self.staging.as_ref() {
+            Some(staging) => staging.cut,
+            None => Cut::opening(volume, layout),
+        };
         let mut index = self.staging.as_ref().map_or(0, |staging| staging.index);
         if at == cut.end(layout, index) {
             index += 1;
@@ -1425,7 +1440,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         let (extent, staging) = (self.extent, self.staging.as_mut().expect("staged above"));
         let received = self.received - extent.offset;
         let at = extent.layout.header_bytes() as u64 + received;
-        let ended = |index| at == Cut::of(volume, &extent.layout).end(&extent.layout, index);
+        let ended = |index| at == staging.cut.end(&extent.layout, index);
         if (staging.current.is_some() && ended(staging.index))
             || received == extent.layout.payload_len()
         {
@@ -1588,6 +1603,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             self.staging = Some(Staging::new(
                 set,
                 locator,
+                Cut::opening(volume, &self.extent.layout),
                 first,
                 &self.extent.layout,
                 volume.crc(),
@@ -1630,9 +1646,10 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             }
             let (extent, staging) = (self.extent, self.staging.as_mut().expect("staged above"));
             let layout = &extent.layout;
-            let cut = Cut::of(volume, layout);
             let received = self.received - extent.offset;
             let at = layout.header_bytes() as u64 + received;
+            staging.settle(volume, at);
+            let cut = staging.cut;
             let mut index = staging.index;
             let mut end = cut.end(layout, index);
             if at == end {
@@ -1814,7 +1831,8 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         };
         volume.next_extent(staging.set, locator);
         let first = First::Filling(first);
-        *staging = Staging::new(staging.set, locator, first, &next.layout, volume.crc());
+        let cut = Cut::opening(volume, &next.layout);
+        *staging = Staging::new(staging.set, locator, cut, first, &next.layout, volume.crc());
         self.extent = next;
         Ok(())
     }
@@ -1896,25 +1914,36 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
 
 #[derive(Clone, Copy)]
 struct Cut {
-    segment: u64,
+    /// The units of each command but the extent's last. An extent holds at most `u16::MAX` units, so a longer command saturates here and still covers it.
+    units: u16,
+    /// `false` until the fill's second command begins.
+    stands: bool,
 }
 
 impl Cut {
-    fn of<P: Platform, D: Disk>(volume: &Volume<'_, '_, P, D>, layout: &RecordLayout) -> Self {
+    fn opening<P: Platform, D: Disk>(volume: &Volume<'_, '_, P, D>, layout: &RecordLayout) -> Self {
         let object = u64::from(layout.metadata_len()) + u64::from(layout.body_len());
         let whole = layout.payload_len() == object;
         let units = layout.record_units() as u32;
-        Cut {
-            segment: u64::from(volume.cut().command_len(units, whole)),
-        }
+        let (segment, stands) = volume.opening_cut(units, whole);
+        Self::of(segment, stands)
+    }
+
+    fn of(bytes: u32, stands: bool) -> Self {
+        let units = u16::try_from(bytes / IO_UNIT as u32).unwrap_or(u16::MAX);
+        Cut { units, stands }
+    }
+
+    fn segment(&self) -> u64 {
+        u64::from(self.units) * IO_UNIT as u64
     }
 
     fn start(&self, index: u64) -> u64 {
-        index * self.segment
+        index * self.segment()
     }
 
     fn bound(&self, index: u64) -> u64 {
-        (index + 1) * self.segment
+        (index + 1) * self.segment()
     }
 
     fn end(&self, layout: &RecordLayout, index: u64) -> u64 {
@@ -1924,7 +1953,7 @@ impl Cut {
 
 /// Submits segment `index` from `buffer` as its write command, after zeroing the buffer from the record's last byte to the extent's end when the segment is the last one; once the submit is accepted the reservation counts as written.
 fn submit_segment<'s, 'a, P: Platform, D: Disk>(
-    (set, locator): (WriteSet, ExtentLocator),
+    (set, locator, cut): (WriteSet, ExtentLocator, Cut),
     reservation: &mut ExtentReservation<'s, P>,
     volume: &mut Volume<'s, 'a, P, D>,
     layout: &RecordLayout,
@@ -1933,7 +1962,6 @@ fn submit_segment<'s, 'a, P: Platform, D: Disk>(
     budget: &mut WorkBudget,
 ) -> Result<(), (Buffer<'a>, ReceiveError)> {
     let unit = IO_UNIT as u64;
-    let cut = Cut::of(volume, layout);
     let start = cut.start(index);
     let end = cut.bound(index).min(u64::from(locator.len_units()) * unit);
     if start == end {
@@ -2145,7 +2173,7 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
     budget: &mut WorkBudget,
 ) -> Result<(), ReceiveError> {
     let layout = &extent.layout;
-    let cut = Cut::of(volume, layout);
+    let cut = staging.cut;
     let at = layout.header_bytes() as u64 + received;
     let carries = layout.chunk_count() as usize <= SUMS;
     let complete = received == layout.payload_len() && (!owed || (ahead && carries));
@@ -2164,7 +2192,7 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
     let mut sent = false;
     if later && let Some(current) = staging.current.take() {
         if let Err((current, refusal)) = submit_segment(
-            (staging.set, staging.locator),
+            (staging.set, staging.locator, cut),
             reservation,
             volume,
             layout,
@@ -2218,7 +2246,7 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
         }
     };
     let submitted = submit_segment(
-        (staging.set, staging.locator),
+        (staging.set, staging.locator, cut),
         reservation,
         volume,
         layout,

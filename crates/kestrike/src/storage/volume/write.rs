@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::allocation::AllocationId;
 use super::super::device::{
-    Buffer, DeviceRange, Disk, Failure, IO_UNIT, LIST_HOLDS, ListRun, Listing, NicHold,
+    Buffer, DeviceRange, Disk, Failure, FewWrites, IO_UNIT, LIST_HOLDS, ListRun, Listing, NicHold,
     PoolExhausted, PoolKind, Pools, PutClass, ReadShare, Refusal, RefusalReason, Rejected,
     SMALL_EXTENT, SubmitRefusal, Terminal,
 };
@@ -257,6 +257,7 @@ pub(super) struct WriteRecord<'s> {
     /// Units of the extent the set writes now; `progress.len_units` counts every extent of the object.
     pub(super) extent_units: u16,
     pub(super) apart: bool,
+    pub(super) few: bool,
     pub(super) progress: WriteProgress,
     /// A failed device write or a submit unwind sets `device_failed` for the rest of the set's lifetime. A successful device write preserves the flag even if the serving token refuses the fill.
     pub(super) device_failed: bool,
@@ -366,6 +367,32 @@ impl SavedRefusal {
     }
 }
 
+/// The most fills that owe parts at once: each owes one or more, and all of them owe at most `FewWrites::others` as one more enters.
+pub(crate) const OWING_MOST: usize = 32;
+
+/// FEW-OPEN: a fill whose commands do not join leaves in commands of `few` bytes where at most `others` other write commands stand open or are owed and the room holds each of its commands. It leaves in commands of `write_part` bytes at every other count, and always where `others` is `None`. The form is read once for a fill, ahead of its first command.
+#[derive(Debug)]
+pub(super) struct LargeWrites {
+    others: Option<u32>,
+    few: u32,
+    /// Sets of the `few` form with a part still to submit.
+    owing: [Option<WriteSet>; OWING_MOST],
+}
+
+impl LargeWrites {
+    pub(super) fn of(rule: Option<FewWrites>, buffer: u32) -> Self {
+        Self {
+            others: rule.map(|rule| rule.others),
+            few: rule.map_or(buffer, |rule| buffer / rule.parts),
+            owing: [None; OWING_MOST],
+        }
+    }
+
+    fn admits(&self, open: u32) -> bool {
+        self.others.is_some_and(|others| open <= others)
+    }
+}
+
 /// The bytes one write command of a record carries, by the record's length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WriteCut {
@@ -373,6 +400,7 @@ pub(crate) struct WriteCut {
     pages_out: Option<u32>,
     lends_large: bool,
     part: u32,
+    few: u32,
     max: u32,
 }
 
@@ -392,7 +420,11 @@ impl WriteCut {
 
     fn segment(self, record: &WriteRecord<'_>, offset_units: u32) -> u32 {
         let units = u32::from(record.extent_units);
-        let max = self.command_len(units, record.writes_one_extent_object()) as usize;
+        let whole = record.writes_one_extent_object();
+        let max = match record.few {
+            true => self.few,
+            false => self.command_len(units, whole),
+        } as usize;
         let at = offset_units as usize * IO_UNIT;
         let remaining = units as usize * IO_UNIT - at;
         remaining.min(max - at % max) as u32
@@ -809,6 +841,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             pages_out: self.pages_out,
             lends_large: self.lends_large,
             part: self.write_part,
+            few: self.large.few,
             max: self.write_max,
         }
     }
@@ -885,6 +918,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             start_unit: locator.start_unit(),
             extent_units: units_of(locator),
             apart: false,
+            few: false,
             progress: WriteProgress {
                 len_units: units,
                 ..WriteProgress::default()
@@ -1589,6 +1623,57 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return (0, false);
         }
         self.flush_open_runs(true)
+    }
+
+    /// The bytes of the first command of a fill of `units` units, and whether that length stands: `false` leaves it to [`settle_cut`](Self::settle_cut) at the fill's second command.
+    pub(crate) fn opening_cut(&self, units: u32, whole: bool) -> (u32, bool) {
+        match whole && self.large.others.is_some() && self.lists(units) {
+            true => (self.large.few, false),
+            false => (self.cut().command_len(units, whole), true),
+        }
+    }
+
+    /// Reads FEW-OPEN for the fill of `set` ahead of its first submit and returns the bytes of each of its commands.
+    pub(crate) fn settle_cut(&mut self, set: WriteSet) -> u32 {
+        let owed = self.owed_parts();
+        let few = self.large.few;
+        let left =
+            |record: &WriteRecord<'_>| (record.progress.len_units * IO_UNIT as u32).div_ceil(few);
+        let Some(parts) = self.writes.get(set.slot, set.generation).map(left) else {
+            return self.write_part;
+        };
+        let few_open =
+            self.large.admits(self.write_held + owed) && owed + parts <= self.room_of(set);
+        let place = self.large.owing.iter_mut().find(|place| place.is_none());
+        let (Some(place), Some(record)) = (
+            place.filter(|_| few_open),
+            self.writes.get_mut(set.slot, set.generation),
+        ) else {
+            return self.write_part;
+        };
+        *place = Some(set);
+        record.few = true;
+        few
+    }
+
+    /// The commands that fills of the `few` form have still to submit.
+    fn owed_parts(&mut self) -> u32 {
+        let (writes, few) = (&self.writes, self.large.few);
+        let mut owed = 0;
+        for place in &mut self.large.owing {
+            let left = place
+                .and_then(|set| writes.get(set.slot, set.generation))
+                .filter(|record| {
+                    !fill::ended(record.attempt.load(Ordering::Relaxed), record.serial)
+                })
+                .map_or(0, |record| {
+                    let units = record.progress.len_units - record.progress.submitted_units;
+                    (units * IO_UNIT as u32).div_ceil(few)
+                });
+            owed += left;
+            place.take_if(|_| left == 0);
+        }
+        owed
     }
 
     fn at_device(&self) -> u32 {

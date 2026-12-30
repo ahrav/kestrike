@@ -8,9 +8,10 @@ use super::super::allocation::AllocationId;
 use super::super::budget::WorkBudget;
 use super::super::device::{
     AttachFacts, AttachShape, BorrowUntilDrop, Buffer, BufferArena, CommandTable, CommandToken,
-    DeviceNotes, Disk, EbsCounters, IO_UNIT, PersistenceProfile, PoolKind, QuiesceProgress,
-    Quiesced, ReadShare, Refusal, Rejected, SMALL_EXTENT, StatisticsHandle, TableReport, Terminal,
-    ValidDeviceGeometry, check_geometry, check_reserve, reservation_slot_bytes, slot_of,
+    DeviceNotes, Disk, EbsCounters, FewWrites, IO_UNIT, PersistenceProfile, PoolKind,
+    QuiesceProgress, Quiesced, ReadShare, Refusal, Rejected, SMALL_EXTENT, StatisticsHandle,
+    TableReport, Terminal, ValidDeviceGeometry, check_geometry, check_reserve,
+    reservation_slot_bytes, slot_of,
 };
 use super::super::extent::ExtentLocator;
 use super::super::geometry::EXTENT_PAYLOAD;
@@ -113,6 +114,7 @@ pub(super) struct Mapped {
 pub(super) struct Plan {
     read_windows: u32,
     read_fine: Option<(u64, u32)>,
+    few: Option<FewWrites>,
     write_max: u32,
     write_part: u32,
     max_chunks: u32,
@@ -479,6 +481,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// `write` module). An attach leaves it at `u32::MAX`, under which the shares and the lending alone bound the
     /// writes; [`bound_open_writes`](Self::bound_open_writes) sets it.
     pub(super) open_writes: u32,
+    pub(super) large: super::write::LargeWrites,
     pub(super) get_bytes: Option<u64>,
     /// Write commands whose end lowered their set's outstanding count: one for each applied terminal, and one for each submit whose driver call unwound, at the proven stop that fails it. A submit the driver refuses leaves its set's count as the call found it and adds nothing here. A set's outstanding count falls only where this rises, so while it stands every set's count is at or above the value last read.
     pub(super) write_ends: u64,
@@ -682,6 +685,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Plan {
                 read_windows,
                 read_fine,
+                few,
                 write_max,
                 write_part,
                 max_chunks,
@@ -859,6 +863,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             order,
             write_held: 0,
             open_writes: u32::MAX,
+            large: super::write::LargeWrites::of(few, write_max),
             get_bytes: None,
             write_ends: 0,
             client_writes: super::write::ClientWrites::default(),
@@ -1154,6 +1159,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // A read of several extents holds commands of more than one record, and each fills its buffers.
         let fine = row.fine_cut(composed.read_ahead, read_windows * chunk_len, read_windows);
         let read_fine = fine.filter(|_| largest.extents() == 1);
+        let few = row.few_cut(composed.read_ahead, write_max);
         let lends_large = row.lends_large;
         let pages_out = row.pages_out;
         let pages_part = match (pages_out, composed.pages_out) {
@@ -1274,6 +1280,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(Plan {
             read_windows,
             read_fine,
+            few,
             write_max,
             write_part,
             max_chunks,

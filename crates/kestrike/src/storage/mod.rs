@@ -531,6 +531,8 @@ test_module! { mod extent_census_churn_tests; }
 test_module! { mod facade_drop_tests; }
 #[cfg(all(test, loom, target_os = "linux", target_pointer_width = "64"))]
 mod failed_write_model;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+test_module! { mod few_writes_tests; }
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 mod fill;
 #[cfg(all(test, loom))]

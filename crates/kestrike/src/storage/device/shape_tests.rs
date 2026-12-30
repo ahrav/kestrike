@@ -1684,6 +1684,14 @@ fn two_stated_rates_read_a_buffer_in_the_commands_their_operations_afford_up_to_
             (held, 256 * parts, 262_144 / parts),
             "{operations:?} operations and {bytes:?} bytes a second"
         );
+        let few = AttachShape::facts(DeviceKind::Ebs)
+            .few_cut(shaped.shape.read_ahead, shaped.shape.buffer_bytes)
+            .map(|few| (few.others, few.parts));
+        let owed = (operations >= Some(172_856) && bytes.is_some()).then_some((16, 8));
+        assert_eq!(
+            few, owed,
+            "{operations:?} operations and {bytes:?} bytes a second"
+        );
     }
 }
 

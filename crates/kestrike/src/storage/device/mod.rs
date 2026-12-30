@@ -226,7 +226,7 @@ pub use shape::{
     AttachShape, DriverGrant, HostGrant, PUTS_MAX, PutClass, RATE_NEED_US, REPORT_SERVICE_US,
     ReportShare, Rest, SMALL_EXTENT, ShapeMember, ShapeRefusal, Shaped,
 };
-pub(crate) use shape::{Follows, KindFacts, PUTS_MOST, WALK_SLOTS_MOST};
+pub(crate) use shape::{FewWrites, Follows, KindFacts, PUTS_MOST, WALK_SLOTS_MOST};
 #[cfg(any(test, kestrike_lab))]
 pub use spdk::BoundClaim;
 #[cfg(test)]
