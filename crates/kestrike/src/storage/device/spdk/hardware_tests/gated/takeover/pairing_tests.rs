@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 use serde_json::{Value, json};
 
@@ -25,7 +26,9 @@ use super::super::super::cell::pattern::{Act, Fate, Pattern};
 use super::super::super::cell::rules::{Arm, Event, Opening};
 use super::super::super::cell::state;
 use super::super::super::cell::tools::sha256_of;
-use super::super::boundary::{ASKED, FORMER, Listening, SESSION, SUCCESSOR, probing};
+use super::super::boundary::{
+    ASKED, DETACHED, FORMER, LISTED, Listening, SESSION, SUCCESSOR, marking, probing,
+};
 use super::super::commands::cause;
 use super::super::commands_tests::remote;
 use super::super::crash::{Timing, checking, filled};
@@ -153,10 +156,11 @@ impl Crossing {
         standing(self.former().dir(), "boundary", 1)
     }
 
-    /// `marks_by` runs `mark` on the former's host under the form `form` with `more` beside the two instance IDs.
+    /// `marks_by` runs `mark` on the former's host under the form `form` with `more` beside the two instance IDs, or with no
+    /// word as behind a detach.
     fn marks_by(
         &self,
-        (form, more): (Form, &[(&str, &str)]),
+        (form, more): (Option<Form>, &[(&str, &str)]),
         (listening, timing): (Listening<'_>, Timing<'_>),
     ) -> Run {
         let [former, successor] = ["former", "successor"].map(|role| instance_of(&self.step, role));
@@ -166,19 +170,28 @@ impl Crossing {
             .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), value.into()))
             .collect();
         let var = |name: &str| words.get(name).cloned();
-        let by = ((own_euid(), form), (issued(), shape().bytes));
+        let of = (issued(), shape().bytes);
         let exercise = &self.former().exercise;
         let mut out = Vec::new();
-        let exit = mark(&var, exercise, by, (listening, timing), &mut out);
+        let exit = match form {
+            Some(form) => {
+                let by = ((own_euid(), form), of);
+                mark(&var, exercise, by, (listening, timing), &mut out)
+            }
+            None => {
+                let seen = (SystemTime::now(), listening);
+                marking(&var, exercise, own_euid(), seen, &mut out)
+            }
+        };
         (exit, String::from_utf8(out).unwrap())
     }
 
     /// `mark` in the cycle's form, behind the former's end record, where nobody listens.
     fn marks(&self) -> Run {
-        self.marks_as(self.form, &[])
+        self.marks_as(Some(self.form), &[])
     }
 
-    fn marks_as(&self, form: Form, more: &[(&str, &str)]) -> Run {
+    fn marks_as(&self, form: Option<Form>, more: &[(&str, &str)]) -> Run {
         let mut pause = |_| panic!("the former's end record stands");
         let seen = (&|_: &Path| Ok(false), (&mut clock_us, &mut pause));
         self.marks_by((form, more), (seen.0, (seen.1.0, seen.1.1)))
@@ -186,17 +199,17 @@ impl Crossing {
 
     /// `probes` runs `probe` on the former's host, where nobody listens.
     fn probes(&self) -> Run {
-        self.probes_with(None)
+        self.probes_as(Some(self.form), None)
     }
 
-    /// `probes_with` has the former's owner answer the two asks with `replies`, or nobody listen.
-    fn probes_with(&self, replies: Option<[Replied; 2]>) -> Run {
+    /// `probes_as` has the former's owner answer the two asks with `replies`, or nobody listen, under the word `form`.
+    fn probes_as(&self, form: Option<Form>, replies: Option<[Replied; 2]>) -> Run {
         INSTANCE.set(Some(instance_of(&self.step, "former")));
         let (_, record) = successor_record(&self.second().setup, 1);
         let session = record.session.unwrap().to_string();
         let var = |name: &str| match name.strip_prefix("KESTRIKE_CELL_")? {
             SESSION => Some(session.as_str().into()),
-            "TAKEOVER" => Some(self.form.word().into()),
+            "TAKEOVER" => Some(form?.word().into()),
             _ => None,
         };
         let listens = replies.is_some();
@@ -274,8 +287,8 @@ impl Crossing {
         let exercise = Exercise {
             event: carried.event,
             arm: Arm::Event,
-            peer: Some(peer).filter(|_| paired),
-            boundary: Some(boundary).filter(|_| paired),
+            peer: paired.then_some(peer),
+            boundary: paired.then_some(boundary),
             seed: carried.seed,
             ..self.second().exercise.clone()
         };
@@ -361,8 +374,9 @@ fn changing(text: &str, change: impl FnOnce(&mut Value)) -> Option<String> {
 /// `mark` decides each of its rules ahead of the record. A stream that ended with every write landed met no preempt, a
 /// record with no one reading of the ledger bounds nothing, and in the form `refused` a late record that is missing, is
 /// no late attempt or holds a command that the device took gives no boundary; the last stays the finding of `late`. A
-/// ledger that lost a row of the reading gives none either. Each is exit 1 and leaves no entry, so the whole records
-/// give one behind all of them. A second `mark` and a second `probe` are refused.
+/// ledger that lost a row of the reading gives none either. So does another word than the start's, a word of a detach, and
+/// no word over an armed start, whose mark would name a detach. Each leaves no entry, so the whole records
+/// give one behind all of them. A second `mark` and a second `probe` are refused, and so is a `probe` under another word.
 #[test]
 fn mark_refuses_each_record_of_the_former_that_bounds_no_takeover_and_leaves_no_entry() {
     let crossing = Crossing::unmarked(Form::Refused, Plant::Aborts);
@@ -436,17 +450,35 @@ fn mark_refuses_each_record_of_the_former_that_bounds_no_takeover_and_leaves_no_
     refused(1, crossing.marks(), "a ledger that lost a row");
     std::fs::write(dir.join(LEDGER), &ledger).unwrap();
 
-    let own = crossing.marks_as(Form::Own, &[]);
+    let own = crossing.marks_as(Some(Form::Own), &[]);
     refused(2, own, "the word self");
-    let other = crossing.marks_as(Form::Foreign, &[]);
+    let other = crossing.marks_as(Some(Form::Foreign), &[]);
     refused(2, other, "another form than the start's");
-    let detach = crossing.marks_as(Form::Refused, &[(ASKED, "2026-12-30T10:00:00Z")]);
-    refused(2, detach, "a word of a detach");
+    let detach = [
+        (ASKED, "2026-12-30T10:00:00Z"),
+        (DETACHED, "2026-12-30T10:00:01Z"),
+        (LISTED[0], "2026-12-30T10:05:01Z"),
+        (LISTED[1], "2026-12-30T10:10:01Z"),
+    ];
+    for word in detach {
+        let worded = crossing.marks_as(Some(Form::Refused), &[word]);
+        refused(2, worded, word.0);
+    }
+    let unarmed = crossing.marks_as(None, &detach);
+    refused(2, unarmed, "a detach's mark over an armed start");
 
     assert_eq!(crossing.marks().0, 0, "the whole records");
     let marked = crossing.boundary();
     assert_eq!(crossing.marks(), (2, String::new()), "a second mark");
     assert_eq!(crossing.boundary(), marked);
+    for form in [None, Some(Form::Foreign)] {
+        assert_eq!(
+            crossing.probes_as(form, None),
+            (2, String::new()),
+            "{form:?}"
+        );
+        assert_eq!(crossing.boundary(), marked, "{form:?}");
+    }
     assert_eq!(crossing.probes().0, 0);
     let probed = crossing.boundary();
     assert_eq!(crossing.probes(), (2, String::new()), "a second probe");
@@ -479,7 +511,7 @@ fn mark_waits_for_the_former_s_end_ahead_of_its_look_and_states_none_at_its_limi
             &listening as Listening<'_>,
             (&mut clock as _, &mut pause as _),
         );
-        let (exit, _) = crossing.marks_by((crossing.form, &[]), seen);
+        let (exit, _) = crossing.marks_by((Some(crossing.form), &[]), seen);
         (exit, pauses.get(), crossing.boundary().unwrap())
     };
     let (exit, pauses, marked) = waits(true);
@@ -501,20 +533,26 @@ fn mark_waits_for_the_former_s_end_ahead_of_its_look_and_states_none_at_its_limi
     assert_eq!(told(&silent), "check:6-silent", "an owner listened at mark");
 }
 
-/// A row behind the reading that `pending` stated counts as behind the boundary, and `probe` closes the ledger with it:
-/// a copy taken ahead of `probe` does not fit the record. The row fails the cycle as `check:6` also where the second host
+/// A row behind the reading that `pending` stated counts as behind the boundary, also where it stands ahead of `mark`,
+/// and `probe` closes the ledger with it: a copy taken ahead of `probe` does not fit the record. The row fails the cycle as `check:6` also where the second host
 /// left no readback: that reason withholds a pass and hides no acknowledgment of the former.
 #[test]
 fn a_row_of_the_former_behind_the_pending_answer_fails_the_cycle_and_an_early_copy_does_not_fit() {
     let crossing = Crossing::unmarked(Form::Foreign, Plant::Aborts);
     let (exercise, dir) = (&crossing.former().exercise, crossing.former().dir());
+    let read = std::fs::read(dir.join(LEDGER)).unwrap();
+    let (ledger, book) = Book::open(dir, &exercise.header()).unwrap().unwrap();
+    let session = ledger.lines.last().unwrap().session;
+    let rows = filled(&ledger);
+    drop(book);
+    let appended = |(key, version)| {
+        let (_, mut book) = Book::open(dir, &exercise.header()).unwrap().unwrap();
+        book.append(Op::Fill, key, version, session).unwrap();
+    };
+    appended(rows[0]);
     assert_eq!(crossing.marks().0, 0);
     let early = std::fs::read(dir.join(LEDGER)).unwrap();
-    let (ledger, mut book) = Book::open(dir, &exercise.header()).unwrap().unwrap();
-    let session = ledger.lines.last().unwrap().session;
-    let (key, version) = filled(&ledger)[0];
-    book.append(Op::Fill, key, version, session).unwrap();
-    drop(book);
+    appended(rows[1]);
     assert_eq!(crossing.probes().0, 0);
     let record = crossing.boundary().unwrap();
     let last = ledger.lines.len() as u64 - 1;
@@ -523,7 +561,7 @@ fn a_row_of_the_former_behind_the_pending_answer_fails_the_cycle_and_an_early_co
     let reading = |bytes: &[u8]| json!({"bytes": bytes.len(), "sha256": sha256_of(bytes)});
     assert_eq!(
         (&record["pending"], &record["ledger"]),
-        (&reading(&early), &reading(&whole))
+        (&reading(&read), &reading(&whole))
     );
     assert_eq!(told(&crossing.checks(|_| {})), "check:6");
     let copied = crossing.checks(|carried| carried.ledger = early);
@@ -549,7 +587,8 @@ fn the_former_is_judged_by_its_replies_or_by_an_end_that_the_loss_of_its_registr
     let dir = crossing.former().dir();
     let marked = |_: &str| Some(format!("{}\n", crossing.boundary().unwrap()));
     without(dir, ("boundary", 1), &marked, || {
-        let (exit, _) = crossing.probes_with(Some([Replied::Refused, Replied::Miss]));
+        let (exit, _) =
+            crossing.probes_as(Some(crossing.form), Some([Replied::Refused, Replied::Miss]));
         let record = crossing.boundary().unwrap();
         assert_eq!((exit, record.get("silent")), (0, None));
         let judged = crossing.checks(|_| {});
@@ -1031,6 +1070,12 @@ fn a_takeover_passes_by_its_fence_and_its_boundary_and_tells_what_the_preempt_me
             ),
             ("not-shown", 8, json!([of(landed, 4), of(conflict, 4)]), 0),
             ("not-shown", 8, json!([of(landed, 4), of(conflict, 3)]), 1),
+            (
+                "not-shown",
+                8,
+                json!([of(landed, 3), of(0x80, 1), of(conflict, 4)]),
+                0,
+            ),
             (
                 "aborted",
                 9,

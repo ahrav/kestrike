@@ -224,8 +224,11 @@ impl Taken {
         let unshown = || {
             pairing
                 .and_then(|pairing| pairing.unmet(self.reads()))
-                .or_else(|| refusal(&self.overwrite).cloned())
-                .or_else(|| refusal(&self.readback).cloned())
+                .or_else(|| {
+                    refusal(&self.overwrite)
+                        .or(refusal(&self.readback))
+                        .cloned()
+                })
                 .or_else(|| self.unread())
                 .or_else(|| self.early())
                 .or_else(|| self.unpaired())

@@ -53,7 +53,8 @@ use crate::storage::owner_fixture::TestPlatform;
 /// Where the former publishes its store once more behind the line of `pending`, that one write of its stream lands
 /// between the second host's `overwrite` and `readback`, that its device takes the commands of the late record as it
 /// takes any other, or that the device ends its four waiting writes as a Preempt-and-Abort ends one. In the last a write
-/// of the former's cache is out beside the four at the preempt, and the device refuses it with them.
+/// of the former's cache is out beside the four at the preempt, the device refuses it with them, and no Report of the
+/// former ends behind the preempt, so none can overtake that refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Plant {
     Nothing,
@@ -191,6 +192,7 @@ pub(super) fn stepped(form: Form, plant: Plant, beside: &Beside<'_>) -> Step {
     let arenas = [0, 1].map(|_| shape().arena(TestPlatform::heap(4096)));
     let (mut rig, mut doubled) = (roomy(&arenas[0]), Doubled::new());
     let (media, again) = (Rc::clone(&rig.media), RefCell::new(doubled.again()));
+    let registry = Rc::clone(doubled.registry());
     let at: &AtomicU8 = Box::leak(Box::new(AtomicU8::new(SERVES)));
     let waiting = |control: &SimControl| -> Vec<_> {
         let held = control.held();
@@ -212,7 +214,10 @@ pub(super) fn stepped(form: Form, plant: Plant, beside: &Beside<'_>) -> Step {
     let device: Device = Box::new(move |control| {
         *seen.borrow_mut() = Some(control.clone());
         let tokens = waiting(control);
-        let writes = |held: &HeldCommand| !own(held.token) && held.operation == Operation::Write;
+        let writes = |held: &HeldCommand| {
+            let cached = !own(held.token) && held.operation == Operation::Write && !held.moved;
+            plant == Plant::ACacheWriteIsOut && cached
+        };
         let cached = control.held().into_iter().filter(writes);
         let cached: Vec<_> = cached.map(|held| held.token).collect();
         match at.load(Ordering::Acquire) {
@@ -278,6 +283,9 @@ pub(super) fn stepped(form: Form, plant: Plant, beside: &Beside<'_>) -> Step {
         let rigs = (&mut rig, &mut *again.borrow_mut());
         let (tenured, lines, _) = tenure_as(&second, rigs, (1, &given), lands, &hosting, commands);
         *took.borrow_mut() = Some((tenured, lines));
+        if plant == Plant::ACacheWriteIsOut {
+            registry.borrow_mut().budget = Some(0);
+        }
         drop(aside);
     };
     let (exercise, dir, to) = (&former.exercise, former.dir(), second.dir());

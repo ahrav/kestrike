@@ -181,7 +181,7 @@ pub(super) fn deposed(cause: &str, session: u64, beside: &Beside) -> bool {
     let own = (DEPOSED.replace("{g}", &generation.to_string()))
         .replace("{h}", FIRST_HOST)
         .replace("{a}", &attempts.to_string());
-    let refused = Some(WITHDRAWN).filter(|_| beside.refused);
+    let refused = beside.refused.then_some(WITHDRAWN);
     let behind = (cause.strip_prefix(&own)).or_else(|| cause.strip_prefix(refused?));
     behind.is_some_and(|word| {
         word.is_empty() || kinds.iter().any(|kind| word == format!(": {kind:?}"))
