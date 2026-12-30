@@ -3745,3 +3745,84 @@ fn the_attempts_budget_reads_a_follower_s_own_counter() {
     assert_eq!(attempts(Some(7)), known(7, limit));
     assert_eq!(attempts(Some(1)), known(1, limit));
 }
+
+fn second(reading: VolumeEntry) -> crate::failover::report::SecondOwner {
+    crate::failover::report::SecondOwner {
+        entry: 0,
+        ranges: 2,
+        index: 1,
+        reading,
+    }
+}
+
+/// Range 1 alone in each state: the row that reads that state of a shard fires once for the volume.
+#[test]
+fn a_second_range_alone_in_a_class_fires_that_class_s_row_once() {
+    use crate::failover::report::alarm_tests::{fired_on_parts, window_of};
+    let serving = owner_entry(1, |_| {});
+    let live = host_view(11, HostEvidence::Live, Some(reported(11, vec![serving.1])));
+    let out = |change: fn(&mut VolumeEntry)| Some(owner_entry(9, change).1);
+    let rows = [
+        ("shard-blocked", out(|e| e.phase = Some(Phase::Held))),
+        (
+            "shard-recovering",
+            out(|e| e.serving = Some(State::Recovering)),
+        ),
+        ("shard-silent", None),
+    ];
+    let parts = |follower: Option<VolumeEntry>| {
+        let read = split(records(1, v3(), vec![serving]), follower);
+        let shards = [(row(1, ShardState::Protected, None), Some(read))];
+        let mut memory = Memory::default();
+        let mut part = |at: u64| {
+            let fed = [(&live, false)];
+            let mut part = build_fed(&fed, &shards, &mut memory, &wide(), at);
+            (part.tick, part.flags.store, part.flags.volumes) = (at, true, true);
+            part
+        };
+        (1..=20).map(&mut part).collect::<Vec<_>>()
+    };
+    let sound = parts(Some(owner_entry(9, |_| {}).1));
+    for (id, follower) in rows {
+        assert_eq!(fired_on_parts(id, &sound), 0, "{id}: both ranges serve");
+        let parts = parts(follower);
+        let window = window_of(id);
+        assert_eq!(fired_on_parts(id, &parts[..window - 1]), 0, "{id}");
+        assert_eq!(fired_on_parts(id, &parts), 1, "{id}");
+    }
+}
+
+#[test]
+fn a_stale_claim_of_either_range_counts_once() {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    let withdrawn = |entry: VolumeEntry| VolumeEntry {
+        serving: Some(State::Withdrawn),
+        ..entry
+    };
+    let claimed = |leading: bool, following: bool| {
+        let serving = owner_entry(1, |_| {}).1;
+        let kept = |entry, serves| if serves { entry } else { withdrawn(entry) };
+        let mut report = reported(12, vec![kept(serving, leading)]);
+        report.second_owners = vec![second(kept(owner_entry(9, |_| {}).1, following))];
+        let owner = host_view(11, HostEvidence::Live, Some(reported(11, vec![])));
+        let other = host_view(12, HostEvidence::Live, Some(report));
+        let mut read = records(1, v3(), vec![]);
+        read.record.attempts = 2;
+        let shards = [(row(1, ShardState::Protected, None), Some(split(read, None)))];
+        let mut memory = Memory::default();
+        let fed = [(&owner, false), (&other, false)];
+        let parts = [1_000, 4_000].map(|now_us| {
+            let part = build_fed(&fed, &shards, &mut memory, &wide(), now_us);
+            ZonePart {
+                tick: now_us,
+                ..part
+            }
+        });
+        let counts = [parts[0].stale_serving, parts[1].stale_serving];
+        (counts, fired_on_parts("stale-serving", &parts))
+    };
+    assert_eq!(claimed(false, false), ([0, 0], 0));
+    assert_eq!(claimed(false, true), ([0, 1], 1), "range 1 alone");
+    assert_eq!(claimed(true, false), ([0, 1], 1), "range 0 alone");
+    assert_eq!(claimed(true, true), ([0, 1], 1), "both ranges");
+}

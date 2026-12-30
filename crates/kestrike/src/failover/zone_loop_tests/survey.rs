@@ -14335,3 +14335,60 @@ fn a_split_volume_counts_as_unserved_while_either_range_is_out() {
     assert!(!served(&beside(whole(), Some(out)), fresh));
     assert!(!served(&beside(whole(), None), fresh));
 }
+
+fn second_owner(reading: VolumeEntry) -> crate::failover::report::SecondOwner {
+    crate::failover::report::SecondOwner {
+        entry: 0,
+        ranges: 2,
+        index: 1,
+        reading,
+    }
+}
+
+/// The survey takes the second reading of the report whose entry leads the shard at the record's tenure.
+#[test]
+fn a_split_volume_s_second_reading_comes_from_the_report_that_leads_it() {
+    use crate::failover::zone_loop::observe::take_seconds;
+    let whole = || records(1, OWNER, None, volume_record());
+    let reading = VolumeEntry {
+        shard: shard(9),
+        ..whole().entries[0].1
+    };
+    let taken = |records: ShardRecords, holder: u64| {
+        let mut scene = Scene::new(vec![records]);
+        let report = scene.reports.get_mut(&holder).unwrap();
+        report.second_owners = vec![second_owner(reading)];
+        let mut view = scene.observation().zone.unwrap();
+        take_seconds(&mut view.shards, &view.hosts);
+        let held = view.shards.remove(0).records.unwrap().unwrap();
+        held.follower.map(|follower| *follower)
+    };
+    assert_eq!(taken(leads(whole()), OWNER), Some(reading));
+    assert_eq!(taken(leads(whole()), 12), None, "another host's report");
+    assert_eq!(taken(whole(), OWNER), None, "a whole volume");
+    let mut earlier = leads(whole());
+    earlier.entries.clear();
+    assert_eq!(taken(earlier, OWNER), None, "no entry at the tenure");
+}
+
+#[test]
+fn a_move_of_a_split_volume_ends_only_where_both_ranges_are_in_phase_serving() {
+    use crate::failover::zone_loop::slot::served;
+    let whole = || records(1, OWNER, None, volume_record());
+    let serving = whole().entries[0].1;
+    let recovering = VolumeEntry {
+        phase: Some(OwnerPhase::Recovering),
+        ..serving
+    };
+    let ends = |records: ShardRecords| {
+        let view = Scene::new(vec![records.clone()])
+            .observation()
+            .zone
+            .unwrap();
+        served(&view, &records, u64::MAX)
+    };
+    assert!(ends(whole()));
+    assert!(ends(beside(whole(), Some(serving))));
+    assert!(!ends(beside(whole(), Some(recovering))));
+    assert!(!ends(beside(whole(), None)));
+}

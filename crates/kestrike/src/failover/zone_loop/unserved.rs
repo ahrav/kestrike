@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use crate::failover::records::Host;
-use crate::failover::report::status::{CLEAR_TICKS, serves};
+use crate::failover::report::status::{CLEAR_TICKS, volume_serves};
 use crate::failover::zone_loop::evidence::{HostEvidence, ReportMemory};
 use crate::failover::zone_loop::observe::{Observation, ShardRecords};
 use crate::failover::zone_loop::status::Unserved;
@@ -99,5 +99,6 @@ impl Clocks {
 pub(super) fn served(records: &ShardRecords, fresh: impl Fn(Host) -> bool) -> bool {
     let owner = records.record.owner;
     let mut entries = records.entries.iter().filter(|(host, _)| *host == owner);
-    fresh(owner) && entries.any(|(_, entry)| serves(entry)) && records.follower_serves(serves)
+    let second = records.follower.as_deref();
+    fresh(owner) && entries.any(|(_, entry)| volume_serves(&records.record, entry, second))
 }

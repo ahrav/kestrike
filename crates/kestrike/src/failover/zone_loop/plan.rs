@@ -366,7 +366,7 @@ use crate::failover::records::{
     AttachmentEvent, EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair,
     ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
-use crate::failover::report::status::serves;
+use crate::failover::report::status::{serves, volume_serves};
 use crate::failover::report::{
     ClockTrust, Ended, Gauge, Health as HostHealth, HeldShape, HostReport, Metadata,
     Phase as OwnerPhase, RecordedRole, RecoveryCheck, RecoveryKind, RecoveryOutcome, VolumeEntry,
@@ -827,7 +827,7 @@ pub(super) fn range_named(records: &ShardRecords) -> Option<Split> {
     let owner = Zone::owner_entry(records)?;
     let asks = |entry: &VolumeEntry| requests_retirement(entry, records.record.reach);
     let asked = !asks(owner) && records.follower.as_deref().is_some_and(asks);
-    let out = serves(owner) && !records.follower_serves(serves);
+    let out = serves(owner) && !volume_serves(&records.record, owner, records.follower.as_deref());
     Split::new(split.range.count(), 1).filter(|_| asked || out)
 }
 

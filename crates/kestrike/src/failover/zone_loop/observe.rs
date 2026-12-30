@@ -584,11 +584,6 @@ fn exit_read(
 }
 
 impl ShardRecords {
-    /// `true` for a whole volume, and for a split volume whose `follower` reading passes `serves`.
-    pub(crate) fn follower_serves(&self, serves: impl Fn(&VolumeEntry) -> bool) -> bool {
-        self.record.ranges() == 1 || self.follower.as_deref().is_some_and(serves)
-    }
-
     pub(crate) fn page(&self) -> Option<PageZero> {
         self.page_zero.and_then(Result::ok)
     }
@@ -628,6 +623,23 @@ type Intake = (
 
 fn tag(bytes: &[u8]) -> Option<[u8; TAG_LEN]> {
     bytes.last_chunk::<TAG_LEN>().copied()
+}
+
+pub(crate) fn second_reading(report: &HostReport, volume: VolumeId) -> Option<&VolumeEntry> {
+    let mut readings = report.second_owners.iter().map(|second| &second.reading);
+    readings.find(|reading| reading.volume == volume)
+}
+
+pub(super) fn take_seconds(shards: &mut [ShardView], hosts: &[HostView]) {
+    let read = (shards.iter_mut()).filter_map(|shard| shard.records.as_mut().ok()?.as_mut());
+    for records in read.filter(|records| records.record.ranges() > 1) {
+        let (owner, volume) = (records.record.owner, records.record.active);
+        let leads = records.entries.iter().any(|(host, _)| *host == owner);
+        let view = hosts.iter().find(|view| view.entry.host == owner && leads);
+        let report = view.and_then(|view| view.report.as_ref());
+        let second = report.and_then(|report| second_reading(report, volume));
+        records.follower = second.map(|reading| Box::new(*reading));
+    }
 }
 
 fn entries_by_shard(hosts: &[HostView]) -> BTreeMap<Shard, Vec<(Host, &VolumeEntry)>> {
@@ -966,6 +978,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut unread = shards.iter().skip(1).filter(|shard| !read(shard));
         self.read_from = unread.next().map(|shard| shard.shard);
         shards.rotate_right(first);
+        take_seconds(&mut shards, &hosts);
         let store = census.is_ok() && shards.iter().all(read);
         let answered = |shard: &ShardView| {
             let records = &shard.records;

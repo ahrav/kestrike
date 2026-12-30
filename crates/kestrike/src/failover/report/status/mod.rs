@@ -46,8 +46,8 @@ mod codec;
 mod events;
 mod part;
 
-pub(crate) use build::serves;
 pub use build::{Builder, CLEAR_TICKS, Clock, Memory, PageReads, STANDING_US};
+pub(crate) use build::{each_range, serves, volume_serves};
 pub use codec::{StatusKey, StatusReader, StatusWriter};
 pub use part::{
     ALARMS, ATTACHES, Alarmed, AttachOutcome, Attaches, BLOCKERS, Budgets, CLASSES, CREATES, Class,

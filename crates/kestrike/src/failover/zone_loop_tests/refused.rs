@@ -23,7 +23,7 @@ fn forged_tag(fixture: &mut Fixture, number: u64) -> Vec<u8> {
     bytes
 }
 
-fn other_schema(fixture: &mut Fixture, number: u64) -> Vec<u8> {
+pub(super) fn other_schema(fixture: &mut Fixture, number: u64) -> Vec<u8> {
     let mut bytes = fixture.sealed(number, &[]);
     bytes[4..6].copy_from_slice(&(READS.1 + 1).to_be_bytes());
     bytes

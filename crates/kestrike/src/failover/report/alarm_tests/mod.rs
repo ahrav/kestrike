@@ -1129,16 +1129,15 @@ fn reaches(used: u64, limit: u64, fraction: f64, inclusive: bool) -> bool {
     left > right || (inclusive && left == right)
 }
 
-/// `followers` holds entry-shaped readings for split-volume ranges with index > 0. Each reading carries its `range`.
-const FOLLOWERS: &str = "followers";
+const SECOND_OWNERS: &str = "second_owners";
 
-/// A scope with no explicit range index represents range 0 if `followers` names its volume; otherwise it represents a
-/// whole volume (`None`).
 fn range_of(record: &Value, scope: &Value) -> Option<u64> {
-    let followers = record[FOLLOWERS].as_array().into_iter().flatten();
-    let mut split = followers.map(|follower| &follower["volume"]);
-    let leads = split.any(|volume| *volume == scope["volume"]);
-    scope["range"]["index"].as_u64().or(leads.then_some(0))
+    let mut seconds = record[SECOND_OWNERS].as_array()?.iter();
+    let second = seconds.find(|second| second["reading"]["volume"] == scope["volume"])?;
+    match second["reading"]["shard"] == scope["shard"] {
+        true => second["index"].as_u64(),
+        false => Some(0),
+    }
 }
 
 fn standing(series: &BTreeMap<String, Series>) -> BTreeSet<String> {
@@ -1162,7 +1161,7 @@ fn series_of<'a>(signal: &str, record: &'a Value) -> Vec<(String, &'a Value)> {
     let parts = |name: &str| record[name].as_array().into_iter().flatten();
     match scope_of(signal) {
         Some("entries") => parts("entries")
-            .chain(parts(FOLLOWERS))
+            .chain(parts(SECOND_OWNERS).map(|second| &second["reading"]))
             .map(|entry| {
                 (
                     format!("{host}/{}/{}", entry["shard"], entry["volume"]),
@@ -1578,7 +1577,7 @@ impl Accepted {
     fn of(record: &Value, sequence: u64) -> Self {
         let list = |name: &str| record[name].as_array().into_iter().flatten();
         let tenures = list("entries")
-            .chain(list(FOLLOWERS))
+            .chain(list(SECOND_OWNERS).map(|second| &second["reading"]))
             .filter_map(pair)
             .collect();
         Self { sequence, tenures }

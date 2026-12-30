@@ -524,3 +524,62 @@ fn a_follower_s_row_takes_no_step_where_a_whole_volume_s_row_owes_one() {
         }
     }
 }
+
+/// A split volume's host seals a schema that the loop does not read. The host reads silent and its volume with it, for
+/// 2,000 s and more, and the loop takes no step on the volume: its silence is no loss.
+#[test]
+fn a_loop_that_cannot_read_the_schema_of_a_split_volume_s_host_reads_it_silent_and_takes_no_step() {
+    use crate::failover::identity::Split;
+    use crate::failover::records::Follow;
+    let _split = crate::host::plan::SplitVolumes::admitted();
+    let mut cell = Cell::new(HOSTS, 1);
+    cell.run_until(240, Cell::designated);
+    rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), |record| ShardRecord {
+        follow: Some(Follow {
+            leader: id(1),
+            range: Split::new(2, 0).unwrap(),
+            under: 0,
+        }),
+        ..record
+    });
+    for _ in 0..5 {
+        cell.tick();
+    }
+    let before = cell.shard(1);
+    cell.silent.push(before.owner.get());
+    let (mut parts, mut steps) = (Vec::new(), Vec::new());
+    for _ in 0..200 {
+        for number in (1..=HOSTS).filter(|&number| number != before.owner.get()) {
+            cell.fixture.publish(number, &[]);
+        }
+        let bytes = super::refused::other_schema(&mut cell.fixture, before.owner.get());
+        cell.fixture.world.reports.insert(before.owner, bytes);
+        let directory = Ok(cell.fixture.directory());
+        let tick = (cell.zone).tick(directory, &mut cell.fixture.world, cell.now_us);
+        cell.actuate(&tick.survey);
+        cell.after_actuate();
+        steps.extend(steps_for_shard_1(&tick.survey));
+        parts.push(tick.part);
+    }
+    assert_eq!(steps, Vec::<String>::new());
+    assert_eq!(cell.shard(1), before);
+    let last = parts.last().unwrap();
+    assert_eq!(class_count(last, Class::Silent), 1);
+    assert_eq!(
+        last.hosts.silent,
+        Members::Known {
+            used: 1,
+            limit: HOSTS
+        }
+    );
+    let fired = |id| fired_on_parts(id, &parts);
+    assert!(fired("report-schema") > 0);
+    assert_eq!((fired("host-silent"), fired("shard-silent")), (1, 1));
+    let pages = [
+        "fence-overdue",
+        "volume-lost",
+        "quorum-unreachable",
+        "replacement-held",
+    ];
+    assert_eq!(pages.map(fired), [0; 4]);
+}

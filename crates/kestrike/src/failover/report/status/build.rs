@@ -69,7 +69,7 @@ use crate::failover::serving::State;
 use crate::failover::standbys::{self, Zone};
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::HostEvidence;
-use crate::failover::zone_loop::observe::{HostView, ShardRecords, held_entry};
+use crate::failover::zone_loop::observe::{HostView, ShardRecords, held_entry, second_reading};
 use crate::failover::zone_loop::plan::{attempt_serves, need_of};
 use crate::failover::zone_loop::status::{
     Blocker, EnrollPhase, ShardState, ShardStatus, ZoneStatus,
@@ -304,6 +304,23 @@ pub(crate) fn serves(entry: &VolumeEntry) -> bool {
     serving && !entry.withheld && entry_class(entry) == Class::Served
 }
 
+pub(crate) fn each_range(
+    record: &ShardRecord,
+    leading: &VolumeEntry,
+    second: Option<&VolumeEntry>,
+    serves: impl Fn(&VolumeEntry) -> bool,
+) -> bool {
+    serves(leading) && (record.ranges() == 1 || second.is_some_and(serves))
+}
+
+pub(crate) fn volume_serves(
+    record: &ShardRecord,
+    leading: &VolumeEntry,
+    second: Option<&VolumeEntry>,
+) -> bool {
+    each_range(record, leading, second, serves)
+}
+
 /// The standby state of `status`, first match: `Unneeded` for a record at `E = 0`, a record of `Instance` or
 /// `Attached` reach or an `Initial` shard; `Unknown`
 /// for an unread shard or the survey's `StandbyUnknown`; `Enrolling` for an enrollment past its reservation, or one
@@ -481,8 +498,10 @@ impl<'a> Builder<'a> {
             {
                 count_one(&mut hosts.self_suspect);
             }
+            let claims = |reading: &VolumeEntry| reading.serving == Some(State::Serving);
             for entry in &report.entries {
-                if entry.serving == Some(State::Serving)
+                let second = second_reading(report, entry.volume);
+                if (claims(entry) || second.is_some_and(claims))
                     && let Some(held) = entry.tenure
                 {
                     self.serving

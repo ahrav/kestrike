@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use super::{
-    Deltas, FOLLOWERS, Fired, Input, catalog, controls, evaluate, row, scope_of, view_of_entry,
+    Deltas, Fired, Input, SECOND_OWNERS, catalog, controls, evaluate, row, scope_of, view_of_entry,
 };
 
 const FOLLOWING: u32 = 9;
@@ -40,17 +40,16 @@ fn split(input: &Input, on: On) -> Input {
     };
     let entries = view["entries"].as_array().unwrap().clone();
     let reads = |entry: &Value, kept: bool| if kept { entry.clone() } else { healthy(entry) };
-    let follower = |entry: &Value| {
-        let mut follower = reads(entry, on.following());
-        follower["shard"] = json!(FOLLOWING);
-        follower["range"] = json!({ "count": 2, "index": 1 });
-        follower
+    let second = |(at, entry): (usize, &Value)| {
+        let mut reading = reads(entry, on.following());
+        reading["shard"] = json!(FOLLOWING);
+        json!({ "entry": at, "ranges": 2, "index": 1, "reading": reading })
     };
     view["entries"] = entries
         .iter()
         .map(|entry| reads(entry, on.leading()))
         .collect();
-    view[FOLLOWERS] = entries.iter().map(follower).collect();
+    view[SECOND_OWNERS] = entries.iter().enumerate().map(second).collect();
     input
 }
 
@@ -140,13 +139,17 @@ fn a_level_on_one_split_volume_raises_its_own_firing_beside_another_volume_s() {
     let near = row(&catalog(), "coverage-page-near-cap");
     let mut input = split(&control(&near)[0], On::Following);
     if let Input::Record { view, .. } = &mut input {
-        for list in ["entries", FOLLOWERS] {
-            let list = view[list].as_array_mut().unwrap();
-            let mut other = list[0].clone();
-            other["volume"] = json!("vol-0b");
-            other["shard"] = json!(other["shard"].as_u64().unwrap() + 1);
-            list.push(other);
-        }
+        let another = |reading: &mut Value| {
+            reading["volume"] = json!("vol-0b");
+            reading["shard"] = json!(reading["shard"].as_u64().unwrap() + 1);
+        };
+        let mut entry = view["entries"][0].clone();
+        let mut second = view[SECOND_OWNERS][0].clone();
+        another(&mut entry);
+        another(&mut second["reading"]);
+        second["entry"] = json!(1);
+        view["entries"].as_array_mut().unwrap().push(entry);
+        view[SECOND_OWNERS].as_array_mut().unwrap().push(second);
     }
     let fired = evaluate(&near, &[input], Deltas::ResetAware);
     let series: Vec<_> = fired.iter().map(|fired| fired.series.as_str()).collect();

@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::InstanceId;
 use crate::failover::records::{Host, Reach, VolumeId, VolumeRecord};
+use crate::failover::report::status::each_range;
 use crate::failover::report::{Health, Phase};
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
@@ -309,13 +310,20 @@ fn shown(view: &ZoneView, volume: &VolumeRecord, host: Host) -> Option<bool> {
     Some(listing.iter().any(|id| id == instance.as_str()))
 }
 
-fn served(view: &ZoneView, records: &ShardRecords, fresh_us: u64) -> bool {
+pub(super) fn served(view: &ZoneView, records: &ShardRecords, fresh_us: u64) -> bool {
     let owner = records.record.owner;
     let fresh = fresh(view, owner, fresh_us).is_some();
     #[cfg(test)]
     let fresh = fresh || STALE_SERVES.get();
-    let mut entries = records.entries.iter();
-    fresh && entries.any(|(host, entry)| *host == owner && entry.phase == Some(Phase::Serving))
+    let second = records.follower.as_deref();
+    let mut entries = records.entries.iter().filter(|(host, _)| *host == owner);
+    fresh
+        && entries.any(|(_, entry)| {
+            let serving = Some(Phase::Serving);
+            each_range(&records.record, entry, second, |entry| {
+                entry.phase == serving
+            })
+        })
 }
 
 fn short(view: &ZoneView, records: &ShardRecords, fresh_us: u64) -> Option<Short> {
