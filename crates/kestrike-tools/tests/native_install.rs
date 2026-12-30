@@ -444,7 +444,9 @@ fn answer_starts_pkg_config_under_the_tool_s_path_and_the_two_search_paths_alone
 /// `regenerate.sh` and the lane ask through the word, and a word that started `pkg-config` over
 /// such a value gave them an install that the build does not read. The byte stands in a first
 /// entry, ahead of an entry that a stand-in would answer over; the stand-in leaves a mark where
-/// it starts, and none stands behind the refusal. The same value without the byte is answered.
+/// it starts, and none stands behind the refusal. The same value without the byte is answered,
+/// and so is a value that is UTF-8 outside ASCII, which the build takes as it takes the first: a
+/// word that held the value to ASCII refused an install the build reads.
 #[test]
 fn answer_refuses_a_metadata_path_that_is_no_utf8_ahead_of_any_start_of_pkg_config() {
     use std::os::unix::ffi::OsStrExt;
@@ -481,6 +483,10 @@ fn answer_refuses_a_metadata_path_that_is_no_utf8_ahead_of_any_start_of_pkg_conf
     );
     assert!(!started.exists(), "the word started pkg-config");
     let (code, answer, said) = asked(OsStr::new("/a:/metadata"));
+    assert_eq!((code, answer.as_str()), (Some(0), "/x\n"), "{said}");
+    assert!(started.exists(), "the stand-in was not started");
+    fs::remove_file(&started).unwrap();
+    let (code, answer, said) = asked(OsStr::new("/caf\u{e9}:/metadata"));
     assert_eq!((code, answer.as_str()), (Some(0), "/x\n"), "{said}");
     assert!(started.exists(), "the stand-in was not started");
 }
