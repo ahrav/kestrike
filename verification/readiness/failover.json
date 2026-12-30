@@ -332,7 +332,7 @@
    }
   },
   "partition-loss": {
-   "meaning": "loss of a placement partition starts each lost shard's standby takeover as host loss does while the survivors' count of unvetoed suspected peers stays below the detector's self-suspicion threshold; at or above the threshold the survivors suspect themselves for the dwell, start no takeover, report a repair demand and a named blocker and retain every volume",
+   "meaning": "loss of a placement partition starts each lost shard's standby takeover as host loss does while the survivors' count of unvetoed suspected peers stays below the detector's self-suspicion threshold; at or above the threshold the survivors suspect themselves for as long as enough peers named in their last accepted sync still count as suspects on successful ticks and, after the count falls below the threshold, for the remainder of the dwell set by the last tick that met it, start no takeover, report a repair demand and a named blocker and retain every volume",
    "failure_class": "FC12",
    "requirement": null,
    "delegated": null,
