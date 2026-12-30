@@ -2425,7 +2425,13 @@ behind such a write:
 
   Past the edge a deployer takes more owners or larger objects. Each owner has a
   region of its own, and near its edge the log gathers more records in a block, so
-  its blocks fall with its part of the fills. A drive
+  its blocks fall with its part of the fills. Near the drive's rate one owner of
+  14.5 million objects is past the edge, and two owners of as many each, which
+  share the rate, are not. At 87,660 fills a second of four sizes for 120 s, nine
+  tenths of the raw drive's rate for them, the one owner had 11,656 fills refused
+  over this region. The two had none refused, on either of two drives, with
+  11,192 blocks free at the least and passes of 13.8 to 14.1 s. Those owners kept
+  free room for 172 ms of removals, where this tree's plan keeps it for 80. A drive
   filled with 79 million objects at nine tenths of its rate asks four owners by
   the table's count, and a drive takes four ranges at the most (`Split::new` in
   `crates/kestrike/src/failover/identity.rs`). No drive was read with four owners
