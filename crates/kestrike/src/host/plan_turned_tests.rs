@@ -285,7 +285,13 @@ fn one_large_put_evicts_what_one_span_holds_and_the_quiet_seconds_behind_a_burst
     let (mut waits, mut published, mut waited) = (0, 0_u64, 0);
     let mut ends = Vec::new();
     let (mut quiet, mut lacks, mut stretch) = (None, 0, Vec::new());
-    let stands = full.serves(&mut |round, since, _| {
+    let mut steps = 0;
+    let stands = full.serves(&mut |round, since, volume| {
+        if since == BURST.start {
+            steps = shard_commits(volume);
+        } else if since == BURST.end {
+            steps = shard_commits(volume) - steps;
+        }
         let units = round.storage.maintain_totals().evicted_units;
         let puts = PUTS.get().expect("the owner reported its PUTs");
         if since == 0 {
@@ -329,14 +335,18 @@ fn one_large_put_evicts_what_one_span_holds_and_the_quiet_seconds_behind_a_burst
     });
     let stated = format!(
         "{stands:?}: {alone} units for the upload alone in {waits} waits; {burst} units for {published} uploads beside \
-         {} refused, {waited} waiting at the most; the marks lacked {lacks} at the last end, and the quiet seconds \
-         took {stretch:?}",
+         {} refused, {waited} waiting at the most, in {steps} steps; the marks lacked {lacks} at the last end, and the \
+         quiet seconds took {stretch:?}",
         ends.len()
     );
     println!("{stated}");
     assert!(
         waits > 0 && waited == 22 && published >= 300,
         "premise: the upload alone waits for its run, and so does one in each large place of the burst: {stated}"
+    );
+    assert!(
+        (1..=(BURST.end - BURST.start) * ROUND_US / full.store_us).contains(&steps),
+        "premise: the burst holds no more steps than calls of 20 ms: {stated}"
     );
     assert!((1..=RUN).contains(&alone), "{stated}");
     assert!(stretch[0] <= lacks + 22 * RUN, "{stated}");
@@ -366,6 +376,11 @@ fn refuses_at_most_one_in_a_hundred(full: &Full, sizes: &[usize]) {
         assert!(
             second.waited >= 16,
             "premise: half of the uploads wait for a run at once: {stated}"
+        );
+        assert!(
+            (1..=1_000_000 / full.store_us).contains(&second.steps),
+            "premise: a second holds no more steps than calls of {} us: {stated}",
+            full.store_us
         );
         for (published, refused, otherwise) in &second.ended[..sizes.len()] {
             let refused = refused + otherwise;
