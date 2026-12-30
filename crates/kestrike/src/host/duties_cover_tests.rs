@@ -2378,3 +2378,115 @@ fn sixteen_pages_that_commit_4096_pairs_of_one_peer_answer_every_pair_at_256_a_t
     assert_eq!((answered, dropped), (4_096, 0));
     assert!((256..=256 + 8 + 1).contains(&walked), "{walked} rows");
 }
+
+/// One peer purges `pairs` entries of one page and sends the last entry's INVALIDATE a second time before the page
+/// write. Returns the owner's rows ended in the turn that adopts the write and in the turn after it, the lane's
+/// outstanding jobs ahead of that second turn, the INVALIDATED answers the client took, the place of the repeat's
+/// answer among them, and whether an answer carried the first request of the repeated entry.
+fn answered_behind_a_repeat(pairs: u64) -> ([usize; 2], usize, usize, Option<usize>, bool) {
+    use crate::host::serve::loop_tests::ROUND_CAP;
+    use crate::net::SessionState;
+    use crate::net::owner_drain_tests::ROWS_ENDED;
+    use crate::storage::store_tests::{PAGE_CAP, PAGES};
+    PAGES.with(|count| count.set(1));
+    PAGE_CAP.with(|cap| cap.set(WHOLE_PAGE_CAP));
+    ROUND_CAP.with(|cap| cap.set(20_000));
+    staged(|mut stage| {
+        let (mut duties, _) = page_duties(&stage);
+        duties.page_at = u64::MAX;
+        let (mut sent, mut answered) = (0_u64, 0_usize);
+        let (mut first, mut repeat) = (None::<u64>, None::<u64>);
+        let (mut place, mut stale) = (None::<usize>, false);
+        let resent = Cell::new(None::<u64>);
+        let (mut jobs, settled) = (0, Cell::new(None::<u64>));
+        let (mut rows, mut idle) = ([0_usize; 2], usize::MAX);
+        let (served, _) = stage.serve_until(
+            |rounds, turn, stop| {
+                let mut client = rounds.client.borrow_mut();
+                if client.state() != SessionState::Active {
+                    return;
+                }
+                while let Some(done) = client.take_invalidated() {
+                    if Some(done.request) == repeat {
+                        place = Some(answered);
+                    }
+                    stale |= Some(done.request) == first;
+                    answered += 1;
+                }
+                for _ in 0..4 {
+                    if sent < pairs
+                        && let Ok(request) = client.invalidate(numbered(sent).0, 3, 5)
+                    {
+                        sent += 1;
+                        first = Some(request);
+                    }
+                }
+                if sent == pairs
+                    && repeat.is_none()
+                    && let Ok(request) = client.invalidate(numbered(pairs - 1).0, 3, 5)
+                {
+                    repeat = Some(request);
+                    resent.set(Some(turn));
+                }
+                if settled.get().is_some_and(|at| turn > at + 200 + pairs) {
+                    stop.store(true, std::sync::atomic::Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let held = owner.held_invalidations() as u64 == pairs;
+                let joined = resent.get().is_some_and(|at| now / ROUND_US > at + 16);
+                if held && joined && duties.page_at == u64::MAX {
+                    duties.page_at = 0;
+                }
+                let outstanding = duties.lane().outstanding();
+                let before = duties.paging;
+                let exit = duties.turn(owner, now);
+                jobs += usize::from(!before && duties.paging);
+                let ended = ROWS_ENDED.replace(0);
+                match settled.get() {
+                    None if jobs > 0 && owner.held_invalidations() == 0 => {
+                        settled.set(Some(now / ROUND_US));
+                        rows[0] = ended;
+                    }
+                    Some(at) if now / ROUND_US == at + 1 => {
+                        rows[1] = ended;
+                        idle = outstanding;
+                    }
+                    _ => {}
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(jobs, 1, "one page job carries the page");
+        (rows, idle, answered, place, stale)
+    })
+}
+
+#[test]
+fn a_repeat_joined_to_a_purge_of_512_pairs_is_answered_in_the_idle_turn_behind_the_turn_that_adopts_the_page_write()
+ {
+    let (rows, idle, answered, place, stale) = answered_behind_a_repeat(512);
+    assert!(
+        rows[0] >= 256,
+        "premise: the adopting turn ends 256 rows: {rows:?}"
+    );
+    assert_eq!(
+        idle, 0,
+        "premise: no job is outstanding ahead of the next turn"
+    );
+    assert!(
+        rows[1] >= 256,
+        "the turn behind the adopting turn ends the rows its bound left, with no completion to adopt: {rows:?}"
+    );
+    assert_eq!(answered, 512, "each pair is answered once");
+    assert_eq!(
+        place,
+        Some(511),
+        "the repeat's answer is the last, behind the bound"
+    );
+    assert!(
+        !stale,
+        "the repeated entry is answered under its later request alone"
+    );
+}

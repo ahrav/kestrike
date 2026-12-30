@@ -1544,8 +1544,8 @@ impl<'m> PutCore<'m> {
         self.turn_number += 1;
         self.grants = GRANTS;
         #[cfg(test)]
-        {
-            self.grants = GRANTS_AT.get();
+        if let Some(grants) = GRANTS_AT.get() {
+            self.grants = grants;
         }
         self.turn_ticks = None;
         self.awaits_command = false;
@@ -4985,7 +4985,8 @@ thread_local! {
 thread_local! {
     /// The uploads that progress passes granted on this thread, so a test can bound a turn's grants.
     static GRANTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    pub(super) static GRANTS_AT: std::cell::Cell<u32> = const { std::cell::Cell::new(GRANTS) };
+    /// The grants a case gives each turn of this thread; `None` leaves a turn its [`GRANTS`].
+    pub(super) static GRANTS_AT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]

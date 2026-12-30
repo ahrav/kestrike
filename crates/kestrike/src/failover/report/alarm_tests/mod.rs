@@ -3,8 +3,9 @@
 //! The catalog pins the host report contract and the reconciler status contract by path, schema and SHA-256, lists
 //! the closed route classes and holds one row per alarm in a closed row shape. The validator checks the catalog
 //! against that shape and the pinned contracts. Rows specify alarm conditions and routing; the validator rejects
-//! rows containing `action`. A number's basis is `derived` only for a window of one report, a delta of at least one
-//! or a ratio above zero, which follow from the condition's form; every other number is a threshold, whose basis is
+//! rows containing `action`. A number's basis is `derived` only for a window of one report, a delta of at least one,
+//! a ratio above zero or the zero of an `above` row over a count the report contract resets at the tenure, which
+//! follow from the condition's form; every other number is a threshold, whose basis is
 //! `assumed` or `owner`. A runbook that is a route class's guide, `RB-route-<class>`, names the row's own route.
 //!
 //! The reference evaluator reads accepted reports and statuses through their contract views, one row and one source
@@ -46,6 +47,7 @@ mod device_rows;
 mod emitters;
 mod first_reading;
 mod flat;
+mod holds_level;
 mod late;
 mod matched;
 mod near_cap;
@@ -487,14 +489,18 @@ fn validate_row(
     // from zero where it falls or its tick does, which that arm does not read, so `flat` reads a report counter
     // alone.
     let flat_reads = row["source"] == "report";
-    match (op, contract.counters.contains_key(signal)) {
+    let reset = contract.counters.get(signal).map(String::as_str);
+    let counted = flat_reads && reset == Some("tenure");
+    let level = op == Some("above") && counted && row["condition"]["value"] == 0;
+    match (op, reset.is_some()) {
         (Some(op @ ("delta" | "flat")), false) => {
             refuse(out, id, format!("{op} on {signal}, which is no counter"))
         }
-        (Some("positive" | "above" | "in"), true) => {
-            let readers = match flat_reads {
-                true => "delta and flat read",
-                false => "delta reads",
+        (Some("positive" | "above" | "in"), true) if !level => {
+            let readers = match (flat_reads, counted) {
+                (true, true) => "delta, flat and above over 0 read",
+                (true, false) => "delta and flat read",
+                (false, _) => "delta reads",
             };
             refuse(
                 out,
@@ -533,7 +539,7 @@ fn validate_row(
         refuse(out, id, "basis label".into());
     }
     let derived = (basis.into_iter().flatten()).filter(|(_, label)| *label == "derived");
-    for (name, _) in derived.filter(|(name, _)| !structural(row, name)) {
+    for (name, _) in derived.filter(|(name, _)| !structural(row, name, level)) {
         refuse(
             out,
             id,
@@ -581,11 +587,12 @@ fn validate_row(
 }
 
 /// Whether the number `name` of `row` follows from the form of the row's condition, so no owner chooses it: a window
-/// of one report, a delta of at least one, or a ratio above zero. Every other number is a threshold, whose basis is
-/// `assumed` or `owner`.
-fn structural(row: &Value, name: &str) -> bool {
+/// of one report, a delta of at least one, a ratio above zero, or the zero of a row that reads a tenure count's
+/// level (`level`). Every other number is a threshold, whose basis is `assumed` or `owner`.
+fn structural(row: &Value, name: &str, level: bool) -> bool {
     let condition = &row["condition"];
     match (name, condition["op"].as_str()) {
+        ("condition.value", Some("above")) => level,
         ("window.reports", _) => row["window"]["reports"] == 1,
         ("again.reports", Some("delta")) => row[AGAIN]["reports"] == 0,
         ("again.reports", Some("positive")) => {

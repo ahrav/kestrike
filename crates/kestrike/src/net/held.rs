@@ -300,6 +300,7 @@ impl HeldPairs {
         (self.ended).extend(self.on_pages.drain(run.start..end).map(|(_, place)| place));
     }
 
+    #[cfg(test)]
     pub(super) fn owes(&self) -> bool {
         !self.ended.is_empty()
     }

@@ -228,6 +228,28 @@ turn of 10 microseconds 4 times the least refused none. Gets of the newest
 25,600 keys beside those puts found none gone at 1, 4, 6, 8 and 16 times
 the least. One run each; no device ran for these figures.
 
+An owner on `hdd` that starts on an empty disk can stay in a worse state than
+one whose volume was filled in the order its keys were first written. The
+case is a list of the newest keys that holds more than half as many objects
+as the volume keeps, whose readers store a missed key again. On the volume
+filled in order the hand reaches a key once it has left the list, and the
+readers miss none for as long as the volume holds more objects than the list
+has keys. The count of objects moves with their sizes: over four drawn sizes
+it moved by 1 in 25 in 40 minutes, and a list of 97 in 100 of the first count
+kept room for 369 objects of 57,700 at the least. On the empty volume the
+keys are stored in the order they are asked, and the hand takes each again
+while it is still asked. On a simulated rotating disk, with 19 gets to each
+new key and a list of 90 or 97 in 100 of the volume's objects read evenly, 10
+gets in 100 then went to the origin for as long as the readers stayed, 21
+rounds of the hand. In a model of the queue a reader with 15 gets in 100 on
+the older half of the list stayed at 5 in 100, and one with 3 in 100 there
+came back by itself within three rounds. The state ends where the clients
+store no missed key again for one round of the hand, which is as many new
+keys as the volume keeps objects, at 13 to 16 gets in 100 missed in that
+round; half a round does not end it. Under readers of a fixed set of keys the
+same pause costs more than half of the gets and ends nothing. No case of this
+repository holds these figures.
+
 With the bound on a run of marked objects, a full owner of 1,780,000 objects
 that gets had each read once took 4 puts a turn on `nvme` and let none wait in
 12,000 turns, where the hand without the bound let one wait 1,118 turns; on
@@ -3147,6 +3169,25 @@ is the one of
 three quarters of the room, on pages of 426 entries or more for each entry
 that a key takes.
 
+**What the page count costs a purge.** A purge is acknowledged behind the
+write of its key's page, and one store call carries 16 of the pages that hold
+a waiting purge. While a store call brings 16 keys or fewer, up to 1,600
+purges a second at a call of 10 ms and 800 at one of 20 ms, the page count
+costs a purge nothing. Above that rate the pages that wait grow with `B`, up
+to the round of `B / 16` store calls that [a purge the owner
+declines](agents/hosted-client.md#a-purge-the-owner-declines) states. In runs
+of the owner's duties in virtual time over a store double, at 2,000 purges a
+second of evenly spread keys for 10 seconds, the longest wait at a store call
+of 10 ms was 41 ms on 16 pages, 80 ms on 64, 179 ms on 430, 334 ms on 1,024
+and 680 ms on 2,400. At a store call of 20 ms it was 81, 141, 565, 1,282 and
+2,831 ms. A shard that takes storms of purges above those rates wants the
+fewest pages that hold its room, and a client's deadline for a purge stands
+above the longest wait of its page count. The store's bill goes the other
+way. While purges arrive, each store call writes every page that holds a new
+one, whole, so a burst writes few pages many times: in the same double, 4,000
+purges sent at once wrote each of 16 pages 20 to 21 times at a store call of
+5 ms, and each of 430 pages 2 to 3 times.
+
 **How long a room lasts.** At `D` new entries a second on one shard, one for
 each invalidation of a new key and one for each interval that lies apart
 from the key's others, three quarters of a room of `R` entries are used in
@@ -3266,7 +3307,13 @@ that measure stood under the ceiling's bytes.
   count of empty windows and the votes of one probe round. The caller of the
   host agent sets the window and the count (`DetectBounds` in
   `crates/kestrike/src/failover/detect.rs`), and test code alone builds an
-  agent, so this page has no figure for that span. The standby's refused
+  agent, so this page has no figure for that span. Where the owner's
+  process ends and its host's agent goes on, the span starts one restart
+  grace later: the agent calls the owner healthy until the process's last
+  status is 60 s old (`RESTART_GRACE_US` in
+  `crates/kestrike/src/host/agent.rs`), so a restart in place has that
+  time. A process that reports `Held` is called unhealthy at the agent's
+  next turn. The standby's refused
   takeover reaches the zone loop in its host's next report, the loop ends the
   owner's attach on the tick that reads it and calls the detach on the next
   tick: from the detector's reading to the detach, one tick at the least and
