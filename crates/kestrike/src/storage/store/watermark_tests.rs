@@ -1360,6 +1360,56 @@ fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_beside_a_log_that_decodes_a
     );
 }
 
+/// A whole record reads no length of the file it publishes. A file that another writer lengthens by one free slot
+/// behind the publication, here at the record's directory open, leaves the record's answer as it is. A load refuses
+/// that file, whose length its header does not state, and the log that recorded it refuses its next raise in place
+/// ahead of the first slot. The slot is the one that a longer table holds at its place, so its own digest passes.
+#[test]
+fn a_file_lengthened_inside_a_whole_record_refuses_a_load_and_the_next_raise_in_place() {
+    use std::io::ErrorKind::InvalidData;
+    use std::io::Write;
+
+    use super::watermark::Resized;
+    use crate::bind::record_step::{RecordStep, scripted_run};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-record-length", 0o700);
+    let path = directory.join("mark");
+    let page = |page| Key::Page(Shard::new(1).unwrap(), page);
+    let mut longer = Watermark::default();
+    for number in 0..33 {
+        let at = (Version::new(1).unwrap(), (7, 0));
+        assert_eq!(longer.observe(page(number), at), Ok(true));
+    }
+    let free = longer.encode().unwrap()[8_320..8_448].to_vec();
+    let lengthened = [marked(page(0), 1).encode().unwrap(), free.clone()].concat();
+    let published = path.clone();
+    let observe = move |step| {
+        if step == RecordStep::DirectoryOpen {
+            let file = std::fs::File::options().append(true).open(&published);
+            file.unwrap().write_all(&free).unwrap();
+        }
+    };
+    let mut log = FileLog::new(path.clone()).unwrap();
+    let (recorded, _) = scripted_run(&[], observe, || log.record(&marked(page(0), 1)));
+    let left = std::fs::read(&path).unwrap();
+    let loaded = log.load().map_err(|error| error.kind());
+    let raised = log.raise(&marked(page(0), 2), &[page(0)]);
+    let behind = std::fs::read(&path).unwrap();
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(recorded.map_err(|error| error.kind()), Ok(()), "the record");
+    assert!(
+        left == lengthened,
+        "the record's image of 64 slots and one slot more"
+    );
+    assert_eq!(loaded, Err(InvalidData), "a load of the lengthened file");
+    assert_eq!(
+        raised.map_err(|error| (error.kind(), error.downcast::<Resized>().ok())),
+        Err((InvalidData, Some(Resized::Ahead))),
+        "the next raise in place"
+    );
+    assert!(behind == lengthened, "the refused raise wrote no slot");
+}
+
 /// The look at the log's length answers for the file's names first: a file with no name
 /// left is lost whatever its length, and a second name refuses only the look ahead of a write. Another length
 /// refuses each look in that look's own words, which open with the kind's.
