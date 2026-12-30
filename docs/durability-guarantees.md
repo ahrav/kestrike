@@ -560,22 +560,26 @@ nothing ahead of it in the queue, waited 10 to 18 milliseconds, 9 of 73,189 bloc
 time seen in another session's runs and no bound. Clients that drive a volume to its full rate lengthen that
 wait. On two `io2` volumes of 16,000 operations a second, each at its full rate under 96 commands in flight, the
 99th percentile of a journal write was 5 milliseconds with one host attached and 52 with a second host attached,
-which held no registration and ran no program. At nine tenths of the rate nothing was held, and neither was
+which held no registration and ran no program. The volume with the second host held single writes for 35 to 67
+milliseconds there. At nine tenths of the rate nothing was held, and neither was
 anything under 16 commands at the full rate. These are times seen in raw commands and no bound. A PUT is
 acknowledged ahead of its block's write, so there a crash can take records that are older by that wait. The
-read-back of a checkpoint unit holds the journal's one
-command place as a write does. In kills of an owner on an `io2` volume that answered some of those reads after 5
-to 16 milliseconds, the oldest acknowledged PUT lost was 10.4 milliseconds old, which is no bound either.
+write and the read-back of a checkpoint unit take a command place of their own beside the journal's, and they draw on
+the same share of the recovery's I/O (UNIT-BESIDE-JOURNAL in `crates/kestrike/src/storage/volume/metadata.rs`). In
+kills of an owner on an `io2` volume under a form in which such a read-back held the journal's place, and took 5
+to 16 milliseconds, the oldest acknowledged PUT lost was 10.4 milliseconds old, which is no bound.
 On an EBS volume of which the owner's configuration states no rate, or one alone, one journal command carries one block and at most
 8 blocks are not yet durable, the open one counted. So a record that is not durable waits for up to eight writes, its
 own block's among them: about 8 milliseconds where each write takes 1 millisecond, and 7.98 in a search at that write
-time. That is a time and no bound.
+time. That is a time and no bound, and where a write takes longer this page gives none.
 A
 crash on an EBS volume whose two rates are stated can take the PUTs acknowledged in the last two milliseconds and in up to two writes of the
 volume ahead of them, some 4 milliseconds together where a write takes 1 millisecond. Where a long capture pass
 paces the block, its rest of up to 10 milliseconds stands in place of the two. That is a time and no bound.
-Where a write takes longer than 1 millisecond this page gives no such time: more than two writes can stand ahead
-of the block, and it can wait for its share. A lost PUT that replaced a version which no INVALIDATE named leaves
+Where a write takes longer than 1 millisecond this page gives no such time: up to four journal commands, the block's
+own among them, can follow one another, each for as long as the volume holds it, and the block can wait for its share.
+One write that a volume holds for 50 milliseconds at its full rate can fill the queue, so a crash there can take all
+that the queue holds. A lost PUT that replaced a version which no INVALIDATE named leaves
 that older version to answer. The early seal for a waiting upload shortens the upload's wait and promises no
 smaller loss. Where
 the charge is longer than the cap of the device's kind,
@@ -592,19 +596,20 @@ refused (`queue_blocks` of `SuffixLimits` in `crates/kestrike/src/storage/recove
 extent, or 22 or 23 fills that each evict an object. So a cut takes at the most about 330 publications or 180
 evicting fills from 8 blocks, 1,300 or 750 from 32, 5,200 or 2,900 from 128, 10,500 or 5,800 from 256 and 45,000 or 25,000 from 1,100. On an NVMe device, and on an EBS volume whose two rates are stated, one command carries up to 16 of the blocks that wait (`suffix_run` in
 `crates/kestrike/src/storage/device/shape.rs`) and waits for no further block. On an EBS volume a command that takes every sealed block and has room for one more takes the open block along once that block has waited its interval and its pace (OPEN-JOINS in `crates/kestrike/src/storage/recovery/suffix.rs`). On an NVMe device, at 87,700 evicting fills a second some 4,000 blocks a second are sealed, so 16 a command
-carry them while a write ends within about 4 ms, and a record that is not durable is then the flush interval and two writes old at the most: the write that was out when its
-block sealed, and its own command's. Under longer writes the 128 blocks fill in about 32 ms, and the bound is the queue of 128 blocks, as with one block a command. While a write takes below 1 ms
+carry them while a write ends within about 4 ms, and a record that is not durable is then the flush interval and two writes old: the write that was out when its
+block sealed, and its own command's. That is a time and no bound. Under longer writes the 128 blocks fill in about 32 ms, and the bound is the queue of 128 blocks, as with one block a command. While a write takes below 1 ms
 on an EBS volume whose two rates are stated,
 an acknowledged fill whose block goes to the device as soon as it is sealed is on the volume some 2 ms and two writes
 of the journal's device later. Near the region's bound the pace rests its block for up to 10 ms in place of the 2. A
 write is the journal command's own time as the owner sees it, from its submission to the poll that takes its end. A
-sealed block can also wait for its share of the recovery's I/O, or behind a checkpoint's read-back that holds the
-journal's one command place, so a power cut there can take a fill that is older. This is a time and no bound. On a
+sealed block can also wait for its share of the recovery's I/O, on which a checkpoint's writes and read-backs draw
+as well, so a power cut there can take a fill that is older. This is a time and no bound. On a
 volume whose writes take longer this page states no such time.
 On an EBS volume of which the configuration leaves out one rate or both, one block goes a command, and at most 8 blocks
 are not durable, the open one counted. A record there waits for eight writes at the most, its own block's among them, or,
 where that is longer, for the 2 ms its open block gathers and its own block's write: some 8 milliseconds where a write
-takes 1 millisecond, and the pace near the region's bound can rest its block for up to 10 ms. That is a time and no bound.
+takes 1 millisecond, and the pace near the region's bound can rest its block for up to 10 ms. That is a time and no bound,
+and where a write takes longer this page states none.
 On a simulated volume at that write time the oldest acknowledged fill that 40 cuts lost was 7.9 milliseconds old with the
 queue kept full, and 3.0 with fills so few that each block gathered its 2 ms. On one `ebs` volume at
 nine tenths of its rate, 95 of 1,408,403 journal writes took over 1 ms, 3 over 2 ms, and the longest 3.2 ms. On a
@@ -615,7 +620,7 @@ the region's end cuts a command short and the queue leaves in four commands. A s
 at 2 ms a write a record waited 7.99 ms there on the simulated log, where 2 ms and two writes are 6. Under one block a command a block that the device
 lost at the journal's end took itself alone. With 16 a command it takes up to 15 acknowledged blocks behind it, inside
 the same age. A record on either device is as old as the rest of its block,
-the writes and the read-back ahead of it and what the block waits for its share of the recovery's I/O. A fill that such a tail holds is absent at the recovery. Where it replaced an earlier version of its key that no INVALIDATE
+the writes ahead of it and what the block waits for its share of the recovery's I/O. A fill that such a tail holds is absent at the recovery. Where it replaced an earlier version of its key that no INVALIDATE
 named, the recovery serves that earlier version, as the loss of the unflushed tail states for an acknowledged
 REPLACE. An acknowledged INVALIDATE waits on no seal and keeps its versions out. A requested stop, and each other end of a tenure whose authority serves, is no such loss:
 the teardown seals the journal's open block and, while a block is not durable, ends the tenure's mutations and waits for the writes ahead of the close (`teardown` in `crates/kestrike/src/host/serve.rs`), for half its drain bound while the device holds no write of the journal and for three quarters of it where the device holds one, so the next start finds each record of an acknowledged change in the journal, except behind three ends of that wait, each of which leaves the tail a power cut leaves: that bound runs out with a block not durable (15 seconds, or 22.5 with a journal write at the device, under the owner's drain bound of 30), the serving window of a tenure of single reach is closed at the stop or ends inside it, where the device takes no write of the journal, and the device answers the block's write with an error past its retries. The wait ends early for a lost device, a withdrawn or closed authority, a poisoned owner, failed metadata and a closed log, and such an end leaves the tail a power cut leaves. So a planned stop over a volume that ends no write waits 22.5 seconds for the journal block that holds acknowledged records, then at most 500 milliseconds for its other open commands, and asks the driver's stop inside the rest of the bound. A requested stop that leaves such a tail ends as a fault: behind the owner's last poll the teardown reads the count of the records in the log's pending blocks, and where that count is above zero, or no read of the log landed inside the drain bound, the tenure's exit is the fault `TAIL_LEFT` with the count, or `TAIL_UNREAD` (`stopped_whole` in `crates/kestrike/src/host/serve.rs`). The count is the most that the next start can miss: a block whose write ends behind the owner's close counts though it landed. A requested stop ends stopped where that count reads zero.
