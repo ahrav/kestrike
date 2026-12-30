@@ -411,7 +411,12 @@ makes no entry there and prints its usage. The rule for a help word as the one w
 standard output at status 0. The case's table `NOT_AT_ZERO` names the tools whose usage stands on
 standard error or comes at a failing status, and its table `UNANSWERED` the tools that print none,
 each with what it does with the word. A row goes when its tool meets the rule, and a new tool adds no
-row to either table.
+row to either table. A row that leaves `NOT_AT_ZERO` takes one question with it, which the change's
+pull request answers: who starts the tool with one word that is data and no choice, and what status 0
+lets through there. The table `NEVER_AT_ZERO` names the tools that stand outside the rule for that
+reason, and the case holds each to a usage at another status than 0 for both words. It names
+`pre-push-checks`: the pre-push hook starts that tool with the remote's name as its one word, and
+status 0 passes the push.
 
 On Linux with glibc, each process of `tools`, a case that is started again included, arranges two
 things before `main` (`crates/kestrike-tools/tests/tools.rs`). They hold for every case of the

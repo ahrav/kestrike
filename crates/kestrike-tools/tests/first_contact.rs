@@ -29,7 +29,9 @@ const CUT: i32 = 124;
 
 /// The tools whose usage for a help word stands on standard error or comes at a failing status,
 /// for one of the two words or for both. The rule for a help word as the one word is the usage on
-/// standard output at status 0, and a row goes when its tool meets it.
+/// standard output at status 0, and a row goes when its tool meets it. A row that goes takes one
+/// question with it: who starts the tool with one word that is data and no choice, and what
+/// status 0 lets through there. A tool with such a caller belongs in [`NEVER_AT_ZERO`].
 const NOT_AT_ZERO: &[&str] = &[
     "baseline-executor",
     "cargo-config",
@@ -64,13 +66,17 @@ const NOT_AT_ZERO: &[&str] = &[
     "native-install",
     "peak-rss",
     "plants-due",
-    // Status 0 of this tool passes a push: the hook starts it with the remote's name as its one
-    // word, so its usage for a help word ends 2.
-    "pre-push-checks",
     "probe-fence",
     "reach-measure",
     "rename-noreplace",
 ];
+
+/// The tools that stand outside the rule, each with what its status 0 lets through. Such a tool
+/// prints its usage for a help word at a status other than 0, for both words.
+const NEVER_AT_ZERO: &[(&str, &str)] = &[(
+    "pre-push-checks",
+    "the pre-push hook starts it with the remote's name as its one word, and status 0 passes the push",
+)];
 
 /// The tools that print no usage for a help word, each with what it does with the word.
 const UNANSWERED: &[(&str, &str)] = &[
@@ -153,14 +159,16 @@ fn opening(text: &str) -> &str {
 /// Each tool, started with a help word as its one word, ends inside [`LIMIT`] with standard input
 /// held open and leaves its working directory empty. Each tool outside [`UNANSWERED`] prints its
 /// usage, and each tool of that table still prints none, so a row goes when its tool answers. Each
-/// tool outside both tables prints the usage on standard output and ends 0 for both words, and each
-/// tool of [`NOT_AT_ZERO`] still does not.
+/// tool outside the three tables prints the usage on standard output and ends 0 for both words, and
+/// each tool of [`NOT_AT_ZERO`] still does not. Each tool of [`NEVER_AT_ZERO`] ends with another
+/// status than 0 for both words.
 ///
 /// The case rejects three implementations that take a help word as an operand: one that makes a
 /// directory of the word's name and starts a fetch into it, one that hands the word to the build it
 /// starts, and one that takes the word as a name and reads standard input to its end. For a tool
 /// outside the tables it rejects a fourth, which answers the word as a usage fault, on standard
-/// error or at a failing status.
+/// error or at a failing status. For a tool of [`NEVER_AT_ZERO`] it rejects a fifth, which answers
+/// the word at status 0.
 #[test]
 fn a_help_word_as_the_one_word_ends_promptly_makes_nothing_and_prints_the_usage() {
     let scratch = Scratch::within(scratch_root(), "first-contact");
@@ -168,6 +176,7 @@ fn a_help_word_as_the_one_word_ends_promptly_makes_nothing_and_prints_the_usage(
         fs::create_dir(scratch.0.join(directory)).expect("a scratch directory is made");
     }
     let unanswered = |tool: &str| UNANSWERED.iter().any(|(name, _)| *name == tool);
+    let gate = |tool: &str| NEVER_AT_ZERO.iter().find(|(name, _)| *name == tool);
     let mut failures = Vec::new();
     for tool in NAMES {
         let mut at_zero = true;
@@ -180,6 +189,9 @@ fn a_help_word_as_the_one_word_ends_promptly_makes_nothing_and_prints_the_usage(
                 continue;
             }
             at_zero &= answer.code == Some(0) && states_usage(&answer.out);
+            if let (Some(0), Some((_, reason))) = (answer.code, gate(tool)) {
+                failures.push(format!("{tool} {word}: ends 0, and {reason}"));
+            }
             if !answer.made.is_empty() {
                 failures.push(format!(
                     "{tool} {word}: made {:?} in its working directory",
@@ -199,7 +211,7 @@ fn a_help_word_as_the_one_word_ends_promptly_makes_nothing_and_prints_the_usage(
                 _ => {}
             }
         }
-        if !ended {
+        if !ended || gate(tool).is_some() {
             continue;
         }
         match (at_zero, NOT_AT_ZERO.contains(tool), unanswered(tool)) {
@@ -212,7 +224,9 @@ fn a_help_word_as_the_one_word_ends_promptly_makes_nothing_and_prints_the_usage(
             _ => {}
         }
     }
-    let listed = UNANSWERED.iter().map(|(name, _)| name).chain(NOT_AT_ZERO);
+    let listed = (UNANSWERED.iter().chain(NEVER_AT_ZERO))
+        .map(|(name, _)| name)
+        .chain(NOT_AT_ZERO);
     for name in listed {
         if !NAMES.contains(name) {
             failures.push(format!("{name}: a row of a table names no tool"));
