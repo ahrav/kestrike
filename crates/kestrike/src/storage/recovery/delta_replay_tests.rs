@@ -1843,7 +1843,8 @@ fn on_slot(patch: &Patch, seek: &mut Seek, slot: u64) -> bool {
 fn a_seek_answers_every_order_of_slots_over_lists_of_every_length_as_a_search_of_the_whole_list() {
     let mut drawn = SplitMix64::new(0x5107);
     for (len, apart) in (0..=66).flat_map(|len| [1, 2, 7].map(|apart| (len, apart))) {
-        let twice = |at: u64| std::iter::repeat_n(3 + apart * at, 1 + usize::from(at % 5 == 0));
+        let twice =
+            |at: u64| std::iter::repeat_n(3 + apart * at, 1 + usize::from(at.is_multiple_of(5)));
         let slots: Vec<u64> = (0..len).flat_map(twice).collect();
         let patch = over_slots(slots.clone());
         let end = 3 + apart * len + 3;
