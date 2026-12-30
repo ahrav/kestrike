@@ -151,6 +151,7 @@ struct World {
     drive: NvmeBinding,
     standing: u32,
     observed: DmaObserved,
+    asked: bool,
 }
 
 impl World {
@@ -182,6 +183,7 @@ impl World {
         Self {
             standing: standing as u32,
             observed: UNCONTAINED,
+            asked: false,
             table: files.join("table"),
             host,
             trees,
@@ -213,7 +215,12 @@ impl World {
                 mapped: &|_| Ok(self.drive.clone()),
                 memory: &|| unreachable!("the table asks for the memory of several owners"),
                 entered: &|_, _, _, _| unreachable!("the road of one owner"),
-                posture: &|| self.observed,
+                posture: &|| {
+                    if self.asked {
+                        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+                    }
+                    self.observed
+                },
                 locks: &self.table,
                 err: &mut direct,
                 lines: &handoffs,
@@ -353,4 +360,29 @@ fn a_file_that_admits_no_iommu_on_a_host_whose_iommu_contains_the_devices_lays_n
         world.given_back();
     }
     world.removed();
+}
+
+const ASKED_CASE: &str = "run::ranges::tests::a_stop_that_is_asked_ahead_of_the_first_device_gives_the_start_back_and_ends_with_status_0";
+
+#[test]
+fn a_stop_that_is_asked_ahead_of_the_first_device_gives_the_start_back_and_ends_with_status_0() {
+    if child::is_child(ASKED_CASE) {
+        one_case_child();
+        child::report(&child::entered(ASKED_CASE));
+        let mut world = World::new("run-ranges-asked");
+        world.asked = true;
+        let (status, lines, _) = world.ran(true);
+        let last = lines.lines().last().unwrap_or_default();
+        let given = "kestrike-owner: run: a stop was asked ahead of the first device";
+        assert_eq!((status, last), (0, given), "{lines}");
+        world.given_back();
+        world.removed();
+        return;
+    }
+    let started = ExactChild::spawn_through(alone, ASKED_CASE, &[]).expect("the child");
+    let outcome = started.finish(Instant::now() + Duration::from_secs(60));
+    assert!(
+        child::credited(ASKED_CASE, &outcome),
+        "the stop's signal ended the start: {outcome:?}"
+    );
 }

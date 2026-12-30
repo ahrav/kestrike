@@ -67,6 +67,7 @@ use std::os::fd::RawFd;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use kestrike::bind::supervise::frames;
 use kestrike::bind::{
@@ -665,6 +666,10 @@ impl Start<'_> {
             let line = format!("the time namespace is refused: {refused}");
             return self.ended(End::Failed, line);
         }
+        let stop = match LabStop::install() {
+            Ok(stop) => stop,
+            Err(error) => return self.ended(End::Failed, format!("the stop signals: {error}")),
+        };
         let site = Site {
             host,
             root: state,
@@ -701,6 +706,13 @@ impl Start<'_> {
         if let Some(earlier) = ready.earlier() {
             let _ = writeln!(self.err, "kestrike-owner: run: {earlier}");
         }
+        if stop.flag().load(Ordering::Acquire) {
+            let (_, line) = given_back(
+                ready,
+                "a stop was asked ahead of the first device".to_owned(),
+            );
+            return self.ended(End::Stopped, line);
+        }
         let _seat = match self.drive_seat(&words.config, standing, &permitted) {
             Ok(seat) => seat,
             Err(why) => {
@@ -718,13 +730,6 @@ impl Start<'_> {
             Err(error) => {
                 let (end, line) = given_back(ready, format!("the output streams: {error}"));
                 return self.ended(end, line);
-            }
-        };
-        let stop = match LabStop::install() {
-            Ok(stop) => stop,
-            Err(error) => {
-                let (end, line) = given_back(ready, format!("the stop signals: {error}"));
-                return finished(end, line, lines);
             }
         };
         let composed = Composed {

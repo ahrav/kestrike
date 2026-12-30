@@ -1,7 +1,7 @@
 use super::{Finished, Way};
 use crate::host::owners::Over;
 use crate::host::range_serves::tests::{DEADLINE, World, readying, run};
-use crate::host::several::unformatted;
+use crate::host::several::{Ground, stays, unformatted};
 use crate::host::several_start::Unreadied;
 use crate::native::{Cause, Held, ReleaseReport, ReleaseStage, SeveralEnded, Stage, Stays};
 use crate::storage::device::calls;
@@ -221,5 +221,35 @@ fn a_blank_drive_whose_first_owner_ends_for_good_ahead_of_its_format_ends_the_ow
             Way::Reset,
             "the first owner's store read ended its cycle: {line}"
         );
+    });
+}
+
+#[test]
+fn a_held_end_on_a_host_of_exactly_two_budgets_asks_for_no_room_and_its_neighbour_serves_on() {
+    let name =
+        "a_held_end_on_a_host_of_exactly_two_budgets_asks_for_no_room_and_its_neighbour_serves_on";
+    in_a_child(name, || {
+        let mut world = World::new(13);
+        world.deaf = Some(1);
+        world.holds_two_budgets_alone();
+        let beside = std::cell::Cell::new(None);
+        let seen = run(&world, |now| {
+            if now.served(0) > 0 && now.served(1) > 0 {
+                now.stops(1);
+            }
+            let held = stays(1, 2, true, Ground::Iommu);
+            if now.says(&held) && beside.get().is_none() {
+                beside.set(Some(now.served(0)));
+            }
+            beside.get().is_some_and(|at| now.served(0) >= at + 2)
+        });
+        assert_eq!(
+            (seen.over, &seen.held[..]),
+            (Over::Requested, &[1][..]),
+            "{:#?}",
+            seen.said
+        );
+        let full = seen.said.iter().any(|line| line.contains(NO_ROOM));
+        assert!(!full, "{:#?}", seen.said);
     });
 }
