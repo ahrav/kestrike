@@ -6,6 +6,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -286,6 +287,9 @@ pub(super) fn checker_files(
     Ok(files)
 }
 
+/// The names a record of one job and module may cite, and the names its inventory ignores.
+type Known = (HashSet<Text>, HashSet<Text>);
+
 /// `Catalog` judges records for one command. It reads each checker declaration, each runner's
 /// cases, each control's text and each place's manifest once, and its reader keeps the `fn` it
 /// selects for each control's test, since the checkout's sources stay unchanged for the call.
@@ -306,6 +310,9 @@ pub(super) struct Catalog<'a> {
     /// What [`rooting_and_harness`] answers for a crate, a target and a kind, read once.
     rooted: HashMap<(String, String, Kind), (Rooting, bool)>,
     cases: HashMap<(String, Origin, Builds), Result<Vec<String>, String>>,
+    /// What [`Self::known_tests`] answers for a job and a module, built once: the inventory and
+    /// the declarations it reads stay unchanged for the call.
+    known: HashMap<(Text, Option<Text>), Rc<Known>>,
     /// The package the `kani` checker's declaration names, read once.
     package: Option<Option<Text>>,
     /// The crate whose library the commands of the lanes `miri`, `sweep` and `qemu` run.
@@ -339,6 +346,7 @@ impl<'a> Catalog<'a> {
             tests: HashMap::new(),
             rooted: HashMap::new(),
             cases: HashMap::new(),
+            known: HashMap::new(),
             package: None,
             library: LIBRARY_CRATE,
             reader: Reader::new(top),
@@ -487,6 +495,22 @@ impl<'a> Catalog<'a> {
             }
         }
         Ok((declared, ignored))
+    }
+
+    /// The two sets of [`Self::known_tests`] for `job` and `module`, built at the first record
+    /// that names the pair and shared by each later one.
+    ///
+    /// # Errors
+    ///
+    /// `known` returns the fault of [`Self::known_tests`] and keeps no entry for it.
+    fn known(&mut self, job: &Text, module: Option<&Text>) -> Result<Rc<Known>, Fault> {
+        let key = (job.clone(), module.cloned());
+        if let Some(known) = self.known.get(&key) {
+            return Ok(Rc::clone(known));
+        }
+        let known = Rc::new(self.known_tests(job, module)?);
+        self.known.insert(key, Rc::clone(&known));
+        Ok(known)
     }
 
     fn runner_cases(&mut self, job: &'static str) -> Result<&HashMap<String, String>, Fault> {
@@ -1427,7 +1451,8 @@ impl Catalog<'_> {
                 refusals.push(refusal("nonexistent-test", named(), reason));
             }
         }
-        let (declared, ignored) = self.known_tests(job, module)?;
+        let known = self.known(job, module)?;
+        let (declared, ignored) = (&known.0, &known.1);
         let builds = self.builds_of(word, job_of(word).and_then(|job| job.arch));
         let controls = super::values::items(member(record, "controls")?, "controls")?;
         let cited = super::values::items(member(record, "tests")?, "tests")?
