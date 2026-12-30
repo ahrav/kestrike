@@ -19,12 +19,15 @@ use crate::host::plan::Plan;
 use crate::native::{
     ArenaRegistration, Asked, DeviceStopped, DmaPolicy, Registrations, Supervisor, Watchdog,
 };
-use crate::storage::device::Native;
+use crate::storage::device::{Leased, Native};
 
 use crate::storage::{
     BufferArena, CpuSet, DRAIN_BOUND_US, Disk, EngineBudget, Lent, LinuxPlatform, Platform,
     QuiesceStatus, Seat, SpdkDisk, Storage, Turn, ValidatedBufferConfig,
 };
+
+use crate::host::range_tenure::Devices;
+use crate::native::{Burst, EnaPort};
 
 pub trait Frames: Sync {
     type Platform: Platform;
@@ -69,6 +72,7 @@ pub struct Frame<'l, 'f, 't, P: Platform, N: Native, U> {
     pub stop: &'f AtomicBool,
     pub report: &'f Report<'f>,
     pub panics: Mark,
+    pub serial: &'f Serial,
 }
 
 pub trait Serves<P: Platform, N: Native, Q: Ports<P>>: Sync {
@@ -93,6 +97,7 @@ struct Slot {
     spent: bool,
     port_out: bool,
     told: Option<Told>,
+    holds: Option<String>,
 }
 
 struct Told {
@@ -231,6 +236,7 @@ where
             ));
             return unserved(Ended::Fault);
         }
+        let serial = &self.serial;
         let serve = |port: &mut Q::Up<'t>,
                      registration: &mut ArenaRegistration<'t>,
                      budget: &mut EngineBudget| {
@@ -251,9 +257,10 @@ where
                 stop,
                 report,
                 panics,
+                serial,
             })
         };
-        let (ports, serial) = (self.parts.ports, &self.serial);
+        let ports = self.parts.ports;
         self.port_out(owner, true);
         let ported = ported(
             ports,
@@ -297,6 +304,7 @@ fn unserved<C, R>(label: Ended) -> Tenure<C, R> {
         client: None,
         returned: None,
         proof: None,
+        stuck: Vec::new(),
     }
 }
 
@@ -440,6 +448,10 @@ where
         self.slot(owner).is_ok_and(|slot| slot.spent)
     }
 
+    fn holds(&self, owner: usize) -> Option<String> {
+        self.slot(owner).ok()?.holds.clone()
+    }
+
     fn room(&self, place: &mut usize, kept: Kept) -> bool {
         let bytes = kept.storage.saturating_add(kept.arena);
         self.parts.places.grow(*place, bytes).is_ok()
@@ -452,8 +464,12 @@ where
     }
 
     fn ended(&self, owner: usize, end: End) {
-        let whole = end.kept.is_none() && end.undo.is_none() && !end.unwound && !end.struck;
-        let told = self.slot(owner).ok().and_then(|mut slot| slot.told.take());
+        let clean = end.kept.is_none() && end.undo.is_none() && !end.unwound && !end.struck;
+        let whole = clean && end.stuck.is_empty();
+        let told = self.slot(owner).ok().and_then(|mut slot| {
+            slot.holds = end.holds();
+            slot.told.take()
+        });
         let ran = told.map(|told| {
             let how = match (told.done, told.planned) {
                 (true, _) => ", and starts no more in this process",
@@ -474,9 +490,10 @@ where
         }
         let ran = ran.map_or_else(String::new, |ran| format!("{ran}; "));
         let Kept { storage, arena } = end.kept;
+        let stuck: String = end.stuck.iter().map(|stuck| format!("{stuck}; ")).collect();
         let note = end.note.map(|note| format!("; {}", note.text));
         (self.parts.said)(format!(
-            "owner {owner}: {ran}its end kept {storage} bytes of its storage and {arena} bytes of its arena \
+            "owner {owner}: {ran}{stuck}its end kept {storage} bytes of its storage and {arena} bytes of its arena \
              mapped; its undo: {:?}; unwound: {}; a panic counts against it: {}{}",
             end.undo,
             end.unwound,
@@ -553,6 +570,10 @@ impl<H: Holding> Holding for Guarded<'_, H> {
 
     fn close(&mut self, now_us: u64) {
         self.holder.close(now_us);
+    }
+
+    fn undrained(&self) -> Option<usize> {
+        self.holder.undrained()
     }
 
     fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
@@ -634,6 +655,78 @@ impl<'e> Frames for Linux<'e> {
         let supervisor: Arc<dyn Supervisor> = self.supervisor.clone();
         let armed = Watchdog::arm(deadline, supervisor);
         armed.map_err(|error| format!("the undo's watchdog: {error}"))
+    }
+}
+
+pub struct Lending<'f, 'l, N: Native> {
+    leased: Cell<Option<Leased<'l, N>>>,
+    owner: usize,
+    serial: &'f Serial,
+    now_us: &'f dyn Fn() -> u64,
+    pause: &'f dyn Fn(),
+}
+
+impl<'f, 'l, N: Native> Lending<'f, 'l, N> {
+    pub fn new(
+        leased: Leased<'l, N>,
+        (owner, serial): (usize, &'f Serial),
+        now_us: &'f dyn Fn() -> u64,
+        pause: &'f dyn Fn(),
+    ) -> Self {
+        Self {
+            leased: Cell::new(Some(leased)),
+            owner,
+            serial,
+            now_us,
+            pause,
+        }
+    }
+
+    pub fn take(&self) -> Option<Leased<'l, N>> {
+        self.leased.take()
+    }
+}
+
+impl<'l, 'b, 'e, N: Native> Devices<SpdkDisk<'l, N, Lent>, Burst<'b, EnaPort<'e>>>
+    for Lending<'_, 'l, N>
+{
+    type Port = EnaPort<'e>;
+    type Serial<'g>
+        = Serialized<'g>
+    where
+        Self: 'g;
+
+    fn serial(&self) -> Serialized<'_> {
+        self.serial.hold(Some(self.owner))
+    }
+
+    fn now_us(&self) -> u64 {
+        (self.now_us)()
+    }
+
+    fn pause(&self) {
+        (self.pause)();
+    }
+
+    fn driver(&self, mut disk: SpdkDisk<'l, N, Lent>) -> Result<DeviceStopped, String> {
+        stopped(&mut disk, self.now_us, self.pause).ok_or_else(|| {
+            format!(
+                "the device proved no stop within {} s",
+                STOP_BOUND_US / 1_000_000
+            )
+        })
+    }
+
+    fn unconnected(&self) -> Option<SpdkDisk<'l, N, Lent>> {
+        self.take().map(Leased::into_disk)
+    }
+
+    fn port(&self, transport: Burst<'b, EnaPort<'e>>) -> (Option<EnaPort<'e>>, Result<(), String>) {
+        let mut port = transport.into_port();
+        let stopped = port.stop_once();
+        let stopped =
+            stopped.map_err(|_| "its function showed no reset behind the stop".to_owned());
+        (Some(port), stopped)
     }
 }
 

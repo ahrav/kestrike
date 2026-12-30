@@ -304,6 +304,7 @@ impl Rig {
             client: Some(()),
             returned: Some(disk),
             proof: proof.flatten(),
+            stuck: Vec::new(),
         }
     }
 
@@ -365,6 +366,7 @@ impl Rig {
             client: Some(()),
             proof: disk.stop_proof(),
             returned: Some(disk),
+            stuck: Vec::new(),
         }
     }
 
@@ -751,6 +753,7 @@ impl owner_body::Owner for Quiet {
             client: None,
             returned: None,
             proof: None,
+            stuck: Vec::new(),
         }
     }
 
@@ -1100,8 +1103,12 @@ fn an_owner_whose_ending_is_held_starts_no_more_and_the_stop_of_all_keeps_the_dr
     assert_eq!(ends, [(0, true), (1, false)]);
     assert_eq!(
         *quiet.said.lock().unwrap(),
-        [stays(1, 2, GROUND), unstarted(0, 1)],
-        "the held end said its one line, and the neighbour's end by the stop of all names the port"
+        [
+            stays(1, 2, GROUND),
+            unstarted(0, 1),
+            crate::host::several::still(1, 2, None, GROUND)
+        ],
+        "the held end said its one line, the neighbour's end by the stop of all names the port, and the last line says who still holds what"
     );
     let asked = Cell::new(false);
     let functions = || {
@@ -1276,13 +1283,94 @@ type Seen = (
     Option<String>,
 );
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Silent {
+    Drops,
+    Stops,
+}
+
 #[derive(Default)]
 struct Waits {
+    silent: Option<Silent>,
+    clock: AtomicU64,
+    gave: AtomicU64,
     asks: bool,
     quits: Option<usize>,
     carried: std::sync::Mutex<Vec<(usize, Option<usize>)>>,
     began: [AtomicU64; 2],
     seen: std::sync::Mutex<Vec<Seen>>,
+}
+
+impl Waits {
+    fn silent(
+        &self,
+        frame: crate::host::several::Frame<
+            '_,
+            '_,
+            '_,
+            TestPlatform,
+            Scripted,
+            crate::native::DeviceLease,
+        >,
+        how: Silent,
+    ) -> Tenure<(), ()> {
+        use crate::host::range_tenure::{Devices, Place, Stuck};
+        use crate::host::several::Lending;
+        use crate::native::{Burst, EnaPort};
+
+        while self.began[1].load(Ordering::Acquire) == 0 {
+            std::thread::yield_now();
+        }
+        let binding = Binding {
+            instance: "i-0123456789abcdef0".to_owned(),
+            volume: frame.seat.entry().volume.clone(),
+            attachment: "attachment".to_owned(),
+        };
+        let key = Key::decode((1 << 32) | 1).unwrap();
+        let record = LocalRecord::fresh(binding, key, || Some([7; 16])).unwrap();
+        let now_us = || self.clock.load(Ordering::Acquire);
+        let pause = || std::thread::sleep(Duration::from_micros(200));
+        let leased =
+            crate::storage::device::Leased::new(frame.seat, frame.lock, frame.registration);
+        let lending = Lending::new(leased, (frame.owner, frame.serial), &now_us, &pause);
+        let mut disk = lending.take().expect("the leased driver").into_disk();
+        disk.install_authority(record);
+        let pages: &'static mut [u8] = Box::leak(vec![0; TABLE as usize * PAGE].into_boxed_slice());
+        let base = pages.as_mut_ptr().addr();
+        disk.registered = Some((base, usize::MAX - base));
+        disk.medium_withheld = false;
+        SCRIPT.with_borrow_mut(|script| {
+            script.finished.clear();
+            script.finished.extend(std::iter::repeat_n(0, 1 << 20));
+        });
+        assert_eq!(submit(&mut disk, pages, false, 0, 0), Ok(()));
+        self.gave.store(now_us(), Ordering::Release);
+        let (proof, stuck) = match how {
+            Silent::Drops => {
+                drop(disk);
+                let cause = Some("its last close: Draining { outstanding: 1 }".to_owned());
+                let place = Place::Volume;
+                (None, vec![Stuck { place, cause }])
+            }
+            Silent::Stops => {
+                let stopped = Devices::<Lease<'_>, Burst<'_, EnaPort<'_>>>::driver(&lending, disk);
+                (
+                    Some(stopped.expect("the disable proves the stop")),
+                    Vec::new(),
+                )
+            }
+        };
+        Tenure {
+            label: Some(Ended::Fault),
+            planned: false,
+            done: false,
+            unpublished: None,
+            client: None,
+            returned: None,
+            proof,
+            stuck,
+        }
+    }
 }
 
 impl crate::host::several::Serves<TestPlatform, Scripted, Leased> for Waits {
@@ -1314,6 +1402,9 @@ impl crate::host::several::Serves<TestPlatform, Scripted, Leased> for Waits {
         let carried = (frame.owner, crate::host::panic_note::owner());
         self.carried.lock().unwrap().push(carried);
         self.began[frame.owner].fetch_add(1, Ordering::AcqRel);
+        if let Some(how) = self.silent.filter(|_| frame.owner == 0) {
+            return self.silent(frame, how);
+        }
         let asks = self.asks && frame.owner == 1 && self.began[1].load(Ordering::Acquire) == 1;
         let began = self.began[frame.owner].load(Ordering::Acquire);
         let mut asked = self.quits == Some(frame.owner) && began == 1;
@@ -1330,6 +1421,7 @@ impl crate::host::several::Serves<TestPlatform, Scripted, Leased> for Waits {
             client: None,
             returned: None,
             proof: None,
+            stuck: Vec::new(),
         }
     }
 }
@@ -1343,6 +1435,7 @@ struct Ground<'g> {
     mark: Option<crate::bind::BootMark>,
     again: bool,
     overdue: Option<usize>,
+    silent: Option<Silent>,
     /// The turns that the loop goes on behind the first refusal at an arena.
     behind: u32,
 }
@@ -1363,6 +1456,7 @@ struct Served {
     asked: u32,
     under: bool,
     carried: Vec<(usize, Option<usize>)>,
+    behind: [Option<u64>; 2],
 }
 
 fn served(case: &str, ground: Ground<'_>) -> Served {
@@ -1433,6 +1527,7 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
     let serves = Waits {
         asks: ground.again,
         quits: ground.overdue,
+        silent: ground.silent,
         ..Waits::default()
     };
     let frames = Heap {
@@ -1458,6 +1553,7 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
     let begun = || [0, 1].map(|owner| serves.began[owner].load(Ordering::Acquire));
     let stopped = || [0, 1].map(|owner| owner_body::Owner::port_stopped(&ranged, owner));
     let (up, under, passed) = (Cell::new(false), Cell::new(false), Cell::new(0));
+    let behind = [Cell::new(None::<u64>), Cell::new(None)];
     let ran = looped_by(
         crate::host::several::guarded(drive, ranged.serial(), &said),
         |stop| {
@@ -1465,6 +1561,25 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
             let held = ground.overdue.is_some() && ranged.serial().holder() == ground.overdue;
             under.set(under.get() || (inside && held));
             let serving = begun().iter().all(|began| *began > 0);
+            let now = match serving {
+                true => serves.clock.fetch_add(100_000, Ordering::AcqRel),
+                false => 0,
+            };
+            let gave = serves.gave.load(Ordering::Acquire);
+            let mut said = ["the drive did not answer", "owner 0: incarnation 1 on"].iter();
+            for at in &behind {
+                let start = said.next().expect("a line for each reading");
+                let stands = || {
+                    lines
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|line| line.starts_with(start))
+                };
+                if at.get().is_none() && ground.silent.is_some() && stands() {
+                    at.set(Some(now - gave));
+                }
+            }
             let refused = || {
                 lines
                     .lock()
@@ -1475,7 +1590,8 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
             passed.set(passed.get() + u32::from(refused()));
             let again = begun()[1] == 2 || passed.get() > ground.behind;
             up.set(up.get() || (serving && stopped() == [false, false]));
-            stop.store(serving && (again || !ground.again), Ordering::Release);
+            let asks = serving && (again || !ground.again) && ground.silent.is_none();
+            stop.store(asks, Ordering::Release);
         },
         || begun().contains(&0),
         |owners| {
@@ -1509,6 +1625,7 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
         asked: frames.asked.requests(),
         under: under.get(),
         carried: serves.carried.lock().unwrap().clone(),
+        behind: behind.map(Cell::into_inner),
     }
 }
 
@@ -1523,6 +1640,7 @@ fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_proc
         mark: None,
         again: false,
         overdue: None,
+        silent: None,
         behind: 0,
     };
     let Served {
@@ -1640,6 +1758,7 @@ fn listed(case: &str, lost: Option<usize>) {
         mark: Some(laid),
         again: false,
         overdue: None,
+        silent: None,
         behind: 0,
     };
     let Served {
@@ -1741,6 +1860,7 @@ fn again(
         mark: None,
         again: true,
         overdue: None,
+        silent: None,
         behind,
     };
     let Served {
@@ -1769,6 +1889,7 @@ fn beside_an_owner_held_by_its_teardown_s_deadline_under_the_lock_its_neighbour_
         mark: None,
         again: true,
         overdue: Some(0),
+        silent: None,
         behind: 0,
     };
     let Served {
@@ -1940,7 +2061,11 @@ fn a_contained_panic_of_an_owner_whose_port_is_not_known_stopped_reads_a_lost_po
     assert_eq!(ran.held, [1]);
     assert_eq!(
         *quiet.said.lock().unwrap(),
-        [unwound(1, 2, GROUND), unstarted(0, 1)],
+        [
+            unwound(1, 2, GROUND),
+            unstarted(0, 1),
+            crate::host::several::still(1, 2, None, GROUND)
+        ],
         "the neighbour's end names the port of the owner that unwound"
     );
 }
@@ -2130,4 +2255,82 @@ fn an_owner_s_directory_that_is_a_link_refuses_the_owner_s_start_by_name() {
     assert!(refused.starts_with(&named), "{refused}");
     assert!(!dir.join("one").join("bind.lock").exists());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_owner_s_unanswered_command_closes_the_drive_at_30_s_ahead_of_its_body_s_150_s_and_each_owner_s_operator_reads_it()
+ {
+    let id = "storage::device::spdk::disk::drive::tests::body::an_owner_s_unanswered_command_closes_the_drive_at_30_s_ahead_of_its_body_s_150_s_and_each_owner_s_operator_reads_it";
+    crate::exact_child::run(id, Duration::from_secs(120), silent_commands);
+}
+
+fn silent_commands() {
+    use crate::host::owners::Over;
+    use crate::host::several::{close, unanswered};
+
+    for silent in [Silent::Drops, Silent::Stops] {
+        let ground = Ground {
+            no_iommu: false,
+            held: None,
+            lost: None,
+            mark: None,
+            again: false,
+            overdue: None,
+            silent: Some(silent),
+            behind: 0,
+        };
+        let Served {
+            ran,
+            registration,
+            dir,
+            told,
+            behind,
+            ..
+        } = served(&format!("several-silent-{silent:?}"), ground);
+        assert_eq!(
+            (ran.over, &ran.held[..]),
+            (Over::Closed, &[][..]),
+            "{told:?}"
+        );
+        let [Some(closed), Some(_)] = behind else {
+            panic!("the drive closes, and owner 0 ends behind it: {behind:?} {told:?}");
+        };
+        let patience = crate::host::owner_body::PATIENCE_US;
+        assert!(
+            (DRAIN_BOUND_US..patience).contains(&closed),
+            "{silent:?}: the holder's bound ends first: {closed}"
+        );
+        let at = |line: &str| {
+            let mut found = told
+                .iter()
+                .enumerate()
+                .filter(|(_, told)| told.starts_with(line));
+            let (at, _) = found.next().unwrap_or_else(|| panic!("{line}: {told:?}"));
+            assert!(found.next().is_none(), "once: {line}: {told:?}");
+            at
+        };
+        let beside = |line: &&String| line.starts_with("owner 1: ") && line.contains(" ended ");
+        let beside = told.iter().filter(beside).map(String::as_str);
+        let beside: Vec<&str> = beside.collect();
+        assert_eq!(beside.len(), 1, "{told:?}");
+        let ends = [at("owner 0: incarnation 1 on range"), at(beside[0])];
+        let closes = at(&unanswered(0));
+        assert!(closes < ends[0] && closes < ends[1], "{told:?}");
+        let own = &told[ends[0]];
+        match silent {
+            Silent::Drops => assert!(
+                own.contains("ended Fault; its volume did not quiesce (its last close: Draining { outstanding: 1 }); its end kept 0 bytes of its storage and 0 bytes of its arena mapped; its undo: None"),
+                "{own}"
+            ),
+            Silent::Stops => assert!(own.ends_with("ended Fault"), "{own}"),
+        }
+        assert!(
+            told[ends[1]].ends_with("ended Stopped, as planned"),
+            "{told:?}"
+        );
+        let watchdog = registration_tests::watchdog();
+        let closed = close(ran, || Ok(()), registration, &watchdog, None);
+        assert!(closed.released(), "{silent:?}: nothing is held");
+        let _removed = std::fs::remove_dir_all(&dir);
+    }
 }

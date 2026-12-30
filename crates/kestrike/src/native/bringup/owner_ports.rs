@@ -223,7 +223,7 @@ impl<'e, 't, S> Raised<'e, 't, S> {
         arena: &BufferArena<P>,
         registration: &ArenaRegistration<'t>,
         budget: &mut EngineBudget,
-        body: impl for<'b> FnOnce(Dataplane<'b, 'e, P>) -> (Returned<'b, 'e>, R),
+        body: impl for<'b> FnOnce(Dataplane<'b, 'e, P>) -> (Option<Returned<'b, 'e>>, R),
     ) -> Result<R, PortRefused>
     where
         S: Stages<P>,
@@ -247,8 +247,11 @@ impl<'e, 't, S> Raised<'e, 't, S> {
             &mut (),
             |(), _| {},
             |dataplane, ()| body(dataplane),
+            |stages, ran, returned: Option<Returned<'_, 'e>>| {
+                returned.map(|returned| port::port_of(stages, ran, returned))
+            },
         );
-        self.port = Some(port);
+        self.port = port;
         lent.map_err(|error| PortRefused::step(self.owner, error))
     }
 
@@ -341,7 +344,7 @@ impl<'e, 't> PortUp<'e, 't> {
         arena: &BufferArena<P>,
         registration: &ArenaRegistration<'t>,
         budget: &mut EngineBudget,
-        body: impl for<'b> FnOnce(Dataplane<'b, 'e, P>) -> (Returned<'b, 'e>, R),
+        body: impl for<'b> FnOnce(Dataplane<'b, 'e, P>) -> (Option<Returned<'b, 'e>>, R),
     ) -> Result<R, PortRefused> {
         self.0.lend(arena, registration, budget, body)
     }

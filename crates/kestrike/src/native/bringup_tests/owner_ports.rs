@@ -234,7 +234,7 @@ fn tenure<'t>(
                 .raised
                 .lend(arena, registration, budget, |mut dataplane| {
                     serve(&mut |word| exchanged(record, &mut dataplane, &wire, word));
-                    (Returned::Transport(dataplane.transport), ())
+                    (Some(Returned::Transport(dataplane.transport)), ())
                 });
             lent.expect("a raised port lends its transport");
         },
@@ -602,6 +602,59 @@ fn a_body_that_unwinds_leaves_its_port_stopped_its_proof_given_and_its_owner_fre
     assert_eq!(again, Ok(PROVEN));
     assert_eq!(rigged.contained.requests(), 0);
     assert_eq!(env.registrations().lost_port(), None);
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_body_that_hands_no_port_back_ends_on_the_proof_that_the_dropped_port_left_or_on_none() {
+    for (slot, deaf) in [(0x6a, false), (0x6b, true)] {
+        let env = Environment::detached();
+        let records = [record(slot, 0), record(slot, 1)];
+        let rigged = Rigged::new(env.registrations(), &records);
+        rigged.tell(
+            0,
+            Told {
+                deaf,
+                ..Told::default()
+            },
+        );
+        let serial = Serial::default();
+        let arena = new_arena_of_config();
+        let mut registration = registered(env.registrations(), &arena);
+        let mut budget = EngineBudget::unlimited();
+        let ran = ported(
+            &rigged,
+            0,
+            &arena,
+            &mut registration,
+            &mut budget,
+            &serial,
+            |up: &mut Up<'_, '_>, registration, budget| {
+                let mut lend = || {
+                    up.raised.lend(&arena, registration, budget, |dataplane| {
+                        drop(dataplane.transport);
+                        (None, ())
+                    })
+                };
+                (lend(), lend().map_err(|refused| refused.why))
+            },
+        );
+        let served = Some((Ok(()), Err(Why::Down)));
+        let proven = !deaf;
+        assert_eq!(ran, Ok(Ported { served, proven }), "deaf: {deaf}");
+        assert_eq!(
+            (
+                registration.devices(),
+                env.registrations().lost_port().is_some()
+            ),
+            (u32::from(deaf), deaf),
+            "a port that showed no reset stays counted"
+        );
+        std::mem::forget(registration);
+    }
 }
 
 #[cfg_attr(

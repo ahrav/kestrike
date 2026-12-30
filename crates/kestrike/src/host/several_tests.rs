@@ -783,6 +783,7 @@ impl Owner for Framed {
             client: None,
             returned: None,
             proof: None,
+            stuck: Vec::new(),
         }
     }
 
@@ -1081,6 +1082,7 @@ impl Owner for Crowd {
             client: None,
             returned: None,
             proof: None,
+            stuck: Vec::new(),
         }
     }
 

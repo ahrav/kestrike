@@ -2132,6 +2132,7 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
                     caller,
                     C::completed,
                     body,
+                    port::port_of,
                 );
                 let (made, laid) = rig.into_parts();
                 (*view, pools) = (Some(made), laid);

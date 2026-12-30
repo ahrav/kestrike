@@ -58,6 +58,10 @@ pub trait Holding {
     /// the owners above it back for that arena no longer.
     fn unmapped(&mut self, _range: usize, _waited_us: u64) {}
 
+    fn undrained(&self) -> Option<usize> {
+        None
+    }
+
     /// If the driver drops before proving the device stopped, the holder returns `Some(DeviceStopped)` after
     /// draining `range`.
     fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped>;
@@ -528,6 +532,10 @@ impl<N: Native> Holding for Drive<'_, N> {
 
     fn close(&mut self, now_us: u64) {
         Drive::close(self, now_us);
+    }
+
+    fn undrained(&self) -> Option<usize> {
+        Drive::undrained(self)
     }
 
     fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {

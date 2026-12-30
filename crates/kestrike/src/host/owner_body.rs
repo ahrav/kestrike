@@ -31,6 +31,7 @@ use std::time::Duration;
 use super::link::{Incarnation, Status};
 use super::owners::{Cleaned, Ending, Pulse, Start, clean_up};
 use super::panic_note::{Mark, PanicNote, bounded, mark};
+use super::range_tenure::Stuck;
 use crate::bind::OwnerLock;
 use crate::failover::report::Ended;
 use crate::native::{
@@ -89,6 +90,25 @@ pub struct End {
     /// `unwound` is `true` when the tenure unwound or the drop of a value it returned unwound.
     pub unwound: bool,
     pub struck: bool,
+    pub stuck: Vec<Stuck>,
+}
+
+impl End {
+    pub fn holds(&self) -> Option<String> {
+        if !self.unproven {
+            return None;
+        }
+        let Kept { storage, arena } = self.kept;
+        let causes: Vec<String> = self.stuck.iter().map(Stuck::to_string).collect();
+        let cause = match (&causes[..], self.undo) {
+            ([], Some(undo)) => format!("its undo ended {undo:?}"),
+            ([], None) => "its teardown passed its deadline".to_owned(),
+            (causes, _) => causes.join("; "),
+        };
+        Some(format!(
+            "{arena} bytes of its arena and {storage} bytes of its storage, since {cause}"
+        ))
+    }
 }
 
 /// A tenure reports its statuses and its roots through a `Report`.
@@ -158,6 +178,7 @@ pub struct Tenure<C, R> {
     pub client: Option<C>,
     pub returned: Option<R>,
     pub proof: Option<DeviceStopped>,
+    pub stuck: Vec<Stuck>,
 }
 
 pub(crate) const PATIENCE_US: u64 = PROOF_BOUND_US + DRAIN_BOUND_US;
@@ -209,6 +230,10 @@ pub trait Owner: Sync {
 
     fn settled(&self, _owner: usize) -> bool {
         false
+    }
+
+    fn holds(&self, _owner: usize) -> Option<String> {
+        None
     }
 
     fn room(&self, place: &mut Self::Place, kept: Kept) -> bool;
@@ -391,6 +416,7 @@ fn locked<O: Owner>(owner: &O, lock: &OwnerLock, seat: O::Seat, told: &Told<'_>,
                     ran.planned = tenure.planned;
                     ran.done = tenure.done;
                     ran.unpublished = tenure.unpublished;
+                    ran.end.stuck = tenure.stuck;
                     (tenure.client, tenure.returned, tenure.proof)
                 }
                 None => {

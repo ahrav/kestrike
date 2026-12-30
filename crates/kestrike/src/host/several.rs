@@ -30,7 +30,7 @@ use crate::native::{
 };
 use crate::storage::device::{Native, serves_kind};
 use crate::storage::{
-    BufferArena, CpuSet, Drive, EngineBudget, HostShare, Platform, Turn, contain,
+    BufferArena, CpuSet, DRAIN_BOUND_US, Drive, EngineBudget, HostShare, Platform, Turn, contain,
 };
 
 const HUGEPAGE: u64 = 2 << 20;
@@ -310,6 +310,19 @@ impl Ground {
         }
     }
 
+    fn end(self) -> &'static str {
+        match self {
+            Self::Iommu => {
+                "the host's IOMMU contains its device: end this process, and the next start brings the \
+                 owner up again"
+            }
+            Self::Files => {
+                "its range's files and the boot's mark stay behind this process, and the next start proves \
+                 the device quiet or asks for a reboot"
+            }
+        }
+    }
+
     fn act(self) -> &'static str {
         match self {
             Self::Iommu => {
@@ -351,6 +364,24 @@ pub fn unwound(owner: usize, owners: usize, ground: Ground) -> String {
     )
 }
 
+pub fn still(owner: usize, owners: usize, holds: Option<String>, ground: Ground) -> String {
+    let holds = holds.unwrap_or_else(|| "what its frame left mapped or registered".to_owned());
+    format!(
+        "every owner of this process has ended, and owner {owner}, range {owner} of the drive's {owners}, \
+         still holds {holds}; {}",
+        ground.end()
+    )
+}
+
+pub fn unanswered(owner: usize) -> String {
+    format!(
+        "the drive did not answer a command of owner {owner} within {} s of the owner's stop: the drive \
+         closes, since its controller's disable alone ends that command, and every owner of this process \
+         stops with it",
+        DRAIN_BOUND_US / 1_000_000
+    )
+}
+
 pub fn waited(owner: usize, seconds: u64) -> String {
     format!(
         "owner {owner} has not ended {seconds} s behind the stop of every owner: the process waits for \
@@ -384,14 +415,21 @@ impl<H: Holding> Holding for Watched<'_, H> {
 
     fn turn(&mut self, now_us: u64) -> Turn {
         let turned = self.holder.turn(now_us);
-        if turned != Turn::Lending {
-            self.closing.set(true);
+        if turned != Turn::Lending
+            && !self.closing.replace(true)
+            && let Some(range) = self.holder.undrained()
+        {
+            (self.said)(unanswered(range));
         }
         turned
     }
 
     fn close(&mut self, now_us: u64) {
         self.holder.close(now_us);
+    }
+
+    fn undrained(&self) -> Option<usize> {
+        self.holder.undrained()
     }
 
     fn unmapped(&mut self, range: usize, waited_us: u64) {
@@ -493,6 +531,9 @@ where
         }
         ending
     })?;
+    for at in &ran.held {
+        said(still(*at, ranges.len(), owner.holds(*at), ground));
+    }
     Ok(Ran {
         over: ran.over,
         holder: ran.holder.holder,
@@ -803,8 +844,8 @@ impl<'a> Places<'a> {
 mod ranged;
 
 pub use ranged::{
-    Frame, Frames, Guarded, Linux, PASSED_US, Parts, Ranged, STOP_BOUND_US, Serves, guarded,
-    passed, stopped,
+    Frame, Frames, Guarded, Lending, Linux, PASSED_US, Parts, Ranged, STOP_BOUND_US, Serves,
+    guarded, passed, stopped,
 };
 
 #[cfg(test)]
