@@ -559,7 +559,9 @@ impl<P: Platform> Storage<P> {
         let mut access = access.poison_on_unwind();
         let mut tables = access.tables();
         framed.stale_marks += usize::from(apply_mark(&mut tables, live));
-        let candidate = choose(&mut tables, budget).map(|victim| {
+        let candidate = choose(&mut tables, budget);
+        let granted = tables.state.ledger.filling as u64;
+        let candidate = candidate.map(|victim| {
             // The commit's walk reads the victim's base bucket first, after
             // the shard gate's exchange; hinted here, from the fingerprint
             // the selection copied, the bucket's lines are in flight across
@@ -578,7 +580,7 @@ impl<P: Platform> Storage<P> {
             if let Some(interpose) = INTERPOSE_BEFORE_COMMIT.with(std::cell::Cell::take) {
                 interpose();
             }
-            let step = (refuse_replacing, at, Some(&identity));
+            let step = (refuse_replacing, at, Some(&identity), granted);
             let commit = self.commit(live, &victim, step, budget);
             #[cfg(test)]
             if let Some(observe) = OBSERVE_COMMIT.with(std::cell::Cell::get) {
@@ -697,7 +699,7 @@ impl<P: Platform> Storage<P> {
         &self,
         live: &Pool,
         victim: &Victim,
-        step: (bool, Option<u64>, Option<&Identity>),
+        step: (bool, Option<u64>, Option<&Identity>, u64),
         budget: &mut WorkBudget,
     ) -> Commit {
         let Victim {

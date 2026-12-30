@@ -1,0 +1,187 @@
+use std::collections::HashSet;
+
+use super::capture::CaptureEntry;
+use super::delta::{Cause, Record, UNIT_LEN, identity_of};
+use super::delta_replay_oracle::replay;
+use super::delta_tests::{SESSION, remove, shard, wide};
+use super::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
+use super::suffix_tests::{layout, opened, take};
+use crate::storage::record::Crc32c;
+
+const FLUSH_NS: u64 = 2_000_000;
+
+fn limits(uncertified: u64) -> SuffixLimits {
+    SuffixLimits {
+        flush_ns: FLUSH_NS as u32,
+        queue_blocks: 32,
+        oldest_ns: 1 << 40,
+        uncertified,
+        rest_ns: 10_000_000,
+    }
+}
+
+fn short(j: u64, uncertified: u64, left: u64) -> SuffixLog {
+    opened((limits(uncertified), j), (j - left, j), 0)
+}
+
+fn resident(n: usize) -> CaptureEntry {
+    wide(n, n as u64, 1)
+}
+
+fn invalidated(log: &mut SuffixLog, now: u64, n: usize) -> Result<u64, SuffixRefusal> {
+    log.append(now, &remove(&resident(n), Cause::Invalidate))
+}
+
+/// The expected PUT threshold is `5 * puts + min(32, j / 128) + 1` blocks.
+#[test]
+fn a_grant_and_a_removal_are_each_refused_from_the_block_at_which_the_invalidates_room_would_shrink()
+ {
+    let rows = [
+        (65_539, 2_048, 1, 38, 39),
+        (16_387, 2_048, 1, 38, 39),
+        (16_387, 2_048, 23, 148, 149),
+        (4_096, 256, 1, 38, 39),
+        (1_027, 256, 1, 14, 15),
+        (1_027, 256, 23, 124, 125),
+        (257, 64, 1, 8, 9),
+        (257, 64, 9, 48, 49),
+        (127, 64, 1, 6, 7),
+    ];
+    for (j, uncertified, puts, door, hand) in rows {
+        let row = format!("{j} blocks, {puts} PUTs");
+        let admits = |left| short(j, uncertified, left).admits_puts(puts);
+        assert_eq!((admits(door - 1), admits(door)), (false, true), "{row}");
+        let removes = |left| short(j, uncertified, left).admits_removal(puts);
+        assert_eq!((removes(hand - 1), removes(hand)), (false, true), "{row}");
+    }
+    let removes = |left| short(16_387, 2_048, left).admits_removal(0);
+    assert_eq!((removes(33), removes(34)), (false, true), "no grant");
+}
+
+#[test]
+fn a_removal_refused_below_the_capacity_makes_a_step_due_that_reserves_its_room() {
+    let mut log = opened((limits(256), 4_096), (0, 64), 0);
+    assert_eq!(log.extension(256, 5), None, "premise: 64 blocks are left");
+    assert!(!log.admits_removal(13), "65 blocks and one more, of 64");
+    assert_eq!(log.extension(256, 5), Some(256));
+    log.extend(256);
+    assert!(log.admits_removal(13));
+}
+
+#[test]
+fn a_block_of_invalidates_alone_waits_past_its_interval_only_while_the_door_is_shut_to_one_put() {
+    let filled = |left| {
+        let mut log = short(16_387, 2_048, left);
+        assert!(invalidated(&mut log, 0, 1).is_ok() && invalidated(&mut log, 1, 2).is_ok());
+        log
+    };
+    let sealed = |log: &mut SuffixLog, now| {
+        let head = log.head();
+        log.flush_due(now);
+        log.head() - head
+    };
+    let mut log = short(127, 64, 5);
+    assert!(invalidated(&mut log, 0, 1).is_ok());
+    assert_eq!(log.due(), Some(FLUSH_NS), "a region that keeps no block");
+
+    let mut log = filled(37);
+    assert_eq!(log.due(), Some(u64::MAX), "no time wakes the writer");
+    assert_eq!(sealed(&mut log, 1_000 * FLUSH_NS), 0);
+    log.hasten(log.head());
+    assert_eq!(sealed(&mut log, FLUSH_NS), 1, "a claim waits for the block");
+
+    let mut log = filled(38);
+    assert_eq!(log.due(), Some(FLUSH_NS));
+    assert_eq!(sealed(&mut log, FLUSH_NS), 1, "one block ahead of the line");
+
+    let mut log = filled(37);
+    let insert = Record::Insert(resident(3));
+    assert!(log.append(2, &insert).is_ok());
+    assert_eq!(sealed(&mut log, FLUSH_NS), 1, "an upload's record is in it");
+
+    let mut log = filled(37);
+    let evicted = remove(&resident(3), Cause::Evict);
+    assert!(log.append(2, &evicted).is_ok());
+    assert_eq!(log.due(), Some(FLUSH_NS), "from the block's first record");
+    assert!(invalidated(&mut log, 3, 4).is_ok());
+    assert_eq!(log.due(), Some(FLUSH_NS), "the eviction is still in it");
+    assert_eq!(sealed(&mut log, FLUSH_NS), 1);
+
+    let mut log = opened((limits(2_048), 20_000), (19_970, 20_006), 6);
+    log.turns();
+    assert!(invalidated(&mut log, 0, 1).is_ok());
+    assert_eq!(log.due(), Some(u64::MAX), "36 blocks to the capacity");
+    log.covered(19_000);
+    log.extend(20_500);
+    assert_eq!(log.due(), Some(FLUSH_NS), "the capacity rose");
+    assert_eq!(sealed(&mut log, FLUSH_NS), 1);
+}
+
+#[test]
+fn the_kept_blocks_take_54_invalidates_each_spread_over_seconds_and_a_replay_of_the_filled_region_reads_each()
+ {
+    const J: u64 = 16_387;
+    const RESIDENTS: usize = 2_400;
+    let mut log = short(J, 2_048, 39);
+    let start = log.head();
+    let mut region = vec![[0_u8; UNIT_LEN]; J as usize];
+    let written = |log: &mut SuffixLog, region: &mut [[u8; UNIT_LEN]]| {
+        while let Some((lsn, unit)) = take(log) {
+            region[(lsn % J) as usize] = *unit;
+            log.written(lsn);
+        }
+    };
+    let mut next = 0;
+    while log.admits_removal(0) {
+        let evicted = log.append(0, &remove(&resident(next), Cause::Evict));
+        assert!(evicted.is_ok(), "{next}: {evicted:?}");
+        written(&mut log, &mut region);
+        next += 1;
+    }
+    assert_eq!(J - log.head(), 33, "the line with no grant");
+    log.flush_due(FLUSH_NS);
+    let evictions = next;
+    let refused = loop {
+        let now = (next as u64) * 2 * FLUSH_NS;
+        if let Err(refused) = invalidated(&mut log, now, next) {
+            break refused;
+        }
+        log.flush_due(now + FLUSH_NS);
+        written(&mut log, &mut region);
+        next += 1;
+    };
+    assert_eq!(refused, SuffixRefusal::Capacity);
+    assert!(
+        next - evictions >= 32 * 54,
+        "{} INVALIDATEs behind {evictions} evictions",
+        next - evictions
+    );
+    log.seal();
+    written(&mut log, &mut region);
+    assert_eq!((log.head(), log.durable()), (J, J));
+
+    let base: Vec<_> = (0..RESIDENTS).map(resident).collect();
+    let kept: HashSet<_> = base[next..].iter().map(|entry| entry.key).collect();
+    let mut bounds = super::delta_replay_tests::limits();
+    bounds.slot_count = RESIDENTS;
+    let reader = (Crc32c::detect(), shard(), SESSION + 2);
+    let loaded = replay(
+        reader,
+        (&layout(J), &bounds),
+        base.clone(),
+        start,
+        &[log.recorded()],
+        |lsn, unit| {
+            *unit = region[(lsn % J) as usize];
+            true
+        },
+    )
+    .expect("the region reads whole");
+    assert!(loaded.installable(), "{:?}", loaded.report);
+    let live: HashSet<_> = loaded.entries.iter().map(|entry| entry.key).collect();
+    assert_eq!((loaded.entries.len(), live), (RESIDENTS - next, kept));
+    assert!(
+        (base[..next].iter()).all(|gone| loaded.report.excluded.contains(&identity_of(gone))),
+        "each removal is read"
+    );
+}

@@ -260,6 +260,8 @@ enum Step<'k> {
         at: Option<u64>,
         /// The pair's identity as the caller copied it under the pool gate; `None` takes that gate for it.
         named: Option<&'k Identity>,
+        /// The suffix uses this PUT count to determine whether it can admit the removal.
+        granted: u64,
     },
     /// The step commits either way: the ordering point of an invalidation
     /// of `key`. The hold revokes `key`'s current attempt when `spares`
@@ -297,6 +299,13 @@ impl<'k> Step<'k> {
     fn named(self) -> Option<&'k Identity> {
         match self {
             Self::OnlyIfFound { named, .. } => named,
+            Self::Always { .. } | Self::Required => None,
+        }
+    }
+
+    fn granted(self) -> Option<u64> {
+        match self {
+            Self::OnlyIfFound { granted, .. } => Some(granted),
             Self::Always { .. } | Self::Required => None,
         }
     }
@@ -348,7 +357,7 @@ impl<P: Platform> Storage<P> {
         &self,
         fingerprint: u64,
         id: AllocationId,
-        (refuse_replacing, at, named): (bool, Option<u64>, Option<&Identity>),
+        (refuse_replacing, at, named, granted): (bool, Option<u64>, Option<&Identity>, u64),
         tries: usize,
         budget: &mut WorkBudget,
     ) -> Result<Retirement<'_, P>, RemoveError> {
@@ -368,6 +377,7 @@ impl<P: Platform> Storage<P> {
                 refuse: refuse_replacing,
                 at,
                 named,
+                granted,
             },
             |candidate, budget| {
                 budget.debit(WorkKind::Comparison)?;
@@ -399,7 +409,7 @@ impl<P: Platform> Storage<P> {
         budget: &mut WorkBudget,
     ) -> Result<RetireOutcome, RemoveError> {
         let fingerprint = self.route(key).map_or(0, |route| route.fingerprint());
-        self.remove_exact(fingerprint, id, (false, None, None), tries, budget)
+        self.remove_exact(fingerprint, id, (false, None, None, 0), tries, budget)
             .map(Retirement::record)
     }
 
@@ -869,6 +879,10 @@ fn clear_member(
         let Some(removal) = removal else {
             return Ok(());
         };
+        if (step.granted()).is_some_and(|puts| !walk.0.suffix.admits_removal(puts)) {
+            pool.suffix_wake(&walk.0.suffix);
+            return Err(Ending::History);
+        }
         let Some(now) = now() else {
             return Err(Ending::History);
         };
