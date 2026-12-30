@@ -4665,6 +4665,7 @@
             "host::duties::transfer_tests::an_exit_that_dropped_a_pass_runs_none_where_the_log_passed_half_its_region_behind_the_drop",
             "host::duties::transfer_tests::an_exit_that_dropped_a_pass_runs_one_where_the_log_left_under_a_quarter_of_its_region",
             "host::duties::transfer_tests::a_kept_checkpoint_stands_only_while_the_view_and_the_read_name_it",
+            "host::duties::transfer_tests::a_request_accepted_behind_a_due_roll_s_drop_starts_over_the_checkpoint_the_roll_kept",
             "host::duties::roll_tests::a_roll_over_a_standing_publication_waits_for_a_busy_capture_mutex_and_starts_with_no_publish",
             "host::duties::roll_tests::a_roll_behind_a_try_that_ended_at_its_deadline_takes_the_checkpoint_of_that_try",
             "host::plan::tests::a_slot_whose_every_command_of_64_units_fails_reads_at_most_four_windows_unit_by_unit",
