@@ -25952,6 +25952,98 @@
       "reference": "the restart and takeover fixtures over the store double and the device card doubles; the source guard of report_grants_no_authority reads every non-test source under failover/report beside report.rs, and its control runs inside it as an in-test computation: a Device handle planted on a non-comment line of recovery.rs fails the scan; the status is marked by host::recover, by host::stand_by and, for its own refusals over a shard record of single reach, by host::incarnation::begin (a-parked-single-reach-refusal-publishes-its-entry), which take a HostGate that only test builds and a build under the lab cfg construct (HOST-GATE), so no production path builds or marks a recovery status on this revision and a pass establishes the conversions, the status value and the composition's marks over the doubles; the marks' cases compare the whole recovery part, and each clause of the marks was taken out by hand once with its case failing, as the change that added them lists, with no planted control in the tree"
     },
     {
+      "id": "recovery-trace-correspondence",
+      "property": "recovery-trace-correspondence; AdmissionNeedsEvidence; AdmitAuthorized; ReuseTwoProofs; LateWorkKeepsIdentity",
+      "transition": "three committed behaviors of tla/Recovery.tla, 25 steps together, each driven against the storage's recovery on two heap storages, one a tenure, over one simulated medium: recoverReuse (7 steps: Fill(1,1), Land, Publish, Crash, Replay, Recover, Reuse(2)), oldLand (8: Fill(1,1), Land, Publish, Fill(2,2), Crash, OldLand of the second write, Recover, Reuse(2)) and oldDropRefill (10: Fill(1,1), Fill(2,2), Land and Publish of the first, Crash, OldDrop of the second, Replay, Recover, Fill(2,2), Land); Fill as a fill's begin and reservation under the label's key and WritableFill::receive of its whole payload, its write commands held at the simulated device; Land as their release and device steps until WritableFill::is_ready; Publish as WritableFill::publish, then a capture pass and the write of its checkpoint through Volume::stage_unit_write; Crash as the drop of the volume and its storage, while the control half of the simulated device keeps the commands it holds; OldLand as the release of the dead tenure's commands of that write and a tick of the simulated device that takes them; OldDrop as the loss of that write at the simulated device, with no byte moved and no call of the storage; Replay as Volume::attach under the next session from a warm source that names the checkpoint, up to the loaded stage, and Volume::begin_replay, then Storage::advance_coverage by one position; Recover as the same attach and begin_replay where no Replay made them, then Volume::complete_replay; Reuse as one Storage::reserve, kept to the end",
+      "invariant": "on each of the three behaviors, at the initial state and after each of the 25 steps: where a volume is attached, a lookup of each label's key grants a lease exactly where the model's index binds the label, and where none is, no lookup is made and the model binds no label, and the lease names the allocation, the session and the version that the bound record's fill took, and the leased slot names the extent that that fill reserved; the open fills that are not ready, each by the write that its Fill step named, are the model's queue; the applied feed position is the model's replay position; the extents of the reservations that the second tenure holds stand for the model's reused units; where no volume is attached, the driver takes no open fill, no reservation and feed position 0; the first unit of each model unit's extent on the medium holds a whole record header of the key, the allocation, the session and the version of the record the model places there, and no whole header where the model's unit is empty, a unit that no reservation has named yet standing for an empty one; from the Publish on, the slot reader loads from the medium, at the slot that the last written checkpoint names, exactly the entries of the model's roots, each with the identity and the extent its fill took, and ahead of it no checkpoint is named; the write commands of the dead tenure that the device holds with no byte moved are the model's old queue; the phase is the model's: running with the first tenure live, crashed with no volume attached or the second tenure below live, Recovered with the second tenure live and a label granted; each unit that a reservation names again takes the extent it took before, and no two units take one extent; the warm load's commit refuses a reservation as Bootstrapping until the driver ends the storage's hold on fills by hand, with no suffix log open, and admits the step's own behind it; and a behavior pinned to another text of the model, one of another step count and one of another recipe, in its head or in the actions that TLC printed, are refused",
+      "job": "workspace",
+      "tests": [
+        "storage::recovery_replay_tests::committed_recovery_behaviors_replay",
+        "storage::recovery_replay_tests::a_driver_that_departs_from_the_model_fails_at_its_state",
+        "storage::recovery_replay_tests::an_altered_recovery_behavior_fails_at_the_state_it_changes",
+        "storage::recovery_replay_tests::a_recovery_behavior_of_another_model_text_step_count_or_recipe_is_refused"
+      ],
+      "controls": [
+        {
+          "test": "storage::recovery_replay_tests::a_driver_that_departs_from_the_model_fails_at_its_state",
+          "violation": "state 6: header of unit 2"
+        },
+        {
+          "test": "storage::recovery_replay_tests::a_driver_that_departs_from_the_model_fails_at_its_state",
+          "violation": "state 6: old writes"
+        },
+        {
+          "test": "storage::recovery_replay_tests::a_driver_that_departs_from_the_model_fails_at_its_state",
+          "violation": "state 5: phase"
+        },
+        {
+          "test": "storage::recovery_replay_tests::a_driver_that_departs_from_the_model_fails_at_its_state",
+          "violation": "state 7: binding of label 1"
+        },
+        {
+          "test": "storage::recovery_replay_tests::a_driver_that_departs_from_the_model_fails_at_its_state",
+          "violation": "state 7: extent of unit 2"
+        },
+        {
+          "test": "storage::recovery_replay_tests::an_altered_recovery_behavior_fails_at_the_state_it_changes",
+          "violation": "state 3: binding of label 1"
+        },
+        {
+          "test": "storage::recovery_replay_tests::an_altered_recovery_behavior_fails_at_the_state_it_changes",
+          "violation": "state 3: open fills"
+        },
+        {
+          "test": "storage::recovery_replay_tests::an_altered_recovery_behavior_fails_at_the_state_it_changes",
+          "violation": "state 9: open fills"
+        },
+        {
+          "test": "storage::recovery_replay_tests::an_altered_recovery_behavior_fails_at_the_state_it_changes",
+          "violation": "state 5: feed position"
+        },
+        {
+          "test": "storage::recovery_replay_tests::an_altered_recovery_behavior_fails_at_the_state_it_changes",
+          "violation": "state 7: reservations"
+        },
+        {
+          "test": "storage::recovery_replay_tests::an_altered_recovery_behavior_fails_at_the_state_it_changes",
+          "violation": "state 6: header of unit 2"
+        },
+        {
+          "test": "storage::recovery_replay_tests::an_altered_recovery_behavior_fails_at_the_state_it_changes",
+          "violation": "state 5: header of unit 2"
+        },
+        {
+          "test": "storage::recovery_replay_tests::an_altered_recovery_behavior_fails_at_the_state_it_changes",
+          "violation": "state 5: checkpoint entries"
+        },
+        {
+          "test": "storage::recovery_replay_tests::an_altered_recovery_behavior_fails_at_the_state_it_changes",
+          "violation": "state 5: old writes"
+        },
+        {
+          "test": "storage::recovery_replay_tests::an_altered_recovery_behavior_fails_at_the_state_it_changes",
+          "violation": "state 6: old writes"
+        },
+        {
+          "test": "storage::recovery_replay_tests::an_altered_recovery_behavior_fails_at_the_state_it_changes",
+          "violation": "state 5: phase"
+        },
+        {
+          "test": "storage::recovery_replay_tests::a_recovery_behavior_of_another_model_text_step_count_or_recipe_is_refused",
+          "violation": "fixture model digest"
+        },
+        {
+          "test": "storage::recovery_replay_tests::a_recovery_behavior_of_another_model_text_step_count_or_recipe_is_refused",
+          "violation": "fixture steps"
+        },
+        {
+          "test": "storage::recovery_replay_tests::a_recovery_behavior_of_another_model_text_step_count_or_recipe_is_refused",
+          "violation": "fixture recipe"
+        }
+      ],
+      "reference": "class: simulation result on three committed behaviors, a comparison of the code with the model on their 25 steps that is exhaustive over no bound of either and claims no other schedule. The sample is the three files of crates/kestrike/src/storage/recovery_replay_fixtures; the recipes in the replay's module and the section \"Replay against the storage's recovery\" of tla/README.md name their steps. Each file holds TLC's dump of one behavior as written, with its recipe, its step count and the SHA-256 of tla/Recovery.tla. A TLC built from the source commit that tla/README.md names for the pinned jar, tlaplus 94d0c50, made them once, from a directed module that the same section holds and no lane runs, over the unchanged model at the constants of tla/Recovery.cfg; the replay holds a behavior to the model's text and not to those constants. They are not the output of the bytes that verification/tlc/expected.json pins, and no receipt of the job tlc stands for them; the values of done, vol, per and old at each state equal those worked out by hand from the text of the actions. No lane makes the behaviors again, and none holds a committed behavior to what the model takes: the job tlc runs the cases of the registry of tla_check, with the outcomes of verification/tlc/expected.json, over the model files that the pre-push hook's table lists, and this replay has no entry in any of the three. Each fixture is what a TLC built from the pin's source commit printed in one run made by hand, and that job starts on schedule and on a manual start alone. The standing witness case NoReuse, run by the same TLC with one worker, prints Crash, Recover and Reuse(1), a shorter path than recoverReuse, so no standing case's print is a fixture here. The lens: a label is a key, each label its own; a generation is the identity its fill took, the allocation and the tenure's session; a unit is the extent that the first reservation named for it took; a binding is a granted lease; and the phase is the readiness. Publish(r) makes r a durable root in one step; install records a publication in the suffix only once the tenure's suffix is required, and before that a root is durable at the checkpoint that holds it. The driver's Publish is therefore the publication together with its checkpoint, and no behavior dies between the two. A death there binds the label in the model and nothing in the code, which no property of the model covers; that install records nothing before the suffix is required, the row Publish of verification/models/links.json states. Between Crash and Recover the model's vol.index is empty; the warm load publishes the restored bindings ahead of begin_replay, and reserve grants no lease on a restored slot until readiness reads Live. A binding is compared as a granted lease. In the record warm-activation-commits-allocation-before-fills, a lookup of the restored key gives Contended before Live, and a read serves its exact bytes at Live. Behind a recovery the driver ends the hold on the tenure's fills by hand, once, ahead of the first reservation that it is granted, and opens no suffix log: the model has no such step, and the replay shows nothing of when the owner opens. The world: the simulated device supplies the medium, on which a write lands whole or not at all, the order of the landings and, through its control half, the writes of the dead tenure. The death is a drop inside one process: the buffers that the held commands name stay mapped and out of the pools, so a late landing carries the bytes that its fill submitted. Behind the death of a process the device can take other bytes from those pages (OPEN-COMMAND-MEMORY of docs/storage-assumptions.md), which the replay does not show. The device keeps those commands past the drop of the tenure's volume, lands one at OldLand, and loses one with no byte moved at OldDrop: that the refill behind it meets no write of the dead tenure is the device double's doing, and no stop or fence runs. The recovery helpers' jobs run on the test's thread, and the warm load runs its busy shares on scoped workers joined in input order, whose schedule is the host's: a worker the host refuses to start ends the load MetadataFailed, and the replay is no evidence on thread timing. The driver calls Volume::attach, begin_replay, advance_coverage and complete_replay itself; the serving authority and the shard record that the warm source is built from are test fixtures, and the source's coverage excludes no key, so the host's choice between a warm and a cold attach and its checks of the stored record do not run here: restart-sequence-refuses-at-each-check, refused-warm-load-reopens-cold and warm-takeover-retains-s-across-host-loss hold those. The driver puts into that shard record the checkpoint that its Publish wrote, with no read-back and no commit to a store, so the replay does not show that a store names the checkpoint behind a death. That checkpoint states no index key pair and no eviction hand, which a host's capture states, so no load here installs a pair. Not compared: the issuer's last generation, the ghost map of issued generations, the late-landing flag, the feed with its floor, the exclusions, their observation and the protected extents, and the reopen mode's variables; and the bytes of a record's payload, which the model lacks. The issuer's count across a death is reached, by the fill at step 9 of oldDropRefill, and not compared: the code's serial restarts with each storage, and the session tells the records of two tenures apart, as the row Fill of verification/models/links.json states; in the model generations-are-never-reissued holds the rule. The behaviors take nine of the envelope's twenty actions, by count of steps Fill 6, Land 4, Publish 3, Crash 3, OldLand 1, OldDrop 1, Replay 2, Recover 3 and Reuse 2, eleven left out: Exhaust, which ends the owner's filling once every generation is issued; PersistFence, whose constant is off; RequestExclude, Exclude, Ack, Observe, Lose and Unprotect, since the storage keeps no observation, and an exclusion reaches the warm load through the store's coverage pages, which exclude no key here; LiveInvalidate, whose redelivery during a replay no behavior drives; FreshAck, since no production item holds the floor; and Finished, which is no step. Not reached, each with what holds it today. A Recover below the floor: the code goes live on its caller's word at complete_replay, and no product path acknowledges through a feed, as the rows FreshAck and Replay of verification/models/links.json state; the record a-warm-load-omits-a-covered-live-entry holds, in its one history, that no read behind the recovery hands its caller a byte of an object whose INVALIDATE a coverage page's write acknowledged, and an invalidation that the feed alone carries is outside it; in the model recovered-binding-needs-replay-to-the-floor holds the floor. A Reuse beside an old process's outstanding write: the warm hold keeps the restored extents, and the units of omitted entries until the tenure's first committed or confirmed Publish, and keeps no unit for an outstanding write; that such a write has ended rests on STOPPED-ENDS-LANDING of docs/storage-assumptions.md for a restart's own earlier writes and on END-foreign with FENCE-EXCLUSION for another host's behind a takeover, and in the model unknown-extents-stay-ineligible holds the rule. Not reached as well: a Withheld end, a second Publish, a death behind a recovery, an omitted entry, a damaged slot and a suffix that holds records. The simulated medium keeps each completed write past the death, and both tenures read a trusted scripted clock under one clock contract. A reader who takes the result to a deployment takes DURABLE, CLOCK-PROVIDER, ONE-CONTRACT and DEPLOYED-COMPOSITION of docs/storage-assumptions.md, none of which the replay establishes, and the replay lifts no blocked row. The controls: a driver that leaves the old write's commands held at the device fails oldLand at state 6 on the header of unit 2 and oldDropRefill at state 6 on the old writes; one whose second tenure attaches cold fails recoverReuse at state 5 on the phase, since a replay over no restored binding is live from its start, and oldLand, whose Recover makes the attach, at state 7 on label 1; the warm load's planted defect that restores no extent into the allocator fails recoverReuse at state 7, where the reservation takes the extent of unit 1; each edit of one recorded state, one or two for each compared component, fails its behavior at that state on that component; and a fixture of another model text is refused as fixture model digest, one of another step count as fixture steps and one of another recipe as fixture recipe"
+    },
+    {
       "id": "refusal-row-and-retire-touch-only-theirs",
       "property": "P-E-145",
       "transition": "refused admission, retained-row replay under its epoch and expiry, and peer retirement",
