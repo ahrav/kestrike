@@ -130,7 +130,7 @@ use kestrike::storage::{
 };
 
 use super::hold::Unproven;
-use super::lines::{kept_panic, said, tell};
+use super::lines::{Under, kept_panic, offered, said, tell};
 use super::stage::Stage;
 
 /// The tries of the `Starting` publication and of each hand-over of a final status. The one taker of this
@@ -643,6 +643,8 @@ where
     let mut stopped = None::<StoppedFills>;
     let mut told = None::<NamedVersion>;
     let mut noted = DeviceNotes::default();
+    let mut shaped = false;
+    let grant = plan.grant();
     // The relay runs for as long as the incarnation holds this sender, which it drops at its return and
     // where it unwinds (STATUSES-RELAYED).
     let (publishing, published) = mpsc::channel::<Infallible>();
@@ -713,6 +715,15 @@ where
                     if let Some(fills) = fills {
                         said(err, format_args!("{fills}"));
                     }
+                }
+                if !shaped {
+                    let under = Under {
+                        bounds: owner.run_bounds(),
+                        checks: owner.body_check_threads(),
+                        operations: grant.operations,
+                        bytes: grant.bytes,
+                    };
+                    shaped = offered(out, under);
                 }
                 tell(out, &mut told, duties.named_version(owner));
                 let notes = owner.device_notes();

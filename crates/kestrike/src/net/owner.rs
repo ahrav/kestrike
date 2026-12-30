@@ -2310,6 +2310,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.device_notes()
     }
 
+    pub fn run_bounds(&self) -> crate::storage::RunBounds {
+        self.volume.run_bounds()
+    }
+
     /// The volume's recovery report; see [`Volume::recovery_report`](crate::storage::Volume::recovery_report).
     pub fn recovery_report(&self) -> crate::storage::RecoveryReport {
         self.volume.recovery_report()

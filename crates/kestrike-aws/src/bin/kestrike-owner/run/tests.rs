@@ -55,11 +55,13 @@ use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::{
     Client, Item, Key, Store, StoreError, Unavailable, Watermark, WatermarkLog,
 };
-use kestrike::storage::{BufferConfigError, CpuSet, OsCode, Region, RetainedMapping, ServingClock};
+use kestrike::storage::{
+    BufferConfigError, CpuSet, OsCode, Region, RetainedMapping, RunBounds, ServingClock,
+};
 
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
-use super::lines::{Lines, kept_panic, panicked, quiet_panics, tell};
+use super::lines::{Lines, Under, kept_panic, offered, panicked, quiet_panics, tell};
 use super::start::{
     Seated, Start, Words, cleaned, closed, finished, guarded, held_under, left, mapped, on,
     permits_format,
@@ -3219,6 +3221,54 @@ fn a_checkpoint_line_that_standard_output_refuses_is_offered_until_it_is_taken_a
         )
     };
     assert_eq!(said, [line(2, 4), line(4, 3)]);
+}
+
+/// A rate the configuration leaves out reads `unstated`, so an operator tells an owner of the small table from one
+/// whose volume was stated. A line that left the absent rate out, or wrote 0, fails here.
+#[test]
+fn the_shape_line_states_the_bounds_the_checking_threads_and_each_rate_or_that_it_is_unstated() {
+    let bounds = RunBounds {
+        queue_pairs: 1,
+        table_depth: 16,
+        read_ops: 8,
+        read_commands: 8,
+        read_ahead: 0,
+        metadata_commands: 1,
+        write_commands: 5,
+        open_writes: 6,
+        write_join: 262_144,
+        buffer_bytes: 262_144,
+        read_buffers: 16,
+        write_buffers: 64,
+        maintenance_buffers: 16,
+        submit_burst: 4,
+        terminal_burst: 4,
+        validate_bytes: 1_048_576,
+        events: 18,
+    };
+    let line = |checks, operations, bytes| {
+        let (out, err) = (Kept::default(), Kept::default());
+        let lines = patient(out.clone(), err).expect("the handoffs");
+        let under = Under {
+            bounds,
+            checks,
+            operations,
+            bytes,
+        };
+        assert!(offered(&lines.out, under), "an empty handoff takes a line");
+        lines.finish();
+        out.text()
+    };
+    let shape = "kestrike-owner: run: shape={\"queue_pairs\":1,\"table_depth\":16,\"read_ops\":8,\
+                 \"read_commands\":8,\"read_ahead\":0,\"metadata_commands\":1,\"write_commands\":5,\
+                 \"open_writes\":6,\"write_join\":262144,\"buffer_bytes\":262144,\"read_buffers\":16,\
+                 \"write_buffers\":64,\"maintenance_buffers\":16,\"submit_burst\":4,\"terminal_burst\":4,\
+                 \"validate_bytes\":1048576,\"events\":18}";
+    let unstated = "body_check_threads=0 volume_iops=unstated volume_bytes_per_sec=unstated";
+    assert_eq!(line(0, None, None), format!("{shape} {unstated}\n"));
+    let stated = "body_check_threads=1 volume_iops=256000 volume_bytes_per_sec=4194304000";
+    let rated = line(1, Some(256_000), Some(4_194_304_000));
+    assert_eq!(rated, format!("{shape} {stated}\n"));
 }
 
 /// The panic a process kept is named where a line of the run is written ([`panicking`]): by the run's end,

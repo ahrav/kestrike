@@ -825,7 +825,7 @@ fn the_two_words_reach_an_attach_of_192_commands_and_128_reads_through_the_input
     let mut volume = attached.map_err(|(error, _)| error).expect("the attach over the reserving driver");
     binding::bounded(&mut volume, None);
     binding::rebounded(&mut volume, &rated);
-    let (ran, product) = binding::compared(&mut volume, &arena, Some(&rated)).expect("both objects");
+    let (ran, product) = binding::compared(&mut volume, Some(&rated)).expect("both objects");
     assert_eq!(ran, product);
     let members = ["table_depth", "read_commands", "metadata_commands", "write_commands"];
     let stated: Vec<_> = members.iter().map(|member| &ran[*member]).collect();
