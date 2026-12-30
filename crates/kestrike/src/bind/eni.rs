@@ -524,14 +524,16 @@ fn table6(table: &str) -> Option<Vec<[&str; 10]>> {
         .collect()
 }
 
-/// Whether `line`, a line of `ipv6_route` on the device, reads as an entry the kernel keeps of its own for the
-/// device, the entries [`kernel_entry6`] admits in the tool's listing: `fe80::/64` at the metric 256 with the flags
+/// Which entry the kernel keeps of its own for the device `line`, a line of `ipv6_route` on the device, reads
+/// as, by its place among the entries [`kernel_entry6`] admits in the tool's listing, or `None` where it reads
+/// as none: `fe80::/64` at the metric 256 with the flags
 /// `00000001`, beside a link-local address; the device's one link-local address `link_local`, whole, at the metric
 /// 0 with the flags `80200001`, those of a local entry; and `ff00::/8` at the metric 256 with the flags
 /// `00000001`. Each has no source and no next hop. The line holds no protocol and no table, so the check holds a
 /// line to the shape of an entry the kernel makes again on the returned device; it does not show who wrote the
-/// route.
-fn kernel_line6(line: &[&str; 10], link_local: Option<Ipv6Addr>) -> bool {
+/// route, and a route of another table in that shape reads as the entry. The capture therefore admits no more
+/// lines of one entry than the tool's listing holds routes of it, whose table and protocol that listing gives.
+fn kernel_line6(line: &[&str; 10], link_local: Option<Ipv6Addr>) -> Option<usize> {
     let [
         destination,
         length,
@@ -549,17 +551,15 @@ fn kernel_line6(line: &[&str; 10], link_local: Option<Ipv6Addr>) -> bool {
         let address = u128::from_str_radix(address, 16).ok().map(Ipv6Addr::from);
         address.is_some() && address == link_local
     };
-    none(source)
-        && source_length == "00"
-        && none(hop)
-        && match (destination, length, metric, flags) {
-            ("fe800000000000000000000000000000", "40", "00000100", "00000001") => {
-                link_local.is_some()
-            }
-            (address, "80", "00000000", "80200001") => address.len() == 32 && own(address),
-            ("ff000000000000000000000000000000", "08", "00000100", "00000001") => true,
-            _ => false,
+    let entry = match (destination, length, metric, flags) {
+        ("fe800000000000000000000000000000", "40", "00000100", "00000001") => link_local.map(|_| 0),
+        (address, "80", "00000000", "80200001") => {
+            (address.len() == 32 && own(address)).then_some(1)
         }
+        ("ff000000000000000000000000000000", "08", "00000100", "00000001") => Some(2),
+        _ => None,
+    };
+    entry.filter(|_| none(source) && source_length == "00" && none(hop))
 }
 
 /// The `if_inet6` scope bits of host, link and site addresses. An address
@@ -848,7 +848,7 @@ impl Listings {
                     && (route.device.is_some() || !route.hops.is_empty());
                 continue;
             }
-            if kernel_entry6(route, self.link_local) {
+            if kernel_entry6(route, self.link_local).is_some() {
                 continue;
             }
             match (route.table, route.destination) {
@@ -2190,9 +2190,9 @@ impl Host {
         let output6 = (kept.output6.as_deref()).ok_or(EniError::Unverifiable("ip"))?;
         // A host without IPv6 fed its IPv6 program no command, and the program printed no
         // listing to read.
-        let witnessed6 = match ipv6 {
+        let (witnessed6, mut admitted6) = match ipv6 {
             true => ipv6_state(output6, index, netdev, &altnames, link_local)?,
-            false => false,
+            false => (false, [0; 3]),
         };
         // Release replays the main table alone, so a rule naming the device
         // by any of its names, or one of its addresses, refuses.
@@ -2250,8 +2250,12 @@ impl Host {
             let table = (self.shown_table("ipv6_route"))
                 .map_err(|_| EniError::Unverifiable("ipv6_route"))?;
             let lines = table6(&table).ok_or(EniError::Unverifiable("routes"))?;
-            if (lines.iter()).any(|line| line[9] == netdev && !kernel_line6(line, link_local)) {
-                return Err(EniError::Unverifiable("routes"));
+            // The file prints no table and no protocol, so a line in an entry's shape beyond the routes
+            // the tool's listing held of that entry may be a route of another table, which that listing
+            // left out and the kernel does not make again.
+            for line in lines.iter().filter(|line| line[9] == netdev) {
+                let entry = kernel_line6(line, link_local).filter(|&entry| admitted6[entry] > 0);
+                admitted6[entry.ok_or(EniError::Unverifiable("routes"))?] -= 1;
             }
             let routed6 = table.lines().any(|line| !null_entry6(line));
             if !witnessed6 && (addressed6 || routed6) {
@@ -2860,7 +2864,7 @@ fn ipv6_state(
     netdev: &str,
     altnames: &[String],
     link_local: Option<Ipv6Addr>,
-) -> Result<bool, EniError> {
+) -> Result<(bool, [usize; 3]), EniError> {
     let [links, routes, rules] =
         listing::arrays(output).map_err(|_| EniError::Unverifiable("ip"))?;
     let links = listing::links(&links).map_err(|_| EniError::Unverifiable("ip"))?;
@@ -2873,17 +2877,18 @@ fn ipv6_state(
         _ => EniError::Unverifiable("routes"),
     })?;
     let rules = listing::rules(&rules).map_err(|_| EniError::Unverifiable("rules"))?;
-    let mut witnessed = false;
+    let (mut witnessed, mut admitted) = (false, [0; 3]);
     for route in &routes {
         witnessed |= route.table != listing::MAIN;
         // The bind removes a multipath route whole with one next hop on the device, and a route
         // that names no device may be the device's: release replays no IPv6 route, the device's
         // own beside the kernel's entries among them.
-        if route.hops.contains(&index)
-            || (route.device.is_none() && route.hops.is_empty())
-            || (route.device == Some(index) && !kernel_entry6(route, link_local))
-        {
+        if route.hops.contains(&index) || (route.device.is_none() && route.hops.is_empty()) {
             return Err(EniError::Unverifiable("routes"));
+        }
+        if route.device == Some(index) {
+            let entry = kernel_entry6(route, link_local).ok_or(EniError::Unverifiable("routes"))?;
+            admitted[entry] += 1;
         }
     }
     if (rules.iter())
@@ -2891,7 +2896,7 @@ fn ipv6_state(
     {
         return Err(EniError::Unverifiable("rules"));
     }
-    Ok(witnessed)
+    Ok((witnessed, admitted))
 }
 
 /// Whether `rule` is attached to a device by a name that no device of
@@ -2943,8 +2948,9 @@ fn names6(
         || rule.destination.is_some_and(local)
 }
 
-/// Whether `route`, a route of the device in the IPv6 listing, reads as
-/// an entry the kernel keeps of its own for the device: the main table's
+/// Which entry the kernel keeps of its own for the device `route`, a
+/// route of the device in the IPv6 listing, reads as, by its place among
+/// the three, or `None` where it reads as none: the main table's
 /// `fe80::/64` at metric 256 and the local table's `local` entry of the
 /// device's one link-local address `link_local` at metric 0, and the
 /// local table's `multicast ff00::/8` at metric 256, which a device can
@@ -2954,7 +2960,7 @@ fn names6(
 /// members, `flags` among them: the tool prints that member on every
 /// route under `-details`. The check holds a route to the shape of an
 /// entry the kernel makes again; it does not show who wrote the route.
-fn kernel_entry6(route: &listing::Route<'_>, link_local: Option<Ipv6Addr>) -> bool {
+fn kernel_entry6(route: &listing::Route<'_>, link_local: Option<Ipv6Addr>) -> Option<usize> {
     const MEMBERS: [&str; 9] = [
         "type", "dst", "dev", "table", "protocol", "scope", "metric", "flags", "pref",
     ];
@@ -2967,15 +2973,15 @@ fn kernel_entry6(route: &listing::Route<'_>, link_local: Option<Ipv6Addr>) -> bo
         && route.scope == 0
         && route.holds("pref", "medium")
         && flags;
-    own && match (route.kind, route.destination, route.table, route.metric) {
-        (UNICAST, "fe80::/64", listing::MAIN, Some(256)) => link_local.is_some(),
-        (LOCAL, address, LOCAL_TABLE, Some(0)) => address
-            .parse()
-            .ok()
-            .is_some_and(|address: Ipv6Addr| link_local == Some(address)),
-        (MULTICAST, "ff00::/8", LOCAL_TABLE, Some(256)) => true,
-        _ => false,
-    }
+    let entry = match (route.kind, route.destination, route.table, route.metric) {
+        (UNICAST, "fe80::/64", listing::MAIN, Some(256)) => link_local.map(|_| 0),
+        (LOCAL, address, LOCAL_TABLE, Some(0)) => (address.parse().ok())
+            .filter(|address: &Ipv6Addr| link_local == Some(*address))
+            .map(|_| 1),
+        (MULTICAST, "ff00::/8", LOCAL_TABLE, Some(256)) => Some(2),
+        _ => None,
+    };
+    entry.filter(|_| own)
 }
 
 /// What a capture takes from `output`, the JSON of the address listing of
