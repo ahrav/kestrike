@@ -241,18 +241,26 @@ The line that rejects the temporary directory or the build directory names
 each entry the check found. Behind the names it gives the owner's ID and the
 mode that `stat` reads of each one, and the invoking user's ID. It marks an
 entry that reads as the user's own and closed to its group and other users
-as named for the way to it: another user owns or can write a link or a
-directory on that way, which the line names too where it is a directory
+as one with no fault of its own: another user owns or can write a link or a
+directory on the way to it, which the line names too where it is a directory
 above the temporary or the build directory. An owner's ID that is
 neither the user's nor root's and equals the ID in
-`/proc/sys/kernel/overflowuid` is named as the kernel's overflow ID: each
-owner that the process's user namespace leaves unmapped reads as that ID. In
-a namespace that leaves root unmapped, as one that maps the invoking user
-alone, each directory of root's reads so and is another user's to these
-checks, so no directory below one passes, the home directory below `/home`
-among them. `TMPDIR` then names a directory that reads as the user's own with
-each directory above it, and so does `CARGO_TARGET_DIR` for a checkout below
-a directory of root's.
+`/proc/sys/kernel/overflowuid` is named as the kernel's overflow ID: the
+account that holds that ID and each owner that the process's user namespace
+leaves unmapped read as it. The line names root among those owners only where
+the owner of that file, which the initial namespace's root owns, reads as the
+ID itself, which shows root unmapped. In such a namespace, as one that maps
+the invoking user alone, each directory of root's reads so and is another
+user's to these checks, so no directory below one passes, the home directory
+below `/home` among them. `TMPDIR` then names a directory that reads as the
+user's own with each directory above it, and so does `CARGO_TARGET_DIR` for a
+checkout below a directory of root's.
+
+`TMPDIR` names a directory outside the invoking checkout. A leg worktree
+below the checkout takes the checkout's `.cargo/config.toml`, with what
+stands uncommitted in it, beside the leg's own, so the base leg is then no
+longer the base commit and the carried files alone. The command does not turn
+such a temporary directory back.
 
 The invoking checkout keeps its index and working tree. The worktrees are
 removed on exit by their own paths, and the temporary directory by a walk by

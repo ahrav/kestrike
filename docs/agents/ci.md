@@ -8322,8 +8322,8 @@ pull request that cites a mutation report, follow
   pin, and on x86-64 with the `SPDK_PKG_CONFIG_PATH` of this rule set as
   well,
   `RUSTUP_TOOLCHAIN=<STABLE> CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=line-tables-only bash scripts/tool.sh reproduce-test --package <package> --target lib --test <ID> --attempts <count> --workspace --lane workspace`.
-  The tool prints nothing until its verdict, through the build of the
-  workspace's test targets too. Start the tool
+  The tool prints nothing until its verdict, through the build too. Start the
+  tool
   from the checkout's top: its working directory is the tree it records, and
   its record goes under `target/reproduce` of that directory unless
   `--artifacts` names another. A start in a directory below the top ends as
@@ -8463,7 +8463,11 @@ pull request that cites a mutation report, follow
   leaves root unmapped each directory of root's reads as another user's, so a
   temporary directory below the home directory is rejected there: `TMPDIR`,
   and `CARGO_TARGET_DIR` for a checkout below such a directory, name a
-  directory that reads as the user's own with each directory above it. When
+  directory that reads as the user's own with each directory above it.
+  `TMPDIR` names a directory outside the checkout: a leg's worktree below the
+  checkout also takes the checkout's `.cargo/config.toml`, with what stands
+  uncommitted in it, and the base leg is to be the base commit and the
+  carried files alone. The command does not turn such a `TMPDIR` back. When
   the command refuses
   because the test body or its `mod` line sits in the fixed production file, or
   because the base crashes as the declared defect, the pull request cites the

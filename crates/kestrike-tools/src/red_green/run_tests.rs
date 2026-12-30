@@ -128,51 +128,59 @@ fn the_temporary_root_is_tmpdir_when_set_and_not_empty() {
 /// The modes are written as `stat` gives them, with the file type's bits, and each expected text is
 /// worked by hand: the owner and the four octal digits of the permission bits of each entry, the mark
 /// of an entry that is the judging ID's own and closed to its group and other users, the judging ID,
-/// and the overflow sentence only for an owner that is neither the judging ID nor root's.
+/// and the overflow sentence only for an owner that is neither the judging ID nor root's. The sentence
+/// names root among the unmapped owners where root is shown to be unmapped, and the account of the ID
+/// where it is not, as on a host with no user namespace, whose account `nobody` holds that ID.
 #[test]
 fn the_reading_of_a_refused_directory_gives_each_owner_and_mode_and_says_what_an_overflow_owner_is()
 {
     let entry = |name: &str, owner: u32, mode: u32| (Text::from(name), owner, mode);
-    let overflow = "; 65534 is the kernel's overflow id, which each owner that this process's user \
+    let unmapped = "; 65534 is the kernel's overflow id, which each owner that this process's user \
                     namespace leaves unmapped reads as, root among them";
+    let account = "; 65534 is the kernel's overflow id, which the account of that id and each owner \
+                   that this process's user namespace leaves unmapped read as";
     let unmapped_root = [
         entry("/home", 65534, 0o040_755),
         entry("/home/u/.cargo", 2000, 0o040_755),
         entry("/home/u/.cargo/config.toml", 2000, 0o100_644),
     ];
     let three = "; /home reads as owned by the user id 65534 at mode 0755, /home/u/.cargo as owned \
-                 by the user id 2000 at mode 0755 (named for the way to it) and \
-                 /home/u/.cargo/config.toml as owned by the user id 2000 at mode 0644 (named for \
-                 the way to it), and your user id is 2000";
+                 by the user id 2000 at mode 0755 (no fault of its own: the way to it has one) \
+                 and /home/u/.cargo/config.toml as owned by the user id 2000 at mode 0644 (no \
+                 fault of its own: the way to it has one), and your user id is 2000";
     assert_eq!(
-        read_as(&unmapped_root, 2000, Some(65534)),
-        Text::from(format!("{three}{overflow}"))
+        read_as(&unmapped_root, 2000, Some((65534, true))),
+        Text::from(format!("{three}{unmapped}"))
+    );
+    assert_eq!(
+        read_as(&unmapped_root, 2000, Some((65534, false))),
+        Text::from(format!("{three}{account}"))
     );
     assert_eq!(read_as(&unmapped_root, 2000, None), Text::from(three));
     assert_eq!(
-        read_as(&unmapped_root, 2000, Some(65533)),
+        read_as(&unmapped_root, 2000, Some((65533, true))),
         Text::from(three)
     );
     let own = [entry("/x", 65534, 0o041_777), entry("/y", 0, 0o040_775)];
     assert_eq!(
-        read_as(&own, 65534, Some(65534)),
+        read_as(&own, 65534, Some((65534, true))),
         Text::from(
             "; /x reads as owned by the user id 65534 at mode 1777 and /y as owned by the user id \
              0 at mode 0775, and your user id is 65534"
         )
     );
     assert_eq!(
-        read_as(&own[1..], 1000, Some(0)),
+        read_as(&own[1..], 1000, Some((0, false))),
         Text::from("; /y reads as owned by the user id 0 at mode 0775, and your user id is 1000")
     );
     assert_eq!(
         read_as(&[entry("/w/.cargo", 1000, 0o040_700)], 1000, None),
         Text::from(
-            "; /w/.cargo reads as owned by the user id 1000 at mode 0700 (named for the way to \
-             it), and your user id is 1000"
+            "; /w/.cargo reads as owned by the user id 1000 at mode 0700 (no fault of its own: \
+             the way to it has one), and your user id is 1000"
         )
     );
-    assert_eq!(read_as(&[], 2000, Some(65534)), Text::new());
+    assert_eq!(read_as(&[], 2000, Some((65534, true))), Text::new());
 }
 
 #[test]

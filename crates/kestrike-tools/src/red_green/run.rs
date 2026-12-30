@@ -88,12 +88,17 @@ const OVERFLOW: &str = "/proc/sys/kernel/overflowuid";
 /// `read_as` states, for the line of a refused directory, what was read of the entries the line names.
 /// `entries` holds each named entry that `stat` read, with the owner's ID and the mode. The text gives
 /// both values of each entry and then `uid`, the ID that judged them. It marks an entry that reads as
-/// `uid`'s own with no write bit for its group or other users as named for the way to it: the check
-/// names such an entry for a link or a directory on that way. Where an owner's ID is neither `uid` nor
-/// root's and equals `overflow`, the text says what the kernel shows that ID for: in a user namespace
-/// that leaves root unmapped, each directory of root's reads so, and no directory below one passes.
-/// The text is empty for no entry.
-fn read_as(entries: &[(Text, u32, u32)], uid: u32, overflow: Option<u32>) -> Text {
+/// `uid`'s own with no write bit for its group or other users as one with no fault of its own: the
+/// check names such an entry for a link or a directory on the way to it.
+///
+/// `overflow` holds the kernel's overflow ID and whether root is shown to be unmapped: whether the
+/// owner of [`OVERFLOW`], a file of the initial namespace's root, reads as that ID. Where an owner's
+/// ID is neither `uid` nor root's and equals the overflow ID, the text says what reads as that ID: the
+/// account that holds it and each owner the process's user namespace leaves unmapped. It names root
+/// among those owners only where root is shown to be unmapped, since on a host with no user namespace
+/// the ID is the account's alone. In a user namespace that leaves root unmapped, each directory of
+/// root's reads so, and no directory below one passes. The text is empty for no entry.
+fn read_as(entries: &[(Text, u32, u32)], uid: u32, overflow: Option<(u32, bool)>) -> Text {
     let Some(last) = entries.len().checked_sub(1) else {
         return Text::new();
     };
@@ -101,7 +106,7 @@ fn read_as(entries: &[(Text, u32, u32)], uid: u32, overflow: Option<u32>) -> Tex
     for (at, (name, owner, mode)) in entries.iter().enumerate() {
         let verb = if at == 0 { " reads as" } else { " as" };
         let way = if *owner == uid && mode & ownership::SHARED == 0 {
-            " (named for the way to it)"
+            " (no fault of its own: the way to it has one)"
         } else {
             ""
         };
@@ -117,15 +122,20 @@ fn read_as(entries: &[(Text, u32, u32)], uid: u32, overflow: Option<u32>) -> Tex
         read = text!(read, name, Text::from(values));
     }
     read = text!(read, Text::from(format!(", and your user id is {uid}")));
-    let unmapped = entries
-        .iter()
-        .map(|(_, owner, _)| *owner)
-        .find(|owner| ![uid, 0].contains(owner) && Some(*owner) == overflow);
-    if let Some(id) = unmapped {
-        let said = format!(
-            "; {id} is the kernel's overflow id, which each owner that this process's user \
-             namespace leaves unmapped reads as, root among them"
-        );
+    let foreign =
+        |owner: u32| ![uid, 0].contains(&owner) && entries.iter().any(|read| read.1 == owner);
+    if let Some((id, unmapped)) = overflow.filter(|(id, _)| foreign(*id)) {
+        let said = if unmapped {
+            format!(
+                "; {id} is the kernel's overflow id, which each owner that this process's user \
+                 namespace leaves unmapped reads as, root among them"
+            )
+        } else {
+            format!(
+                "; {id} is the kernel's overflow id, which the account of that id and each owner \
+                 that this process's user namespace leaves unmapped read as"
+            )
+        };
         read = text!(read, Text::from(said));
     }
     read
@@ -614,7 +624,13 @@ impl Checks<'_> {
             .collect();
         let overflow = fs::read_to_string(OVERFLOW)
             .ok()
-            .and_then(|id| id.trim_ascii().parse().ok());
+            .and_then(|id| id.trim_ascii().parse::<u32>().ok())
+            .map(|id| {
+                (
+                    id,
+                    fs::metadata(OVERFLOW).is_ok_and(|file| file.uid() == id),
+                )
+            });
         Err(Halt::Rejected(text!(
             "another user owns or can write ",
             Text::join(", ", &shown),
@@ -656,8 +672,8 @@ impl Checks<'_> {
         self.shared(
             foreign,
             ", and so can configure Cargo or rustup in the leg worktrees",
-            "; set TMPDIR to a directory only you control, below no directory that another user owns \
-             or can write",
+            "; set TMPDIR to a directory outside the checkout that only you control, below no \
+             directory that another user owns or can write",
         )?;
         process::refuse_ignored_sigchld()
             .map_err(|sentence| Halt::Rejected(Text::from(sentence)))?;
