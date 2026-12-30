@@ -402,6 +402,11 @@ row to [Rules held twice](#rules-held-twice).
    [the pre-push checks](ci.md#pre-push-checks)), and whose report line names removed assertions. The
    reader of a regression target in `bash scripts/tool.sh verify-receipts admit` resolves no case id of
    `tools`, so an intake record that names such a test waits for that reader's own change.
+   For a slow table of independent child processes, use `each_row` in
+   `crates/kestrike-tools/tests/row_support.rs`. Give each row its own scratch directory
+   and set the environment and working directory on the child. The helper limits each
+   table to eight workers and the available processor count. It returns results in table
+   order. Keep rows that depend on earlier results in sequence.
 
 On Linux with glibc, each process of `tools`, a case that is started again included, arranges two
 things before `main` (`crates/kestrike-tools/tests/tools.rs`). They hold for every case of the
