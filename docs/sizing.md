@@ -1565,10 +1565,13 @@ reads. Its shard record is of single reach, and its serving window is the
 one that each view's read of that record opens (`Duties::viewed` in
 `crates/kestrike/src/host/duties.rs`; RECORD-WINDOW in
 `crates/kestrike/src/failover/serving.rs`). A view whose read of the shard
-record fails closes the window at the instant the read was sent, and the
-next view is due a view period later. So each failed view costs one view
-period of reads, 50 ms at a `view_us` of 50,000, and an outage of the table
-costs its own length and up to a view period more. `window_us` adds nothing
+record fails closes the window at the instant the read was sent. The owner
+sends its next view 1 ms later (`VIEW_RETRY_US` in
+`crates/kestrike/src/host/duties.rs`), and behind a second failed view in a
+row it waits for the view period. So a lone failed
+view costs little more than 1 ms of reads, a second one behind it a view
+period, 50 ms at a `view_us` of 50,000, and an outage of the table costs its
+own length and up to a view period more. `window_us` adds nothing
 against a failed read: it counts only where the store answers nothing at
 all. An owner on `ebs`, whose window its reservation Reports renew, answers
 its hits through the same outage
@@ -1576,12 +1579,12 @@ its hits through the same outage
 
 Runs of another session on the plan's simulated device and store, one run a
 row: the session store's owner of 28 on `nvme` under a `view_us` of 50,000.
-Through 60 s in which one view in ten failed, the window closed in 109
-stretches of 50.00 ms and the owner completed 194,805 of 214,285 GETs, 9 in
-100 fewer; at one view in a hundred, 212,320. In an outage of 5 s whose
-calls failed at once it completed 48 of 17,857 GETs, published 3 of the 72
-changes it was offered, and gave its first hit 29 ms behind the outage's
-end. The same owner on `ebs` completed every GET of both. Each owner kept
+Through 60 s in which one view in ten failed, the owner served nothing for
+1.01 ms behind each failure and completed all but 483 of 214,285 GETs. Under
+a `view_us` of 2,500,000, where one view in four failed, it completed all but
+23. In an outage of 5 s it served nothing for 5,015 ms, and in an earlier run
+of such an outage it published 3 of the 72 changes that it was offered. The
+same owner on `ebs` completed every GET of an earlier run of each. Each owner kept
 its tenure and its keys. No device and no provider's table ran, and no row
 held an owner of reach `Attached`.
 
