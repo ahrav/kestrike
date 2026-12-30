@@ -227,3 +227,34 @@ fn a_line_that_opens_as_a_message_and_is_no_json_object_with_unique_members_exit
         assert!(ended.stdout.is_empty(), "{row}: {}", ended.stdout);
     }
 }
+
+/// An input whose first read fails the case.
+struct Unread;
+
+impl std::io::Read for Unread {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        panic!("the input is read")
+    }
+}
+
+impl std::io::BufRead for Unread {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        panic!("the input is read")
+    }
+
+    fn consume(&mut self, _: usize) {}
+}
+
+/// A help word is a usage fault ahead of the first read. The case rejects the tool that takes the
+/// word as a bin target's name: it reads the input to its end, which a terminal does not give, and
+/// then counts no path of that target.
+#[test]
+fn a_help_word_exits_2_with_the_usage_and_reads_no_input() {
+    for word in ["-h", "--help"] {
+        assert_eq!(
+            answer(&[OsString::from(word)], Unread),
+            Err(Stop::exit(2, "bin-executable: usage: bin-executable NAME")),
+            "{word}"
+        );
+    }
+}

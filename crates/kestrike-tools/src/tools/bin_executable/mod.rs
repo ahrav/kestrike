@@ -1,4 +1,5 @@
 //! Prints the executable path of one bin target from Cargo's JSON messages on standard input.
+//! `-h` or `--help` as the one word is a usage fault that reads no input.
 
 use std::ffi::OsString;
 use std::io::{self, BufRead, Read};
@@ -93,6 +94,8 @@ fn executable(text: &str, number: u64, name: &Text) -> Result<Option<Text>, Stop
 }
 
 /// Returns the one executable path in `input` of the bin target that `args` names, with a line feed.
+/// A help word, `-h` or `--help`, names no bin target: it is a usage fault, answered ahead of the
+/// first read of `input`, so a start that asks for help at a terminal does not wait there.
 ///
 /// # Errors
 ///
@@ -102,6 +105,9 @@ pub fn answer(args: &[OsString], mut input: impl BufRead) -> Result<String, Stop
     let [name] = args else {
         return Err(Stop::exit(2, &format!("{NAME}: {USAGE}")));
     };
+    if name == "-h" || name == "--help" {
+        return Err(Stop::exit(2, &format!("{NAME}: {USAGE}")));
+    }
     let name = Text::from_os(name);
     let mut found: Option<Text> = None;
     let mut count: u64 = 0;
