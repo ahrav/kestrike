@@ -12812,8 +12812,9 @@ fn a_fill_of_five_units_behind_a_warm_load_takes_five_residents_on_each_of_ten_s
         assert!(
             (gone, ahead <= 63 - 5) == (0, true),
             "set {seed}: {gone} of the 100 fills gone, {spent} residents beyond five a fill at the end and {ahead} \
-             at the most on the way, where one kept run of 63 units made ahead is 58. The mark takes the oldest \
-             objects, and a run may stand made ahead at the last fill: {:?}",
+             at the most on the way, where one kept run of 63 units made ahead is 58. That run bounds \
+             the count, also at the last fill, and it costs no new object: each of the 100 fills, the newest of \
+             the pool, is found at the end: {:?}",
             &each[17..]
         );
         costs.push(dearer != 0);
