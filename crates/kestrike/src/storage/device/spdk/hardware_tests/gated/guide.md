@@ -664,9 +664,11 @@ no start that entered a tenure, by the tenure records and the records that an ow
 stand behind a start that left its start record alone. A start behind the recorded tenure asks for no hold
 and waits for its open record. `successor_start` reads the hold as `start` does. Under the six states of a
 fill the cell's `fill` prints the line, behind the open record of the start that armed the state and under
-its own word for that state. A fill that printed the line exits 0 where every act was acknowledged, whether
-its `FILLED` line came ahead of the `INSTANT` line or behind it, and where a call ended with no reply or at
-its limit; it exits 1 for another error of a call. That call need not be the held act's: a suffix state can
+its own word for that state. A fill that printed the line exits 0 where every act was acknowledged and the
+fill wrote each act's row of the ledger and its `FILLED` line, whether that line came ahead of the `INSTANT`
+line or behind it, and where a call ended with no reply or at its limit; it exits 1 for another error of a
+call, and for a failure of its own behind an acknowledgment, the last one among them: a row of the ledger or
+the `FILLED` line that it could not write. That call need not be the held act's: a suffix state can
 hold behind the act's acknowledgment, and the ledger tells which acts were acknowledged. The unit stays at the
 hold until the interruption or a `stop` ends it. A hold that the command does not read inside its limit
 gives no such line: `start` takes the cleanup of every failed wait, which stops its own unit and releases
@@ -678,16 +680,20 @@ of that call: one limit behind a reading of the clock that the fill takes ahead 
 than the end the channel holds the call to. A hold whose confirmed record the fill first reads at or behind
 that end gives no line: the call ends at its limit and the fill exits 1. Such a record gives no line also
 where that call is acknowledged behind the read. An owner whose end of the fill's
-connection reads as closed at the fill's look gives no line either: the call ends with no reply and the fill
-exits 1. A look that fails gives no line either: the fill tells `the fill's look at its owner's end:` with
+connection reads as closed at the fill's look gives no line either, also where a reply of that owner still
+waits unread: the fill takes no hold and exits 1, behind the channel's error of the call that is outstanding
+or of its next call, or as a fill with no hold inside its limit where every act was acknowledged. A look
+that fails gives no line either: the fill tells `the fill's look at its owner's end:` with
 the failed copy of the connection's descriptor or the failed poll on its error stream and exits 1. Behind a
 pattern it sent whole the
 fill waits one limit more for the record. A fill behind a start that armed no such hold, or under another
 word, is the plain fill, and so is one under a mistyped word. The plain fill watches for no hold: beside an
 owner that the start armed, the owner can still hold the write, and the fill's call then ends at its limit
 with no line. Where the records leave open what the last start armed, a writes record that does
-not read or whose arming line names another state than its header among them, `fill` exits 2 ahead of its
-connection. The plain fill looks once more as it connects, since a start can publish its open between the two
+not read or whose arming line names another state than its header among them, a `fill` whose word names a
+state of a fill under the event arm exits 2 ahead of its connection; under another word, or under none, the
+fill reads none of those records and is the plain fill. The plain fill looks once more as it connects,
+since a start can publish its open between the two
 looks: where that look finds the arming, or such records, or a last start whose open record is missing or
 another than the one the fill admitted, the fill has sent no act and exits 1. The crash
 exercise's `fill` prints `HELD`
@@ -839,17 +845,18 @@ SHA-256 of 64 lowercase hexadecimal digits, and for a kept hold none. A line tha
 one twice or out of order, or states one at another offset or length is no trip record, and neither is a
 line of form 1.
 
-Two states stand in the cycle's first `start`, whose owner issues their write ahead of its open:
-`activation-write` and `root-slot-write` (with `root-slot-landed`, which this kind refuses). Over the
-simulated disk the cycle's second `start` opens cold behind each of the two, and the cell's rules pass that
+Two states stand in the start of the cycle's first tenure, whose owner issues their write ahead of its open:
+`activation-write` and `root-slot-write` (with `root-slot-landed`, which this kind refuses). That start is the
+one that finds no writes record and no start that entered a tenure, whatever its ordinal. Over the
+simulated disk the cycle's next `start` opens cold behind each of the two, and the cell's rules pass that
 open. Behind `activation-write` the state directory holds no retained refusal. The cache's fresh sequence
 writes that entry, `authority-refused-*`, when it refuses with a request to replace the volume (the rule
 RetainedRefusal at the head of `crates/kestrike/src/failover/fresh.rs`). A tenure that is interrupted at its
 activation write has refused nothing, so the next start takes the cache's restart sequence and opens cold.
 The definition of the exercise `power-interruption` at its version 2 states a cycle of `activation-write` as
-one whose second `start` is refused with `local` and `Retained`. That refusal does not occur at this tree:
-such a cycle runs through its `check` as every other cycle does, with the held unit's reading judged as in
-every other cycle.
+one whose second `start` is refused with `local` and `Retained`. That refusal does not occur at this tree.
+Such a cycle gets its `INSTANT` line and no verdict: no fill ran in it, so no pattern record stands, and its
+`check` exits 2 with no `RESULT`.
 
 ### What the device must hold ahead of a cycle
 

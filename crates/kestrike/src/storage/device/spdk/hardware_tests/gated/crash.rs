@@ -1051,9 +1051,11 @@ fn plain(state: Option<State>, exercise: &Exercise, admitted: &Opening) -> Resul
 /// the plain one, and that connection asks once more as the plain fill makes it ([`plain`]).
 /// `held_fill` reads the words of `var` once, so both looks judge the same state.
 ///
-/// A fill that printed its `INSTANT` line exits 0 where every act was acknowledged, whichever of `FILLED` and
-/// `INSTANT` came first, and where a call ended with no reply or at its limit; it exits 1 for another error of a
-/// call. That call need not be the held act's: a suffix state can hold behind the act's acknowledgment. While a
+/// A fill that printed its `INSTANT` line exits 0 where every act was acknowledged and the fill wrote each act's
+/// row of the ledger and its `FILLED` line, whichever of `FILLED` and `INSTANT` came first, and where a call ended
+/// with no reply or at its limit; it exits 1 for another error of a call, and for a row of the ledger or a
+/// `FILLED` line that it could not write. That call need not be the held act's: a suffix state can hold behind
+/// the act's acknowledgment. While a
 /// call is outstanding it takes a hold only where it reads the confirmed record inside the end of that call, and
 /// behind a pattern it sent whole only inside one limit more. A record that it first reads at or behind that end
 /// gives no `INSTANT`: the call ends at its limit and the fill exits 1, as it does behind a whole pattern, whose
