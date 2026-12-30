@@ -7418,13 +7418,10 @@ fn a_replacement_that_differs_in_one_field_alone_is_refused_by_stop_s_release() 
     }
 }
 
-pub(crate) struct Opens(std::fs::File);
+struct Opens(std::fs::File);
 
 impl Opens {
-    /// `mask` must include `IN_OPEN`. The kernel coalesces consecutive identical unread events, so two opens
-    /// count as two where `mask` holds an event that falls between them: `IN_CLOSE_WRITE` between two opens for
-    /// writing, `IN_CLOSE` between two opens of either kind.
-    pub(crate) fn watching(file: &Path, mask: u32) -> Self {
+    fn watching(file: &Path) -> Self {
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         use std::os::unix::ffi::OsStrExt;
         let refused = || -> ! {
@@ -7442,6 +7439,9 @@ impl Opens {
         // SAFETY: `inotify_init1` returned `created` as a fresh descriptor, and `OwnedFd` takes sole ownership.
         let queue = unsafe { OwnedFd::from_raw_fd(created) };
         let name = std::ffi::CString::new(file.as_os_str().as_bytes()).unwrap();
+        // The kernel coalesces consecutive identical unread events. An intervening IN_CLOSE_WRITE keeps two IN_OPEN
+        // events distinct.
+        let mask = libc::IN_OPEN | libc::IN_CLOSE_WRITE;
         // SAFETY: `name` is a NUL-terminated string that outlives the call.
         if unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), mask) } < 0 {
             refused();
@@ -7451,7 +7451,7 @@ impl Opens {
 
     /// An inotify event for a watched file has a zero-length name field, so the 16-byte header is the entire
     /// record. The mask occupies bytes 4..8.
-    pub(crate) fn taken(&self) -> usize {
+    fn taken(&self) -> usize {
         use std::io::Read;
         let mut events = [0u8; 4096];
         let read = match (&self.0).read(&mut events) {
@@ -7483,7 +7483,7 @@ fn the_settle_reads_and_releases_under_one_owner_lock_and_a_second_holder_refuse
 
     let bound = Bound::on("nvme");
     let entry = bound.state.join(super::exercise::OWNER_LOCK);
-    let opens = Opens::watching(&entry, libc::IN_OPEN | libc::IN_CLOSE_WRITE);
+    let opens = Opens::watching(&entry);
     let barred = || {
         std::fs::remove_file(&entry).unwrap();
         std::fs::create_dir(&entry).unwrap();
@@ -7685,8 +7685,7 @@ fn a_state_path_that_held_dir_refuses_under_the_owner_lock_ends_the_owner_and_st
         "stop by the directory's own path releases"
     );
     assert_eq!(bound.record(), None, "the release removed the record");
-    let lock = dir.join(super::exercise::OWNER_LOCK);
-    let opens = Opens::watching(&lock, libc::IN_OPEN | libc::IN_CLOSE_WRITE);
+    let opens = Opens::watching(&dir.join(super::exercise::OWNER_LOCK));
     assert_eq!(
         owner(&base(&pinned(&opened))),
         (0, true),

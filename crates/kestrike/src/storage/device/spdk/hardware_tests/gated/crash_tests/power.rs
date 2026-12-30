@@ -8,7 +8,6 @@ use std::os::unix::net::UnixStream;
 
 use super::super::super::cell::binding::{Binder, Host};
 use super::super::super::cell::commands::{Owner, exit_told, opened_by, submitted};
-use super::super::super::cell::commands_tests::Opens;
 use super::super::super::cell::exercise::{composing, open_record};
 use super::super::super::cell::owner::OpenRecord;
 use super::super::super::cell::rules::{Composition, OPENED_COLD};
@@ -1340,6 +1339,55 @@ fn a_fill_exits_2_ahead_of_its_connection_where_the_records_leave_open_what_the_
     assert_eq!(powers(), Ok(true), "the records as they stood");
 }
 
+/// This watcher masks `IN_OPEN | IN_CLOSE`: `IN_CLOSE_NOWRITE` events separate successive `IN_OPEN` events for
+/// read-only opens, preventing the kernel from coalescing them.
+struct Opens(std::fs::File);
+
+impl Opens {
+    fn watching(file: &Path) -> Self {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::ffi::OsStrExt;
+        let refused = || -> ! {
+            let error = std::io::Error::last_os_error();
+            let named = file.display();
+            panic!(
+                "premise: the kernel grants an inotify watch of {named}; it refused one: {error}"
+            )
+        };
+        // SAFETY: `inotify_init1` takes its flags by value.
+        let created = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        if created < 0 {
+            refused();
+        }
+        // SAFETY: `inotify_init1` returned `created` as a fresh descriptor, and `OwnedFd` takes sole ownership.
+        let queue = unsafe { OwnedFd::from_raw_fd(created) };
+        let name = std::ffi::CString::new(file.as_os_str().as_bytes()).unwrap();
+        let mask = libc::IN_OPEN | libc::IN_CLOSE;
+        // SAFETY: `name` is a NUL-terminated string that outlives the call.
+        if unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), mask) } < 0 {
+            refused();
+        }
+        Self(queue.into())
+    }
+
+    /// An inotify event for a watched file has a zero-length name field, so the 16-byte header is the entire
+    /// record. The mask occupies bytes 4..8.
+    fn taken(&self) -> usize {
+        let mut events = [0u8; 4096];
+        let read = match (&self.0).read(&mut events) {
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => 0,
+            Err(error) => panic!("the watch's queue: {:?}", error.kind()),
+        };
+        let opened = |event: &&[u8; 16]| {
+            let mask = u32::from_ne_bytes([event[4], event[5], event[6], event[7]]);
+            mask & libc::IN_OPEN != 0
+        };
+        let (whole, _) = events[..read].as_chunks::<16>();
+        whole.iter().filter(opened).count()
+    }
+}
+
 /// `powered` uses one open of `WRITES` so the header and arming line come from the same file.
 #[test]
 fn a_look_at_what_the_last_start_armed_opens_the_writes_record_once() {
@@ -1351,7 +1399,7 @@ fn a_look_at_what_the_last_start_armed_opens_the_writes_record_once() {
         kill.store(true, Ordering::Release);
     });
     let (dir, base) = (cycle.dir(), cycle.base());
-    let opens = Opens::watching(&dir.join(WRITES), libc::IN_OPEN | libc::IN_CLOSE);
+    let opens = Opens::watching(&dir.join(WRITES));
     let header = hold::standing(dir).unwrap();
     assert!(header.is_some(), "premise: the writes record stands");
     let one = opens.taken();
