@@ -1135,7 +1135,7 @@ fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_state
         COMMAND_RUNS.len(),
         COMPLETED_RUNS.len(),
     );
-    assert_eq!(runs, (33, 7, 14, 2, 1));
+    assert_eq!(runs, (33, 7, 14, 2, 2));
     let tomb_lost = named(&generated, "suffix-run-tombLost-reached");
     assert_eq!(tomb_lost.trace, Some(Integer::from(9u64)));
 }

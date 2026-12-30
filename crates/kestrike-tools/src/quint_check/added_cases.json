@@ -490,7 +490,8 @@
 {"family": "suffix", "name": "suffix-completed-reach-witnessRunTurned", "after": "suffix-completed-safety"},
 {"family": "suffix", "name": "suffix-run-completedRunLosesItsFirstBlock", "after": "suffix-completed-reach-witnessRunTurned"},
 {"family": "suffix", "name": "suffix-run-completedRunLosesItsFirstBlock-reached", "after": "suffix-run-completedRunLosesItsFirstBlock"},
-{"family": "suffix", "name": "suffix-mutant-terminal-counts-an-uncarried-block", "after": "suffix-run-completedRunLosesItsFirstBlock-reached"},
+{"family": "suffix", "name": "suffix-run-failedRunLandsInPart", "after": "suffix-run-completedRunLosesItsFirstBlock-reached"},
+{"family": "suffix", "name": "suffix-run-failedRunLandsInPart-reached", "after": "suffix-run-failedRunLandsInPart"},
 {"family": "suffix", "name": "suffix-run-appenderWrap", "after": "suffix-run-damagedTail-reached"},
 {"family": "suffix", "name": "suffix-run-appenderWrap-reached", "after": "suffix-run-appenderWrap"},
 {"family": "saturation", "name": "saturation-reach-witnessWriteBesideStep", "after": "saturation-reach-witnessSettledByWrite"},
@@ -538,8 +539,10 @@
 {"family": "creation", "name": "creation-first-mutant-first-volume-provisioning", "after": "creation-first-mutant-shard-creation-ahead-of-its-volume"},
 {"family": "suffix", "name": "suffix-mutant-stray-keeps-the-ring", "after": "suffix-run-healedBlockIsRead-reached"},
 {"family": "suffix", "name": "suffix-run-lostBlockInsideItsCommand", "after": "suffix-mutant-load-reads-a-damaged-block"},
-{"family": "suffix", "name": "suffix-replay", "after": "suffix-mutant-terminal-counts-an-uncarried-block"},
 {"family": "suffix", "name": "suffix-completed-safety", "after": "suffix-run-twoLateBlocksLand-reached"},
-{"family": "suffix", "name": "suffix-reach-witnessTwoLate", "after": "suffix-reach-witnessColdOpen"}
+{"family": "suffix", "name": "suffix-reach-witnessTwoLate", "after": "suffix-reach-witnessColdOpen"},
+{"family": "suffix", "name": "suffix-replay", "after": "suffix-mutant-failed-run-keeps-the-ring"},
+{"family": "suffix", "name": "suffix-mutant-terminal-counts-an-uncarried-block", "after": "suffix-run-failedRunLandsInPart-reached"},
+{"family": "suffix", "name": "suffix-mutant-failed-run-keeps-the-ring", "after": "suffix-mutant-terminal-counts-an-uncarried-block"}
 ]
 }

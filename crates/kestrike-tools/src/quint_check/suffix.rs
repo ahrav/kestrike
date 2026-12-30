@@ -652,7 +652,22 @@ const COMPLETED_RUNS: &[(&str, Recipe, &str)] = &[
              "and excludedIds == Set(1, 2) and droppedIds == Set() and before.size() == 2 ",
              "and chain[0].certified == 4 and blockAt(4).damaged and blockAt(5).lsn == 5 ",
              "and blockAt(5).command == 4 and not(blockAt(5).damaged)")),
+    ("failedRunLandsInPart",
+     &[SECOND_LAP, FAILED_RUN, &["nondet b = stray.filter(s => s.lsn == 5).oneOf() landStray(b)", "lose", "recover"]],
+     concat!(r#"ev == "recover" and not(damage) and phase == "serving" and recovered.size() == 0 "#,
+             "and excludedIds == Set(1, 2) and chain[0].certified == 4 and blockAt(4).lsn == 0 ",
+             "and blockAt(5).lsn == 5 and blockAt(5).command == 4")),
 ];
+/// The terminal of the command of blocks 4 and 5 is no posted completion. The attempt of block 5 then lands, block 4
+/// does not, and the host is lost: the load takes the hole at 4 for the tail.
+const FAILED_RUN: &[&str] = &[FILL_X, "seal", FILL_Y, "seal", "abandonRun(2)"];
+/// The same command is sent again and completes, the tenure publishes at cut 6 and certifies, and blocks 6 to 8
+/// follow: block 8 takes the unit of block 4, whose first attempt can still land.
+#[rustfmt::skip]
+const SECOND_USE_BEHIND_A_FAILED_RUN: &[&str] = &["completeRun(2)", "publish", "certify", "extend", "extend", "extend",
+                                                  EVICT_X, "seal", COMPLETE, EVICT_Y, "seal", COMPLETE, FILL_X, "seal",
+                                                  COMPLETE,
+                                                  "nondet b = stray.filter(s => s.lsn == 4).oneOf() landStray(b)"];
 /// The terminal of a command that carried block 4 alone counts block 5 as well, which no command wrote: the
 /// certified end passes it, and the next load finds a hole below that end where no fault was.
 #[rustfmt::skip]
@@ -660,6 +675,10 @@ const COMPLETED_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
     ("terminal-counts-an-uncarried-block", "DamageFromFault",
      &[SECOND_LAP, &[FILL_X, "seal", "completeRun(2)", "certify", "lose", "recover"]],
      &[("carried.size() == n, (durable + 1)", "carried.size() >= 1, (durable + 1)")]),
+    ("failed-run-keeps-the-ring", "HistoryNotReused",
+     &[SECOND_LAP, FAILED_RUN, SECOND_USE_BEHIND_A_FAILED_RUN],
+     &[("ring' = \"ended\", origin' = origin, seenFloor' = seenFloor,",
+        "ring' = ring, origin' = origin, seenFloor' = seenFloor,")]),
 ];
 /// The free turns behind the second lap. Six of them take a split fill, its seal, the terminal of its two blocks, a
 /// fault, the loss of the host and the load.

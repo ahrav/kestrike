@@ -5500,17 +5500,25 @@ above the certified end: below it a hole is damage and the load is refused
 behind a root of eighteen steps on the tenure's second lap: a turning tenure
 has published at cut 2 with a capacity of 6, certified through 4 and reserved
 through 6, so a command of blocks 4 and 5 takes the units of blocks 0 and 1:
-432,126 distinct states. Six of the seven turns take a split fill, its seal,
+505,106 distinct states. Six of the seven turns take a split fill, its seal,
 the terminal of its two blocks, a fault, the loss of the host and the load.
 Its witness `witnessRunTurned` reaches a `completeRun` of a turning tenure on
 units that the tenure wrote. The search of `ring-safety` reaches such a
 terminal in a successor's tenure alone: behind its root the turning tenure's
 next two blocks are 3 and 4, which one command does not carry.
 
+The one terminal of a command of several blocks can be another end than a
+posted completion. `abandonRun(n)` takes the first `n` pending blocks from the
+durable end as `completeRun` does: an attempt of each joins `stray` and may
+still land, so the device can have taken any part of the command, each block
+stays pending for the retry of the whole command (`failed`, RESEND-WHOLE of
+`storage/recovery/suffix.rs`), and `ring` reads `ended`. The step stands in
+`ringStep` alone.
+
 `AttemptsApart` joins `safety`. `ring-safety` searches `safety` under
 `ringStep` for seven free turns behind a root of fourteen steps, at which a
 turning tenure has published at cut 1, completed blocks 0 to 2 and reserved
-through its capacity of 5: 168,433 distinct states. Its two witnesses, each
+through its capacity of 5: 168,500 distinct states. Its two witnesses, each
 behind that root, reach a `complete` of a turning tenure on a unit that the
 tenure wrote (`witnessTurned`) and a `settle` that raises the capacity past
 the tenure's first `J` blocks (`witnessSettledRaise`). No case searches the
@@ -5520,7 +5528,11 @@ answered publication of an ended ring raised the capacity again. The free
 search reached that rise inside its seven steps and no violation: the first one lies 21 steps from the initial state,
 behind another root. `run-endedRingRaisesNothing` and
 `mutant-ended-ring-raises-at-a-publication` hold the rule. The model has no
-checkpoint slots, so it states nothing of a slot's second stage.
+checkpoint slots, so it states nothing of a slot's second stage. One run of
+each search one turn deeper, outside the lane and over this text of the
+model, ended with no violation at eight workers: `ring-safety` at eight turns
+in 593,709 distinct states, depth 23, in 120 seconds, and `completed-safety`
+at eight turns in 1,974,853 distinct states, depth 27, in 304 seconds.
 
 Each run is a recipe checked with `safety` and its outcome, beside its reach
 case, and each mutant breaks its property first at the last step of its
@@ -5559,15 +5571,12 @@ behind the publish, and the next takeover does not load the entry.
 | `run-completedRunLosesItsFirstBlock` | A turning tenure on its second lap seals blocks 4 and 5, a fill each, and one terminal ends their command: both are durable under the name 4, on the units of blocks 0 and 1, and the certified end is 4. A fault damages block 4. The load takes the hole at 4 for the tail, reports no damage, leaves the durable fill of block 5 out and serves, and the certified end of the lost suffix stays 4. |
 | `run-healedBlockIsRead` | On the second lap the write of block 4 ends with a made-up completion, its retry's attempt lands unseen, a fault damages that copy, and the stray first attempt then lands a whole copy on the same unit. The load reads block 4, installs its fill, reports no damage and raises the certified end from 4 to 5. `ClosedEndExact` holds: the block below that end stands whole. |
 | `mutant-load-reads-a-damaged-block` | Breaks `ClosedEndExact`: the same history with no late landing, under a load that takes a damaged block for a valid one. It goes past block 4, which stands damaged, raises the certified end over it and is not refused. |
+| `run-failedRunLandsInPart` | On the second lap the terminal of the command of blocks 4 and 5 is no posted completion. The attempt of block 5 lands, that of block 4 does not, and the host is lost. The load takes the hole at 4 for the tail, reports no damage and serves, with the block of the lap before on the unit of block 4. |
+| `mutant-failed-run-keeps-the-ring` | Breaks `HistoryNotReused`: the failed command of blocks 4 and 5 leaves the ring turning. Its retry completes, a publication at cut 6 gives room to 10, block 8 takes the unit of block 4, and the first attempt of block 4 lands over it. |
 | `mutant-terminal-counts-an-uncarried-block` | Breaks `DamageFromFault`: a terminal that counts two blocks where its command carried block 4 alone moves the durable end over block 5, which no command wrote. The certified end follows it, and the load after the host's loss finds a hole below that end where no fault damaged a block. A writer whose terminal counts the run's limit and not the blocks that it sent does this. |
 
 What the ring's cases do not say:
 
-- A command of several blocks that ends in another way than a posted success
-  strays its first block alone: `abandon` takes the lowest pending block, and
-  the other blocks of that command stay pending with no stray attempt of
-  their own. [The displaced writer model](#displaced-writer-model) ends each
-  block of a command by one end.
 - `RUN` is 2, so a command of three blocks or more, up to the 16 or 256 that
   a writer sends, is no state.
 - No search behind a root of the ring runs eight free turns.
