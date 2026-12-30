@@ -26,13 +26,15 @@ use sha2::{Digest as _, Sha256};
 use super::adapter::Adapter;
 use super::client::{Admission, Bound, Client, Counters, Decided, Decision};
 use super::double_tests::{Call, Double, Step};
-use super::driver::drive;
+use super::driver::{Stop, drive};
 use super::page::{Children, WAIT_US};
 use super::page_tests::{
     CLOSE, CLOSE_PAGE, OPEN, Shown, answers, command, gone, killed, living, runs,
 };
 use super::plan::Plan;
-use super::program::{Behind, Order, Unstarted, behind, closed, entered, order, ran, started};
+use super::program::{
+    Behind, Order, Unstarted, behind, closed, entered, order, ran, run, sentence, started,
+};
 use super::samples::{Pair, Patches, Phase};
 use super::settings::Settings;
 use super::settings_tests::{LINES, text};
@@ -1199,13 +1201,104 @@ fn no_child_outlives_a_run_with_no_session_or_a_run_stopped_at_a_read_back() {
     }
 }
 
-/// `--version` and `-V` are answered ahead of the program's two words: alone and behind the
-/// words of a run whose settings file does not stand, the program's answer is the text that
-/// `version::answer` prints for its name, its build's revision and its three formats. The
-/// answer takes no order and no start, so no child and no client starts behind such a word.
-/// A `main` that read the word as a usage fault has no such answer.
+/// AN OPEN IS ANSWERED OR STOPS, the stop's sentence: the reason of an open with no answer
+/// stands in the place of the driver's sentence on an answer of no line, and of no other.
+/// Behind that answer the driver flushes the samples file, and where the flush fails the
+/// run's stop is the write's: its sentence names the file's fault, with the system's word,
+/// and not the page's reason. With no open that went unanswered, the driver's stop on its
+/// client's interface keeps its own sentence as well. A program that gave the open's reason
+/// for every stop behind an open with no answer names the page for a fault of the file.
 #[test]
-fn a_version_word_is_answered_ahead_of_the_two_words_with_nothing_started() {
+fn the_reason_of_an_open_with_no_answer_stands_for_the_driver_s_stop_on_it_alone() {
+    let reason = Some("page_command passed its wait");
+    let broke = Stop::Client("an answer of no line");
+    let unwritten = Stop::Write(io::Error::other("refused"));
+    let said = [
+        sentence(&broke, reason),
+        sentence(&unwritten, reason),
+        sentence(&broke, None),
+    ];
+    let expected = [
+        "the run stopped ahead of saturation: page_command passed its wait",
+        "the samples file is not written whole: refused",
+        "the client broke its interface: an answer of no line",
+    ];
+    assert_eq!(said, expected);
+}
+
+/// The program's own dispatch of a run: [`run`] is the body of `main` behind its words. With
+/// the words of a run, a settings file that names `page_command` and the cases' double as
+/// the client that the start returns, it calls the core's bound once and the start once,
+/// runs the order over the double with the two children, stops the client and ends at the
+/// run's status, 0. The samples file holds the open's three lines directly ahead of the
+/// span's opening line and the close's line directly behind its closing line, each command
+/// ran once, the open's first, and the lines the run printed end with the file's digest. A
+/// body that handed the run no children, that started its client ahead of them or that left
+/// the client unstopped fails.
+#[test]
+fn the_program_s_body_takes_a_run_with_page_command_from_its_words_to_its_client_s_stop() {
+    let dir = scratch("dispatch");
+    let command = command(&dir.0, &answers(&OPEN), &answers(&CLOSE));
+    let path = |name: &str| dir.0.join(name).display().to_string();
+    let (plan, tape) = (path("plan"), path("tape"));
+    let (settings, samples) = (path("settings"), path("samples"));
+    fs::write(&plan, PLAN).expect("the plan's file");
+    fs::write(&tape, TAPE).expect("the tape's file");
+    let lines = LINES.map(|(name, value)| match name {
+        "plan" => (name, &plan[..]),
+        "tape" => (name, &tape[..]),
+        "samples" => (name, &samples[..]),
+        _ => (name, value),
+    });
+    let named = format!("{}page_command {}\n", text(&lines), command.display());
+    fs::write(&settings, named).expect("the settings file");
+    let words = ["measure", &settings].map(OsString::from);
+    let double = serving(&[Some(true)]);
+    let (mut bounds, mut starts) = (0, 0);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let ended = run(
+        &words,
+        |_, _, _| panic!("the words hold no version word"),
+        || {
+            bounds += 1;
+            Ok(true)
+        },
+        |_| {
+            starts += 1;
+            // The children stand ahead of the client's start, and neither command has run.
+            assert!(living(&dir.0).len() == 2 && runs(&command).is_empty());
+            Ok(double.clone())
+        },
+        &mut out,
+        &mut err,
+    );
+    assert_eq!((ended, bounds, starts), (Behind::Ends(0), 1, 1));
+    assert!(double.0.borrow().stopped && err.is_empty(), "{err:?}");
+    let file = fs::read_to_string(&samples).expect("the run created its samples file");
+    let lines: Vec<&str> = file.lines().collect();
+    assert_eq!(lines[60..63], OPEN);
+    assert_eq!(lines[lines.len() - 2], CLOSE[0]);
+    let words = "open end-to-end-double\nclose end-to-end-double\n";
+    assert_eq!(runs(&command), words);
+    let digest: String = (Sha256::digest(&file).iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let printed = String::from_utf8(out).expect("the lines are text");
+    assert!(printed.ends_with(&format!("\nsamples_sha256 {digest}\n")));
+    assert!(living(&dir.0).is_empty());
+}
+
+/// The program's own dispatch of a version word: `--version` and `-V`, alone and behind the
+/// words of a run whose settings file does not stand, are answered through the answer the
+/// body was given, once, with the program's name, its build's revision and its three
+/// formats, which is the text `version::answer` prints for them, and the body ends at that
+/// answer's status. The core's bound and the start are called zero times, and nothing is
+/// written. The same words of a run without the version word take no answer: the bound runs
+/// once and the run ends at status 2 on the settings file that does not stand, with no
+/// start. A body that read its settings ahead of the version word, or read the word as a
+/// usage fault, ends such words at status 2.
+#[test]
+fn a_version_word_is_answered_ahead_of_the_entry_and_of_every_start() {
     let revision = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
     let formats = [
         Format::Family(Family::Mappings, Access::Reads),
@@ -1213,12 +1306,49 @@ fn a_version_word_is_answered_ahead_of_the_two_words_with_nothing_started() {
         Format::Own("samples", Versions::one(2), Access::Writes),
     ];
     let printed = version::text("kestrike-end-to-end", revision, &formats);
-    let run = ["measure", "/absent/settings"].map(OsString::from);
+    let unstarted = |_| -> Result<Double, StartError> { panic!("no client is started") };
+    let measure = ["measure", "/absent/settings"].map(OsString::from);
     for word in ["--version", "-V"].map(OsString::from) {
-        let among = [&run[..], std::slice::from_ref(&word)].concat();
+        let among = [&measure[..], std::slice::from_ref(&word)].concat();
         for words in [vec![word.clone()], among] {
-            assert_eq!(super::program::versioned(&words), Some(printed.clone()));
+            let (mut answered, mut bounds) = (Vec::new(), 0);
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let ended = run(
+                &words,
+                |name, revision, formats| {
+                    answered.push(version::text(name, revision, formats));
+                    7
+                },
+                || {
+                    bounds += 1;
+                    Ok(true)
+                },
+                unstarted,
+                &mut out,
+                &mut err,
+            );
+            assert_eq!((ended, bounds), (Behind::Ends(7), 0), "{words:?}");
+            assert_eq!(answered, [&printed[..]], "{words:?}");
+            assert!(out.is_empty() && err.is_empty(), "{words:?}");
         }
     }
-    assert_eq!(super::program::versioned(&run), None);
+    let mut bounds = 0;
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let ended = run(
+        &measure,
+        |_, _, _| panic!("the words hold no version word"),
+        || {
+            bounds += 1;
+            Ok(true)
+        },
+        unstarted,
+        &mut out,
+        &mut err,
+    );
+    assert_eq!((ended, bounds), (Behind::Ends(2), 1));
+    let said = String::from_utf8(err).expect("the sentence is text");
+    assert!(
+        said.starts_with("kestrike-end-to-end: /absent/settings: "),
+        "{said}"
+    );
 }

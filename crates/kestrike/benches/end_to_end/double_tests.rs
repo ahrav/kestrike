@@ -1,15 +1,19 @@
 //! The cases' double of the hosted handle: a table of requests behind the adapter's seam, with a
 //! clock that a case steps by hand or that steps at each reading, a store that answers a get
 //! with what a put published, and a script that ends a key's next submit otherwise. It logs
-//! each call of the seam, so a case reads the calls' order and their count.
+//! each call of the seam, so a case reads the calls' order and their count. As a client that
+//! started, it is its own handle, and its stop closes its admission and reports a release
+//! that ran whole.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
-use kestrike::native::hosted::{Outcome, Refusal, Ticket};
+use kestrike::native::ReleaseReport;
+use kestrike::native::hosted::{Outcome, Refusal, StopReport, Ticket};
 
 use super::adapter::{Done, Hosted, Loan, Snapshot, Taken};
+use super::program::Running;
 
 /// How a completion reads: its outcome, the owner's status, the deciding endpoint and the
 /// instant of the engine's admission.
@@ -194,6 +198,22 @@ impl Loan for Lent {
 impl Drop for Lent {
     fn drop(&mut self) {
         self.0.0.borrow_mut().loans -= 1;
+    }
+}
+
+impl Running for Double {
+    type Handle = Double;
+
+    fn handle(&self) -> Double {
+        self.clone()
+    }
+
+    fn stop(self) -> StopReport {
+        self.0.borrow_mut().stopped = true;
+        StopReport {
+            outcome: Outcome::Stopped,
+            release: Some(Ok(ReleaseReport::default())),
+        }
     }
 }
 

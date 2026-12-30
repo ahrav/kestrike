@@ -118,7 +118,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use kestrike::failover::rollout::{Family, Versions};
-use kestrike::native::hosted::{Config, StartError, StopReport, start};
+use kestrike::native::hosted::{Config, Handle, Runtime, StartError, StopReport, start};
 use kestrike::version::{self, Access, Format};
 use sha2::{Digest as _, Sha256};
 
@@ -261,11 +261,19 @@ fn counted(counts: &Statuses) -> String {
     format!("{{{}}}", members.join(","))
 }
 
-/// The text the program answers to `--version` or `-V` among `args`, ahead of its two words,
-/// as the library's `version::answer` prints it for the program's name, its build's revision
-/// and its formats; `None` where neither word stands. The call reads no file.
-pub(super) fn versioned(args: &[OsString]) -> Option<String> {
-    version::asked(args).then(|| version::text(NAME, REVISION, &FORMATS))
+/// The sentence of `stop`, a stop of the driver, where `unopened` is why the open of the
+/// saturation's span got no answer, and `None` where it was answered or not asked. AN OPEN
+/// IS ANSWERED OR STOPS: the open's reason stands in the place of the driver's sentence on
+/// an answer of no line, and of no other. Behind that answer the driver flushes the samples
+/// file, and a flush that fails is the run's stop in that one's place: it keeps its own
+/// sentence, which names the file's fault.
+pub(super) fn sentence(stop: &Stop, unopened: Option<&'static str>) -> String {
+    match (stop, unopened) {
+        // The driver stops on its client's interface at an open with no answer, ahead of
+        // every other call of the client.
+        (Stop::Client(_), Some(reason)) => format!("the run stopped ahead of saturation: {reason}"),
+        _ => stop.to_string(),
+    }
 }
 
 /// The program's entry ahead of the client's start, as NO KEY IN A CORE FILE holds it: calls
@@ -404,15 +412,8 @@ pub(super) fn ran<H: Hosted>(
             },
         ) if order.load => (0, Some(stop.to_string())),
         // An open of the saturation's span that got no answer stopped the run ahead of the
-        // span, under `load` as well: its reason stands in the place of the driver's sentence
-        // on an answer of no line.
-        Err(stop) => match adapter.unopened() {
-            Some(reason) => (
-                1,
-                Some(format!("the run stopped ahead of saturation: {reason}")),
-            ),
-            None => (1, Some(stop.to_string())),
-        },
+        // span, under `load` as well.
+        Err(stop) => (1, Some(sentence(&stop, adapter.unopened()))),
     };
     match out.write_all(lines.as_bytes()).and_then(|()| out.flush()) {
         Ok(()) => (status, said),
@@ -433,7 +434,8 @@ pub(super) fn closed((status, said): Ended, err: &mut dyn Write) -> u8 {
     }
 }
 
-/// What the program does behind the end of its client's start or of its client's stop.
+/// What the program does behind its words: behind the answer of a version word, behind an
+/// entry or a start that ended the run, or behind the end of its client's stop.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Behind {
     /// The process ends at this status.
@@ -488,36 +490,85 @@ fn stay(why: &str, err: &mut dyn Write) -> ! {
     }
 }
 
-/// The program: sets its core limit, reads its words, starts the hosted client, runs the order
-/// over its handle and stops the client, inside the one guard the module's text states.
+/// A client that started, as the program holds it from its start to its stop.
+pub(super) trait Running {
+    type Handle: Hosted;
+
+    /// The handle the run goes over.
+    fn handle(&self) -> Self::Handle;
+
+    /// Stops the client and gives the stop's report.
+    fn stop(self) -> StopReport;
+}
+
+impl Running for Runtime {
+    type Handle = Handle;
+
+    fn handle(&self) -> Handle {
+        Runtime::handle(self)
+    }
+
+    fn stop(self) -> StopReport {
+        Runtime::stop(self)
+    }
+}
+
+/// The program behind its words `args`, from its first read of them to its client's stop.
+/// `--version` or `-V` among the words is answered through `answer` with the program's name,
+/// its build's revision and its formats, ahead of everything else: `bound` and `start` are
+/// not called, and no file is read. Every other list of words is a run: the entry as
+/// [`entered`] reads it under `bound`, the starts as [`started`] orders them around `start`,
+/// the run of the order over the client's handle with the children of `page_command`, which
+/// writes its lines on `out`, and the client's stop. Each sentence goes to `err`.
+///
+/// Returns what the program does next, and stays nowhere itself: the process's end at the
+/// answer's status or at the run's, and the stay behind a start that was contained or a stop
+/// whose report holds no release, as [`behind`] decides it.
+pub(super) fn run<R: Running>(
+    args: &[OsString],
+    answer: impl FnOnce(&str, Option<&str>, &[Format]) -> u8,
+    bound: impl FnOnce() -> io::Result<bool>,
+    start: impl FnOnce(Config) -> Result<R, StartError>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Behind {
+    if version::asked(args) {
+        return Behind::Ends(answer(NAME, REVISION, &FORMATS));
+    }
+    let client = Pair::new(spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES);
+    let order = match entered(bound, args, client, err) {
+        Ok(order) => order,
+        Err(ended) => return Behind::Ends(closed(ended, err)),
+    };
+    let (running, children) = match started(&order, start) {
+        Ok(started) => started,
+        Err(Unstarted::Children(ended)) => return Behind::Ends(closed(ended, err)),
+        Err(Unstarted::Client(refused)) => {
+            return match behind(Err(&refused)) {
+                Behind::Stays(why) => Behind::Stays(why),
+                Behind::Ends(status) => {
+                    let reason = format!("the hosted client did not start: {refused:?}");
+                    Behind::Ends(closed((status, Some(reason)), err))
+                }
+            };
+        }
+    };
+    // The run's lines and its sentence are written ahead of the stop: behind a stop that
+    // returns no release the program writes its one sentence more and stays.
+    let ended = ran(running.handle(), &order, children, out);
+    let status = closed(ended, err);
+    behind(Ok((&running.stop(), status)))
+}
+
+/// The program: reads its words and hands them to [`run`] with the library's version answer,
+/// the library's bound of the core file and the hosted client's start, and ends or stays as
+/// that call says, inside the one guard the module's text states.
 pub(crate) fn main() -> ExitCode {
     let program = || {
         let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-        if versioned(&args).is_some() {
-            return version::answer(NAME, REVISION, &FORMATS);
-        }
-        let client = Pair::new(spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES);
-        let mut err = io::stderr();
-        let order = match entered(kestrike::soak::core_bounded, &args, client, &mut err) {
-            Ok(order) => order,
-            Err(ended) => return closed(ended, &mut err),
-        };
-        let (runtime, children) = match started(&order, start) {
-            Ok(started) => started,
-            Err(Unstarted::Children(ended)) => return closed(ended, &mut err),
-            Err(Unstarted::Client(refused)) => match behind(Err(&refused)) {
-                Behind::Stays(why) => stay(why, &mut err),
-                Behind::Ends(status) => {
-                    let reason = format!("the hosted client did not start: {refused:?}");
-                    return closed((status, Some(reason)), &mut err);
-                }
-            },
-        };
-        // The run's lines and its sentence are written ahead of the stop: behind a stop that
-        // returns no release the program writes its one sentence more and stays.
-        let ended = ran(runtime.handle(), &order, children, &mut io::stdout());
-        let status = closed(ended, &mut err);
-        match behind(Ok((&runtime.stop(), status))) {
+        let (mut out, mut err) = (io::stdout(), io::stderr());
+        let bound = kestrike::soak::core_bounded;
+        match run(&args, version::answer, bound, start, &mut out, &mut err) {
             Behind::Ends(status) => status,
             Behind::Stays(why) => stay(why, &mut err),
         }
