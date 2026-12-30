@@ -1,10 +1,11 @@
 //! The end of a store cycle: the reading of a store client's tally that ends the cycle of an owner whose store
 //! ties a value to no cycle.
 //!
-//! A store of one host's files, as a lab owner's state directory holds, keeps no record of which request of a
-//! cycle wrote a value. A write whose outcome is unknown may stand in the store or not, and a read that failed
-//! as unavailable returned nothing the client could check against its watermark, so behind either the owner
-//! can no longer say which values of the store this cycle's own acknowledged writes made. Such an owner ends
+//! A store whose records name no cycle, as the table a lab owner's configuration names, keeps no record of
+//! which request of a cycle wrote a value. A write whose outcome is unknown may stand in the store or not,
+//! and a read that failed as unavailable returned nothing the client could check against its watermark, so
+//! behind either the owner can no longer say which values of the store this cycle's own acknowledged writes
+//! made. Such an owner ends
 //! its cycle there: its run ends, and the next cycle starts with a reset of the store, behind which every
 //! record starts again at its first version.
 //!
