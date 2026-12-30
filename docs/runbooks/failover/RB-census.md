@@ -394,10 +394,11 @@
   Take the unit's lock and read its holds, by the rule of
   [RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) step R1,
   ahead of the rename over `{config}`, behind `{directory_lock}`, and keep the lock through
-  the rename, the restart and each restore of the previous file. Under the lock and ahead of the rename, read
+  the rename and the restart. Under the lock and ahead of the rename, read
   the unit's state and `InvocationID` once more and compare them with the target proof's reply: where they
-  differ, rename nothing, remove the proposed file and stop. Take the lock the same way ahead of each later
-  start of this step and keep it through that start. The lock excludes its holders alone: the service
+  differ, rename nothing, remove the proposed file and stop. Release it, `exec 8<&-`, once the restart's
+  command has returned. Take the lock the same way ahead of each later
+  restore of the previous file and each later start of this step, and keep it through both. The lock excludes its holders alone: the service
   manager's automatic restart takes none. The holder of a lock that is not taken is found by the listing of
   [step R1's Action](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore), which goes into
   the record of the stop. Where the lock is not taken, rename nothing over `{config}`,
@@ -472,9 +473,9 @@
   entries leaves by the census's own rule.
 - **Expected invariant:** the new value is above 0 and at most 4096 (`ZoneConfig::validate`); `cap` in the next
   document reads it.
-- **Timeout:** two ticks after the restart, or the longer time that
-  [the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) gives for a first tick of the zone,
-  as the Timeout of [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) states it.
+- **Timeout:** ten tick periods (`tick_us`, default 10 s) after the restart. The first document comes within two
+  where the first tick does not run over
+  ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)).
 - **Deviation:** the unit reads `active` at the Timeout's end and no document of the new run stands: that is no
   failure of the raise. Restart nothing, stop nothing and take no Rollback. Release `{directory_lock}`, leave
   the deploy dispatch stopped, and go to
