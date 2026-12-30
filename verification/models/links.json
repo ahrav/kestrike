@@ -368,7 +368,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OSubmit",
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn consume<'s, 'a, C, P: Platform, D: Disk>(", "digest": "9aacb06f0381e116a224f0b379ea996ef0d2214f5b495de74a33c4f16054b6d8"},
-        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "f635e30fa08d897f8008e6090c1da180c1715b5d0e22bb1aefd9251188711c87"},
+        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "b304905bf3dcfebcb6ebcdbd5cdc5839f31197d6a78ef6aae5b52f8df7c2c6b3"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "d0187deb24efc0fb32f864f19a6843b8bf0a839be76b771dc8f372d1ec461177"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn submit_segment<'s, 'a, P: Platform, D: Disk>(", "digest": "b4c9751ff3b27b349632307dcb3a7081858d90b501685b1eccfbd6a7a157818b"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn write_segment(", "digest": "bd54c73b266549bad724fa93ef32060e1c13e4aea7a09775d51892d78817e91d"},
@@ -836,7 +836,7 @@
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Submission => \"accepted-submission\","},
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "pub fn begin_fill(", "digest": "42ba350cd9094dc78172eddf7eb27bcf49bb5a11c7a8cc99c03be2dcfafb287e"},
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "fn grant<'v, P: Platform>(", "digest": "293ab54f0a858e4fcf60f6fb4b005a241fde3f7e418e61ffec37dfcba4245b25"},
-        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "f635e30fa08d897f8008e6090c1da180c1715b5d0e22bb1aefd9251188711c87"},
+        {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "b304905bf3dcfebcb6ebcdbd5cdc5839f31197d6a78ef6aae5b52f8df7c2c6b3"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn write_segment(", "digest": "bd54c73b266549bad724fa93ef32060e1c13e4aea7a09775d51892d78817e91d"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn join_at(", "digest": "ab3484968de82674df86bf0a218770557645304752bdc8a6e13177523c0d5a93"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn flush_runs(&mut self) -> (u32, bool)", "digest": "761327c19520aac989b71f4b6ae9faf9e61b34dc9eb2d1622f3e20d256ca4e9d"},
