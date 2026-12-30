@@ -191,12 +191,16 @@ fn absorb_refuses_a_page_past_b_or_a_key_of_another_page() {
 }
 
 /// The coverage places every key by format 2, so it absorbs a page of format 1 only where the table of the formats
-/// takes it. A saturated format-1 page of two pages blocks the keys format 1 placed on it, which the coverage
-/// cannot state: it is refused and nothing is covered. The same page under format 2 is absorbed, and so is the
-/// empty unsaturated page of format 1 and, in a coverage of one page, the saturated one. A coverage that took the
-/// first page would block the keys that format 2 places on it and admit the ones it does not.
+/// takes it. In a coverage of two pages a saturated format-1 page blocks the keys format 1 placed on it, and a
+/// format-1 page that holds an entry blocks a key format 1 placed on it; the coverage can state neither, so each is
+/// refused and nothing is covered. The entry's key is one that format 2 places on the same page, so the table alone
+/// refuses its page: it reads no key of a page. The same two pages under format 2 are absorbed, and so are the empty
+/// unsaturated page of format 1 and, in a coverage of one page, both format-1 pages. A coverage that took the
+/// saturated page would block the keys that format 2 places on it and admit the ones it does not, and a table that
+/// asked a page's saturation alone would take the page with the entry.
 #[test]
 fn absorb_refuses_a_format_1_page_that_the_table_of_the_formats_refuses() {
+    const TWO: NonZeroU16 = NonZeroU16::new(2).unwrap();
     let limits = Limits {
         intervals: 2,
         page_bytes: 1 << 20,
@@ -206,19 +210,39 @@ fn absorb_refuses_a_format_1_page_that_the_table_of_the_formats_refuses() {
         format,
         ..CoveragePage::default()
     };
+    let held = (
+        key_among(&mut SplitMix64::new(0x1386), TWO, 1),
+        interval(3, 4),
+    );
+    let holding = |format| CoveragePage {
+        entries: encode_entries(&[held]),
+        format,
+        ..CoveragePage::default()
+    };
     let blank = CoveragePage {
         format: PageFormat::Prefix,
         ..CoveragePage::default()
     };
-    let mut coverage = Coverage::new(PAGES, limits);
+    assert_eq!(
+        page_of(&held.0, TWO),
+        1,
+        "format 2 places the entry's key on its page"
+    );
+    let mut coverage = Coverage::new(TWO, limits);
     assert!(!coverage.absorb(0, &saturated(PageFormat::Prefix)));
-    assert_eq!(coverage, Coverage::new(PAGES, limits));
+    assert_eq!(coverage, Coverage::new(TWO, limits));
+    assert!(!coverage.absorb(1, &holding(PageFormat::Prefix)));
+    assert_eq!(coverage, Coverage::new(TWO, limits));
     assert!(coverage.absorb(1, &blank));
-    assert_eq!(coverage, Coverage::new(PAGES, limits));
+    assert_eq!(coverage, Coverage::new(TWO, limits));
     assert!(coverage.absorb(0, &saturated(PageFormat::Hashed)));
-    assert!(coverage.page_saturated(&key(&mut SplitMix64::new(0x1385), 0)));
+    assert!(coverage.page_saturated(&key_among(&mut SplitMix64::new(0x1385), TWO, 0)));
+    assert!(coverage.absorb(1, &holding(PageFormat::Hashed)));
+    assert!(coverage.covers(&held.0, CacheVersion(4)));
     let one = NonZeroU16::MIN;
     let mut single = Coverage::new(one, limits);
+    assert!(single.absorb(0, &holding(PageFormat::Prefix)));
+    assert!(single.covers(&held.0, CacheVersion(4)));
     assert!(single.absorb(0, &saturated(PageFormat::Prefix)));
     assert!(single.page_saturated(&[0; 32]));
 }
