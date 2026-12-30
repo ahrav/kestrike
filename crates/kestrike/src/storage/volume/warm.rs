@@ -65,6 +65,8 @@
 //!   Every later loader omits each entry whose stored pair is [`PortableExpiry::ABSENT`], whatever lifetime it
 //!   could assign: a checkpoint stays readable after a later fill reuses the units it names.
 //!   Incarnation 0 in a kept checkpoint entry indicates corrupt saved data.
+//!   [`convert`] omits a member of a shared tail page for which [`ReadPlaces::of`] gives no place below the job's
+//!   `tail_bound`, and counts it in `uncounted`.
 //!   Every other admitted entry restores, or the attempt refuses before any table write:
 //!   a sequence entry, a record length or session the tenure does not admit, a malformed pair other than the absent
 //!   one, a pair the clock withholds, or an entry the slot decode or the suffix withheld, whatever its expiry or
