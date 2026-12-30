@@ -129,6 +129,7 @@ use super::commands::usage;
 use super::hold::Removed;
 use super::instant::Instant as State;
 use super::instants::{self, Armed, Given, Instant, Record};
+use super::takeover::Form;
 
 /// The period at which a command reads the state directory for the owner's record.
 const SECOND: &str = "second-fill";
@@ -653,6 +654,9 @@ pub(super) fn settled(
 }
 
 pub(crate) fn fill_command(var: Var<'_>) -> i32 {
+    if let Err(why) = Form::read(var) {
+        return usage(&why);
+    }
     let caller = (0, (own_euid(), &Host::system()));
     let read = stated_as(var, caller).and_then(|exercise| Ok((exercise, Given::read(var)?)));
     match read {
@@ -1343,6 +1347,9 @@ fn tried(
 }
 
 pub(crate) fn reuse_command(var: Var<'_>) -> i32 {
+    if let Err(why) = Form::read(var) {
+        return usage(&why);
+    }
     let caller = (0, (own_euid(), &Host::system()));
     match stated_as(var, caller) {
         Ok(exercise) => reusing(&exercise, 0, commands::remote, &mut clock_us),
@@ -3196,6 +3203,9 @@ fn voided(exercise: &Exercise, start: u64, handed: &Handed, why: &str) -> Result
 }
 
 pub(crate) fn check_command(var: Var<'_>) -> i32 {
+    if let Err(why) = Form::read(var) {
+        return usage(&why);
+    }
     let host = Host::system();
     match stated_as(var, (0, (own_euid(), &host))) {
         Ok(exercise) => {
@@ -3537,6 +3547,9 @@ impl<S: Signals> Units for Killing<'_, S> {
 /// where the device was not released, beside the directory that the settlement's step admitted under the owner
 /// lock, as [`commands::released_by`] returns it.
 pub(crate) fn kill_command(var: Var<'_>) -> i32 {
+    if let Err(why) = Form::read(var) {
+        return usage(&why);
+    }
     let host = Host::system();
     let caller = (own_euid(), &host);
     let stop =

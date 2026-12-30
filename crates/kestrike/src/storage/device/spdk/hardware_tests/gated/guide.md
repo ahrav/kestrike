@@ -327,6 +327,66 @@ ahead of an append, as `cell-writes` does: a record unlinked, replaced or cut sh
 taking lines that its name no longer holds. The lines join nothing: a line names no try of a fill and no
 ledger row.
 
+## The takeover's word
+
+`KESTRIKE_CELL_TAKEOVER` arms the exercise in which a former keeps writes of known bytes in flight up to its end
+and a
+successor preempts its registration. It names the form of the takeover. The exercise of the section "The takeover's cases" is another one: there the
+provider detaches the former's volume ahead of the successor's start.
+
+| Word | Form |
+| --- | --- |
+| unset or empty | no takeover. The tenure runs as it would without the variable and leaves no record of it. |
+| `self` | the former's own host starts again and preempts its own registration |
+| `foreign` | the second host of the pair preempts the former, which submits nothing behind its loss |
+| `refused` | as `foreign`, but the former then writes once more to each named extent |
+
+A tenure runs alike under the three words. No command here runs the second host's part of `foreign` and
+`refused`, or the former's last write of `refused`. The second host's commands `successor_start`,
+`successor_restart` and their two owner cases exit 2 for each of the three words.
+
+The gated `start` and the owner act on the word, and `start` hands it to its owner's unit only where it is set.
+Another word exits 2 with the variable, the value and the three words, there and at `fill`, `reuse`, `kill` and
+`check`, ahead of every act of the command. Those four hold the word to no start: they act alike for the three.
+The gated `start` and owner of a kind that
+one host alone reaches exit 2 for each of the three: no owner of such a disk takes a registration that a
+successor could preempt.
+
+The `fill`, `reuse`, `kill` and `check` that refuse another word are those of the module `gated`. These commands do
+not read the word and act alike for every value of it, so a misspelled one goes untold there: `wipe` and `prepare`;
+the cell's own `fill`; the `kill` of the kinds `nvme` and `hdd`, `gated_kill` (`cell/binding/kinds/gated.rs`); and
+`returned_start` and `returned_owner`, the two commands of a returned host.
+
+Every start of a cycle takes one form. The owner that enters a start leaves `cell-takeover.<start>` with the
+form, under the owner lock and ahead of its tenure record. A start that was given no form leaves none, and its
+owner refuses one that stands. The record names its start by the SHA-256 of that start's record. A `start` behind
+a start that entered a tenure under another form, or under none, exits 2 ahead of its launch, whatever became of
+that start's open, and an owner exits 2 ahead of its first custody step. A change of form takes a wipe. An entry
+at that name shows no entered tenure, so no reader of owner records counts it. The cell's own `check` exits 2 over
+a cycle in which a start left that record or one of the recording disk's four, with no `RESULT` and no report, and so
+does this module's `check`, which runs it, but for a replacement in the arm `event`: the crash exercise's `check`
+judges such a cycle. Four limits:
+
+- `start` reads the history that stands ahead of its launch. Where another start enters between that read and the
+  launch, the owner's own read refuses, and the start has bound the device and launched a unit by then.
+- `returned_start` reads that history once, ahead of its launch and as a start of no form, and `returned_owner` does
+  not read it again: where an armed start enters behind that read and ahead of the returned owner, a tenure of no form
+  follows it, each later start of the cycle is refused, and the cycle counts for no result.
+- The rule compares the records of one state directory.
+- An absent form record reads as no form. The rule refuses that start where another start's record, or a record of
+  the recording disk (`cell-pending`, `cell-fence`, `cell-overwrite`, `cell-readback`), contradicts it. Where no
+  such record stands, a lost form record goes unseen, there and at the cell's own `check`, which reads the same records.
+
+The owner of a start that was given an instant leaves `cell-armed.<start>` with the instant in the same step,
+behind the form's record. An owner that its clock, its form or the owner lock refuses leaves none. Where an
+entry stands there that is not this start's, or that stands for a start given no instant, the owner exits 2
+ahead of its first custody step and the entry stays.
+
+An armed tenure runs over a shape that ends 16 KiB below `KESTRIKE_CELL_BYTES`. The four units of 4 KiB at the
+end of those bytes are the named extents: no object, delta or checkpoint of an armed cycle's cache can lie there.
+The owner's driver keeps its cap at `KESTRIKE_CELL_BYTES`. What the four units hold ahead of the exercise's first
+write is unknown, since a wipe clears no byte of the device.
+
 ## The clock's word
 
 | Variable | Value |
@@ -404,10 +464,11 @@ record begun then would state the later tenure's writes alone, and `start` and t
 beside a tenure record there that does not read or is of another run or cycle. A start entered a tenure
 where its tenure record stands, and also where that record is gone and an entry still stands at its ordinal
 under the name of one of these records that only its owner writes, each behind the tenure record:
-`cell-open`, `cell-ready`, `cell-took`, `cell-end` or `cell-endings`. Such an entry counts by its presence
-alone, a cut or empty one as well, and its absence shows nothing. The list is not every record an owner
-alone writes: the gated start's record `cell-gated` stands outside it, as it stands outside the cell's own
-list for its admission of an owner, which holds the same five. The cell's own readers count each of the five
+`cell-open`, `cell-ready`, `cell-took`, `cell-end`, `cell-endings`, `cell-pending`, `cell-fence`,
+`cell-overwrite`, `cell-readback`, `cell-instant`, `cell-successor`, `cell-returned`, `cell-gated`, the gated
+owner's record of its last status, `cell-status`, or the fixture owner's `cell-hold`. Such an
+entry counts by its presence alone, a cut or empty one as well, and its absence shows nothing. The cell's own
+list for its admission of an owner holds the same fifteen. The cell's own readers count each of the fifteen
 by its name: its admission of an owner, whose list the check of a return and the owner's judgment of a refused
 open read as well; its search for the tenure ahead of a start, which `fill`, `check` and `reuse` read, as do
 the verdict of the cell's held check (`verdict` of `cell/holds.rs`) and the gated check of a crash where it
@@ -1399,7 +1460,9 @@ its last gated start left it: no `wipe` and no `prepare` stand ahead of it. A ma
 boot, or a mappings record of this boot that still stands, wants a reboot of the host ahead of this start, as
 ahead of any gated start. The start reads the cell's variables and two more: `KESTRIKE_CELL_RETURNED_AT`, the
 byte of the one write, which is the device's byte count less 4096, and `KESTRIKE_CELL_PEER_SUCCESSOR`, the path
-of the carried successor's record. It takes no `KESTRIKE_CELL_INSTANT`. Every admitted cache on either host ends
+of the carried successor's record. The carried record stands outside this host's state directory: a copy there
+under the record's own name, `cell-successor.<ordinal>`, counts as the entry of an owner of this host's start of
+that ordinal. The start takes no `KESTRIKE_CELL_INSTANT`. Every admitted cache on either host ends
 ahead of the device's last block. The caller writes that block with a pattern of its own at the cycle's begin.
 
 Ahead of its launch, and so of its bind, `returned_start` exits 2:
@@ -2534,9 +2597,9 @@ same names and bytes.
   `cell-open.<n>` must read as a takeover of this run and cycle that its reader accepts beside an accepted
   open, and the shard record must still name that takeover's tenure. Each start between the two must look
   like a try whose bind was refused: its `cell-start.<n>` stands for this run and cycle, with no
-  `cell-tenure.<n>`, no `cell-open.<n>` and no entry at `cell-ready.<n>`, `cell-took.<n>`, `cell-end.<n>`
-  or `cell-endings.<n>`. With no tenure record and no open record of the start, an entry at any of those
-  four names, whatever it holds, shows that an owner entered, and the restart is refused by its name. So a
+  `cell-tenure.<n>` and no entry at any of the fifteen names of an owner's records that
+  [The writes record](#the-writes-record) lists. With no tenure record of the start, an entry at one of those
+  names, whatever it holds, shows that an owner entered, and the restart is refused. So a
   caller may ask a start whose bind was refused again, and a
   restart behind a start that entered a tenure and left no accepted takeover, another restart among them,
   is refused. `successor_start` reads no record of the starts ahead of it beyond what every gated start

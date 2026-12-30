@@ -43,6 +43,7 @@ use super::commands::{judging, usage, written};
 use super::hold::Armed;
 use super::instant::{self, Instant};
 use super::reading::{self, Start, UNREAD};
+use super::takeover::Form;
 
 /// The gated check's command: [`check_under`] over the cell's own check with its own seams, for the owner of
 /// the state directory that the cell's check demands. Each seam is the cell's own behind one note: from inside
@@ -50,6 +51,9 @@ use super::reading::{self, Start, UNREAD};
 /// check ties its judgment to the directory and the start the cell's check itself judged, and to no report
 /// that another writer left.
 pub(crate) fn check_command(var: Var<'_>) -> i32 {
+    if let Err(why) = Form::read(var) {
+        return usage(&why);
+    }
     let caller = (0, (own_euid(), &Host::system()));
     let cell = |var: Var<'_>, printed: &mut Vec<u8>, seen: &Witness| {
         let answers = |dir: &Path| {
