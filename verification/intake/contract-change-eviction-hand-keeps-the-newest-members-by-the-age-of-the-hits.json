@@ -1,7 +1,7 @@
 {
   "id": "contract-change-eviction-hand-keeps-the-newest-members-by-the-age-of-the-hits",
   "kind": "contract-change",
-  "changed": "The invariant of the record eviction-hand-keeps-the-newest-members, on which member a full volume gives up first. The hand cleared the mark of each read member it met and took the first unread one, so the objects that a reader of the newest keys had left stood with their marks while the hand cleared the marks of keys the reader still asked. Now the storage keeps the insertion step below which one hit in 1,024 falls, and a selection takes the oldest member once it is older than that, where a round of publications brings the 262,144 hits that keep the step. The hand selects elsewhere, as it did, and no standing scene of the record changes. The record gains fourteen cases of storage::evict_tests, storage::horizon and storage::maintain_tests.",
+  "changed": "The invariant of the record eviction-hand-keeps-the-newest-members, on which member a full volume gives up first. The hand cleared the mark of each read member it met and took the first unread one, so the objects that a reader of the newest keys had left stood with their marks while the hand cleared the marks of keys the reader still asked. Now the storage keeps the insertion step below which one hit in 1,024 falls, and a selection takes the oldest member once it is older than that, where a round of publications brings the 262,144 hits that keep the step. The hand selects elsewhere, as it did, and no standing scene of the record changes. The record gains fifteen cases of storage::evict_tests, storage::horizon and storage::maintain_tests.",
   "property_action": {
     "action": "added",
     "place": "obligation",

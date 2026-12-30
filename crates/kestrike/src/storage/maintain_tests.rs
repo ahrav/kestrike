@@ -5264,6 +5264,20 @@ fn a_reader_of_the_newest_97_in_100_of_a_full_pool_loses_none_of_its_keys() {
 }
 
 #[test]
+fn a_read_set_whose_hits_suffice_for_a_horizon_loses_no_read_object() {
+    for hot in [12_000, 17_800] {
+        let tally = read_scene_of(HORIZON_RESIDENTS, SceneReads::Set { hot, marked: true });
+        assert_eq!(
+            tally.missed, 0,
+            "{hot} of 20,000 residents, the oldest, are read, 19 reads a fill, and each fill is a key nobody reads. No \
+             member is older than the hits, so the hand selects and each victim is an unread object, as in a pool \
+             whose hits do not suffice. A horizon that rises as fast as it falls, or that names a member with no \
+             margin of age, gives up the oldest of the set: {tally:?}"
+        );
+    }
+}
+
+#[test]
 fn one_old_key_beside_a_list_of_the_newest_goes_once_a_round_and_no_key_of_the_list_goes() {
     let reads = SceneReads::NewestAndFirst { newest: 18_000 };
     let tally = read_scene_of(HORIZON_RESIDENTS, reads);
