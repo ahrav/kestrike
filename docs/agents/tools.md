@@ -4586,14 +4586,15 @@ writes each file that `HEAD` holds under the kind's module into it from its blob
 over the cell's form, adds the module's line to the file of test modules, and holds the tree to four
 checks: its commit, the one changed file with its one added line, its status with its ignored entries,
 and each file of the module as a regular file that holds `HEAD`'s blob. The overlay's own refusals, of a file of the module that is
-no regular file, of a start tree whose root is a link, that holds an entry at the module's path, a link above it or a
+no regular file, of a path the overlay lays at which `HEAD` holds no file, of a start tree whose root is a link, that holds an entry at the module's path, a link above it or a
 directory above it that cannot be read, or whose file of test modules is no regular file or has a second name, and of each of the four checks, come behind the worktree's making and leave the start
 tree where it stands. It then writes one line on standard error that names the build's log and starts its own image as
 `lane-supervise --drain 6h cargo test --locked --release -p <package> --lib --no-run -v` in the start tree with
 `KESTRIKE_MEASURE_INSTALL_RUN=shipped`, so [the supervisor](#the-tool-lane-supervise) runs Cargo at the head of
 a process group of its own and stops that group at 6 hours and at its own SIGTERM, SIGINT or SIGHUP. The kernel
 sends the supervisor SIGTERM when the tool's process ends (`ended_with_parent` of `compiled.rs`), so a signal that
-ends the tool, SIGKILL among them, ends Cargo and the compiler too. The tool reads Cargo's standard error for one compiler line of the
+ends the tool, SIGKILL among them, reaches the supervisor as SIGTERM. A supervisor that acts on it stops Cargo and
+the compiler; the delivery alone proves no end of the build. The tool reads Cargo's standard error for one compiler line of the
 library's test target that sets the codegen units once, to 1, and for one `Executable` line, stages that
 executable in INTO through `cp`, lists its cases, runs the kind's probe on the staged file, compares the
 staged file's SHA-256 with the executable's and publishes the staged file by a hard link that replaces
@@ -4703,7 +4704,9 @@ start commit. It lays the row through `laid` of
 [the tool baseline-executor](#the-tool-baseline-executor) lays through: each laid file from `HEAD`'s
 blob, the start form over the exchanged file, the patches, each held to its digest ahead of the one
 `git apply`, the module's line, and the four checks of the
-tree. It then reads the Cargo configuration in effect in the start tree, through `merged` of
+tree. The lay refuses a path the row declares at which `HEAD` holds no file, by that path's name
+and ahead of its first write: a laid path, which a file at it or below it meets by whole members of
+the path, either name of the exchanged file, and a patch. It then reads the Cargo configuration in effect in the start tree, through `merged` of
 [the tool cargo-config](#the-tool-cargo-config), and gives the row no verdict where `build.target`
 names another platform than the host's own: such a build compiles neither overlay. The host's own
 platform is the `host: ` line of `cargo -vV`, which the tool asks for only where a target is
@@ -4865,7 +4868,7 @@ change that is not committed, an index mark and a status that Git warned beside,
 name at `HEAD`, a macro's call site and two primary spans beside a row
 with no verdict in both orders, a configured target of another platform, of the host's own and in a
 list, a configuration and a host that do not read, the lock, a lock with an unknown table or with no
-package and the two tables that add no package, each refused lay, each scratch directory the tool refuses, a
+package and the two tables that add no package, each refused lay, a declared path that `HEAD` lacks, each scratch directory the tool refuses, a
 recorded signal and a refused line of a passing run, a stop of the build that the supervisor's end does
 not confirm, by its exit 125, by a signal that ended it and behind a recorded signal, with a directory
 that stays beside it, and what each end of the supervisor confirms, the table against the cell's recipe, the walk

@@ -42,7 +42,7 @@ const LATER: [(&str, &str); 17] = [
     ),
     (
         "crates/kestrike-tools/src/tools/baseline_executor/compiled.rs",
-        "1d8df1e43c5eb8532c76ed049c0c284f29c6062efe74d30061883548d5b412ce",
+        "5647cf2548164cbe4b7e9c15ded3afe4f1d977c72006232bdfc8237a97843904",
     ),
     (
         "crates/kestrike-tools/src/tools/baseline_executor/environment.rs",
@@ -58,7 +58,7 @@ const LATER: [(&str, &str); 17] = [
     ),
     (
         "crates/kestrike-tools/src/tools/baseline_executor/overlay.rs",
-        "358511fa3d0a862d2c33e86740d330797f3dc13e1611b0e912aa6c0d93107562",
+        "3c9e5d651b114a9c9698b57d1deabb8612457acc71fd1bc64c46eaff648986bb",
     ),
     (
         "crates/kestrike-tools/src/tools/measure_judge.rs",
@@ -70,7 +70,7 @@ const LATER: [(&str, &str); 17] = [
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe-io2.md",
-        "d8fac90e672e3a84ab3a09e313d5fba3ba1328322a002dbb2250964cf48bdcd7",
+        "bc3fcec8cb2c959a6ce067264298c50bebb562fe043f581d5cc3236e5c200cf5",
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.rs",

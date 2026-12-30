@@ -124,12 +124,19 @@ fn failed(path: &Path, error: &io::Error) -> String {
     format!("{}: {:?}", path.display(), error.kind())
 }
 
-/// `listed` reads the files of the overlay's laid paths from `head`'s tree.
+/// `listed` reads the files of the overlay's laid paths from `head`'s tree, and holds `head` to each
+/// path the overlay declares: each laid path, the two names of the form under the module, and each
+/// patch's path, in that order. A laid path is met by a file at it or below it, by whole members
+/// of the path, so `src/kind` is not met by `src/kindred.rs`; a name of the form and a patch's path
+/// are met by a file at exactly that path. A declared path that `head` lacks would otherwise add
+/// nothing to the start tree, and the checks, which read the same list, would pass a tree short of
+/// it.
 ///
 /// # Errors
 ///
-/// Git's refusal, and `PATH is no regular file of head's module` for an entry that is a link or a
-/// commit of another repository.
+/// Git's refusal, `PATH is no regular file of head's module` for an entry that is a link or a
+/// commit of another repository, and `PATH is a path the overlay lays, and head holds no file
+/// there` for the first declared path that no file of `head` meets.
 fn listed(
     overlay: &Overlay<'_>,
     top: &Path,
@@ -157,7 +164,30 @@ fn listed(
             _ => Err(format!("{path} is no regular file of head's module")),
         }
     });
-    entries.collect()
+    let listed = entries.collect::<Result<Vec<Listed>, String>>()?;
+    let below = |laid: &&str| {
+        listed.iter().any(|file| {
+            file.path
+                .strip_prefix(*laid)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+    };
+    let held = |path: &&str| listed.iter().any(|file| file.path == *path);
+    let form = overlay
+        .form
+        .map(|name| format!("{}/{name}", overlay.module()));
+    let lacked = (overlay.laid.iter().copied().find(|laid| !below(laid)))
+        .or_else(|| form.iter().map(String::as_str).find(|name| !held(name)))
+        .or_else(|| {
+            let mut patches = overlay.patches.iter().map(|patch| patch.path);
+            patches.find(|path| !held(path))
+        });
+    match lacked {
+        Some(path) => Err(format!(
+            "{path} is a path the overlay lays, and head holds no file there"
+        )),
+        None => Ok(listed),
+    }
 }
 
 /// `declared` adds the overlay's line to the start tree's file of test modules, beside each line
@@ -454,7 +484,8 @@ fn patched(overlay: &Overlay<'_>, tree: &Path, children: &Environ) -> Result<(),
 /// # Errors
 ///
 /// The refusals of [`unlinked`], Git's refusal of a read, the path and the error's kind for a file
-/// that cannot be read or written, and the refusals of [`listed`] and [`checked`].
+/// that cannot be read or written, and the refusals of [`listed`], a declared path that `head`
+/// lacks among them, which stands ahead of the first write, and of [`checked`].
 pub(super) fn overlaid<'a>(
     overlay: impl Into<Overlay<'a>>,
     top: &Path,

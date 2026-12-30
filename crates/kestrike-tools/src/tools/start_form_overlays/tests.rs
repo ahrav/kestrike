@@ -1049,6 +1049,43 @@ fn a_lay_that_its_checks_refuse_gets_no_verdict_and_leaves_no_tree() {
     assert_eq!(fixture.left(), (Vec::new(), 1));
 }
 
+/// A path that the row declares for its lay and at which `HEAD` holds no file refuses the lay by
+/// that path's name, ahead of its first write: a further laid path, which would otherwise add
+/// nothing to the tree and leave the row to compile without it; a laid path that only the text of
+/// another one opens, since a laid path is held by whole members; and the exchanged file's name,
+/// which the lay would otherwise make from the start form and the status check then refuse with
+/// no file named.
+#[test]
+fn a_declared_path_that_head_lacks_refuses_the_lay_by_its_name() {
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    let lacked = |path: &str| {
+        format!(
+            "one: no verdict: the lay failed: {path} is a path the overlay lays, and head holds \
+             no file there\n"
+        )
+    };
+    let refused = |row: Row<'_>, path: &str| {
+        assert_eq!(
+            fixture.run(&[row]),
+            (NO_VERDICT, lacked(path), String::new()),
+            "{path}"
+        );
+    };
+    let mut further = fixture.row("one");
+    further.overlay.laid = &["src/kind", "golden/tape.txt", "golden/absent.txt"];
+    refused(further, "golden/absent.txt");
+    let mut textual = fixture.row("one");
+    textual.overlay.laid = &["src/kind", "golden/tape.txt", "src/kin"];
+    refused(textual, "src/kin");
+    let mut exchanged = fixture.row("one");
+    exchanged.overlay.form = ["absent.rs", "form.start.rs"];
+    refused(exchanged, "src/kind/absent.rs");
+    assert_eq!(fixture.recorded("cargo.args"), "", "no build starts");
+    assert_eq!(fixture.left(), (Vec::new(), 1));
+}
+
 /// A scratch directory the tool cannot take is refused ahead of every row, with one line, exit 3
 /// and nothing made: a `TMPDIR` that is no absolute path, which Git and the tool would read
 /// against two directories; one that holds a brace, which Cargo reads as a template in the places
