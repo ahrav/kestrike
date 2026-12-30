@@ -200,6 +200,7 @@ pub(super) fn family_cases() -> Result<Vec<Case>, Refusal> {
     cases.extend(mark_cases()?);
     cases.extend(settle_cases()?);
     cases.extend(again_cases()?);
+    cases.extend(pause_cases()?);
     cases.push(Case::try_from(CaseFields {
         command: Command::Replay,
         family: "tenure".into(),

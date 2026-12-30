@@ -70,7 +70,7 @@
    "quint/settle.qnt": "7b424a25bcc7360df1be5d92caf10f43e2a78845",
    "quint/standbys.qnt": "16063ac3d8ff1daa81f2ab6072fab0c02e29d501",
    "quint/suffix.qnt": "54c961184b31c8818fe891fbcf13a110dd3d4df9",
-   "quint/tenure.qnt": "17ff6eb45caa9991a7c0cba1e7776a854de7344c",
+   "quint/tenure.qnt": "4a9b8056b779d502aaa921641e80584a1a601a80",
    "quint/visit.qnt": "f760bfd56a37c065d28ae0d4f1f27a6684e1c97a",
    "quint/watchdog.qnt": "f37f1bb62e01a939a4a500fe212829c9b12ec727",
    "quint/watermark.qnt": "518ea2b7be48e9b150cc43834cce63ad3f2d98be",
@@ -78,18 +78,18 @@
   },
   "again": [
    {
-    "commit": "9909123c924e8596c6b962c6291643ade8a69d6b",
+    "commit": "ba14c7472827c8672bf43d9786a630815d0b9401",
     "paths": [
      "quint/tenure.qnt"
     ],
     "blobs": {
-     "quint/tenure.qnt": "17ff6eb45caa9991a7c0cba1e7776a854de7344c"
+     "quint/tenure.qnt": "4a9b8056b779d502aaa921641e80584a1a601a80"
     },
     "rows": [
      "the-workers-option",
      "the-tenure-family-runs-a-case"
     ],
-    "command": "each row's start as the recorder makes it, in a worktree of the head's commit with quint/tenure.qnt taken from commit; models names that blob for quint/tenure.qnt, and the same start over the commit's own model gives both rows as recorded before Taken again over commit, where the model holds the resume of a first acquisition beside a host's ready step and its Registers behind its decided ended-key preempt: each row holds the digests and blobs that follow from the text of the model and of the family's tables and from the 21 traces written again for that text, set from the tool's listing, the writer's replay and the files of commit, and every other part of each row stands as it was recorded over 1fb2a94f27125c41d79a75892418531df90b9741. Taken again over commit, where a fresh start settles its first bump under the action settle: both rows hold the SHA-256, the byte length and the blob of the model of commit, and every other part of each row stands as it was recorded over 8b2c2e81cbbabc3e6b68da12dadc406e70d95792. Taken again over commit, where a restart sends its throttled bump again under the action again: both rows hold the SHA-256, the byte length and the blob of the model of commit, and every other part of each row stands as it was recorded over 76fbb4a57cbdb1425608db065fe701c14807ad77."
+    "command": "each row's start as the recorder makes it, in a worktree of the head's commit with quint/tenure.qnt taken from commit; models names that blob for quint/tenure.qnt, and the same start over the commit's own model gives both rows as recorded before Taken again over commit, where the model holds the resume of a first acquisition beside a host's ready step and its Registers behind its decided ended-key preempt: each row holds the digests and blobs that follow from the text of the model and of the family's tables and from the 21 traces written again for that text, set from the tool's listing, the writer's replay and the files of commit, and every other part of each row stands as it was recorded over 1fb2a94f27125c41d79a75892418531df90b9741. Taken again over commit, where a fresh start settles its first bump under the action settle: both rows hold the SHA-256, the byte length and the blob of the model of commit, and every other part of each row stands as it was recorded over 8b2c2e81cbbabc3e6b68da12dadc406e70d95792. Taken again over commit, where a restart sends its throttled bump again under the action again: both rows hold the SHA-256, the byte length and the blob of the model of commit, and every other part of each row stands as it was recorded over 76fbb4a57cbdb1425608db065fe701c14807ad77. Taken again over commit, where a start takes its tenure behind its closing write under the pause schedule: both rows hold the SHA-256, the byte length and the blob of the model of commit, and every other part of each row stands as it was recorded over 9909123c924e8596c6b962c6291643ade8a69d6b."
    },
    {
     "commit": "adf1d3f59a897969daa8a6bac12b4e9b50b29685",
@@ -333,7 +333,7 @@
    "written": {
     "out/": null,
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"tenure-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"tenure.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"9\"\n      },\n      \"inputs\": {\n        \"tenure.qnt\": \"7651e51f59c2a8a1e7526712d543189ffadffd59e9c2072f51b44e14651afedd\",\n        \"case.qnt\": \"80412e8bfbac1185b1e1260b9077947bd6b1a531c1ae8e75d7813064863cf219\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"tenure-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"tenure.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"9\"\n      },\n      \"inputs\": {\n        \"tenure.qnt\": \"da2122e002ea267a585446bba5a9f0d33973f263ada9d59d9705e693beff1f19\",\n        \"case.qnt\": \"80412e8bfbac1185b1e1260b9077947bd6b1a531c1ae8e75d7813064863cf219\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     },
     "out/tenure-typecheck/": null,
     "out/tenure-typecheck/case.qnt": {
@@ -343,8 +343,8 @@
      "text": ""
     },
     "out/tenure-typecheck/tenure.qnt": {
-     "sha256": "7651e51f59c2a8a1e7526712d543189ffadffd59e9c2072f51b44e14651afedd",
-     "bytes": 187774
+     "sha256": "da2122e002ea267a585446bba5a9f0d33973f263ada9d59d9705e693beff1f19",
+     "bytes": 201788
     },
     "out/tenure-typecheck/tlc.json": {
      "text": "{\"workers\": 3}\n"
@@ -770,7 +770,7 @@
    "written": {
     "out/": null,
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"tenure-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"tenure.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"9\"\n      },\n      \"inputs\": {\n        \"tenure.qnt\": \"7651e51f59c2a8a1e7526712d543189ffadffd59e9c2072f51b44e14651afedd\",\n        \"case.qnt\": \"80412e8bfbac1185b1e1260b9077947bd6b1a531c1ae8e75d7813064863cf219\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"tenure-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"tenure.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"9\"\n      },\n      \"inputs\": {\n        \"tenure.qnt\": \"da2122e002ea267a585446bba5a9f0d33973f263ada9d59d9705e693beff1f19\",\n        \"case.qnt\": \"80412e8bfbac1185b1e1260b9077947bd6b1a531c1ae8e75d7813064863cf219\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     },
     "out/tenure-typecheck/": null,
     "out/tenure-typecheck/case.qnt": {
@@ -780,8 +780,8 @@
      "text": ""
     },
     "out/tenure-typecheck/tenure.qnt": {
-     "sha256": "7651e51f59c2a8a1e7526712d543189ffadffd59e9c2072f51b44e14651afedd",
-     "bytes": 187774
+     "sha256": "da2122e002ea267a585446bba5a9f0d33973f263ada9d59d9705e693beff1f19",
+     "bytes": 201788
     },
     "out/tenure-typecheck/tlc.json": {
      "text": "{\"workers\": 8}\n"

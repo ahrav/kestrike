@@ -1735,25 +1735,24 @@ before.
 | The record names the restart's host at `E > 0`. | `rec` holds the generation, volume and owner that `restartRecords` read, at an `E` above 0 and below `EMAX`. | The shard record, read again, names this host owner of this active volume at `E > 0`. |
 | The listing is exactly the owner's attachment. | `listed` of the volume is the host alone. | `poll::resumed` over the control plane's listing. |
 | The volume record holds the owner's attach alone. | `events` of the volume is the host alone. | The volume record's whole history is the host's one attach. |
-| Page 0 holds no fence of a tenure of the record's generation. | `fb` holds no attempt of the record's generation. | Page 0 holds zero, a seal at or below the record's generation, or an activated session of an earlier generation. |
+| Page 0 holds no fence of a tenure of the record's generation. | `st.page`, the generation of page 0's newest fence, lies below the record's generation. | Page 0 holds zero, a seal at or below the record's generation, or an activated session of an earlier generation. |
 
 The admission takes the `E` the record holds at the Report for its bump,
 as the code's admission reads the shard record again. A bump of an earlier
 attempt that commits between the restart's step 1 and its Report #1
 therefore moves the resume's bump with it.
 
-The model holds no coverage page. It reads `fb` as the stand-in for a fence
-of page 0, the stand-in `standbyRecord` reads. An attempt fences page 0
-after its FB, so on this term the model's admission is the stricter one:
-where an attempt of the record's generation reached its FB and none fenced
-page 0, the code admits the resume and the model refuses it. Those are the
-states a first acquisition or a resume leaves when it ends between its fresh
-Report and its coverage fence and its reservation is then lost: a reset
-drops the registration, or a later restart's self preempt unregisters its
-caller, which is the `Unheld` refusal of Report #2 that the code's resume
-also runs after. The checks below show nothing for a resume there. The
-strictness holds for this term alone: the code's admission reads further
-terms that the model holds no state for, which the limits below list.
+The model holds of coverage page 0 the generation of its newest fence
+(`st.page`). An attempt fences the page behind its FB: in the step of its
+Report under every schedule but the pause schedule, and in a step of its own
+(`fencePage`) under that one. So the admission also passes where an attempt
+of the record's generation reached its FB and none fenced page 0, as the
+code's does. Those are the states a first acquisition, a resume or a restart
+leaves when it ends or pauses between its Report and its coverage fence and
+its reservation is then gone;
+[the pause schedule](#pause-of-a-start-ahead-of-its-tenure) holds them. The
+code's admission reads further terms that the model holds no state for,
+which the limits below list.
 
 The steps after the admission:
 
@@ -1792,7 +1791,7 @@ completion and lands after the refusal is a Rust test boundary
 | `RecordsBeforeDevice` | Every command of the resume follows the record read of `restartRecords`. | The restart and takeover searches. |
 | `NoWriteBeforeFB` | `freshWrite` admits a restart on the resume only after its FB. | The restart search. |
 | `FreshIsEmpty` | The admission records a fresh check of the volume, and the property requires every recorded check to have found the volume unwritten. | `resumeRefusesBehindSecondAttach` and `resumeRefusesBehindUnrecordedAttach` hold it; their controls `-ignores-attachments` and `-ignores-listing` break it. |
-| `NoPredecessorEffectAfterFB` | Every write of an ended incarnation comes from `midTenure`, which follows that incarnation's FB, and that FB keeps the resume off its generation. The restart and takeover schedules start no attempt at a second generation. | `tenure-NoPredecessorEffectAfterFB`; `resume-ignores-page-fence` breaks it. |
+| `NoPredecessorEffectAfterFB` | Every counted write of an ended incarnation comes from `midTenure`, which ends an attempt that served, and that attempt's fence of page 0, taken in the step of its Report, keeps the resume off its generation. The restart and takeover schedules start no attempt at a second generation. | `tenure-NoPredecessorEffectAfterFB`; `resume-ignores-page-fence` breaks it. |
 | `EndedGrantsNothing` | The reread refuses a restart whose own entry ended, so `rc.grants` holds no FB of an ended attach. | `resumeRereadRefusesBehindFence`; its `-skips-reread` control breaks it. |
 
 No schedule steps a foreign attachment beside a restart: `foreignAttach` and
@@ -1812,39 +1811,44 @@ state the same way: a tenure fences page 0 before its first fill, so a page 0
 that holds an earlier generation's fence shows that no tenure of the
 generation served, and the restart's ready wait drains the card.
 
-The model's writes of an ended incarnation are a served tenure's. An attempt
+The counted writes of an ended incarnation are a served tenure's. An attempt
 that reached its FB and ended before its coverage fence can leave its
 activation write outstanding. Where its reservation is gone, the code admits
-the resume and that write can land after the resume's FB. The model refuses
-that resume, so this case rests on ACTIVATION-INERT in `failover/fresh.rs`
-alone: the activation unit carries no authority, a resume whose read-back
-returns the ended process's bytes refuses with no flip, and the restart
-sequence reads no activation unit.
+the resume and that write can land after the resume's FB. The pause schedule
+admits that resume too, and its paused start writes its activation record
+behind the resume's FB (`freshWrite`). `NoPredecessorEffectAfterFB` therefore
+speaks of the writes of an incarnation that held a tenure, and
+`UntenuredWritesActivationOnly` holds every earlier write to the activation
+record. That such a write changes nothing a start or a hit reads is
+ACTIVATION-INERT in `failover/fresh.rs`, which the model takes from the code:
+the activation unit carries no authority, a resume whose read-back returns
+the ended process's bytes refuses with no flip, and the restart sequence
+reads no activation unit.
 
-The model's ended first acquisition is an attempt whose bump's reply was
-lost. It issues no later command, and the model holds no coverage page, no
-record version and no Confirm step of its own. The late writes of an ended
-process therefore rest on the code alone, on the cases the obligation record
-`fresh-acquisition-resume-unfenced` names. The write that closes a start
-behind its last page fence (`close` in `failover/fresh.rs`), and with it a first
-start or a restart that pauses ahead of that write, stands outside the model as
-well:
+Under the restart and takeover schedules the model's ended first acquisition
+is an attempt whose bump's reply was lost, which issues no later command.
+The pause schedule holds a start that pauses or ends at its FB, with its page
+fence, its closing write and its late activation write as steps. The model
+holds no Confirm step, no read-back and no session on a page fence, so these
+late writes of an ended process rest on the code, on the cases the obligation
+record `fresh-acquisition-resume-unfenced` names:
 
 | Late write of the ended process | What the Rust cases hold | Model |
 | --- | --- | --- |
 | Acquire | It leaves the own pair the one holder wherever it lands, and the device refuses it for an unregistered pair. | No step. |
-| Activation write | Where the resume's read-back returns it, the resume refuses with no flip and the restart opens. `Fresh::activate` writes its own record ahead of the read-back, so one that lands before that write is overwritten; no Rust case plants that order. | No step. The paragraph above names what stays open. |
-| Confirm | Where the resume's bump commits first, the Confirm fails on the exact version of the shard record. Where the Confirm commits between the admission's read and the bump, the bump fails on that version with no flip, and the next resume activates. | The model conditions on fields and holds no version. |
-| Page fence | Where it commits ahead of the resume's own fence, the resume's session fences over it. Behind that fence it fails on the page's exact version. | The model holds no coverage page. |
+| Activation write | Where the resume's read-back returns it, the resume refuses with no flip and the restart opens. `Fresh::activate` writes its own record ahead of the read-back, so one that lands before that write is overwritten; no Rust case plants that order. | `freshWrite` of a paused start, at any turn behind the resume's FB. The model reads nothing back. |
+| Confirm | Where the resume's bump commits first, the Confirm fails on the exact version of the shard record. Where the Confirm commits between the admission's read and the bump, the bump fails on that version with no flip, and the next resume activates. | No step. The model's closing write asks what the start's bump wrote, and a bump asks that no closing write passed its attempt's read. |
+| Page fence | Where it commits ahead of the resume's own fence, the resume's session fences over it. Behind that fence it fails on the page's exact version. | `fencePage` of a paused start writes the generation's fence and asks no session. |
 
 A page-0 fence of the ended process can commit after the resume's admission
 and before the resume fences page 0. Page 0 then reads fenced at the
 generation, so the code can record and enroll a standby while the resume
 runs. The Rust case above shows the resume fencing over that write. A second
 case admits a standby at the resume's Acquire, and the reread behind the fresh
-Report then refuses the volume record. The model, whose `fb` moves only at an
-attempt's own FB, holds no such state, so the resume's exact-version bump, that
-reread and its Confirm decide what follows there, in the code alone.
+Report then refuses the volume record. The pause schedule holds the paused
+start's fence behind the resume's admission, and the closing write then
+refuses the paused start. It holds no standby, so the reread that refuses a
+resume beside one stays with the code.
 
 The restart schedule and the takeover schedule step the resume through
 `resumeReport` and `resumeFail`, and the restart schedule alone steps its
@@ -1874,7 +1878,7 @@ declare eighteen cases, which the family lists after `tenure-replay`:
 | --- | --- |
 | `tenure-reach-witnessResumeFb` | A restart on the resume reaches FB after a first acquisition whose bump committed and whose process ended before its Acquire. |
 | `tenure-reach-witnessResumeWrite` | That restart writes the medium. |
-| `tenure-reach-witnessResumeRefusedFenced` | A Report #1 with nobody holding refuses after an attempt of the generation reached FB, with every other term passing. |
+| `tenure-reach-witnessResumeRefusedFenced` | A Report #1 with nobody holding refuses after an attempt of the generation fenced page 0, with every other term passing. |
 | `tenure-mutant-resume-ignores-page-fence` | The admission with its page-0 term disabled breaks `NoPredecessorEffectAfterFB`. |
 | `tenure-run-resumeReachesFb` | The resume registers, acquires, reaches FB at `E = 2` and writes. |
 | `tenure-run-resumeRerunIssuesNoRegister` | The Acquire fails after the Register (`resumeFail`), and the next restart's resume finds its key listed and reaches FB at `E = 3`. |
@@ -1887,7 +1891,7 @@ declare eighteen cases, which the family lists after `tenure-replay`:
 | `tenure-run-resumeRereadRefusesBehindFence-skips-reread` | The resume with its reread disabled reaches FB on the ended entry and breaks `EndedGrantsNothing`. |
 | `tenure-run-resumeRefusesBehindSecondAttach-ignores-attachments` | The admission with its listing and attach-event terms disabled passes beside the foreign write and breaks `FreshIsEmpty`. |
 | `tenure-run-resumeRefusesBehindUnrecordedAttach-ignores-listing` | The admission that reads the attach events alone passes beside the unrecorded attachment's write and breaks `FreshIsEmpty`. |
-| `tenure-run-resumeAdmitsBehindEarlierGeneration-ignores-generation` | An admission that requires an empty `fb` refuses behind the earlier generation's FB and misses the run's end. |
+| `tenure-run-resumeAdmitsBehindEarlierGeneration-ignores-generation` | An admission that requires a page 0 with no fence refuses behind the earlier generation's fence and misses the run's end. |
 | `tenure-run-resumeRerunRegisterIssuesNothing-registers` | A Register step that always issues puts the rerun into `fencing` and misses the run's end. |
 | `tenure-run-resumeAcquireRefusesBehindHolder-acquires` | An Acquire that takes a held reservation misses the run's end. |
 
@@ -1903,7 +1907,8 @@ What these checks reach, and what stays with the code:
   term alone. `witnessResumeRefusedAttached` is reached with the stale
   attachment listed.
 - The restart and takeover schedules start no attempt at a second
-  generation, so their searches admit a resume only with `fb` empty. The
+  generation, so their searches admit a resume only over a page 0 with no
+  fence. The
   generation comparison of the page-0 term is held on its admitting side by
   the one run `resumeAdmitsBehindEarlierGeneration` and its control.
 - The schedulers reach no holder between a resume's admission and its
@@ -2000,7 +2005,7 @@ The restart schedule alone steps `again`. Its six searches report 9,841,869
 distinct states with the step. The other schedules' counts stand.
 
 [The table](../crates/kestrike-tools/src/quint_check/tenure/again.rs) declares
-four cases, which the family lists directly ahead of `tenure-handoff-replay`:
+four cases, which the family lists directly ahead of the cases of a pause:
 
 | Case | Outcome |
 | --- | --- |
@@ -2008,6 +2013,135 @@ four cases, which the family lists directly ahead of `tenure-handoff-replay`:
 | `tenure-run-againRefusesBehindItsOwnFirstAsk` | The throttled ask committed. The store refuses the later one, the restart activates nothing, and the host's next restart activates on its own bump. |
 | `tenure-run-againRefusesBesideAPausedTwin` | Another attempt of the same host that read the same `E` commits ahead of both asks. It alone activates. |
 | `tenure-run-againRefusesBesideAPausedTwin-goes-on-by-a-read` | The attempt reads the record between the two asks, takes the twin's `E` for its own bump and goes on, which breaks `NoEpochReuse`. |
+
+### Pause of a start ahead of its tenure
+
+A first acquisition, its resume and a restart over a record that names no
+checkpoint take their tenure behind one more write of the shard record, the
+closing write (`close` in `failover/fresh.rs`, `Restart::run` in
+`failover/restart.rs`). Behind the fence of its last page the start writes
+the record's value again on the version of its own last write, and it
+returns no tenure where that write is refused or unanswered. The write parts
+a start that paused, with its registration gone, from the process its host
+starts next. The resume reads the record, then page 0, and bumps on the
+version it read. The paused start fences its pages and closes on the version
+of its own bump. Whichever of the two writes commits first refuses the
+other.
+
+The pause schedule, `pauseStep` from `init`, takes these steps:
+
+| Step | Model | Code |
+| --- | --- | --- |
+| `freshReportAlone`, `resumeReportAlone`, `restartReport2Alone` | The Report reaches FB and gives no tenure (`boundary`). | `Fenced::fresh` and `Fenced::restarted`, ahead of the page fences. |
+| `fencePage` | Page 0 takes the fence of the start's generation (`st.page`), and the start stands `fenced`. | `Fencing::fenced`, which fences every page under the start's session. |
+| `close(p, heard)` | The write commits where the record still holds what the start's own bump wrote and no other closing write passed that bump. The heard commit gives the tenure. A refused or unheard one ends the start with no marker and no request. | `close`, on the version of the start's own last write. |
+| `decide` | A bump commits only where no closing write passed its attempt's read of the record (`st.stale`). | The bump's exact-version write. |
+| `pause` | A start at its FB with no tenure loses its registration and the reservation it held, and `restartRecords` starts the host's next process beside it. The paused start can take each later step. | A stopped process whose device function is gone. |
+| `stop` | A start at its FB with no tenure ends with its registration kept, so the next restart takes its own path. | A process that ends between its Report and its closing write. |
+
+Every other schedule takes a start's Report, its fence of page 0 and its
+closing write in one step (`freshReport`, `resumeReport`, `restartReport2`;
+ONE-STEP in the model), with the write taken as committed and acknowledged.
+Those schedules hold no paused start: `restartRecords` starts a restart only
+once every earlier process of its host ended. The one-step form admits a
+service that the code refuses, where another commit of the record landed
+between the start's bump and its closing write, and no service the code
+lacks. So each result over those schedules covers the code's starts, and
+their searches keep their state counts. A takeover makes no closing write,
+and neither does a restart over a record that names a checkpoint: page 0
+then holds the generation's fence and the admission refuses every resume.
+The model holds no checkpoint, so its restart closes wherever it takes its
+Report alone.
+
+The model holds no version number of the shard record. Each committed
+request changes `(g, active, owner, E)`, which the request's own condition
+compares, and a closing write changes none of them. `st.stale` holds the
+attempts whose read a closing write has passed, which is the one further
+comparison an exact write makes; the resume's admission reads the record
+again and leaves the set. The model takes for granted of the store that one
+conditional write commits at most once and that its loser is told so or told
+nothing. The closing write, its decision and its reply are one step, so a
+start serves from the commit of that write, earlier than the code's start,
+which serves from the reply.
+
+| Property | Statement | Check |
+| --- | --- | --- |
+| `PausedStartYieldsToSuccessor` | No start that paused ahead of its tenure holds a tenure while a later attempt of its host holds one. | `tenure-pause-safety`, the runs below; `-close-commits-at-any-version` and `-bump-asks-no-version` break it. |
+| `UntenuredWritesActivationOnly` | Ahead of its tenure an attempt writes its activation record alone: `command` steps for an attempt that holds a tenure. | The runs below; `-commands-at-the-boundary` breaks it. |
+| `NoPredecessorEffectAfterFB` | The property speaks of the writes of an incarnation that held a tenure: `midTenure` ends a serving attempt alone. The activation record of a start that paused or ended ahead of its tenure can land behind the resume's FB. | `tenure-NoPredecessorEffectAfterFB` and `resume-ignores-page-fence`, as before. |
+
+`pauseSafety` conjoins the first two with `safety`. That a late activation
+record changes nothing a start or a hit reads is ACTIVATION-INERT in
+`failover/fresh.rs`, and two cases of the code hold it on the simulated
+disk, a late landing ahead of the next start and one while that start
+serves:
+`host::first_end_tests::a_late_landing_of_an_outstanding_activation_write_changes_nothing_the_restart_reads`
+and
+`host::first_end_tests::ends::a_late_activation_write_of_the_ended_start_changes_nothing_outside_the_resume_s_read_back`.
+
+[The pause tables](../crates/kestrike-tools/src/quint_check/tenure/pause.rs)
+declare fifteen cases, which the family lists directly ahead of
+`tenure-handoff-replay`:
+
+| Case | Outcome |
+| --- | --- |
+| `tenure-pause-safety` | `pauseSafety` holds over the pause schedule: 161,237 distinct states. The graph ends at depth 36 by the instance's own limits, four processes and three bumps, under `BOUND = 40`. |
+| `tenure-reach-witnessResumeBehindBoundary` | A restart takes the resume behind a start of its generation that reached FB and paused ahead of its fence of page 0. |
+| `tenure-reach-witnessCloseGivesTenure` | A start's closing write commits with its reply heard, and the start holds its tenure. |
+| `tenure-run-resumeFollowsAStartPausedAtItsBoundary` | The first acquisition pauses at its FB. The restart takes the resume, bumps, registers, reaches FB at `E = 2` and writes. |
+| `tenure-run-resumeHoldsBehindAPausedStartsPageFence` | The first acquisition fences page 0 and pauses. The restart's Report #1 refuses `refusedUnheld` at the page. |
+| `tenure-run-pausedStartLosesItsCloseToTheResume` | The resume is admitted, the paused start fences page 0, and the resume's bump commits and the resume serves. The paused start writes its activation record behind the resume's FB (`witnessLateActivationWrite`), and its closing write is refused (`witnessPausedCloseRefused`). |
+| `tenure-run-pausedStartClosesAheadOfTheResumesBump` | The resume is admitted, and the paused start fences and closes first and holds its tenure. The store refuses the resume's bump, whose fields still hold (`witnessBumpRefusedBehindClose`). |
+| `tenure-run-unheardCloseEndsTheStartForItsRestart` | A closing write commits with its reply lost. The start ends with no tenure, and the host's restart finds its own pair holding and serves at `E = 2`. |
+| `tenure-run-restartClosesOnItsOwnBump` | A first acquisition ends at its FB with its registration kept. The restart takes its own path, its Report #2 alone, its fence of page 0 and its closing write, and holds its tenure. |
+| `tenure-run-pausedRestartLosesItsCloseToTheResume` | That restart pauses at its Report #2. The next restart takes the resume and serves at `E = 3`, and the paused restart's closing write is refused. |
+| `tenure-run-activationWriteStandsAheadOfTheTenure` | A start at its FB writes its activation record and holds no tenure. |
+| `tenure-run-pausedStartLosesItsCloseToTheResume-close-commits-at-any-version` | A closing write that commits whatever the record holds gives the paused start a tenure beside the resume's and breaks `PausedStartYieldsToSuccessor`. |
+| `tenure-run-pausedRestartLosesItsCloseToTheResume-close-commits-at-any-version` | The same closing write gives the paused restart a tenure beside the resume's. |
+| `tenure-run-pausedStartClosesAheadOfTheResumesBump-bump-asks-no-version` | A bump that asks its fields and no version commits behind the paused start's closing write, the resume serves beside that start, and the run breaks `PausedStartYieldsToSuccessor`. |
+| `tenure-run-activationWriteStandsAheadOfTheTenure-commands-at-the-boundary` | A `command` admitted at the boundary breaks `UntenuredWritesActivationOnly`. |
+
+What these checks do not say:
+
+- The schedule holds one host. A successor on another host is a takeover's,
+  whose preempt deposes the paused start; no case holds a pause beside one.
+- A pause keeps no registration, and no process that already serves pauses.
+  The code rests there on one holder of a device function at a time
+  (ONE-GROUP-HOLDER in `docs/storage-assumptions.md`) and on the state
+  directory's lock.
+- A start pauses at its FB or behind its fence of page 0. A start that
+  pauses ahead of its Acquire meets the resume's writes at its Acquire, its
+  Confirm and its page fence in the code, and the model holds no step of it.
+- `fencePage` asks no session. The code refuses a start whose page a later
+  attempt of its generation fenced (`Check::Fence`), and the model leaves
+  that start to its closing write.
+- The first acquisition's Confirm has no step. It commits on the bump's
+  version or on a reread that still names the start's tenure, so it moves
+  the version the closing write asks for and refuses nothing that the
+  model's closing write admits.
+- The reconciler's writes of the record, a spare's naming and a standby's
+  designation, pass no read: a bump or a closing write behind one commits in
+  the model where the store refuses it, which costs the code's start a
+  rerun.
+- The pause schedule's search steps no medium write: `freshWrite` and
+  `command` stamp each write with its turn, and the runs hold them.
+- The replay against the fencer holds no trace of a pause.
+
+Quint hands each case to Apalache as one JSON string, and Apalache's reader
+refuses a string of more than 20,000,000 characters. The case then fails at
+its compile with `error: error`, which the runner reports as an outcome other
+than the declared one. The family's reclaim searches stand closest to that
+limit. `tenure-reclaim-ended-h3`, the largest, is 19,773,105 bytes of
+`quint compile --target json` over its case directory and passes. At
+20,053,273, with the three frames of the restart state spelled out in each
+action, it failed, and `tenure-reclaim-serving-h3` failed at 20,161,649 with
+the state of a start as three fields of the reclaim record. So that state
+stands in a variable of its own (`st`), the frames stand under names
+(`unchangedHolder`, `unchangedCard`, `unchangedActs`), `pauseSafety` stands
+apart from `safety`, and the steps of a pause stand in a schedule of their
+own, whose actions the instance of a reclaim case leaves out. A change that
+adds a step to `reclaimStep`, a conjunct to `safety` or a field to the
+reclaim record is held to that size first.
 
 ### Reclaim schedule
 

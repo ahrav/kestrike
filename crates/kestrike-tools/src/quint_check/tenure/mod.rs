@@ -6,6 +6,7 @@ mod family;
 mod handoff;
 mod head;
 mod marks;
+mod pause;
 mod ready;
 mod reclaim;
 mod reclaim_cases;
@@ -21,6 +22,8 @@ mod again_tests;
 mod handoff_tests;
 #[cfg(test)]
 mod head_tests;
+#[cfg(test)]
+mod pause_tests;
 #[cfg(test)]
 mod ready_tests;
 #[cfg(test)]
@@ -42,6 +45,7 @@ pub use again::*;
 use handoff::*;
 pub use head::*;
 pub use marks::*;
+pub use pause::*;
 pub use ready::*;
 pub use reclaim::*;
 pub use reclaim_cases::*;
