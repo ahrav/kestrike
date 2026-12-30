@@ -1825,6 +1825,83 @@ fn a_seek_over_entries_in_any_slot_order_gives_each_its_own_fate() {
     }
 }
 
+fn over_slots(slots: Vec<u64>) -> Patch {
+    let excluded = Bucketed::new(0, std::iter::empty(), |fields: &Fields| &fields.0);
+    let keys = Bucketed::new(0, std::iter::empty(), |key| key);
+    Patch::new(excluded, keys, slots, Vec::new())
+}
+
+fn on_slot(patch: &Patch, seek: &mut Seek, slot: u64) -> bool {
+    let identity = identity_of(&owner(slot as usize, &[(0, 1)]));
+    patch.fate(seek, &identity, &[]) == Fate::Superseded
+}
+
+#[test]
+fn a_seek_answers_every_order_of_slots_over_lists_of_every_length_as_a_search_of_the_whole_list() {
+    let mut drawn = SplitMix64::new(0x5107);
+    for (len, apart) in (0..=66).flat_map(|len| [1, 2, 7].map(|apart| (len, apart))) {
+        let twice =
+            |at: u64| std::iter::repeat_n(3 + apart * at, 1 + usize::from(at.is_multiple_of(5)));
+        let slots: Vec<u64> = (0..len).flat_map(twice).collect();
+        let patch = over_slots(slots.clone());
+        let end = 3 + apart * len + 3;
+        let mut orders = [
+            (0..end).collect(),
+            (0..end).rev().collect(),
+            (0..end).flat_map(|slot| [slot, slot]).collect(),
+            Vec::from_iter((0..4 * end).map(|_| drawn.below(end))),
+        ];
+        for order in &mut orders {
+            let mut seek = Seek::default();
+            for (at, &slot) in order.iter().enumerate() {
+                let found = on_slot(&patch, &mut seek, slot);
+                assert_eq!(
+                    found,
+                    slots.contains(&slot),
+                    "slot {slot} at {at} of {order:?} over {slots:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_loads_of_a_slot_search_follow_the_slots_asked_and_not_the_slots_that_a_run_passes_over() {
+    const TABLE: u64 = 12_000_000;
+    const WINDOW: u64 = 64 * 41;
+    for held in [65_536, 262_144, 3_000_000] {
+        let apart = TABLE / held;
+        let patch = over_slots((0..held).map(|at| apart * at).collect());
+        let search = 2 * u64::from(held.ilog2() + 1) + 2;
+        let loads = |order: &mut dyn Iterator<Item = u64>| {
+            let mut seek = Seek::default();
+            LOADS.set(0);
+            for slot in order {
+                let named = slot % apart == 0 && slot / apart < held;
+                assert_eq!(on_slot(&patch, &mut seek, slot), named, "slot {slot}");
+            }
+            LOADS.get()
+        };
+        for first in (0..TABLE - WINDOW).step_by(400_000) {
+            let near = loads(&mut (first..first + WINDOW));
+            let most = search + 4 * WINDOW;
+            assert!(
+                near <= most,
+                "{held} held: {near} loads from slot {first}, at most {most}"
+            );
+        }
+        let spread = loads(&mut (0..WINDOW).map(|at| at * (TABLE / WINDOW)));
+        let mut drawn = SplitMix64::new(0x51DE);
+        let far = loads(&mut (0..WINDOW).map(|_| drawn.below(TABLE)));
+        let most = search * WINDOW;
+        assert!(
+            spread.max(far) <= most,
+            "{held} held: {spread} loads for {WINDOW} slots spread over the table and {far} for as many drawn, \
+             at most {most}"
+        );
+    }
+}
+
 /// An extent far longer than any valid one, which the load guard refuses as out of bounds, gets its exact fate: it
 /// meets the suffix's span and is superseded, or lies past it and is kept.
 #[test]
