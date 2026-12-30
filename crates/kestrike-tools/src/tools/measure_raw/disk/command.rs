@@ -54,6 +54,7 @@ const OVERWRITE_DEPTH: u64 = 32;
 /// `measure_judge::launch` starts fio through `env`, which exits with 126 or 127 where it cannot
 /// run the program.
 const UNSTARTED: [i32; 2] = [126, 127];
+const GONE: &str = "fio was killed or had ended";
 
 struct Part {
     block: Block,
@@ -575,21 +576,23 @@ impl Command<'_> {
                 }
                 Ok(output)
             }
-            Ok(Ok(None)) if limit == left => Err(format!("{} and killed fio", reached(self.asked))),
+            Ok(Ok(None)) if limit == left => Err(format!("{}, and {GONE}", reached(self.asked))),
             Ok(Ok(None)) if Some(limit) == phase => Err(format!(
-                "a drive has not settled in the {} s that its overwrites may take: fio ran past \
-                 them and was killed",
+                "a drive has not settled in the {} s that its overwrites may take, and {GONE}",
                 self.host.overwrites.most.as_secs()
             )),
-            Ok(Ok(None)) => Err(format!("fio ran past {} s and was killed", limit.as_secs())),
+            Ok(Ok(None)) => Err(format!(
+                "fio's run passed {} s, and {GONE}",
+                limit.as_secs()
+            )),
             Ok(Err(error)) => {
                 let end = match child.kill().and_then(|()| child.wait()) {
-                    Ok(_) => "it was killed".to_owned(),
+                    Ok(_) => GONE.to_owned(),
                     Err(unended) => format!("it may still run: {unended}"),
                 };
                 Err(format!("fio's exit is not read ({error}), and {end}"))
             }
-            Err(Interrupted(signal)) => Err(format!("signal {signal} arrived: fio was killed")),
+            Err(Interrupted(signal)) => Err(format!("signal {signal} arrived, and {GONE}")),
         }
     }
 

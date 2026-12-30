@@ -1117,7 +1117,10 @@ fn the_command_s_limit_ends_fio_and_leaves_no_process() {
     let took = begun.elapsed();
     let within = Duration::from_secs(11)..Duration::from_secs(40);
     assert!(within.contains(&took), "{took:?}");
-    assert_eq!(refusal, "the command reached its 11 s and killed fio");
+    assert_eq!(
+        refusal,
+        "the command reached its 11 s, and fio was killed or had ended"
+    );
     let id = kept(&cell, "fio.pid");
     assert!(
         !Path::new("/proc").join(id.trim()).exists(),
@@ -2163,8 +2166,8 @@ fn a_sustained_sweep_overwrites_ahead_of_each_load_until_the_drive_settles() {
         .expect_err("a run past the phase");
     assert_eq!(
         refusal,
-        "a drive has not settled in the 20 s that its overwrites may take: fio ran past them and \
-         was killed"
+        "a drive has not settled in the 20 s that its overwrites may take, and fio was killed or had \
+         ended"
     );
     let record = cell.record();
     assert_eq!(*of(&record, "condition.steps.2.runs"), Value::Integer(1));
