@@ -592,13 +592,19 @@ seconds counts from the request's receipt (`Duties::roll_start` and
 - **The pass under way.** Asked inside a pass whose Publish is unsent, over
   such a checkpoint, the exit drops that pass and runs none: the pass ends
   on its next turn with no command of it at the device, and the exit starts
-  behind that end (`Duties::drop_for_exit`). Over any other checkpoint, and
-  behind a pass's Publish, a restart starts behind that pass and keeps its
-  fills open until then. Where the pass has more than the cap left, the
-  request ends `resumed-deadline` with no fill stopped. Fills go on while the
-  dropped pass ends and the start is admitted, so the head can pass that half
-  meanwhile. The exit still takes the checkpoint while the log leaves the
-  blocks that one pass lets in, or a quarter of the region.
+  behind that end (`Duties::drop_for_exit`). Over any other checkpoint a
+  restart waits for the pass with its fills open for four fifths of its
+  deadline, 8 of the 10 seconds (`Deadline::waits` in
+  `crates/kestrike/src/failover/planned/machine.rs`). Then it drops a pass
+  that is unpublished and takes the checkpoint that the record names, while
+  the log leaves the blocks that one pass lets in, or a quarter of the
+  region. That checkpoint may be the one that the tenure's start loaded,
+  where the record holds fewer than four suffixes: the next tenure adds one.
+  Past that reach, over four suffixes and behind a pass's Publish the
+  request waits on, and it ends `resumed-deadline` with no fill stopped where
+  the pass has more than the cap left. Fills go on while a
+  dropped pass ends and the start is admitted, so the head can pass the half
+  meanwhile. The exit takes the checkpoint within that same reach.
 - **A pass of its own.** Where the log's head stands more than half the
   region above the cut and the exit dropped no pass, or past that quarter
   where it did, the exit stops fills and runs a pass. A pass that
@@ -608,8 +614,8 @@ So a request ends inside its cap where the units that the pass under way
 has left, and the units of one pass more behind a cut outside that reach,
 are written inside 10 seconds, beside the walk of the pool's slots. Above
 the first count of its device kind a pass's paced writes alone take longer,
-so a request received at such a pass's start, over a cut outside that
-reach, ends `resumed-deadline`. The walk and the publication take their part
+so a request that runs such a pass of its own ends `resumed-deadline`, and so
+does one that meets it early over a cut outside every reach of the list. The walk and the publication take their part
 of the same 10 seconds, so a request that runs a pass of its own ends inside
 its cap under a lower count: on an NVMe device, whose walk visits 410 slots
 a turn of the owner there, some 9.7 million entries at a turn of 10
@@ -624,6 +630,22 @@ resumes too
 ([RB-wave step 6](runbooks/failover/RB-wave.md#step-6-resume);
 [RB-handoff step 2](runbooks/failover/RB-handoff.md#step-2-request-the-handoff)
 gives the time a request needs).
+
+The first pass behind a start is the one that a restart soon behind it meets.
+On a simulated rotating disk with 4,000,000 objects, 7,150 fills a second, 3.4
+ms a unit command and turns of 100 microseconds, one run a row, a restart was
+asked at ten instants of the walk, at the first unit, at half of the units and
+at the last. It ended planned in each, in 8.0 s at the most, and so at 1,000,000,
+2,000,000 and 8,000,000 objects. Asked at four instants of the walk, at the
+first unit and at half of the units of the pass at a warm start's open, it
+ended planned in 8.0 s at the most as well. No device ran these rows. The rate
+of fills bounds it. At about twice that rate a restart asked inside a later pass
+ended in 8.0 s. At about four times that rate a pass lets in nearly half the
+region, and a restart asked at the middle of the walk or at the first unit ended
+`resumed-deadline`. At
+2,000,000 objects and 20,000 fills a second one asked at the start of a later
+pass did. The third restart in a row that is asked inside the first pass of its
+tenure meets a record of four suffixes, and it waits for that pass at each load.
 
 A restart request that the owner receives inside 60 seconds of a restart's
 `resumed-deadline` reads a wider reach (`Duties::stands_apart` in
@@ -643,8 +665,9 @@ request waits as a first request does. On a rotating disk an exit that meets a
 slow pass whose Publish is unsent reads that wider reach at its first request,
 less what a pass at 64 MiB a second lets in: beside a slow pass the log can
 pass the half on a tenure of a few hundred blocks a second, and the rest of
-the pass can outlast the cap on a loaded volume. Beside any other pass a transfer, a roll and a restart
-request 60 seconds or more behind the resume read the half.
+the pass can outlast the cap on a loaded volume. Beside any other pass a transfer and a roll read the
+half, and so does a restart request 60 seconds or more behind the resume for the
+first four fifths of its deadline.
 
 Another session ran a restart request, and a second one 22 s behind it, at
 seven instants of an owner of 7,142,858 objects of 2,048 bytes on the
@@ -656,8 +679,7 @@ the head stood about 8,400, 9,000, 9,600 and 10,200 blocks above the cut.
 A pass of that owner lets in 7,032 blocks at 300 a second, so its wider
 reach is 8,330 blocks where the tenure's projection counts that pace and
 that pass, 137 above the half. By that figure none of the four stands inside
-it, and the second request ends `resumed-deadline` at each of them under the
-wider reach as well. A slower pace widens it: at 200 changes a second such a
+it, so there a restart drops the pass at four fifths of its deadline alone. A slower pace widens it: at 200 changes a second such a
 pass lets in 4,688 blocks and the reach is 10,674. A third request sent at the
 second resume meets the same pass with at most 7.3 s left and ends behind
 its Publish. The projection reads the fastest of the tenure's last windows
