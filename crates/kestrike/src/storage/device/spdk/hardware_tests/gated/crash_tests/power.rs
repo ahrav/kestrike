@@ -1243,6 +1243,7 @@ fn a_successor_s_start_reads_the_hold_that_the_start_it_wraps_arms() {
 /// no line: a writes record with no header, one whose arming line names another state than its header, one with no
 /// whole arming line, and one whose start record is another than the one that stands. The records as the tenure left
 /// them select the relay.
+/// A whole arming line must match the serialization of its parsed value byte for byte, with `armed` as its one key.
 #[test]
 fn a_fill_exits_2_ahead_of_its_connection_where_the_records_leave_open_what_the_last_start_armed() {
     let state = State::SegmentWrite;
@@ -1261,20 +1262,61 @@ fn a_fill_exits_2_ahead_of_its_connection_where_the_records_leave_open_what_the_
     let (armed, _) = behind.split_once('\n').unwrap();
     let another = armed.replace("segment-write", "header-write");
     assert_ne!(another, armed, "premise: the arming line names the state");
+    let inner = armed
+        .strip_prefix('{')
+        .and_then(|open| open.strip_suffix('}'));
+    let inner = inner.expect("premise: the arming line is one object");
+    let second = inner.replace("segment-write", "header-write");
+    let stated = "\"instant\":\"segment-write\"";
+    let twice = armed.replacen(stated, &format!("\"instant\":\"header-write\",{stated}"), 1);
+    assert_ne!(twice, armed, "premise: the arming line states its instant");
+    let spaced = armed.replacen("\"armed\":", "\"armed\": ", 1);
+    assert_ne!(spaced, armed, "premise: the arming line's member");
+    let unwhole = Some("cell-writes holds no whole arming line");
     let other = start_record(base, 1, FIRST_BOOT, (3_000_000, None, None), true);
     assert_ne!(other, start, "premise: another start record");
     let rows = [
-        ("no header", "no header\n".to_owned(), &start),
+        ("no header", "no header\n".to_owned(), &start, None),
         (
             "another state's arming",
             format!("{header}\n{another}\n"),
             &start,
+            None,
         ),
-        ("no arming line", format!("{header}\n"), &start),
-        ("a torn arming line", format!("{header}\n{armed}"), &start),
-        ("another start record", writes.clone(), &other),
+        ("no arming line", format!("{header}\n"), &start, None),
+        (
+            "a torn arming line",
+            format!("{header}\n{armed}"),
+            &start,
+            unwhole,
+        ),
+        (
+            "two members named armed",
+            format!("{header}\n{{{second},{inner}}}\n"),
+            &start,
+            unwhole,
+        ),
+        (
+            "a member beside armed",
+            format!("{header}\n{{{inner},\"more\":0}}\n"),
+            &start,
+            unwhole,
+        ),
+        (
+            "an instant stated twice",
+            format!("{header}\n{twice}\n"),
+            &start,
+            unwhole,
+        ),
+        (
+            "a space behind the member's name",
+            format!("{header}\n{spaced}\n"),
+            &start,
+            unwhole,
+        ),
+        ("another start record", writes.clone(), &other, None),
     ];
-    for (name, record, started) in rows {
+    for (name, record, started, refusal) in rows {
         state::publish(dir, WRITES, record.as_bytes()).unwrap();
         state::publish(dir, &record_name("start", 1), started.as_bytes()).unwrap();
         let asked = Cell::new(0);
@@ -1286,6 +1328,9 @@ fn a_fill_exits_2_ahead_of_its_connection_where_the_records_leave_open_what_the_
         let (var, mut out) = (words(dir, &word), Vec::new());
         let exit = commands::filled_on(&var, (exercise, own_euid()), connect, &mut out);
         assert_eq!((exit, asked.get(), out.len()), (2, 0, 0), "{name}");
+        if let Some(why) = refusal {
+            assert_eq!(powers(), Err(why.to_owned()), "{name}: the look");
+        }
     }
     state::publish(dir, WRITES, writes.as_bytes()).unwrap();
     state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();

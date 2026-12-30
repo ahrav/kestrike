@@ -951,6 +951,8 @@ fn held_state(exercise: &Exercise, owner: u32) -> Result<(std::fs::File, Exercis
 /// The reason, where the records leave open what the last start armed: an open record or a writes record that
 /// does not read, a header that states `last` by another start record than the one that stands, and an arming
 /// line that is not whole or names another instant than the header.
+/// A whole arming line matches the serialization of its parsed value byte for byte and contains exactly one
+/// key, `armed` ([`super::hold::standing_armed`]).
 pub(super) fn powered(state: State, (dir, base, last): At<'_>) -> Result<bool, String> {
     let any_launch = Base {
         launch: None,

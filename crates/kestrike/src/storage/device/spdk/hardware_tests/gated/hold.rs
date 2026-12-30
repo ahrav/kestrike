@@ -343,12 +343,16 @@ type Stated = (Instant, bool);
 
 /// `armed_in` returns the armed hold's instant and whether the hold waits for a publication, as the second line
 /// of `prefix` states them. `armed_in` returns `None` if the second line is missing, lacks a final line feed,
-/// contains invalid JSON, or yields `None` from [`super::reading::armed_by`].
+/// contains invalid JSON, or yields `None` from [`super::reading::armed_by`]. It also returns `None` for a line
+/// that contains a key other than `armed` or differs byte for byte from the serialization of its parsed value,
+/// including lines with repeated keys.
 fn armed_in(prefix: &[u8]) -> Option<Stated> {
     let mut lines = prefix.split_inclusive(|byte| *byte == b'\n').skip(1);
     let line = lines.next()?.strip_suffix(b"\n")?;
     let stated = serde_json::from_slice::<Value>(line).ok()?;
-    let (instant, _, behind) = super::reading::armed_by(&stated)?;
+    // Parsing collapses duplicate keys; the byte comparison rejects lines that contain them.
+    let own = stated.as_object()?.len() == 1 && stated.to_string().as_bytes() == line;
+    let (instant, _, behind) = super::reading::armed_by(&stated).filter(|_| own)?;
     Some((instant, behind))
 }
 
@@ -387,6 +391,7 @@ pub(crate) fn pointing(dir: &Path) -> Result<Option<bool>, String> {
 /// `arming` is what the arming line of the writes record in `dir` states, the record's second: the instant of
 /// the hold it armed, and whether that hold waits for a publication, as a crash's point does. `None` where no
 /// entry stands at the record's name and where no whole arming line stands behind the header.
+/// A whole arming line is the serialization of its parsed value and has `armed` as its one key ([`armed_in`]).
 ///
 /// # Errors
 ///
