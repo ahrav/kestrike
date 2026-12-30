@@ -29072,6 +29072,50 @@
       "reference": "the simulated store's flip ledger, which records the source generation of every committed flip, its stored shard record and page items read apart from any client, and the host's in-memory watermark log, read through the test's own handle on it; the reuses check of storage::store_tests over the (g, n) each attempt adopted, which shard_write_unknown_then_crash makes; the flip ledger is asserted in the two flip cases, shard_write_unknown_then_crash and the parked bump, and an unknown write's shard mark by its generation in flip_unacknowledged_then_crash and by its version in shard_write_unknown_then_crash; create_shard_repeats_after_partial_create and restart_enforces_the_recorded_watermark assert none of the three conditions; no test plants a store client that adopts from a write of unknown outcome; the controls are a second flip of one generation that the store applies over its failed condition, which the ledger counts twice, and the re-read control of storage::store_tests, which takes the attempt a re-read shows consumed and shares it with the second attempt; shard_write_unknown_then_crash also stands in recovery-records-v2-codec-and-successors; the log's file form is modelled by marklog-model and replayed on committed traces by marklog-trace-correspondence"
     },
     {
+      "id": "shared-page-answered-ahead-of-its-write-model",
+      "property": "HitServesItsOwnBytes; SoundObjectIsServed; JournalNamesTheIndex; LostIsAMiss; StopCountsItsLosses",
+      "transition": "the steps of quint/tails.qnt over three fills, two keys, two slots and two pages, in one tenure that writes and one that reads behind a start: a fill that takes its own unit, the lowest free slot and a row of the open page; the terminal of its own unit's write, good or bad, and a fill that ends with no answer; the answer behind the good end of the own unit, which ahead of the page's end puts the object in the index and its row in the writer's list, with the REMOVE of a recorded version that it replaces in the journal in the same step or the drop of that version's waiting INSERT, and which behind the page's good end is one record with the INSERT; the one write of the open page and its terminal, good, or bad with none, a part or the whole of the page on the drive; the INSERT behind the page's good end; the end of the wait for that INSERT, behind which the object gets none; the step in which an object whose page ended badly or whose wait ended leaves the index and the list; an acknowledged INVALIDATE of a key, which covers each version that a fill has begun; a read in two steps, which takes the object from the index and then its row, from the list while the list holds it and from the page otherwise; the flush of the journal's next record; a requested stop, which sends the open page, and the end of its wait with its count; a power cut, at which a page under its write lands whole, in part or not; and the next start, which installs the journal's durable records in order and leaves out each version that an acknowledged INVALIDATE covers",
+      "invariant": "class: a finite check of the model alone, of the whole state graph of its instance and not up to a depth. The index gives a key an object that was put under it, a read takes from the list the row of its own object, also where an earlier object of its slot still has a row there, and each object under a read has its first page on the drive (HitServesItsOwnBytes). A read fails its check only over a page that ended badly: one that began ahead of an INVALIDATE or of a later version of its object still finds the row, since the list is asked by the object's identity whether or not the slot's mark stands (SoundObjectIsServed). For each key the journal of the writing tenure names the object of the index or none, so that a flush of it leaves a later start no version that the index did not hold: none that a later version replaced, none whose waiting INSERT an INVALIDATE or a later version dropped, and none whose wait for the INSERT ended (JournalNamesTheIndex). Each object of the index can be read, behind a start as well: its first page is on the drive and its row is in the list or on the drive, and an answered object whose page ended badly keeps its row in the list until it leaves the index (LostIsAMiss). The count of a stop that ends inside its bound is the number of objects in the index that no INSERT of the journal names (StopCountsItsLosses). PREMISES: UNIT, a unit that a fill or a page took stays taken for the run; SLOT, a slot goes to a new fill once its object left the index, or its fill ended with no answer, and no read holds it; COMPLETED-LANDS and DURABLE, a write that ended with success landed whole and is on the drive behind every cut, as a flushed journal record is; SEAL, a page that landed in part fails its seal and a read takes no row of it; COVERAGE, an INVALIDATE is acknowledged behind the committed write of its coverage, which every later start reads. LIMITS: a finite check of the model at this instance and of no code, and no trace ties a step to a function of the writer; three fills, two keys, two slots, two pages, two reads at one time, one tenure that writes and one start; the model has no clock, so the page's wait, the wait for the INSERT and the stop's bound are an order of steps and no time; it checks no liveness, so it does not show that an object whose page ended badly leaves; the return of a unit, the MOVE of a member to another page, the count of a page's members and the pass that reads it stand outside the model; quint/tail.qnt holds the two steps of the publication, the dropped INSERT, the failed page and the recorded stop beside the return of the units, and this record holds what a read takes for the row, the end of the wait, the bad end in two steps, the stop's count and the journal against the index",
+      "job": "quint",
+      "tests": [
+        "tails-typecheck",
+        "tails-safety",
+        "tails-reach-read-takes-the-row-from-the-list-ahead-of-the-page",
+        "tails-reach-read-takes-the-row-from-the-page-behind-the-record",
+        "tails-reach-read-across-an-INVALIDATE-takes-the-row-from-the-list",
+        "tails-reach-second-object-of-a-slot-takes-its-own-row",
+        "tails-reach-wait-for-the-INSERT-ends-and-the-object-leaves",
+        "tails-reach-object-of-a-failed-page-is-read-from-the-list-until-it-leaves",
+        "tails-reach-page-lands-for-the-answered-object-beside-a-fill-with-no-answer",
+        "tails-reach-stop-counts-the-answered-object-with-no-INSERT",
+        "tails-reach-cut-behind-an-answer-leaves-the-key-a-miss",
+        "tails-reach-replaced-version-read-again-where-the-cut-took-its-REMOVE"
+      ],
+      "controls": [
+        {
+          "test": "tails-control-row-asked-by-the-slot",
+          "violation": "violation HitServesItsOwnBytes"
+        },
+        {
+          "test": "tails-control-row-asked-under-the-slot-s-mark",
+          "violation": "violation SoundObjectIsServed"
+        },
+        {
+          "test": "tails-control-INVALIDATE-leaves-the-waiting-INSERT",
+          "violation": "violation JournalNamesTheIndex"
+        },
+        {
+          "test": "tails-control-bad-end-keeps-its-objects-in-the-index",
+          "violation": "violation LostIsAMiss"
+        },
+        {
+          "test": "tails-control-stop-counts-no-answered-object",
+          "violation": "violation StopCountsItsLosses"
+        }
+      ],
+      "reference": "quint/tails.qnt with the cases that crates/kestrike-tools/src/quint_check/tails.rs declares; tails-safety binds BOUND to 0, where the model counts no step, and searches the whole state graph; each reach case and each control binds BOUND to its recipe's length and ends at the recipe's last action; a control is one text replacement of the model's copy; the section on the shared page answered ahead of its write of quint/README.md holds the tables of the steps, the properties and the cases, and what the model leaves out"
+    },
+    {
       "id": "shared-reach-sequences-refuse-a-record-they-cannot-complete-on-before-their-first-write",
       "property": "a-sequence-that-cannot-complete-on-the-record-it-read-writes-nothing; RecordsBeforeDevice; CAS-BEFORE-DEVICE; HOST-LOSS-KEEPS-VOLUME",
       "transition": "step 1 of the named standby's takeover and of the shared-reach fresh first acquisition, and the shared-reach restart behind its read of the host-local record, over a shard record whose page cap lies below the encoded empty coverage page, and step 1 of the takeover and the shared-reach restart behind that read over a shard record whose named checkpoint the volume record's layout cannot hold, each over the store double, a local-record double and a scripted device, the incarnation's park behind the restart's refusal on either ground, under the host's agent, the report's sealing and the rollout gate's grading, the restart's two cases of a marker's attachment, and the takeover's and the single-reach restart's case of it, over a state directory's own owner lock and fresh records in that double's place; the host's exit and the report's label for each check the sequences add; the takeover's final shard read and the lineage arm's shard read behind its second Report, over a shard record that a write of the store double replaces at the sequence's own tenure behind its first write",
