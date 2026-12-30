@@ -480,8 +480,13 @@ fn a_load_counts_each_member_by_the_unit_its_row_or_its_record_names() {
 #[test]
 fn a_start_with_no_room_for_the_tables_refuses_a_volume_with_members_and_the_start_behind_it_has_them()
  {
-    const LACKS: u64 = 4_097;
-    let short = || prefixed_storage_with(|volume| volume.tails_short = LACKS);
+    let lacks = || prefixed_storage_with(|volume| volume.tails_short = Some(4_097));
+    refused_and_opened(lacks, 4_097);
+    let without_a_figure = || prefixed_storage_with(|volume| volume.tails_short = Some(0));
+    refused_and_opened(without_a_figure, 0);
+}
+
+fn refused_and_opened(short: fn() -> Storage<TestPlatform>, lacks_bytes: u64) {
     let (store, mut entries, _) = written_in(sharing, 3);
     let plants = plant(&mut entries, &[(1, 5), (2, 5)]);
     reopen(
@@ -496,7 +501,7 @@ fn a_start_with_no_room_for_the_tables_refuses_a_volume_with_members_and_the_sta
             assert!(!volume.recovery.warm_droppable(), "the checkpoint is kept");
             assert_eq!(
                 volume.open_reason(),
-                OpenReason::SharedPages { lacks_bytes: LACKS }
+                OpenReason::SharedPages { lacks_bytes }
             );
             let budget = &mut WorkBudget::new(1 << 16);
             assert!(storage.reserve(Some(0), Some(40), budget).is_err());

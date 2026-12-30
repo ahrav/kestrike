@@ -127,7 +127,7 @@ pub struct WarmReport {
     /// key the coverage touches.
     pub omitted: u64,
     pub omitted_places: u64,
-    pub tails_short: u64,
+    pub tails_short: Option<u64>,
     /// The conversion counts each entry it skips for permanent expiry.
     pub expired: u64,
     /// Entries installed at the commit. An entry whose pair the load's reading or sample alone judges expired counts
@@ -272,7 +272,7 @@ struct WarmRecord {
     slot_version: Option<u32>,
     omitted: u64,
     omitted_places: u64,
-    tails_short: u64,
+    tails_short: Option<u64>,
     expired: u64,
     installed: u64,
 }
@@ -406,7 +406,7 @@ impl Recorder {
     }
 
     pub(super) fn warm_short_of_tails(&mut self, bytes: u64) {
-        self.report.warm.tails_short = bytes;
+        self.report.warm.tails_short = Some(bytes);
     }
 
     pub(super) fn warm_unfit(&mut self) {
@@ -584,10 +584,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             super::super::MetadataOutcome::Unloadable(refusal) => {
                 let report = self.recovery.report().warm;
                 let unread = super::open::Unread::of(&report);
-                if refusal == super::super::LoadRefusal::Memory && report.tails_short > 0 {
-                    return super::OpenReason::SharedPages {
-                        lacks_bytes: report.tails_short,
-                    };
+                if refusal == super::super::LoadRefusal::Memory
+                    && let Some(lacks_bytes) = report.tails_short
+                {
+                    return super::OpenReason::SharedPages { lacks_bytes };
                 }
                 super::OpenReason::refused(refusal, report.cause, report.reason, unread)
             }

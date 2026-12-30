@@ -1436,21 +1436,22 @@ impl Plan {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
         let plan = |tails| Self::with_tails(config, recovery, mapped, form, (free, tails));
         match AttachShape::shares_tails(kind) {
-            true => plan((true, 0)).or_else(|_| {
+            true => plan((true, None)).or_else(|_| {
                 let ample = Config {
                     engine_bytes: AMPLE_ENGINE,
                     ..config.clone()
                 };
                 let ample =
-                    Self::with_tails(&ample, recovery, mapped, form, (free, (true, 0))).ok();
+                    Self::with_tails(&ample, recovery, mapped, form, (free, (true, None))).ok();
                 let charged = ample.as_ref().map_or(0, |ample| ample.charged);
-                let mut plan = plan((false, charged.saturating_sub(config.engine_bytes)))?;
+                let short = charged.saturating_sub(config.engine_bytes);
+                let mut plan = plan((false, Some(short)))?;
                 if let Some(ample) = ample {
                     plan.every_place = ample.every_place;
                 }
                 Ok(plan)
             }),
-            false => plan((false, 0)),
+            false => plan((false, None)),
         }
     }
 
@@ -1459,7 +1460,7 @@ impl Plan {
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
         form: Form,
-        (free_slots, (shared_tails, tails_short)): (Option<u32>, (bool, u64)),
+        (free_slots, (shared_tails, tails_short)): (Option<u32>, (bool, Option<u64>)),
     ) -> Result<Self, Refused> {
         let most = form.most;
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);

@@ -2167,10 +2167,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Adopts one conversion piece; once every piece landed, the marks follow.
     fn converted(&mut self, mut converted: Converted) {
         let short = match converted.uncounted {
-            0 => 0,
+            0 => None,
             _ => self.storage.tails_short,
         };
-        if short > 0 && converted.refusal.is_none() {
+        if let Some(short) = short
+            && converted.refusal.is_none()
+        {
             self.recovery.warm_short_of_tails(short);
             converted.refuse(LoadRefusal::Memory, None);
         }

@@ -562,8 +562,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if loads {
             super::warm::destinations(composed.index).map_err(StartRefusal::Load)?;
         }
-        let lacks_bytes = next.storage.volume.tails_short;
-        if loads && lacks_bytes > 0 && self.storage.pool().tail_units().can_hold_rows() {
+        if let Some(lacks_bytes) = next.storage.volume.tails_short
+            && loads
+            && self.storage.pool().tail_units().can_hold_rows()
+        {
             return Err(StartRefusal::SharedPages { lacks_bytes });
         }
         let bound = authority.bound_layout().map(|layout| layout.entries);
