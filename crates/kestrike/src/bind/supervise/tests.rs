@@ -2267,6 +2267,74 @@ fn the_record_states_the_late_reports_of_each_child_s_last_status_ahead_of_its_e
     );
 }
 
+#[test]
+fn the_record_counts_the_late_reports_of_an_entry_that_is_the_status_s_own_alone() {
+    exact_child::run(
+        "bind::supervise::tests::the_record_counts_the_late_reports_of_an_entry_that_is_the_status_s_own_alone",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-foreign-late-reports");
+            let cell = StatusCell::default();
+            let tenure = |epoch: u32| {
+                let epoch = ActivatedEpoch::new(epoch).unwrap();
+                Some((ShardGeneration::new(1).unwrap(), epoch))
+            };
+            let laid = |incarnation: Incarnation, _: Option<Ended>| {
+                let serving = |entry: Option<VolumeEntry>| Status {
+                    tenure: tenure(2),
+                    entry,
+                    ..status(incarnation, Phase::Serving, None)
+                };
+                let counted = |volume: &str, shard: u32, epoch: u32, late: u32| {
+                    serving(Some(VolumeEntry {
+                        shard: Shard::new(shard).unwrap(),
+                        tenure: tenure(epoch),
+                        reports_late: Some(late),
+                        ..bare(volume, RecordedRole::Owner)
+                    }))
+                };
+                vec![
+                    ("own", counted("vol-0a", 1, 2, 3)),
+                    ("volume", counted("vol-0b", 1, 2, 41)),
+                    ("shard", counted("vol-0a", 7, 2, 42)),
+                    ("tenure", counted("vol-0a", 1, 4, 43)),
+                    ("bare", serving(None)),
+                ]
+            };
+            let acts = [
+                "f=volume,b,x=3",
+                "f=shard,b,x=3",
+                "f=tenure,b,x=3",
+                "f=volume,f=shard,f=tenure,f=own,b,x=3",
+                "f=own,f=volume,b,x=3",
+                "f=own,f=shard,b,x=3",
+                "f=own,f=tenure,b,x=3",
+                "f=own,f=bare,b,x=3",
+                "serve",
+            ];
+            let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
+                until("the ninth start", || stage.starts().get(8).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let mut told = stage.told();
+            told.retain(|line| line.starts_with("counts "));
+            let counts = [
+                "counts 1 reports_late=none",
+                "counts 2 reports_late=none",
+                "counts 3 reports_late=none",
+                "counts 4 reports_late=3",
+                "counts 5 reports_late=3",
+                "counts 6 reports_late=3",
+                "counts 7 reports_late=3",
+                "counts 8 reports_late=3",
+                "counts 9 reports_late=none",
+            ];
+            assert_eq!(told, counts);
+        },
+    );
+}
+
 /// The history of an end behind a held final status: the first child publishes a held status as its last
 /// and exits with `code`; the cell is held while the shell takes that child's frames, and is read once the
 /// second child has started and again once that child, which waits for the case, has published its first
