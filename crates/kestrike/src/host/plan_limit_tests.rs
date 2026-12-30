@@ -51,17 +51,18 @@ impl Drop for Set {
 
 /// 100,000 PUTs a second of 1,000 bytes, each of a key of its own, over a table whose every key holds an object, so
 /// each PUT evicts one. A removed slot returns once the store acknowledges a certified end above it. That takes a third
-/// of the rest until a step is asked, and then up to three calls of 20 ms, 6,000 slots at this rate. A third of 12,960
-/// slots and those leave 3,574 of the mark of 13,894.
+/// of the rest until a step is asked, and then up to three calls of 30 ms, 9,000 slots at this rate. A third of 12,960
+/// slots and those leave 574 of the mark of 13,894 by that sum, and this load leaves 4,785 at the least.
 ///
-/// Half of a rest of 7,016 slots and those pass its mark of 7,950: no slot is free 0.9 s into the load, and PUTs wait
-/// for one. The owner's one turn a round does the work of eight, and a device command takes two rounds.
+/// Half of a rest of 7,016 slots and those pass its mark of 7,950: no slot is free in the load's first 1.2 s, and PUTs
+/// wait for one. At a store of 20 ms that rest leaves 1,862. The owner's one turn a round does the work of eight, and a
+/// device command takes two rounds.
 #[test]
-fn an_ebs_owner_at_100_000_small_puts_a_second_beside_a_store_of_20_milliseconds_keeps_a_slot_free()
+fn an_ebs_owner_at_100_000_small_puts_a_second_beside_a_store_of_30_milliseconds_keeps_a_slot_free()
 {
-    let _memory = super::holding_mib(1_380);
+    let _memory = super::holding_mib(1_070);
     const RATE: u64 = 100_000;
-    const SPAN_US: u64 = 2_000_000;
+    const SPAN_US: u64 = 1_200_000;
     let config = rated(256_000, 4_194_304_000);
     let plan = planned(&config).expect("the configuration plans");
     let small = plan.shaped().small_puts as usize;
@@ -132,7 +133,7 @@ fn an_ebs_owner_at_100_000_small_puts_a_second_beside_a_store_of_20_milliseconds
         }
     };
     let stepping = Stepping {
-        store_us: 20_000,
+        store_us: 30_000,
         walk_slots: Some(410),
         ..LAB
     };
