@@ -87,11 +87,12 @@ const OVERFLOW: &str = "/proc/sys/kernel/overflowuid";
 
 /// `read_as` states, for the line of a refused directory, what was read of the entries the line names.
 /// `entries` holds each named entry that `stat` read, with the owner's ID and the mode. The text gives
-/// both values of each entry and then `uid`, the ID that judged them, so a reader tells the entry at
-/// fault from one that is named for a link or a directory on the way to it. Where an owner's ID is
-/// neither `uid` nor root's and equals `overflow`, the text says what the kernel shows that ID for: in
-/// a user namespace that leaves root unmapped, each directory of root's reads so, and no directory
-/// below one passes. The text is empty for no entry.
+/// both values of each entry and then `uid`, the ID that judged them. It marks an entry that reads as
+/// `uid`'s own with no write bit for its group or other users as named for the way to it: the check
+/// names such an entry for a link or a directory on that way. Where an owner's ID is neither `uid` nor
+/// root's and equals `overflow`, the text says what the kernel shows that ID for: in a user namespace
+/// that leaves root unmapped, each directory of root's reads so, and no directory below one passes.
+/// The text is empty for no entry.
 fn read_as(entries: &[(Text, u32, u32)], uid: u32, overflow: Option<u32>) -> Text {
     let Some(last) = entries.len().checked_sub(1) else {
         return Text::new();
@@ -99,13 +100,18 @@ fn read_as(entries: &[(Text, u32, u32)], uid: u32, overflow: Option<u32>) -> Tex
     let mut read = Text::from("; ");
     for (at, (name, owner, mode)) in entries.iter().enumerate() {
         let verb = if at == 0 { " reads as" } else { " as" };
+        let way = if *owner == uid && mode & ownership::SHARED == 0 {
+            " (named for the way to it)"
+        } else {
+            ""
+        };
         let behind = match last - at {
             0 => "",
             1 => " and ",
             _ => ", ",
         };
         let values = format!(
-            "{verb} owned by the user id {owner} at mode {:04o}{behind}",
+            "{verb} owned by the user id {owner} at mode {:04o}{way}{behind}",
             mode & 0o7777
         );
         read = text!(read, name, Text::from(values));

@@ -8463,7 +8463,8 @@ pull request that cites a mutation report, follow
   leaves root unmapped each directory of root's reads as another user's, so a
   temporary directory below the home directory is rejected there: `TMPDIR`,
   and `CARGO_TARGET_DIR` for a checkout below such a directory, name a
-  directory with none of root's above it. When the command refuses
+  directory that reads as the user's own with each directory above it. When
+  the command refuses
   because the test body or its `mod` line sits in the fixed production file, or
   because the base crashes as the declared defect, the pull request cites the
   `red-green refused:` line, or the `red-green rejected:` line when the fixed

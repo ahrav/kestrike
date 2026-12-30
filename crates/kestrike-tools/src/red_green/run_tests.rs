@@ -126,8 +126,9 @@ fn the_temporary_root_is_tmpdir_when_set_and_not_empty() {
 }
 
 /// The modes are written as `stat` gives them, with the file type's bits, and each expected text is
-/// worked by hand: the owner and the four octal digits of the permission bits of each entry, the
-/// judging ID, and the overflow sentence only for an owner that is neither the judging ID nor root's.
+/// worked by hand: the owner and the four octal digits of the permission bits of each entry, the mark
+/// of an entry that is the judging ID's own and closed to its group and other users, the judging ID,
+/// and the overflow sentence only for an owner that is neither the judging ID nor root's.
 #[test]
 fn the_reading_of_a_refused_directory_gives_each_owner_and_mode_and_says_what_an_overflow_owner_is()
 {
@@ -140,8 +141,9 @@ fn the_reading_of_a_refused_directory_gives_each_owner_and_mode_and_says_what_an
         entry("/home/u/.cargo/config.toml", 2000, 0o100_644),
     ];
     let three = "; /home reads as owned by the user id 65534 at mode 0755, /home/u/.cargo as owned \
-                 by the user id 2000 at mode 0755 and /home/u/.cargo/config.toml as owned by the \
-                 user id 2000 at mode 0644, and your user id is 2000";
+                 by the user id 2000 at mode 0755 (named for the way to it) and \
+                 /home/u/.cargo/config.toml as owned by the user id 2000 at mode 0644 (named for \
+                 the way to it), and your user id is 2000";
     assert_eq!(
         read_as(&unmapped_root, 2000, Some(65534)),
         Text::from(format!("{three}{overflow}"))
@@ -162,6 +164,13 @@ fn the_reading_of_a_refused_directory_gives_each_owner_and_mode_and_says_what_an
     assert_eq!(
         read_as(&own[1..], 1000, Some(0)),
         Text::from("; /y reads as owned by the user id 0 at mode 0775, and your user id is 1000")
+    );
+    assert_eq!(
+        read_as(&[entry("/w/.cargo", 1000, 0o040_700)], 1000, None),
+        Text::from(
+            "; /w/.cargo reads as owned by the user id 1000 at mode 0700 (named for the way to \
+             it), and your user id is 1000"
+        )
     );
     assert_eq!(read_as(&[], 2000, Some(65534)), Text::new());
 }
