@@ -32,6 +32,7 @@
 use super::super::checkpoint::READ_DEPTH;
 use super::super::geometry::{EXTENT_CHARGE_LIMIT, LOCAL_HEADER_LIMIT};
 use super::super::kept::KEPT_MAX;
+use super::super::kept::KeptBytes;
 use super::super::os::Platform;
 use super::super::owner::Storage;
 use super::super::record::first_window_end;
@@ -288,7 +289,7 @@ pub(crate) struct KindFacts {
     pub(crate) whole_unit: bool,
     pub(crate) classes: bool,
     pub(crate) one_copy: bool,
-    pub(crate) kept_tails: bool,
+    pub(crate) kept_bytes: KeptBytes,
     /// `bodies_out` sets the drive-wide limit, in bytes, on GET records read at once across all owners.
     pub(crate) bodies_out: Option<u64>,
     pub(crate) read_count: bool,
@@ -529,11 +530,7 @@ pub const REPORT_SERVICE_US: u64 = 5_000;
 /// commands it accepted earlier, at most the table's other slots. A volume that completes `rate` commands a
 /// second ends the table's commands in half the deadline less the Report's own service, so the Report returns
 /// inside that half. A Report past its deadline renews no serving window, so an owner whose Reports stay late
-/// serves to its window's end and nothing behind it, and writes nothing: the bound sizes the table so that a
-/// full table is no cause of that, and no safety property rests on it. Half the deadline is the rule's target
-/// and no promise of a Report's time. The bound assumes the volume sustains `rate` commands a second. Where the
-/// volume sustains less than `rate`, a Report behind a full table can wait longer than half the deadline, so
-/// [`rate_need`] holds the table to the commands the volume needs to reach its rate.
+/// serves to its window's end and nothing behind it, and writes nothing.
 fn report_bound(deadline_us: u64, rate: u64) -> u32 {
     // A deadline of twice the service or less leaves the table no time, and the bound is 0.
     let table_us = deadline_us.saturating_sub(2 * REPORT_SERVICE_US);
@@ -541,15 +538,8 @@ fn report_bound(deadline_us: u64, rate: u64) -> u32 {
     u32::try_from(commands).unwrap_or(u32::MAX)
 }
 
-/// [`rate_need`] sizes the table for 6 ms of commands at the stated operation rate.
-/// Two `io2` volumes of 16,000 operations a second reached that rate with some 47 commands of 241,664 bytes
-/// open, and with 16 to 32 where writes alone stood open, in the runs of one night. 6 ms of 16,000 operations
-/// a second are 96 commands. The observed depths apply to one volume kind at one rate and one command size,
-/// and the provider guarantees no such depth.
 pub const RATE_NEED_US: u64 = 6_000;
 
-/// `operations` is the stated operation rate, since a volume ends small commands at that rate, and the rate
-/// [`report_bound`] takes where a grant states bytes alone.
 fn rate_need(operations: u64) -> u32 {
     let commands = u128::from(operations) * u128::from(RATE_NEED_US) / 1_000_000;
     u32::try_from(commands).unwrap_or(u32::MAX)
@@ -793,7 +783,7 @@ impl AttachShape {
                 whole_unit: false,
                 classes: true,
                 one_copy: false,
-                kept_tails: false,
+                kept_bytes: KeptBytes::of(176),
                 bodies_out: None,
                 read_count: false,
                 put_ahead: 1,
@@ -818,7 +808,7 @@ impl AttachShape {
                 whole_unit: true,
                 classes: false,
                 one_copy: true,
-                kept_tails: true,
+                kept_bytes: KeptBytes::of(128),
                 bodies_out: Some(7_300_000),
                 read_count: true,
                 put_ahead: 1,
@@ -843,7 +833,7 @@ impl AttachShape {
                 whole_unit: false,
                 classes: true,
                 one_copy: true,
-                kept_tails: false,
+                kept_bytes: KeptBytes::NONE,
                 bodies_out: None,
                 read_count: false,
                 put_ahead: 0,
@@ -1367,8 +1357,6 @@ impl AttachShape {
     ///
     /// - The table holds at most the driver's queue and, on a device with Reports, [`report_bound`] of the
     ///   stated rate.
-    /// - On that device the table also holds at most [`rate_need`] of `host.operations`, and of the stated rate
-    ///   where `host.operations` is `None`. A need under `today`'s table depth gives that depth.
     /// - A read holds ahead as many commands as the largest object the host admits has beyond its first, those of
     ///   one extent for each of its extents, at most [`MAX_READ_AHEAD`]. The read buffers back a GET for each
     ///   [`BUFFERS_PER_READ`] of them and one for each command ahead.

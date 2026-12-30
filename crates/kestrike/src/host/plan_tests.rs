@@ -548,8 +548,8 @@ fn a_plan_of_2_048_slots_holds_them_in_one_shard_with_the_bytes_and_the_layout_o
         charges.index,
         charges.startup,
     );
-    assert_eq!(charged, (4096, 325_560, 94_632, 1024));
-    assert_eq!(charges.total(), Some(425_312));
+    assert_eq!(charged, (4096, 325_560 + 2048 * 184, 94_632, 1024));
+    assert_eq!(charges.total(), Some(425_312 + 2048 * 184));
 }
 
 /// The serving gate admits the lab configuration's plan: its storage, its arena and its command table's depth
@@ -1235,8 +1235,7 @@ fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_with_both_rat
             "{entry:?}"
         );
     }
-    // 64,000 operations and 4,194,304,000 bytes a second end 720 commands of 262,144 bytes in the 45 ms that
-    // half the Report deadline of 100 ms leaves the table, so the queue of 192 bounds the table. 189 slots stand beside the metadata command and
+    // 189 slots stand beside the metadata command and
     // the two reservation commands; the 256 read buffers back 128 gets, the writes keep 61, and a put takes
     // one of the 96 write buffers up to the 32 that the volume's 64 free slots back. A large object is four
     // commands, so the 32 puts ask 128 and hold the 61 write slots and the metadata slot.
@@ -9319,8 +9318,7 @@ fn a_write_that_ends_in_a_stop_s_wait_answers_no_put_and_publishes_nothing() {
     }
 }
 
-/// An owner planned under a stated rate starts with 32 PUTs at once and answers each. The plan over a volume
-/// of 64,000 operations a second holds 32 PUTs and gives each of its two clients half of them. Each client
+/// An owner planned under a stated rate starts with 32 PUTs at once and answers each. Each client
 /// sends 16 PUTs of 1,024 bytes, each of a key of its own, in one round, and each of the 32 is published. A
 /// reply ring of the 12 entries a plan with no stated rate holds would leave a client's thirteenth reply no
 /// entry.
@@ -13388,11 +13386,14 @@ fn an_nvme_plan_keeps_a_place_for_each_slot_its_engine_budget_holds_and_starts_a
     assert_eq!(some.configured.volume.kept_tails, 1_000);
     assert!(total(&some.storage) <= some.storage.engine_budget().limit());
     let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
-    let keeps = kinds.map(|kind| AttachShape::facts(kind).kept_tails);
-    assert_eq!(keeps, [false, true, false]);
+    let places = kinds.map(|kind| AttachShape::facts(kind).kept_bytes.place_bytes());
+    assert_eq!(places, [184, 136, 8]);
     let shared = planned(&configured()).expect("the lab configuration plans");
-    assert_eq!(shared.kept_tails(), None);
-    assert_eq!(shared.storage.volume().kept_tails, 0);
+    let slots = shared.storage.volume().slot_count;
+    assert_eq!(shared.kept_tails(), Some((slots, slots)));
+    let rotating = planned_on(&configured(), DeviceKind::Hdd).expect("the rotating disk plans");
+    assert_eq!(rotating.kept_tails(), None);
+    assert_eq!(rotating.storage.volume().kept_tails, 0);
 }
 
 #[derive(Debug)]

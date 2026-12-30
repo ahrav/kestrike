@@ -27,8 +27,6 @@
 //!   came. The owner closes its admission and ends every request ahead of the volume's close, and its
 //!   publication refuses behind a close, so a terminal taken in the wait answers no request and publishes
 //!   nothing. A tenure whose withdrawal named a successor does not wait.
-//!   Before the owner closes the volume, [`teardown`] seals the suffix log and waits until its sealed blocks
-//!   are durable, for half of its patience at the most, so a stop can take that wait ahead of the bound.
 //! - CUSTODY-RETURNS: a bring-up that ends short of `Live` returns the transport and the value that holds the
 //!   driver, in [`Custody`], so the caller can stop the driver.
 //! - HOST-LOSS-KEEPS-VOLUME: a bring-up that ends short of `Live` requests a flip only where the tenure's authority
@@ -911,10 +909,6 @@ fn short_of_live(authority: &AuthorityReport, metadata: MetadataOutcome, target:
 /// that ask, the driver's quiesce and the delivery of the terminals it leaves, takes its own time inside the
 /// drain's bound, which holds as it did. The settings of the waits behind a stop, the unit's stop timeout and
 /// the supervisor's wait behind an incarnation's last status, are unchanged.
-///
-/// Before the owner closes the volume, [`teardown`] seals the suffix log and waits until its sealed blocks are
-/// durable, for half of its patience at the most, since those blocks hold acknowledged records. Over a volume
-/// that ends no write a stop takes that wait, then this bound, then the driver's stop.
 pub const STOP_WAIT_US: u64 = 500_000;
 
 pub const SINGLE_REACH_FOREIGN: &str =

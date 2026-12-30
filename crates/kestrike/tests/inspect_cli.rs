@@ -3297,7 +3297,7 @@ mod plan_word {
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes, engine_bytes, volume_iops and volume_bytes_per_sec; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key; the two rates are given together or not at all, and without them the plan is of a configuration that omits both keys
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values
   every other key of an owner's configuration is held at the values of an owner of one client, with a registrant_max of 8 and a report_deadline_us of 100000, either of which can move the arena's pages, and the plan is of a volume of kind ebs, with no mapped device: an owner's start plans on the kind its mappings record, so exit 0 judges these values for kind ebs alone
-  for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit, which is engine_bytes; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them
+  for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, and kept_places, the object slots of an ebs owner that such a place backs; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them
   the owner's process takes more of its host's pool than the arena's pages: the native libraries take a share of their own, which is read at a start and is no figure of the plan; step 9 of docs/runbooks/failover/RB-activation.md names the line in which a start prints how far the free pages fell over the arena and that share together
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
   exit 0: the plan's figures are printed
@@ -3365,7 +3365,7 @@ mod plan_word {
         let one_extent = format!(
             "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=253888 engine_bytes=268435456\n\
              layout units=4228 slots=4 slot_units=30 entries=1156 delta_blocks=4099\n\
-             engine charge_bytes={} budget_bytes=268435456\n\
+             engine charge_bytes={} budget_bytes=268435456 kept_places=1156\n\
              budgets start_bytes=1073741824 headroom_bytes=1073741824 sum_bytes=2415919104\n\
              rest objects=1024 placed_bytes=253952\n\
              journal ebs_blocks_a_second={} nvme_blocks_a_second={} hdd_blocks_a_second={}\n\
@@ -3505,7 +3505,7 @@ mod plan_word {
         assert!(lines[1].ends_with(" delta_blocks=65539"), "{}", lines[1]);
         let engine = lines[2].split_once(" budget_bytes=");
         let (charge, budget) = engine.expect("the engine line's budget");
-        assert_eq!(budget, "536870912");
+        assert_eq!(budget, "536870912 kept_places=1260814");
         let charge = charge.strip_prefix("engine charge_bytes=");
         let charge: u64 = charge.expect("the engine line's charge").parse().unwrap();
         assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
