@@ -2457,10 +2457,11 @@ fn a_list_ended_by_a_miscount_draws_no_line_behind_a_receiver_that_is_no_path() 
 /// `Command` stands in another type's list with a `,` or a second `>` behind it, and in the
 /// third the call stands behind the parentheses that hold the `new`: a reader that takes every
 /// `Command` of a receiver for the receiver, or a `new` with no call directly behind it for a
-/// start, refuses them. The fourth opens with `#![`, as a Rust attribute does: a reader that
-/// takes every `#!` for a script's refuses the `exec` below it. The fifth holds its `exec` on the
-/// script's first line, a comment to the shell: a reader that searches that line as it searches
-/// the later ones refuses it. Each of these two is a starting line and no line of the class. The
+/// start, refuses them. The third row pins a limit and no goal: a reader that reads a call
+/// behind such parentheses may draw its line, and the row then changes with it. The fourth
+/// opens with `#![`, as a Rust attribute does: a reader that takes every `#!` for a script's
+/// refuses the `exec` below it. The fifth holds its `exec` on the script's first line, a comment
+/// to the shell: a reader that searches that line as it searches the later ones refuses it. The
 /// control is a script's text that a start hands to a shell, which draws its line: a reader that
 /// passes whatever goes to another program passes it.
 #[test]
