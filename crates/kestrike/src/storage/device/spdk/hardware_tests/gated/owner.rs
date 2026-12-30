@@ -2490,6 +2490,7 @@ where
                         };
                         let _ = scope.recovered.set(recovery);
                     }
+                    let refused = || owner.authority_report().refusal.is_some();
                     if let Err(why) = serving.turn(&gated, storage, now) {
                         return Some(Exit::Fault(why));
                     }
@@ -2507,6 +2508,7 @@ where
                             held_invalidations: owner.held_invalidations(),
                             ending: duty_ended.get() || serving.drain.is_some(),
                             stopped: &stopped,
+                            refused: &refused,
                             dir: &scope.dir,
                             publish: &published,
                         }
