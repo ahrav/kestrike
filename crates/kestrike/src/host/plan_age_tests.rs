@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use super::{
     BEGUN, LAB, LIMITS, ROUND_US, Round, SlotRun, Stepping, SuffixBounds, Volume, WHOLE_SLOT,
-    configured, one_of_two_at_400_mib, opened, planned, tenure_under,
+    configured, holding_mib, opened, planned, tenure_under,
 };
 use crate::failover::records::{UNIT_ENTRIES, delta_blocks};
 use crate::host::config::Config;
@@ -286,7 +286,7 @@ fn arm_of(arm: Arm) -> Vec<Lost> {
 /// judge finds a fill 7.9 ms old at 1.0 ms a write.
 #[test]
 fn no_cut_loses_a_change_older_than_the_interval_and_two_writes_at_16_blocks() {
-    let _turn = one_of_two_at_400_mib();
+    let _memory = holding_mib(740);
     let mut oldest = Vec::new();
     for write_us in [400, 1_000] {
         for beside in [Beside::Load, Beside::Pass, Beside::Stall, Beside::Wrap] {

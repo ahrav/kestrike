@@ -66,7 +66,7 @@ impl<H: Held, P: Copy, R: Runtime> Checkers<H, P, R> {
     }
 
     /// The return value counts verdicts returned by [`take`](Self::take) across all checkers, modulo 2^32.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn taken(&self) -> u32 {
         (self.set.iter()).fold(0, |sum, checker| sum.wrapping_add(checker.taken))
     }

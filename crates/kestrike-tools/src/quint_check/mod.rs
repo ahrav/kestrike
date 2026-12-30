@@ -57,6 +57,7 @@ pub(crate) mod session_argv;
 mod session_cases;
 mod settings;
 mod settle;
+mod shell;
 mod siblings;
 pub mod standbys;
 mod starting;

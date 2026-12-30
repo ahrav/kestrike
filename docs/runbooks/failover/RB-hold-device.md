@@ -1081,6 +1081,28 @@ refused with `reads a reset in progress ahead of the write`, and the reboot that
 A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is given no standby, so
 nothing serves it until a start passes.
 
+### One owner of several that share a drive
+
+No shipped program starts several owners over one drive. This section states what such a process leaves
+([the state root](RB-bind-volume.md#the-root-of-a-drive-that-several-owners-share)).
+
+An owner whose end gave no proof that its network function or its range of the drive stopped is held: it starts no
+more in that process (`Ending::held` in `host/owners.rs`). Its function keeps bus mastering and can still write the
+owner's memory, which stays mapped and counted. The other owners of the drive serve on.
+
+- Leave the process running while the others serve. A restart ends every owner of the drive, and no start may follow it
+  in that boot: the start that proves a killed owner's devices quiet reads the record of one owner, and no shipped
+  start takes a root of several.
+- Release nothing and bind nothing in the root or in any `owner.<k>` while the process runs. The process holds each
+  function's VFIO group, and a release ends `VfioInUse`.
+- Ask for the reboot as [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) does. It takes every owner of
+  the drive down at once.
+- Behind the process's end, read the mark of the boot in the root and in each `owner.<k>`. A mark bars the binds and
+  the releases of its own directory alone. The root's record names the controller alone, so the proof of a quiet
+  controller can lift the root's mark: that shows nothing of a network function. Where an owner was held, release no
+  directory of the root inside that boot, whatever the marks read.
+- Behind the reboot bind the drive and then each `owner.<k>`, each with `--earlier-boot`.
+
 ### What an ended owner leaves in the pool
 
 On a host that its configuration lists as one that may run with no IOMMU, an owner takes the memory that its
