@@ -6850,6 +6850,98 @@ fn stop_releases_nothing_where_it_did_not_read_the_end_of_its_units() {
     assert_eq!((exit, released), (1, false));
 }
 
+/// The row that the service manager keeps in its listing of units for a unit whose main process runs on behind
+/// the stop signal.
+const STOPPING: &str =
+    "made-run-1-4-1.service loaded deactivating stop-sigterm /opt/kestrike-test\n";
+
+/// `Outlived` lists the unit of [`STOPPING`] through the cell's own reading of the row, at every listing. Each
+/// stop request it takes ends as the client of a stop that reached its limit does.
+struct Outlived(u32);
+
+impl Units for Outlived {
+    fn active(&mut self, prefix: &str, _: u64) -> Result<Vec<Live>, String> {
+        Ok(super::units::live_units(STOPPING, prefix))
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        self.0 += 1;
+        Err(format!(
+            "systemctl stop {unit}: systemctl: unfinished at the limit"
+        ))
+    }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// A stop over a unit that the manager keeps in its stopping state, the first and a later one alike, reads the
+/// unit as live: it sends the manager one request, is left with the unit as not shown ended, and releases
+/// nothing.
+#[test]
+fn a_later_stop_over_a_unit_in_its_stopping_state_asks_once_and_releases_nothing() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let state = held_id(&base.state);
+    let mut units = Outlived(0);
+    for requests in [1, 2] {
+        let mut asked = None;
+        let release = |limit| {
+            asked = Some(limit);
+            (true, None)
+        };
+        let stopped = super::commands::stopped(&base, state, &mut units, &mut counting(), release);
+        let Err(Unstopped::Unended(unended)) = stopped else {
+            panic!("stop {requests} read the unit in its stopping state as ended: {stopped:?}");
+        };
+        assert_eq!(unended.remains, Remains::Running(vec![UNIT.to_owned()]));
+        assert_eq!(asked, None, "stop {requests}: no release");
+        assert_eq!(units.0, requests, "one request a stop");
+    }
+}
+
+/// A start over a state directory whose unit the manager keeps in its stopping state reads the unit as live
+/// under the lifecycle lock: it exits 2, binds nothing, writes no start record and launches nothing.
+#[test]
+fn a_start_over_a_unit_in_its_stopping_state_exits_2_and_binds_and_launches_nothing() {
+    use super::binding::{Binder, INSTANCE, Manifest};
+    let _quiet = super::binding::spawn_quiet();
+    let (scratch, vars) = launchable();
+    let root = scratch.path();
+    let state = root.join("state");
+    let host = super::measure_steps_tests::made_host(&root.join("host"), INSTANCE, BOOT);
+    let bdf = Record::sample().standing(Check::Current).unwrap().0;
+    planted(&host, "nvme1", bdf.bdf(), SERIAL, EBS);
+    on_driver(&host, bdf.bdf(), "nvme");
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let exercise = Exercise::read(&var).unwrap();
+    let manifest = Manifest::read(&exercise.base.wc_manifest, euid()).unwrap();
+    let binder = Binder::new(host.clone(), exercise.base.state.clone());
+    let stopping = super::units::live_units(STOPPING, &super::units::prefix(&exercise.base));
+    // `Marking` panics where the start stops, reads or launches a unit.
+    let mut units = Marking(root, stopping);
+    let clocks = ((Some(1), None, None), true);
+    let digest = loaded_digest();
+    let inputs = (&exercise, &manifest, digest.as_str());
+    let held = state_held(&exercise.base.state, euid()).unwrap();
+    let launched = super::commands::launched;
+    let caller = (euid(), &host);
+    let exit = launched(&var, &held, &binder, inputs, &mut units, clocks, caller);
+    assert_eq!(exit, 2, "a start over a unit in its stopping state");
+    assert!(
+        root.join("held").exists(),
+        "the units were listed under the lock"
+    );
+    let bound = super::binding::mappings_path(&state).exists();
+    let started = state.join(record_name("start", 1)).exists();
+    assert_eq!(
+        (bound, started),
+        (false, false),
+        "nothing bound, no start record"
+    );
+}
+
 #[test]
 fn stop_over_a_record_name_the_other_commands_refuse_ends_the_unit_releases_and_exits_1() {
     let names = [

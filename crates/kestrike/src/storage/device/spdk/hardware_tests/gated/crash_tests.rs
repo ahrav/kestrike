@@ -13326,6 +13326,70 @@ impl Signals for Signalled {
     }
 }
 
+/// The cycle's one unit as the service manager keeps it behind a stop that its owner outlived: each listing
+/// holds the unit's row in its stopping state, which the cell's own rule reads, until the unit takes a signal.
+struct Outlived {
+    unit: String,
+    signalled: bool,
+    environment: String,
+}
+
+impl Units for Outlived {
+    fn active(&mut self, prefix: &str, _: u64) -> Result<Vec<Live>, String> {
+        let row = format!(
+            "{}.service loaded deactivating stop-sigterm /opt/kestrike-test\n",
+            self.unit
+        );
+        let listing = if self.signalled { "" } else { row.as_str() };
+        Ok(super::super::cell::units::live_units(listing, prefix))
+    }
+
+    fn stop(&mut self, _: &str, _: u64) -> Result<super::super::cell::units::Stopped, String> {
+        unreachable!("kill signals a unit and stops none")
+    }
+
+    fn launched_over(&mut self, _: &str, state: (u64, u64), _: u64) -> Result<(), String> {
+        stated_over(&self.environment, state)
+    }
+}
+
+impl Signals for Outlived {
+    fn kill(&mut self, unit: &str, _: u64) -> Result<(), String> {
+        assert_eq!(unit, self.unit);
+        self.signalled = true;
+        Ok(())
+    }
+}
+
+/// A `kill` over a unit that the manager keeps in its stopping state reads the unit as live: it signals the
+/// unit and releases behind the unit's end. A reader that took the row for an end would signal no unit.
+#[test]
+fn kill_signals_a_unit_in_its_stopping_state_and_does_not_read_it_as_ended() {
+    let cycle = Cycle::new();
+    let (base, dir) = (cycle.base(), cycle.dir());
+    let start = start_record(base, 1, FIRST_BOOT, (1_000_000, None, None), true);
+    state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+    let unit = super::super::cell::units::unit_name(base, 1);
+    let (held, environment) = opened(dir);
+    let units = Outlived {
+        unit: unit.clone(),
+        signalled: false,
+        environment,
+    };
+    let mut out = Vec::new();
+    let release = |_: &str, _: u64, _: &mut Vec<u8>| answered(dir, true);
+    let custody = (Some(FIRST_BOOT), false);
+    let own = || Ok(release);
+    let exit = kill_run(base, &held, units, &mut clock_us, own, custody, &mut out);
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(
+        tagged(&out, "KILL"),
+        Some(json!({"unit": unit, "signal": "SIGKILL"})),
+        "the unit took the signal: {out}"
+    );
+    assert_eq!(exit, 0, "the unit ended by the signal: {out}");
+}
+
 /// A release's answer as `kill_run` takes it: `answer` beside the device and inode of `dir`. The standing
 /// release's settle step admits the state directory under the owner lock and answers with that pair, so a
 /// stand-in that released over the directory the kill holds answers with that directory's.
@@ -13359,12 +13423,16 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         ["kill", "--signal=SIGKILL", "--", "cell-1.service"]
     );
     let (held, launched) = opened(dir);
+    let releases = Cell::new(0_u32);
     let run = |units: Signalled,
                (released, no_iommu): (bool, bool),
                clock: &mut dyn FnMut() -> Option<u64>| {
         let mut out = Vec::new();
         let custody = (Some(FIRST_BOOT), no_iommu);
-        let release = |_: &str, _: u64, _: &mut Vec<u8>| answered(dir, released);
+        let release = |_: &str, _: u64, _: &mut Vec<u8>| {
+            releases.set(releases.get() + 1);
+            answered(dir, released)
+        };
         let own = || Ok(release);
         let exit = kill_run(base, &held, units, clock, own, custody, &mut out);
         (exit, String::from_utf8(out).unwrap())
@@ -13395,10 +13463,16 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         Some(now)
     };
     let lingering = Signalled(vec![unit.clone()], false, launched.clone());
+    let asked = releases.get();
     assert_eq!(
         run(lingering, (true, false), &mut stepped).0,
         1,
-        "a unit that stays listed behind the signal, with the device released"
+        "a unit that stays listed behind the signal"
+    );
+    assert_eq!(
+        releases.get(),
+        asked,
+        "no release behind a unit that is not shown ended"
     );
     taken(dir, 1, FIRST_BOOT, true).unwrap();
     assert_eq!(
@@ -13436,10 +13510,16 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         "a start in the same boot behind such a kill is refused by the custody rule"
     );
     let lingering = Signalled(vec![unit.clone()], false, launched.clone());
+    let asked = releases.get();
     assert_eq!(
         run(lingering, (false, true), &mut stepped).0,
         1,
         "no IOMMU allowed and a unit that stayed live"
+    );
+    assert_eq!(
+        releases.get(),
+        asked,
+        "no IOMMU allowed: no release behind a unit that is not shown ended"
     );
     let other = Cycle::new();
     let start = start_record(other.base(), 1, FIRST_BOOT, (1_000_000, None, None), true);
