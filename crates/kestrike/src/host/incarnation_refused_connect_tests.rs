@@ -25,21 +25,25 @@ fn keeping(kept: &Rc<Cell<u32>>) -> Drive<'static> {
     }
 }
 
-/// [`keeping`], with a connect that also reads the shard record as it runs and leaves the attempts it read in
-/// `attempts`: 1 where the bump's write stands in the store when the connect runs, 0 where the connect runs
-/// ahead of the bump. The read goes to the store itself and adds no request to the recorder.
+/// [`keeping`], with a connect that also leaves in `attempts` the attempts of the shard record the store holds
+/// as it runs: 1 where the bump's write stands in the store when the connect runs, 0 where the connect runs
+/// ahead of the bump. The hook looks at the store's current item and issues no store request, so it takes no
+/// scheduled arm, applies no held write and adds nothing to the recorder.
 fn keeping_at(
     kept: &Rc<Cell<u32>>,
     store: &Shared,
     attempts: &Rc<Cell<Option<u32>>>,
 ) -> Drive<'static> {
-    let (counted, store, attempts) = (Rc::clone(kept), store.clone(), Rc::clone(attempts));
+    let (store, attempts) = (store.clone(), Rc::clone(attempts));
+    let base = keeping(kept);
+    let mut counting = base.connecting;
     Drive {
         connecting: Box::new(move || {
-            counted.set(counted.get() + 1);
-            attempts.set(Some(fresh_tests::shard_now(&store).attempts));
+            counting();
+            let (_, record) = crate::storage::store_tests::stored(&store);
+            attempts.set(Some(record.attempts));
         }),
-        ..keeping(kept)
+        ..base
     }
 }
 
@@ -62,7 +66,7 @@ fn unwinding<'d>(kept: &Rc<Cell<u32>>, base: Drive<'d>) -> Drive<'d> {
 /// the shard's. The six are this fixture's, of its shard record at `E = 0` and its volume record, and they state
 /// no rule of a fresh role. The list ends at the bump's write where no request stands between the
 /// refused connect and the stop, since the connect makes no store request; that the connect runs behind the
-/// bump is held by the attempts its hook reads ([`keeping_at`]). A list with one write more, or with a read
+/// bump is held by the attempts its hook finds in the store ([`keeping_at`]). A list with one write more, or with a read
 /// behind the bump, fails here.
 fn asked_up_to_the_bump(asked: &[Request]) {
     let volume = Some(Key::Volume(fresh_tests::volume_record().volume));
