@@ -6098,7 +6098,7 @@ fn a_dropped_runtime_forgets_the_payload_of_a_panic_that_ended_its_polling_threa
     });
 }
 
-/// A polling thread that unwinds keeps the lock of its mappings' directory with the process: the bring-up runs no release stage behind an unwind and leaves the port, the pools and the arena as a held release leaves them, so no other process is to bind that directory or start on it. The lock is a real one, and behind the thread's join a second acquisition of it is refused as held. The panic the stop resumes stands behind the asking a refused start takes: the thread's stages were asked once to show the network function's bus mastering off, and the function's command register reads it off.
+/// A polling thread that unwinds keeps the lock of its mappings' directory with the process: the bring-up runs no release stage behind an unwind and leaves the port, the pools and the arena as a held release leaves them, so no other process is to bind that directory or start on it. The lock is a real one, and behind the thread's join a second acquisition of it is refused as held. The panic the stop resumes stands behind the asking a refused start takes: the thread's stages were asked once to show the network function stopped, its bus mastering off and no request of its own pending, and the function's command register reads bus mastering off.
 ///
 /// The case rejects a polling thread that keeps the lock only behind a release that returned held, and gives it up with its own frames where a stage, a hook or the body unwinds. It rejects as well a thread whose unwind passes that asking by, so that its stop resumes a panic with the asking not made.
 #[cfg_attr(
@@ -6124,7 +6124,7 @@ fn a_polling_thread_that_unwinds_keeps_its_mappings_lock_with_the_process() {
     );
 }
 
-/// A bring-up that unwinds reaches its starter only with its network function shown stopped: the polling thread takes, behind the unwind, the asking it takes behind a refusal, and resumes the panic on its starter only where that asking shows the function's bus mastering off or the start probed nothing. Each row plants one unwind in a scripted stage, on the public start's own path, over a real lock.
+/// A bring-up that unwinds reaches its starter only with its network function shown stopped: the polling thread takes, behind the unwind, the asking it takes behind a refusal, and resumes the panic on its starter only where that asking shows the function stopped, its bus mastering off and no request of its own pending, or the start probed nothing. Each row plants one unwind in a scripted stage, on the public start's own path, over a real lock.
 ///
 /// The arena's stage unwinds ahead of the environment's, whose probe turns bus mastering on: the stages are asked nothing, the register stands as it stood, and the starter gets the stage's panic. The registration's stage and the port's attach unwind behind the probe, with no port to stop and the environment holding the function: the stages are asked once, the clear reads back, and the starter gets the panic. The map's stage unwinds with a port attached, which the scripted stages give a receive pool from its attach on, so that its drop stops it: the stages are asked once all the same. Where the registration's stage unwinds and the clear then fails at its write, and where the environment's own stage unwinds over a register that reads bus mastering on, which no port of the start holds, the stages are asked once. Where a start refused at its environment's stage, behind its native initialization's call, has its function's stop unwind, they are asked once, by the thread, which catches that unwind behind a bring-up that returned. Where a start refused at its port's attach has its function's stop unwind, they are asked twice: by the release, whose asking's unwind leaves the bring-up's call, and then by the thread, which catches the second. In each of the four the polling thread tells the containment and parks for good with the notice of a function in reach, and the starter gets `Contained`, naming the stages the start completed, and no panic. In every row the lock of the mappings' directory stays held.
 ///
@@ -6140,7 +6140,7 @@ fn a_bring_up_that_unwinds_reaches_its_starter_only_with_its_function_shown_stop
     run_in_scratch(UNWOUND, Duration::from_secs(120), || {
         use bringup::Stage as Up;
         use bringup_tests::Plant::{ClearUnwinds, Unwinds};
-        // The stage that unwinds, how often the stages are then asked to show the function's bus mastering off, the function's command register where the stages dropped, and the scripted acquisitions the start entered; an unwind runs no release stage.
+        // The stage that unwinds, how often the stages are then asked to show the function stopped, its bus mastering off and no request of its own pending, the function's command register where the stages dropped, and the scripted acquisitions the start entered; an unwind runs no release stage.
         let resumed = [
             (Up::Arena, 0, LIVE, 1),
             (Up::Registration, 1, QUIET, 3),
