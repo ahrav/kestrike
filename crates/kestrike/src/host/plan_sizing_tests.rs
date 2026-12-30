@@ -2341,6 +2341,22 @@ fn the_sizing_page_states_the_plan_s_figures() {
         caps.caps.slots,
         caps.common_gets
     ));
+    let served = |time_us: u64| {
+        let hits = shaped.gets as u64 * 1_000_000 / time_us;
+        grouped(hits / 100 * 100)
+    };
+    page.states(&format!(
+        "While it answers no command, {} hits wait for it and each further one is refused at once (status 7),",
+        shaped.gets
+    ));
+    page.states(&format!(
+        "While it answers each command in a time `t`, the owner serves at most {} hits in each `t`: {} a second at \
+         1.7 ms and {} at 2.4.",
+        shaped.gets,
+        served(1_700),
+        served(2_400)
+    ));
+    page.states("each of 115,274 sent inside a stop was answered inside it.");
     page.states(&format!(
         "At most {} writes stand open at the device at once: the {} write slots and the metadata slot.",
         shaped.open_writes, shaped.write_commands
