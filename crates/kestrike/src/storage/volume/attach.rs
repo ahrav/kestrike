@@ -1589,7 +1589,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     fn holder_full(&self, pool: &Pool, holder: Holder, id: AllocationId) -> bool {
-        let cap = pool.image.holder_rights;
+        let cap = pool.image.holder_rights as usize;
         let counted = pool.records()[id.slot().0].ident.load(Ordering::Relaxed);
         if super::super::word::refs(counted) <= cap {
             return false;

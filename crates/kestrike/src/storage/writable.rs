@@ -109,7 +109,7 @@ use super::completed::{CompleteError, Completed};
 use super::device::{Buffer, Disk, IO_UNIT, LIST_HOLDS, NicHold, RefusalReason, SubmitRefusal};
 use super::extent::ExtentLocator;
 use super::fill::{self, FillSerial, Record};
-use super::kept::KeptTail;
+use super::kept::{KeptBytes, KeptTail};
 use super::layout::{AllocationLayout, LayoutError, ObjectGeometry, object_geometry};
 use super::os::Platform;
 use super::owner::Storage;
@@ -675,8 +675,11 @@ fn revalidated<'s, 'a, P: Platform>(
             };
             debug_assert_eq!(extent.layout, object.extent(&storage.record, 0).layout);
             let kept = match object.geometry.extents() {
-                1 => KeptTail::of(extent.layout.record_len(), object.units()),
-                _ => KeptTail::of(0, 0),
+                1 => {
+                    let most = storage.pool().kept().1;
+                    KeptTail::of(extent.layout.record_len(), object.units(), most)
+                }
+                _ => KeptTail::of(0, 0, KeptBytes::NONE),
             };
             Ok(WritableFill {
                 lineage: reservation.lineage,

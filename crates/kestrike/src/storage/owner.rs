@@ -1016,7 +1016,8 @@ impl Pool {
     #[inline(always)]
     pub(super) fn kept(&self) -> super::kept::Kept<'_> {
         // SAFETY: as for `try_lock`; the table holds only atomics.
-        unsafe { self.image.tables.kept(&self.control) }
+        let table = unsafe { self.image.tables.kept(&self.control) };
+        super::kept::Kept(table, self.image.kept_bytes)
     }
 
     #[inline(always)]

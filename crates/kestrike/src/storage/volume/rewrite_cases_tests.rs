@@ -582,7 +582,8 @@ fn a_record_whose_last_unit_is_read_from_memory_is_no_source() {
     let len = (8_000..9_000usize)
         .find(|len| {
             let layout = storage.record.layout(0, *len as u32);
-            layout.record_units() == 3 && kept_len(layout.record_len(), 3).is_some()
+            layout.record_units() == 3
+                && kept_len(layout.record_len(), 3, config.volume.kept_bytes).is_some()
         })
         .expect("premise: a three-unit record whose last unit holds 128 bytes or fewer");
     let lease = publish(&storage, &mut dev, 1, len);

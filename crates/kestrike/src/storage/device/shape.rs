@@ -32,6 +32,7 @@
 use super::super::checkpoint::READ_DEPTH;
 use super::super::geometry::{EXTENT_CHARGE_LIMIT, LOCAL_HEADER_LIMIT};
 use super::super::kept::KEPT_MAX;
+use super::super::kept::KeptBytes;
 use super::super::os::Platform;
 use super::super::owner::Storage;
 use super::super::record::first_window_end;
@@ -286,7 +287,7 @@ pub(crate) struct KindFacts {
     pub(crate) whole_unit: bool,
     pub(crate) classes: bool,
     pub(crate) one_copy: bool,
-    pub(crate) kept_tails: bool,
+    pub(crate) kept_bytes: KeptBytes,
     /// `bodies_out` sets the drive-wide limit, in bytes, on GET records read at once across all owners.
     pub(crate) bodies_out: Option<u64>,
     pub(crate) read_count: bool,
@@ -780,7 +781,7 @@ impl AttachShape {
                 whole_unit: false,
                 classes: true,
                 one_copy: false,
-                kept_tails: false,
+                kept_bytes: KeptBytes::of(176),
                 bodies_out: None,
                 read_count: false,
                 put_ahead: 1,
@@ -805,7 +806,7 @@ impl AttachShape {
                 whole_unit: true,
                 classes: false,
                 one_copy: true,
-                kept_tails: true,
+                kept_bytes: KeptBytes::of(128),
                 bodies_out: Some(7_300_000),
                 read_count: true,
                 put_ahead: 1,
@@ -830,7 +831,7 @@ impl AttachShape {
                 whole_unit: false,
                 classes: true,
                 one_copy: true,
-                kept_tails: false,
+                kept_bytes: KeptBytes::NONE,
                 bodies_out: None,
                 read_count: false,
                 put_ahead: 0,

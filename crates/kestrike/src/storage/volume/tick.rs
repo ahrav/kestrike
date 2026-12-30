@@ -1596,7 +1596,7 @@ fn verify<'a>(
     if let (None, true, Some(units), Some(kept), Some(id)) = (failed, last, units, kept, *right)
         && command.offset == 0
         && command.first == 0
-        && let Some(len) = kept_len(verified.record_len(), units)
+        && let Some(len) = kept_len(verified.record_len(), units, kept.1)
         && let Some(start) = (verified.record_len() as usize).checked_sub(usize::from(len))
         && let Some(bytes) = bytes.get(start..start + usize::from(len))
     {

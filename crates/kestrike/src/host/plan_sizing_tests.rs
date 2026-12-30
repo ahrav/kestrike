@@ -88,7 +88,9 @@ fn a_sizing_s_figures_are_those_worked_by_hand_and_the_charge_of_its_initialized
     let plan = planned(&configured(GIB, 1024, 253_888, ENGINE_BYTES).unwrap());
     let storage = plan.storage(TestPlatform::heap(4096));
     let storage = storage.expect("the storage initializes");
-    assert_eq!(storage.init_peak(), keys_bind.engine_charge);
+    assert_eq!(keys_bind.kept_places, 1156);
+    let places = storage.init_peak() - keys_bind.engine_charge;
+    assert!(places.abs_diff(1156 * 184) < 4_096, "{places}");
 
     let units_bind = sized(GIB, 8192, 253_888);
     assert_eq!(units_bind.rest, 3852 - 1_638 / 63);
@@ -110,7 +112,11 @@ fn the_figures_follow_the_three_sizing_keys_under_another_configuration_of_an_ow
     let charge = StorageCharges::of(&plan.storage, Some(&plan.index)).unwrap();
     let sizing = sized(4 * GIB, 100_000, 20_000);
     assert_eq!(plan.layout(), sizing.layout);
-    assert_eq!(charge.total(), Some(sizing.engine_charge));
+    let places = charge.total().unwrap() - sizing.engine_charge;
+    assert!(
+        places.abs_diff(sizing.kept_places * 184) < 4_096,
+        "{places}"
+    );
     assert_eq!(rest(&plan.storage), Some(sizing.rest));
 }
 
@@ -543,6 +549,30 @@ fn the_sizing_page_states_the_plan_s_figures() {
         large.budgets,
         raised + (large.allowance + large.headroom) as u64
     );
+    let mixed = |engine| planned(&configured(64 * GIB, 978_469, 241_011, engine).unwrap());
+    let absent = mixed(ENGINE_BYTES);
+    let (kept, slots) = absent.kept_tails().expect("the plan keeps tails");
+    let place = AttachShape::facts(DeviceKind::Ebs).kept_bytes.place_bytes();
+    let past_a_unit = |body: u64| 108 + 4 * ((body + 48).div_ceil(8_192) + 1) + 48;
+    let most = AttachShape::facts(DeviceKind::Ebs).kept_bytes.most() as u64;
+    let bodies = (1..64).map(|units| units * 4_096);
+    let longest = bodies.take_while(|&body| past_a_unit(body) <= most).last();
+    page.states(&format!(
+        "On `ebs`, with 48 bytes of metadata, these are the bodies of 4,096 to {} bytes.",
+        grouped(longest.expect("a body of one unit"))
+    ));
+    let every = largest(
+        |engine| mixed(engine).kept_tails().unwrap().0 < slots,
+        ENGINE_BYTES,
+        2 * ENGINE_BYTES,
+    ) + 1;
+    page.states(&format!(
+        "At 978,469 keys of 241,011 bytes on 64 GiB the absent `engine_bytes` gives {} of {} slots a place of \
+         {place} bytes, and an `engine_bytes` of {} gives each slot one.",
+        grouped(kept as u64),
+        grouped(slots as u64),
+        grouped(every)
+    ));
     page.states("owners of 8,000,000 and of 20,000,000 keys started cold");
     let unit_entries = crate::failover::records::UNIT_ENTRIES;
     let shared = super::super::unit_ns(crate::storage::AttachShape::SHARED_PASS.0);
