@@ -1,7 +1,5 @@
 //! The time for which nobody has served each shard, on one clock a shard.
 //!
-//! - A survey reads a shard where it reads the shard's record and the report of the record's owner. Every other survey
-//!   leaves the shard's clock as it stood.
 //! - A survey that reads the shard down adds the time since the last survey that read it, whatever that one read, and
 //!   at most one fresh window. A shard with no clock starts at zero.
 //! - [`CLEAR_TICKS`] surveys that read the shard served, with none between them that read it down, end the clock.
@@ -78,21 +76,21 @@ impl Clocks {
             return;
         };
         let reported = view.hosts.iter().any(|held| fresh(held.entry.host));
-        let lost = |host: Host| {
-            let mut hosts = view.hosts.iter();
-            hosts.any(|held| held.entry.host == host && held.verdict == HostEvidence::Lost)
+        let gone = |host: Host| {
+            let mut hosts = view.hosts.iter().filter(|held| held.entry.host == host);
+            !fresh(host) && hosts.any(|held| held.verdict == HostEvidence::Lost && held.down)
         };
         for held in &view.shards {
-            let Ok(Some(records)) = &held.records else {
+            let Some(owner) = held.owner.filter(|&owner| reports.read_at(owner, now_us)) else {
                 continue;
             };
-            let owner = records.record.owner;
-            if !(reported || lost(owner)) || !reports.read_at(owner, now_us) {
-                continue;
-            }
-            match served(records, fresh) {
-                true => self.serve(held.shard, now_us),
-                false => self.run(held.shard, fresh_us, now_us),
+            match &held.records {
+                _ if gone(owner) => self.run(held.shard, fresh_us, now_us),
+                Ok(Some(records)) if reported => match served(records, fresh) {
+                    true => self.serve(held.shard, now_us),
+                    false => self.run(held.shard, fresh_us, now_us),
+                },
+                _ => {}
             }
         }
     }

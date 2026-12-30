@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 13 |
+| Revision | 14 |
 | Status | DRAFT |
 | Outcome | The operator knows which of the reconciler's sources read in part and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `control-plane` and whose `runbook` is this guide. `enumeration-unlisted` and `surveys-late` name [RB-control-plane](RB-control-plane.md) and `attach-failed` names [RB-attach-slots](RB-attach-slots.md) directly. |
@@ -108,3 +108,8 @@ store and both listings failing together, or the directory read failing or being
 on for a run whose every admitted directory listed a host in the zone, so `warm-up-unended` fires once the zone
 part has read 30 statuses. A run that admitted a directory with no host in the zone read `reports` whole on that
 tick, and its warm-up can end.
+
+Two pages of a shard stay silent while one of these tickets rings, and come once its source reads again. A run without
+an admitted directory judges no shard, so neither `shard-unserved` nor `quorum-unreachable` fires on it. Under an
+instance listing that fails, `quorum-unreachable` stays silent, and `shard-unserved` counts on. Read each shard's row in
+`status.json` ahead of closing such a ticket.

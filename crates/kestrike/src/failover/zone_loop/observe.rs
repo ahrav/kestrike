@@ -244,6 +244,7 @@ pub struct ShardRecords {
 #[derive(Debug, Clone)]
 pub struct ShardView {
     pub shard: Shard,
+    pub owner: Option<Host>,
     /// `None` when the store holds no shard record for the shard.
     pub records: Result<Option<ShardRecords>, Source>,
 }
@@ -941,12 +942,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let width = self.reconciler.width(VOLUME_MAX).min(AT_ONCE);
         let mut shards: Vec<ShardView> = Vec::with_capacity(order.len());
         for group in order.chunks(width) {
-            let records = match &census {
+            shards.extend(match &census {
                 Ok(_) => self.shard_records(group, &entries, (&live, &lost), sources),
-                Err(source) => group.iter().map(|_| Err(*source)).collect(),
-            };
-            let views = group.iter().zip(records);
-            shards.extend(views.map(|(&shard, records)| ShardView { shard, records }));
+                Err(source) => {
+                    let unread = |&shard: &Shard| ShardView {
+                        shard,
+                        owner: None,
+                        records: Err(*source),
+                    };
+                    group.iter().map(unread).collect()
+                }
+            });
         }
         let read = |shard: &ShardView| shard.records.is_ok() && page_error(shard).is_none();
         let mut unread = shards.iter().skip(1).filter(|shard| !read(shard));
@@ -1207,11 +1213,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         entries: &BTreeMap<Shard, Vec<(Host, &VolumeEntry)>>,
         (live, lost): (&BTreeSet<Host>, &BTreeSet<Host>),
         sources: &mut impl VolumeSource,
-    ) -> Vec<Result<Option<ShardRecords>, Source>> {
+    ) -> Vec<ShardView> {
         let keys: Vec<Key> = group.iter().map(|&shard| Key::Shard(shard)).collect();
         let records = self.read_all::<ShardRecord>(&keys, SINGLE_REACH_LEN, sources);
         let records: Vec<Result<Option<ShardRecord>, Source>> =
             records.into_iter().map(present).collect();
+        let owner =
+            |read: &Result<Option<ShardRecord>, Source>| Some(read.as_ref().ok()?.as_ref()?.owner);
+        let owners: Vec<Option<Host>> = records.iter().map(owner).collect();
         let read = || (records.iter()).filter_map(|read| read.as_ref().ok()?.as_ref());
         for record in read() {
             self.named.insert(record.active);
@@ -1313,7 +1322,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             });
             Ok(())
         });
-        held
+        let views = group.iter().zip(owners).zip(held);
+        views
+            .map(|((&shard, owner), records)| ShardView {
+                shard,
+                owner,
+                records,
+            })
+            .collect()
     }
 
     fn reported(
@@ -1691,9 +1707,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let at = at.unwrap_or_else(|at| {
             let none = BTreeSet::new();
             let read = self.shard_records(&[shard], &BTreeMap::new(), (&none, &none), sources);
-            let unanswered = Err(Source::Store(StoreError::Unavailable));
-            let records = read.into_iter().next().unwrap_or(unanswered);
-            omitted.insert(at, ShardView { shard, records });
+            let unanswered = ShardView {
+                shard,
+                owner: None,
+                records: Err(Source::Store(StoreError::Unavailable)),
+            };
+            omitted.insert(at, read.into_iter().next().unwrap_or(unanswered));
             at
         });
         omitted[at].records.is_ok()

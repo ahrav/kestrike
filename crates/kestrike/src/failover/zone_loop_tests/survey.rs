@@ -306,6 +306,7 @@ impl Scene {
         let shards = (self.shards.iter())
             .map(|records| ShardView {
                 shard: records.record.shard,
+                owner: Some(records.record.owner),
                 records: Ok(Some(records.clone())),
             })
             .collect();
