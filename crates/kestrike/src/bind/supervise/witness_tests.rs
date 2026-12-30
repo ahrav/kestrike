@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use super::witness::{WITNESS_NAME, delivered, taken, witnessed};
+use super::witness::{WITNESS_NAME, delivered, witnessed};
 use crate::bind::OwnerLock;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::records::Host;
@@ -67,20 +67,17 @@ fn a_nomination_writes_the_link_codec_s_bytes_and_a_later_one_replaces_them_whol
 
 /// The round trip and the single use: the owner's look delivers the witness a nomination wrote into its
 /// inbox, where the standby's wait takes it as it was written, and removes the file, so a second look
-/// delivers nothing and the inbox holds no second nomination. A nomination reads the witness as taken only
-/// behind that look. A take that left the file fails at the
+/// delivers nothing and the inbox holds no second nomination. A take that left the file fails at the
 /// second look, which would deliver the same witness again, and at the directory's entries.
 #[test]
 fn a_witness_is_delivered_into_the_inbox_once_and_its_file_is_removed() {
     let state = Scratch::new("witness-once");
     let written = witness(5_000_000);
     witnessed(&state.path(""), &written).unwrap();
-    assert!(!taken(&state.path("")).unwrap(), "a witness no look took");
     let (lock, inbox) = (lock(&state), Inbox::default());
     assert!(delivered(&lock, &inbox).unwrap());
     assert_eq!(inbox.nomination(), Some(written));
     assert_eq!(entries(&state), Vec::<String>::new());
-    assert!(taken(&state.path("")).unwrap(), "the look took the witness");
     assert!(!delivered(&lock, &inbox).unwrap());
     assert_eq!(inbox.nomination(), None);
 }

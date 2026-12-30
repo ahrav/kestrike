@@ -181,8 +181,7 @@
 //! 2. On the standby's host: `kestrike-owner start --config FILE -- BIND-PROGRAM [WORD...]`, which ends
 //!    at 0 on a child that waits at the phase `Standby` and prints `standby_us`; then
 //!    `kestrike-owner nominate --config FILE`, which ends at 0 once the standby's record shows a child
-//!    that serves. A nomination takes 600 s at the least: it waits the two settle times of its fence
-//!    whole, and no option, configuration member or environment value shortens one.
+//!    that serves.
 //! 3. The router sets the serving host to the standby, and the client's `check` runs with both owners'
 //!    addresses and the takeover's carried files.
 //!
@@ -203,23 +202,6 @@
 //! `opened cold` at a tenure above the former owner's, and between the takeover's write and that start's
 //! preempt the former owner's registration still holds the device's reservation.
 //!
-//! Behind the witness `nominate` writes the takeover fence of the owner the shard's record names, through
-//! the reconciler's own functions: the end of that owner's attach entry, once the standby's owner took
-//! the witness file or the witness expired, and then the fence's mark, behind two listings stated from
-//! the standby's configuration, the first 300 s behind the end's return and the second 300 s behind the
-//! first. In the standby's wait that mark starts the takeover: a witness with no mark starts a takeover
-//! that its first step refuses with no write and no device command. So the mark that the lab command
-//! wrote started the takeover, or the run cannot tell from its records which of the two the wait took
-//! first; what the nomination did is the designation, the witness and the fence. A cycle counts only
-//! where the former owner's processes are ended and its unit is held stopped ahead of `nominate` and
-//! through the cycle's release, as part 1 does, and `check:former-owner` fails the check of a run whose
-//! carried record shows otherwise. A `nominate` that stops behind the end of the owner's attach entry,
-//! or whose write ends unknown, ends the cycle: the store is reset ahead of the next start of either
-//! owner. The store's records are copied nowhere, no zone loop and no run that reads a control plane's
-//! listing opens a store that held such a mark, and the volume holds a lab's own data and is wiped ahead
-//! of any use outside the lab. With two settle times in each nomination, the ten cycles of an exercise
-//! and its sibling run take 110 minutes at the least, and twenty runs of a takeover 200.
-//!
 //! The takeover's record is what the step's commands print and what its `check` is given and prints:
 //!
 //! - The premise line of `nominate`, on its standard error ahead of its first write
@@ -231,12 +213,6 @@
 //!   attach that follows its record, while the standby's instance held the attachment from the start, so
 //!   the record stands for an absence that did not hold; and the window between the takeover's write and
 //!   the next start's preempt, in which the former owner's registration holds the reservation.
-//! - The limit line of `nominate`, beside the premise line (`nominate: the limit of this run: ...`): the
-//!   fence's mark is a lab command's; no detach was asked of a control plane; the former owner's instance
-//!   kept its attachment; the listings behind the mark were stated and not read; what stood between the
-//!   former owner and the volume was its end and the device's reservation, which was the former owner's
-//!   own until the next start's preempt; no run under it is evidence for the fence, for a control plane's
-//!   detach, or for FENCE-EXCLUSION or FENCE-RETENTION of docs/storage-assumptions.md.
 //! - The report line of `nominate`, `nominate volume=V incarnation=N serving_us=T witness=G.H.E`.
 //! - For each owner host that stands attached, its registrant file, `registrant` of its state directory:
 //!   the line its owner printed at its last accepted open,
@@ -339,8 +315,7 @@
 //! - The standby's case runs `start`, which must name a child that waits (`standby_us`), prints
 //!   `standby supervised and waiting`, runs `nominate` and prints its report line as
 //!   `observe: nominate volume=...`, serves its time, runs `stop` and releases the binding. What
-//!   `nominate` writes to standard error, its premise line and its limit line among it, goes to the
-//!   case's own.
+//!   `nominate` writes to standard error, its premise line among it, goes to the case's own.
 //!
 //! The owner's hold is a time and no reading of the standby: it covers the standby's case where that
 //! case ends inside it. The kill is sent inside the case, outside the lane's kill custody, and what it

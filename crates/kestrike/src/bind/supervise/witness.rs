@@ -109,20 +109,3 @@ pub fn delivered(lock: &OwnerLock, inbox: &Inbox) -> io::Result<bool> {
         Err(error) => Err(error),
     }
 }
-
-/// Whether the witness file of the state directory `state` stands no longer: the look of the directory's
-/// owner that delivered a witness removed it (USED-ONCE), so a nomination that wrote a witness reads here
-/// whether that owner took it. It opens no file and takes no lock.
-///
-/// # Errors
-///
-/// The error of the state directory's open and of the look-up of the file's name, other than for a name
-/// that stands no longer.
-pub fn taken(state: &Path) -> io::Result<bool> {
-    let state = HeldDirectory::open(state)?;
-    match state.link_metadata(OsStr::new(WITNESS_NAME)) {
-        Ok(_) => Ok(false),
-        Err(absent) if absent.kind() == io::ErrorKind::NotFound => Ok(true),
-        Err(error) => Err(error),
-    }
-}

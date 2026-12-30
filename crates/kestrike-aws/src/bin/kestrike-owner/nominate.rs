@@ -11,10 +11,7 @@
 //!   (`lab_unlocked_assignment`) and builds the standby gate from its qualification, opens the
 //!   configuration's table, and runs the nomination of its own host for the volume the assignment names,
 //!   with the configuration's lookup of an owner host's instance (`Config::instance`), by which the
-//!   nomination names the pair's other host: the host the shard's record names owner. The nomination
-//!   designates the standby, writes the witness and, once this host's owner took the witness or the
-//!   witness expired, writes the takeover fence of that owner over the configured listing
-//!   (`Config::listing`), with its two settle times of 300 s waited whole. It ends at 0
+//!   nomination names the pair's other host: the host the shard's record names owner. It ends at 0
 //!   once the supervisor's record of the state directory shows a child that serves, and prints that child.
 //!
 //! What the word keeps:
@@ -32,11 +29,6 @@
 //! - PREMISE-AHEAD: the word prints the premise of a lab takeover, what it is no evidence for and the two
 //!   limits of a lab pair's standby ([`PREMISE`]) on standard error on each run, ahead of the nomination's
 //!   first write, so the record of every run holds them. Its usage text holds the same words.
-//! - LIMIT-AHEAD: the word prints the limit of a lab nomination's fence ([`LIMIT`]) beside the premise, on
-//!   each run, and its usage text holds the same words. The
-//!   nomination ends by name with nothing written where the shard's record holds another active volume
-//!   than this host's, where its owner is not the other owner host the configuration lists, or where the
-//!   volume's record holds a live attach entry of a third host.
 //! - WAITS-HAVE-NO-BOUND: the word waits for the pair the standby's owner enrolls and for a child that
 //!   serves with no bound of its own, at looks a quarter of a second apart. Beside a host on which no
 //!   supervised owner waits, it waits until its caller's deadline ends it.
@@ -83,62 +75,33 @@ pub(crate) const PREMISE: &str = "both owner hosts held the volume's attachment 
     commits in its wait and the device half runs in its next start: between that write and that start's \
     preempt the former owner's registration holds the device's reservation";
 
-/// The limit of a lab nomination's fence, in the words that every statement of it holds.
-pub(crate) const LIMIT: &str = "the fence's mark is a lab command's; no detach was asked of a control plane; \
-    the former owner's instance kept its attachment; the listings behind the mark were stated and not read; \
-    what stood between the former owner and the volume was its end and the device's reservation, which was \
-    the former owner's own until the next start's preempt; no run under it is evidence for the fence, for a \
-    control plane's detach, or for FENCE-EXCLUSION or FENCE-RETENTION of docs/storage-assumptions.md";
-
-/// The one command line this module answers and what the word does and prints, ahead of the premise, the
-/// limit and the statuses.
+/// The one command line this module answers and what the word does and prints, ahead of the premise and
+/// the statuses.
 const FORMS: &str = "\
 usage: kestrike-owner nominate --config FILE
 nominate runs on the standby's host of a lab pair, beside that host's supervised owner while it waits. It \
 reads the host's verified assignment from the state directory under no owner lock, by the checks and the \
 reads of the lock's own read, which is sound because the assignment's tag verifies under the host key \
 read beside it and init alone writes the two files, each only where absent. It opens the configuration's \
-table and reads the shard's record and the volume's. It ends at status 1 by name, with nothing written, \
-where the shard's record holds another active volume than this host's, where its owner is not the other \
-owner host the configuration lists, or where the volume's record holds a live attach entry of a third \
-host. It then nominates its own host for the assignment's volume through the reconciler's own functions: \
-the standby's attach record, the census slot, the designation, and the witness, which it writes as the \
-file `witness` of the state directory. Once this host's owner took that file, or the witness expired, it \
-writes the takeover fence of the owner the shard's record names: the end of that owner's attach entry, \
-over a listing that names both instances of the pair, and then the fence's mark, behind two listings of \
-this host's configured instance, the first stated 300 s behind the end's return and the second 300 s \
-behind the first, on this host's boot clock. A nomination so takes 600 s at the least, and no option, \
-configuration member or environment value shortens it. It takes no owner lock and reads nothing of the \
-shard's owner. In the standby's wait the mark that this command wrote starts the takeover, and a run \
-cannot tell from its records whether that wait took the witness or the mark first: what the nomination \
-did is the designation, the witness and the fence. It prints \
+table and nominates its own host for the assignment's volume: the standby's attach record, the census \
+slot, the designation, and the witness, which it writes as the file `witness` of the state directory. It \
+takes no owner lock and reads nothing of the shard's owner. It prints \
 `nominate volume=V incarnation=N serving_us=T witness=G.H.E`, with `witness=none` where it wrote no \
 witness, once the supervisor's record shows a child that serves, as start reads one: G, H and E are the \
 generation, the owner's host number and the attempt counter of the target the last witness named. It \
-waits for the pair, for the witness's take and for the service with no bound of its own, and its caller's \
-deadline ends it.
-A cycle counts only where the former owner's processes are ended and its unit is held stopped ahead of \
-nominate and through the cycle's release. A nominate that stops behind the end of the owner's attach \
-entry, or whose write ends unknown, ends the cycle: the store is reset ahead of the next start of either \
-owner. The store's records are copied nowhere, no zone loop and no run that reads a control plane's \
-listing opens a store that held such a mark, and the volume holds a lab's own data and is wiped ahead of \
-any use outside the lab.
+waits with no bound of its own, and its caller's deadline ends it.
 The premise of every run, which the word prints on standard error ahead of its first write: ";
 
-/// The words between the premise and the limit.
-const FENCE: &str = ".
-The limit of the fence of every run, which the word prints beside the premise: ";
-
-/// The statuses, behind the limit.
+/// The statuses, behind the premise.
 const STATUSES: &str = ".
 statuses:
   0  the nomination ran, and the supervisor's record shows a child that serves
   1  the word ended short behind a configuration it accepted
   2  the command line or the configuration is refused, and nothing was read or opened";
 
-/// The usage text: the form, what the word does, the premise, the limit and the statuses.
+/// The usage text: the form, what the word does, the premise and the statuses.
 pub(crate) fn usage() -> String {
-    format!("{FORMS}{PREMISE}{FENCE}{LIMIT}{STATUSES}")
+    format!("{FORMS}{PREMISE}{STATUSES}")
 }
 
 /// The wait between two looks at the store's records or at the supervisor's record.
@@ -243,18 +206,12 @@ impl<S: Store> Nominate<'_, S> {
         };
         let state = &config.state;
         let looks: (&mut dyn FnMut() -> _, &mut dyn FnMut() -> _) = (&mut wait, &mut serves);
-        // The premise and the limit stand ahead of the nomination's first write.
+        // The premise stands ahead of the nomination's first write.
         said(
             self.err,
             format_args!("nominate: the premise of this run: {PREMISE}"),
         );
-        said(
-            self.err,
-            format_args!("nominate: the limit of this run: {LIMIT}"),
-        );
-        let mut plane = config.listing(volume);
-        let pair = (&listed as &dyn Fn(_) -> _, &mut plane);
-        let nominated = lab_nominate(&gate, state, store, &holder, pair, &config.bounds, looks);
+        let nominated = lab_nominate(&gate, state, store, &holder, &listed, &config.bounds, looks);
         let witness = match nominated {
             Ok(witness) => witness,
             // The door's text names the word.

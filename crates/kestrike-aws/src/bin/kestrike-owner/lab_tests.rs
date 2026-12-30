@@ -2070,14 +2070,6 @@ const PREMISE: &str = "both owner hosts held the volume's attachment from the st
     and the device half runs in its next start: between that write and that start's preempt the former \
     owner's registration holds the device's reservation";
 
-/// The limit of a lab nomination's fence, written out.
-const LIMIT: &str = "the fence's mark is a lab command's; no detach was asked of a control plane; the \
-    former owner's instance kept its attachment; the listings behind the mark were stated and not read; \
-    what stood between the former owner and the volume was its end and the device's reservation, which \
-    was the former owner's own until the next start's preempt; no run under it is evidence for the fence, \
-    for a control plane's detach, or for FENCE-EXCLUSION or FENCE-RETENTION of \
-    docs/storage-assumptions.md";
-
 /// One `nominate` over `words`, with the table of the configuration's state directory as its store, a
 /// record whose children do not run, and no wait: a word that waited fails its case.
 fn nominate(words: &[&str]) -> (Option<u8>, String, String) {
@@ -2107,7 +2099,7 @@ fn nominate_refuses_another_command_line_and_a_refused_configuration_at_status_2
     let table = tabled(&state);
     let before = snapshot([&files, &state]);
     let usage = format!("{}\n", crate::nominate::usage());
-    assert!(usage.contains(PREMISE) && usage.contains(LIMIT), "{usage}");
+    assert!(usage.contains(PREMISE), "{usage}");
     let lines: [&[&str]; 4] = [
         &["nominate"],
         &["nominate", "--config"],
@@ -2164,9 +2156,8 @@ fn nominate_reads_the_assignment_beside_a_held_lock_and_ends_with_the_nomination
     let (opens, (_, writes)) = (table.opens(), table.calls());
     let held = OwnerLock::acquire(&state).expect("the owner lock");
     let owned = format!(
-        "kestrike-owner: nominate: the premise of this run: {PREMISE}\nkestrike-owner: nominate: the limit \
-         of this run: {LIMIT}\nkestrike-owner: nominate: the shard's record names host 7 owner, which is \
-         not the other owner host the configuration lists\n"
+        "kestrike-owner: nominate: the premise of this run: {PREMISE}\nkestrike-owner: nominate: the shard's \
+         record names host 7 owner, which is not the other owner host the configuration lists\n"
     );
     assert_eq!(nominate(&words), failed(&owned));
     drop(held);
