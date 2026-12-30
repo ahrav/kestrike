@@ -273,6 +273,23 @@ fn a_common_place_that_one_peer_leaves_goes_to_another_peer_s_waiting_get() {
 }
 
 #[test]
+fn a_place_goes_to_its_own_peer_s_waiting_get_first_and_then_to_the_earlier_one_of_another_peer() {
+    let mut core = placed(1, 1);
+    let ids = [0, 1].map(|slot| reading(&mut core, other_peer(), slot));
+    reading(&mut core, session(1), 0);
+    for (by, slot, now_us) in [(session(1), 1, 7), (other_peer(), 2, 8)] {
+        let asked = core.take_get(by, &get(slot, 0, 1), now_us);
+        assert_eq!(asked, GetOutcome::Waiting);
+    }
+    for (slot, id, next) in [(0, ids[0], (1, 2)), (1, ids[1], (0, 1))] {
+        cancelled(&mut core, other_peer(), slot, 9);
+        assert_eq!(core.release_at(10, |ended| ended == id), 1);
+        assert_eq!(woken_slot(&mut core), Some(next));
+        core.check_indexes();
+    }
+}
+
+#[test]
 fn a_finished_get_in_a_peer_s_own_place_stays_while_only_another_peer_waits() {
     let mut core = placed(1, 0);
     let finished = reading(&mut core, other_peer(), 0);
