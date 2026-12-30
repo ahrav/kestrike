@@ -18,7 +18,9 @@
 //! the answers the core counted. Every
 //! expected time is stated from those four waits.
 
-use crate::net::fetch::{Decider, FetchConfig, FetchLadderError, GAP_WAIT_US, Outcome, Releases};
+use crate::net::fetch::{
+    Asked, Decider, FetchConfig, FetchLadderError, GAP_WAIT_US, Outcome, Releases,
+};
 use crate::net::fetch_tests::{SESSION, deliver_at, limited};
 use crate::net::frame::{Header, Kind, Status};
 use crate::net::serve::{Manifest, READ_ANSWER_US, header, manifest_header};
@@ -94,19 +96,23 @@ fn fragment(wire: u64, key: [u8; 32]) -> Header {
 /// steps the clock to `until_us`. With `watch_second` the run reads the
 /// second GET's frames and end.
 fn run(wait_us: u64, until_us: u64, frames: Frames, watch_second: bool) -> Run {
-    run_refusing(wait_us, until_us, frames, watch_second, None)
+    run_refusing(wait_us, until_us, frames, watch_second, None).0
 }
 
 /// [`run`] over a transport that, from the time `refused_from` on, takes
-/// no GET frame of the watched request: the poll's `send` refuses it, and
-/// the frames behind it in that poll with it.
+/// no GET frame of the watched request and no frame behind it in its
+/// poll. The core hands each such frame to its `send`, which takes it, and
+/// the run puts each back behind the poll through `unsend`, as the client
+/// does with the frames of a send that its transport refused. Returns with
+/// the run the times of the polls that handed over a GET of the watched
+/// request which the transport refused.
 fn run_refusing(
     wait_us: u64,
     until_us: u64,
     frames: Frames,
     watch_second: bool,
     refused_from: Option<u64>,
-) -> Run {
+) -> (Run, Vec<u64>) {
     let crc = crate::storage::Crc32c::detect();
     let pool = crate::net::packet::test_pool(16, 2).expect("the pool fits its budget");
     let releases =
@@ -126,6 +132,7 @@ fn run_refusing(
     };
     let frames = frames(wires[0], wires[1]);
     let mut sent = Vec::new();
+    let mut refused = Vec::new();
     let mut ended = None;
     let mut now = 0;
     while now <= until_us {
@@ -139,21 +146,30 @@ fn run_refusing(
         }
         client.tick(now);
         client.check_timers();
+        let mut put_back = Vec::new();
         client.poll(now, 8, |ask| {
-            if ask.header.request != wire {
-                return true;
+            let (named, kind) = (ask.header.request == wire, ask.header.kind);
+            let refuses =
+                named && kind == Kind::Get && refused_from.is_some_and(|from| now >= from);
+            if named {
+                assert_eq!(
+                    ask.header.key, key,
+                    "the key of the {kind:?} frame handed over at {now}"
+                );
             }
-            let kind = ask.header.kind;
-            if kind == Kind::Get && refused_from.is_some_and(|from| now >= from) {
-                return false;
+            if refuses {
+                refused.push(now);
             }
-            assert_eq!(
-                ask.header.key, key,
-                "the key of the {kind:?} frame sent at {now}"
-            );
-            sent.push((now, kind));
+            if refuses || !put_back.is_empty() {
+                put_back.push(Asked::from(&ask));
+            } else if named {
+                sent.push((now, kind));
+            }
             true
         });
+        for frame in put_back {
+            client.core.unsend(&mut client.requests, frame);
+        }
         let seen = (client.core.terminal(&client.requests, watched))
             .map(|terminal| (terminal.decided_us, terminal.outcome, terminal.decided_by));
         if ended.is_none() {
@@ -165,11 +181,12 @@ fn run_refusing(
         );
         now += STEP;
     }
-    Run {
+    let run = Run {
         sent,
         ended,
         parked_answers: client.report().parked_answers,
-    }
+    };
+    (run, refused)
 }
 
 /// The reader's own ending on a spent ladder at `at`.
@@ -226,15 +243,19 @@ fn a_parked_frame_restarts_the_count_and_keeps_the_doubled_wait() {
 /// A resend that the transport refuses spends the count behind an answer:
 /// the count is of retries that fell due, whether or not the transport took
 /// each one's frame. A PARKED frame names the GET at 7,500, behind its
-/// third resend, and from 8,000 on the transport takes no GET frame of it.
-/// The three retries behind the answer fall due at 15,000, 23,000 and
-/// 31,000 and none of their frames leaves; the retry behind the third ends
-/// the GET at 39,000, where the answered GET of the case above ends, and
-/// its CANCEL leaves there. A core that counted a retry only where its
-/// frame left would keep the GET to its deadline.
+/// third resend, and from 8,000 on the transport takes no GET frame of it:
+/// the core hands each to its `send` and the run puts it back, as the
+/// client does. The three retries behind the answer fall due at 15,000,
+/// 23,000 and 31,000. The first of them hands its GET over at 15,000, and a
+/// GET put back is due again at once, so each step from there to the end
+/// hands it over again and none of those frames leaves. The retry behind
+/// the third ends the GET at 39,000, where the answered GET of the case
+/// above ends, and its CANCEL leaves there. A core that counted a retry
+/// only where its frame left, or whose put-back took the retry back from
+/// the count, would keep the GET to its deadline.
 #[test]
 fn a_resend_the_transport_refuses_spends_the_count_behind_an_answer() {
-    let refused = run_refusing(
+    let (refused, offers) = run_refusing(
         WAIT_US,
         50_000,
         |wire, _| vec![(7_500, SESSION, parked(wire, KEY))],
@@ -248,6 +269,11 @@ fn a_resend_the_transport_refuses_spends_the_count_behind_an_answer() {
             ended: spent(39_000),
             parked_answers: 1,
         }
+    );
+    assert_eq!(
+        offers,
+        (15_000..39_000).step_by(STEP as usize).collect::<Vec<_>>(),
+        "the polls that handed over a GET which the transport refused: each step from the first retry behind the answer to the step ahead of the end"
     );
 }
 
