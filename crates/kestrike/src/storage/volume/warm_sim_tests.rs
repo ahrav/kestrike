@@ -1191,7 +1191,10 @@ pub(crate) fn restaged(
     };
     let budget = EngineBudget::unlimited();
     let stage = StagedCheckpoint::new(
-        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        (
+            Crc32c::detect(),
+            crate::storage::volume_fixture::block_write(),
+        ),
         &mut possible,
         (checkpoint, entries),
         &budget,
@@ -1222,7 +1225,7 @@ pub(crate) fn append_suffix(
 ) -> Appended {
     append_suffix_as(
         store,
-        (start, crate::storage::device::BlockWrite::Atomic),
+        (start, crate::storage::volume_fixture::block_write()),
         records,
         certify,
     )
@@ -1602,7 +1605,10 @@ pub(crate) fn checkpoint_entries(
         capture: named.capture,
     };
     let mut decode = SlotDecode::new(
-        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        (
+            Crc32c::detect(),
+            crate::storage::volume_fixture::block_write(),
+        ),
         checkpoint,
         named.units,
         named.session,
@@ -1680,10 +1686,10 @@ pub(crate) fn stating(mut record: VolumeRecord) -> VolumeRecord {
 
 /// A restarting standby reports `storage`'s limits at enrollment.
 pub(crate) fn stated(storage: &Storage<TestPlatform>) -> crate::failover::records::StatedLimits {
-    let atomic = crate::storage::device::BlockWrite::Atomic;
+    let form = crate::storage::volume_fixture::block_write();
     crate::failover::records::StatedLimits {
         admitted: true,
-        ..storage.stated_limits(atomic).expect("a live storage")
+        ..storage.stated_limits(form).expect("a live storage")
     }
 }
 

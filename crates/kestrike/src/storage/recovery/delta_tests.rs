@@ -56,14 +56,19 @@ pub(crate) fn push(packer: &mut Packer, seq: u64, (kind, body): (u8, &[u8])) {
     packer.push(seq, (kind, body.len()), |out| out.extend_from_slice(body));
 }
 
+/// The block `block` of `bodies`, in the form of the calling thread's device.
 pub(crate) fn sealed_bodies(block: Block, bodies: &[(u8, Vec<u8>)]) -> Box<[u8; UNIT_LEN]> {
-    let mut packer = Packer::default();
+    let write = crate::storage::volume_fixture::block_write();
+    let mut packer = Packer::under(write);
     for (seq, (kind, body)) in (0..).zip(bodies) {
         push(&mut packer, seq, (*kind, body));
     }
     packer.seal();
     assert_eq!(packer.sealed.len(), 1, "the bodies fit one block");
-    seal(Crc32c::detect(), block, &packer.sealed[0])
+    let mut unit = Box::new([0; UNIT_LEN]);
+    let payload = &packer.sealed[0];
+    super::delta::seal_under(Crc32c::detect(), write, block, payload, &mut unit);
+    unit
 }
 
 pub(crate) fn packed(first: u64, records: &[Record]) -> Vec<Box<[u8; UNIT_LEN]>> {

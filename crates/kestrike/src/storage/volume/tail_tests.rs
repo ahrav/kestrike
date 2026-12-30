@@ -1507,3 +1507,34 @@ fn the_entry_cap_counts_the_answered_objects_that_wait_for_their_insert() {
     let again = answered(&storage, &mut dev, 2);
     assert!(again.is_ok(), "it takes the place of a waiting version");
 }
+
+crate::storage::volume_fixture::sealed_too! {
+    a_member_publishes_behind_the_terminals_of_its_first_page_and_of_its_tail_page,
+    a_page_leaves_a_local_drive_250_us_behind_its_first_row_with_no_later_fill,
+    a_page_that_waits_takes_a_later_row_behind_a_turn_with_no_write_left,
+    a_member_that_ends_ahead_of_its_page_gives_its_hold_back_once_behind_the_page_s_terminal,
+    a_member_invalidated_ahead_of_its_page_leaves_one_entry_and_one_hold_behind_a_restart,
+    a_kill_behind_each_step_of_two_members_leaves_whole_objects_or_misses,
+    a_page_opens_beside_a_free_unit_0_and_a_restart_names_it,
+    a_fill_refused_at_its_page_s_promise_holds_nothing,
+    a_member_whose_page_finds_no_unit_until_its_end_gives_back_its_units_and_its_promise,
+    a_page_that_a_busy_pool_gate_refuses_opens_at_the_fill_s_next_step,
+    a_member_of_any_length_lands_as_its_whole_record,
+    a_run_carries_its_members_and_their_page_in_one_command,
+    a_full_page_leaves_and_the_next_member_opens_another,
+    a_header_of_version_4_stands_on_members_alone,
+    a_fill_is_answered_ahead_of_its_page_and_recorded_behind_it,
+    a_member_with_no_kept_place_is_answered_behind_its_page,
+    an_answered_object_that_leaves_ahead_of_its_page_gets_no_record_and_keeps_its_slot,
+    a_replaced_version_is_removed_in_the_step_of_the_answer_where_it_is_recorded,
+    a_failed_page_takes_its_answered_objects_out_of_the_index,
+    a_257th_answered_object_waits_for_its_page_and_a_lone_fill_behind_it_waits_no_longer_than_its_own,
+    each_end_of_a_page_and_of_its_tenure_gives_the_answered_object_s_slot_back,
+    an_insert_that_meets_a_busy_mutex_is_tried_again,
+    an_answered_object_whose_insert_stays_refused_leaves_the_index_at_its_bound,
+    a_fill_that_expires_ahead_of_its_open_page_returns_its_slot_and_leaves_the_page_its_unit,
+    a_fill_whose_page_ends_ahead_of_its_publication_follows_the_page,
+    a_kill_behind_each_step_of_two_pending_versions_brings_no_older_version_back,
+    an_invalidate_between_an_answer_and_its_page_s_end_holds_across_a_cut,
+    the_entry_cap_counts_the_answered_objects_that_wait_for_their_insert,
+}

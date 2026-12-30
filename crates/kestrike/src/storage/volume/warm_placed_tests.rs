@@ -9,8 +9,9 @@ use super::super::super::lookup_tests::lookup;
 use super::super::super::publication_tests::{DEADLINE, drain as serve, payload};
 use super::super::super::publish_tests::{TRIES, budget};
 use super::super::super::record::Crc32c;
-use super::super::super::recovery::checkpoint::{Checkpoint, ROW_LEN};
-use super::super::super::recovery::delta::{Block, Cause, Record, UNIT_LEN, room};
+use super::super::super::recovery::checkpoint::Checkpoint;
+use super::super::super::recovery::checkpoint_tests::payload_of;
+use super::super::super::recovery::delta::{Block, Cause, Record, UNIT_LEN};
 use super::super::super::recovery::delta_tests::{
     move_body, placed_body, remove as removal, sealed_bodies,
 };
@@ -20,7 +21,7 @@ use super::super::super::tables::release_extent;
 use super::super::super::tail_page::{TailPlace, settle_tail_unit};
 use super::super::super::test_platform::TestPlatform;
 use super::super::super::volume_fixture::{
-    Device, MEDIA, TestVolume, fenced, maintenance_len, step,
+    Device, MEDIA, TestVolume, block_write, fenced, maintenance_len, step,
 };
 use super::super::super::writable_tests::try_reserve_at;
 use super::super::super::{MetadataOutcome, Storage};
@@ -172,11 +173,11 @@ fn written(dev: &mut Device<'_, '_>, cut: &Cut) -> NamedCheckpoint {
 
 type Row = ([u8; 32], u16, u64);
 
-fn rows(unit: &[u8]) -> (u8, Vec<Row>) {
-    let payload = &unit[UNIT_LEN - room()..];
+fn rows(unit: &[u8; UNIT_LEN]) -> (u8, Vec<Row>) {
+    let (payload, stride) = payload_of(block_write(), unit);
     let count = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
     let row = |at: usize| {
-        let row = &payload[8 + at * ROW_LEN..][..ROW_LEN];
+        let row = &payload[8 + at * stride..][..stride];
         let mut place = [0; 8];
         place[..5].copy_from_slice(&row[75..80]);
         let tail = u16::from_le_bytes(row[68..70].try_into().unwrap());
@@ -198,11 +199,11 @@ fn row_of(rows: &[Row], n: u16) -> (u16, u64) {
 fn data_rows(stage: &StagedCheckpoint) -> Vec<Row> {
     let mut found = Vec::new();
     for unit in &stage.units()[1..] {
-        let (form, rows) = rows(&unit[..]);
+        let (form, rows) = rows(unit);
         assert_eq!(form, 2, "each data unit states form 2");
         found.extend(rows);
     }
-    let first = &stage.units()[0][UNIT_LEN - room()..];
+    let (first, _) = payload_of(block_write(), &stage.units()[0]);
     assert_eq!(first[20..24], [2, 0, 0, 0], "unit 0 states form 2");
     found
 }
@@ -688,4 +689,16 @@ fn a_load_holds_to_its_room_the_pages_of_installed_members_and_counts_apart_each
         ]
     });
     assert_eq!(outcomes, expected.collect::<Vec<_>>());
+}
+
+crate::storage::volume_fixture::sealed_too! {
+    a_member_that_a_fill_installed_is_written_with_its_unit_and_hit_at_it_behind_a_warm_load,
+    a_walked_member_s_row_names_its_unit_though_another_page_opened_it_ahead_of_the_encode,
+    a_side_list_entry_of_a_removed_and_of_a_replaced_member_keeps_its_unit,
+    a_unit_with_a_row_the_decode_refuses_reads_back_equal_and_stays_unverified,
+    a_load_counts_a_moved_member_at_the_unit_it_ends_with_and_skips_a_move_that_fits_no_member,
+    a_load_that_leaves_a_moved_member_out_keeps_the_unit_it_moved_to_until_the_first_publish,
+    a_removal_behind_a_move_takes_the_move_out_and_leaves_both_of_its_units_free,
+    a_member_whose_later_move_was_lost_is_at_the_unit_of_the_move_that_landed_and_its_row_s_unit_stays_taken,
+    a_load_holds_to_its_room_the_pages_of_installed_members_and_counts_apart_each_page_it_leaves,
 }

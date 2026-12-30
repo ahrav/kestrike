@@ -506,3 +506,17 @@ fn one_failed_command_of_members_and_their_pages_takes_one_place_of_the_hold_set
     }
     assert_eq!(write_holds(&storage), (vec![(0, 64)], 64));
 }
+
+crate::storage::volume_fixture::sealed_too! {
+    a_tail_unit_returns_behind_the_certified_removal_of_its_last_member,
+    negative_control_a_unit_that_returns_at_its_first_member_s_removal_is_claimed_under_the_second,
+    a_member_that_waits_for_nothing_leaves_the_unit_to_one_whose_removal_is_uncertified,
+    drawn_histories_free_a_tail_unit_exactly_when_the_list_of_its_owners_is_empty,
+    a_marked_unit_that_returned_behind_the_publish_stays_with_the_fill_that_took_it,
+    an_open_tail_unit_reads_as_taken_and_a_member_charges_its_own_units_alone,
+    a_promised_page_opens_in_a_pool_whose_every_claim_is_refused_and_an_unused_promise_comes_back,
+    no_page_opens_on_unit_zero_which_no_entry_can_name,
+    a_failed_page_reaches_the_hold_set_at_its_last_leave_and_a_full_record_keeps_its_unit,
+    a_failed_page_that_the_hold_set_refuses_stays_taken_and_no_page_is_promised_or_opened_behind_it,
+    one_failed_command_of_members_and_their_pages_takes_one_place_of_the_hold_set,
+}

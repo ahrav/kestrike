@@ -173,7 +173,7 @@ impl Checkpoint {
 /// A sealed row: the first 88 bytes of the atomic row, whose last word `put_row` writes as zero.
 const SECTORED_ROW: usize = ROW_LEN - 8;
 
-const fn row_stride(write: BlockWrite) -> usize {
+pub(super) const fn row_stride(write: BlockWrite) -> usize {
     match write {
         BlockWrite::Atomic => ROW_LEN,
         BlockWrite::Sealed => SECTORED_ROW,
