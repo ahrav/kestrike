@@ -453,6 +453,18 @@ fn rows() -> Vec<Row> {
             ConfigError::Own([Key::Host(1), Key::Field("attachment")]),
             "0fedcba",
         ),
+        row(
+            "a peer's host line that names the own host's instance",
+            and("host.2=i-0123456789abcdef0"),
+            ConfigError::Twice([Key::Host(1), Key::Host(2)]),
+            "0123456",
+        ),
+        row(
+            "two peers' host lines that name one instance",
+            and("host.3=i-0fedcba9876543210\nhost.2=i-0fedcba9876543210"),
+            ConfigError::Twice([Key::Host(2), Key::Host(3)]),
+            "0fedcba",
+        ),
     ];
     for client in [
         "11@10.0.0.11",

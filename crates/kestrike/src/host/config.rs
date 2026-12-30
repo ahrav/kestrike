@@ -29,7 +29,8 @@
 //! - OWN-HOST-LISTED: the file names each owner host by a `host.<n>` line, its number with its instance,
 //!   and the own number, `host`, has such a line, which names the instance of `attachment`: the own host's
 //!   instance stands in the file twice, and a seed's record of the own host's first attach and the
-//!   configured listing name one instance.
+//!   configured listing name one instance. No two `host.<n>` lines name one instance, so the lookup of a
+//!   host's instance answers no instance for two hosts.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -291,6 +292,9 @@ pub enum ConfigError {
     /// The own host's `host.<n>` line, the first key's, names another instance than the second's,
     /// `attachment` (OWN-HOST-LISTED).
     Own([Key; 2]),
+    /// The `host.<n>` lines of these two keys, the lower host's first, name one instance
+    /// (OWN-HOST-LISTED).
+    Twice([Key; 2]),
 }
 
 /// One client of the owner: its principal, its address and its base port.
@@ -728,6 +732,13 @@ impl Config {
                 return Err(ConfigError::Own([own, Key::Field("attachment")]));
             }
             Some(_) => {}
+        }
+        for (at, (number, instance)) in hosts.iter().enumerate() {
+            let earlier = hosts[..at].iter().find(|(_, earlier)| earlier == instance);
+            if let Some((earlier, _)) = earlier {
+                let keys = [Key::Host(earlier.get()), Key::Host(number.get())];
+                return Err(ConfigError::Twice(keys));
+            }
         }
         let engine_bytes = match engine_bytes {
             None => ENGINE_BYTES,
