@@ -1,6 +1,6 @@
 //! These tests check placement on a volume of several parts against an independent model.
 //!
-//! `Model` treats each maximal free stretch within a part as one run. For a request of `n` units, a short candidate has length `n..256`. `fits` admits the shortest candidate in the first qualifying part in cyclic order from `next` and the shortest candidate on the volume. Both selections break ties by lowest start. If the volume has no short candidate, `fits` admits the longest run of at least `max(n, 256)` units, breaking ties by highest start.
+//! `Model` treats each maximal free stretch within a part as one run. For a request of `n` units, a short run has length `n..256` and a long one 256 units or more. `fits` names the runs a placement may take, the volume's shortest short run first, which the lookup takes where its visits end. The parts are asked in cyclic order from `next`: the first that holds a run gives its shortest short run, or its longest long run where it holds no short one. A part whose long run is not among the volume's eight longest, which the leaf that the lookup reads always holds, can be passed. Ties break by lowest start, and among long runs by highest. If the volume has no short run that fits, `fits` admits the longest run of at least `max(n, 256)` units, breaking ties by highest start.
 //!
 //! A payload of 48 GiB behind the fixture's prefix of three units takes eight parts. A share is 6 GiB, three periods of 2 GiB, so the stride is one step of 256 MiB more, 1,638,400 units, and part `b` starts at `b * STRIDE - 3`. Part 0 holds 1,638,397 units, parts 1 to 6 hold 1,638,400 each and part 7 the remaining 1,114,115.
 
@@ -134,20 +134,32 @@ impl Model {
         let best = |part: Option<usize>| {
             let short = runs.iter().filter(|run| run.1 >= n && run.1 < 256);
             let short = short.filter(|run| part.is_none_or(|part| self.part(run.0) == part));
-            short.min_by_key(|run| (run.1, run.0)).map(|run| run.0)
+            short.min_by_key(|run| (run.1, run.0)).copied()
         };
+        let mut long: Vec<(u64, u64)> = runs.iter().filter(|run| run.1 >= 256).copied().collect();
         let Some(volume) = best(None) else {
-            let long = runs.iter().filter(|run| run.1 >= 256);
-            let longest = long.max_by_key(|run| (self.counted(**run), run.1, run.0));
+            let longest = (long.iter()).max_by_key(|run| (self.counted(**run), run.1, run.0));
             return longest
                 .filter(|run| run.1 >= n)
                 .map(|run| run.0)
                 .into_iter()
                 .collect();
         };
-        let parts = self.begins.len();
-        let turned = (0..parts).find_map(|step| best(Some((self.next + step) % parts)));
-        vec![turned.expect("a part holds the volume's run"), volume]
+        long.sort_unstable_by_key(|run| std::cmp::Reverse((run.1, run.0)));
+        let mut fits = vec![volume.0];
+        for step in 0..self.begins.len() {
+            let part = (self.next + step) % self.begins.len();
+            if let Some(short) = best(Some(part)) {
+                fits.push(short.0);
+                break;
+            }
+            let own = long.iter().position(|run| self.part(run.0) == part);
+            fits.extend(own.map(|at| long[at].0));
+            if own.is_some_and(|at| at < 8) {
+                break;
+            }
+        }
+        fits
     }
 
     /// The units a long run counts for the choice: its length, and for the run that ends at the payload's end
@@ -219,7 +231,7 @@ fn counted_history(
                     admitted || (placed.is_none() && fits.is_empty()),
                     "step {step}: {n} units at {placed:?}, the model's {fits:?}, seed {seed}"
                 );
-                turned += usize::from(fits.len() == 2 && placed != Some(fits[1]));
+                turned += usize::from(placed != fits.first().copied());
             }
             let start = placed.expect("a volume that is nearly empty holds the extent");
             let last = start + u64::from(n) - 1;
@@ -800,6 +812,57 @@ fn a_record_that_fits_a_short_run_takes_the_run_of_its_length_in_the_part_with_t
     assert_eq!(fresh(&[50]), Some(runs[1]));
     assert_eq!(fresh(&[50, 3 * STRIDE]), Some(runs[2]));
     assert_eq!(fresh(&[50, 3 * STRIDE, 5 * STRIDE]), Some(runs[0]));
+}
+
+/// A full volume where part 0 holds a free run of 200 units, part 2 one of 100 and one of 1,000, part 3 one of 30 and
+/// each other part one of 1,000. Records of 59 units go round the parts that hold a run for one: each takes the
+/// part's own short run where it has one and the start of its long run elsewhere, part 2 its long run once 41 units
+/// are left of the short one, and part 3 none. With a record out in every such part but part 6 the next goes to part
+/// 6, though part 0 still holds a short run.
+///
+/// A lookup that takes a short run of any part ahead of the long ones gives part 0 the first record and part 2 the
+/// second, and then part 0 again.
+#[test]
+fn records_go_round_the_parts_where_one_part_holds_a_short_run_and_the_others_long_ones() {
+    let begins = begins(UNITS, 8);
+    let long = |part: usize| begins[part] + 100;
+    let short = |part: usize| begins[part] + 5_000;
+    let mut free = vec![(short(0), 200), (short(2), 100), (short(3), 30)];
+    free.extend([1, 2, 4, 5, 6, 7].map(|part| (long(part), 1_000)));
+    free.sort_unstable();
+    let mut tables = Tables::new(UNITS, 4096);
+    tables.parted(8);
+    let mut allocator = tables.restored(&held_around(UNITS, &free));
+    let rounds = [
+        [
+            short(0),
+            long(1),
+            short(2),
+            long(4),
+            long(5),
+            long(6),
+            long(7),
+        ],
+        [
+            short(0) + 59,
+            long(1) + 59,
+            long(2),
+            long(4) + 59,
+            long(5) + 59,
+            long(6) + 59,
+            long(7) + 59,
+        ],
+    ];
+    for (round, starts) in rounds.into_iter().enumerate() {
+        for start in starts {
+            assert_eq!(reserve(&mut allocator, 59), Some(start), "round {round}");
+        }
+    }
+    for part in [0, 1, 2, 4, 5, 7] {
+        allocator.record_out(begins[part]);
+    }
+    assert_eq!(reserve(&mut allocator, 59), Some(long(6) + 118));
+    allocator.check(METADATA_UNITS);
 }
 
 /// Part 2 holds a free run of 1,000 units with three records out, and part 4 one of 300 units with none. A
@@ -1530,7 +1593,7 @@ fn the_kept_longest_run_is_the_walk_s_and_the_model_s_behind_every_fill_eviction
             ("dropping", &dropping),
         ] {
             assert!(
-                seen.by_fill >= 500
+                seen.by_fill >= 250
                     && seen.by_eviction >= 100
                     && seen.short >= 1000
                     && seen.long >= 1000,

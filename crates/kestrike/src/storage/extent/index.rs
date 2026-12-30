@@ -393,9 +393,9 @@ impl ExtentAllocator<'_> {
 
     /// The lookup gives part priority over run length and starts each part's search at `tree`.
     ///
-    /// The lookup prefers fewer records out and breaks ties by forward cyclic distance from `next`. Within a part, it returns the lowest run start in the first exact tree at or above `tree` that has a run starting in that part.
+    /// The lookup prefers fewer records out and breaks ties by forward cyclic distance from `next`. Within a part, it returns the lowest run start in the first exact tree at or above `tree` that has a run starting in that part. A part with none gives the longest of its runs in tree 0's last leaf, so the short run of one part draws no record from the others. A part with neither is passed.
     ///
-    /// The lookup budgets `3 * index_height(capacity)` work units beyond the entry value of `self.work`. It returns `None` before a descent if fewer than `3 * height + 1` units remain.
+    /// The lookup budgets `3 * index_height(capacity)` work units beyond the entry value of `self.work`. It returns `None` before a descent of an exact tree if fewer than `3 * height + 1` units remain, and before one of tree 0 if fewer than `height + 1` do.
     #[inline(never)]
     fn part_first(&mut self, tree: usize) -> Option<Found> {
         let parts = self.root.parts as usize;
@@ -404,6 +404,7 @@ impl ExtentAllocator<'_> {
         let allowed = self.work + 3 * index_height(self.root.index.capacity as usize) as usize;
         let range = self.part_range();
         let mut read = [0u64; MASK_WORDS];
+        let long = mask[0] & 1 != 0;
         for entry in &order[..parts] {
             let (begin, end) = range(u64::from(entry & 0xF));
             let mut tree = Some(tree);
@@ -428,8 +429,38 @@ impl ExtentAllocator<'_> {
                     .then(|| exact_at_or_above(&mask, length + 1))
                     .flatten();
             }
+            if long {
+                let height = usize::from(self.root.index.heights[0]);
+                let again = height == 0 && read[0] & 1 != 0;
+                let cost = if again { 0 } else { height + 1 };
+                if self.work + cost > allowed {
+                    return None;
+                }
+                read[0] |= 1;
+                let found = self.longest_in(begin, end);
+                self.work -= usize::from(again);
+                if found.is_some() {
+                    return found;
+                }
+            }
         }
         None
+    }
+
+    /// The longest run of tree 0's last leaf that starts in the units `begin..end`, the highest start among equals; the tree holds a key.
+    fn longest_in(&mut self, begin: u64, end: u64) -> Option<Found> {
+        let leaf = self.descend(0, EMPTY - 1);
+        let node = &self.nodes[leaf as usize];
+        let keys = node.0[..node.len()].iter().rev();
+        let key = keys
+            .copied()
+            .find(|&key| (begin..end).contains(&key_run(key).0))?;
+        Some(Found {
+            key,
+            tree: 0,
+            leaf,
+            traced: true,
+        })
     }
 
     /// The first `root.parts` entries order parts by increasing records-out count (high byte), breaking ties by forward cyclic distance from `from` (bits 4 to 7). The low four bits identify the part.
