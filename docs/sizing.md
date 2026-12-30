@@ -1671,17 +1671,34 @@ rounds its prefix up, from 16,384 keys on, and a volume on `ebs` up to
 delta blocks are those of an EBS volume.
 
 On `ebs` a new volume takes the longer region of 65,536 blocks where two
-capture passes over its `keys_max` objects, at four times the recovery
-share, let more than 16,384 blocks into the journal. The count takes one
-block for each command, at nine tenths of the stated commands and at most
-3,300 a second, and 3,300 where no rate is stated: from 1,566,915 keys on,
-and from 1,915,122 at 3,000 stated commands. A sizing whose volume or engine
-budget refuses the longer region lays out the shorter one. The start prints
-a line with the region, its blocks a second and which of the two it took.
+capture passes over its `keys_max` objects let more than 16,384 blocks into
+the journal. The count takes one block for each command, at nine tenths of
+the stated commands and at most 3,300 a second, and 3,300 where no rate is
+stated. It takes a pass at 840 nanoseconds an object and 8,192 bytes a unit,
+one unit for each 41 objects and one more, at 268,435,456 bytes a second,
+four times the recovery share, or at an eighth of the stated bytes a second
+where that is more. So the keys from which a new volume takes the longer
+region follow the two rates that its owner's file states:
+
+| `volume_iops` | `volume_bytes_per_sec` | The longer region from |
+| --- | --- | --- |
+| not stated | not stated | 1,566,915 keys |
+| 3,667 or more | 2,147,483,648 or less | 1,566,915 keys |
+| 3,000 | 2,147,483,648 or less | 1,915,122 keys |
+| 3,667 or more | 4,194,304,000 | 2,033,052 keys |
+
+Fewer operations than 3,667 and more bytes than 2,147,483,648 each raise the
+count. For any other volume `kestrike-inspect plan` with its two rates prints
+the region that a new one takes, as `delta_blocks` on its line `layout`. A
+sizing whose volume or engine budget refuses the longer region lays out the
+shorter one. The start prints a line with the region, its blocks a second and
+which of the two it took.
 Every other table and figure of this page for an EBS volume, those above
 1,566,914 keys among them, is of a volume of the shorter region. On 64 GiB
-with objects of 1,024 bytes the two regions compare so, with the larger of
-the absent `engine_bytes` and the plan's engine charge as `engine_bytes`:
+with objects of 1,024 bytes the two regions compare so on a volume that
+states no rate, with the larger of the absent `engine_bytes` and the plan's
+engine charge as `engine_bytes`. A new volume that states 4,194,304,000 bytes
+a second takes the shorter one at the first two counts:
 
 | `keys_max` | `engine_bytes`, shorter | longer | A start's budgets, shorter | longer | Blocks a second, shorter | longer |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -1693,10 +1710,10 @@ The engine's own bytes stay the same but for a few pages. The 0.6 GB more
 are in the start's allowance: the records of the 49,152 blocks more can leave
 more publications and removals standing ([A larger owner](#a-larger-owner)). That
 charge is a bound of a warm start behind a full region, and a start asks its
-host for the whole sum. The blocks a second are a count from the pass's units and 840
-nanoseconds an object. One pass over 1.53 million objects on an EBS volume took
-2.42 s and gave the 840: two such passes fill the shorter region at 3,380
-blocks a second. The longer region has run on no device.
+host for the whole sum. The blocks a second are a count from the pass's units,
+at 268,435,456 bytes a second, and 840 nanoseconds an object. One pass over
+1.53 million objects on an EBS volume took 2.42 s and gave the 840: two such
+passes at that rate fill the shorter region at 3,380 blocks a second. The longer region has run on no device.
 
 A first open reads the longer region in 1,025 commands of 262,144 bytes on
 `ebs`, as on `hdd`. At 125,000,000 bytes a second the volume carries those
@@ -2127,8 +2144,9 @@ so the pass has two commands out: where a command takes 2.2 ms, the 584 runs
 of 1,532,000 objects take 1.3 seconds, and 2.6
 one command at a time. The second command takes a place of the fills' writes
 while it is out. Where one pass follows another, two pressed passes fill the
-16,387 blocks of a table of 960,920 keys at 5,381 blocks a second, by a
-count of the pass's units and 840 nanoseconds an object
+16,387 blocks of a table of 960,920 keys at 5,381 blocks a second on a
+volume that states no rate, by a count of the pass's units and 840
+nanoseconds an object
 (`Plan::region_blocks_a_second` in `crates/kestrike/src/host/plan.rs`). The
 entry below on the journal's region holds what a simulated owner took. A
 tenure publishes a checkpoint ahead of the end that comes first, while PUTs
@@ -2460,13 +2478,14 @@ behind such a write:
   | --- | --- | --- | --- |
   | `nvme`, bodies of one size | 3,734 | 17.5 million | 7.4 million, by a pass at half of the drive's rate |
   | `nvme`, mixed bodies at nine tenths of the drive's rate | 4,800 | 13.6 million | 1.8 million |
-  | `ebs` | 3,400 | 2.4 million | 1.5 million, at some 3,000 blocks a second |
+  | `ebs`, no rate stated | 3,400 | 2.4 million | 1.5 million, at some 3,000 blocks a second |
   | `hdd` | 340 | 32 million | not read |
 
   `kestrike-inspect plan` prints the plan's count for the keys it is given, on
   its line `journal`: the blocks a second that each kind carries over a full
-  table. It counts a pass's units at the kind's pressed share and nothing beside
-  them, so a device carries less. The walk of the slots and the wait for each
+  table. It counts a pass's units at the kind's pressed share, on `ebs` that of a
+  volume with no stated rate whatever rates it is given, and nothing beside
+  them, so a device whose passes go at that share carries less. The walk of the slots and the wait for each
   unit command come on top: for 14,500,000 keys it gives 4,522 on `nvme`, where
   the passes above leave room for 1,929.
 

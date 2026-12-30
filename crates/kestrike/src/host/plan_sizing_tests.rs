@@ -3243,7 +3243,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     }
     page.states(&format!(
         "Where one pass follows another, two pressed passes fill the {} blocks of a table of {} keys at {} \
-         blocks a second",
+         blocks a second on a volume that states no rate",
         grouped(delta),
         grouped(960_920),
         grouped(carried(960_920, false).3)
@@ -3378,7 +3378,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states(
         "| Kind | Blocks a second | By the plan's count of the units | As read | | --- | --- | --- | --- \
-         | | `nvme`, bodies of one size | 3,734 | 17.5 million | 7.4 million, by a pass at half of the drive's rate | | `nvme`, mixed bodies at nine tenths of the drive's rate | 4,800 | 13.6 million | 1.8 million | | `ebs` | 3,400 | 2.4 million | 1.5 million, \
+         | | `nvme`, bodies of one size | 3,734 | 17.5 million | 7.4 million, by a pass at half of the drive's rate | | `nvme`, mixed bodies at nine tenths of the drive's rate | 4,800 | 13.6 million | 1.8 million | | `ebs`, no rate stated | 3,400 | 2.4 million | 1.5 million, \
          at some 3,000 blocks a second | | `hdd` | 340 | 32 million | not read | `kestrike-inspect plan` \
          prints the plan's count for the keys it is given, on its line `journal`: the blocks a second \
          that each kind carries over a full table.",
@@ -4068,30 +4068,52 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(delta),
         grouped((delta - 3) / 4)
     ));
-    let attach = crate::storage::AttachShape::new_delta_region;
     let pressed = super::super::unit_ns(crate::storage::AttachShape::pass_share(DeviceKind::Ebs).1);
-    let shorter = |commands: Option<u64>| {
-        let holds = |keys: u64| {
-            attach(delta - 3, commands, super::super::pass_ns(keys, pressed)) == delta - 3
-        };
-        self::largest(holds, 1_024, 1 << 32) + 1
+    let region = |keys: u64, rates: Option<(u64, u64)>| {
+        let sizing = Sizing::of(64 * GIB, keys, 1_024, 4 * GIB, rates);
+        sizing.expect("the sizing plans").delta_blocks
     };
+    let (within, io2) = (2_147_483_648, 4_194_304_000);
+    for (first, rates) in [
+        (1_566_915, None),
+        (1_566_915, Some((3_667, within))),
+        (1_566_915, Some((256_000, within))),
+        (1_915_122, Some((3_000, within))),
+        (2_033_052, Some((3_667, io2))),
+        (2_033_052, Some((256_000, io2))),
+    ] {
+        assert_eq!(
+            [first - 1, first].map(|keys| region(keys, rates)),
+            [delta, 65_539],
+            "the new volume's delta blocks on both sides of {first} keys at {rates:?}"
+        );
+    }
     assert_eq!(
-        [None, Some(3_000)].map(shorter),
-        [1_566_915, 1_915_122],
-        "the least keys of the longer region"
+        [1_817_612, 2_000_000, 4_400_000].map(|keys| region(keys, Some((256_000, io2)))),
+        [delta, delta, 65_539],
+        "the counts of the table of the two regions"
     );
     page.states(&format!(
         "let more than {} blocks into the journal. The count takes one block for each command, at nine tenths of \
-         the stated commands and at most {} a second, and {} where no rate is stated: from {} keys on, and \
-         from {} at {} stated commands.",
+         the stated commands and at most {} a second, and {} where no rate is stated. It takes a pass at {} \
+         nanoseconds an object and 8,192 bytes a unit, one unit for each 41 objects and one more, at {} bytes a \
+         second, four times the recovery share, or at an eighth of the stated bytes a second where that is more.",
         grouped(delta - 3),
         grouped(crate::storage::AttachShape::SUFFIX_BLOCKS_A_SECOND),
         grouped(crate::storage::AttachShape::SUFFIX_BLOCKS_A_SECOND),
-        grouped(1_566_915),
-        grouped(1_915_122),
-        grouped(3_000)
+        crate::storage::AttachShape::PASS_SLOT_NS,
+        grouped(crate::storage::AttachShape::pass_share(DeviceKind::Ebs).1)
     ));
+    page.states(
+        "| `volume_iops` | `volume_bytes_per_sec` | The longer region from | | --- | --- | --- | | not stated | not \
+         stated | 1,566,915 keys | | 3,667 or more | 2,147,483,648 or less | 1,566,915 keys | | 3,000 | \
+         2,147,483,648 or less | 1,915,122 keys | | 3,667 or more | 4,194,304,000 | 2,033,052 keys |",
+    );
+    page.states(
+        "the two regions compare so on a volume that states no rate, with the larger of the absent `engine_bytes` \
+         and the plan's engine charge as `engine_bytes`. A new volume that states 4,194,304,000 bytes a second \
+         takes the shorter one at the first two counts:",
+    );
     page.states("Every other table and figure of this page for an EBS volume, those above 1,566,914 keys among them, is of a volume of the shorter region.");
     let more = 65_539 - delta;
     page.states(&format!(
@@ -4099,13 +4121,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(more)
     ));
     page.states(&format!(
-        "The blocks a second are a count from the pass's units and {} nanoseconds an object.",
+        "The blocks a second are a count from the pass's units, at {} bytes a second, and {} nanoseconds an object.",
+        grouped(crate::storage::AttachShape::pass_share(DeviceKind::Ebs).1),
         crate::storage::AttachShape::PASS_SLOT_NS
     ));
     let measured = u128::from(super::super::pass_ns(1_530_000, pressed));
     let carried = u128::from(delta - 3) * 1_000_000_000 / (2 * measured);
     page.states(&format!(
-        "two such passes fill the shorter region at {} blocks a second.",
+        "two such passes at that rate fill the shorter region at {} blocks a second.",
         grouped(((carried + 5) / 10 * 10) as u64)
     ));
     let surveyed = 65_539 * unit;
