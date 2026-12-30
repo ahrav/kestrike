@@ -1991,19 +1991,36 @@ fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads(
 ///   writer's mark of the running boot stands there, it refuses as `Displaced`, that mark stands at the
 ///   process's name by its inode and its bytes, and the boot's next admission is refused by it in that
 ///   name. Each row holds that the action behind the pin ran.
+/// - A look finds the entry on another mount, by the comparison's scripted answer of two mount IDs. The
+///   rows bind no file: the case of a removal under a mount holds the kernel's part. At the mark's name the
+///   removal ends at that look, with the look's words in the mark's name, and the mark stands at its name.
+///   At the process's name, over the removal's own file and over another writer's mark that reached the
+///   mark's name behind the first look, the entry is renamed back, the directory is synced, and the look's
+///   words in the process's name are the refusal. There the answer is scripted at the second look alone,
+///   and each row holds that it was spent, so that look reads the entry's mount anew.
 ///
 /// A return by a rename that replaces, an unlink behind a failed look, an `ok` over a failed unlink or a
 /// failed sync, a removal that goes on behind a failed first look, and a dropped error of the sync behind a
 /// return each fail it. So does a removal that unlinks the process's name behind a look that found its
 /// file with no link left: it reaches an `Unlink` step in the first of those two rows, and in the second it
-/// answers `ok` with the other writer's mark gone. So do an admission that answers for the mark's name where
+/// answers `ok` with the other writer's mark gone. A removal whose look at either name reads no mount fails
+/// the rows of the scripted answer, in a run that mounts nothing: it leaves that answer unspent, and it
+/// unlinks its file or answers `Displaced`. So does one that unlinks an entry behind a look that found it
+/// on another mount, one that leaves it at the process's name, and one whose second look answers by a
+/// mount it read ahead of the rename. So do an admission that answers for the mark's name where
 /// an entry at a process's
 /// name refuses too, which tells the third writer's bytes of no id, and one that reads the mark's name alone,
 /// which admits beside the lift's file.
 #[test]
 fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_nothing() {
-    use super::held_directory::PINNED;
+    use super::held_directory::{MOUNTED, PINNED};
     let set_aside = format!("{MARK}.{}.aside", std::process::id());
+    let elsewhere = |name: &str| {
+        format!(
+            "InvalidData: {MARK}: look: the file {name} stands on another mount (mount ID 7) than its \
+             directory (mount ID 3)"
+        )
+    };
     let aside_current = format!("Aside({set_aside:?}, Current)");
     let pass = (RecordStep::Probe, Scripted::Pass);
     for lift in [true, false] {
@@ -2140,6 +2157,52 @@ fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_
                 assert_eq!(next, aside_current, "{row}");
                 assert_eq!(state.entries(), stands, "{row}");
             }
+        }
+
+        // The comparison answers two mount IDs at the look at the mark's name.
+        let state = State::new();
+        let (own, bytes, run) = removal(&state, lift);
+        let first = at_step(RecordStep::Probe, 1, || MOUNTED.set(Some((7, 3))));
+        let (answer, reached) = scripted_run(&[], first, run);
+        let left = MOUNTED.take().is_some();
+        assert_eq!(
+            (said_with_kind(answer), left),
+            (elsewhere(MARK), false),
+            "lift: {lift}"
+        );
+        assert_eq!(steps(&reached), REMOVAL[..1], "lift: {lift}");
+        let stands = [(MARK.to_owned(), own, Some(bytes.as_bytes().to_vec()))];
+        assert_eq!(state.entries(), stands, "lift: {lift}");
+
+        // It answers them at the look at the process's name alone, over the removal's own file and over
+        // another writer's mark that reached the mark's name behind the first look.
+        for arrives in [false, true] {
+            let state = State::new();
+            let (own, bytes, run) = removal(&state, lift);
+            let other = arrives.then(|| Another::new(&state));
+            let mut arriving =
+                (other.as_ref()).map(|other| other.arriving(RecordStep::Rename, 1, state.mark()));
+            let mut second = at_step(RecordStep::Probe, 2, || MOUNTED.set(Some((7, 3))));
+            let hook = move |step| {
+                if let Some(arriving) = arriving.as_mut() {
+                    arriving(step);
+                }
+                second(step);
+            };
+            let (answer, reached) = scripted_run(&[], hook, run);
+            let left = MOUNTED.take().is_some();
+            let row = format!("lift: {lift}; another writer's mark: {arrives}");
+            assert_eq!(
+                (said_with_kind(answer), left),
+                (elsewhere(&set_aside), false),
+                "{row}"
+            );
+            assert_eq!(steps(&reached), RETURN, "{row}");
+            let stands = match &other {
+                Some(other) => other.alone().to_vec(),
+                None => vec![(MARK.to_owned(), own, Some(bytes.as_bytes().to_vec()))],
+            };
+            assert_eq!(state.entries(), stands, "{row}");
         }
     }
 }
