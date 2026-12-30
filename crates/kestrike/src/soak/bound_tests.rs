@@ -4944,9 +4944,11 @@ fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given()
     // A start's file refers to it once outside its definition, in the entry the program calls, which hands it
     // the native reading: a call, a call that names its types and the function handed on as a value all count.
     // The handing is held from the opening of the closure that makes it, so no statement stands between that
-    // opening and the reader. The file reads the posture directly once, through whichever port, and names the
-    // native port twice, in its import and in that one read. The counts cover the direct call sites of the
-    // start's own file: a read behind an alias or a helper, or in another file, stands outside them.
+    // opening and the reader. The file reads the posture directly twice, through whichever port: the read it
+    // hands to the look at the mark of the boot, which the rows above hold between the owner lock and the
+    // entry's next step, and the read it hands to the start. It names the native port three times: in its
+    // import and in those two reads. The counts cover the direct call sites of the start's own file: a read
+    // behind an alias or a helper, or in another file, stands outside them.
     let callers = [
         (
             include_str!("bound.rs"),
@@ -4977,14 +4979,14 @@ fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given()
             .filter(|read| **read == ["DmaObserved", "::", "read"]);
         assert_eq!(
             reads.count(),
-            1,
-            "{start}: the direct reads of the posture in the start's file"
+            2,
+            "{start}: the direct reads of the posture in the start's file, the look's and the start's"
         );
         let native = words.iter().filter(|word| **word == "NativeDma");
         assert_eq!(
             native.count(),
-            2,
-            "{start}: the native port in the file, its import and the entry's one read"
+            3,
+            "{start}: the native port in the file, its import and the entry's two reads"
         );
         asked_once(source, head, handed);
     }
@@ -6218,9 +6220,18 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                     1,
                 ),
             ];
+            // On a thread that may use one CPU alone, the recovery limits end each row that passes the check,
+            // ahead of the start's files, of its stop guard and of its look at the mark: such a row ends on their
+            // line whatever stands behind them, and no row's guard stands.
+            let one_cpu = allowed.len() == 1;
+            let under_the_mark = if one_cpu {
+                past_the_check.as_str()
+            } else {
+                marked_tests::MARKED
+            };
             let rows = rows.map(|row| (row, false)).into_iter().chain([
-                ((listed, physical, marked_tests::MARKED, 1), true),
-                ((listed, iommu, "metadata units: past the volume", 1), true),
+                ((listed, physical, under_the_mark, 1), true),
+                ((listed, iommu, past_the_check.as_str(), 1), true),
             ]);
             for ((bound, shown, line, read), marked) in rows {
                 let laid = marked.then(|| setup.lock.lay_boot_mark(&recorded.boot).unwrap());
@@ -6253,7 +6264,7 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                     "the run ends with the row's line"
                 );
                 assert_eq!(reads.get(), read, "{line}: the run's reads of the posture");
-                let taken = bound.allow_no_iommu && shown == physical;
+                let taken = bound.allow_no_iommu && shown == physical && !one_cpu;
                 assert_eq!(
                     guard.is_some(),
                     taken,

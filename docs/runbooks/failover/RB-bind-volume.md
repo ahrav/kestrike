@@ -3667,8 +3667,11 @@ stay on a host whose owners pin. The kernel moves an unpinned huge page by itsel
 Behind such a move the device can read and write memory of another owner. So the start of an owner, of
 `kestrike-client` and of `kestrike-soak` refuses such a host, ahead of every device. Where the start's policy
 allows a host with no IOMMU, the line of the refusal holds `no IOMMU pins a huge page here`, what stood and the
-act. Where its policy forbids such a host, the start is refused for its policy, and that refusal names no road
-and no act, whatever the two settings are. A host with a guest IOMMU needs none of this.
+act. A start of `kestrike-soak` under that policy over a state directory in which the mark of the boot holds the
+running boot's ID ends ahead of that line, on the line of the mark, which
+[The soak's inputs, refusals and verdict](#the-soaks-inputs-refusals-and-verdict) gives. Where its policy forbids
+such a host, the start is refused for its policy, and that refusal names no road and no act, whatever the two
+settings are. A host with a guest IOMMU needs none of this.
 
 A line that says `CmaTotal of /proc/meminfo` or `vm.enable_soft_offline` `gives no reading` shows no open road. The
 start did not read the kernel's own file, and the line names the cause: a mount stands over `/proc/meminfo` or over
