@@ -9266,6 +9266,47 @@
       "reference": "the stand-in client of measure-drive, whose clock steps by the turn"
     },
     {
+      "id": "d-lane-fails-a-run-worse-than-the-baseline",
+      "property": "P14",
+      "transition": "bash scripts/tool.sh measure-compare rows on the MEASURE lines of one run of the end-to-end benchmark, the benchmark's recorded baseline and the targets file of the record's kind",
+      "invariant": "each row of the record takes the first that holds of four failures and otherwise passes: the targets file lacks the row; the run has no line for the row; the row's recorded spread stands above its noise floor, and the row goes to the head lead, judged by neither word; the run's value is worse than the row's figure by more than the row's sealed noise floor, in the row's direction and in exact decimals. A run fails where a row of the record fails and passes where none does, a value at the floor among them, the three inputs being ones the tool can judge",
+      "job": "workspace",
+      "tests": [
+        "tools::measure_compare::rows::tests::each_row_of_the_boundary_table_takes_its_word_and_a_row_that_is_not_clear_fails_the_run",
+        "tools::measure_compare::rows::tests::each_drawn_row_takes_the_word_of_the_predicate_over_whole_thousandths"
+      ],
+      "controls": [
+        {
+          "test": "tools::measure_compare::rows::tests::negative_control_a_comparison_with_above_rows_reversed_judges_a_worse_row_clear",
+          "violation": "the word of the row above-one-unit-past"
+        },
+        {
+          "test": "tools::measure_compare::rows::tests::negative_control_a_comparison_that_skips_a_missing_row_prints_no_word_for_it",
+          "violation": "the word of the row row-missing"
+        }
+      ],
+      "reference": "the boundary table of the cases, fourteen rows whose words are worked by hand, and for the drawn rows the predicate word_by_thousandths of the cases, written apart from the comparison over whole thousandths; LIMITS: the cases read what the comparison returns in the test's process, its report, its notes and whether the run failed, and no cited case runs the launcher scripts/tool.sh, the read of the three files, the write to standard output or the process's exit; no cited case starts the client case of the hardware profile end-to-end, whose cases over stand-in children run in the cache crate's library, and no run on a pair of hosts stands behind this record"
+    },
+    {
+      "id": "d-lane-refuses-an-incomplete-baseline",
+      "property": "P13",
+      "transition": "bash scripts/tool.sh measure-compare rows reading the benchmark's recorded baseline",
+      "invariant": "a record that lacks one of the fixed members of its form, at any depth of the form, is refused by the path of that member; a record whose run states no value for a row's target is refused by that row's target; and the client case of the profile end-to-end refuses, ahead of its first child, a record whose rows are not the rows of the targets file",
+      "job": "workspace",
+      "tests": [
+        "tools::measure_compare::record::tests::a_record_that_lacks_a_member_of_its_form_is_refused",
+        "tools::measure_compare::record::tests::a_record_whose_member_is_unknown_or_of_another_type_or_off_its_runs_is_refused",
+        "net::host_pair_tests::end_to_end::a_record_whose_rows_are_not_the_targets_file_s_rows_fails_and_starts_no_child"
+      ],
+      "controls": [
+        {
+          "test": "tools::measure_compare::record::tests::negative_control_a_reader_that_defaults_a_missing_member_takes_the_record",
+          "violation": "the record without form"
+        }
+      ],
+      "reference": "the table MISSING of the cases, the twenty-two members of the record's form written by hand, each with the path that its refusal names; the table CHANGED of the cases, whose row of a run that states no value for the row's target gives the refusal by hand; and for the client case two targets files written by hand, of one row more and of one row fewer than the two rows of the recorded baseline, each with the sentence that names both lists; LIMITS: the reader's two cases read what the reader returns in the test's process, and no cited case runs the launcher scripts/tool.sh, the read of the record's file, the empty standard output of a refused input or the process's exit, which the built tool's cases of the crate's integration target hold; the cited case of the cache crate's library runs the body of the client case over stand-in children, and no cited case starts the client case of the hardware profile end-to-end on a pair of hosts"
+    },
+    {
       "id": "d-late-completion-delays-no-send",
       "property": "P1",
       "transition": "a steady request whose decision the client holds for many turns",
