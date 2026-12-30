@@ -178,6 +178,15 @@ pub(crate) enum Inconclusive {
     UnknownExclusion {
         op: OpId,
     },
+    /// `op` is a captured entry of a key that holds a witnessed publication
+    /// its cut can hold, where a label that the cut captured for the key is
+    /// published again behind its capture. The key model lands a label once,
+    /// so no one legal order says which publication a row of that label
+    /// names, and the key's captured entries are neither required nor
+    /// live-only.
+    Republished {
+        op: OpId,
+    },
     /// The geometry fails [`Geometry::defines_windows`](super::content::Geometry::defines_windows):
     /// its chunk is zero or its header is longer than its chunk, and the
     /// oracle judges bytes only against chunk windows.

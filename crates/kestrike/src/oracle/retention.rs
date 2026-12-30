@@ -210,9 +210,11 @@
 //! timed-out publication of it, in whichever tenure. One that the cut
 //! cannot hold would leave it no publication to hold, so the entry is
 //! read with it refused and with the uses that it explains recorded as
-//! nothing ([`reading`]). No witness counts there: the entry is required
-//! while a publication that lands in that reading keeps it, whether or not
-//! that publication carries the witness.
+//! nothing ([`reading`]). With no witnessed publication of the key that the
+//! cut can hold, the entry is required while a publication that lands in
+//! that reading keeps it. Beside such a witness the label is read twice,
+//! once for the cut and once for the later publication, and the key is
+//! undecided ([`owed`]).
 //!
 //! What the check leaves:
 //!
@@ -226,13 +228,27 @@
 //!   tenure can explain a use of a label that the cut already holds, and a
 //!   publication that is open across a capture is not held to land ahead of
 //!   it.
-//! - A label that the cut holds and that a tenure above the capture
-//!   publishes again, acknowledged or not, is read once. Where the activated
-//!   tenure restores a label and attempts a publication of it too, the
-//!   restore can pass though every version that the cut can hold is
-//!   covered, and the label can fail to count in the joint order.
-//! - The joint order is asked inside one activation. Two activations of one
-//!   cut can show two labels that no one order holds.
+//! - A key that holds a witnessed publication that the cut can hold, and a
+//!   captured label that is published again behind its capture, is
+//!   undecided: an acknowledged publication that the cut cannot hold, or a
+//!   cancelled or timed-out one that the cut cannot hold and that stands
+//!   ahead of a use of the label, where the activated tenure restores the
+//!   label or the publication stands below that tenure, or ahead of a use
+//!   or a restore that leaves the cut's own publications no order. So is a
+//!   key whose captured label has an acknowledged publication with the
+//!   witness that the cut cannot hold, below the activated tenure, where
+//!   that tenure uses or restores the label. The verdict is Inconclusive
+//!   and never a pass. An omission that would be a loss by itself is not
+//!   reported in such a key. A restore still fails there where every
+//!   publication of its label below the activated tenure carries the
+//!   witness and the cut can hold one that lands.
+//! - An acknowledged publication behind the capture refuses every other
+//!   publication of its label in the reading of the key's other label as
+//!   well. An entry that the captured one superseded is then required, and
+//!   its omission fails where a pass may be due.
+//! - The joint order is asked inside one activation: nothing joins what two
+//!   activations of one cut or of two show. The one history known to need
+//!   it publishes a label again beside a witness, so its key is undecided.
 //! - A search that stops at its bound leaves the entry neither required nor
 //!   live-only. Where the class turns on its answer, its reason is the
 //!   verdict unless a judgment fails: it is Inconclusive and never a pass.
@@ -548,6 +564,18 @@ enum Owed {
     Nothing,
     /// An omission: the entry is live-only, and a restore of it fails.
     Omission,
+    /// No class: the entry's key holds a witnessed publication that the cut
+    /// can hold and a captured label that is published again behind its
+    /// capture ([`owed`]). The entry is neither required nor live-only, no
+    /// row of its key shows a live-only entry, and the verdict is
+    /// [`Inconclusive::Republished`] unless a judgment fails.
+    Undecided,
+    /// Undecided as [`Owed::Undecided`] is, but for a restore: every
+    /// publication of the label that takes hold below the activated tenure
+    /// carries the witness, and one that the cut can hold lands. A restore
+    /// of the entry fails as a live-only entry's does, whatever the rows of
+    /// its key name.
+    NoRestore,
 }
 
 /// Whether `row` records that its label expired: the expiry, or the
@@ -674,9 +702,25 @@ struct Reading<'r> {
     candidates: Vec<(&'r Row, Tenure)>,
     /// The rows that stand as another copy ([`copied`]).
     copies: Vec<(&'r Row, Row)>,
+    /// The publications of the label that the cut cannot hold, each with
+    /// the segment it may take hold in.
+    again: Vec<(&'r Row, Tenure)>,
+}
+
+impl Reading<'_> {
     /// Whether an acknowledged publication of the label is none that the
     /// cut can hold.
-    republished: bool,
+    fn republished(&self) -> bool {
+        let acknowledged = |row: &Row| row.outcome == Some(Outcome::Acknowledged);
+        self.again.iter().any(|&(row, _)| acknowledged(row))
+    }
+
+    /// Whether every publication of the label that takes hold below
+    /// `tenure` carries the witness.
+    fn witnessed_alone(&self, tenure: Tenure) -> bool {
+        let below = self.again.iter().filter(|&&(_, segment)| segment < tenure);
+        (self.candidates.iter().chain(below)).all(|(row, _)| row.provider.is_some())
+    }
 }
 
 /// `live` as the member that a cut captured as `entry` reads it.
@@ -719,7 +763,7 @@ fn reading<'r>(live: &[&'r Row], log: &ActivationLog, entry: &Row, later: &[&Row
         .map(|&(row, segment)| (row, refused(log, row, segment)));
     Reading {
         copies: refused.chain(explained).collect(),
-        republished: !republished.is_empty(),
+        again: republished.iter().chain(&attempts).copied().collect(),
         candidates,
     }
 }
@@ -748,7 +792,19 @@ struct Capture<'r> {
     whole: &'r [&'r Row],
     log: &'r ActivationLog,
     activation: &'r Activation,
+    /// The entries that the activation's cut captured before it.
+    captured: &'r [&'r Row],
     entry: &'r Row,
+}
+
+/// Whether the cut that captured `entries` can hold ([`held`]) a witnessed
+/// publication of a label that it captured for `key`.
+fn holds_witness(live: &[&Row], log: &ActivationLog, entries: &[&Row], key: Option<KeyId>) -> bool {
+    let of_key = entries.iter().filter(|entry| entry.key() == key);
+    of_key.filter(|entry| entry.label.is_some()).any(|entry| {
+        let candidates = reading(live, log, entry, &[]).candidates;
+        candidates.iter().any(|(row, _)| row.provider.is_some())
+    })
 }
 
 impl<'r> Capture<'r> {
@@ -758,37 +814,74 @@ impl<'r> Capture<'r> {
         (read(self.live), read(self.whole))
     }
 
+    /// Whether the cut can hold a witnessed publication of a label that it
+    /// captured for the entry's key ([`holds_witness`]).
+    fn witness(&self) -> bool {
+        holds_witness(self.live, self.log, self.captured, self.entry.key())
+    }
+
     /// The cancelled or timed-out publications of the entry's label that
-    /// take hold above the tenure of the capture and explain uses that
-    /// `own`, the reading without them, leaves to the member. Each lands
-    /// alone in some legal order: one that lands in none explains nothing.
-    fn later(
-        &self,
-        own: &Reading<'_>,
-        search: KeySearch<'_>,
-    ) -> Result<Vec<&'r Row>, Inconclusive> {
-        let mut later: Vec<&Row> = publications(self.whole, self.log, self.entry)
+    /// take hold above the tenure of the capture, where they explain uses
+    /// that `own`, the reading without them, leaves to the member.
+    fn above(&self, own: &Reading<'_>) -> Vec<&'r Row> {
+        let above: Vec<&Row> = publications(self.whole, self.log, self.entry)
             .into_iter()
             .filter(|&(row, segment)| row.pending_effect() && segment > self.log.tag(self.entry))
             .map(|(row, _)| row)
             .collect();
-        let explains = |later: &[&Row]| {
-            reading(self.whole, self.log, self.entry, later)
-                .copies
-                .len()
-                > own.copies.len()
-        };
-        if !explains(&later) {
-            return Ok(Vec::new());
+        let read = reading(self.whole, self.log, self.entry, &above);
+        if read.copies.len() > own.copies.len() {
+            above
+        } else {
+            Vec::new()
         }
+    }
+
+    /// Whether a cancelled or timed-out publication of the entry's label
+    /// that the cut cannot hold, and whose sample fits ([`sampled_in`]),
+    /// stands where it could explain a row of the label: in a tenure below
+    /// that row's, or invoked ahead of its response. With `used`, the row
+    /// is a use and no restore, and the activated tenure restores the label
+    /// or the publication stands below that tenure.
+    fn again(&self, used: bool) -> bool {
+        let (live, log, entry) = (self.whole, self.log, self.entry);
+        let tenure = self.activation.tenure;
+        let named = |row: &&&Row| names_label(row, entry.key(), entry.label);
+        let restore = |row: &Row| row.kind == ActionKind::Restore;
+        let restored =
+            (live.iter().filter(named)).any(|row| restore(row) && log.tag(row) == tenure);
+        let again: Vec<(&Row, Tenure)> = (publications(live, log, entry).into_iter())
+            .filter(|&(row, segment)| {
+                row.pending_effect()
+                    && sampled_in(live, log, row, segment)
+                    && !held(live, log, entry, row, segment)
+                    && (!used || restored || segment < tenure)
+            })
+            .collect();
+        live.iter().filter(named).any(|row| {
+            let at = log.tag(row);
+            !(used && restore(row))
+                && again.iter().any(|&(published, segment)| {
+                    segment < at || (segment == at && published.interval().0 < row.interval().1)
+                })
+        })
+    }
+
+    /// Each of `above` ([`Capture::above`]) that lands alone in some legal
+    /// order: one that lands in none explains nothing.
+    fn later(
+        &self,
+        mut above: Vec<&'r Row>,
+        search: KeySearch<'_>,
+    ) -> Result<Vec<&'r Row>, Inconclusive> {
         let mut stopped = None;
-        later.retain(|row| {
+        above.retain(|row| {
             lands_alone(self.whole, self.log, row, &mut *search).unwrap_or_else(|reason| {
                 stopped = Some(reason);
                 false
             })
         });
-        stopped.map_or(Ok(later), Err)
+        stopped.map_or(Ok(above), Err)
     }
 
     /// Whether some legal order of the key's operations lands candidate
@@ -978,9 +1071,29 @@ impl<'r> Capture<'r> {
 /// The search reads the history as the member does ([`reading`]). Where no
 /// candidate lands in an order read that way, with the witness or without
 /// it, a timed-out publication of a later tenure that can itself land
-/// explains the uses that rule them out ([`Capture::later`]). Beside an
-/// acknowledged publication that the cut cannot hold, no witness counts: the
-/// key model lands that one alone.
+/// explains the uses that rule them out ([`Capture::later`]).
+///
+/// The key model lands a label once. So where the cut can hold a witnessed
+/// publication of a captured label of the key ([`Capture::witness`]), and
+/// the entry's label is published again behind its capture, no one legal
+/// order says which publication a row of the label names, and the entry is
+/// [`Owed::Undecided`]: beside an acknowledged publication that the cut
+/// cannot hold, and beside a cancelled or timed-out one that the cut cannot
+/// hold ([`Capture::again`]), whether or not that one lands: where it
+/// stands ahead of a use of the label and the activated tenure restores the
+/// label or the publication stands below that tenure, and where no
+/// candidate lands at all and it stands ahead of a use or a restore. A
+/// label that the activated tenure attempts and uses and does not restore
+/// is read once: the cut's copy is omitted. An acknowledged publication
+/// with the witness that the cut cannot hold, below the activated tenure,
+/// leaves the entry undecided as well where that tenure uses or restores
+/// the label, with any witness of the cut or with none: no recovery can
+/// load it, and it explains those rows all the same.
+/// One undecided label leaves every captured label of its key undecided
+/// ([`classes`]), but for what a restore condemns by itself
+/// ([`Owed::NoRestore`]). With no such
+/// witness no entry of the key can be live-only, and the entry is required
+/// while a publication that lands in the member's reading keeps it.
 ///
 /// A search that stops without an answer leaves the entry neither required
 /// nor live-only and its reason in `bound`, unless another publication
@@ -996,7 +1109,28 @@ fn owed(
         Owed::Nothing
     };
     let own = capture.readings(&[]);
-    let witnessed = |published: &&Row| published.provider.is_some() && !own.0.republished;
+    let (tenure, entry) = (capture.activation.tenure, capture.entry);
+    // An acknowledged publication with the witness that the cut cannot hold
+    // can be loaded by no recovery, and it explains the rows of the label
+    // in the activated tenure all the same.
+    let named =
+        |row: &&&Row| names_label(row, entry.key(), entry.label) && capture.log.tag(row) == tenure;
+    let unloadable = capture.live.iter().any(|row| named(&row))
+        && own.0.again.iter().any(|&(row, segment)| {
+            row.outcome == Some(Outcome::Acknowledged) && row.provider.is_some() && segment < tenure
+        });
+    let twice = || (own.0.republished() || capture.again(true)) && capture.witness();
+    if unloadable || twice() {
+        let lands = (own.0.candidates.iter())
+            .map(|&(published, _)| capture.lands(&own.1, published, &mut *search));
+        let condemned = own.0.witnessed_alone(tenure) && any_held(lands).unwrap_or(false);
+        return if condemned {
+            Owed::NoRestore
+        } else {
+            Owed::Undecided
+        };
+    }
+    let witnessed = |published: &&Row| published.provider.is_some();
     let (witnessed, plain): (Vec<&Row>, Vec<&Row>) = (own.0.candidates.iter())
         .map(|&(published, _)| published)
         .partition(witnessed);
@@ -1051,7 +1185,10 @@ fn owed(
         if later.is_some() {
             break None;
         }
-        match capture.later(&own.1, &mut *search) {
+        if capture.again(false) && capture.witness() {
+            return Owed::Undecided;
+        }
+        match capture.later(capture.above(&own.1), &mut *search) {
             Ok(rows) if rows.is_empty() => break None,
             Ok(rows) => later = Some(capture.readings(&rows)),
             Err(reason) => return undecided(reason),
@@ -2879,15 +3016,16 @@ fn classes<'r>(
         .copied()
         .filter(|row| !row.evidence.is_recovery())
         .collect();
-    captured_in(rows, activation, cut)
-        .into_iter()
-        .map(|entry| {
+    let captured = captured_in(rows, activation, cut);
+    let mut classes: Vec<(&Row, Owed)> = (captured.iter())
+        .map(|&entry| {
             let owed = if entry.label.is_some() {
                 let capture = Capture {
                     live: &live,
                     whole: &live,
                     log,
                     activation,
+                    captured: &captured,
                     entry,
                 };
                 owed(&capture, &mut *search, bound)
@@ -2896,7 +3034,31 @@ fn classes<'r>(
             };
             (entry, owed)
         })
-        .collect()
+        .collect();
+    // An undecided label leaves every captured label of its key undecided.
+    // A live-only one whose every publication below the tenure carries the
+    // witness keeps that a restore of it fails.
+    let open = |class: Owed| matches!(class, Owed::Undecided | Owed::NoRestore);
+    let undecided: Vec<&Row> = (classes.iter())
+        .filter_map(|&(entry, class)| open(class).then_some(entry))
+        .collect();
+    for (entry, class) in &mut classes {
+        let spreads = undecided.iter().any(|known| known.key() == entry.key());
+        if entry.label.is_none() || open(*class) || !spreads {
+            continue;
+        }
+        let alone = *class == Owed::Omission
+            && reading(&live, log, entry, &[]).witnessed_alone(activation.tenure);
+        *class = if alone {
+            Owed::NoRestore
+        } else {
+            Owed::Undecided
+        };
+    }
+    if let Some(first) = undecided.first() {
+        bound.set(Some(Inconclusive::Republished { op: first.op }));
+    }
+    classes
 }
 
 /// The first labelled entry `activation`'s cut captured whose exclusion from
@@ -2951,6 +3113,7 @@ pub(super) fn excluded_by_unknown<'r>(
             whole: &live,
             log,
             activation,
+            captured: &captured,
             entry,
         };
         owed(&capture, &mut *search, bound)
@@ -2962,7 +3125,7 @@ pub(super) fn excluded_by_unknown<'r>(
             && match read(&known, entry) {
                 Owed::Restore => true,
                 Owed::Omission => read(&live, entry) != Owed::Omission,
-                Owed::Nothing => false,
+                Owed::Nothing | Owed::Undecided | Owed::NoRestore => false,
             }
     })
 }
@@ -3194,7 +3357,9 @@ fn judge_cut(
 /// without the witness that the cut can hold ([`held`]). An attempt behind
 /// the capture explains no restore, since the capture shows that the label
 /// had landed. Beside an acknowledged publication that the cut cannot hold,
-/// a restored label counts for nothing, since that one alone lands. Another
+/// a restored label counts for nothing, since that one alone lands; beside
+/// a witnessed publication that the cut can hold, its key is undecided
+/// ([`Owed::Undecided`]) and none of its labels counts. Another
 /// captured label that the tenure uses with no restore counts as a restored
 /// one does, and a publication of the tenure explains its use as well. Where
 /// its rows in the tenure are refusals and excused ends alone, an order that
@@ -3222,6 +3387,16 @@ fn judge_live_only(
     bound: &std::cell::Cell<Option<Inconclusive>>,
 ) -> Result<(), Violation> {
     let alike = |a: &Row, b: &Row| a.key() == b.key() && a.label == b.label;
+    // An undecided entry is none that the rows of the tenure are read for,
+    // but for the restore of one that a restore condemns by itself.
+    let open = |class: Owed| matches!(class, Owed::Undecided | Owed::NoRestore);
+    let condemned: Vec<&Row> = (owed.iter())
+        .filter_map(|&(entry, class)| (class == Owed::NoRestore).then_some(entry))
+        .collect();
+    let decided: Vec<(&Row, Owed)> = (owed.iter().copied())
+        .filter(|&(_, class)| !open(class))
+        .collect();
+    let owed = &decided[..];
     let mut live_only: Vec<&Row> = Vec::new();
     for &(entry, class) in owed {
         let covered = owed.iter().any(|&(other, class)| {
@@ -3237,7 +3412,8 @@ fn judge_live_only(
     let names = |row: &Row, entry: &Row| {
         row.acquired_key() == entry.key() && row.label == entry.label && log.tag(row) == tenure
     };
-    let restored = |restore: &&&Row| live_only.iter().any(|entry| names(restore, entry));
+    let restored =
+        |restore: &&&Row| (live_only.iter().chain(&condemned)).any(|entry| names(restore, entry));
     if let Some(restore) = restores.iter().find(restored) {
         return Err(shown(restore));
     }
@@ -3480,7 +3656,7 @@ fn judge_live_only(
                 continue;
             };
             let origins = reading(live, log, entry, &[]);
-            if origins.republished {
+            if origins.republished() {
                 continue;
             }
             let candidates = origins.candidates.into_iter().map(|(row, _)| row);
