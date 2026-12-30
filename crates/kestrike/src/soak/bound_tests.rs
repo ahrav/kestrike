@@ -6400,7 +6400,7 @@ fn the_shipped_steps_name_the_first_shape_that_the_recorded_kind_expects() {
     let expected = [
         (DeviceKind::Ebs, (16, 262_144), 262_144),
         (DeviceKind::Hdd, (16, 262_144), 262_144),
-        (DeviceKind::Nvme, (24, 131_072), 0),
+        (DeviceKind::Nvme, (24, 131_072), 131_072),
     ];
     let recorded = expected.map(|(kind, _, _)| NvmeBinding {
         kind,

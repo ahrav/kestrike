@@ -63,7 +63,7 @@ use super::super::cell::state;
 use super::super::cell::tools::Printed;
 use super::commands::{demanded, usage};
 use crate::bind::{ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, Mappings, Taken};
-use crate::failover::admission::AdmissionError;
+use crate::failover::admission::{AdmissionError, LocalEntry, LocalStep, Unwritten};
 use crate::failover::assignment::{Assignment, Content};
 use crate::failover::attachments::InstanceId;
 use crate::failover::evidence::Pair;
@@ -302,7 +302,11 @@ fn installed(lock: &crate::bind::OwnerLock, record: &LocalRecord) -> Result<(), 
         Err(taken) if Taken::of(&taken) => Err(Unlaid::Standing(
             "an entry that stood at the publish".to_owned(),
         )),
-        Err(_) => Err(unwritten(AdmissionError::DurableWrite)),
+        Err(error) => Err(unwritten(AdmissionError::DurableWrite(Unwritten {
+            entry: LocalEntry::Authority,
+            step: LocalStep::Write,
+            cause: (&error).into(),
+        }))),
     }
 }
 

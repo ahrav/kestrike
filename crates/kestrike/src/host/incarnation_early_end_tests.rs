@@ -522,7 +522,7 @@ fn a_fresh_refusal_that_asks_to_retire_seals_the_entry_of_its_request() {
         (
             Exit::Retire(target),
             Some(Exit::Stopped),
-            Some(Handed::Transport)
+            Some(Handed::Refused)
         ),
         "the request, its park and its stop stand behind the reading that unwound"
     );

@@ -1131,6 +1131,7 @@ where
     if let Some(shaped) = shaped {
         volume.bound_open_writes(shaped.open_writes);
         volume.bound_gets(shaped.get_bytes);
+        volume.bound_journal_run(grant.states_rates());
     }
     volume.take_terminals_at_close(STOP_WAIT_US);
     let issued = storage
@@ -1291,7 +1292,7 @@ where
     T: Datagrams<'a>,
 {
     let mut recorded = false;
-    let mut held = false;
+    let mut held = owner.holds_fills();
     // One unwind boundary holds every turn, so a turn that unwinds ends the loop, and a turn that completes
     // crosses no boundary of its own.
     let turns = contain(|| {
