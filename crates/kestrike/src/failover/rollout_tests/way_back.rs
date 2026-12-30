@@ -1,4 +1,5 @@
 use super::handed::rollback;
+use super::owner_ends::{FAULT, starts_again};
 use super::pairs::zone;
 use super::pairs_onset::{Layout, Shape};
 use super::*;
@@ -137,6 +138,30 @@ fn a_rollback_takes_each_host_off_the_build_one_progress_bound_behind_the_outage
                 );
             }
         }
+    }
+}
+
+#[test]
+fn owners_that_a_fault_kept_out_come_back_behind_each_host_s_restart_and_halt_nothing() {
+    for (hosts, cap, built) in [(8, 1, 4), (96, 1, 8), (96, 3, 8)] {
+        let mut run = beside(hosts, cap, built, Shape::Starting);
+        let mut landed = 0;
+        let last = BOUND_TICKS + hosts as usize * WINDOW_TICKS;
+        while run.ticks < last {
+            run.tick(Vec::new());
+            for number in 1..=built {
+                let hosted = &run.world.hosts[&host(number)];
+                let at = (number + hosts / 2) as u32;
+                let out = run.world.entries[&shard(at)].ended != FAULT;
+                if hosted.digest == Some(OLD) && out {
+                    starts_again(&mut run.world, at, FAULT);
+                    landed += 1;
+                }
+            }
+        }
+        let name = format!("{hosts} hosts, cap {cap}");
+        assert_eq!((landed, run.on_the_build()), (built, 0), "{name}");
+        assert_eq!(run.last, (State::Done, None), "{name}");
     }
 }
 

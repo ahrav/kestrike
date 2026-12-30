@@ -1498,7 +1498,23 @@ struct Started {
 struct Ends {
     own: usize,
     beside: BTreeSet<Host>,
-    read: BTreeMap<Shard, (ShardGeneration, u32)>,
+    read: BTreeMap<Shard, Neighbour>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Neighbour {
+    tenure: (ShardGeneration, u32),
+    /// The owner has been out on each tick that read it since the cursor was set.
+    out: bool,
+}
+
+impl Neighbour {
+    fn of(record: &ShardRecord, observation: &Observation<'_>) -> Self {
+        Self {
+            tenure: (record.generation, record.attempts),
+            out: way_back::out(record, observation),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -3497,11 +3513,13 @@ impl Gate {
             let Some(entry) = report.and_then(|report| owner_entry(report, record)) else {
                 continue;
             };
-            let at = (record.generation, record.attempts);
-            let before = started.ends.read.entry(record.shard).or_insert(at);
-            let later = at.0 == before.0 && at > *before;
-            *before = at.max(*before);
-            if later && unplanned(entry) && !left.contains(&record.shard) {
+            let now = Neighbour::of(record, observation);
+            let read = started.ends.read.entry(record.shard).or_insert(now);
+            let (at, before) = (now.tenure, read.tenure);
+            let ended = at.0 == before.0 && at > before && !read.out;
+            read.tenure = at.max(before);
+            read.out &= now.out;
+            if ended && unplanned(entry) && !left.contains(&record.shard) {
                 started.ends.beside.insert(record.owner);
             }
         }
@@ -3524,8 +3542,8 @@ impl Gate {
             .collect();
         for record in observation.records() {
             if paired(record, &awaited) {
-                let at = (record.generation, record.attempts);
-                started.ends.read.insert(record.shard, at);
+                let now = Neighbour::of(record, observation);
+                started.ends.read.insert(record.shard, now);
             }
         }
     }

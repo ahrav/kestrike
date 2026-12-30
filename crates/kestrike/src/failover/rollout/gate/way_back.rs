@@ -93,7 +93,7 @@ fn reported(host: Host, observation: &Observation<'_>) -> Option<[u8; 32]> {
     (observation.report(host)).and_then(|report| report.host.build.digest)
 }
 
-fn out(record: &ShardRecord, observation: &Observation<'_>) -> bool {
+pub(super) fn out(record: &ShardRecord, observation: &Observation<'_>) -> bool {
     owner_serving(record, observation).err() == Some(Reason::OwnerNotServing)
 }
 
