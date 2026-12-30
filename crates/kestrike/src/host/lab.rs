@@ -9,6 +9,10 @@
 //!   held by no type: the state directory's `bind.lock` entry stays bound to the file the lock was taken on,
 //!   from the acquisition's open until no guard of the lock is held, and the store directory stays under its
 //!   name in the locked state directory from the client's open through its last use.
+//!   Each request of the client takes at least the microseconds that its caller gives, on the thread that makes it: the
+//!   key `store_call_us` of the configuration, by which a measured run holds the file store to a table's pace. A start
+//!   makes requests on the owner's thread ahead of its lane and behind the lane's end, in its role reads, its sequence
+//!   and its park. While the owner serves, the thread `store-lane` holds the client and makes every request.
 //! - [`LabListing`]: the configured listing, which names the configuration's own attachment in place of a
 //!   control plane's listing; `Config::listing` is its one constructor.
 //! - [`LabStop`]: the guard of the process's SIGTERM and the flag its handler sets, which an incarnation reads
@@ -123,7 +127,7 @@
 //!     let host = kestrike::bind::Host::system();
 //!     let config = std::path::Path::new("owner.conf");
 //!     let (provision, _) = kestrike::host::lab::lab_provision(config, &host).unwrap();
-//!     let client = kestrike::host::lab::lab_client(&mut lock, nvme);
+//!     let client = kestrike::host::lab::lab_client(&mut lock, nvme, 0);
 //!     let removed = provision.reset(&mut lock);
 //!     drop((client, removed));
 //! }

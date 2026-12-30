@@ -806,6 +806,10 @@ impl Start<'_> {
         // A wait for the segment's first trusted reading owns no mark of this start and holds no dataplane
         // device, no arena and no port; the first reader's descriptors of the segment and of the marker device
         // stay open beside it.
+        lines.say(format_args!(
+            "store_call_us={}: each request of the file store takes at least that long",
+            config.store_call_us
+        ));
         lines.say(match config.clock {
             ClockSource::Segment => "the clock source this start loaded: segment",
             ClockSource::Fixture => "the clock source this start loaded: fixture",
@@ -868,10 +872,11 @@ impl Start<'_> {
                 let unnamed = "the assignment names a volume or an instance no record names";
                 return short(unnamed.to_owned());
             };
-            let (lock, client, (shard, serving, _)) = match lab_client(lock, &nvme) {
-                Ok(opened) => opened,
-                Err(refused) => return short(refused),
-            };
+            let (lock, client, (shard, serving, _)) =
+                match lab_client(lock, &nvme, config.store_call_us) {
+                    Ok(opened) => opened,
+                    Err(refused) => return short(refused),
+                };
             let holder = Holder {
                 volume,
                 host: serving,

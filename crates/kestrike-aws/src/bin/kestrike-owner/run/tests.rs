@@ -433,7 +433,7 @@ fn line<'l>(config: &'l Path, incarnation: &'l str, ended: &'l str) -> [&'l str;
 }
 
 /// Writes `text` as the private file `path`, in place of a file that stands there.
-fn private(path: &Path, text: &str) {
+pub(crate) fn private(path: &Path, text: &str) {
     match std::fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => panic!("{path:?}: {error}"),
         _ => {}
@@ -555,6 +555,7 @@ pub(crate) fn removed(dirs: [PathBuf; 2]) {
 /// is cut behind its head: the state directory of a case holds no host key, so the assignment's read ends
 /// the start ahead of the gates, the store and the dataplane.
 const UNSTARTED: &str = concat!(
+    "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n",
     "kestrike-owner: run: the clock source this start loaded: fixture\n",
     "kestrike-owner: run: the assignment: ",
 );
@@ -1159,7 +1160,8 @@ fn a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_s
     let other = format!(
         "kestrike-owner: run: the engine budget holds the last bytes of a record for {slots} of the \
          storage's {slots} slots\n\
-         kestrike-owner: run: the clock source this start loaded: fixture\n\
+         kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+                  kestrike-owner: run: the clock source this start loaded: fixture\n\
          kestrike-owner: run: the mappings record another device entry under the owner lock than the plan \
          was made on: 0000:00:1f.0 of kind ebs against 0000:00:1f.0 of kind nvme\n"
     );
@@ -1200,8 +1202,10 @@ fn a_run_refuses_a_mappings_record_that_other_users_can_write_at_its_plan_and_un
         );
         let planned = mapping(DeviceKind::Ebs, 0x8061);
         let (status, lines, _) = planned_run(&config, Some(planned), BUDGETS);
-        let locked =
-            format!("kestrike-owner: run: the clock source this start loaded: fixture\n{refused}");
+        let locked = format!(
+            "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+                     kestrike-owner: run: the clock source this start loaded: fixture\n{refused}"
+        );
         assert_eq!(
             (status, lines),
             (1, locked),
@@ -1254,7 +1258,8 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
                    the mapped device entry carries no mark of the instance its bind bound; reboot the host \
                    before the next start\n";
     assert_eq!(run(&config, Some(BOOT)), (10, current.to_owned()));
-    let unread = "kestrike-owner: run: the clock source this start loaded: fixture\n\
+    let unread = "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+                  kestrike-owner: run: the clock source this start loaded: fixture\n\
                   kestrike-owner: run: cell-unstopped stands and the host's boot id cannot be read; reboot \
                   the host before the next start\n";
     assert_eq!(run(&config, None), (10, unread.to_owned()));
@@ -1287,7 +1292,8 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
     let aside = state.join("cell-unstopped.4242.aside");
     std::fs::rename(&mark, &aside).expect("the mark at a process's aside name alone");
     let before = snapshot([&files, &state]);
-    let set_aside = "kestrike-owner: run: the clock source this start loaded: fixture\n\
+    let set_aside = "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+                     kestrike-owner: run: the clock source this start loaded: fixture\n\
                      kestrike-owner: run: cell-unstopped.4242.aside holds this boot's id: a process may have \
                      taken this state directory's device in this boot, and no stop of it was proven; reboot \
                      the host before the next start\n";
@@ -1305,15 +1311,18 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
     assert!(!mark.exists(), "the stale mark is removed");
 
     let listed = changed(&config, "listed.conf", "no_iommu=0\n", "no_iommu=1\n");
-    let unlaid = "kestrike-owner: run: the clock source this start loaded: fixture\n\
+    let unlaid = "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+                  kestrike-owner: run: the clock source this start loaded: fixture\n\
                   kestrike-owner: run: the host's boot id cannot be read, so no mark of the boot is laid, \
                   and this host may run without an IOMMU\n";
     assert_eq!(run(&listed, None), (1, unlaid.to_owned()));
-    let unheld = "kestrike-owner: run: the clock source this start loaded: fixture\n\
+    let unheld = "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+                  kestrike-owner: run: the clock source this start loaded: fixture\n\
                   kestrike-owner: run: the host's instance and boot cannot be read, so the mappings are \
                   held to no boot\n";
     assert_eq!(run(&config, None), (1, unheld.to_owned()));
-    let other = "kestrike-owner: run: the clock source this start loaded: fixture\n\
+    let other = "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+                  kestrike-owner: run: the clock source this start loaded: fixture\n\
                  kestrike-owner: run: the mappings are not this host's from this boot: Boot\n";
     assert_eq!(run(&config, Some(EARLIER)), (1, other.to_owned()));
     let (status, lines) = run(&listed, Some(BOOT));
@@ -1367,7 +1376,8 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
         let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
         std::thread::scope(|scope| scope.spawn(run).join().expect("the run's thread"))
     };
-    let unread = "kestrike-owner: run: the clock source this start loaded: fixture\n\
+    let unread = "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long\n\
+                  kestrike-owner: run: the clock source this start loaded: fixture\n\
                   kestrike-owner: run: cell-unstopped stands and the host's boot id cannot be read; reboot \
                   the host before the next start\n";
     let (status, direct, lines, held) = ended;

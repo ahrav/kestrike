@@ -739,7 +739,7 @@ fn sealed() {
     let mappings = Mappings::ruled_at(&state).expect("the mappings");
     let nvme = mappings.nvme.expect("the mappings' volume");
     let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
-    let holder = lab_client(&mut lock, &nvme).map(|(_, _, (_, host, _))| host);
+    let holder = lab_client(&mut lock, &nvme, 0).map(|(_, _, (_, host, _))| host);
     assert_eq!(holder, Ok(report.writer.host));
     drop(lock);
     removed([files, state]);

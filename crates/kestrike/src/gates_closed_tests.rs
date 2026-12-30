@@ -3574,8 +3574,8 @@ fn each_planted_opening_fails_its_own_clause() {
         ),
         (
             STORE,
-            "    owner_client(lock, nvme)\n",
-            "    #![cfg_attr(kestrike_lab, cfg(debug_assertions))]\n    owner_client(lock, nvme)\n",
+            "    owner_client(lock, nvme, call_us)\n",
+            "    #![cfg_attr(kestrike_lab, cfg(debug_assertions))]\n    owner_client(lock, nvme, call_us)\n",
             "clause 7: crates/kestrike/src/soak/store.rs: fn lab_client holds an inner cfg attribute, where the rule lists cfg(kestrike_lab) alone",
         ),
         (

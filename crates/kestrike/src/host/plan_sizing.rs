@@ -134,6 +134,7 @@ fn configured(
         object_bytes,
         engine_bytes,
         clock: ClockSource::Fixture,
+        store_call_us: 0,
         volume_iops: None,
         volume_bytes_per_sec: None,
         owners: crate::host::config::OWNERS,

@@ -103,6 +103,8 @@ use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::device::{Exclusion, Unattached, exclusion, unattached};
 #[cfg(any(test, feature = "measure"))]
 use crate::storage::store::Admitted;
+#[cfg(any(test, kestrike_lab))]
+use crate::storage::store::{Ask, CallTimes, Pace, ReadFailure};
 use crate::storage::store::{
     Client, FileLog, ITEM_LIMIT, Instance, Item, Key, Linked, LogReading, Outcome, Read, Refusal,
     Regression, Store, StoreError, Unavailable, Version, Watermark, WatermarkLog, Write, unshared,
@@ -1181,6 +1183,96 @@ impl Store for LocalStore {
     }
 }
 
+/// STORE-PACED: a lab build's store whose requests each take `least` or longer. A request runs on the thread that
+/// makes it and waits there for what is left of `least` behind its own answer. The requests that the client sends in
+/// one call wait once, as those of a table's class run beside each other.
+#[cfg(any(test, kestrike_lab))]
+pub(crate) struct Paced<S> {
+    store: S,
+    least: std::time::Duration,
+}
+
+#[cfg(any(test, kestrike_lab))]
+impl<S> Paced<S> {
+    pub(crate) fn over(store: S, least_us: u64) -> Self {
+        let least = std::time::Duration::from_micros(least_us);
+        Self { store, least }
+    }
+
+    fn call<T>(&mut self, call: impl FnOnce(&mut S) -> T) -> T {
+        let began = std::time::Instant::now();
+        let answer = call(&mut self.store);
+        let left = self.least.saturating_sub(began.elapsed());
+        if !left.is_zero() {
+            std::thread::sleep(left);
+        }
+        answer
+    }
+}
+
+#[cfg(any(test, kestrike_lab))]
+impl<S: Store> Store for Paced<S> {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.call(|store| store.read(key))
+    }
+
+    fn read_cause(&mut self, key: &Key) -> Result<Option<Item>, ReadFailure> {
+        self.call(|store| store.read_cause(key))
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        self.call(|store| store.read_all(keys))
+    }
+
+    fn read_all_cause(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, ReadFailure>> {
+        self.call(|store| store.read_all_cause(keys))
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.call(|store| store.write(key, write))
+    }
+
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        self.call(|store| store.write_all(writes))
+    }
+
+    fn write_asked(&mut self, writes: &[(Key, Write)], ask: Ask) -> (Vec<Outcome>, Pace) {
+        self.call(|store| store.write_asked(writes, ask))
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
+
+    fn call_times(&self) -> Option<CallTimes> {
+        self.store.call_times()
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        self.store.pause(us)
+    }
+
+    fn at_once(&self) -> usize {
+        self.store.at_once()
+    }
+
+    fn call_bytes(&self) -> usize {
+        self.store.call_bytes()
+    }
+
+    fn limit(&self, key: &Key) -> usize {
+        self.store.limit(key)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.store.namespace()
+    }
+
+    fn instance(&self) -> Instance {
+        self.store.instance()
+    }
+}
+
 pub(crate) const SHARD: u32 = 1;
 /// The fleet host number of the store's one holder: the host each client of the store hands its holder, and the
 /// owner an open holds the shard record to. A reader inside the crate takes it from here with no store opened.
@@ -2236,7 +2328,7 @@ type Named = (Shard, Host, Namespace);
 ///
 /// ```compile_fail,E0505
 /// fn outlives(mut lock: kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
-///     let client = kestrike::host::lab::lab_client(&mut lock, nvme);
+///     let client = kestrike::host::lab::lab_client(&mut lock, nvme, 0);
 ///     drop(lock);
 ///     drop(client);
 /// }
@@ -2244,8 +2336,8 @@ type Named = (Shard, Host, Namespace);
 ///
 /// ```compile_fail,E0499
 /// fn twice(mut lock: kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
-///     let first = kestrike::host::lab::lab_client(&mut lock, nvme);
-///     let second = kestrike::host::lab::lab_client(&mut lock, nvme);
+///     let first = kestrike::host::lab::lab_client(&mut lock, nvme, 0);
+///     let second = kestrike::host::lab::lab_client(&mut lock, nvme, 0);
 ///     drop(first);
 ///     drop(second);
 /// }
@@ -2253,7 +2345,7 @@ type Named = (Shard, Host, Namespace);
 ///
 /// ```compile_fail,E0308
 /// fn shared(lock: &kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
-///     drop(kestrike::host::lab::lab_client(lock, nvme));
+///     drop(kestrike::host::lab::lab_client(lock, nvme, 0));
 /// }
 /// ```
 ///
@@ -2283,6 +2375,7 @@ type Named = (Shard, Host, Namespace);
 pub fn lab_client<'l>(
     lock: &'l mut OwnerLock,
     nvme: &NvmeBinding,
+    call_us: u64,
 ) -> Result<
     (
         &'l OwnerLock,
@@ -2291,13 +2384,14 @@ pub fn lab_client<'l>(
     ),
     String,
 > {
-    owner_client(lock, nvme)
+    owner_client(lock, nvme, call_us)
 }
 
 #[cfg(any(test, kestrike_lab))]
 fn owner_client<'l>(
     lock: &'l mut OwnerLock,
     nvme: &NvmeBinding,
+    call_us: u64,
 ) -> Result<
     (
         &'l OwnerLock,
@@ -2331,6 +2425,7 @@ fn owner_client<'l>(
     let dir = log.dir.clone();
     let shard = Shard::new(SHARD).expect("nonzero shard");
     let host = Host::new(HOST).expect("nonzero host");
+    let store = Paced::over(store, call_us);
     let client = Client::open(store, log).map_err(|error| unopened(error, &dir.shown()).text())?;
     Ok((lock, client, (shard, host, NAMESPACE)))
 }

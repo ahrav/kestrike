@@ -1734,7 +1734,7 @@
   {"case": "a_committed_handoff_reads_the_four_keys_of_the_two_owner_files_by_one_command",
    "document": "crates/kestrike/src/host/config.rs",
    "region": [],
-   "count": {"const DEFAULTED: [&str; 3] = [\"engine_bytes\", \"owners\", \"clock\"];": 1,
+   "count": {"const DEFAULTED: [&str; 4] = [\"engine_bytes\", \"owners\", \"clock\", \"store_call_us\"];": 1,
              "None => OWNERS,": 1,
              "let value = value.ok_or(ConfigError::Missing(Key::Field(key)))?;": 1,
              "if mode & 0o077 != 0 {": 1,
