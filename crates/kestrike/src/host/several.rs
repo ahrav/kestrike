@@ -200,7 +200,6 @@ impl Several {
         &self.owners
     }
 
-    /// A line for each owner of a split shared volume, which states the owner's part ([`Plan::part`]).
     pub fn parts(&self) -> impl Iterator<Item = String> {
         let parts = self.owners.iter().enumerate();
         parts

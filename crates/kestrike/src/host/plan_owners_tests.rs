@@ -28,6 +28,10 @@ fn by_owners(words: &str) -> Refused {
 }
 
 fn vetted(plan: &Plan, name: &str) -> Result<(), String> {
+    vetted_as(plan, name, plan.range().filter(|_| !plan.local()))
+}
+
+fn vetted_as(plan: &Plan, name: &str, recorded: Option<Split>) -> Result<(), String> {
     let volume = VolumeRecord {
         volume: VolumeId::new(name).unwrap(),
         layout: plan.layout(),
@@ -35,6 +39,11 @@ fn vetted(plan: &Plan, name: &str) -> Result<(), String> {
     };
     let shard = ShardRecord {
         reach: plan.reach,
+        follow: recorded.map(|range| crate::failover::records::Follow {
+            leader: crate::storage::store_tests::shard(),
+            range,
+            under: 0,
+        }),
         ..fresh_tests::shard_record(0)
     };
     plan.vet(&volume, &shard)
@@ -437,4 +446,22 @@ fn a_start_refuses_several_owners_of_an_ebs_volume_by_the_key_and_the_reason() {
         Err(by_owners(held_back)),
         "the lab's leave ends with its guard"
     );
+}
+
+#[test]
+fn a_plan_starts_over_a_record_of_its_own_range_alone_and_a_whole_plan_over_a_record_of_none() {
+    let volume = entry(DeviceKind::Ebs, VOLUME);
+    let one = Plan::of_owner(&rated(1), cpus(), Some(&volume), 0).expect("one owner plans");
+    let [first, second] = halves();
+    let ranges = [None, Split::new(2, 0), Split::new(2, 1)];
+    for (at, plan) in [one, first, second].iter().enumerate() {
+        for (held, range) in ranges.into_iter().enumerate() {
+            let vetted = vetted_as(plan, VOLUME, range);
+            assert_eq!(
+                vetted.is_ok(),
+                at == held,
+                "plan {at}, record {held}: {vetted:?}"
+            );
+        }
+    }
 }

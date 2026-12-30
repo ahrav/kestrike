@@ -603,7 +603,6 @@ impl Restarted {
     }
 
     /// The layout of the volume record the sequence judged, which the tenure's attach binds.
-    #[cfg(test)]
     pub(crate) fn layout(&self) -> Layout {
         self.layout
     }
@@ -641,7 +640,6 @@ impl Restarted {
         })
     }
 
-    #[cfg(test)]
     pub(crate) fn fenced(&self) -> &Fenced {
         &self.fenced
     }
@@ -1481,6 +1479,9 @@ pub(crate) fn enrolled(holder: &Holder, volume: &VolumeRecord, pair: Pair) -> Re
 
 #[path = "restart_follow.rs"]
 pub(crate) mod follow;
+#[path = "restart_lead.rs"]
+pub mod lead;
+
 #[cfg(test)]
 #[path = "restart_lineage_tests.rs"]
 mod lineage_tests;

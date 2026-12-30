@@ -203,7 +203,7 @@ mod inputs_tests;
 #[cfg(test)]
 pub(crate) mod recover_reach_tests;
 #[cfg(test)]
-mod recover_tests;
+pub(crate) mod recover_tests;
 #[cfg(test)]
 mod standby_tests;
 #[cfg(test)]

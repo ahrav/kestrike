@@ -688,7 +688,7 @@ fn staged_unsettled_by<R>(
     )
 }
 
-fn staged_on<D: crate::storage::Disk, C, R>(
+pub(crate) fn staged_on<D: crate::storage::Disk, C, R>(
     (store, media, registry): (Shared, Media, Control),
     (make, ahead_us, reading): (fn() -> Storage<TestPlatform>, u64, Reading),
     (lent, recover): (

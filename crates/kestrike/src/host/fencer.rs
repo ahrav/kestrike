@@ -64,6 +64,7 @@ use crate::failover::restart::{self, Driver, Failed};
 use crate::failover::single_reach::{self, SingleReachCheck, Start, Statement};
 use crate::failover::takeover;
 use crate::host::HostGate;
+use crate::host::recover::split::Part;
 use crate::storage::SpdkAttachError;
 use crate::storage::activation::{RECORD_LEN, UNIT};
 pub use crate::storage::device::connect::Connected;
@@ -131,6 +132,12 @@ pub enum Kept {
 pub trait Connect<D> {
     const TAKES_ADMITTED: bool;
 
+    const SEATED: bool = false;
+
+    fn part(&mut self) -> Option<Part> {
+        None
+    }
+
     fn connect(self, kept: Option<Kept>) -> Connected<D>;
 }
 
@@ -164,6 +171,24 @@ impl<D, F: FnOnce(Kept) -> SingleConnected<D>> Connect<D> for Admitted<F> {
                 AdmissionError::Binding,
             ))),
         }
+    }
+}
+
+pub struct Seated<F> {
+    pub part: Option<Part>,
+    pub connect: F,
+}
+
+impl<D, F: FnOnce() -> Connected<D>> Connect<D> for Seated<F> {
+    const TAKES_ADMITTED: bool = false;
+    const SEATED: bool = true;
+
+    fn part(&mut self) -> Option<Part> {
+        self.part.take()
+    }
+
+    fn connect(self, _: Option<Kept>) -> Connected<D> {
+        (self.connect)()
     }
 }
 

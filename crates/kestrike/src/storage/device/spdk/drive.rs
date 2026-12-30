@@ -14,9 +14,9 @@
 //!   the driver uses its own cell.
 //! - ONE-REGISTRANT: a controller holds one registration, under one key. The holder registers, acquires and
 //!   preempts before the split, and each seat carries the holder's pair and reservation limits. A lent driver
-//!   submits Reports on its own queue pairs and refuses every other reservation command
-//!   [`RefusalReason::HolderOnly`](super::super::super::disk::RefusalReason::HolderOnly). A Report is evidence
-//!   for the owner that sent it alone.
+//!   submits Reports on its own queue pairs and refuses every other reservation command with
+//!   [`RefusalReason::HolderOnly`](super::super::super::disk::RefusalReason::HolderOnly). Each owner judges its
+//!   standing by the Report that its own driver took.
 //! - HEAD-ONCE: [`Drive::over`] reads the drive's first two root slots through the holder's driver while no
 //!   range is lent, and the holder keeps that reading. The kept reading changes only when the first range's
 //!   driver reports the format of the roots it wrote or loaded there ([`SpdkDisk::head_formatted`]).
@@ -291,9 +291,9 @@ unsafe extern "C" fn timed_out(
 /// Why a [`Drive`] lends nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LendRefusal {
-    /// The holder's driver is not running, holds a command or serves a part of the drive, holds a pair or
-    /// reservation limits without the other, holds a pair with its medium gate closed, or holds an authority on a
-    /// device with no reservations.
+    /// The holder's driver is stopped, holds a command, serves a part of the drive, holds a pair or reservation
+    /// limits without the other, holds a pair with its medium gate closed, or holds an authority on a device that
+    /// has no reservations.
     Driver,
     /// The mapped entry names another device than the one the holder's driver attached.
     Entry,
@@ -303,7 +303,7 @@ pub enum LendRefusal {
         ranges: u32,
     },
     Slice(LimitsError),
-    /// The configuration is invalid, or a range's table has no room beside the reservation commands.
+    /// The configuration is invalid, or the reservation commands fill a range's command table.
     Config,
     Split,
     /// The range is lent, or the drive has no range of that index.
@@ -500,16 +500,7 @@ impl<'l, N: Native> Drive<'l, N> {
     /// Splits the namespace of `disk` into `count` ranges, each named and placed by [`Split`] from
     /// `entry.volume` and `entry.capacity`, splits the queue pairs evenly over them, gives each range a
     /// staging cell for `config.queue_depth` commands, and, where `config.timeout_io_us` is `Some`, registers
-    /// the controller's timeout callback over the table from queue pair to cell. `disk` attached the whole
-    /// namespace of `entry` and holds no command.
-    ///
-    /// On a device with reservations `disk` holds its registered pair and passed its gate, so the holder's own
-    /// reservation sequence ended, and each range keeps the name `entry.volume`. On every other device `disk`
-    /// holds no pair and no authority.
-    ///
-    /// Each Report of a lent driver takes SPDK's bounce buffer from the DPDK heap on the owner's thread.
-    /// [`ArenaRegistration::register_in`] requires that other threads keep the heap's size fixed, and `over`
-    /// leaves that condition open for Reports.
+    /// the controller's timeout callback over the table from queue pair to cell.
     ///
     /// # Errors
     ///
@@ -717,8 +708,7 @@ impl<'l, N: Native> Drive<'l, N> {
         self.closing.get_or_insert(now);
     }
 
-    /// Whether the holder registered a pair, so range 0's owner serves under the holder's tenure and the owner of each
-    /// other range follows it.
+    /// Returns `true` when the holder registered a pair, so every other range follows the tenure of range 0.
     pub fn leads(&self) -> bool {
         self.disk.own.is_some()
     }
@@ -882,9 +872,8 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
     ///
     /// `Authority(AdmissionError::Instance)` for a host whose instance is unreadable, and
     /// `Authority(AdmissionError::Binding)` for a record of another instance or of another volume than the
-    /// seat's entry names, which is the drive's mapped entry under the range's name.
-    /// `Authority(AdmissionError::Key)` for a record of another pair than the seat's (ONE-REGISTRANT). The seat
-    /// is dropped, and the holder's next turn frees its range.
+    /// seat's entry names, which is the drive's mapped entry under the range's name. The seat is dropped,
+    /// and the holder's next turn frees its range.
     pub fn lent(
         seat: Seat<N>,
         (host, _lock): (&Host, &'l OwnerLock),
@@ -972,7 +961,6 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
 pub struct Leased<'l, N: Native = Spdk> {
     disk: SpdkDisk<'l, N, Lent>,
     entry: NvmeBinding,
-    /// The seat's pair (ONE-REGISTRANT).
     own: Option<Pair>,
 }
 

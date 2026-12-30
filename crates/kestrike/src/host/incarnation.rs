@@ -204,7 +204,7 @@ use super::link::{Incarnation, Link, Run, Status, StatusCell};
 use super::recover::{
     Ended, Reached, Recovery, Role, Selected, Settling, Signals, Sources, Tenure, Vet,
     device_status, discarded, fresh_request, fresh_request_status, fresh_rerun_status, gaining,
-    hand_over, held_status, recover, retried, stand_by, survey, uncompletable_status,
+    hand_over, held_status, recover, retried, split, stand_by, survey, uncompletable_status,
     unheld_status,
 };
 use super::renewal::Renewal;
@@ -634,6 +634,31 @@ where
             Ok(_) => break,
             Err(_) => return unwound(unused(clock, connect, single)),
         }
+    }
+    if C::SEATED {
+        let mut connect = connect;
+        let Some(part) = connect.part() else {
+            let rerun = Exit::Rerun(Rerun::Unactivated);
+            return ended(unused(clock, connect, single), rerun, None);
+        };
+        let began = contain(|| steps.now_us()).ok().flatten();
+        let fencer = Fencer::new(gate, connect, inputs.limits(), arena, steps).dated(steps, began);
+        let recovering = Status {
+            ended: announce.ended,
+            ..Status::idle(shard, holder.volume, announce.run, Phase::Recovering)
+        };
+        let client = sources.client;
+        client.watch(Some(gaining(cell, recovering)));
+        let dated = (&mut *recovery, started);
+        let opened = split::opened((gate, time), part, inputs, client, fencer, clock, dated);
+        client.watch(None);
+        return match opened {
+            Ok(tenure) => Begun::Tenure {
+                tenure,
+                role: Role::Restart,
+            },
+            Err(end) => Begun::Ended(unbegun(end, None)),
+        };
     }
     // The role read is the store's work: an unwind of the store or of its watermark log ends the incarnation
     // through its one exit, with no device touched.
@@ -2521,7 +2546,7 @@ where
     });
     let mut unpublished = unpublished;
     let left = match (client.as_mut(), parking) {
-        (Some(client), Some(role)) if exit.parks() && proven => {
+        (Some(client), Some(role)) if !C::SEATED && exit.parks() && proven => {
             let status = parks_on.map(|status| status.parked(&exit));
             let named = parks_named.map(|status| status.parked(&exit));
             let publishing = (inputs, cell, status, named);

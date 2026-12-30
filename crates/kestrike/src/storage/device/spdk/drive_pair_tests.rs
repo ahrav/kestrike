@@ -1,6 +1,3 @@
-//! These cases cover Reports from drivers lent by a [`Drive`] whose holder registered a pair and holds the
-//! reservation.
-
 use std::rc::Rc;
 
 use super::*;
@@ -22,11 +19,8 @@ use crate::storage::{
 const VOLUME: &str = "vol-0123456789abcde21";
 const INSTANCE: &str = "i-0123456789abcdef0";
 const REPORT: ReservationCommand = ReservationCommand::Report { not_before: 0 };
-/// `REPORT_LEN` includes a 64-byte header and four 64-byte rows.
 const REPORT_LEN: usize = 320;
-/// `CONFLICT` encodes generic Reservation Conflict.
 const CONFLICT: u16 = 0x83 << 1;
-/// `INTERNAL` encodes generic Internal Error.
 const INTERNAL: u16 = 0x06 << 1;
 
 fn reservations() -> ReservationLimits {
@@ -437,6 +431,7 @@ fn a_leased_range_of_a_shared_volume_installs_no_authority_of_another_pair() {
 #[test]
 fn a_drive_with_no_pair_lends_drivers_that_answer_every_reservation_command_unsupported() {
     let mut drive = lender("no-pair-lent");
+    assert!(!drive.leads(), "no range of a local drive follows another");
     let mut lent = owner(&mut drive, 0);
     assert_eq!(lent.disk.reservation_limits(), None);
     let own = lent.disk.own();
@@ -450,4 +445,118 @@ fn a_drive_with_no_pair_lends_drivers_that_answer_every_reservation_command_unsu
         assert_eq!(refused.unwrap_err().reason, RefusalReason::Unsupported);
     }
     assert_eq!(calls().len(), before);
+}
+
+#[test]
+fn a_led_volume_splits_and_each_range_opens_by_one_report_on_its_own_queue_pair() {
+    use crate::failover::records::{Follow, ShardRecord};
+    use crate::failover::restart::tests as restart_tests;
+    use crate::host::fencer_tests::fencer_of;
+    use crate::host::recover::Sources;
+    use crate::host::recover::split::{Ranges, lead, opened};
+    use crate::storage::device::connect::{ConnectError, connect_seat};
+    use crate::storage::gate_fixture::Ticking;
+    use crate::storage::store_tests::{client, seed_shard, shard};
+    let _split = crate::host::plan::SplitVolumes::admitted();
+    let (host, time) = (
+        crate::host::HostGate::qualified(),
+        crate::host::time_namespace::Source::INITIAL,
+    );
+    let (own, second) = (
+        restart_tests::own(),
+        crate::net::ownership::Shard::new(shard().get() + 1).unwrap(),
+    );
+    let ranged = |shard, index, attempts| ShardRecord {
+        shard,
+        standby: None,
+        spare: None,
+        follow: Some(Follow {
+            leader: crate::storage::store_tests::shard(),
+            range: Split::new(2, index).unwrap(),
+            under: 0,
+        }),
+        ..restart_tests::shard_record(attempts)
+    };
+    let store = restart_tests::store(ranged(shard(), 0, 4), restart_tests::volume_record());
+    seed_shard(&store, ranged(second, 1, 0));
+    let (mut disk, entry) = held("led", 2);
+    disk.set_own(own);
+    disk.set_reservation_limits(crate::storage::gate_fixture::limits());
+    let sectors = [0, DEPTH - 1].map(|at| disk.slots.as_ref().unwrap().context(at).addr());
+    scripted_sector(sectors, 512);
+    let entry = NvmeBinding {
+        volume: crate::failover::assignment_tests::record()
+            .binding()
+            .volume
+            .clone(),
+        kind: DeviceKind::Ebs,
+        ..entry
+    };
+    shows(&[row(own, true)]);
+    let steps = Ticking::default();
+    let (env, arena) = (
+        Environment::detached(),
+        crate::storage::gate_fixture::arena_with(16, 9),
+    );
+    let registration = registration_tests::ready(&env, &arena);
+    (disk.registration, disk.ready) = (registration.id(), registration.readiness());
+    disk.enable_reservations(&registration).unwrap();
+    let inputs = crate::host::recover_tests::inputs();
+    let mut status = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+    let led = lead(
+        (&host, &time),
+        Ranges {
+            count: 2,
+            followers: &[second],
+        },
+        &inputs,
+        |_, _, _, _| Ok(()),
+        Sources {
+            client: &mut client(&store),
+            local: &mut crate::failover::fresh::tests::holding(
+                &Default::default(),
+                crate::failover::assignment_tests::record(),
+            ),
+            plane: &mut crate::failover::fresh::tests::plane(),
+            refusals: &mut Default::default(),
+        },
+        fencer_of(disk, own, &arena, &steps),
+        (&mut status, 0),
+    );
+    let led = led
+        .unwrap_or_else(|ended| panic!("the holder ended {:?} by {:?}", ended.exit, ended.cause));
+    let drive = over(led.disk, CONFIG, &entry, 2).map_err(|(refusal, _)| refusal);
+    let mut drive = sectored(drive.unwrap());
+    assert!(drive.leads(), "a registered pair makes range 0 lead");
+    let setup = crate::bind::authority_tests::Setup::new();
+    let record = crate::failover::assignment_tests::record();
+    for (range, of) in [shard(), second].into_iter().enumerate() {
+        let (env, arena) = (
+            Environment::detached(),
+            crate::storage::gate_fixture::arena_with(16, 9),
+        );
+        let mut registration = registration_tests::ready(&env, &arena);
+        let seat = drive.lend(range).unwrap();
+        let from = calls().len();
+        let held = (setup.host(), &setup.lock);
+        SCRIPT.with_borrow_mut(|script| script.registers.push_back((1, 1)));
+        let (driver, pair) = connect_seat(held, &mut registration, seat, record.clone())
+            .unwrap_or_else(|error| match error {
+                ConnectError::Attach(why) => panic!("range {range}: {why:?}"),
+                _ => panic!("range {range} has no ready driver"),
+            });
+        let tenure = opened(
+            (&host, &time),
+            led.parts.part(range).unwrap(),
+            &inputs.of_shard(of),
+            &mut client(&store),
+            fencer_of(driver, pair, &arena, &steps),
+            Box::new(Ticking::default()),
+            (&mut status, 0),
+        );
+        let tenure = tenure
+            .unwrap_or_else(|end| panic!("range {range} ended {:?} by {:?}", end.exit, end.cause));
+        assert_eq!(pairs_of(Call::Report, from), [range], "range {range}");
+        assert_eq!(tenure.target().attempts, [5, 1][range], "range {range}");
+    }
 }

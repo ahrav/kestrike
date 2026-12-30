@@ -629,7 +629,7 @@ impl Fresh {
         Ok(Err(StoreError::Unknown))
     }
 
-    pub(super) fn look(
+    pub(crate) fn look(
         &self,
         device: &mut impl Device,
         fenced: &Fenced,

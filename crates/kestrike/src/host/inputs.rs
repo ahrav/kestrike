@@ -62,6 +62,10 @@ impl Inputs {
         self.shard
     }
 
+    pub(crate) fn of_shard(self, shard: Shard) -> Self {
+        Self { shard, ..self }
+    }
+
     pub fn holder(&self) -> &Holder {
         &self.holder
     }

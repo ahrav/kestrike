@@ -235,7 +235,7 @@ fn a_failed_read_returns_the_store_error_and_no_role() {
     assert_eq!(calls, two_reads());
 }
 
-pub(super) fn inputs() -> Inputs {
+pub(crate) fn inputs() -> Inputs {
     let fixed = inputs_of(owner_host());
     let window = crate::failover::single_reach::WINDOW_MAX_US;
     let bounds = crate::storage::gate_fixture::bounds_with(limits(), window, 0);
@@ -3636,7 +3636,7 @@ fn a_volume_record_that_names_another_shard_or_none_refuses_each_shared_sequence
         };
         let records = store(shard_record(4), held);
         let registry = own_holds();
-        let (disk, control) = host_over(&registry, &media, own());
+        let (disk, control) = super::serve::tests::host_over(&registry, &media, own());
         let (exit, _) = ended(recovered(Role::Restart, &records, disk, &arena, &clock));
         let expected = match named {
             None => Exit::Deposed,
@@ -3701,4 +3701,73 @@ fn a_volume_record_that_names_another_shard_or_none_refuses_each_shared_sequence
             "naming {named:?}: the takeover sent its device a command"
         );
     }
+}
+
+#[test]
+fn a_volume_with_one_owner_starts_by_the_requests_the_commands_and_the_record_bytes_of_one_owner() {
+    let shard_key = Key::Shard(shard());
+    let record = ShardRecord {
+        standby: None,
+        spare: None,
+        ..fresh_tests::shard_record(0)
+    };
+    let store = fresh_tests::store(record, fresh_tests::volume_record());
+    let (registry, media) = (
+        shared_table(Vec::new()),
+        crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA),
+    );
+    let started = |role| {
+        let (disk, control) = super::serve::tests::host_over(&registry, &media, fresh_tests::own());
+        let (arena, clock) = (
+            arena_with(16, 9),
+            super::fencer_tests::Driving::new(&control, []),
+        );
+        let recorder = Recorder::new(&store);
+        let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
+        let (sent, mut attempts) = (registry.borrow().log.len(), RecoveryStatus::NO_ATTEMPT);
+        let started = recovered_through(
+            role,
+            (&store, &mut client),
+            (disk, &arena, &clock),
+            Box::new(Ticking::default()),
+            (&mut attempts, 0),
+        );
+        drop(tenure(started));
+        let requests = crate::host::wait_tests::keyed(&recorder);
+        let words = requests.iter().map(|(write, key)| {
+            let act = if *write { "write" } else { "read" };
+            match key {
+                Key::Volume(_) => format!("{act} volume"),
+                Key::Shard(_) => format!("{act} shard"),
+                Key::Page(_, page) => format!("{act} page {page}"),
+                other => format!("{act} {other:?}"),
+            }
+        });
+        (
+            words.collect::<Vec<_>>().join(", "),
+            commands(&registry)[sent..].join(", "),
+        )
+    };
+    let fenced = "read page 0, read page 1, write page 0, write page 1, write shard";
+    let first = "read volume, read shard, write volume, write shard, write shard";
+    let again = "read volume, read shard, read volume, write shard, read volume";
+    assert_eq!(
+        started(Role::Fresh),
+        (
+            format!("{first}, {fenced}"),
+            "register, acquire, report".to_owned()
+        )
+    );
+    assert_eq!(
+        started(Role::Restart),
+        (
+            format!("{again}, {fenced}"),
+            "report, preempt, report".to_owned()
+        )
+    );
+    let store = store.0.borrow();
+    let forms: Vec<_> = (store.versions(&shard_key).iter())
+        .map(|item| (item.value.len(), item.value[4..6].to_vec()))
+        .collect();
+    assert_eq!(forms, vec![(259, vec![0, 2]); 6]);
 }

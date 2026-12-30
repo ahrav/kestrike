@@ -532,7 +532,6 @@ fn reserves(kind: DeviceKind, pci: (u16, u16)) -> bool {
     mechanism(kind, pci, Supply::Ownership) == Some(Mechanism::NvmeReservations)
 }
 
-/// Whether a table of `limits` holds the reservation commands beside one more, and a transfer holds a Report.
 fn share_fits(reservations: ReservationLimits, limits: &Limits) -> bool {
     reservations.commands() < limits.depth && reservations.report_bytes() <= limits.transfer
 }

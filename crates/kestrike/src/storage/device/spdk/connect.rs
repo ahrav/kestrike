@@ -390,6 +390,15 @@ pub(crate) fn connect_range<'l, N: Native>(
     }
     let record = crate::failover::restart::LocalSource::local(lock);
     let record = record.map_err(|_| refused(AdmissionError::Record))?;
+    compared(connect_seat((host, lock), registration, seat, record))
+}
+
+pub fn connect_seat<'l, N: Native>(
+    (host, lock): (&Host, &'l OwnerLock),
+    registration: &mut ArenaRegistration<'_>,
+    seat: super::Seat<N>,
+    record: LocalRecord,
+) -> Connected<SpdkDisk<'l, N, Lent>> {
     let disk = SpdkDisk::lent(seat, (host, lock), registration, record);
     let mut disk = disk.map_err(ConnectError::Attach)?;
     if !disk.reach_ready() {
@@ -398,7 +407,7 @@ pub(crate) fn connect_range<'l, N: Native>(
     match disk.enable_reservations(registration) {
         Ok(()) => {
             let pair = disk.own();
-            Ok((disk, pair, Compared(())))
+            Ok((disk, pair))
         }
         Err(refused) => {
             let unready = Unready::Reservations(refused);

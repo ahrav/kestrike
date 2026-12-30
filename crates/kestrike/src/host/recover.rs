@@ -120,6 +120,7 @@ use crate::failover::report::{
     RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus,
     RefusedLoad, StoreOutcomes, VolumeEntry, Withdrawal, held_tenure,
 };
+use crate::failover::restart::lead::Boundary;
 use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
 use crate::failover::serving::State;
@@ -610,46 +611,17 @@ where
                     single_cause(&refused, role)
                 })
         }),
-        (Role::Restart, None) => contain(|| {
-            let refused = match inputs::restart(inputs, peers).run(client, &*local, &mut fencer) {
-                Ok(restarted) => return Ok(serving(inputs, serving_clock(), restarted)),
-                Err(refused) => refused,
+        (Role::Restart | Role::Fresh, None) => contain(|| {
+            let sources = Sources {
+                client,
+                local,
+                plane,
+                refusals,
             };
-            let mut exit = restart_exit(&refused);
-            let mut cause = Cause::Restart(refused.check.clone());
-            if refused.check == Check::Unheld {
-                let fresh = inputs::fresh(inputs);
-                let (shard, volume) = (inputs.shard(), inputs.holder().volume);
-                recovery.start(RecoveryKind::Fresh, now_us);
-                match fresh.resume(client, plane, local, &mut fencer, refusals) {
-                    Ok(result) => {
-                        return result
-                            .map(|activated| activated_by(inputs, serving_clock(), activated))
-                            .map_err(|refused| fresh_end(&refused, shard, volume));
-                    }
-                    Err(hold) => {
-                        recovery.unresumed();
-                        if let Some(check) = hold.rerun() {
-                            exit = fresh_class(&check, &check);
-                            cause = Cause::Fresh(check);
-                        }
-                    }
-                }
-            }
-            Err((exit, Some((RecoveryRefusal::from(&refused), cause))))
-        }),
-        (Role::Fresh, None) => contain(|| {
-            inputs::fresh(inputs)
-                .run(client, plane, local, &mut fencer, refusals)
-                .map(|activated| activated_by(inputs, serving_clock(), activated))
-                .map_err(|refused| {
-                    // A refusal with no flip target takes the bump's state from its check: the fence's
-                    // refusals that park follow the acknowledged bump and carry no target, and the page cap
-                    // that the record checks refuse parks ahead of the bump.
-                    let restarts = refused.check.restarts();
-                    bumped = refused.flip.map_or(restarts, |flip| flip.attempts > 0);
-                    fresh_end(&refused, inputs.shard(), inputs.holder().volume)
-                })
+            let dated = (&mut *recovery, now_us);
+            let selected = (role == Role::Fresh, inputs, peers);
+            reserved(selected, sources, &mut fencer, dated, &mut bumped)
+                .map(|boundary| taken(inputs, serving_clock(), boundary))
         }),
         (Role::Retired, _) => Ok(Err((Exit::Retired, None))),
         (Role::Standby { .. } | Role::Unnamed, _) => {
@@ -691,6 +663,64 @@ where
     }
 }
 
+fn reserved<P, D, C, S, L, R, K>(
+    (first, inputs, peers): (bool, &Inputs, &[Peer]),
+    sources: Sources<'_, S, L, R, K>,
+    fencer: &mut Fencer<'_, P, D, C>,
+    (recovery, now_us): (&mut RecoveryStatus, u64),
+    bumped: &mut bool,
+) -> Result<Boundary, Unacquired>
+where
+    P: Platform,
+    D: Disk,
+    C: Connect<D>,
+    S: Store,
+    L: WatermarkLog,
+    R: fresh::LocalRecords + LocalSource,
+    K: ControlPlane,
+{
+    let Sources {
+        client,
+        local,
+        plane,
+        refusals,
+    } = sources;
+    let (shard, volume) = (inputs.shard(), inputs.holder().volume);
+    if first {
+        let acquired = inputs::fresh(inputs).run(client, plane, local, fencer, refusals);
+        return acquired
+            .map(|activated| Boundary::Activated(Box::new(activated)))
+            .map_err(|refused| {
+                let restarts = refused.check.restarts();
+                *bumped = refused.flip.map_or(restarts, |flip| flip.attempts > 0);
+                fresh_end(&refused, shard, volume)
+            });
+    }
+    let refused = match inputs::restart(inputs, peers).run(client, &*local, fencer) {
+        Ok(restarted) => return Ok(Boundary::Restarted(Box::new(restarted))),
+        Err(refused) => refused,
+    };
+    let mut exit = restart_exit(&refused);
+    let mut cause = Cause::Restart(refused.check.clone());
+    if refused.check == Check::Unheld {
+        recovery.start(RecoveryKind::Fresh, now_us);
+        match inputs::fresh(inputs).resume(client, plane, local, fencer, refusals) {
+            Ok(resumed) => {
+                let resumed = resumed.map(|activated| Boundary::Activated(Box::new(activated)));
+                return resumed.map_err(|refused| fresh_end(&refused, shard, volume));
+            }
+            Err(hold) => {
+                recovery.unresumed();
+                if let Some(check) = hold.rerun() {
+                    exit = fresh_class(&check, &check);
+                    cause = Cause::Fresh(check);
+                }
+            }
+        }
+    }
+    Err((exit, Some((RecoveryRefusal::from(&refused), cause))))
+}
+
 /// Ends a recovery over what its sequence acquired: the tenure with the driver `fencer` releases and the arena it
 /// built its table over, or the exit with whatever `fencer` releases. It ends the running attempt of `recovery` as
 /// STATUS-FOLLOWS-SEQUENCE states: completed with the tenure, through the lineage arm when the restart took it, or
@@ -715,44 +745,59 @@ where
     C: Connect<D>,
 {
     let arena = fencer.arena();
+    let of = |taken: &Taken| (taken.authority.session().target(), taken.lineage);
+    let (taken, disk) = concluded(acquired, of, fencer, recovery)?;
+    let Taken {
+        authority,
+        fencing,
+        lineage,
+        enrolled,
+        named,
+    } = taken;
+    Ok(Box::new(Tenure {
+        authority,
+        fencing,
+        disk,
+        arena,
+        lineage,
+        enrolled,
+        named,
+    }))
+}
+
+fn concluded<'a, P, D, C, A>(
+    acquired: Result<A, Unacquired>,
+    of: impl FnOnce(&A) -> (Target, bool),
+    fencer: Fencer<'a, P, D, C>,
+    recovery: &mut RecoveryStatus,
+) -> Result<(A, D), Box<Ended<'a, D>>>
+where
+    P: Platform,
+    D: Disk,
+    C: Connect<D>,
+{
     if let Some(waited_us) = fencer.waited_us() {
         recovery.connected(waited_us);
     }
     match acquired {
-        Ok(Taken {
-            authority,
-            fencing,
-            lineage,
-            enrolled,
-            named,
-        }) => match released(fencer) {
-            (Release::Driver(disk), false) => {
+        Ok(acquired) => match (released(fencer), of(&acquired)) {
+            ((Release::Driver(disk), false), (_, lineage)) => {
                 if lineage {
                     recovery.lineage();
                 }
                 recovery.complete();
-                Ok(Box::new(Tenure {
-                    authority,
-                    fencing,
-                    disk,
-                    arena,
-                    lineage,
-                    enrolled,
-                    named,
-                }))
+                Ok((acquired, disk))
             }
             // DEVICE-FAILURE-HOLD: the tenure's driver stays in custody, so its session drops with a hold.
             // A success whose fencer released its driver beside a lent closure that unwound as it dropped
             // takes no tenure either: its end carries the driver for the caller's stop.
             // No tenure takes what the sequence built, so it drops here, inside an unwind boundary, with the
             // released device in the end outside it.
-            (device, burst) => {
+            ((device, burst), (target, _)) => {
                 let exit = match device {
                     Release::Driver(_) => Exit::Rerun(Rerun::Unwound),
                     Release::Outstanding(_) | Release::Unconnected | Release::Refused => {
-                        Exit::Held {
-                            recovery: authority.session().target(),
-                        }
+                        Exit::Held { recovery: target }
                     }
                 };
                 let held = Ended {
@@ -766,7 +811,7 @@ where
                     true => unwound(held),
                     false => Box::new(held),
                 };
-                Err(discarded((authority, fencing, enrolled, named), held))
+                Err(discarded(acquired, held))
             }
         },
         Err((exit, refused)) => {
@@ -2184,6 +2229,13 @@ fn activated_by(
     }
 }
 
+fn taken(inputs: &Inputs, clock: Box<dyn ServingClock>, boundary: Boundary) -> Taken {
+    match boundary {
+        Boundary::Restarted(restarted) => serving(inputs, clock, *restarted),
+        Boundary::Activated(activated) => activated_by(inputs, clock, *activated),
+    }
+}
+
 fn fresh_end(refused: &fresh::Refused, shard: Shard, volume: VolumeId) -> Unacquired {
     let class = RecoveryRefusal::from(refused);
     let cause = Cause::Fresh(refused.check.clone());
@@ -2407,3 +2459,6 @@ impl Drop for NoRetry {
         NO_RETRY.with(|planted| planted.set(false));
     }
 }
+
+#[path = "recover_split.rs"]
+pub mod split;

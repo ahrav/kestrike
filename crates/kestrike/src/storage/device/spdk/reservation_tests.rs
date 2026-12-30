@@ -2978,7 +2978,6 @@ fn serving_volume_with<'a>(
     serving_over(storage, arena, disk, authority)
 }
 
-/// `serving_over` attaches a volume to `disk` under `authority` and polls it to its open state.
 pub(super) fn serving_over<'a, D: crate::storage::Disk>(
     storage: &'a crate::storage::Storage<TestPlatform>,
     arena: &'a BufferArena<TestPlatform>,

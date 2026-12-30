@@ -33,8 +33,6 @@ use crate::storage::IO_UNIT;
 
 const NO_READ: (u64, u64) = (u64::MAX, u64::MAX);
 
-/// A Report's record holds this range. No read of the namespace adjoins it, and it keeps a failed Report apart
-/// from a failed write.
 pub(crate) const REPORT_RANGE: (u64, u64) = (u64::MAX - 1, u64::MAX - 1);
 
 const PINS: usize = 256;
