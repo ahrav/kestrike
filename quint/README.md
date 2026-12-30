@@ -265,7 +265,7 @@ alone. The `--fields` form alone adds the member `stepped` to each case: for
 a case that the loss family's generator writes under its `rooted` wrapper, a
 case of the tenure family's reclaim wrapper over a reclaim root's prefix, a search for which the command
 the detect and route families share passes a step and whose case brings no
-definition of its own and no recipe, or a case of a join projection it states
+definition of its own and no recipe, or a search of a join projection it states
 the step the runner passes to the checker (`step`), the turns that step
 scripts (`turns`, `count`), the action behind them (`action`), whether the
 search starts at the model's own `init` (`model_init`), whether the runner
@@ -5529,7 +5529,8 @@ ties the module to the code: the records `return-under-closed-admission-recovers
 A case over `suffix` takes the text of that module alone, the file up to the line
 that closes it, and so do the digests of its replay traces. A change of
 `suffixClosed` therefore moves no copy, no digest and no pinned count of the
-first module.
+first module. The traces of the joins pin the whole file, so a change to
+`suffixClosed` changes the `suffix_sha256` they must record.
 
 ### Stale attempt at a reused unit
 
@@ -5916,8 +5917,8 @@ of the replay against the suffix log and its store steps and 66 of the manifest
 replay. The 187 steps behind a stop are held to the model's bytes alone.
 Its result and its receipt state under `trace_bounds`, by the name of each
 trace, the `BOUND` and the `UNCERTIFIED` it ran under and, apart from them,
-the steps driven of it. They stand there in the place of the `constants` of
-every other case, since the defaults of the replay's own case text describe
+the steps driven of it. They stand there in the place of the `constants` that
+other cases state, since the defaults of the replay's own case text describe
 two of the 40 traces alone, `logFull` and `midRegion`. The replay is a
 simulation result: it shows agreement on these schedules and is
 exhaustive over no bound of the model or of the code. It rests on no
@@ -6295,10 +6296,10 @@ projection adds a ghost map from one model's state to another's and its
 joint invariants, and its `safety`
 is every source model's `safety` with those invariants. `turn` counts joint
 steps to `BOUND`, and each source model counts its own actions against the
-same `BOUND`, which never binds first. A violation of a join case is a
-violation of the composed system; a pass covers every joint schedule from
-the projection's prefix root up to its bound and says nothing about
-schedules the joint scheduler leaves out.
+same `BOUND`, which never binds first. A counterexample from a `-safety` search
+violates the composed projection's safety; a pass of a `-safety` search covers
+every joint schedule from the projection's prefix root up to its bound and says
+nothing about schedules the joint scheduler leaves out.
 
 [The join family](../crates/kestrike-tools/src/quint_check/join.rs) declares each projection's source models,
 reductions, prefix, bound, witnesses and mutants, and `projection_cases` in
@@ -6315,8 +6316,9 @@ reductions, prefix, bound, witnesses and mutants, and `projection_cases` in
   must break its named joint invariant after the prefix, within `BOUND + 1`
   states, with states labelled 1 to N in order.
 
-`join-typecheck` typechecks the five modules beside the six source models. A
-case takes the first module alone of each source file.
+`join-typecheck` typechecks the five modules beside the six source models. The
+typecheck and each search take the first module alone of each source file, and a
+replay takes each file whole.
 
 ### Coverage map
 
@@ -6600,8 +6602,9 @@ not compare it.
 
 The `join-replay-capture-suffix` case makes the traces again with
 `joins_fixtures`, requires each to equal its committed fixture byte for byte
-and replays them. A change of `joins.qnt`, `capture.qnt` or `suffix.qnt`,
-also one outside the projection's module, fails it.
+and replays them. Its result and its receipt state under `trace_bounds` the
+`BOUND` that each trace ran under. A change of `joins.qnt`, `capture.qnt` or
+`suffix.qnt`, also one outside the projection's module, fails it.
 
 ### The replay of coverage with preservation
 
