@@ -206,6 +206,10 @@ mod read_closed_refusal_tests;
 #[cfg(test)]
 mod read_count_tests;
 #[cfg(test)]
+mod read_depth;
+#[cfg(test)]
+mod read_depth_tests;
+#[cfg(test)]
 mod read_drained_tests;
 #[cfg(test)]
 mod read_end_tests;

@@ -109,6 +109,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.return_ended_lent();
         self.flush_runs();
         if spare(out) >= 2 {
+            #[cfg(test)]
+            self.read_depth_at(now);
             self.mark_waiting_at_full_share();
             let picked = self.table.poll(&mut self.scratch);
             self.report.stale += picked.stale as u64;
@@ -275,6 +277,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     ) -> TickReport {
         self.return_ended_lent();
         let (flushed, full) = self.flush_runs();
+        #[cfg(test)]
+        self.read_depth_at(now);
         self.mark_waiting_at_full_share();
         let room = spare(out) >= 2;
         let mut drained = false;

@@ -414,6 +414,9 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// `read_free` equals `read_commands` minus the number of occupied read slots. Each read command, including the following read, occupies one slot under a mapped token from submission acceptance through terminal application.
     /// `read_free` is zero exactly when read commands occupy the entire read share. [`share_full`](Self::share_full) reports the share full when `read_free` is at most the number of read slots writes have borrowed.
     pub(super) read_free: u32,
+    /// The limit [`follow_read_depth`](Self::follow_read_depth) set on the read commands out, below the read share; `None` on a volume that keeps its whole share.
+    #[cfg(test)]
+    pub(super) depth: Option<super::read_depth::ReadDepth>,
     /// Commands a read may submit ahead of its current one, under the conditions [`can_read_ahead`](Self::can_read_ahead) checks.
     pub(super) read_ahead: u8,
     /// [`write_room`](Self::write_room) also counts unclaimed metadata slots and, while `read_share` is `Lent`, lent read slots.
@@ -771,6 +774,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             seconds: Seconds::new(),
             read_commands: composed.read_commands,
             read_free: composed.read_commands,
+            #[cfg(test)]
+            depth: None,
             read_ahead: composed.read_ahead,
             write_commands: u32::from(depth)
                 - composed.read_commands
@@ -1799,10 +1804,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.waiting.set(slot, false);
     }
 
-    /// Whether reads hold every slot of the read share that the writes left them.
+    /// Whether reads hold every slot of the read share that the writes left them, or, in a test build, as many commands as a followed depth admits.
     /// Writes that exceed the combined write and metadata shares borrow read slots.
     #[inline]
     pub(super) fn share_full(&self) -> bool {
+        #[cfg(test)]
+        if self.depth_full() {
+            return true;
+        }
         self.read_free <= self.borrowed_read_slots()
     }
 
