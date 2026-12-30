@@ -779,7 +779,9 @@ mod formats {
     //! under them, as `kestrike::failover::rollout::print` states the lines. Both words read a file through
     //! that module's `entries`, which refuses three lines alone: one that is no line of an entry in its place,
     //! a row with a range that runs high to low, and a row that names a family a second time in its entry. So
-    //! an entry that lacks a family of the set, or names one beyond it, is read and compared.
+    //! an entry that lacks a family of the set, or names one beyond it, is read and compared. The line on
+    //! standard error behind a refused file names the file, the line's number, counted from 1, the line in
+    //! quotes and the rule it breaks, as `refused_line` writes them.
     //!
     //! - `listed` prints each entry of the file as a set, in the file's order.
     //! - `compare` takes each entry of the printed file in turn and prints one verdict behind its digest line:
@@ -817,7 +819,7 @@ mod formats {
     use std::process::ExitCode;
 
     use kestrike::failover::rollout::Family;
-    use kestrike::failover::rollout::print::{self, Entry};
+    use kestrike::failover::rollout::print::{self, Entry, RowRefusal};
     use kestrike::failover::zone_loop::directory::MAX_HOSTS;
     use kestrike::version;
 
@@ -865,7 +867,45 @@ mod formats {
 
     /// The entries of the file of sets at `path`.
     fn entries(path: &Path) -> Result<Vec<Entry>, String> {
-        print::entries(&file(path)?).map_err(|refusal| format!("{path:?}: {refusal:?}"))
+        let text = file(path)?;
+        print::entries(&text)
+            .map_err(|refusal| format!("{path:?}: {}", refused_line(&text, refusal)))
+    }
+
+    /// The most characters of a refused line that its sentence quotes.
+    const QUOTED: usize = 96;
+
+    /// The sentence of the line of `text` that `refusal` names: the line's number, counted from 1, the line
+    /// in quotes with each control character escaped, so a carriage return or a blank at its end shows, and
+    /// the rule it breaks. A line of more than [`QUOTED`] characters is quoted by its first [`QUOTED`], with
+    /// the count of the others behind them. A form line that ends the text is refused at the line behind it,
+    /// which the text does not hold: the sentence names the form line's number and what the text lacks.
+    fn refused_line(text: &str, refusal: RowRefusal) -> String {
+        let (RowRefusal::Line(number) | RowRefusal::Range(number) | RowRefusal::Repeated(number)) =
+            refusal;
+        let Some(line) = text.split_terminator('\n').nth(number - 1) else {
+            return format!(
+                "the text ends behind the form line at line {}, with no digest line of its entry: \
+                 executable-sha256= and 64 lowercase hexadecimal digits",
+                number - 1
+            );
+        };
+        let head: String = line.chars().take(QUOTED).collect();
+        let quoted = match line.chars().count().saturating_sub(QUOTED) {
+            0 => format!("{head:?}"),
+            more => format!("{head:?} and {more} more characters"),
+        };
+        let rule = match refusal {
+            RowRefusal::Line(_) => format!(
+                "which is no line of an entry in its place: an entry is the line format-set={}, the line \
+                 executable-sha256= with 64 lowercase hexadecimal digits and then its rows, each \
+                 family=<name> reads=<low>-<high> writes=<low>-<high>",
+                version::SET_FORM
+            ),
+            RowRefusal::Range(_) => "a row with a range that runs high to low".to_owned(),
+            RowRefusal::Repeated(_) => "a row of a family that its entry names already".to_owned(),
+        };
+        format!("line {number} reads {quoted}, {rule}")
     }
 
     fn listed(path: &Path) -> Verdict {
