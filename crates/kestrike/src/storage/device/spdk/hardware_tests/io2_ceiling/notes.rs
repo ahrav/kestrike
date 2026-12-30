@@ -23,19 +23,24 @@ stands on its mount. fio-run opens fio's path again by its name, so keep the pat
 are until the writers' end. The path of the workload file is not held so: RECORD's workload_sha256 says which bytes
 the run took.
 KESTRIKE_CELL_DEVICE is the volume's kernel node, with no binding on record and one block of 4096 bytes behind the
-span. Its serial is compared with the named one once, ahead of fio-run, and another volume is refused there. fio-run
-then opens the node by its name, holds that descriptor open and hands fio its name, /proc/self/fd/0/N, in the node's
-place. So fio writes the node of that open, and a volume that takes the name behind it is not written through the
-name. That rests on the kernel leading the descriptor's name to the held node, which fio-run does not check, and on
-two facts read of fio 3.32 alone: it keeps standard input as inherited, by processes and by threads, and opens a
-file name with open(2). One window stays: a volume that takes the name between the serial's check and fio-run's
-first open of the name is opened and written, and no check prevents that. fio-run opens the name twice more, and
-writes through neither open: directly ahead of fio's start and behind an exit 0 of fio. Where one of the two shows
-another file than the held node, or none, fio-run exits 1 with no receipt: the first with no write of fio's, the
-second with the held node written. The lines are withheld at both, where the receipt states another device number
-than the node showed at the serial's check, and where the name shows another volume behind fio-run. The receipt
-states no serial, so a volume that stood at the name under that number for fio-run's three opens alone is not seen,
-and the lines then print: exit 0 does not show that the volume written is the named one.
+span. Its serial is compared with the named one once, ahead of fio-run, and another volume is refused there. The
+node is then opened by its name again, and what stands at the name by then, another volume or a regular file, can be
+written: fio-run compares no serial, so exit 0 does not show that the volume written is the named one. The tools at
+KESTRIKE_CELL_TOOLS decide how long that window lasts, and the run states their digest and does not check which of
+the two they do. Where their fio-run hands fio the node's name, the window lasts to fio's own opens. Where it hands
+fio the name of a descriptor that it holds, as the help of measure-judge states for --device and as R's device.word,
+/proc/self/fd/0/N, shows behind a run, the window ends at fio-run's first open of the name: fio's standard input is
+fio-run's own descriptor directory, N is the held node's number in it, and a volume that takes the name later is not
+written through it. That rests on the kernel leading the descriptor's name to the held node, which fio-run does not
+check, and on two facts read of fio 3.32 alone: it keeps standard input as inherited, by processes and by threads,
+and opens a file name with open(2). Such a fio-run opens the name twice more and writes through neither open:
+directly ahead of fio's start and behind an exit 0 of fio. Where the name shows another file there or none, or is
+not read, it exits 1 with no receipt. RECORD's cut reads the same at every exit 1 of fio-run, so keep its line on
+standard error beside RECORD, and take what stood at the name as written unless that line reads \"ahead of fio's
+start\". It is written as well where fio-run exited 0 and the lines are withheld, for a receipt that states another
+device or for a name that shows another volume or is not read behind fio-run. A volume that stood at the name under
+the admitted number for fio-run's opens alone, with the named volume at the name again behind it, is not seen, and
+the lines can then print.
 KESTRIKE_CELL_LIMIT_S lies above the seconds of the raw run's five timed sections, three of durations.steady_s
 and two of durations.saturation_s; the job that fills the span ahead of them takes its own time on top.
 The state directory is of mode 0700 and root's, and holds no cell-owner and no cell-identity: the cell's pass that
