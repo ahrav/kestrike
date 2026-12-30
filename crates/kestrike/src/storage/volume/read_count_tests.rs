@@ -518,3 +518,45 @@ fn behind_a_failed_or_an_abandoned_rewrite_no_hit_is_due_and_none_is_a_source() 
         assert!(report.off, "abandoned: {abandoned}");
     }
 }
+
+#[test]
+fn a_read_asks_for_its_slot_s_count_ahead_of_its_first_command_on_both_roads_and_for_none_with_the_act_off()
+ {
+    use super::super::prefetch::HINT_LOG;
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
+    let mut reader = storage.register().unwrap();
+    let logged = |call: &mut dyn FnMut()| {
+        HINT_LOG.set(Some(Vec::new()));
+        call();
+        HINT_LOG.take().unwrap()
+    };
+    for on in [false, true] {
+        let word = on.then(|| {
+            assert!(turn_on(&mut dev));
+            let touches = dev.volume.touches.as_ref().unwrap();
+            let slot = lease.id().slot_index();
+            let at = |slot| logged(&mut || touches.hint(slot))[0];
+            assert_eq!(at(slot + 1).0 - at(slot).0, 2, "a word of two bytes a slot");
+            at(slot)
+        });
+        for keyed in [false, true] {
+            let hints = logged(&mut || {
+                let op = if keyed {
+                    let (volume, tries) = (&mut dev.volume, TRIES);
+                    volume.read_key(&mut reader, &key(1), tries, &mut budget(), u64::MAX)
+                } else {
+                    Ok(dev.volume.read(lease.duplicate(), u64::MAX).unwrap())
+                };
+                assert!(op.is_ok(), "{op:?}");
+            });
+            let asked = hints.iter().filter(|hint| Some(**hint) == word).count();
+            assert_eq!(asked, usize::from(on), "on: {on}, keyed: {keyed}");
+            settle(&mut dev.volume, &dev.control);
+        }
+    }
+    drop(lease);
+}

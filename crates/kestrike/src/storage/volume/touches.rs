@@ -7,6 +7,8 @@
 //! - START-DRAW: After a fill or attach, the slot's first bar equals the base bar minus a draw in `0..bar`. The draw uses the slot number plus the tenure's session, as `drawn_slot` does for warm-load order, to stagger first bars across slots.
 //! - EARLIER-UNKNOWN: Enabling in-place rewrites starts the read counts. [`ReadCount::earlier`] reports `None` if the volume installed a warm object or finished a read command before counting began.
 
+use super::super::prefetch::hint_read;
+
 pub(super) const BLOCK: u64 = 65_536;
 
 pub(super) const STRETCH: u64 = 1 << 34;
@@ -135,11 +137,19 @@ impl Touches {
         whole: bool,
         len: u32,
     ) -> bool {
-        let at_bar = (self.slots.get(slot)).is_some_and(|word| {
+        let at_bar = |word: &u16| {
             let count = word & COUNT;
             count != SPENT && count >= first_bar(*word, slot, units, session)
-        });
-        at_bar && whole && len > UNIT && self.eligible() && self.unbroken()
+        };
+        whole
+            && len > UNIT
+            && self.eligible()
+            && self.unbroken()
+            && self.slots.get(slot).is_some_and(at_bar)
+    }
+
+    pub(super) fn hint(&self, slot: usize) {
+        hint_read(self.slots.as_ptr().wrapping_add(slot).cast());
     }
 
     pub(super) fn laid(&mut self, slot: usize) {

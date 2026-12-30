@@ -1373,6 +1373,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return refuse(ReadRefusal::Closed, lease);
         };
         let request = Self::request(pool, lease.id(), lease.key());
+        self.hint_count(lease.id());
         let apart = stands_apart(pool, lease.id(), request.locator);
         let buffer = match self.admit(&request, apart) {
             Ok(buffer) => buffer,
@@ -1568,6 +1569,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err(ReadRefusal::HolderRights);
         }
         let request = Self::request(pool, right.id(), key);
+        self.hint_count(right.id());
         let apart = stands_apart(pool, right.id(), request.locator);
         // `right` drops on a refusal here, releasing the lookup's right.
         let buffer = self.admit(&request, apart)?;
@@ -1587,6 +1589,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Some(right.into_id()),
             holder,
         )
+    }
+
+    fn hint_count(&self, id: AllocationId) {
+        if let Some(touches) = self.touches.as_ref() {
+            touches.hint(id.slot().0);
+        }
     }
 
     fn holder_full(&self, pool: &Pool, holder: Holder, id: AllocationId) -> bool {
