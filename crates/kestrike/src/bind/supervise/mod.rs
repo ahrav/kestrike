@@ -15,7 +15,7 @@
 //! - `record` is the two record files of the state directory, the supervisor's record and the open file,
 //!   and the one table of the exit labels' words ([`LABELS`]).
 //! - `reader` reads from the record's bytes the newest start with its phase and its kept lines, and the
-//!   newest end ([`read`], [`newest`]).
+//!   newest end ([`read`], [`newest`]), and each child of the record in its order ([`runs`], [`recorded`]).
 //! - `keyed` is the shell's one read of its host's key and verified assignment, under the owner lock of the
 //!   state directory ahead of the first start, and the class of its refusal, which the shell says in one
 //!   line. The lock's acquisition writes in the state directory what ONE-READ of `keyed` lists, as every
@@ -23,6 +23,10 @@
 //! - `agent` is the host agent of the supervisor's process, built behind that read: it takes the statuses
 //!   of the volume's cell and seals them into a host report each status period.
 //! - `report` is the report file of the state directory ([`REPORT_NAME`]), which holds the latest seal.
+//! - `exercise` is what a lab exercise's commands do beside a running supervisor, in another process: the
+//!   kill of the process that the record's newest child names, through a descriptor opened for its
+//!   process ID and sent nothing unless the process's start tick and command line are the record's
+//!   ([`kill`]), the note of it ([`killed`]) and the run of a bind command ([`ran`]).
 //! - [`page`] is the page exchange of the state directory: the request and answer files by which the lab
 //!   word `page` asks the owner that serves on its host for one reading of the volume's statistics page.
 //!   The supervisor's shell reads and writes none of them.
@@ -40,6 +44,7 @@
 
 mod agent;
 mod child;
+mod exercise;
 pub mod frames;
 mod keyed;
 #[cfg(test)]
@@ -57,8 +62,10 @@ mod shell;
 mod tests;
 
 pub use child::file_sha256;
+pub use exercise::{KILL_NAME, Killed, Unkilled, kill, killed, ran};
 pub use reader::{
-    CUSTODY, EndLabel, Finished, KEPT_LINES, Kept, Reading, Started, Unlisted, newest, read,
+    CUSTODY, EndLabel, Finished, KEPT_LINES, Kept, Reading, Run, Started, Unlisted, newest, read,
+    recorded, runs,
 };
 pub use record::{LABELS, OPEN_NAME, RECORD_NAME, TAKEOVERS, Waited, takeover_word, word};
 pub(crate) use record::{emptied_in_place, reset_files};

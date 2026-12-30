@@ -163,7 +163,9 @@ use sha2::{Digest, Sha256};
 use super::config::{Config, user};
 use super::keys::{KeysError, PrincipalKeys};
 use crate::bind::supervise::page::DIRECTORY_NAME as PAGE_NAME;
-use crate::bind::supervise::{OPEN_NAME, RECORD_NAME, REPORT_NAME, emptied_in_place, reset_files};
+use crate::bind::supervise::{
+    KILL_NAME, OPEN_NAME, RECORD_NAME, REPORT_NAME, emptied_in_place, reset_files,
+};
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, DISPLACED_SUFFIX, Family, HOST_KEY_NAME,
     HeldDirectory, Host, KeptStaging, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock,
@@ -334,15 +336,16 @@ impl fmt::Display for Unplaced {
 
 /// Whether `name` is an entry the owner uses in its state directory, in any ASCII case: the owner lock's file,
 /// the host key, the assignment, the authority record, the mappings, the store directory, the supervisor's
-/// record, the open file, the report file of a supervised host, the directory of the page exchange, or by its
-/// prefix a retained record, the mark
-/// of the boot or an entry that a removal of the mark set aside. The two record files of the supervisor and
-/// the report file stand under the names the supervisor's shell
-/// gives them (`bind::supervise`): a reset empties the two record files in place and leaves the report file,
-/// which the supervisor's agent replaces at each seal. The page exchange's directory stands under the name
+/// record, the open file, the report file of a supervised host, the kill file, the directory of the page
+/// exchange, or by its prefix a retained
+/// record, the mark of the boot or an entry that a removal of the mark set aside. The two record files of the
+/// supervisor and the report file stand under the names the supervisor's shell gives them
+/// (`bind::supervise`): a reset empties the two record files in place and leaves the report file, which the
+/// supervisor's agent replaces at each seal. The kill file stands under the name the lab exercise's kill
+/// replaces it by, and a reset leaves it. The page exchange's directory stands under the name
 /// its module gives it (`bind::supervise::page`): a reset leaves it, and a serving owner removes its requests
-/// and answers at its start. A record's staging name is refused ahead
-/// of this, wherever its file stands.
+/// and answers at its start. A record's staging name is refused ahead of this, wherever its
+/// file stands.
 fn entry(name: &OsStr) -> bool {
     let name = name.as_bytes();
     let own = [
@@ -355,6 +358,7 @@ fn entry(name: &OsStr) -> bool {
         RECORD_NAME,
         OPEN_NAME,
         REPORT_NAME,
+        KILL_NAME,
         PAGE_NAME,
     ];
     let opens = |prefix: &&str| {
@@ -1117,7 +1121,7 @@ impl Provision {
         // rule the host key is read under: the file whose bytes are decoded is one the state directory's
         // owner or root owns and neither group nor others can write. A mappings file another user can write
         // names no volume to sign for.
-        let mappings = lock.mappings().map_err(|_| Unprovisioned::Mappings)?;
+        let mappings = lock.entered().map_err(|_| Unprovisioned::Mappings)?;
         let nvme = (mappings.nvme.as_ref()).ok_or(Unprovisioned::Mappings)?;
         let volume = nvme.volume.clone();
         // The reach a start's admission judges the assignment under: the one the mapping's kind and PCI

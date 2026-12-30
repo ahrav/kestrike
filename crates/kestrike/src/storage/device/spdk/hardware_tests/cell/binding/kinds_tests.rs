@@ -1049,6 +1049,61 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
     assert_eq!(cell.record(), before);
 }
 
+#[test]
+fn the_binder_by_the_workload_file_s_kind_attaches_nvme_and_hdd_and_the_ebs_binder_refuses_both_by_name()
+ {
+    use super::super::super::measure::ebs;
+    type Pairs = Vec<(&'static str, &'static str)>;
+    type Row = (
+        &'static str,
+        Record,
+        &'static str,
+        (&'static str, &'static str),
+        Pairs,
+    );
+    let alone = |kind: &str| format!("kind {kind}: the measure command attaches ebs alone");
+    let rows: [Row; 2] = [
+        (
+            "nvme",
+            Record::local(),
+            LOCAL_SERIAL,
+            INSTANCE_STORAGE,
+            vec![(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)],
+        ),
+        (
+            "hdd",
+            Record::st1(),
+            VOLUME_SERIAL,
+            EBS,
+            vec![(VOLUME, VOLUME_ID)],
+        ),
+    ];
+    for (word, record, serial, identity, pairs) in rows {
+        let cell = Planted::new(&record, serial, identity);
+        let binder = || Binder::new(cell.host.clone(), cell.state.clone());
+        let read = var(&pairs);
+        let by_file = super::by_kind(&read, word, binder()).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(by_file.attached(word), Ok(()), "{word}");
+        assert_eq!(by_file.state_dir(), cell.state, "{word}");
+        let located = by_file
+            .located(serial)
+            .map_err(|unlocated| unlocated.answer);
+        assert_eq!(located.map(drop), Ok(()), "{word}: the planted device");
+
+        let unset = var(&[]);
+        let for_ebs = super::by_kind(&unset, "ebs", binder()).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(for_ebs.attached("ebs"), Ok(()));
+        assert_eq!(for_ebs.attached(word), Err(alone(word)));
+        let start_form = ebs(binder()).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(start_form.attached(word), Err(alone(word)));
+        let unstated = super::by_kind(&unset, word, binder()).map(drop);
+        assert!(
+            unstated.is_err_and(|why| why.starts_with("KESTRIKE_CELL_VOLUME")),
+            "{word}: this entry's binder reads its own variables"
+        );
+    }
+}
+
 const KIND_GATE: &str = "KESTRIKE_CELL_CASE_KIND_GATE";
 
 #[test]
@@ -1924,6 +1979,7 @@ fn the_attach_s_admission_refuses_a_record_that_is_not_the_whole_admitted_one() 
     let handed = Handed::new();
     let state = &handed.cell.state;
     let before = handed.device();
+    std::fs::create_dir_all(handed.cell.host.sys().join("class/iommu/dmar0")).unwrap();
     let bound_with = |whole: &Recorded, cpus| {
         let tenure = handed
             .local
@@ -6423,6 +6479,13 @@ fn each_entry_holds_the_label_at_open_of_its_stated_kind_on_its_command_s_thread
         let unheld = everywhere.then_some(Mechanism::LabelAtOpen);
         assert_eq!(loss_mechanism(kind, pci), unheld, "{kind}: no entry runs");
         assert_eq!(attaches_kind(kind, pci), everywhere, "{kind}");
+        let selected = crate::storage::device::assume_label(kind);
+        let entered = std::panic::catch_unwind(|| super::labelled(&var(pairs)).is_some());
+        assert!(
+            entered.is_err(),
+            "{kind}: an entry goes on where the gate already accepts"
+        );
+        drop(selected);
         let held = super::labelled(&var(pairs));
         assert!(held.is_some(), "{kind}");
         assert_eq!(
@@ -6472,8 +6535,18 @@ fn each_entry_holds_the_label_at_open_of_its_stated_kind_on_its_command_s_thread
     assert!(measure.find(hold).unwrap() < command, "{measure}");
     assert_eq!(kinds.matches(hold).count(), 2);
     assert_eq!(kinds.matches("assume_label(").count(), 1);
-    let held = body("\nfn labelled(");
+    let held = body("\npub(crate) fn labelled(");
     assert!(held.contains("Some(assume_label(stated.kind))"), "{held}");
+    let composed = include_str!("../plan_tests/composed/measure.rs");
+    let at = composed
+        .find("\nfn measure() {")
+        .expect("the composed case");
+    let case = &composed[at..];
+    let case = &case[..case.find("\n}\n").unwrap()];
+    let hold = case
+        .find("let _labelled = binding::labelled(&var);")
+        .expect("the hold");
+    assert!(hold < case.find("command(&var)").unwrap(), "{case}");
 }
 
 #[test]
@@ -7258,6 +7331,101 @@ fn the_gated_fill_reuse_and_check_hold_an_nvme_cycle_to_the_one_reading_of_the_k
     assert_eq!(asked.get(), 1, "the lookups of the kind's word");
 }
 
+#[test]
+fn the_gated_fill_reuse_and_check_hand_their_command_the_directory_whose_records_they_read() {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+    use super::super::super::super::gated::crash::StateDir;
+    let nvme = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL), (KIND, "nvme")];
+    let cycle = Cycle::of("nvme", &nvme, LOCAL_SERIAL);
+    Record::local().write(&cycle.held());
+    if !cycle.guarded {
+        return;
+    }
+    let given = |name: &str| cycle.vars.get(name).map(std::ffi::OsString::from);
+    let identity = |meta: std::fs::Metadata| (meta.dev(), meta.ino());
+    let stood = identity(std::fs::metadata(&cycle.state).unwrap());
+    let (aside, kind) = (cycle.state.with_extension("aside"), Reader::name(KIND));
+    let exchanging = |name: &str| {
+        if name == kind && !aside.exists() {
+            std::fs::rename(&cycle.state, &aside).unwrap();
+            let mut private = std::fs::DirBuilder::new();
+            private.mode(0o700).create(&cycle.state).unwrap();
+        }
+        given(name)
+    };
+    let caller = (euid(), (0, &Host::system()));
+    let handed = std::cell::Cell::new(None);
+    let exit = super::gated::held_by(&exchanging, caller, cycle.host.clone(), |_, state| {
+        let StateDir::Held(held) = state else {
+            panic!("the gate hands its command no descriptor");
+        };
+        handed.set(Some(identity(held.metadata().unwrap())));
+        7
+    });
+    let planted = std::fs::read_dir(&cycle.state).unwrap().count();
+    let at_path = identity(std::fs::metadata(&cycle.state).unwrap());
+    std::fs::remove_dir(&cycle.state).unwrap();
+    std::fs::rename(&aside, &cycle.state).unwrap();
+    assert_eq!(
+        exit, 7,
+        "the gate passes on the records of the directory it opened, behind another at the state path"
+    );
+    assert_eq!(
+        (handed.get(), planted),
+        (Some(stood), 0),
+        "the command takes the directory the gate read, and the one at the state path stays empty"
+    );
+    assert_ne!(
+        at_path, stood,
+        "premise: another directory stood at the path"
+    );
+}
+
+#[test]
+fn the_gated_fill_reuse_and_check_run_on_the_exercise_their_gate_admitted() {
+    use super::super::super::super::gated::crash;
+    use super::super::super::exercise::Exercise;
+    use super::super::super::rules::Event;
+    let nvme = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL), (KIND, "nvme")];
+    let cycle = Cycle::of("nvme", &nvme, LOCAL_SERIAL);
+    Record::local().write(&cycle.held());
+    if !cycle.guarded {
+        return;
+    }
+    let given = |name: &str| cycle.vars.get(name).map(std::ffi::OsString::from);
+    let premise = Reader(&given).set("EVENT");
+    assert_eq!(premise, Ok(None), "premise: the cycle states no event");
+    let (event, asked) = (Reader::name("EVENT"), std::cell::Cell::new(0_u32));
+    let changing = |name: &str| match name == event {
+        true => {
+            asked.set(asked.get() + 1);
+            (asked.get() > 1).then(|| std::ffi::OsString::from("replace"))
+        }
+        false => given(name),
+    };
+    for command in ["fill", "reuse", "check"] {
+        asked.set(0);
+        let caller = (euid(), (0, &Host::system()));
+        let admitted = std::cell::Cell::new(None);
+        let body = |exercise: Exercise, state| {
+            admitted.set(Some(exercise.event));
+            match command {
+                "fill" => crash::fill_in(&changing, exercise, state),
+                "reuse" => crash::reuse_in(exercise, state),
+                _ => crash::check_in(exercise, state),
+            }
+        };
+        let exit = super::gated::held_by(&changing, caller, cycle.host.clone(), body);
+        assert_eq!(
+            (exit, asked.get(), admitted.get()),
+            (2, 1, Some(Event::Plain)),
+            "{command}: the lookups of the event's word and the event the command runs on, ahead of a \
+             refusal for the open record that the cycle lacks"
+        );
+    }
+}
+
 /// The gated cases' `fill`, `reuse` and `check` hold the stated kind, serial and volume to the cycle's identity
 /// record and to the record its start wrote, ahead of their first request. A wrong implementation that reads
 /// the words for the label alone passes each refused row here.
@@ -7381,7 +7549,7 @@ fn the_gated_fill_reuse_and_check_hold_the_stated_words_to_the_cycle_s_records()
             let name = record_name("gated", 1);
             let start = |played: Option<&[&str]>| {
                 let mut value = serde_json::json!({
-                    "form": 1, "run": base.run, "cycle": base.cycle, "ordinal": 1,
+                    "form": 2, "run": base.run, "cycle": base.cycle, "ordinal": 1,
                     "owner": "gated", "why": "w", "checkpoint_named": false, "seeded": [],
                     "first_publish": null, "seed": 1, "keys": 1, "queue": null,
                 });
