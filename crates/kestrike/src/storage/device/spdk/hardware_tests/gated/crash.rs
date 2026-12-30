@@ -3040,10 +3040,18 @@ impl Held<'_> {
 /// row of a later session binds nothing there, and the keys whose last ledger row is a fill are the same behind
 /// the refills of a later `reuse`, which appends fills of filled keys alone.
 ///
+/// Behind a start that was armed with `late` that `check` holds the late order of [`ruled`]. So the latest of
+/// those starts takes the record of its `settle` ([`Interrupted::with_settle`]), and `unserved` asks the rules on
+/// the records alone: [`withheld_by`] with an event's rule that names nothing, and [`unrecorded`] behind it. It
+/// asks neither [`unreached`] nor [`unfilled`] there: in the late order those rules of the event cut only a cycle
+/// in which nothing fails, so a miss that fails is counted whatever they name, and a miss that passes is a judged
+/// miss and counts 0.
+///
 /// # Errors
 ///
 /// `unserved` returns the refusal of a ledger that has left its name, of the recovery's open record, which is an error where
-/// it left its name, of a record of an interrupted start, and the errors of [`unplaced`] and of [`in_flight`].
+/// it left its name, of a record of an interrupted start, the settle record of the latest among them, and the
+/// errors of [`unplaced`] and of [`in_flight`].
 /// It returns an error
 /// where an open record that it reads is another open than the accepted one of its ordinal in `opens`: the
 /// recovery's own, an interrupted start's, by its session, and any accepted open of the list as it reads
@@ -3054,7 +3062,8 @@ impl Held<'_> {
 /// interrupted start, which a record that changed between the two reads alone gives, the refusal of
 /// [`admitted`] where the latest of them admits `reused` no more, and the rule that
 /// [`withheld`] names for those starts, behind the recovery's ordinal, where one withholds a result
-/// there: a miss that the recovery's own `check` could not have judged is judged by no later one. It returns
+/// there, behind `late` the rule on the records that the late order names: a miss that the recovery's own
+/// `check` could not have judged is judged by no later one. It returns
 /// the error from [`withheld`]'s final rule if a start stopped cleanly before the most recent interruption and
 /// shares a session with another accepted `opens` entry: [`binding`] can attribute the other start's rows to
 /// the clean start, so `unserved` leaves the miss unjudged.
@@ -3094,7 +3103,7 @@ fn unserved(
     if listed(recovery) != opening.session.filter(|_| own) {
         return Err(moved(recovery));
     }
-    let interrupted = Interrupted::all(dir, base, (recovery, &opening))?;
+    let mut interrupted = Interrupted::all(dir, base, (recovery, &opening))?;
     let other = |start: &&Interrupted| listed(start.ordinal) != start.session;
     if let Some(start) = interrupted.iter().find(other) {
         return Err(moved(start.ordinal));
@@ -3110,18 +3119,28 @@ fn unserved(
     interrupted
         .iter()
         .try_for_each(|start| start.halved(keys))?;
-    let Some(latest) = interrupted.last() else {
+    let Some(latest) = interrupted.pop() else {
         return Err(format!(
             "the reuse record of start {recovery} names an interrupted start, and the records of start \
              {recovery} show none that it stands behind"
         ));
     };
+    // The latest interruption takes the record of its `settle`, as `judged` gives it to the judged start's:
+    // behind a start that was armed with `late` the rules on the records read it.
+    interrupted.push(latest.with_settle(dir, base)?);
+    let latest = &interrupted[interrupted.len() - 1];
     // The record is admitted against the interruptions that its misses are judged by, and not against an
     // earlier read of them alone.
     admitted(latest, Some(reused), Some(&domain(ledger)))?;
     unplaced(dir, pattern, ledger, &interrupted)?;
     let read = (ledger, stream_of(pattern, ledger));
-    if let Some(why) = withheld((&interrupted, opens), Some(reused), read) {
+    // Behind `late` the rules on the records cut in the late order of `ruled`, and no rule of the event is
+    // asked: at the recovery's own `check` those cut only a cycle in which nothing fails.
+    let cut = match latest.instant() == Some(Instant::Late) {
+        true => withheld_by((&interrupted, opens), read, |_| None).or_else(|| unrecorded(latest)),
+        false => withheld((&interrupted, opens), Some(reused), read),
+    };
+    if let Some(why) = cut {
         return Err(format!(
             "the reuse of start {recovery} recorded a miss that its own check could not judge: {why}"
         ));

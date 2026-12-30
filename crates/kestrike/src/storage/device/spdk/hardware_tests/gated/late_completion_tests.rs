@@ -4481,6 +4481,144 @@ fn a_settled_cycle_counts_its_late_terminals_inside_the_tenure_and_its_check_jud
     );
 }
 
+/// The boot of a third start, behind the kill of the second.
+const LAST_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000b3";
+
+/// A cycle of three starts that are each armed with `late`, the first two interrupted. The reuse of start 2 names
+/// one missed key, and the `check` of start 3 judges that miss as the `check` of start 2 would have: by the late
+/// order over the record of start 1 and the settle record over it. In both rows the record of start 1 meets no
+/// precondition of its form, which the late order asks last and only of a cycle in which nothing fails. Where
+/// the miss is of a fill that start 1 owes, the cycle fails with `check:missed-fill`. Where the record of start 1
+/// counts no act as owed, the miss passes, and the cycle reads as its standing verdict reads.
+#[test]
+fn a_miss_that_the_reuse_of_an_earlier_late_start_names_is_judged_by_the_late_order_over_that_start_s_records()
+ {
+    let given = late(SCALED_TIMEOUT_US);
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let (dir, base) = (cycle.dir(), cycle.base());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let counts = Rc::new(Counts::against(SCALED_TIMEOUT_US));
+    let mut kept = keeping(&counts);
+    let delay = Delay::of(SCALED_LATENCY);
+    let started = |ordinal, boot| Started {
+        ordinal,
+        given: &given,
+        boot,
+        counts: Some(Rc::clone(&counts)),
+    };
+    // One round of `reuse` under the delay, whose read of `miss` is answered as a miss, and the `settle` of the
+    // form `settled` behind it: what a tenure of the exercise runs ahead of its kill.
+    let round = |miss: Option<u64>| {
+        let missing = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            let call = commands::remote(exercise, acts, opening)?;
+            let (other, sent) = (None, None);
+            Ok(super::crash_tests::Changing {
+                call,
+                miss,
+                other,
+                sent,
+            })
+        };
+        let start_us = wall_us();
+        delay.raise(true);
+        let reused = reusing(exercise, own_euid(), missing, &mut clock_us);
+        delay.raise(false);
+        delayed(dir, &Delayed::name(base), (start_us, wall_us()), 30);
+        let settled =
+            waited(|waiting, out| settling(base, own_euid(), Form::Settled, waiting, out));
+        (reused, settled)
+    };
+    let first = started(1, None);
+    let (first, (sent, ran)) = tenure(&cycle, (&mut rig, &mut kept), first, &delay, |kill| {
+        let ran = (fill(exercise, &given), round(None));
+        kill.store(true, Ordering::Release);
+        ran
+    });
+    assert_eq!(first.open, Opened::Cold, "{first:?}");
+    assert_eq!((sent.0, ran.0, ran.1.0), (0, 0, 0), "{}", ran.1.1);
+    let (key, _) = filled(&cycle.ledger())[0];
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let second = started(2, Some(NEXT_BOOT));
+    let (second, ran) = tenure(&cycle, (&mut rig, &mut kept), second, &delay, |kill| {
+        let ran = round(Some(key));
+        kill.store(true, Ordering::Release);
+        ran
+    });
+    assert_eq!(second.open, Opened::Warm, "{second:?}");
+    assert_eq!((ran.0, ran.1.0), (0, 0), "{}", ran.1.1);
+    let named: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
+    assert_eq!(
+        named.missed,
+        vec![key],
+        "premise: the reuse of start 2 names the one key as missed: {named:?}"
+    );
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    // The record of start 1 as a tenure with no late terminal leaves it, counting `owed` of its acknowledged
+    // acts as owed, with the settle record that took it: the form `settled` over 0 late writes and reads.
+    let record = cycle.record(1).expect("the record that settle took");
+    let settle: Settled = recorded(dir, "settle", 1, base).unwrap().unwrap();
+    let third = started(3, Some(LAST_BOOT));
+    let (third, (reused, rows)) = tenure(&cycle, (&mut rig, &mut kept), third, &delay, |_| {
+        let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
+        let restated = |owed: u64| {
+            let mut record = record.clone();
+            let late = record.late.as_mut().expect("the owner keeps the counts");
+            (late.writes, late.reads, record.owed) = (0, 0, owed);
+            let settle = Settled {
+                record_sha256: digest(&record),
+                ..settle.clone()
+            };
+            state::publish(dir, &record_name("instant", 1), line(&record).as_bytes()).unwrap();
+            state::publish(dir, &record_name("settle", 1), line(&settle).as_bytes()).unwrap();
+            let unmet = super::late_completion::unreached(1, &record, Some(&settle));
+            (check(exercise), check_report(dir, 3), unmet)
+        };
+        (reused, [record.owed, 0].map(restated))
+    });
+    assert_eq!(
+        (third.open, &third.stopped, reused),
+        (Opened::Warm, &Stopped::Clean, 0),
+        "{third:?}"
+    );
+    let [(owed, owed_report, unmet), (passing, passing_report, _)] = rows;
+    assert!(
+        unmet.is_some_and(|why| why.contains("counts 0 late writes and reads")),
+        "premise: the record of start 1 meets no precondition of its form"
+    );
+    let result = tagged(&owed.1, "RESULT").expect("a RESULT line behind the owed miss");
+    assert_eq!(
+        (owed.0, result["ok"].as_bool(), &result["reason_code"]),
+        (0, Some(false), &json!("check:missed-fill")),
+        "the miss of a fill that start 1 owes fails the cycle, whatever the event's rule names of start 1: {}",
+        owed.1
+    );
+    assert_eq!(
+        (&owed_report["no_result"], &owed_report["missed_carried"]),
+        (&Value::Null, &json!(1)),
+        "{owed_report}"
+    );
+    let result = tagged(&passing.1, "RESULT").expect("a RESULT line behind the miss that passes");
+    assert_eq!(
+        (passing.0, result["ok"].as_bool()),
+        (0, Some(true)),
+        "a miss of a fill that start 1 does not owe is a judged miss: the cycle reads as its standing \
+         verdict reads: {}",
+        passing.1
+    );
+    assert_eq!(
+        (
+            &passing_report["no_result"],
+            passing_report.get("missed_carried")
+        ),
+        (&Value::Null, None),
+        "{passing_report}"
+    );
+}
+
 #[test]
 fn a_killed_cycle_takes_its_record_inside_the_delay_and_its_check_reads_behind_the_delay_s_end() {
     let given = late(TIMEOUT_US);
