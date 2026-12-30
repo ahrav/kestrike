@@ -5355,8 +5355,14 @@ fn fits_holds_each_bound_of_a_put_s_data_phase_at_its_edge() {
             false,
         ),
         (
-            "ahead_large of two beside a share of one",
-            with(|put| (put.ahead, put.ahead_large) = (2, 2)),
+            "ahead_large of the window beside a share of one",
+            with(|put| (put.ahead, put.ahead_large) = (2, put.window)),
+            (data_cap, writes),
+            true,
+        ),
+        (
+            "ahead_large one above the window beside a share of one",
+            with(|put| (put.ahead, put.ahead_large) = (2, put.window + 1)),
             (data_cap, writes),
             false,
         ),
