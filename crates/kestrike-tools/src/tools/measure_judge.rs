@@ -1566,8 +1566,8 @@ impl DirectoryHold {
         match now == before {
             true => Ok(()),
             false => Err(format!(
-                "{path:?} names another file behind fio's exit: {before:?} ahead of it, {now:?} \
-                 behind it"
+                "{path:?} names another directory behind fio's exit: {before:?} ahead of it, \
+                 {now:?} behind it"
             )),
         }
     }

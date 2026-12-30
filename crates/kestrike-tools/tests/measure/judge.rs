@@ -3144,7 +3144,7 @@ fn replaced(scratch: &Bench, name: &str, taker: &Taker<'_>) -> (Output, String) 
         ),
         Taker::Empty | Taker::With(_) => (
             format!(
-                "{named:?} names another file behind fio's exit: {} ahead of it, {} behind it",
+                "{named:?} names another directory behind fio's exit: {} ahead of it, {} behind it",
                 identities[0], identities[1]
             ),
             format!("{moved}{other} {named}\n"),

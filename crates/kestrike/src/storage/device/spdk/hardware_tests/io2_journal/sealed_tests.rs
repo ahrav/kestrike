@@ -58,7 +58,7 @@ const LATER: [(&str, &str); 17] = [
     ),
     (
         "crates/kestrike-tools/src/tools/measure_judge.rs",
-        "ab9c1e167be7ed1736672cc356b8537c7eee43017d6e3f719efa44c0f9dcf7f0",
+        "aab24ff4d9627f77a94cddf48a318885fa30853fe50b7a509a3ab78e2309743c",
     ),
     (
         "crates/kestrike-tools/src/tools/measure_tape.rs",
