@@ -220,19 +220,31 @@ mod refusal {
 
     /// The search fails for an executable that holds a name of the table's client: over bytes that hold one
     /// name between others it answers that name, over bytes that hold all three it answers each, and over
-    /// bytes that hold each name cut short by its last byte it answers none.
+    /// bytes that hold each name cut short by its last byte it answers none. The bytes and the names are
+    /// written out here and not taken from [`TABLE_NAMES`], so an entry of that list that is spelled
+    /// otherwise than the client spells it fails the case. The signing name and the suffix of the endpoint's
+    /// host are held to the client crate's own: its DynamoDB class and the host its configuration builds.
     #[test]
     fn the_search_of_an_executable_finds_each_name_of_the_table_s_client_its_bytes_hold() {
         let violation = "an executable that holds a name of the table's client";
-        for name in TABLE_NAMES {
-            let bytes = [&b"\x7fELF\0ahead\0"[..], name.as_bytes(), b"\0behind"].concat();
-            assert_eq!(table_names(&bytes), [name], "{violation}: {name}");
+        let samples: [(&[u8], &str); 3] = [
+            (b"\x7fELF\0ahead\0DescribeTable\0behind", "DescribeTable"),
+            (b"\x7fELF\0ahead\0dynamodb\0behind", "dynamodb"),
+            (b"\x7fELF\0ahead\0amazonaws.com\0behind", "amazonaws.com"),
+        ];
+        for (bytes, name) in samples {
+            assert_eq!(table_names(bytes), [name], "{violation}: {name}");
         }
-        let all = TABLE_NAMES.join("\0");
-        assert_eq!(table_names(all.as_bytes()), TABLE_NAMES, "{violation}");
-        let cut: Vec<&str> = TABLE_NAMES.map(|name| &name[..name.len() - 1]).to_vec();
-        let none = Vec::<&str>::new();
-        assert_eq!(table_names(cut.join("\0").as_bytes()), none);
+        let all = b"DescribeTable\0dynamodb\0amazonaws.com";
+        let each = ["DescribeTable", "dynamodb", "amazonaws.com"];
+        assert_eq!(table_names(all), each, "{violation}");
+        let cut = b"DescribeTabl\0dynamod\0amazonaws.co";
+        assert_eq!(table_names(cut), Vec::<&str>::new());
+        let class = kestrike_aws::DYNAMODB;
+        let endpoint =
+            kestrike_aws::Config::new(class, "us-east-1").expect("the class in a Region");
+        assert_eq!(class.name, "dynamodb");
+        assert_eq!(endpoint.host(), "dynamodb.us-east-1.amazonaws.com");
     }
 
     /// The check of the refusal fails for a program that answers: one that prints a form line on standard
