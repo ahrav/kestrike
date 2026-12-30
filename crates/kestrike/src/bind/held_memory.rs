@@ -63,6 +63,8 @@ fn of_a_range(name: &[u8]) -> bool {
 #[cfg(test)]
 thread_local! {
     pub(crate) static KILLED_AT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// A case refuses the record of a proof on every directory of the calling thread.
+    pub(crate) static UNRECORDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A case sets the page size that the directories read which the calling thread opens in a pool of ordinary files.
     pub(crate) static PAGED_RANGES: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
@@ -229,6 +231,20 @@ impl fmt::Display for Standing {
 fn refused(path: &Path, why: &str) -> io::Error {
     let line = format!("{}: {why}", path.display());
     io::Error::new(io::ErrorKind::PermissionDenied, line)
+}
+
+/// The end `removed` of a removal under a proof, whose note for a later start ended `noted`. A note that failed is told
+/// where something stays, since no later start tries that again.
+fn told<T>(noted: io::Result<()>, removed: io::Result<T>) -> io::Result<T> {
+    removed.map_err(|stays| match noted {
+        Ok(()) => stays,
+        Err(unset) => {
+            let both = format!(
+                "{stays}; no later start tries what stays again: its directory took no record of the proof ({unset})"
+            );
+            io::Error::new(stays.kind(), both)
+        }
+    })
 }
 
 /// The refusal `refused` of a step behind the creation of the directory `at`, with the error of its removal beside it.
@@ -419,8 +435,7 @@ impl HeldStart {
     pub fn clear_behind(&self, released: bool) -> io::Result<Option<Held>> {
         match (released, self.made.get()) {
             (true, Some(made)) if !self.shared => {
-                made.proven()?;
-                made.clear_released().map(Some)
+                told(made.proven(), made.clear_released()).map(Some)
             }
             _ => Ok(None),
         }
@@ -559,9 +574,12 @@ impl HeldRanges {
 
     fn clear(&self) -> io::Result<Held> {
         let mut removed = Held::default();
-        self.start.made().map_or(Ok(()), HeldMemory::proven)?;
+        let noted = self.start.made().map_or(Ok(()), HeldMemory::proven);
         let all = self.ranges.iter().chain([&self.start]);
-        cleared(all.filter_map(|held| held.made()), &mut removed)?;
+        told(
+            noted,
+            cleared(all.filter_map(|held| held.made()), &mut removed),
+        )?;
         Ok(removed)
     }
 
@@ -630,7 +648,7 @@ impl OwnerLock {
         pool: &Path,
         _proven: &crate::storage::device::QuietProven,
     ) -> (Held, io::Result<()>) {
-        self.clear_ended(pool, HeldMemory::proven)
+        self.clear_ended(pool, |start| Ok(start.proven()))
     }
 
     /// Admits the boot as [`OwnerLock::admit_boot`] does and then gives back the files that a lift, or an end with
@@ -646,7 +664,7 @@ impl OwnerLock {
         pool: &Path,
     ) -> Result<Option<String>, BootMarkRefusal> {
         self.admit_boot(boot)?;
-        let (gone, cleared) = self.clear_ended(pool, HeldMemory::shown_proven);
+        let (gone, cleared) = self.clear_ended(pool, |start| start.shown_proven().map(Ok));
         let said: Vec<String> = self.given_back(pool, gone, &cleared).collect();
         Ok((!said.is_empty()).then(|| said.join("; ")))
     }
@@ -664,26 +682,32 @@ impl OwnerLock {
             let own = self.directory().metadata().map(|state| named(&state));
             let at = own.map_or(pool.to_owned(), |own| pool.join(own));
             format!(
-                "files of this owner's earlier starts under {} stay: {error}; each later start tries them \
-                 again, and a reboot of the host gives their pages back",
+                "files of this owner's earlier starts under {} stay: {error}; each later start tries again \
+                 what holds the record of a proof, and a reboot of the host gives every page back",
                 at.display()
             )
         });
         went.into_iter().chain(stayed)
     }
 
+    /// `proof` refuses a start whose devices are not shown stopped, and answers with the end of the note that a later
+    /// start goes by.
     fn clear_ended(
         &self,
         pool: &Path,
-        proof: impl Fn(&HeldMemory) -> io::Result<()>,
+        proof: impl Fn(&HeldMemory) -> io::Result<io::Result<()>>,
     ) -> (Held, io::Result<()>) {
         let mut removed = Held::default();
         let cleared = self.each_earlier(pool, |start| {
-            proof(&start)?;
-            let ranges = start.ranges()?;
-            let all = || ranges.iter().chain([&start]);
-            let _ended = (all().map(HeldMemory::shown_ended)).collect::<io::Result<Vec<_>>>()?;
-            cleared(all(), &mut removed)
+            let noted = proof(&start)?;
+            let mut clear = || {
+                let ranges = start.ranges()?;
+                let all = || ranges.iter().chain([&start]);
+                let _ended =
+                    (all().map(HeldMemory::shown_ended)).collect::<io::Result<Vec<_>>>()?;
+                cleared(all(), &mut removed)
+            };
+            told(noted, clear())
         });
         (removed, cleared)
     }
@@ -877,6 +901,10 @@ impl HeldMemory {
 
     /// States on the start's directory that no device writes its files any more.
     pub(crate) fn proven(&self) -> io::Result<()> {
+        #[cfg(test)]
+        if UNRECORDED.get() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let held = self.0.held.readable()?;
         let mode = held.metadata()?.mode() & 0o7777;
         held.set_permissions(Permissions::from_mode(mode | PROVEN))

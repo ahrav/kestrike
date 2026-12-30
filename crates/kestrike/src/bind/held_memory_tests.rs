@@ -683,6 +683,37 @@ fn the_native_library_s_files_stand_beside_the_ranges_and_go_back_with_them() {
     assert!(!start.exists());
 }
 
+/// The bit of the proof is a note for a later start. The proof is in hand, so what can go goes without it.
+#[test]
+fn a_directory_that_takes_no_record_of_the_proof_gives_its_files_back_all_the_same() {
+    let place = Place::new();
+    super::UNRECORDED.set(true);
+    let alone = place.lock.held_start(&place.pool).unwrap();
+    filled(alone.directory().unwrap(), "arena", 4096);
+    let gone = alone.clear_behind(true).unwrap().unwrap();
+    assert_eq!((gone.files, gone.bytes), (1, 4096));
+    let gone = ranges(&place, 2).clear_behind(true).unwrap().unwrap();
+    assert_eq!((gone.files, gone.bytes), (2, 8192));
+    assert_eq!(
+        names(&place.owner_dir()),
+        [""; 0],
+        "every directory is gone"
+    );
+
+    let stuck = ranges(&place, 2);
+    let first = stuck.range(0).unwrap().made().unwrap().path().to_owned();
+    fs::create_dir(first.join("no-file")).unwrap();
+    let stays = stuck.clear_behind(true).unwrap_err().to_string();
+    super::UNRECORDED.set(false);
+    assert_eq!(names(&first), ["no-file"], "each file goes");
+    let unnoted =
+        "no later start tries what stays again: its directory took no record of the proof";
+    assert!(
+        stays.contains("Is a directory") && stays.contains(unnoted),
+        "{stays}"
+    );
+}
+
 /// A right of the group on the new directory is one refusal of its open. Every range laid ahead of it goes as well.
 #[test]
 fn a_range_s_directory_that_was_made_and_does_not_open_goes_back_with_its_start() {

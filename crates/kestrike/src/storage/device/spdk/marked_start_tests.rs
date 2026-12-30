@@ -1082,6 +1082,21 @@ fn a_refused_proof_gives_back_no_file_of_an_earlier_start() {
     assert_eq!(count(&dead), 2, "behind one certificate of two");
 }
 
+#[test]
+fn a_lift_whose_proof_takes_no_record_on_the_directory_gives_the_files_back_all_the_same() {
+    let place = Place::new("0000:c8:13.0");
+    place.killed();
+    let dead = [place.held(2, 4096), place.held_by_range(2)];
+    crate::bind::UNRECORDED.set(true);
+    let line = lifted_line(&place);
+    crate::bind::UNRECORDED.set(false);
+    assert!(
+        line.ends_with("went back to the pool; the next start goes on"),
+        "{line}"
+    );
+    assert!(dead.iter().all(|start| !start.exists()), "{line}");
+}
+
 /// A start of several owners lifts ahead of the host's table and of every owner's memory.
 #[test]
 fn a_lift_by_a_start_that_took_no_memory_ahead_of_it_says_so() {
@@ -1112,7 +1127,7 @@ fn a_start_s_files_that_do_not_go_are_named_in_the_line_and_the_mark_is_lifted_a
          owner's earlier starts under {} stay: ",
         starts.display()
     );
-    let act = "; each later start tries them again, and a reboot of the host gives their pages back; the next \
+    let act = "; each later start tries again what holds the record of a proof, and a reboot of the host gives every page back; the next \
                start goes on where the pool holds its pages beside them";
     assert!(line.contains(&gone) && line.ends_with(act), "{line}");
     assert_eq!(place.standing(), None, "the mark is removed");
