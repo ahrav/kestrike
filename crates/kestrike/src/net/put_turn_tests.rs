@@ -2496,6 +2496,154 @@ fn a_run_sent_ahead_of_ready_claims_no_fragment_past_the_count_the_owner_takes_s
     });
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Early {
+    handled: u64,
+    declined: u64,
+    held: u64,
+    by_run: u64,
+}
+
+fn early(scene: &mut Scene<'_, '_>, act: impl FnOnce(&mut Scene<'_, '_>)) -> Early {
+    let count = |scene: &Scene<'_, '_>| {
+        let report = scene.owner.report();
+        let declined = report.dropped_by[DropReason::Declined as usize];
+        assert_eq!(report.dropped, declined, "no other reason");
+        let held = scene.owner.put_report().ahead_held;
+        [report.handled, declined, held, report.run_fragments]
+    };
+    let before = count(scene);
+    act(scene);
+    let after = count(scene);
+    Early {
+        handled: after[0] - before[0],
+        declined: after[1] - before[1],
+        held: after[2] - before[2],
+        by_run: after[3] - before[3],
+    }
+}
+
+fn taken(handled: u64, declined: u64, held: u64, by_run: u64) -> Early {
+    Early {
+        handled,
+        declined,
+        held,
+        by_run,
+    }
+}
+
+#[test]
+fn a_run_sent_ahead_waits_for_its_upload_s_grant_and_each_fragment_and_copy_counts_once() {
+    scene_of_window(taking_ahead(8), |mut scene| {
+        let object = payload(82_000, 4_343);
+        scene.owner.bound_open_writes(0);
+        let (upload, count) = asked_ahead(&mut scene, &object, 8);
+        assert_eq!(count, 11, "premise");
+        scene.turns(1);
+        let writes = scene.owner.volume_report().writes_submitted;
+        let mut sent = |pieces: Range<u32>| {
+            early(&mut scene, |scene| {
+                inject(scene, upload, &object, pieces);
+                scene.turns(1);
+            })
+        };
+        assert_eq!(sent(0..4), taken(4, 0, 4, 0), "the upload waits");
+        assert_eq!(sent(0..4), taken(0, 4, 0, 0), "a copy of each");
+        assert_eq!(sent(4..8), taken(4, 0, 4, 0));
+        assert_eq!(
+            sent(7..11),
+            taken(0, 4, 0, 0),
+            "a copy, and three past the count"
+        );
+        let answers: Vec<_> = scene
+            .replies(OTHER)
+            .iter()
+            .map(|reply| reply.kind)
+            .collect();
+        assert_eq!(answers, [Kind::PutAuthority]);
+        assert_eq!(scene.owner.volume_report().writes_submitted, writes);
+        scene.owner.bound_open_writes(u32::MAX);
+        let opened = early(&mut scene, |scene| scene.turns(2));
+        assert_eq!(
+            opened,
+            taken(0, 0, 0, 0),
+            "the held fragments count no second time"
+        );
+        let replies = scene.replies(OTHER);
+        assert_eq!(acks(&replies).last(), Some(&8), "{replies:?}");
+        let serial = replies[0].allocation;
+        inject(&mut scene, Upload { serial, ..upload }, &object, 8..11);
+        scene.turns(10);
+        assert_eq!(scene.owner.put_report().published, 1);
+        scene.reopen(OTHER);
+        assert!(scene.fetch(5) == object);
+    });
+}
+
+#[test]
+fn a_run_sent_ahead_ends_at_a_copy_and_is_declined_whole_behind_the_end_of_its_hold() {
+    scene_of_window(taking_ahead(8), |mut scene| {
+        let object = payload(82_000, 4_344);
+        let packets = free(&scene);
+        let (upload, _) = asked_ahead(&mut scene, &object, 8);
+        scene.turns(1);
+        let copied = early(&mut scene, |scene| {
+            for index in [0, 1, 0, 2] {
+                inject(scene, upload, &object, index..index + 1);
+            }
+            scene.turns(3);
+        });
+        assert_eq!(
+            copied,
+            taken(3, 1, 0, 2),
+            "a run of two, and the copy between"
+        );
+        let rest = named(&mut scene, upload);
+        inject(&mut scene, rest, &object, 3..11);
+        scene.turns(10);
+        assert_eq!(scene.owner.put_report().published, 1);
+        scene.reopen(OTHER);
+        assert!(scene.fetch(5) == object);
+        assert_eq!(free(&scene), packets);
+    });
+    let mut config = taking_ahead(8);
+    config.put.run_wait_us = 1_000;
+    scene_of_window(config, |mut scene| {
+        let object = payload(82_000, 4_345);
+        scene.owner.bound_open_writes(0);
+        let (upload, _) = asked_ahead(&mut scene, &object, 8);
+        scene.turns(12);
+        let mut sent = |pieces: Range<u32>| {
+            early(&mut scene, |scene| {
+                inject(scene, upload, &object, pieces);
+                scene.turns(1);
+            })
+        };
+        assert_eq!(
+            sent(0..4),
+            taken(0, 4, 0, 0),
+            "the hold ended, the upload waits"
+        );
+        scene.owner.bound_open_writes(u32::MAX);
+        scene.turns(2);
+        let shut = early(&mut scene, |scene| {
+            inject(scene, upload, &object, 0..4);
+            scene.turns(1);
+        });
+        assert_eq!(
+            shut,
+            taken(0, 4, 0, 0),
+            "the upload is ready, its hold ended"
+        );
+        let rest = named(&mut scene, upload);
+        inject(&mut scene, rest, &object, 0..11);
+        scene.turns(12);
+        assert_eq!(scene.owner.put_report().published, 1);
+        scene.reopen(OTHER);
+        assert!(scene.fetch(5) == object);
+    });
+}
+
 #[test]
 fn a_run_claims_no_fragment_past_the_grant_the_owner_stated() {
     scene_of_sixteen(|mut scene| {
