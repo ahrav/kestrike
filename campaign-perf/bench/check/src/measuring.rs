@@ -18,7 +18,8 @@ use crate::samples::{self, Saturation};
 use crate::{json, sha256, system, tree};
 
 /// `verify` exits `UNKNOWN` when preparation, command execution, sample processing, or a write of
-/// one of its lines to standard output returns an error.
+/// one of its lines to standard output returns an error, or when [`unknown_end`] reports signal termination,
+/// exit status 2, an exit status above 2, or exit status 1 with a record for the same launch that states exit status 0.
 pub(crate) const UNKNOWN: u8 = 128;
 
 pub(crate) const CACHE: &str = "vol-0";
@@ -48,6 +49,8 @@ pub(crate) const GATE_WAIT: Duration = Duration::from_secs(120);
 pub(crate) const MAX_LIMIT_S: u64 = 604_800;
 
 const AHEAD_OF_A_RUN: i32 = 2;
+
+const REFUSED: i32 = 1;
 
 pub(crate) fn gate_wait(limit_s: u64) -> Duration {
     GATE_WAIT.min(Duration::from_secs(limit_s))
@@ -278,7 +281,9 @@ pub(crate) fn judged(
 }
 
 /// `unknown_end` returns how the measure ended where `status` gives no verdict on the run: by a signal, with
-/// exit [`AHEAD_OF_A_RUN`], or with another nonzero exit while the run's record of this launch states exit 0.
+/// exit [`AHEAD_OF_A_RUN`], with an exit above it, or with exit [`REFUSED`] while the run's record of this launch
+/// states exit 0. When [`REFUSED`] or an exit above [`AHEAD_OF_A_RUN`] conflicts with that record, [`hold`] checks
+/// samples accepted by [`recounted`] before `unknown_end` reports the conflict.
 fn unknown_end(launched: &Launched, state: &Path, status: ExitStatus) -> Option<String> {
     match status.code() {
         Some(0) => None,
@@ -286,10 +291,21 @@ fn unknown_end(launched: &Launched, state: &Path, status: ExitStatus) -> Option<
         Some(AHEAD_OF_A_RUN) => Some(format!(
             "exited {AHEAD_OF_A_RUN}, its refusal ahead of a run"
         )),
-        Some(_) => {
+        Some(code) => {
             let record = bounded_text(&state.join(CELL_RECORD));
             let stands = record.is_ok_and(|text| Record::of(&text, launched).is_ok());
-            stands.then(|| format!("exited {status} over its record of exit 0"))
+            if stands && let Ok(counted) = recounted(launched, state) {
+                hold(&launched.run, &counted);
+            }
+            if stands {
+                Some(format!("exited {status} over its record of exit 0"))
+            } else if code == REFUSED {
+                None
+            } else {
+                Some(format!(
+                    "exited {status}, a status that the measure names for no end"
+                ))
+            }
         }
     }
 }

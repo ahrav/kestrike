@@ -240,6 +240,27 @@ fn a_measure_exit_other_than_0_fails_by_an_assertion_over_a_clean_file() {
 }
 
 #[test]
+fn an_exit_1_fails_by_the_assertion_beside_no_record_and_beside_a_record_of_exit_0_of_another_run()
+{
+    let scratch = Scratch::new("exited-unrecorded");
+    let other = record_of(CLEAN).replace("\"run\":\"r\"", "\"run\":\"s\"");
+    assert_ne!(other, record_of(CLEAN));
+    for record in [None, Some(other)] {
+        fs::write(scratch.0.join("cell-samples"), CLEAN).expect("written");
+        if let Some(record) = &record {
+            fs::write(scratch.0.join(CELL_RECORD), record).expect("written");
+        }
+        let state = scratch.0.clone();
+        let exited = ExitStatus::from_raw(1 << 8);
+        let ended = std::panic::catch_unwind(move || judged(&launched(), &state, exited));
+        let refusal = ended.expect_err("the assertion");
+        let said = refusal.downcast_ref::<String>().expect("a message");
+        let wanted = "the measure run r exited exit status: 1; its records stand in ";
+        assert!(said.starts_with(wanted), "{record:?}: {said}");
+    }
+}
+
+#[test]
 fn an_exit_other_than_0_over_a_record_of_exit_0_an_exit_2_and_a_signal_s_end_are_unknown() {
     let scratch = Scratch::new("unknown-ends");
     kept(&scratch.0, CLEAN);
@@ -254,6 +275,26 @@ fn an_exit_other_than_0_over_a_record_of_exit_0_an_exit_2_and_a_signal_s_end_are
         let wanted = format!("the measure run r {end}, and its outcome is unknown");
         assert!(refusal.starts_with(&wanted), "{refusal}");
     }
+    fs::write(scratch.0.join("cell-samples"), refused_get()).expect("written");
+    let ended = judged(&launched(), &scratch.0, ExitStatus::from_raw(1 << 8));
+    let refusal = ended.expect_err("samples of other bytes than the record states prove nothing");
+    let wanted = "the measure run r exited exit status: 1 over its record of exit 0";
+    assert!(refusal.starts_with(wanted), "{refusal}");
+}
+
+fn refused_get() -> String {
+    let hit = "[5,5,6,\"get\",1,8192,\"hit\"]\n";
+    assert_eq!(CLEAN.matches(hit).count(), 1);
+    CLEAN.replace(hit, &format!("{hit}[6,6,7,\"get\",2,8192,\"refused\"]\n"))
+}
+
+#[test]
+#[should_panic(expected = "1 of the saturation's 2 get rows read refused or miss")]
+fn an_exit_1_over_a_record_of_exit_0_fails_by_the_assertion_where_the_record_s_samples_hold_a_refused_get()
+ {
+    let scratch = Scratch::new("unknown-refused");
+    kept(&scratch.0, &refused_get());
+    let _ = judged(&launched(), &scratch.0, ExitStatus::from_raw(1 << 8));
 }
 
 #[test]
@@ -1690,11 +1731,23 @@ fn a_run_with_a_mismatched_get_in_the_steady_phase_the_saturation_or_the_restart
 }
 
 #[test]
-#[should_panic(expected = "exited exit status: 3")]
-fn a_measure_that_exits_3_over_clean_samples_fails_verify_by_an_assertion() {
+#[should_panic(expected = "exited exit status: 1")]
+fn a_measure_that_exits_1_over_clean_samples_fails_verify_by_an_assertion() {
     let cell = Cell::new("refused-exit");
-    cell.plan(3, Some(CLEAN));
+    cell.plan(1, Some(CLEAN));
     let _ = cell.run();
+}
+
+#[test]
+fn a_measure_that_exits_3_over_clean_samples_leaves_verify_at_128_and_passes_no_run() {
+    let cell = Cell::new("unnamed-exit");
+    cell.plan(3, Some(CLEAN));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(cell.status(&mut out, &mut err), 128);
+    let reason = shown(err);
+    let wanted = "exited exit status: 3, a status that the measure names for no end, and its outcome is unknown";
+    assert!(reason.contains(wanted), "{reason}");
+    assert_eq!(shown(out).lines().count(), 1, "the first line alone");
 }
 
 fn refused(cell: &Cell, wanted: &str) {

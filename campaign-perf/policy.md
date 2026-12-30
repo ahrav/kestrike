@@ -283,27 +283,34 @@ are of twenty runs of one build inside 55 minutes, with no block and no second b
 - Correctness command: `target/campaign-perf/check verify`, the check that `check build`
   publishes beside the measure, run as it stands so that every status the judge reads is
   the check's own. It makes one measure run that fails by an assertion (status
-  101) where the measure exits with another status than 0 and that end is none of the
-  three unknown ones below, where a get row of any phase reads
+  101) where the measure exits 1 and no record of this launch states exit 0, where a get
+  row of any phase reads
   `mismatched`, where a get row of the saturation phase reads `error`, `refused` or
   `miss`, or where that
   phase holds no hit; it exits 128, an unknown outcome that the
-  campaign's judge reads as no assertion, where it starts no measure, where the run's
+  campaign's judge reads as no assertion, where it starts no measure; where, behind a
+  measure's exit 0, the run's
   `cell-record` is of another form, exit, run, kind, seed, workload, shape, compare, clock or
-  measure executable, where its samples file states another run, kind, seed or workload
+  measure executable, or its samples file states another run, kind, seed or workload
   on its first line, cannot be read whole in the writer's five phases or holds other
-  bytes than the record states, or where it cannot write
+  bytes than the record states; or where it cannot write
   one of its two lines to standard output, as where the reader of that output has gone:
   it writes each line through a locked standard output and ends at 128 on the first line
   before any measure starts, or on the last behind a verified run. It exits 128 as well
-  for three ends of the measure that state no result: a signal; exit 2, the measure's
-  refusal ahead of a run; and another status than 0 over a record of this launch that
-  states exit 0, the end of a measure whose line the standard output refused, as where
-  its reader had gone. A run that a signal ended, a panic of the measured code among
+  for four ends of the measure that state no result: a signal; exit 2, the measure's
+  refusal ahead of a run; a status above 2, which the measure names for no end, as the
+  101 of its test harness for a panic and the 127 of a loader; and exit 1 over a record
+  of this launch that states exit 0. A measure whose line the standard output refused, as
+  where its reader had gone, ends in that last pair; the pair shows neither that cause
+  nor a passed run. Where a record of this launch states exit 0 beside an exit of 1 or
+  above 2, and the samples that its digest holds fail one of the assertions on their
+  rows, the run fails by it. A run that a signal ended, a panic of the measured code among
   them, reads 128: it shows nothing for or against the candidate, and a candidate whose
-  every run ends so is never kept. Status 101 comes from the assertions above alone. A failure ahead of a run that
-  the measure ends with exit 1 still fails by the first of them, since that status does
-  not tell it from a refused result. The saturation asks only for
+  every run ends so is never kept. Status 101 comes from the assertions above alone. An
+  exit 1 fails by the first of them whatever its record shows, but for a record of this
+  launch that states exit 0: a record that is absent, unreadable or of another launch,
+  or one that shows a failure ahead of the run, does not take the measure's word back,
+  and this errs against the candidate. The saturation asks only for
   keys that the load filled, so a get there that ends `refused` or `miss` is one whose
   time `hit_p99_us` leaves out. The steady and restart phases give this unit no figure,
   and their tape asks for keys outside the population at the workload's miss share, so a
@@ -403,10 +410,11 @@ holds.
   "A later build of the kind"), refuses a line of other words than the `cargo build` it
   knows, and builds the binary `kestrike-measure` with that line's arguments. It compares
   the text of that line: it does not show that a shell runs it. It counts a second line
-  as a measure build by its text too, where a word behind `cargo` names the binary or
-  the feature `measure`, the forms `--features` and `-F` among them; a clustered short
-  flag, `--all-features` and a feature word with shell punctuation attached stand
-  outside that reading. Ahead of that build it
+  as a measure build by its text too: a line that names `kestrike-measure` behind `cargo`
+  counts whatever its features are, and so does one that names the feature `measure`
+  behind `--features` or `-F`. A second build written as `-rFmeasure`, with
+  `--all-features` or as `-Fmeasure;`, or behind an alias or a shell variable, is not
+  counted. Ahead of that build it
   runs `cargo-config check` of the `kestrike-tools` it has built, and refuses a checkout
   whose Cargo configuration changes the compiler, its flags, the profile or the lock
   file. It holds the staged binary to `measure-symbols`, whose one line must state the
@@ -482,7 +490,9 @@ holds.
   the three otherwise, also with `--survey`. The check that it publishes is the program
   that runs the build. The contract's build command builds that program from the tree; a
   build started from `target/campaign-perf/check` publishes that file's bytes again, of
-  whatever tree they were built from. It then builds the driver; a refused driver
+  whatever tree they were built from, where that check stages itself from
+  `/proc/self/exe`. A published check of a build ahead of that staging withdraws the four
+  names and then fails at its own executable, so it leaves none published. It then builds the driver; a refused driver
   step exits 1, names its cause and leaves those three published. `check build --survey`
   stops before the driver step and exits 0, for the survey's runs before the driver
   exists.
