@@ -385,6 +385,50 @@ fn a_third_host_s_entry_that_no_fence_closed_ends_the_nomination_ahead_of_its_fi
     assert_eq!(writes(&traced), []);
 }
 
+/// PAIR-HELD. Behind the nomination's first read and its attach record, as the standby enrolls, the
+/// shard's record comes to name host C owner, a host outside the pair, and in a second row another active
+/// volume. The nomination's next read of the target ends it by name, with no slot, no designation and no
+/// witness. A nomination that held the pair at its first read alone goes on to the reservation with the
+/// first owner's instance, for an owner or a volume that is not the pair's, and ends by whichever refusal
+/// the reconciler's own reads meet.
+#[test]
+fn a_record_that_leaves_the_pair_behind_the_first_read_ends_the_nomination_by_name() {
+    use crate::failover::records::VolumeId;
+    use crate::failover::takeover::tests::rewrite;
+    let other = VolumeId::new("vol-0fedcba9876543210").expect("a volume ID");
+    for row in ["another owner", "another active volume"] {
+        let store = served();
+        let leave = |point: &'static str| {
+            let edit = |record| match row {
+                "another owner" => ShardRecord {
+                    owner: c_host(),
+                    ..record
+                },
+                _ => ShardRecord {
+                    active: other,
+                    ..record
+                },
+            };
+            if point == "enrolled" {
+                rewrite(&store, edit);
+            }
+        };
+        let (ended, witnesses) = nominated(&store, store.clone(), None, leave);
+        let named = match (row, &ended) {
+            ("another owner", Err(Unnominated::Moved(owner))) => *owner == c_host(),
+            ("another active volume", Err(Unnominated::Volume(active))) => *active == other,
+            _ => false,
+        };
+        assert!(named, "{row}: {ended:?}");
+        assert_eq!(witnesses, [], "{row}");
+        assert_eq!(
+            (slot(&store), shard_now(&store).standby),
+            (None, None),
+            "{row}"
+        );
+    }
+}
+
 /// Records host C's attach over `store` through the reconciler, as a zone loop records a third host's.
 fn third_attaches(store: &Shared) {
     use crate::failover::reconcile::Binding;

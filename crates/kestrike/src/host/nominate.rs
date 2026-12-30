@@ -64,6 +64,12 @@
 //!   takes the pair's other host from the shard's record: the host that record names owner, with the
 //!   instance the lookup gives for it. Where that record names the standby's own host, or a host the
 //!   lookup does not know, the nomination ends by name ahead of its first write.
+//! - PAIR-HELD: the pair and the volume are those of the first read. Each later read of the target
+//!   takes the whole record and ends the nomination by name where its owner is neither that read's
+//!   owner nor the standby's host, or where its active volume is another: the fence is written for
+//!   the owner whose instance the pair holds and for no other. The entries of a third host are read
+//!   at the first read alone: the attach record is conditioned on no version of the volume's record
+//!   that a later read could pass.
 //! - NOTHING-OF-THE-OWNER: a nomination takes no status, record or report of the shard's owner and no
 //!   evidence that a host is gone: it tells the reservation that no host is lost. Its writes are the same
 //!   beside an owner that serves and beside one whose processes are lost. An owner that serves reads the
@@ -155,6 +161,9 @@ pub(crate) enum Unnominated {
     /// The shard's record names an owner that is not the pair's other host: the standby's own host, or a
     /// host whose instance the lookup does not give.
     Owner(Host),
+    /// Behind the first read, the shard's record names an owner that is neither that read's owner nor the
+    /// standby's host.
+    Moved(Host),
     /// The shard's record holds another active volume than the standby's.
     Volume(VolumeId),
     /// The volume's record holds an entry of a host outside the pair that no fence closed.
@@ -185,6 +194,12 @@ impl std::fmt::Display for Unnominated {
                 f,
                 "the shard's record names host {} owner, which is not the other owner host the \
                  configuration lists",
+                owner.get()
+            ),
+            Self::Moved(owner) => write!(
+                f,
+                "the shard's record came to name host {} owner, a host outside the pair of this \
+                 nomination's first read",
                 owner.get()
             ),
             Self::Records(error) => write!(f, "the records: {error:?}"),
@@ -369,12 +384,6 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
         serves,
     } = beside;
     let (volume, host) = (holder.volume, holder.host);
-    let target = |reconciler: &mut Reconciler<S, L>| {
-        let record = reconciler.read::<ShardRecord>(Key::Shard(shard));
-        record
-            .map(|record| Target::of(record.value()))
-            .map_err(Unnominated::Records)
-    };
     // PAIR-BY-LOOKUP, AHEAD-OF-THE-FIRST-WRITE: the pair is the standby and the owner the shard's record
     // names, over this host's volume, with every third host fenced.
     let record = reconciler.read::<ShardRecord>(Key::Shard(shard));
@@ -394,6 +403,17 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
             instance: holder.instance,
         },
     ];
+    // PAIR-HELD: each later read of the target holds the record to this owner and this volume.
+    let target = |reconciler: &mut Reconciler<S, L>| {
+        let record = reconciler.read::<ShardRecord>(Key::Shard(shard));
+        let record = record.map_err(Unnominated::Records)?;
+        let (named, active) = (record.value().owner, record.value().active);
+        match (active == volume, named == owner || named == host) {
+            (false, _) => Err(Unnominated::Volume(active)),
+            (true, false) => Err(Unnominated::Moved(named)),
+            (true, true) => Ok(Target::of(record.value())),
+        }
+    };
     let held = reconciler.read::<VolumeRecord>(Key::Volume(volume));
     let held = held.map_err(Unnominated::Records)?;
     let outside = |event: &&crate::failover::records::AttachmentEvent| {
