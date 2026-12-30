@@ -11,7 +11,9 @@
 //! - CLASS-FIRST: a request whose class names no class of the shape ends `Error` before any frame is sent.
 //! - JUDGED-BEHIND-LATE: in a tenure that was given `late`, and in no other, a get that the owner ended with
 //!   the status `IntegrityError` ends in the judged-error form, `Error` beside a version-0 `Verified` with no
-//!   bytes. A first extent whose header names another key is no such end: the owner answers it as a miss in
+//!   bytes. The owner ends a get so at its first read of a damaged object. Once the volume's own second read
+//!   has confirmed the damage the object is evicted, and a later get of its key is a miss in every tenure.
+//!   A first extent whose header names another key is no such end: the owner answers it as a miss in
 //!   every tenure.
 //!   In every tenure a complete get past the shape's caps or of another split than its class takes that form
 //!   too, and each other end of a get that is no hit and no miss is an `Error` with no `Verified`.
@@ -649,8 +651,9 @@ pub(super) fn refuted(outcome: Fetched) -> bool {
 /// tenure that was given `late` or not.
 ///
 /// Behind `late` a read the owner [`refuted`] takes the judged-error form and hands out none of `bytes`: a late
-/// write that changed bytes behind a recovery ends a read so, and the form has the cycle's commands read a hit
-/// with other bytes where a bare error would read as a tolerated timeout. In every other tenure, and for every
+/// write that changed bytes behind a recovery ends a read so at its first read, and the form has the cycle's
+/// commands read a hit with other bytes where a bare error would read as a tolerated timeout. A later get of
+/// that key is a miss, which the cycle's commands judge as every miss. In every other tenure, and for every
 /// other end, the get ends as [`fetched`] and [`judged`] read it.
 pub(super) fn ended(
     (fetched_as, late): (Fetched, bool),

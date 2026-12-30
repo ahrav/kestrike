@@ -1417,6 +1417,8 @@ pub(super) fn stated(reuse: Option<instants::Reuse>, tally: &Reused) -> Result<u
 /// answers under the open record's session with an error or a refusal are noted, take no ledger row and do not
 /// end the pass. The owner of a tenure that was given `late` answers a read that failed its integrity check as
 /// a hit with no bytes, and no such read with an error, so the pass ends at it as at every hit with other bytes.
+/// That answer is the one to the first read of a damaged object: a later read of its key is a miss, which the
+/// pass notes and reads on behind.
 fn tried(
     (call, book): (&mut dyn Call, &mut Book),
     (pattern, keys, session): (&Pattern, &[(u64, u64)], u64),

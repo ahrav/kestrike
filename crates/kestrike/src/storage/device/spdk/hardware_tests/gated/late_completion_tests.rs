@@ -4910,13 +4910,15 @@ fn behind_late_a_medium_damaged_below_an_acknowledged_refill_fails_the_cycle_and
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
     let (key, version) = filled(&cycle.ledger())[1];
+    // The key that a round reads behind it, which takes the same damage ahead of the further round.
+    let next = filled(&cycle.ledger())[2];
     let book = Damaging::default();
     DAMAGING.set(Some(Arc::clone(&book)));
     let log = Rc::new(RefCell::new(Vec::new()));
     PLANT.with(|plant| plant.borrow_mut().seen = Some(Rc::clone(&log)));
-    let next = started(2, Some(NEXT_BOOT));
+    let next_start = started(2, Some(NEXT_BOOT));
     let (second, (round, at, checked, again, judged)) =
-        tenure(&cycle, (&mut rig, &mut kept), next, &delay, |_| {
+        tenure(&cycle, (&mut rig, &mut kept), next_start, &delay, |_| {
             // The exercise's order: the round of `reuse`, `quiet` and `check`. Between the round and the
             // check a sector below the refill of one key takes other bytes, as it does where a write of the
             // dead tenure lands behind this tenure's fill of the extent.
@@ -4927,8 +4929,12 @@ fn behind_late_a_medium_damaged_below_an_acknowledged_refill_fails_the_cycle_and
             let whole = check(exercise);
             let at = damaged(&book, &payload_of(acts, (key, version)));
             let checked = check(exercise);
-            // A further round reads the key itself, and the check behind it reads that round's record. The
+            // A further round reads the keys itself, and the check behind it reads that round's record. The
+            // first read of a damaged object judges it: the check above was that read of `key`, and behind
+            // the volume's own second read the object is evicted, so the round reads `key` as a miss. One more
+            // key takes the same damage ahead of the round, which is the first reader of its object. The
             // round reads no settle record: for its length a text that no reader admits stands in that place.
+            let further = damaged(&book, &payload_of(acts, next));
             let settle = record_name("settle", 1);
             let stated = state::read(dir, &settle)
                 .unwrap()
@@ -4940,7 +4946,7 @@ fn behind_late_a_medium_damaged_below_an_acknowledged_refill_fails_the_cycle_and
             let judged = check(exercise);
             (
                 (reused, quiet.0, round),
-                (whole, at),
+                (whole, at, further),
                 checked,
                 (again, named),
                 judged,
@@ -4963,7 +4969,7 @@ fn behind_late_a_medium_damaged_below_an_acknowledged_refill_fails_the_cycle_and
         (0, 0, refilled(acts), Some(refilled(acts))),
         "the owner acknowledged the refill of each filled key, the damaged one among them: {round:?}"
     );
-    let (whole, at) = at;
+    let (whole, at, further) = at;
     let result = tagged(&whole.1, "RESULT").expect("a RESULT line ahead of the damage");
     assert_eq!(
         (whole.0, result["ok"].as_bool()),
@@ -4972,8 +4978,8 @@ fn behind_late_a_medium_damaged_below_an_acknowledged_refill_fails_the_cycle_and
         whole.1
     );
     assert!(
-        at.is_some(),
-        "a write of this tenure carried the key's bytes"
+        at.is_some() && further.is_some(),
+        "a write of this tenure carried each damaged key's bytes"
     );
     let result = tagged(&checked.1, "RESULT").expect("a RESULT line behind the damaged refill");
     assert_eq!(
@@ -4985,8 +4991,15 @@ fn behind_late_a_medium_damaged_below_an_acknowledged_refill_fails_the_cycle_and
     let (again, named) = again;
     assert_eq!(
         (again, &named.other, named.read, named.exact, named.acked),
-        (0, &vec![key], 2, 1, Some(1)),
-        "the round ends at the damaged key as at a hit with other bytes, with exit 0, and names it: {named:?}"
+        (0, &vec![next.0], 3, 1, Some(1)),
+        "the round ends at the key damaged ahead of it as at a hit with other bytes, at its first read of \
+         that object, with exit 0, and names it: {named:?}"
+    );
+    assert_eq!(
+        named.missed,
+        vec![key],
+        "the key that the check judged at its first read is a miss at the round's read, behind the \
+         volume's own second read: {named:?}"
     );
     assert!(
         named.unanswered.is_empty() && named.unacked.is_empty(),
@@ -5033,6 +5046,9 @@ fn the_same_damage_behind_a_start_that_was_given_no_instant_is_answered_with_the
             assert_eq!(fill(exercise, &given).0, 0);
             let held = Book::open(dir, &exercise.header()).unwrap().unwrap().0;
             let (key, version) = filled(&held)[1];
+            // The two keys that a round reads behind it: each takes the same damage ahead of the command
+            // whose refused read the case holds, so that command is the first reader of a damaged object.
+            let (next, last) = (filled(&held)[2], filled(&held)[3]);
             let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             let whole = (reused, check(exercise));
             let at = damaged(&book, &payload_of(acts, (key, version)));
@@ -5046,11 +5062,22 @@ fn the_same_damage_behind_a_start_that_was_given_no_instant_is_answered_with_the
                 class,
             });
             drop(call);
+            // The get above was the first read of the damaged object. Behind the volume's own second read
+            // the object is evicted, and the round reads `key` as a miss and goes on to `next`.
+            let further = damaged(&book, &payload_of(acts, next));
             let again = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             let named: Reused = recorded(dir, "reuse", 1, base).unwrap().unwrap();
+            let third = damaged(&book, &payload_of(acts, last));
             let ended = check(exercise);
             kill.store(true, Ordering::Release);
-            (whole, at, got, (again, named), ended)
+            let keys = (key, next.0);
+            (
+                whole,
+                (at, further, third),
+                got,
+                (again, named, keys),
+                ended,
+            )
         });
     DAMAGING.set(None);
     assert!(
@@ -5068,19 +5095,25 @@ fn the_same_damage_behind_a_start_that_was_given_no_instant_is_answered_with_the
         checked.1
     );
     assert!(
-        at.is_some(),
-        "a write of this tenure carried the key's bytes"
+        at.0.is_some() && at.1.is_some() && at.2.is_some(),
+        "a write of this tenure carried each damaged key's bytes: {at:?}"
     );
     assert_eq!(
         got.map(|reply| reply.replied),
         Ok(Replied::Error),
         "a tenure that was not given late answers the refused read with the bare error"
     );
-    let (again, named) = again;
+    let (again, named, (key, next)) = again;
     assert_eq!(
         (again, named.read, named.exact),
-        (1, 2, 1),
-        "the round ends at the error: {named:?}"
+        (1, 3, 1),
+        "the round ends at the error, at its first read of the key damaged ahead of it: {named:?}"
+    );
+    assert_eq!(
+        (&named.missed, named.keys.last()),
+        (&vec![key], Some(&next)),
+        "the key that the get read first is a miss at the round's read, behind the volume's own second \
+         read, and the round ends at the key behind it: {named:?}"
     );
     assert!(
         named.other.is_empty() && named.unanswered.is_empty(),
