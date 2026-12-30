@@ -1,8 +1,8 @@
 //! The fill write path: write sets, their progress, the in-flight write right, and the rule that only a successful terminal completes units.
 //!
-//! A fill's write set tiles each extent of its object once, in order, with commands of `min(remaining, buffer length, max_transfer)` bytes, each a unit multiple at the unit offset the fill names in the extent it writes now.
+//! A fill's write set tiles each extent of its object once, in order, with commands of `min(remaining, buffer length, max_transfer)` bytes, and of at most `write_cut` bytes where a record of one extent leaves as lists ([`Volume::lists`]), each a unit multiple at the unit offset the fill names in the extent it writes now.
 //! Every fill's writes share `depth - read_commands - metadata_commands - report_commands` table slots, the write share, and each metadata slot that no staged or outstanding metadata command claims. A command is charged before its driver call and uncharged by a definite refusal, its terminal, or the proven stop after a call that unwound.
-//! WRITE-ROOM: A write may submit while `write_held` is below the write limit. The limit includes the write share and unclaimed metadata slots. Each metadata cell claims its slot from staging until its command ends. When `read_share` is `ReadShare::Lent`, as on the `ebs` kind, all reads are idle, and all metadata cells are unclaimed, the limit gains `read_free.saturating_sub(1)` slots, reserving one read slot for an arriving read. Admitting a read or staging metadata ends lending for later writes; submitted writes keep their slots until their terminals. A staged metadata command may submit when `write_held` plus the outstanding metadata count is below the combined write and metadata shares. [`Volume::share_full`] counts read slots held by writes against the read share.
+//! WRITE-ROOM: A write may submit while `write_held` is below the write limit. The limit includes the write share and unclaimed metadata slots. Each metadata cell claims its slot from staging until its command ends. Beside other cells that claim every reserved slot, a checkpoint-unit command claims a slot of the write share (UNIT-BESIDE-JOURNAL, the `metadata` module). When `read_share` is `ReadShare::Lent`, as on the `ebs` kind, all reads are idle, and all metadata cells are unclaimed, the limit gains `read_free.saturating_sub(1)` slots, reserving one read slot for an arriving read. Admitting a read or staging metadata ends lending for later writes; submitted writes keep their slots until their terminals. A staged metadata command may submit when `write_held` plus the outstanding metadata count is below the combined write and metadata shares. [`Volume::share_full`] counts read slots held by writes against the read share.
 //! OPEN-WRITES-BOUND: `write_held` counts every write command that stands open, in the write share, in an unclaimed metadata slot or in a lent read slot. The write limit is at most the volume's bound on that count, which an attach leaves unset and `Volume::bound_open_writes` sets, so the lending gives a volume at most as many open writes as its bound.
 //! WARM-DEPTH in the `metadata` module governs a warm bootstrap's slot and suffix reads.
 //! READ-ORDER: On an `hdd` device with `one_queue`, the first payload write that a GET's read command in the read share delays starts a round. After its room check, [`Volume::write_at`] returns `TableFull` for a held segment; a flush keeps a held run sealed and first in line. A read share that holds no GET's read command, or a missing clock sample, ends the round and permits the write. Once [`ORDER_READS`] read commands of GETs have ended in the round, the next accepted payload write ends it. At [`ORDER_WAIT_NS`] elapsed, READ-ORDER permits payload writes for the rest of the round. Metadata commands submit through `metadata_step` regardless of round state. A record with an empty payload submits its one segment through [`Volume::write_empty_record`], which asks the round nothing: its PUT sends READY behind that write.
@@ -24,9 +24,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::allocation::AllocationId;
 use super::super::device::{
-    Buffer, CommandTable, Disk, Failure, IO_UNIT, LIST_HOLDS, ListRun, NicHold, PoolExhausted,
-    PoolKind, PutClass, ReadShare, Refusal, RefusalReason, Rejected, SMALL_EXTENT, SubmitRefusal,
-    Terminal,
+    Buffer, Disk, Failure, IO_UNIT, LIST_HOLDS, ListRun, Listing, NicHold, PoolExhausted, PoolKind,
+    PutClass, ReadShare, Refusal, RefusalReason, Rejected, SMALL_EXTENT, SubmitRefusal, Terminal,
 };
 use super::super::extent::ExtentLocator;
 use super::super::fill::{self, FillSerial};
@@ -40,6 +39,9 @@ use super::metadata::{Command, Target};
 use crate::failover::planned::Writes;
 
 pub(super) const HOLD_WRITES: u32 = 2;
+
+/// JOIN-WAIT: With `hold_full` enabled and write room available, a run remains eligible for a hold for this many microseconds on the owner's clock, measured from its opening turn.
+pub(super) const HOLD_WAIT_US: u64 = 25;
 
 pub(crate) const ENDED_SETS: usize = 256;
 
@@ -91,35 +93,11 @@ struct Pair<'a> {
 
 const NO_PAIR: u16 = u16::MAX;
 
-/// One run of a live write set's pair and the table that lists into it.
-pub(crate) struct LentRun<'v, 'a, D: Disk> {
-    table: &'v CommandTable<'a, D>,
-    run: &'v mut ListRun<'a>,
-}
-
-impl<'a, D: Disk> LentRun<'_, 'a, D> {
-    /// On refusal, `list` returns the `NicHold` from [`CommandTable::list`] and discards the error detail.
-    #[inline]
-    pub(crate) fn list(&mut self, piece: NicHold<'a>) -> Result<(), NicHold<'a>> {
-        self.table.list(self.run, piece).map_err(|(piece, _)| piece)
-    }
-
-    pub(crate) fn list_padded(&mut self, piece: NicHold<'a>) -> Result<(), NicHold<'a>> {
-        self.table
-            .list_padded(self.run, piece)
-            .map_err(|(piece, _)| piece)
-    }
-
-    pub(crate) fn drain(&mut self) -> std::vec::Drain<'_, NicHold<'a>> {
-        self.run.drain()
-    }
-}
-
 impl Lending<'_> {
-    /// Each run reserves one `NicHold` per whole `chunk` in `write_max`, up to `LIST_HOLDS`, when `write_join == 0`, `chunk > 0`, and at least two chunks fit. Otherwise its capacity is zero.
-    pub(super) fn pieces(write_max: u32, chunk: u32, write_join: u32) -> usize {
+    /// Each run reserves one `NicHold` per whole `chunk` in `write_max`, up to `LIST_HOLDS`, when `lists` is true, `chunk > 0`, and at least two chunks fit. Otherwise its capacity is zero.
+    pub(super) fn pieces(write_max: u32, chunk: u32, lists: bool) -> usize {
         let pieces = write_max.checked_div(chunk).unwrap_or(0) as usize;
-        match write_join == 0 && pieces >= 2 {
+        match lists && pieces >= 2 {
             true => pieces.min(LIST_HOLDS),
             false => 0,
         }
@@ -320,6 +298,38 @@ impl SavedRefusal {
     }
 }
 
+/// The bytes one write command of a record carries, by the record's length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WriteCut {
+    join: u32,
+    pages_out: Option<u32>,
+    lends_large: bool,
+    part: u32,
+    max: u32,
+}
+
+impl WriteCut {
+    fn lists(self, units: u32) -> bool {
+        !joins(self.join, self.pages_out, units)
+            || self.lends_large && u64::from(units) * IO_UNIT as u64 > u64::from(self.join / 2)
+    }
+
+    /// `whole` states whether the extent of `units` units is its object's only one.
+    pub(crate) fn command_len(self, units: u32, whole: bool) -> u32 {
+        match whole && self.lists(units) {
+            true => self.part,
+            false => self.max,
+        }
+    }
+
+    fn segment(self, record: &WriteRecord<'_>, offset_units: u32) -> u32 {
+        let max = self.command_len(record.extent_units, record.writes_one_extent_object()) as usize;
+        let at = offset_units as usize * IO_UNIT;
+        let remaining = record.extent_units as usize * IO_UNIT - at;
+        remaining.min(max - at % max) as u32
+    }
+}
+
 /// One member of a joined write command: the set its segment belongs to, the allocation incarnation that set writes,
 /// the number of units in its segment and the segment's first device byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -351,6 +361,7 @@ pub(super) struct Run<'a> {
     /// The run's first device byte and its length: the union of its members' ranges.
     pub(super) start: u64,
     pub(super) len: u32,
+    pub(super) small: bool,
     pub(super) members: Vec<Member>,
 }
 
@@ -362,6 +373,7 @@ impl Run<'_> {
             token: None,
             start: 0,
             len: 0,
+            small: false,
             members: Vec::with_capacity(members),
         }
     }
@@ -386,6 +398,10 @@ impl Ending {
             _ => Self::Failed,
         }
     }
+}
+
+const fn joins(write_join: u32, pages_out: Option<u32>, units: u32) -> bool {
+    write_join > 0 && (pages_out.is_none() || units == 1)
 }
 
 /// A write command lies inside one held extent, whose locator the same limits admitted.
@@ -524,19 +540,22 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// A metadata cell claims its slot from staging through its command's end. Staging metadata or admitting a read ends the read-slot lending for later writes; submitted writes keep their slots until their terminals, so the room reads zero while the writes already held exceed the lowered limit. [`write_at`](Self::write_at) runs its own authority check at any room, and at zero room refuses a segment sent as its own command `TableFull` ahead of its range check.
     pub(crate) fn write_room(&self) -> u32 {
         let claimed = self.metadata.commands.iter().flatten().count() as u32;
-        let unclaimed = self.storage.metadata_commands.saturating_sub(claimed);
+        let reserved = self.storage.metadata_commands;
+        let unclaimed = reserved.saturating_sub(claimed);
+        // UNIT-BESIDE-JOURNAL: beside cells that claim every reserved slot, each unit command claims one write-share slot.
+        let unit = (self.metadata.unit_claim()).min(claimed.saturating_sub(reserved));
         let lent = if self.read_share == ReadShare::Lent && claimed == 0 && self.reads.live() == 0 {
             self.read_free.saturating_sub(1)
         } else {
             0
         };
-        (self.write_commands + unclaimed + lent)
+        (self.write_commands.saturating_sub(unit) + unclaimed + lent)
             .min(self.open_writes)
             .saturating_sub(self.write_held)
     }
 
     /// Read slots the writes hold: the writes above the write and metadata shares.
-    /// A metadata command can submit only when `write_held` plus the outstanding metadata count is below the combined write and metadata shares, so writes hold read slots only while the outstanding metadata count is zero.
+    /// For commands subject to the metadata limits, `submit` requires `outstanding < share` and `write_held + outstanding < write_commands + share`. `share` equals `metadata_commands + read_free` for cold bootstrap survey reads when `write_held == 0` and `metadata_commands` otherwise.
     pub(super) fn borrowed_read_slots(&self) -> u32 {
         let shares = self.write_and_metadata_shares();
         let borrowed = self.write_held.saturating_sub(shares);
@@ -560,7 +579,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         borrowed
     }
 
-    /// The metadata gate admits a command only when `write_held` plus the outstanding metadata count is below this sum.
+    /// The metadata gate requires `write_held + outstanding` to stay below `write_commands + metadata_commands`. For cold bootstrap survey reads with `write_held == 0`, the gate raises that bound by `read_free`.
     pub(super) fn write_and_metadata_shares(&self) -> u32 {
         self.write_commands + self.storage.metadata_commands
     }
@@ -568,6 +587,27 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Whether the volume joins payload segments into runs: `write_join` is nonzero.
     pub(crate) fn joins_writes(&self) -> bool {
         self.write_join > 0
+    }
+
+    /// `joins` counts joined segments since attach.
+    pub(crate) fn joined_segments(&self) -> u64 {
+        self.joins
+    }
+
+    fn class_join(&self, small: bool) -> u32 {
+        match (small, self.small_join) {
+            (true, Some(small)) => small.min(self.write_join),
+            _ => self.write_join,
+        }
+    }
+
+    /// Two records of more than `write_join / 2` bytes each exceed one joined command, so on a volume with `lends_large` set a record of that length leaves as a list of device references.
+    pub(crate) fn lists(&self, units: u32) -> bool {
+        self.cut().lists(units)
+    }
+
+    pub(crate) fn takes_pieces(&self, units: u32) -> bool {
+        !self.lends_large || self.lists(units)
     }
 
     /// The runs that wait for a flush, whichever call or turn added their members. A flush gives each run at most one submit attempt: the run goes out as one write command, waits behind a full table or device queue on a live device, or ends unwritten on a closed volume, a lost device or another refusal.
@@ -603,6 +643,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.write_max as usize
     }
 
+    pub(crate) fn cut(&self) -> WriteCut {
+        WriteCut {
+            join: self.write_join,
+            pages_out: self.pages_out,
+            lends_large: self.lends_large,
+            part: self.write_part,
+            max: self.write_max,
+        }
+    }
+
     /// A receive-write buffer for a fill to copy into.
     pub(crate) fn acquire_write_buffer(&self) -> Result<Buffer<'a>, PoolExhausted> {
         self.table.pools().acquire_unclaimed(PoolKind::ReceiveWrite)
@@ -610,13 +660,20 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Acquires a buffer for the first fill segment. `units` counts the entire extent.
     pub(crate) fn acquire_fill_buffer(&self, units: u32) -> Result<Buffer<'a>, PoolExhausted> {
-        let pools = self.table.pools();
-        let small = pools.report(PoolKind::ReceiveSmall).buffer_len >= SMALL_EXTENT;
         let kind = match PutClass::of(u64::from(units) * IO_UNIT as u64) {
-            PutClass::Small if small => PoolKind::ReceiveSmall,
+            PutClass::Small if self.stages_small() => PoolKind::ReceiveSmall,
             PutClass::Small | PutClass::Large => PoolKind::ReceiveWrite,
         };
-        pools.acquire_unclaimed(kind)
+        self.table.pools().acquire_unclaimed(kind)
+    }
+
+    fn stages_small(&self) -> bool {
+        let (_, small) = self.table.pools().pool(PoolKind::ReceiveSmall).span();
+        small.buffer_len >= SMALL_EXTENT
+    }
+
+    pub(crate) fn fill_records(&self) -> usize {
+        self.storage.fill_records
     }
 
     pub(crate) fn fill_buffers(&self) -> (u32, Option<u32>) {
@@ -648,6 +705,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             id.slot().0 < self.storage.pool().records().len(),
             "a fill's slot outside the volume's storage"
         );
+        if let Some(touches) = self.touches.as_mut() {
+            touches.laid(id.slot().0);
+        }
         let record = WriteRecord {
             authority: self.serving_token(),
             start_unit: locator.start_unit(),
@@ -687,7 +747,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// With `write_join == 0`, the set's command writes the first `min(bytes remaining in the current extent from offset_units, segment_len)` bytes of `buffer` at `offset_units`. With `write_join > 0`, a segment of at most `write_join` bytes joins a run through [`join_at`](Self::join_at), and a longer segment is its own command as at `write_join == 0`.
+    /// With `write_join == 0`, the set's command writes the bytes [`WriteCut::command_len`] gives the extent, or the ones remaining in it from `offset_units` where those are fewer, from the start of `buffer` at `offset_units`. With `write_join > 0`, [`joins`] decides by the record's units whether a segment of at most `write_join` bytes joins a run through [`join_at`](Self::join_at); every other segment is its own command.
     /// Precondition: `offset_units` is below the extent's units, so the command writes at least one unit.
     /// A command submitted with no [`write_room`](Self::write_room) refuses `TableFull` before its right is installed, and each command is charged before its driver call and uncharged by a definite refusal, its terminal or the proven stop after an unwound call.
     /// The first command of an interval with nothing outstanding installs the set's right first.
@@ -733,13 +793,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// `lent_run` returns `None` if the slot and generation identify no live write set or if `set` has no lending pair.
-    pub(crate) fn lent_run(&mut self, set: WriteSet, run: usize) -> Option<LentRun<'_, 'a, D>> {
+    pub(crate) fn lent_run(&mut self, set: WriteSet, run: usize) -> Option<Listing<'_, 'a>> {
         self.writes.get(set.slot, set.generation)?;
         let pair = self.lending.pair(set)?;
-        Some(LentRun {
-            table: &self.table,
-            run: &mut self.lending.pairs[pair].runs[run],
-        })
+        Some(self.table.listing(&mut self.lending.pairs[pair].runs[run]))
     }
 
     /// `front` returns `true` when the first piece of `set`'s first run accepts `header` into its front pad and extends to cover it. A missing pair or empty first run yields `false`.
@@ -796,7 +853,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         offset_units: u32,
         (run, head, tail): (usize, u32, std::ops::Range<u32>),
     ) -> Result<(), (Buffer<'a>, Refusal)> {
-        let Some(pair) = self.lending.pair(set).filter(|_| self.write_join == 0) else {
+        let Some(pair) = self.lending.pair(set) else {
             return Err((buffer, Refusal::Unaligned));
         };
         let listed = (pair, run, head, tail);
@@ -819,12 +876,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         ordered: bool,
         listed: Option<(usize, usize, u32, std::ops::Range<u32>)>,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
-        // At `write_join` 0 the room is read here, ahead of the set's borrow: `write_room` reads no write set. At a nonzero `write_join` a segment sent as its own command reads the room behind the flush and its checks, and a joined segment leaves the room to `join_at`.
-        let mut room = if self.write_join == 0 {
+        let (write_join, pages_out) = (self.write_join, self.pages_out);
+        let mut room = if write_join == 0 || pages_out.is_some() {
             self.write_room()
         } else {
             0
         };
+        let cut = self.cut();
         // At `write_join` 0 this is the write's one lookup of its set: the record serves its checks, its range and its counts through the submit. A set that is gone holds no serving token, and a fill without one is refused `Closed`.
         let Some(mut record) = self.writes.get_mut(set.slot, set.generation) else {
             return Err((buffer, Refusal::Closed));
@@ -851,11 +909,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if let Some(refusal) = record.flush_refusal.refusal() {
             return Err((buffer, refusal));
         }
-        if self.write_join > 0 {
-            let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
+        if joins(write_join, pages_out, record.progress.len_units) {
+            let len = cut.segment(record, offset_units);
             // Between ticks, `observe_unwound` counts a volume loss if a tick, `close`, `flush_writes` or `write_at` unwound while armed.
             self.observe_unwound();
-            if ordered && remaining.min(self.write_max as usize) <= self.write_join as usize {
+            let joins = ordered && listed.is_none();
+            if joins && len <= self.write_join {
                 return self.join_at(set, buffer, offset_units);
             }
             if ordered && !self.open_runs.is_empty() {
@@ -896,6 +955,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             };
         }
         if room == 0 {
+            self.fill_waits = true;
             return Err((
                 buffer,
                 Refusal::TableFull {
@@ -914,10 +974,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 },
             ));
         }
-        let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
-        let max = self.write_max as usize;
-        let room = max - (offset_units as usize * IO_UNIT) % max;
-        let len = remaining.min(room) as u32;
+        let len = cut.segment(record, offset_units);
         let Some(range) = self.descriptor.device_range(
             record.start_unit,
             u64::from(offset_units) * IO_UNIT as u64,
@@ -966,11 +1023,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.report.writes_submitted += 1;
                 self.report.write_members += 1;
                 self.report.write_lists += u64::from(listed);
+                self.fill_waits = false;
                 self.order.sent(&self.report);
                 self.recovery.submitted_write(&self.storage.readiness);
                 self.count_turn_write();
                 if !ordered {
-                    for &index in &self.open_runs {
+                    let sealed = match self.by_place() {
+                        true => 1,
+                        false => self.open_runs.len(),
+                    };
+                    for &index in self.open_runs.iter().take(sealed) {
                         self.runs[index as usize].state = RunState::Sealed;
                     }
                 }
@@ -990,7 +1052,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// The segment spans `min(remaining extent bytes, write_max)` bytes of `buffer`. An open run accepts it at either end when `run.token == record.authority` and the combined run fits within `write_join` bytes and `write_join / IO_UNIT` members.
+    /// The segment spans the remaining extent bytes, at most those [`WriteCut::command_len`] gives the extent, of `buffer`. An open run accepts it at either end when `run.token == record.authority` and the combined run fits within its bound in bytes and `write_join / IO_UNIT` members.
+    /// JOIN-CLASS: The bound is `small_join`, capped at `write_join`, while `run.small` is set and the segment's record is `PutClass::Small`; otherwise it is `write_join`. `run.small` is set while every member's record is `PutClass::Small`.
     /// A segment no open run accepts opens a run in an idle record.
     /// Opening a run requires write room and an idle record; joining an eligible open run succeeds when either is exhausted.
     /// Attach enforces `write_join <= write_max <= buffer_len`, so the receive buffer can hold the whole run after a front join.
@@ -1008,11 +1071,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err((buffer, Refusal::DeviceLost));
         }
         let room = self.write_room();
+        let (small_join, cut) = (self.class_join(true), self.cut());
         let Some(record) = self.writes.get_mut(set.slot, set.generation) else {
             return Err((buffer, Refusal::Closed));
         };
-        let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
-        let len = remaining.min(self.write_max as usize) as u32;
+        let len = cut.segment(record, offset_units);
         let Some(range) = self.descriptor.device_range(
             record.start_unit,
             u64::from(offset_units) * IO_UNIT as u64,
@@ -1031,6 +1094,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err((buffer, refusal));
         }
         let (join, members) = (self.write_join, self.write_join as usize / IO_UNIT);
+        let small =
+            PutClass::of(u64::from(record.progress.len_units) * IO_UNIT as u64) == PutClass::Small;
+        let bound = |run: &Run<'_>| match run.small && small {
+            true => small_join,
+            false => join,
+        };
         let runs = &self.runs;
         let capacity = buffer.capacity();
         let joined = self.open_runs.iter().copied().find(|&index| {
@@ -1040,7 +1109,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             run.state == RunState::Open
                 && run.token == record.authority
                 && run.members.len() < members
-                && run.len + len <= join
+                && run.len + len <= bound(run)
                 && ((run.start + u64::from(run.len) == range.start() && held >= total)
                     || (range.end() == run.start && capacity >= total))
         });
@@ -1078,6 +1147,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             units,
             start: range.start(),
         };
+        self.joins += u64::from(joined.is_some());
         self.adjoining = joined.is_some() || self.segment_end == range.start();
         self.segment_end = range.end();
         if let Some(index) = joined {
@@ -1094,24 +1164,27 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 run.start = range.start();
             }
             run.len += len as u32;
+            run.small &= small;
             run.members.push(member);
             return Ok(());
         }
         if let Some(&index) = self.open_runs.back() {
             let run = &mut self.runs[index as usize];
-            let head = join.saturating_sub(run.len);
+            let bound = bound(run);
+            let head = bound.saturating_sub(run.len);
             if run.state == RunState::Open
                 && run.token == record.authority
                 && run.start + u64::from(run.len) == range.start()
                 && (1..len).contains(&head)
                 && let Some(held) = run.buffer.as_mut()
-                && held.capacity() >= join as usize
+                && held.capacity() >= bound as usize
             {
                 let (at, cut) = (run.len as usize, head as usize);
                 held.bytes_mut()[at..at + cut].copy_from_slice(&buffer.bytes()[..cut]);
                 buffer.bytes_mut().copy_within(cut..len as usize, 0);
                 let units = head / IO_UNIT as u32;
-                run.len = join;
+                run.len = bound;
+                run.small &= small;
                 run.members.push(Member { units, ..member });
                 record.progress.outstanding_commands += 1;
                 member.units -= units;
@@ -1129,6 +1202,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             held.bytes_mut()[..len].copy_from_slice(&buffer.bytes()[..len]);
             buffer = held;
         }
+        self.run_opened_us = self.turn_us;
         let run = &mut self.runs[index as usize];
         debug_assert_eq!(run.state, RunState::Idle);
         *run = Run {
@@ -1137,6 +1211,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             token: record.authority,
             start: member.start,
             len: member.units * IO_UNIT as u32,
+            small,
             members: std::mem::take(&mut run.members),
         };
         run.members.push(member);
@@ -1147,7 +1222,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// `ending_before_submit` gives recorded volume loss precedence over refusal. A poll, an accepted submit, or a quiesce can record the loss.
     /// It returns the ending with the refusal that the ended run saves on its sets and that a segment sent as its own command returns: a loss pairs `Ending::Failed` with `Refusal::DeviceLost`, and every other cause pairs `Ending::Refused` with `Refusal::Closed`.
-    fn ending_before_submit(
+    pub(super) fn ending_before_submit(
         &mut self,
         token: Option<crate::failover::serving::Token>,
     ) -> Option<(Ending, Refusal)> {
@@ -1179,7 +1254,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Behind each refused submission `flush_runs` asks the driver for a loss. A `busy` refusal on a device the driver reads live ends the pass with the run first in line for retry; a `busy` refusal with a loss read, and every other submission refusal, fails the run.
     /// `flush_runs` treats a pre-submission refusal as `Ending::Failed` when `flush_reads_loss` reports loss and as `Ending::Refused` otherwise.
     /// Ahead of each submit `flush_runs` cuts from the run's ends the members whose set holds a saved refusal ([`cut_refused`](Self::cut_refused)); a run of such members alone ends `Ending::Refused` with no submit attempt.
-    /// `flush_runs` applies the usual refusal checks and [`cut_refused`](Self::cut_refused) to the run `held_run` returns. If the run survives, `flush_runs` leaves it open and last in `open_runs`.
     /// `flush_runs` returns the submitted command count and whether a `busy` refusal on a live device ended the pass.
     #[inline(always)]
     pub(super) fn flush_runs(&mut self) -> (u32, bool) {
@@ -1189,17 +1263,151 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.flush_open_runs(true)
     }
 
-    /// A flush keeps the newest run open if its state is `RunState::Open`, it holds fewer than `write_join` bytes, and the device meets the hold threshold. With `hold_full` false, the device must have at least [`HOLD_WRITES`] outstanding writes. With `hold_full` true, the device must have at least one outstanding write, `adjoining` must be true, and [`write_room`](Self::write_room) must return zero. `write_held.saturating_sub(open_runs.len() as u32)` counts outstanding device writes.
+    fn at_device(&self) -> u32 {
+        self.write_held.saturating_sub(self.waiting_runs())
+    }
+
+    fn owed_runs(&self) -> u32 {
+        let waiting = self.waiting_runs();
+        if !self.by_place() {
+            return waiting;
+        }
+        let sealed = (self.open_runs.iter())
+            .filter(|&&index| self.runs[index as usize].state == RunState::Sealed)
+            .count() as u32;
+        sealed
+            .max(HOLD_WRITES.saturating_sub(self.at_device()))
+            .min(waiting)
+    }
+
+    /// Whether a flush sends its runs in the order of their places. A volume of any other row sends them as they opened and keeps the newest one open under [`held_run`](Self::held_run)'s rule.
+    fn by_place(&self) -> bool {
+        !self.storage.hold_full && self.pages_out.is_none()
+    }
+
+    /// The newest run stays open if its state is `RunState::Open`, it holds fewer bytes than its JOIN-CLASS bound, and the row's threshold holds. With `hold_full`, the device must have at least one outstanding write, `adjoining` must be true, and either [`write_room`](Self::write_room) returns zero or the owner turn's time is less than [`HOLD_WAIT_US`] past `run_opened_us`, the owner turn's time when the newest run opened (JOIN-WAIT). With `pages_out` set, more than `pages_out` run records must be in use.
     fn held_run(&self) -> Option<u32> {
         let &index = self.open_runs.back()?;
         let run = &self.runs[index as usize];
-        let at_device = (self.write_held).saturating_sub(self.open_runs.len() as u32);
-        let stands = if self.storage.hold_full {
-            self.adjoining && at_device >= 1 && self.write_room() == 0
-        } else {
-            at_device >= HOLD_WRITES
+        let waits = matches!(
+            (self.turn_us, self.run_opened_us),
+            (Some(now), Some(opened)) if now.saturating_sub(opened) < HOLD_WAIT_US
+        );
+        let stands = match self.pages_out {
+            Some(out) => self.runs.len() - self.idle_runs.len() > out as usize,
+            None => self.adjoining && self.at_device() >= 1 && (waits || self.write_room() == 0),
         };
-        (run.state == RunState::Open && run.len < self.write_join && stands).then_some(index)
+        let join = self.class_join(run.small);
+        (run.state == RunState::Open && run.len < join && stands).then_some(index)
+    }
+
+    fn sort_by_place(&mut self) {
+        let payload = self.descriptor.geometry.payload_units() * IO_UNIT as u64;
+        let below = payload + payload / 2;
+        let (runs, sent_end) = (&self.runs, self.sent_end);
+        self.open_runs
+            .make_contiguous()
+            .sort_unstable_by_key(|&index| {
+                let run = &runs[index as usize];
+                let ahead = (run.start + below).saturating_sub(sent_end) % payload;
+                (run.state != RunState::Sealed, ahead)
+            });
+    }
+
+    fn first_stays(&mut self) -> bool {
+        self.fill_first();
+        let Some(&index) = self.open_runs.front() else {
+            return false;
+        };
+        let run = &self.runs[index as usize];
+        run.state == RunState::Open
+            && run.len < self.class_join(run.small)
+            && self.at_device() >= HOLD_WRITES
+    }
+
+    fn fill_first(&mut self) {
+        while let (Some(&first), Some(&next)) = (self.open_runs.front(), self.open_runs.get(1)) {
+            let run = &self.runs[first as usize];
+            let held = run.buffer.as_ref().map_or(0, |held| held.capacity());
+            let whole = (self.write_join as usize).min(held / IO_UNIT * IO_UNIT) as u32;
+            let mixes = !run.small || self.large_from(next) < run.start + u64::from(whole);
+            let room = whole.min(self.class_join(!mixes)).saturating_sub(run.len);
+            let (token, end) = (run.token, run.start + u64::from(run.len));
+            let continues = |after: &Run<'_>| {
+                after.state == RunState::Open && after.token == token && after.start == end
+            };
+            if room == 0
+                || run.state != RunState::Open
+                || !continues(&self.runs[next as usize])
+                || !self.cut_refused(next)
+                || !continues(&self.runs[next as usize])
+            {
+                return;
+            }
+            let taken = room.min(self.runs[next as usize].len);
+            self.move_head(next, first, taken);
+            if self.runs[next as usize].len > 0 {
+                return;
+            }
+            self.open_runs.remove(1);
+            self.write_held -= 1;
+            self.idle(next);
+        }
+    }
+
+    fn large_from(&self, index: u32) -> u64 {
+        let run = &self.runs[index as usize];
+        let large = |member: &&Member| {
+            (self.writes.get(member.set.slot, member.set.generation)).is_some_and(|record| {
+                let bytes = u64::from(record.progress.len_units) * IO_UNIT as u64;
+                PutClass::of(bytes) != PutClass::Small
+            })
+        };
+        (run.members.iter())
+            .filter(|_| !run.small)
+            .filter(large)
+            .map(|member| member.start)
+            .min()
+            .unwrap_or(u64::MAX)
+    }
+
+    fn move_head(&mut self, next: u32, first: u32, taken: u32) {
+        let large = self.large_from(next);
+        let Ok([from, into]) = (self.runs).get_disjoint_mut([next as usize, first as usize]) else {
+            unreachable!("two waiting runs hold two records")
+        };
+        let (Some(source), Some(held)) = (from.buffer.as_mut(), into.buffer.as_mut()) else {
+            unreachable!("an open run holds its members' bytes")
+        };
+        let (at, len) = (into.len as usize, taken as usize);
+        held.bytes_mut()[at..at + len].copy_from_slice(&source.bytes()[..len]);
+        (source.bytes_mut()).copy_within(len..from.len as usize, 0);
+        let cut = from.start + u64::from(taken);
+        let mut at = 0;
+        while let Some(member) = from.members.get_mut(at) {
+            if member.start >= cut {
+                at += 1;
+                continue;
+            }
+            let units = ((cut - member.start) / IO_UNIT as u64) as u32;
+            if member.units <= units {
+                into.members.push(from.members.swap_remove(at));
+                continue;
+            }
+            into.members.push(Member { units, ..*member });
+            (member.start, member.units) = (cut, member.units - units);
+            if let Some(record) = self.writes.get_mut(member.set.slot, member.set.generation)
+                && record.id.incarnation() == member.incarnation
+            {
+                record.progress.outstanding_commands += 1;
+                self.write_ends += 1;
+            }
+            at += 1;
+        }
+        into.len += taken;
+        into.small &= large >= cut;
+        (from.start, from.len) = (cut, from.len - taken);
+        self.runs[next as usize].small = self.large_from(next) == u64::MAX;
     }
 
     /// [`flush_runs`](Self::flush_runs) calls `flush_open_runs` only when `open_runs` holds at least one run.
@@ -1207,26 +1415,40 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     #[inline(never)]
     fn flush_open_runs(&mut self, hold: bool) -> (u32, bool) {
         let mut submitted = 0;
-        let held = if hold { self.held_run() } else { None };
-        for &index in &self.open_runs {
-            if held != Some(index) {
-                self.runs[index as usize].state = RunState::Sealed;
+        let by_place = hold && self.by_place();
+        let held = if hold && !by_place {
+            self.held_run()
+        } else {
+            None
+        };
+        if by_place {
+            self.sort_by_place();
+        } else {
+            for &index in &self.open_runs {
+                if held != Some(index) {
+                    self.runs[index as usize].state = RunState::Sealed;
+                }
             }
         }
         if !self.scratch.is_empty() && !self.observe_recorded_loss() {
             return (submitted, false);
         }
-        while let Some(&index) = self.open_runs.front() {
+        let mut at = 0;
+        while let Some(&index) = self.open_runs.get(at) {
             let token = self.runs[index as usize].token;
             if let Some((ending, refusal)) = self.ending_before_submit(token) {
-                self.open_runs.pop_front();
+                self.open_runs.remove(at);
                 self.refuse_members(index, refusal);
                 self.end_run(index, ending);
                 continue;
             }
             if !self.cut_refused(index) {
-                self.open_runs.pop_front();
+                self.open_runs.remove(at);
                 self.end_run(index, Ending::Refused);
+                continue;
+            }
+            if by_place && (at > 0 || self.first_stays()) {
+                at += 1;
                 continue;
             }
             // The owner turn's allowance is spent: this run waits, sealed, for the next turn.
@@ -1253,6 +1475,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 unreachable!("a run is the union of adjacent member ranges")
             };
             run.state = RunState::Submitting;
+            let sent_end = range.end();
             self.open_runs.pop_front();
             self.unwound_writes += 1;
             let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
@@ -1263,6 +1486,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 Ok(token) => {
                     let run = &mut self.runs[index as usize];
                     run.state = RunState::Mapped;
+                    self.sent_end = sent_end;
                     submitted += 1;
                     map_token(&mut self.tokens, token, Owner::Run(index));
                     self.report.writes_submitted += 1;
@@ -1349,15 +1573,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         true
     }
 
-    /// Starts an owner turn that may submit `commands` payload commands. Each payload command the volume submits before the next call counts against that allowance, and a flush submits a run only while the allowance has a command left; the run at which the flush stops stays sealed, first in line for the next turn's flush, and a newest run that JOIN-HOLD kept stays open behind it.
-    pub(crate) fn begin_write_turn(&mut self, commands: u32) {
+    /// Starts an owner turn that may submit `commands` payload commands. Each payload command the volume submits before the next call counts against that allowance, and a flush submits a run only while the allowance has a command left; a run that the flush tries behind the last command stays sealed, first in line for the next turn's flush.
+    pub(crate) fn begin_write_turn(&mut self, commands: u32, now_us: u64) {
         self.turn_writes = Some(commands);
+        self.turn_us = Some(now_us);
     }
 
-    /// Each waiting run holds one command of the turn's remaining payload allowance, down to zero. A segment sent as its own command or a new run needs one command; joining a waiting run needs none. On a volume that no owner turn drives, `turn_write_room` returns `u32::MAX`.
+    /// On a volume that no owner turn drives, `turn_write_room` returns `u32::MAX`.
     pub(crate) fn turn_write_room(&self) -> u32 {
         self.turn_writes
-            .map_or(u32::MAX, |left| left.saturating_sub(self.waiting_runs()))
+            .map_or(u32::MAX, |left| left.saturating_sub(self.owed_runs()))
     }
 
     /// The owner flushes waiting runs after PUT progress, so runs opened during that pass can submit in the same turn while payload allowance remains. With runs pending, `flush_writes` calls `observe_unwound` before flushing to handle a tick, `close`, `write_at` or `flush_writes` that unwound while armed.
@@ -1375,7 +1600,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Counts one submitted payload command against the owner turn's allowance.
     #[inline]
-    fn count_turn_write(&mut self) {
+    pub(super) fn count_turn_write(&mut self) {
         if let Some(left) = &mut self.turn_writes {
             *left = left.saturating_sub(1);
         }
@@ -1458,13 +1683,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
         }
         self.write_held -= 1;
+        self.idle(index);
+        all
+    }
+
+    fn idle(&mut self, index: u32) {
         let run = &mut self.runs[index as usize];
         run.state = RunState::Idle;
         run.buffer = None;
         run.token = None;
         run.members.clear();
         self.idle_runs.push(index);
-        all
     }
 
     /// Ends one outstanding command of the set in `slot`. A `Written` ending completes `units` when `admit_at_sample` admits the set's token for a fill; every other outcome fails the set, and `Failed` also records a device failure. A `Device` ending also sets the failed-write mark on the slot word, and the set's last command returns its write right; both go through `end_write`, which writes the mark ahead of the release.

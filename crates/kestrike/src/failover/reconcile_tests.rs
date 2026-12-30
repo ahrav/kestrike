@@ -30,6 +30,8 @@ use crate::storage::store_tests::{
     OWNER, SPARE, UNKNOWN, client, committed, record, shard as sid, stored,
 };
 
+#[path = "acts_tests.rs"]
+mod acts;
 #[path = "creation_replay_tests.rs"]
 pub(in crate::failover) mod creation_replay;
 #[path = "endbind_replay_tests.rs"]
@@ -38,6 +40,8 @@ mod endbind_replay;
 mod loss_replay;
 #[path = "reconcile_reach_tests.rs"]
 mod reach;
+#[path = "operator_release_tests.rs"]
+mod release;
 #[path = "replay_driver_tests.rs"]
 pub(in crate::failover) mod replay_driver;
 #[path = "reconcile_settle_tests.rs"]
@@ -3844,9 +3848,9 @@ fn the_standby_persists_before_enrollment_and_returns_the_enrolled_pair() {
     let before = commits(&store, Key::Volume(active));
     assert_eq!(
         enroll_standby(&gate, sid(), &standby, &wide(), &mut host_client, |_| {
-            Err(AdmissionError::DurableWrite)
+            Err(AdmissionError::UNWRITTEN)
         }),
-        Err(StandbyRefusal::Persist(AdmissionError::DurableWrite))
+        Err(StandbyRefusal::Persist(AdmissionError::UNWRITTEN))
     );
     assert_eq!(
         enroll_standby(&gate, sid(), &standby, &wide(), &mut host_client, |_| {

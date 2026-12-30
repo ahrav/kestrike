@@ -96,6 +96,20 @@ pub(crate) fn arena_sized(read: u32, read_len: u32, receive: u32) -> BufferArena
     arena_sized_on(TestPlatform::heap(4096), read, read_len, receive)
 }
 
+#[cfg(test)]
+pub(crate) fn arena_classed(
+    receive: (u32, u32),
+    (count, buffer_len): (u32, u32),
+) -> BufferArena<TestPlatform> {
+    let mut pools = specs_with((8, BUFFER), receive, maintenance_len(), 0);
+    pools.push(PoolSpec {
+        kind: PoolKind::ReceiveSmall,
+        count,
+        buffer_len,
+    });
+    arena_of(TestPlatform::heap(4096), &pools)
+}
+
 /// [`arena_sized`] uses the test heap; this variant uses the supplied `platform`.
 #[cfg(test)]
 pub(crate) fn arena_sized_on<P: super::os::Platform>(
@@ -136,6 +150,9 @@ pub(crate) fn pools_on<P: super::os::Platform>(
 #[cfg(test)]
 thread_local! {
     pub(crate) static MAINTENANCE_LEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    pub(crate) static MAINTENANCE_COUNT: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
+    /// A nonzero `LONG_WRITE` is the long-write limit in bytes of each device `attach_granted` builds.
+    pub(crate) static LONG_WRITE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     pub(crate) static RECOVERY_ROOM: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
 }
 
@@ -180,7 +197,8 @@ pub(crate) fn specs_with(
     reservation: u32,
 ) -> Vec<PoolSpec> {
     let maintenance_len = maintenance_len.max(MAINTENANCE_LEN.with(std::cell::Cell::get));
-    pool_specs(read, receive, (1, maintenance_len), reservation)
+    let maintenance = (MAINTENANCE_COUNT.get(), maintenance_len);
+    pool_specs(read, receive, maintenance, reservation)
 }
 
 #[cfg(test)]
@@ -705,6 +723,9 @@ pub(crate) fn attach_granted<'s, 'a>(
 ) -> Result<(TestVolume<'s, 'a>, SimControl), super::volume::AttachError> {
     let config = config(7, granted);
     let (disk, control) = sim_attached(config, std::rc::Rc::clone(store), facts(granted));
+    if LONG_WRITE.get() > 0 {
+        control.set_long_write(LONG_WRITE.get());
+    }
     let volume = Volume::attach(
         storage,
         arena,

@@ -372,7 +372,7 @@ fn the_withheld_attach_refuses_a_function_it_cannot_hold_to_the_bound_instance()
 fn a_claim_under_the_mark_of_a_format_5_record_holds_the_bound_function_and_refuses_another() {
     use super::attach_tests::script_controller;
     use crate::storage::IdentityPart;
-    let bdf = "0000:b9:06.0";
+    let bdf = "0000:b9:0c.0";
     let rig = unmarked(bdf);
     let written = rig.setup.lock.mappings().unwrap();
     assert_eq!(written.marks.nvme, None);
@@ -400,11 +400,12 @@ fn a_claim_under_the_mark_of_a_format_5_record_holds_the_bound_function_and_refu
 #[test]
 fn the_withheld_attach_refuses_a_locked_record_that_states_no_mark_under_a_claim_that_states_one() {
     use crate::storage::IdentityPart;
-    let bdf = "0000:b9:07.0";
+    let bdf = "0000:b9:0a.0";
     let rig = unmarked(bdf);
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
-    let inventory = rig.setup.lock.mappings().unwrap();
+    let mut inventory = rig.setup.lock.mappings().unwrap();
     assert_eq!(inventory.marks.nvme, None, "premise: a record of format 4");
+    inventory.marks.nvme = Some(InstanceMark::of(MARK));
     let claim = rig.claim(Some(InstanceMark::of(MARK))).unwrap();
     let (host, lock) = (rig.setup.host(), &rig.setup.lock);
     let claimed = (limits(), claim);
@@ -1705,6 +1706,238 @@ fn a_restart_reaches_its_fencing_boundary_through_the_install_on_the_withheld_at
     assert!(!attached().contains("0000:b7:15.0"));
 }
 
+/// A [`Ticking`] clock that, at its first reading behind a restart's first Report, leaves the controller's
+/// next completions unanswered, so the command the restart sends next never completes.
+struct StallsBehindTheReport(Ticking, std::cell::Cell<bool>);
+
+impl crate::storage::ServingClock for StallsBehindTheReport {
+    fn now_us(&self) -> Option<u64> {
+        if !self.1.get() && reservation_calls().len() == 1 {
+            self.1.set(true);
+            SCRIPT.with_borrow_mut(|script| script.finished.extend([0; 1 << 12]));
+        }
+        self.0.now_us()
+    }
+}
+
+/// The stop behind each of two refused restarts is proven, and the controller detaches, which gives the device
+/// lock back. The first restart's install sends a Host Identifier command that outlasts the admin timeout:
+/// the sequence refuses at its host ID step with no flip, and the fencer hands the driver back with the
+/// request still allocated. The second restart's self Preempt-and-Abort never completes: the sequence refuses
+/// `Preempt(Failed(None))` at the preempt's deadline, and the fencer hands back the table that owns the
+/// command. A stop that stayed unproven behind either would keep the owner's process, and no next start
+/// would follow.
+#[test]
+fn the_stop_behind_a_restart_refused_at_its_host_id_step_or_at_its_preempt_is_proven() {
+    use crate::failover::restart::{Check, Failed};
+    use crate::host::HostGate;
+    use crate::host::fencer::{Fencer, Release};
+    use crate::host::inputs::restart;
+    use crate::storage::store_tests::client;
+    for (bdf, stalled_preempt) in [("0000:b9:06.0", false), ("0000:b9:07.0", true)] {
+        let rig = rig(bdf);
+        let local = rig.local();
+        let (records, inputs) = restart_records(&local);
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let slot = std::cell::RefCell::new(Some(rig.checked(&mut registration)));
+        let clock =
+            StallsBehindTheReport(Ticking::default(), std::cell::Cell::new(!stalled_preempt));
+        let (held, leased) = (&slot, &registration);
+        let connect = move || {
+            SCRIPT.with_borrow_mut(|script| script.set_feature_held = !stalled_preempt);
+            let pending = held.borrow_mut().take().expect("the connect runs once");
+            pending.install_restart(leased, local)
+        };
+        let mut fencer = Fencer::new(
+            &HostGate::qualified(),
+            connect,
+            limits(),
+            &rig.arena,
+            &clock,
+        );
+        let refused = restart(&inputs, &[])
+            .run(&mut client(&records), &rig.setup.lock, &mut fencer)
+            .unwrap_err();
+        assert_eq!(refused.flip, None, "{bdf}");
+        let handed = match (stalled_preempt, fencer.release()) {
+            (false, Release::Driver(disk)) => {
+                assert!(matches!(refused.check, Check::HostId(_)), "{refused:?}");
+                assert_eq!(reservation_calls(), [], "{bdf}");
+                Handed::Driver(disk)
+            }
+            (true, Release::Outstanding(table)) => {
+                assert_eq!(refused.check, Check::Preempt(Failed(None)), "{bdf}");
+                assert_eq!(
+                    reservation_calls(),
+                    [(Call::Report, 0), (Call::Acquire, 2)],
+                    "{bdf}"
+                );
+                Handed::Table(table)
+            }
+            (_, released) => panic!("{bdf}: the fencer released {released:?}"),
+        };
+        released(handed, registration);
+        assert!(!attached().contains(bdf), "{bdf}");
+    }
+}
+
+/// The calls of the made driver that send the device a command: a feature's get or set, a log page, a
+/// reservation command or a submit on the I/O queue.
+const COMMANDS: [Call; 8] = [
+    Call::GetFeature,
+    Call::SetFeature,
+    Call::LogPage,
+    Call::ChangedList,
+    Call::Register,
+    Call::Report,
+    Call::Acquire,
+    Call::Submit,
+];
+
+/// CONNECT-FIRST over a record of the made driver's calls: the record holds one connect, and each command it
+/// holds stands behind that connect.
+///
+/// # Errors
+///
+/// The words of the first breach: a record with no connect or with more than one, and the first command that
+/// stands ahead of the connect, by its name.
+fn connect_first(record: &[Call]) -> Result<(), String> {
+    let connects = record.iter().filter(|call| **call == Call::Connect);
+    let connect = match (
+        connects.count(),
+        record.iter().position(|call| *call == Call::Connect),
+    ) {
+        (1, Some(connect)) => connect,
+        (count, _) => return Err(format!("the record holds {count} connects")),
+    };
+    match record[..connect]
+        .iter()
+        .find(|call| COMMANDS.contains(call))
+    {
+        Some(command) => Err(format!("{command:?} stands ahead of the connect")),
+        None => Ok(()),
+    }
+}
+
+/// CONNECT-FIRST: a start sends the device no command ahead of its connect's return, which is where the
+/// library disables a controller that it finds enabled. The first start, the restart and the start that
+/// follows a refused one each run over the made driver, and in each record of calls the one connect stands
+/// ahead of the first admin command, the first reservation command and the first submit on the I/O queue. The
+/// first start runs the fresh sequence through its install, a Register and an Acquire. The restart runs
+/// through its install, a Report and its self Preempt-and-Abort. The third start follows a restart whose
+/// Host Identifier command outlasted the admin timeout: the refused start's controller is stopped and
+/// detached, and the next start attaches and connects anew ahead of its first command.
+///
+/// Control: the rule refuses a record whose first Report, or whose first submit, a read of the first page,
+/// stands ahead of the connect, and names the call.
+#[test]
+fn each_start_s_connect_stands_ahead_of_its_first_command_of_any_kind() {
+    use crate::host::HostGate;
+    use crate::host::fencer::{Fencer, Release};
+    use crate::host::inputs::restart;
+    use crate::storage::store_tests::client;
+    let behind = |from: usize| calls()[from..].to_vec();
+    let commands = |record: &[Call]| record.iter().filter(|call| COMMANDS.contains(call)).count();
+
+    // The first start: the fresh sequence over a volume with no local record.
+    {
+        use crate::failover::fresh::tests::{shard_record, store, volume_record};
+        let rig = rig("0000:b9:08.0");
+        SCRIPT.with_borrow_mut(|script| script.namespace_data.as_mut().unwrap().nawupf = 7);
+        std::fs::remove_file(rig.setup.state.join("authority")).unwrap();
+        let store = store(shard_record(0), volume_record());
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let slot = std::cell::RefCell::new(Some(rig.checked(&mut registration)));
+        let clock = Ticking::default();
+        let (activated, released_by) =
+            fresh_through(&rig, &clock, &store, &slot, &registration, false);
+        assert!(activated.is_ok(), "the first start reaches its boundary");
+        let record = behind(0);
+        assert_eq!(
+            connect_first(&record),
+            Ok(()),
+            "the first start: {record:?}"
+        );
+        assert!(
+            commands(&record) >= 3,
+            "an identifier and two reservation commands: {record:?}"
+        );
+        let Release::Driver(disk) = released_by else {
+            panic!("the activated sequence left nothing outstanding");
+        };
+        released(Handed::Driver(disk), registration);
+    }
+
+    // The restart, refused at its host ID step, and the start that follows it on the same device.
+    let rig = rig("0000:b9:09.0");
+    let local = rig.local();
+    let (records, inputs) = restart_records(&local);
+    let mut from = 0;
+    for refused in [true, false] {
+        SCRIPT.with_borrow_mut(|script| {
+            script.set_feature_held = refused;
+            if from > 0 {
+                script.feature_host_id = [0; 16];
+                script.registers.clear();
+                script.registers.extend([ready_masks(); 2]);
+            }
+        });
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let slot = std::cell::RefCell::new(Some(rig.checked(&mut registration)));
+        let clock = Ticking::default();
+        let (held, leased, record_of) = (&slot, &registration, rig.local());
+        let connect = move || {
+            let pending = held.borrow_mut().take().expect("the connect runs once");
+            pending.install_restart(leased, record_of)
+        };
+        let mut fencer = Fencer::new(
+            &HostGate::qualified(),
+            connect,
+            limits(),
+            &rig.arena,
+            &clock,
+        );
+        let restarted =
+            restart(&inputs, &[]).run(&mut client(&records), &rig.setup.lock, &mut fencer);
+        let check = restarted
+            .as_ref()
+            .err()
+            .map(|refusal| refusal.check.clone());
+        assert_eq!(check.is_some(), refused, "refused {refused}: {check:?}");
+        let record = behind(from);
+        assert_eq!(
+            connect_first(&record),
+            Ok(()),
+            "refused {refused}: {record:?}"
+        );
+        let sent = commands(&record);
+        match refused {
+            true => assert_eq!(sent, 1, "the identifier's command alone: {record:?}"),
+            false => assert!(
+                sent >= 4,
+                "an identifier, two Reports and a preempt: {record:?}"
+            ),
+        }
+        let Release::Driver(disk) = fencer.release() else {
+            panic!("refused {refused}: the fencer hands its driver back");
+        };
+        released(Handed::Driver(disk), registration);
+        from = calls().len();
+    }
+
+    for ahead in [Call::Report, Call::Submit] {
+        let planted = [Call::ConnectOptions, ahead, Call::Connect, Call::SetFeature];
+        assert_eq!(
+            connect_first(&planted),
+            Err(format!("{ahead:?} stands ahead of the connect"))
+        );
+    }
+    assert_eq!(
+        connect_first(&[Call::SetFeature]),
+        Err("the record holds 0 connects".to_owned())
+    );
+}
+
 /// The wrong pair: a connect that installs under another record than the one the state directory holds, of
 /// another host identifier or of the same identifier under another key, refuses at the install, ahead of every
 /// command. A fencer compares the connected pair's identifier alone, so the second record would pass its step:
@@ -1966,32 +2199,39 @@ fn a_fresh_volume_attached_with_no_local_record_is_promoted_behind_its_acknowled
 /// identifier reaches the controller, and the unused connect ends through the proven release.
 #[test]
 fn a_fresh_sequence_whose_bump_is_refused_never_installs_and_leaves_the_handle_for_its_stop() {
-    use crate::failover::fresh::Check;
     use crate::failover::fresh::tests::{shard_now, shard_record, store, volume_record};
+    use crate::failover::fresh::{Check, SETTLE_ROUNDS};
     use crate::host::fencer::Release;
     use crate::storage::store::sim::Arm;
+    use crate::storage::store::{Refusal, StoreError};
+    let landed = Arm::Timeout { commit: true };
+    let unsent = StoreError::Refused(Refusal::Unsent);
     let bumps = [
-        ("0000:b7:18.0", Arm::Unsent, 0),
-        ("0000:b8:01.0", Arm::Timeout { commit: true }, 1),
+        ("0000:b7:18.0", Arm::Unsent, 0, Check::Bump(unsent), 0),
+        ("0000:b8:01.0", landed, 0, Check::Restart, 1),
+        (
+            "0000:b9:0b.0",
+            landed,
+            SETTLE_ROUNDS,
+            Check::Bump(StoreError::Unknown),
+            1,
+        ),
     ];
-    for (bdf, bump, attempts) in bumps {
+    for (bdf, bump, unread, check, attempts) in bumps {
         let rig = rig(bdf);
         std::fs::remove_file(rig.setup.state.join("authority")).unwrap();
         let store = store(shard_record(0), volume_record());
         for arm in [Arm::Pass, Arm::Pass, Arm::Pass, bump] {
             store.schedule(arm);
         }
+        (0..unread).for_each(|_| store.schedule(Arm::Unavailable));
         let mut registration = registration_tests::registered(&rig.env, &rig.arena);
         let slot = std::cell::RefCell::new(Some(rig.checked(&mut registration)));
         let clock = Ticking::default();
         let (refused, released_by) =
             fresh_through(&rig, &clock, &store, &slot, &registration, false);
-        let refused = refused.expect_err("the bump was refused or its outcome is unknown");
-        assert!(
-            matches!(refused.check, Check::Bump(_)),
-            "{:?}",
-            refused.check
-        );
+        let refused = refused.expect_err("the bump was refused or its reply was lost");
+        assert_eq!(refused.check, check, "{bdf}");
         assert_eq!(shard_now(&store).attempts, attempts, "{bdf}");
         assert!(matches!(released_by, Release::Unconnected));
         assert!(!commanded(), "no identifier and no reservation command");
@@ -2616,4 +2856,9 @@ fn the_owner_s_stage_refuses_no_short_grant_of_queue_pairs_and_its_connect_says_
          install"
     );
     assert_eq!(tenure.matches("short_pairs").count(), 1);
+    let part = "        if let Some((part, commands)) = pending.part_grant() {\n            said(\n                err,\n";
+    assert!(
+        at(said) < at(part) && at(part) < at(installed),
+        "the connect says the part length of a kind that sends parts once, ahead of the install"
+    );
 }

@@ -63,7 +63,8 @@ pub enum Refusal {
     ForeignArena,
     /// The range ends past the device's usable capacity.
     OutOfCapacity,
-    /// The range is longer than the device's maximum transfer.
+    /// A read exceeds the geometry's maximum transfer, or a write exceeds both that maximum and the driver's
+    /// `long_write()`.
     TooLong,
     /// The range is longer than the buffer.
     SpanTooLong,
@@ -98,6 +99,7 @@ pub enum Failure {
     Short {
         transferred: u32,
     },
+    Unsent,
 }
 
 /// Evidence of a successful read into this buffer.
@@ -354,11 +356,20 @@ struct ReservationSlot<'a> {
     report: Option<Snapshot>,
 }
 
-/// What [`CommandTable::planned`] read of a driver and took of the arena for one table: the validated geometry,
-/// the reservation share and report size the driver states, and the share's buffers, which
-/// [`CommandTable::assembled`] puts into the table.
+/// What [`CommandTable::planned`] read of a driver, took of the arena and allocated for one table: every part
+/// of the table that is read, taken or allocated. It holds the arena's pools and the table's hold of its arena
+/// borrow, the validated geometry, the bound of a long write, the records, the free list and the completion
+/// scratch, and the reservation share and report size the driver states with the share's buffers.
+/// [`CommandTable::assembled`] moves these into the table beside the driver and sets the table's other fields
+/// to their starting values. A plan that drops unassembled returns its reservation buffers to the arena.
 pub(crate) struct Planned<'a> {
+    pools: &'a Pools,
+    arena_use: BorrowUntilDrop<'a>,
     geometry: ValidDeviceGeometry,
+    long_write: u32,
+    records: Box<[Record<'a>]>,
+    free: Vec<u16>,
+    scratch: Vec<Completion>,
     reservation_share: u32,
     reservation_bytes: u32,
     reservation_buffers: Vec<ReservationSlot<'a>>,
@@ -546,6 +557,8 @@ pub struct CommandTable<'a, D: Disk> {
     /// Dropping the table uses its arena borrow, so the arena's release compiles only after the table drops.
     _arena_use: BorrowUntilDrop<'a>,
     geometry: ValidDeviceGeometry,
+    /// `long_write` is the larger of the driver's `long_write()` and the geometry's largest transfer, in bytes.
+    long_write: u32,
     records: Box<[Record<'a>]>,
     free: Vec<u16>,
     scratch: Vec<Completion>,
@@ -711,6 +724,93 @@ impl<'a> ListRun<'a> {
     }
 }
 
+/// [`Listing`] caches whether the run's recorded pools are compatible with the table's pools across calls to [`list`](Self::list) and [`list_padded`](Self::list_padded).
+pub(crate) struct Listing<'r, 'a> {
+    holds: &'r mut Vec<NicHold<'a>>,
+    /// `slots[n]` and `places[n]` take reference `n`'s list entry and identity bytes; both slices end at the run's limit.
+    slots: &'r mut [DmaRange],
+    places: &'r mut [[u8; HOLD_BYTES]],
+    /// `words` borrows `run.bytes`, `run.front` (the pending header length), and `run.pools` (the recorded pools), in that order.
+    words: (&'r mut u32, &'r mut u32, &'r mut Option<&'a Pools>),
+    pools: Option<&'a Pools>,
+    /// `most` is the device's maximum transfer in bytes minus the pending header length, floored at zero.
+    most: u32,
+    count: usize,
+    bytes: u32,
+}
+
+impl<'r, 'a> Listing<'r, 'a> {
+    /// # Errors
+    ///
+    /// As [`CommandTable::list`].
+    #[inline]
+    pub(crate) fn list(&mut self, hold: NicHold<'a>) -> Result<(), (NicHold<'a>, Refusal)> {
+        self.add(hold, false)
+    }
+
+    /// # Errors
+    ///
+    /// As [`CommandTable::list_padded`].
+    #[inline]
+    pub(crate) fn list_padded(&mut self, hold: NicHold<'a>) -> Result<(), (NicHold<'a>, Refusal)> {
+        self.add(hold, true)
+    }
+
+    pub(crate) fn drain(self) -> std::vec::Drain<'r, NicHold<'a>> {
+        (*self.words.0, *self.words.1) = (0, 0);
+        self.holds.drain(..)
+    }
+
+    #[inline(always)]
+    fn add(&mut self, mut hold: NicHold<'a>, pad: bool) -> Result<(), (NicHold<'a>, Refusal)> {
+        let unit = IO_UNIT as u32;
+        let (offset, len) = hold.span();
+        let count = self.count;
+        let front = match count {
+            0 if !pad => hold.fronting(),
+            _ => 0,
+        };
+        let padded = match pad {
+            true => len.checked_next_multiple_of(unit),
+            false => Some(len),
+        };
+        let bytes = padded
+            .and_then(|len| self.bytes.checked_add(len))
+            .filter(|sum| sum.checked_add(front).is_some_and(|sum| sum <= self.most));
+        let room = count < self.slots.len() && self.holds.len() < self.holds.capacity();
+        let (Some(bytes), true) = (bytes, room) else {
+            return Err((hold, Refusal::TooLong));
+        };
+        if !self.pools.is_some_and(|pools| hold.belongs_to(pools)) {
+            return Err((hold, Refusal::ForeignArena));
+        }
+        if pad && !hold.pad_back() {
+            return Err((hold, Refusal::Unaligned));
+        }
+        let (offset, len) = match pad {
+            true => hold.span(),
+            false => (offset - front, len + front),
+        };
+        if !offset.is_multiple_of(unit) || !len.is_multiple_of(unit) || len == 0 {
+            return Err((hold, Refusal::Unaligned));
+        }
+        let ((kind, index, incarnation), memory) = (hold.identity(), hold.memory());
+        self.holds.push(hold);
+        let place = &mut self.places[count];
+        place[..8].copy_from_slice(&incarnation.to_le_bytes());
+        place[8..12].copy_from_slice(&index.to_le_bytes());
+        place[12..].copy_from_slice(&(kind.index() as u32).to_le_bytes());
+        self.slots[count] = memory;
+        (self.count, self.bytes) = (count + 1, bytes);
+        (*self.words.0, *self.words.2) = (bytes, self.pools);
+        if front != 0 {
+            *self.words.1 += front;
+            self.most -= front;
+        }
+        Ok(())
+    }
+}
+
 /// The count of whole runs of [`RUN`] records at the start of `records` that hold no command.
 /// Always inlined: the scan runs inside the drain's loop, which lets the compiler keep the loop's cursor and counts in registers across it.
 #[inline(always)]
@@ -790,15 +890,20 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         budget: &mut EngineBudget,
     ) -> Result<Self, (TableError, D)> {
         match Self::planned(&disk, arena, depth, budget) {
-            Ok(planned) => Ok(Self::assembled(disk, arena, depth, planned)),
+            Ok(planned) => Ok(Self::assembled(disk, planned)),
             Err(error) => Err((error, disk)),
         }
     }
 
-    /// Everything [`new`](Self::new) reads of the driver and takes of the arena, through a borrow of the driver:
-    /// its checks, the charge to `budget` and the reservation buffers, in the order `new` states. A caller that
-    /// must keep its hold of the driver until none of its methods is left to call runs this first and hands the
-    /// driver to [`assembled`](Self::assembled), which calls none.
+    /// Everything [`new`](Self::new) reads of the driver, takes of the arena and allocates, through a borrow of
+    /// the driver: its checks, the charge to `budget`, the reservation buffers and the table's own vectors, in
+    /// the order `new` states. Every call of the driver and every call that can unwind stands here, so a caller
+    /// that must keep its hold of the driver until nothing is left to call runs this first and hands the driver
+    /// to [`assembled`](Self::assembled), which calls nothing.
+    ///
+    /// Where a call here unwinds, the driver is still the caller's. A charge made ahead of the unwind stays on
+    /// `budget`, which nothing refunds, and the reservation buffers acquired ahead of it return to the arena as
+    /// the unwind drops them.
     ///
     /// # Errors
     ///
@@ -835,35 +940,12 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         let reservation_bytes = disk
             .reservation_limits()
             .map_or(0, |limits| limits.report_bytes());
+        let long_write = disk.long_write().max(geometry.max_transfer());
         Ok(Planned {
-            geometry,
-            reservation_share,
-            reservation_bytes,
-            reservation_buffers,
-        })
-    }
-
-    /// The table over `disk` from what [`planned`](Self::planned) read of it and took of `arena` at `depth`. It
-    /// calls no method of the driver, so a caller that moved the driver out of its own state for this call meets
-    /// no unwind of the driver before the table holds it: the driver is stopped through the table or through the
-    /// caller, and is dropped in no frame between them.
-    pub(crate) fn assembled<P: Platform>(
-        disk: D,
-        arena: &'a BufferArena<P>,
-        depth: u16,
-        planned: Planned<'a>,
-    ) -> Self {
-        let Planned {
-            geometry,
-            reservation_share,
-            reservation_bytes,
-            reservation_buffers,
-        } = planned;
-        Self {
-            disk,
             pools: arena.pools(),
-            _arena_use: BorrowUntilDrop::new(),
+            arena_use: BorrowUntilDrop::new(),
             geometry,
+            long_write,
             records: (0..depth)
                 .map(|slot| Record {
                     token: token_of(slot, 0),
@@ -872,6 +954,40 @@ impl<'a, D: Disk> CommandTable<'a, D> {
                 .collect(),
             free: (0..depth).rev().collect(),
             scratch: Vec::with_capacity(usize::from(depth)),
+            reservation_share,
+            reservation_bytes,
+            reservation_buffers,
+        })
+    }
+
+    /// The table over `disk` from the plan [`planned`](Self::planned) made for it: the plan's parts and the
+    /// driver, moved into the table. `disk` is the driver `planned` read for this plan: the plan's geometry and
+    /// reservation sizes are that driver's. It calls nothing, neither a method of the driver nor an allocation,
+    /// so a caller that moved the driver out of its own state for this call meets no unwind before the table
+    /// holds it: the driver is stopped through the table or through the caller, and is dropped in no frame
+    /// between them.
+    pub(crate) fn assembled(disk: D, planned: Planned<'a>) -> Self {
+        let Planned {
+            pools,
+            arena_use,
+            geometry,
+            long_write,
+            records,
+            free,
+            scratch,
+            reservation_share,
+            reservation_bytes,
+            reservation_buffers,
+        } = planned;
+        Self {
+            disk,
+            pools,
+            _arena_use: arena_use,
+            geometry,
+            long_write,
+            records,
+            free,
+            scratch,
             admission: Admission::Open,
             gone: false,
             abandoned: 0,
@@ -1019,12 +1135,13 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     /// # Errors
     ///
     /// Each refusal returns `hold` and leaves `run` unchanged. `TooLong`: the run is full or adding `hold` would exceed the device's maximum transfer. `ForeignArena`: `hold` belongs to a pool outside `self.pools`, or `run.pools` identifies a different `Pools` instance.
+    #[inline]
     pub fn list(
         &self,
         run: &mut ListRun<'a>,
         hold: NicHold<'a>,
     ) -> Result<(), (NicHold<'a>, Refusal)> {
-        self.listed(run, hold, false)
+        self.listing(run).list(hold)
     }
 
     /// Like [`list`](Self::list), but uses [`NicHold::pad_back`] to extend the reference to an [`IO_UNIT`] boundary. `TooLong` and `ForeignArena` return `hold` before padding, preserving its range and buffer bytes.
@@ -1033,7 +1150,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         run: &mut ListRun<'a>,
         hold: NicHold<'a>,
     ) -> Result<(), (NicHold<'a>, Refusal)> {
-        self.listed(run, hold, true)
+        self.listing(run).list_padded(hold)
     }
 
     /// `front` prepends `header` to the first reference and lists the extended range. It returns `false` and leaves `run` unchanged if `run.holds` is empty, `run.front` is zero, `header.len()` differs from `run.front`, or [`NicHold::put_front`] refuses the header.
@@ -1049,60 +1166,31 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         true
     }
 
-    fn listed(
-        &self,
-        run: &mut ListRun<'a>,
-        mut hold: NicHold<'a>,
-        pad: bool,
-    ) -> Result<(), (NicHold<'a>, Refusal)> {
-        let unit = IO_UNIT as u32;
-        let (offset, len) = hold.span();
-        let count = run.holds.len();
-        let front = match count {
-            0 if !pad => hold.fronting(),
-            _ => 0,
-        };
-        let padded = match pad {
-            true => len.checked_next_multiple_of(unit),
-            false => Some(len),
-        };
-        let bytes = padded
-            .and_then(|len| run.bytes.checked_add(len))
-            .filter(|sum| {
-                (sum.checked_add(run.front + front))
-                    .is_some_and(|sum| sum <= self.geometry.max_transfer())
-            });
-        let room = count + 2 < run.pieces.len() && count < run.holds.capacity();
-        let (Some(bytes), true) = (bytes, room) else {
-            return Err((hold, Refusal::TooLong));
-        };
-        let checked = run
-            .pools
-            .is_none_or(|pools| std::ptr::eq(pools, self.pools));
-        if !checked || !hold.belongs_to(self.pools) {
-            return Err((hold, Refusal::ForeignArena));
+    /// The listing of `run` under this table's pools and largest transfer.
+    #[inline]
+    pub(crate) fn listing<'r>(&self, run: &'r mut ListRun<'a>) -> Listing<'r, 'a> {
+        let ListRun {
+            holds,
+            pieces,
+            identities,
+            bytes,
+            front,
+            pools,
+        } = run;
+        let (places, _) = identities.as_chunks_mut::<HOLD_BYTES>();
+        let slots = pieces.get_mut(1..).unwrap_or_default();
+        let limit = (slots.len().saturating_sub(1)).min(places.len());
+        let checked = pools.is_none_or(|pools| std::ptr::eq(pools, self.pools));
+        Listing {
+            pools: checked.then_some(self.pools),
+            most: self.geometry.max_transfer().saturating_sub(*front),
+            count: holds.len(),
+            bytes: *bytes,
+            slots: &mut slots[..limit],
+            places: &mut places[..limit],
+            holds,
+            words: (bytes, front, pools),
         }
-        if pad && !hold.pad_back() {
-            return Err((hold, Refusal::Unaligned));
-        }
-        let (offset, len) = match pad {
-            true => hold.span(),
-            false => (offset - front, len + front),
-        };
-        if !offset.is_multiple_of(unit) || !len.is_multiple_of(unit) || len == 0 {
-            return Err((hold, Refusal::Unaligned));
-        }
-        let (kind, index, incarnation) = hold.identity();
-        let place = &mut run.identities[count * HOLD_BYTES..(count + 1) * HOLD_BYTES];
-        place[..8].copy_from_slice(&incarnation.to_le_bytes());
-        place[8..12].copy_from_slice(&index.to_le_bytes());
-        place[12..].copy_from_slice(&(kind.index() as u32).to_le_bytes());
-        run.pieces[count + 1] = hold.memory();
-        run.bytes = bytes;
-        run.front += front;
-        run.pools = Some(self.pools);
-        run.holds.push(hold);
-        Ok(())
     }
 
     pub fn submit_write_list(
@@ -1206,7 +1294,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         let Ok(probe) = DeviceRange::new(device.start(), unit) else {
             return Err(Refusal::Unaligned);
         };
-        self.check(buffer, probe)?;
+        self.check(buffer, probe, false)?;
         if device.end() > self.geometry.capacity() {
             return Err(Refusal::OutOfCapacity);
         }
@@ -1453,7 +1541,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         true
     }
 
-    fn check(&self, buffer: &Buffer<'a>, device: DeviceRange) -> Result<(), Refusal> {
+    fn check(&self, buffer: &Buffer<'a>, device: DeviceRange, long: bool) -> Result<(), Refusal> {
         if !custody::admits_submit(self.admission) {
             return Err(match self.admission {
                 Admission::Closed => Refusal::Closed,
@@ -1472,7 +1560,11 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         if device.end() > self.geometry.capacity() {
             return Err(Refusal::OutOfCapacity);
         }
-        if device.byte_len() > self.geometry.max_transfer() {
+        let most = match long {
+            true => self.long_write,
+            false => self.geometry.max_transfer(),
+        };
+        if device.byte_len() > most {
             return Err(Refusal::TooLong);
         }
         if device.byte_len() as usize > buffer.capacity() {
@@ -1522,7 +1614,8 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         } else {
             device
         };
-        if let Err(refusal) = self.check(&buffer, check_range) {
+        let long = !reservation && op == Operation::Write;
+        if let Err(refusal) = self.check(&buffer, check_range, long) {
             return Err(Rejected { buffer, refusal });
         }
         let full = if reservation {
@@ -1874,6 +1967,8 @@ impl<'a, D: Disk> CommandTable<'a, D> {
                 status,
                 failure: if status.deposes() {
                     Failure::Deposed
+                } else if status == DeviceStatus::Unsent {
+                    Failure::Unsent
                 } else {
                     Failure::Device
                 },
@@ -1989,6 +2084,16 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     /// One call makes at most one bounded pick and one driver quiesce before the device stops, and no driver call after.
     /// Only `Quiesced` ends the table's obligations. `Draining` and `Unproven` deliver nothing from the table's records, though the call's pick may deliver finished commands; every outstanding buffer stays owned.
     pub fn quiesce(&mut self, out: &mut Vec<Terminal<'a>>) -> QuiesceProgress {
+        self.quiesce_behind(out, false)
+    }
+
+    /// [`quiesce`](Self::quiesce) for a caller that `waits` for the terminals of its open commands: where the call's pick leaves a command outstanding on a device that shows no loss, the call returns `Draining` and asks no stop of the driver, which keeps running and ends its commands.
+    /// A call that does not wait, one whose pick leaves no command and one on a lost device act as `quiesce` does.
+    pub(crate) fn quiesce_behind(
+        &mut self,
+        out: &mut Vec<Terminal<'a>>,
+        waits: bool,
+    ) -> QuiesceProgress {
         self.close();
         if custody::reaches_driver(self.admission) {
             self.poll(out);
@@ -1997,6 +2102,11 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             }
             if !self.recorded_loss() {
                 self.gone = self.reported_loss();
+            }
+            if waits && !self.gone && !self.recorded_loss() {
+                return QuiesceProgress::Draining {
+                    outstanding: self.pending() + self.abandoned,
+                };
             }
             match self.disk.quiesce() {
                 QuiesceStatus::Pending => {

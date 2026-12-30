@@ -726,6 +726,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("device_tests.rs".to_owned(), 1),
         ("exercise_tests.rs".to_owned(), 1),
         ("holds_tests/gone.rs".to_owned(), 1),
+        ("measure_steps_tests.rs".to_owned(), 2),
         ("measure_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 1),
         ("owner_tests.rs".to_owned(), 6),
@@ -1364,6 +1365,64 @@ fn the_native_library_s_patch_sets_are_named_in_the_binding_file_alone() {
     }
 }
 
+/// `binding.rs` is the one file of the executor that names the binder's rule of the staging names its owner lock's acquisition sweeps. Each form defines `swept` once: the head form hands the name to that rule, and the start form answers `false` for every name, since the start commit's acquisition sweeps nothing. A file of the executor that named the rule outside the binding file would stop the start form's build, whose bind module holds no such item.
+#[test]
+fn the_binder_s_swept_staging_name_rule_is_named_in_the_binding_file_alone() {
+    let rule = concat!("swept", "_name");
+    let names = |text: &str| text.contains(rule);
+    assert!(names(&format!("    bind::{rule}(name)")));
+    assert!(!names("        binding::swept(spelled)"));
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    for read in ["binding_start.rs", "measure.rs", "binding_tests.rs"] {
+        let found = tree.iter().filter(|(path, _)| path == read).count();
+        assert_eq!(found, 1, "premise: the scan reads {read}");
+    }
+    let naming = tree
+        .iter()
+        .filter(|(path, text)| path != "binding.rs" && names(text));
+    let naming: Vec<&str> = naming.map(|(path, _)| path.as_str()).collect();
+    assert_eq!(naming, Vec::<&str>::new());
+    let (head, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
+    for (form, text) in [("binding.rs", head), ("binding_start.rs", start)] {
+        assert_eq!(text.matches("fn swept(").count(), 1, "{form}");
+    }
+    let recipe = include_str!("start-commit-recipe.md");
+    assert_eq!(recipe.matches("| `swept` | ").count(), 1);
+    assert_eq!(names(head), head != start, "binding.rs");
+    let stated = "pub(crate) fn swept(_name: &[u8]) -> bool {\n    false\n}\n";
+    assert_eq!(start.matches(stated).count(), 1, "binding_start.rs");
+    let digest = "0123456789abcdef".repeat(4);
+    let refused = format!("authority-refused-{digest}.tmp");
+    let unconfirmed = format!("authority-unconfirmed-{digest}.tmp");
+    let taken = [
+        "mappings.tmp",
+        "authority.tmp",
+        refused.as_str(),
+        unconfirmed.as_str(),
+    ];
+    for name in taken {
+        let held = super::binding::swept(name.as_bytes());
+        assert_eq!(held, head != start, "{name}");
+    }
+    let short = format!("authority-refused-{}.tmp", "0".repeat(63));
+    let upper = format!("authority-refused-{}.tmp", digest.to_uppercase());
+    let free = [
+        "notes.tmp",
+        "authority",
+        "authority.TMP",
+        short.as_str(),
+        "Authority.tmp",
+        upper.as_str(),
+        "authority.tmp.tmp",
+    ];
+    for name in free {
+        assert!(!super::binding::swept(name.as_bytes()), "{name}");
+    }
+}
+
 #[test]
 fn the_kind_nvme_s_attach_budget_stands_in_the_binding_file_and_the_measure_reads_it_twice() {
     use super::binding::attach_budget;
@@ -1781,7 +1840,7 @@ const FIXTURE_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`.
-const REPLACEMENTS: [(&str, &str, &str); 82] = [
+const REPLACEMENTS: [(&str, &str, &str); 83] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1805,6 +1864,17 @@ const REPLACEMENTS: [(&str, &str, &str); 82] = [
         concat!(
             "    self, BindError, BindRequest, Controller, IdentityError, Mappings, MappingsError, NvmeBinding,\n",
             "    VfioPosture, WcManifest, serial_of,\n",
+        ),
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "pub(crate) use crate::",
+            "bind::{Census, Kernel, Started, SysfsKernel};\n",
+        ),
+        concat!(
+            "pub(crate) use crate::",
+            "bind::{Kernel, Started, SysfsKernel};\n",
         ),
     ),
     (
@@ -2405,6 +2475,11 @@ const REPLACEMENTS: [(&str, &str, &str); 82] = [
             "    bind::staged_record(name)\n",
             "}\n",
             "\n",
+            "pub(crate) fn swept(name: &[u8]) -> bool {\n",
+            "    bind::swept",
+            "_name(name)\n",
+            "}\n",
+            "\n",
             "pub(crate) fn install_refused(error: &io::Error) -> bool {\n",
             "    bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Installed)\n",
             "}\n",
@@ -2486,6 +2561,10 @@ const REPLACEMENTS: [(&str, &str, &str); 82] = [
             "\n",
             "pub(crate) fn staged_record(name: &[u8]) -> Option<&[u8]> {\n",
             "    name.strip_suffix(b\".tmp\")\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn swept(_name: &[u8]) -> bool {\n",
+            "    false\n",
             "}\n",
             "\n",
             "pub(crate) fn install_refused(_error: &io::Error) -> bool {\n",
@@ -2710,12 +2789,22 @@ const REPLACEMENTS: [(&str, &str, &str); 82] = [
     (
         ADAPTER,
         concat!(
+            "    fn start_listing<'k>(\n",
+            "        &'k self,\n",
+            "        program: &str,\n",
+            "        args: &[&str],\n",
+            "        stdout: Option<usize>,\n",
+            "    ) -> io::Result<Box<dyn Started + 'k>> {\n",
+            "        self.kernel.start_listing(program, args, stdout)\n",
+            "    }\n",
+            "\n",
             "    fn start_settled_listing<'k>(\n",
             "        &'k self,\n",
             "        program: &str,\n",
             "        args: &[&str],\n",
+            "        census: Option<Box<Census<'k>>>,\n",
             "    ) -> io::Result<Box<dyn Started + 'k>> {\n",
-            "        self.kernel.start_settled_listing(program, args)\n",
+            "        self.kernel.start_settled_listing(program, args, census)\n",
             "    }\n",
             "\n",
         ),
@@ -3259,6 +3348,13 @@ const REPLACEMENTS: [(&str, &str, &str); 82] = [
             "    Ok(Some((shaped.read_buffers, shaped.write_buffers)))\n",
             "}\n",
             "\n",
+            "pub(crate) fn read_buffer(kind: &str, rated: Option<&Rated>) -> Result<Option<u32>, String> {\n",
+            "    let Some(kind) = DeviceKind::parse(kind) else {\n",
+            "        return Ok(None);\n",
+            "    };\n",
+            "    Ok(Some(planned(kind, rated)?.shaped().read_buffer_bytes))\n",
+            "}\n",
+            "\n",
             "/// # Errors\n",
             "///\n",
             "/// The refusal of [`planned`].\n",
@@ -3527,6 +3623,10 @@ const REPLACEMENTS: [(&str, &str, &str); 82] = [
             "}\n",
             "\n",
             "pub(crate) fn buffers(_kind: &str, _rated: Option<&Rated>) -> Result<Option<(u32, u32)>, String> {\n",
+            "    Ok(None)\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn read_buffer(_kind: &str, _rated: Option<&Rated>) -> Result<Option<u32>, String> {\n",
             "    Ok(None)\n",
             "}\n",
             "\n",
@@ -4910,12 +5010,13 @@ fn tick_uses(warm: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_five_uses_alone() {
+fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_six_uses_alone() {
     let warm = include_str!("../../../../volume/warm.rs");
     let named = [
         "pub(super) const INSTALL_RUN: usize = 1 << 20;",
         "pub(super) const INSTALL_RUN: usize = match option_env!(\"KESTRIKE_MEASURE_INSTALL_RUN\") {",
         "_ => panic!(\"KESTRIKE_MEASURE_INSTALL_RUN takes one value, shipped\"),",
+        "pub(super) const ORDER_RUN: usize = match INSTALL_RUN {",
         "let run = |at: usize| (entries - at).min(INSTALL_RUN);",
         "let mut left = INSTALL_RUN;",
         "let run = (extents(lane) - marks.marked).min(INSTALL_RUN);",
@@ -15951,7 +16052,7 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
 /// `UNREAD` supplies a zero-microsecond read offset for `Settled`.
 static UNREAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-struct Settled<'s> {
+pub(crate) struct Settled<'s> {
     opened: std::time::Instant,
     waited: std::cell::Cell<std::time::Duration>,
     settles: std::cell::Cell<u32>,
@@ -15961,7 +16062,7 @@ struct Settled<'s> {
 }
 
 impl<'s> Settled<'s> {
-    fn new(settled: &'s dyn Fn(u32), read_us: &'s std::sync::atomic::AtomicU64) -> Self {
+    pub(crate) fn new(settled: &'s dyn Fn(u32), read_us: &'s std::sync::atomic::AtomicU64) -> Self {
         Self {
             opened: std::time::Instant::now(),
             waited: std::cell::Cell::new(std::time::Duration::ZERO),
@@ -16014,12 +16115,22 @@ impl Kernel for &Settled<'_> {
     }
 
     super::binding::head_form! {
+        fn start_listing<'k>(
+            &'k self,
+            program: &str,
+            args: &[&str],
+            stdout: Option<usize>,
+        ) -> io::Result<Box<dyn Started + 'k>> {
+            SysfsKernel.start_listing(program, args, stdout)
+        }
+
         fn start_settled_listing<'k>(
             &'k self,
             program: &str,
             args: &[&str],
+            census: Option<Box<super::binding::Census<'k>>>,
         ) -> io::Result<Box<dyn Started + 'k>> {
-            SysfsKernel.start_settled_listing(program, args)
+            SysfsKernel.start_settled_listing(program, args, census)
         }
 
         fn open_device(&self, node: &std::path::Path, claim: bool) -> io::Result<std::fs::File> {

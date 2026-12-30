@@ -60,6 +60,12 @@ mod reuse_tests;
 #[path = "duties_page_step_tests.rs"]
 mod page_step_tests;
 
+#[path = "duties_ask_tests.rs"]
+mod ask_tests;
+
+#[path = "duties_lane_round_tests.rs"]
+mod lane_round_tests;
+
 /// `NEVER` puts the time ceiling beyond the test duration, so only a due publication starts a capture pass.
 pub(crate) const NEVER: u64 = 1 << 60;
 
@@ -4124,6 +4130,7 @@ fn a_step_over_a_read_the_set_does_not_hold_returns_no_signal_and_sets_no_latch(
                 read: read.clone(),
                 own,
                 bounds: wide,
+                holds: (1_000, 1_000),
             };
             assert!(duties.lane.submit(job).is_ok(), "the lane is idle");
             let Some(Done::Step {
@@ -4276,7 +4283,10 @@ struct Ahead {
     single_free_slot: bool,
 }
 
-fn a_tenure_behind_publications_made_by_hand(publications: u64, measured: (u64, u64)) -> Ahead {
+fn a_tenure_behind_publications_made_by_hand(
+    publications: u64,
+    (measured, earlier): ((u64, u64), [(u64, u64); 2]),
+) -> Ahead {
     use crate::failover::takeover::tests::designate;
     use crate::host::serve::tests::inline;
     inline(|| {
@@ -4308,6 +4318,7 @@ fn a_tenure_behind_publications_made_by_hand(publications: u64, measured: (u64, 
                     if ready {
                         capture.pace.rates = [(1, 100); 2];
                         capture.measured = Some(measured);
+                        capture.earlier = earlier.map(|(run_us, beside_us)| (run_us, beside_us, 0));
                     }
                     let exit = duties.turn(owner, now);
                     let pass = &duties.capture.as_ref().unwrap().pass;
@@ -4348,7 +4359,8 @@ fn a_tenure_whose_cut_lies_outside_the_reach_publishes_twice_its_pass_ahead_of_t
     ] {
         let held_us = (UNITS - 1) * BLOCK_US;
         let lets_in = (beside_us + (UNITS * a_unit_us).max(held_us)).div_ceil(BLOCK_US);
-        let ahead = a_tenure_behind_publications_made_by_hand(1, (a_unit_us, beside_us));
+        let ahead =
+            a_tenure_behind_publications_made_by_hand(1, ((a_unit_us, beside_us), [(0, 0); 2]));
         assert_eq!(
             ahead.started_with_blocks_left, started,
             "the blocks left to the bound where the second pass starts: the case sets the tenure's measure by \
@@ -4362,10 +4374,39 @@ fn a_tenure_whose_cut_lies_outside_the_reach_publishes_twice_its_pass_ahead_of_t
 }
 
 #[test]
+fn a_tenure_starts_its_pass_by_the_longest_of_its_last_three_measured_passes() {
+    const UNITS: u64 = 2;
+    const BLOCK_US: u64 = 100;
+    let (margin, half) = (wide().margin, region() / 2);
+    let fits = 2 * half - margin;
+    assert!(margin + 2 < half && 2 * UNITS < fits, "the premise");
+    let (short, long) = ((0, 0), (2 * BLOCK_US, (fits - 2 * UNITS) * BLOCK_US));
+    for (measured, earlier, started) in [
+        (short, [short, short], margin + 2),
+        (long, [short, short], half),
+        (short, [long, short], half),
+        (short, [short, long], half),
+    ] {
+        let ahead = a_tenure_behind_publications_made_by_hand(1, (measured, earlier));
+        assert_eq!(
+            ahead.started_with_blocks_left,
+            Some(started),
+            "the blocks left to the bound where the second pass starts behind the measures {measured:?} and \
+             {earlier:?}, the last pass first, at a block each {BLOCK_US} microseconds: the short pass lets in \
+             the one block of the policy's hold and starts twice that and the margin of {margin} ahead, the \
+             long pass lets in {fits} blocks and starts at half the region, {half}, and the longest of the \
+             three places the start, so a tenure that reads its last pass alone starts {} blocks ahead in \
+             the last two rows",
+            margin + 2
+        );
+    }
+}
+
+#[test]
 fn a_tenure_with_a_single_free_slot_publishes_none_ahead_of_its_bound() {
     let ahead_of_the_bound = wide().margin + 2;
     for (publications, single, started) in [(1, false, Some(ahead_of_the_bound)), (2, true, None)] {
-        let ahead = a_tenure_behind_publications_made_by_hand(publications, (0, 0));
+        let ahead = a_tenure_behind_publications_made_by_hand(publications, ((0, 0), [(0, 0); 2]));
         assert_eq!(
             ahead.single_free_slot, single,
             "the premise: behind {publications} publications of the tenure, of three slots"

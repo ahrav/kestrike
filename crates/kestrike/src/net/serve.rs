@@ -9,7 +9,7 @@
 //! - A request's manifest comes from its read's verified information. DATA fragment `i` carries payload bytes `[i * 8192, min((i + 1) * 8192, total))` from at most two retained chunks. For a nonempty object, the ACK that advances `serve.base` to `manifest.count()` ends the request.
 //! - A DATA fragment's body CRC32C covers exactly its payload bytes. The core keeps each retained chunk's window checksums in that chunk's row.
 //! - A chunk stays retained until the receipt base passes its last fragment, or its request ends, and every device reference to its buffer returned; [`ServeCore::reap`] drops such chunks, visiting only requests whose holding bit is set, with no further ACK. A request holds at most [`BUFFERS_PER_READ`] distinct backing buffers, plus one for each read command beyond the first the core lets a request hold outstanding or granted, across retained chunks, chunks a device still reads, and its outstanding or granted read commands; the next command is granted only within that bound, wherever the client's cumulative grant stands, so a read keeps its buffers full while its client drains them, and each released chunk frees the buffer of one more command.
-//! - A fragment's first send needs the client's cumulative grant to exceed its index; a retransmission needs no grant. Every datagram takes one pacing token from its peer and its wire bytes from the core's egress [`Shaper`] at staging, whose rate the caller's [`control`](ServeCore::control) steps settle just below the share of the host's bandwidth allowance whose bursts the allowance queues; a frame stages only when both admit it. The request the shaper refused keeps its turn, and the next data round visits it once the bucket holds its frame's bytes. A data round that stages nothing because the shaper refused it after its poll's replies runs before the replies of every following poll until a data round stages a frame or ends with no request waiting, and over those polls replies spend only the bytes above the refused frame's need, so once the short-request pass has staged the [`SHORT_AHEAD`] frames it may, the frame's credit accumulates however small the refill between polls and however many replies arrive; then the next poll's replies spend first again. On a shaped core, behind a data round that staged a frame for a read of two fragments or more, the short-request pass runs ahead of each following data round while such a read whose receipt base stands below its fragment count is ready, whether the shaper or the batch size ended that round. It takes each ready request that has no manifest or whose manifest counts at most one fragment. Every frame the pass stages counts toward [`SHORT_AHEAD`], so between two frames a data round stages for longer reads the pass stages at most [`SHORT_AHEAD`] frames, 67,408 wire bytes, which the shaper's floor admits in 135 microseconds.
+//! - A fragment's first send needs the client's cumulative grant to exceed its index; a retransmission needs no grant. Every datagram takes one pacing token from its peer and its wire bytes from the core's egress [`Shaper`] at staging, whose rate the caller's [`control`](ServeCore::control) steps settle just below the share of the host's bandwidth allowance whose bursts the allowance queues; a frame stages only when both admit it. The request the shaper refused keeps its turn, and the next data round visits it once the bucket holds its frame's bytes. A data round that stages nothing because the shaper refused it after its poll's replies runs before the replies of every following poll until a data round stages a frame or ends with no request waiting, and over those polls replies spend only the bytes above the refused frame's need, so once the short-request pass has staged the [`SHORT_AHEAD`] frames it may, the frame's credit accumulates however small the refill between polls and however many replies arrive; then the next poll's replies spend first again. On a shaped core the short-request pass runs behind each frame a data round stages for a read of two fragments or more, inside that round and ahead of each following data round while such a read whose receipt base stands below its fragment count is ready, whether the shaper or the batch size ended that round. It takes each ready request that has no manifest or whose manifest counts at most one fragment. Every frame the pass stages counts toward [`SHORT_AHEAD`], so between two frames a data round stages for longer reads the pass stages at most [`SHORT_AHEAD`] frames, 67,408 wire bytes, which the shaper's floor admits in 135 microseconds.
 //! - Each poll stages one batch, and the caller reports its sent prefix. A data round visits the ready requests in table-slot order from its cursor and sends up to [`DATA_BURST`] frames of each visited request before it moves on. Visits throttled by the shaper or partly covered by the sent prefix keep their sent-frame count across polls, so the per-visit limit holds across polls. A visit the pacer stops before it stages a frame leaves the cursor where the visit found it. Unsent frames regain their pre-staging state, pacing tokens and shaper bytes. These rules, and the start of a wait at a first send, hold for a `send` that returns: one that unwinds leaves its batch staged, with no frame counted as sent and none restored. Reply and data rounds resume at their earliest unsent frames, and a round the shaper throttles resumes at the throttled source.
 //! - An ACK that names another manifest, lowers the base or the grant, acknowledges an unsent fragment, or grants more than the window above its base changes nothing.
 //! - An ACK's receipt mask names the fragments the client holds above its base; the fragments below the highest held one that the mask leaves out are holes, and the core queues them for resending ahead of new fragments, at most once per guard interval per request, so one lost fragment costs about a round trip instead of a retry interval; the guard is [`HOLE_GUARD_US`] before a request's first round and before the first round after its receipt base advances, and doubles with each further round while the base stands, up to [`HOLE_GUARD_DOUBLINGS`] times, so a request whose holes stand resends them at lengthening intervals; each resent fragment states the request's count of hole rounds and retries, which the transport reads to choose another source port than the fragment's first send; a hole round never names an unsent fragment, and a mask that does is stale. A retry falls due after a wait without progress that starts at `retry_us` and doubles with each retry since the request's last progress, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times, at most `attempts` times. The first retry since progress resends the last sent fragment alone, each later one restarts from the receipt base, and each clears the queued holes. A wait on a receipt counts from the first send of the frame that opens it, and from each later receipt progress and retry: from the first send of a fragment once every earlier fragment is acknowledged, and from the first send of an empty object's frame. A frame is sent once the caller's `send` reports it in its prefix, whether or not the transport took it, so a frame the caller consumed without offering it starts the wait as a frame sent and lost does; and the time of a send is the `now_us` of the poll that sends it, so the time a caller's turn spends ahead of the send counts against the wait. The wait starts at the later of the request's progress time and that send's time, which is no earlier than the chunk that ended a wait on the read where the caller's times do not step back; the hosted caller owes that rule, which `host/serve.rs` states among the caller's duties of `serve`: `now` nondecreasing on the one timeline of `Owner::poll`. A frame that opens a wait and has not gone out charges no retry and spends no attempt: the request waits on a fragment's receipt only once a poll's sent prefix held the fragment. A frame sent once and staged again, behind a retry or a duplicate GET, leaves the wait as it runs, and a fragment first sent beside an unacknowledged frame joins that frame's wait. A sent frame's retry therefore falls due at most one retry wait, with the doubling, behind the latest of the start of its wait, its send, the request's last ACK that raised the base or the grant, and the request's last retry; a tick at or behind that time counts one retry where the wait is still due, the deadline has not come and an attempt is left, and nothing here bounds when the frame is sent again. So, where the caller's times do not step back, a chunk whose first fragment opens a wait is not due for a retry until one retry wait behind that send, however late its read returned. The deadline and attempt exhaustion end the request with one ERROR. A duplicate GET with the same fingerprint and session tightens the deadline and requeues the unacknowledged work of the live request and its one read, or replays the cached terminal; a duplicate from the same session with another fingerprint is refused `ConflictingRequest`, and one from another session is refused `SessionMismatch` while the request is live and dropped with no reply once it ended.
@@ -17,7 +17,7 @@
 //! - GET, ACK and CANCEL name a peer's wire ID, which the namespace resolves. [`GetOutcome::Read`] returns the namespace's table handle for subsequent read events and drain checks.
 //! - GET bound: `gets` equals the namespace's live GET records, active and draining, since [`ServeCore::get`] admits each one and [`ServeCore::release_drained`] releases each one. A fresh GET is admitted only while `gets` stands below the read-backed count the core was created with, and each live GET record is charged against that count until its release. At that count a GET the namespace has room for waits as the next item states or is refused `RequestPressure` under [`PressureRefusals::reads`], settled as every pressure refusal is; a GET the namespace itself refuses keeps the namespace's refusal and its cause.
 //! - When [`ServeCore::release_drained`] releases a draining GET record, the admission conditions in effect at release govern whether a waiting GET can proceed. If the client repeats the GET while it waits, the owner refuses the repeat with `RequestPressure`.
-//! - Unsent sum: each unended request contributes its admitted wire-byte bound to `unsent` until manifest binding. Binding replaces the bound with the DATA wire bytes awaiting first send from `next`. Before binding, `unsent_short` includes the contribution when the bound is at most `FULL_FRAME`. After binding, `unsent_short` includes the contribution if the manifest counts at most one fragment. A request admitted with a two-fragment bound therefore enters `unsent_short` at binding if its manifest counts one fragment. Staging a first send deducts its wire bytes from the applicable sums; settling an unsent frame restores them. Ending a request removes its remaining contribution. For shaped egress, [`ServeCore::admit_bytes`] requires the new bound and the backlog ahead of it to drain by the deadline. For bounds at or below `FULL_FRAME`, admission counts `unsent_short` plus at most `FULL_FRAME` of longer-read backlog because one longer frame can stage between short passes. For larger bounds, admission counts all of `unsent`. While DATA awaits a client grant, its wire bytes count toward the applicable sums, so a request whose client grants no fragment keeps its share of them until the request ends, at the latest at its deadline. Admission counts expired requests until [`ServeCore::tick`] ends them.
+//! - Unsent sum: each unended request contributes its admitted wire-byte bound to `unsent` until manifest binding. Binding replaces the bound with the DATA wire bytes awaiting first send from `next`. Before binding, `unsent_short` includes the contribution when the bound is at most `FULL_FRAME`. After binding, `unsent_short` includes the contribution if the manifest counts at most one fragment. A request admitted with a two-fragment bound therefore enters `unsent_short` at binding if its manifest counts one fragment. Staging a first send deducts its wire bytes from the applicable sums; settling an unsent frame restores them. Ending a request removes its remaining contribution. For shaped egress, [`ServeCore::admit_bytes`] requires the new bound and the backlog ahead of it to drain by the deadline. For bounds at or below `FULL_FRAME`, admission counts `unsent_short` plus, of the longer-read backlog, at most one `FULL_FRAME` and one more for each [`SHORT_AHEAD`] short requests with a fragment awaiting its first send, because one longer frame stages ahead of the short-request pass and one behind each [`SHORT_AHEAD`] frames of it. For larger bounds, admission counts all of `unsent`. While DATA awaits a client grant, its wire bytes count toward the applicable sums, so a request whose client grants no fragment keeps its share of them until the request ends, at the latest at its deadline. Admission counts expired requests until [`ServeCore::tick`] ends them.
 //! - A PARKED answer identifies only its frame's wire request, key and session in the peer's reply ring. [`ServeCore::queue_parked`] queues one when its caller took a GET frame for a request it holds parked, unless the peer's ring still queues that request's answer, which then answers the frame too: a ring queues one answer at most for a request. [`ServeCore::answer_read`] queues one for a request that waits on its read. The core starts none on a timer. It stages under its peer's pacer and the egress shaper, and binds no manifest: sending it, dropping it at a full ring with the count, or emptying it at a matching CANCEL, at the request's end or wake, at the chunk or read end that ends its wait on its read, or at the session's retirement changes no request.
 //! - A cached terminal answers duplicates with a matching session and fingerprint while `now_us < max(deadline_us, end_us) + linger_us`, with the expiry addition saturating. Within that time it answers an ACK of its session too, with at most one reply for one ACK: the final ACK of a completed request's manifest and key counts as a replay alone, and a cached ERROR answers an ACK under its key, whichever manifest, base and grant the ACK names, since an error row holds the GET's fingerprint and neither a manifest nor a receipt base; so a reader that holds the manifest and resends ACKs alone learns of a terminal the network lost. While the ended request's own ERROR is still due, or its peer's ring still queues an ERROR of that request, that ERROR alone answers the ACK. Every other ACK that names no live request counts as stale and draws no reply. Fresh admission clears the row and advances the watermark; session retirement clears both.
 //! - Bounded idle work: every request with a frame to send has its ready bit set; each unended request's due time is at most its deadline and, while it waits on receipt, its retry time, an ended request's due time is `u64::MAX`, and `tick_due_us` is at most every due time; a slot's ended bit is set exactly while it holds an ended request; a reply round runs only while a ring entry is queued, and a peer's busy bit is set exactly while its ring queues an entry, so a round jumps from an empty ring to the next peer whose ring queues one. A poll with no ready bit set reads only the ready count, a poll whose ready requests have nothing to send clears each of their bits once, and a data round visits a request whose peer is out of pacing tokens at most once per poll; a tick before its bound returns at once, and otherwise visits only requests whose due time has passed, which includes every request whose deadline or retry is due; a drain release visits only ended requests whose holding bit is clear, since an ended request keeps a chunk exactly while its holding bit is set; a reap visits only requests whose holding bit is set, which every request keeping a passed or ended chunk a device reads has, and a reap with no holding bit set reads only the holder count.
@@ -195,6 +195,7 @@ pub(super) struct PutReply {
     pub(super) status: u16,
     pub(super) index: u32,
     pub(super) offset: u64,
+    pub(super) flags: u8,
 }
 
 /// A GET's retained outcome: the fingerprint a duplicate must repeat and the terminal it replays.
@@ -701,7 +702,7 @@ pub struct ServeCore {
     replies: Box<[Option<Reply>]>,
     /// Each peer's oldest queued reply and queued count.
     reply_heads: Box<[(u32, u32)]>,
-    /// Ring entries queued over every peer, emptied ones included until their ring passes them; a reply round runs only while this is positive.
+    /// `queued` counts entries across all peer rings, including emptied entries that still occupy a slot.
     queued: u32,
     /// Ring entries that hold a published fill's first PUT RESULT, from its queueing until a send takes it or the ring drops it.
     put_results: u32,
@@ -754,8 +755,8 @@ pub struct ServeCore {
     woken: Box<[u64]>,
     /// `unsent` counts DATA wire bytes awaiting first transmission across unended requests. Each request contributes its admitted bound until its manifest binds, then the wire bytes from fragment `next` onward.
     unsent: u64,
-    /// `unsent_short` sums `unsent()` across unended requests for which `short()` is true.
-    unsent_short: u64,
+    /// `unsent_short.0` sums `unsent()` across unended requests for which `short()` is true. `unsent_short.1` counts those requests with `unsent() > 0`, each one fragment awaiting first transmission.
+    unsent_short: (u64, u32),
     /// The checksum mechanism DATA fragments' body crcs come from.
     crc: Crc32c,
     /// Table slot `s` owns rows `s * rows` up to `(s + 1) * rows` of each of the three tables below. A chunk keeps one of its slot's rows from delivery until it is dropped.
@@ -933,7 +934,7 @@ impl ServeCore {
             waiters: 0,
             woken: vec![0; words].into_boxed_slice(),
             unsent: 0,
-            unsent_short: 0,
+            unsent_short: (0, 0),
             crc: Crc32c::detect(),
             rows: slot_rows,
             window_crcs,
@@ -1078,6 +1079,22 @@ impl ServeCore {
         let width = self.config.replies;
         let (head, len) = &mut self.reply_heads[usize::from(peer)];
         *head = if *head + 1 == width { 0 } else { *head + 1 };
+        *len -= 1;
+        self.queued -= 1;
+        self.reply_busy[usize::from(peer) / 64] &= !(u64::from(*len == 0) << (peer % 64));
+    }
+
+    #[inline]
+    fn trim_reply(&mut self, peer: u16, at: usize) {
+        let width = self.config.replies;
+        let (head, len) = &mut self.reply_heads[usize::from(peer)];
+        let mut newest = *head + *len - 1;
+        if newest >= width {
+            newest -= width;
+        }
+        if at != usize::from(peer) * width as usize + newest as usize {
+            return;
+        }
         *len -= 1;
         self.queued -= 1;
         self.reply_busy[usize::from(peer) / 64] &= !(u64::from(*len == 0) << (peer % 64));
@@ -1575,6 +1592,20 @@ impl ServeCore {
         }
     }
 
+    pub(super) fn clear_authority(
+        &mut self,
+        peer: PeerId,
+        epoch: u64,
+        request: u64,
+        key: &[u8; 32],
+    ) {
+        let authority = |terminal: &Terminal| matches!(terminal, Terminal::Put(put) if put.kind == Kind::PutAuthority);
+        if let Some(at) = self.queued_at(peer, epoch, request, key, authority) {
+            self.replies[at] = None;
+            self.trim_reply(peer.0, at);
+        }
+    }
+
     pub(super) fn replies_full(&self, peer: PeerId) -> bool {
         let heads = self.reply_heads.get(usize::from(peer.0));
         heads.is_some_and(|&(_, len)| len == self.config.replies)
@@ -1625,7 +1656,7 @@ impl ServeCore {
         }
     }
 
-    /// `admit_bytes` passes the egress shaping flag to `payload` and computes the DATA wire bound from the returned byte count capped at `metadata_cap + body_cap`. For shaped egress, admission requires the bound and the backlog ahead of it to drain by the deadline. A bound at or below `FULL_FRAME` counts `unsent_short` plus at most `FULL_FRAME` of longer-read backlog; a larger bound counts all of `unsent`. Admission adds the bound to `unsent` and, for a bound at or below `FULL_FRAME`, to `unsent_short`. A missing serve record or a missed drain deadline returns `false` and preserves both sums. Only a deadline refusal increments `refused_deadline`.
+    /// `admit_bytes` passes the egress shaping flag to `payload` and computes the DATA wire bound from the returned byte count capped at `metadata_cap + body_cap`. For shaped egress, admission requires the bound and the backlog ahead of it to drain by the deadline. A bound at or below `FULL_FRAME` counts `unsent_short.0` plus the longer-read backlog up to one `FULL_FRAME` and one more for each [`SHORT_AHEAD`] requests that `unsent_short.1` counts; a larger bound counts all of `unsent`. Admission adds the bound to `unsent` and, for a bound at or below `FULL_FRAME`, to `unsent_short`. A missing serve record or a missed drain deadline returns `false` and preserves both sums. Only a deadline refusal increments `refused_deadline`.
     #[inline]
     pub(super) fn admit_bytes<C, F>(
         &mut self,
@@ -1645,8 +1676,10 @@ impl ServeCore {
         let short = bytes <= FULL_FRAME;
         if shaped {
             let ahead = if short {
-                let longer = self.unsent.saturating_sub(self.unsent_short);
-                (self.unsent_short).saturating_add(longer.min(FULL_FRAME))
+                let longer = self.unsent.saturating_sub(self.unsent_short.0);
+                // The `ahead` estimate allows one `FULL_FRAME` of longer-read traffic up front and another per `SHORT_AHEAD` queued short frames, capped at `longer` bytes.
+                let rounds = 1 + u64::from(self.unsent_short.1) / u64::from(SHORT_AHEAD);
+                (self.unsent_short.0).saturating_add(longer.min(rounds * FULL_FRAME))
             } else {
                 self.unsent
             };
@@ -1660,9 +1693,19 @@ impl ServeCore {
         serve.charged = bytes;
         self.unsent = self.unsent.saturating_add(bytes);
         if short {
-            self.unsent_short = self.unsent_short.saturating_add(bytes);
+            self.short_moved(0, bytes);
         }
         true
+    }
+
+    /// `from` and `to` must be the old and new unsent byte contributions of the same short request.
+    #[inline]
+    fn short_moved(&mut self, from: u64, to: u64) {
+        let (bytes, frames) = self.unsent_short;
+        self.unsent_short = (
+            bytes.saturating_sub(from).saturating_add(to),
+            (frames.saturating_sub(u32::from(from > 0))).saturating_add(u32::from(to > 0)),
+        );
     }
 
     /// Restarts request `id`'s progress clock at `now_us`, as its parked wait ends in a read, and empties the PARKED answer its peer's ring still queues for it, if any.
@@ -1809,8 +1852,7 @@ impl ServeCore {
                     let exact = unsent_bytes(manifest.total(), 0);
                     self.unsent = (self.unsent.saturating_sub(serve.charged)).saturating_add(exact);
                     let exact_short = if manifest.count() <= 1 { exact } else { 0 };
-                    self.unsent_short = (self.unsent_short.saturating_sub(charged_short))
-                        .saturating_add(exact_short);
+                    self.short_moved(charged_short, exact_short);
                 }
                 if manifest.count() > 1 {
                     let slot = usize::from(id.slot());
@@ -2236,7 +2278,7 @@ impl ServeCore {
         };
         self.ended_since_scan = true;
         self.unsent = self.unsent.saturating_sub(serve.unsent());
-        self.unsent_short = self.unsent_short.saturating_sub(serve.unsent_short());
+        self.short_moved(serve.unsent_short(), 0);
         serve.ended = true;
         // Ending clears `disarmed`. Nothing reads the flag of an ended request: a manifest bound after the end sets it again and arms nothing, so the due time stays at `u64::MAX`.
         serve.disarmed = false;
@@ -2632,7 +2674,7 @@ impl ServeCore {
         }
     }
 
-    /// Each visit stages up to [`DATA_BURST`] frames for a ready request, starting at the cursor. The round ends when `budget` frames are staged, when every ready request has staged its last frame or waits on its peer's pacer for this round, or when the shaper throttles a frame. Throttling saves the visit's staged-frame count in `open_burst` and positions the next poll at the throttled slot. The round's first visit continues `open_burst` if the visit reaches that burst's slot.
+    /// Each visit stages up to [`DATA_BURST`] frames for a ready request, starting at the cursor. On a shaped core, [`visit_short`](Self::visit_short) runs behind each frame the round stages for a request whose `long` bit is set. The round ends when `budget` frames are staged, when every ready request has staged its last frame or waits on its peer's pacer for this round, or when the shaper throttles a frame. Throttling saves the visit's staged-frame count in `open_burst` and positions the next poll at the throttled slot. The round's first visit continues `open_burst` if the visit reaches that burst's slot.
     /// Returns whether the shaper ended the round before it staged a frame.
     fn visit_ready<C: Chunk, F>(
         &mut self,
@@ -2646,6 +2688,8 @@ impl ServeCore {
         let mut throttled = false;
         let slots = requests.table().slots();
         let mut open = self.open_burst.take();
+        // Pacing tokens, shaper bytes, and ready frames arrive only between polls, so an empty `visit_short` pass skips further short passes for the round.
+        let mut pass = self.shaper.rate() != Shaper::UNSHAPED;
         'round: while self.staged.len() < budget && self.ready_count > 0 {
             let Some(slot) = self.next_ready(self.cursor) else {
                 break;
@@ -2664,6 +2708,11 @@ impl ServeCore {
                         burst += 1;
                         if long {
                             self.ahead.1 = SHORT_AHEAD;
+                            if pass {
+                                let before = self.staged.len();
+                                self.visit_short(requests, now_us, budget);
+                                pass = self.staged.len() > before;
+                            }
                         }
                     }
                     Step::Throttled => {
@@ -2807,8 +2856,7 @@ impl ServeCore {
                             if index == prior_next {
                                 self.unsent = self.unsent.saturating_add(frame.bytes);
                                 if serve.short() {
-                                    self.unsent_short =
-                                        self.unsent_short.saturating_add(frame.bytes);
+                                    self.short_moved(0, frame.bytes);
                                 }
                             }
                         }
@@ -2975,7 +3023,7 @@ impl ServeCore {
                     serve.resend = serve.next;
                     self.unsent = self.unsent.saturating_sub(bytes);
                     if serve.short() {
-                        self.unsent_short = self.unsent_short.saturating_sub(bytes);
+                        self.short_moved(bytes, 0);
                     }
                 } else {
                     serve.resend = index + 1;
@@ -3322,7 +3370,7 @@ impl ServeCore {
         let bit = |words: &[u64], slot: usize| words[slot / 64] & (1 << (slot % 64)) != 0;
         let mut gets = 0u32;
         let mut unsent = 0u64;
-        let mut unsent_short = 0u64;
+        let mut unsent_short = (0u64, 0u32);
         let mut peer_gets = vec![0u32; self.peer_gets.len()];
         for slot in 0..requests.table().slots() as usize {
             let (ready, ended, due) = (
@@ -3345,7 +3393,8 @@ impl ServeCore {
             gets += 1;
             if !serve.ended {
                 unsent += serve.unsent();
-                unsent_short += serve.unsent_short();
+                unsent_short.0 += serve.unsent_short();
+                unsent_short.1 += u32::from(serve.unsent_short() > 0);
             }
             assert_eq!(
                 bit(&self.long, slot),
@@ -3531,6 +3580,7 @@ fn frame<'c, 'a, C: Retained<'a>, F>(
                     ..header(Kind::Error, reply.request, reply.key)
                 },
                 Terminal::Put(put) => Header {
+                    flags: put.flags,
                     count: put.count,
                     grant: put.grant,
                     status: put.status,

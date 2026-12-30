@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 117 |
+| Revision | 122 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. A handoff that the gate released shows that the target serves under the gate's checks (step 4); whether the target serves the bytes stored ahead of the handoff is shown by a read, ahead of any refill of its key, of a key known from ahead of the handoff. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -139,7 +139,9 @@
 - **Precondition:** a shard to move.
 - **Target proof:** the shard record ([reading a store record](README.md#reading-a-store-record)) names the
   owner, the standby (the target), `(g, E)` and a checkpoint; the active volume's record enrolls a pair for the
-  target's live attach; and the target reads `active` in `{directory_file}`. The gate admits a handoff to any
+  target's live attach, and that pair's line in `kestrike-record` states the target's limits behind the word
+  `limits` with `admitted` `true` (Deviation, for a pair that states none); and the target reads `active` in
+  `{directory_file}`. The gate admits a handoff to any
   host that is not retired, a `draining` one included (`failover/zone_loop/deploy.rs`), so a target under another
   drain is refused here: the handoff would give a drained host a new role.
 - **Action:** read both records; read the target's report entry (`entries.phase` `standby`, role standby,
@@ -180,6 +182,16 @@
   `{escalation_owner}` with the host and its report's `writer.boot`. The gate refuses the handoff `stale` while
   that report stands (step 2's Deviation), and a process reads its executable once, so a later report of the
   same `writer.boot` names no build either.
+  A target's pair whose line holds no word `limits` states none: no comparison holds the transfer to it (What the
+  code does). A target whose limits cannot hold the owner's set then takes the shard, its warm load refuses the
+  owner's checkpoint, and it serves none of the objects the owner held, where its start holds as where its cold
+  fallback drops the checkpoint. So have the target's pair state its limits ahead of step 2.
+  A target whose process runs a standby's wait writes them in its first view period (What the code does): wait out
+  that period behind its start and read the line again.
+  A target that runs the owner program writes none at any restart: compare the `volume_bytes`, `keys_max` and
+  `object_bytes` of its owner file with the owner's, the three keys that size a plan's storage (`SIZING` of the
+  owner's plan), send nothing while one differs, and record that no comparison of the code held this handoff.
+  The read of the two files is `TBD - BLOCKS EXECUTION`.
   Behind the end of a loss attempt on the same volume the loop names no host
   standby on an entry that the volume held at that time, the former owner's among them, until one tick and
   `detach_settle_us` have passed behind the survey that dated the end (`ZoneLoop::detach_reaches` in
@@ -288,8 +300,7 @@
   publication near the bound such a shard stands in the first case; it stands in the second until that
   publication, and a tenure whose pass lets in more than the whole region stands in the second wherever its log has passed half the
   region above its checkpoint's cut. A roll that comes due while a capture pass runs drops that pass over a checkpoint
-  that stands so, once its other start conditions hold, and waits for the pass's end over any other; the roll's cap of 10 seconds counts from the roll's own start and holds no part of that wait. A request sent again behind a `resumed-deadline` takes the pass the earlier try left running, or
-  its checkpoint once it stands, and starts no second pass.
+  that stands so, once its other start conditions hold, and waits for the pass's end over any other; the roll's cap of 10 seconds counts from the roll's own start and holds no part of that wait. A restart request that the owner receives inside 60 seconds of a restart's `resumed-deadline` waits for a pass whose Publish is sent, runs no pass over a checkpoint that stands within its reach, and drops a pass whose Publish is unsent there. Its reach is wider than the half: twice the half, 16,386 blocks under that plan, less the blocks one pass lets in at the tenure's pace and the log's margin, 1,024 blocks under that plan, and never less than the half (`stands_apart` in the same file), the widest at which the next tenure's first pass fits the room the restart leaves it. Past that reach the request waits for the pass under way and resumes again where that pass outlasts the deadline. A third request sent at that resume meets the same pass 10 seconds further on: at an owner of 7,142,858 objects whose pass takes 23.44 s and lets in 7,032 blocks it has at most 7.3 s left, and the request ends behind its Publish ([A larger owner](../../sizing.md#a-larger-owner) gives the arithmetic, which no run on such an owner stands behind). A transfer sent again reads the half.
   The wait for the command's decision has an escalation bound of its own, counted from the submission's recorded
   time, for which the tree fixes no value: `TBD - BLOCKS EXECUTION` until the owner sets it. No count of ticks
   bounds that wait: a tick that formed no zone view decides no command and leaves each one queued
@@ -318,7 +329,7 @@
   takeover can write one between step 1's read and the command. So read the shard record again after every refusal
   and record it; where it names another owner or another `(g, E)` than step 1's, a resend names a tenure the
   record left, and a handoff of the shard starts again at step 1 under a new id. `Refused` with `receipts` has two causes. One is the bound of the handoff receipts: the gate holds `MAX_HOSTS` (4096) handoff receipts, a retry with the handoff it replaced counting
-  as one (RECEIPTS in `failover/rollout/gate.rs`). It keeps the receipt of a verified handoff for its life, and a gate that takes its handover takes none of those (`Gate::parted`); the receipt of an abandoned handoff leaves on the tick that drops its row. A rebuild holds the same bound: a log is refused `Length` where the rows the gate holds, merged with the log's, would hold more than `MAX_HOSTS` receipts, as a log that adds two receipts does on a gate one below the bound (`Gate::rebuild`); that refusal takes the rebuild rule of [RB-wave](RB-wave.md) step 3. The other is the budget of rows: the gate's abandoned and unreleased actions together number `MAX_HOSTS` (`Gate::check_in_place`). An unreleased action leaves that count when it verifies, and an abandoned one on
+  as one (RECEIPTS in `failover/rollout/gate.rs`). It keeps the receipt of a verified handoff for its life, and a gate that takes its handover takes none of those (`Gate::parted`); the receipt of an abandoned handoff leaves on the tick that drops its row. So the receipt of a verified handoff leaves only with its gate. Reopen the deploy phase over a gate with no halt once a year or at 3,000 handoffs behind the last such reopen, whichever comes first, as [RB-wave](RB-wave.md) step 3 states that reopen and its approval. The year and the count 3,000 are assumed, the count about three quarters of the bound. A rebuild holds the same bound: a log is refused `Length` where the rows the gate holds, merged with the log's, would hold more than `MAX_HOSTS` receipts, as a log that adds two receipts does on a gate one below the bound (`Gate::rebuild`); that refusal takes the rebuild rule of [RB-wave](RB-wave.md) step 3. The other is the budget of rows: the gate's abandoned and unreleased actions together number `MAX_HOSTS` (`Gate::check_in_place`). An unreleased action leaves that count when it verifies, and an abandoned one on
   the tick that drops its row ([RB-wave](RB-wave.md), HANDED; step 4 of RB-wave names what moves a row while
   the gate stands at the bound). `status.json` tells the two apart in the first document of a tick above the one whose deploy phase decided the command: where `gate.unreleased` and `gate.abandoned_rows` together read `gate.rows_max`, the second cause stands and the first is not ruled out, and where they read below it, the first stands. The decision names neither, and no step here frees a row: record the
   decision, leave the shard where the read after the refusal shows it, escalate to `{escalation_owner}` with the
@@ -1164,7 +1175,7 @@
   or ends `role-changed`, and starts the run behind a held end under `held`. The gate halts and releases
   nothing on a report whose `entries.ended` reads `held`, and the run behind that run's end, where it is no
   hold, reads `takeover` again. A
-  further change read under a standing `takeover` halt stays silent for a shard with no kept baseline; a kept baseline is compared behind the `Resume` and can halt the gate `takeover` again where the record then still names another owner ([RB-wave](RB-wave.md) step 6). That restart reads `lineage` if it completed by
+  further change read under a standing `takeover` halt stays silent for a shard with no kept baseline once a tick that fits the gate's kept-baseline bound has read it ahead of the tick that decides the `Resume`. A kept baseline, and a change that only ticks refused at that bound have read, are compared behind the `Resume` and can halt the gate `takeover` again where the record then still names another owner, so read `gate.state` and `gate.reason` again behind each `Resume` ([RB-wave](RB-wave.md) step 6). That restart reads `lineage` if it completed by
   preempting the former owner's recorded holder, or `restart` if it completed with the target's own pair holding
   at Report #1. A takeover from the owner's restarted tenure writes `E + 2`; the target's next restart bump at
   `E + 3` is too late for condition 6. A takeover from the admitted tenure writes `E + 1`; the next restart bump

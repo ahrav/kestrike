@@ -13,7 +13,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use crate::failover::bounds::{Bounds, BoundsError};
+use crate::failover::bounds::{Bounds, BoundsError, PAIR_CAP_MIN};
 use crate::failover::identity::is_az;
 use crate::failover::loss::causes_written;
 use crate::failover::reconcile::OperatorRelease;
@@ -58,8 +58,9 @@ pub const DETACH_SETTLE_US: u64 = 300_000_000;
 pub const DETACH_SETTLE_FLOOR_US: u64 = 120_000_000;
 /// Default: the longest time one attachment debt charges its host (ATTACH-DEBT in `zone_loop::plan`), 900 s, three
 /// times [`DETACH_SETTLE_US`]. A debt older than this charges nothing, whatever the loop has read of its
-/// attachment. `debt_max_us` must exceed `detach_settle_us`, so the two listings a settle time apart that end a
-/// debt fit inside the debt's bound.
+/// attachment. `debt_max_us` must exceed `detach_settle_us`. The two listings that end a debt take the settle time
+/// and the wait for the survey that dates the first of them, one tick at the default period, and a bound that
+/// leaves no room for that survey ends the debt ahead of the pair.
 pub const DEBT_MAX_US: u64 = 3 * DETACH_SETTLE_US;
 
 /// The loss flip's fence alarms once `FENCE_PERIODS × detach_settle_us` has passed since its start (FLIP-FENCE in
@@ -447,6 +448,13 @@ pub struct ZoneBounds {
     fence_us: u64,
 }
 
+pub(crate) fn window_reaches(window_us: u64, settle_us: u64) -> bool {
+    // Each product of two `u64` values fits `u128`.
+    let rated = |us: u64, rate_ppm: u64| u128::from(us) * u128::from(rate_ppm);
+    let (slowest, fastest) = (1_000_000 + CLOCK_RATE_PPM, 1_000_000 - CLOCK_RATE_PPM);
+    rated(window_us, slowest) >= rated(settle_us, fastest)
+}
+
 impl ZoneConfig {
     /// The configuration of `zone` named `name` serving `shards` shards, with the owners' bounds `owner`, the
     /// directory at `directory`, the host report period `report_period_us`
@@ -646,7 +654,7 @@ impl ZoneConfig {
             o.clock_error,
         )
         .map_err(ConfigRefusal::Bounds)?;
-        if bounds.pair_cap() < 3 {
+        if bounds.pair_cap() < PAIR_CAP_MIN {
             return Err(ConfigRefusal::PairCap);
         }
         if self.fresh_periods < 2 {
@@ -689,10 +697,7 @@ impl ZoneConfig {
         let fence_us = (self.detach_settle_us)
             .checked_mul(FENCE_PERIODS)
             .ok_or(ConfigRefusal::FenceBound)?;
-        // WINDOW-BELOW-SETTLE. Each product of two `u64` values fits `u128`.
-        let rated = |us: u64, rate_ppm: u64| u128::from(us) * u128::from(rate_ppm);
-        let (slowest, fastest) = (1_000_000 + CLOCK_RATE_PPM, 1_000_000 - CLOCK_RATE_PPM);
-        if rated(o.window, slowest) >= rated(self.detach_settle_us, fastest) {
+        if window_reaches(o.window, self.detach_settle_us) {
             return Err(ConfigRefusal::WindowSettle {
                 window: o.window,
                 detach_settle_us: self.detach_settle_us,

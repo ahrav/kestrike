@@ -95,7 +95,7 @@ impl PinError {
     fn cause(&self) -> &'static str {
         match (self.step, self.code) {
             (PinStep::Posture, _) => {
-                "the kernel's IOMMU class or VFIO's no-IOMMU parameter could not be read, so nothing tells whether a device is given frames"
+                "the kernel's IOMMU class or VFIO's no-IOMMU parameter could not be read, so nothing tells whether a device is given frames; start the process where /sys/class/iommu lists with no mount over it and where /sys/module/vfio/parameters/enable_unsafe_noiommu_mode is absent or reads"
             }
             (_, libc::ENOSPC) => "the ring's table of 16,384 ranges is full",
             (PinStep::Library, libc::ENOSYS) => {

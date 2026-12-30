@@ -1,6 +1,6 @@
 //! Namespace and qpair facts against the driver's effective limits.
 
-use super::limits::{LimitsError, MAX_COMMAND, NamespaceFacts, Slice, completion_cap};
+use super::limits::{LimitsError, MAX_COMMAND, NamespaceFacts, Slice, completion_cap, entries_for};
 
 fn facts(sector_size: u32) -> NamespaceFacts {
     NamespaceFacts {
@@ -177,4 +177,29 @@ fn a_slice_is_held_to_whole_units_then_to_the_capacity_then_to_the_lengths_of_it
     assert_eq!(judged(0, 4096), Ok(zero), "no length judges base zero");
     assert_eq!(judged(512, 4096), Err(LimitsError::SliceUnits));
     assert_eq!(judged(8192, CAPACITY), Err(LimitsError::SliceEnd));
+}
+
+#[test]
+fn the_entries_asked_for_a_count_of_commands_leave_a_pair_that_many_behind_its_completion_headroom()
+{
+    let by_hand = [
+        (1, 2),
+        (3, 4),
+        (192, 256),
+        (204, 272),
+        (236, 315),
+        (384, 512),
+        (1000, 1128),
+    ];
+    for (commands, entries) in by_hand {
+        assert_eq!(entries_for(commands), entries, "{commands} commands");
+    }
+    for commands in 1..=4096 {
+        let entries = entries_for(commands);
+        let held = entries - completion_cap(entries);
+        assert!(
+            (commands..commands + 2).contains(&held),
+            "{entries} entries hold {held} commands for {commands}"
+        );
+    }
 }

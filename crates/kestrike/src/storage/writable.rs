@@ -20,8 +20,9 @@
 //!
 //! [`WritableFill::receive`] takes the payload, metadata then body, as a stream, in pieces of any size.
 //! An object of several extents streams each extent's record in order, each extent's locator read from its sequence's block under a quiet pool gate try, a later extent's once the previous extent's header segment was accepted; a busy gate refuses `TableFull`.
-//! Each record is its header's bytes, then the extent's part of the payload, padded to the unit, cut into segments of the volume's write command length: segment `k` is record bytes `[k * S, (k + 1) * S)`, the last one ending at the extent's end.
+//! Each record is its header's bytes, then the extent's part of the payload, padded to the unit, cut into segments of `S` bytes, the length of the volume's write command, or its `write_cut` where a record of one extent leaves as lists: segment `k` is record bytes `[k * S, (k + 1) * S)`, the last one ending at the extent's end.
 //! The first segment's buffer holds the header's bytes and the extent's first payload bytes and stays staged until the extent's last payload byte arrives; each later segment's buffer submits once it is full or the record is complete, so the fill holds at most two buffers outside the table.
+//! [`Owner::start`](crate::net::Owner::start) refuses a receive-write pool that the first segments of its fills can occupy whole, because a later segment takes its buffer from that pool.
 //! Copying folds each chunk's crc32c, over its record-aligned window, with the volume's mechanism, and stores it in the first buffer's chunk table.
 //! For an input of at least `DERIVE_MIN` bytes that [`WritableFill::receive_verified`] takes with its verified crc32c, the fill copies each run of the input within one chunk that is at least as long as the input after it and derives that run's register from the crc32c; the chunk checksums it stores are the ones the fold stores.
 //! When an extent's last payload byte arrives the fill encodes its header, carrying the key, the allocation's slot and incarnation, the volume's session, the object's cache version, the extent's index and payload offset and the whole lengths, with its context and header crc32c, into the first buffer and submits that buffer last: its chunk table needs every checksum.
@@ -103,14 +104,16 @@ use super::allocation::{AllocationId, ExtentReservation};
 use super::attempt::{AttemptRecord, CacheVersion, FillAttempt, FillHold, depart_word};
 use super::budget::{BudgetExhausted, BudgetShort, WorkBudget, WorkKind};
 use super::builder::{Builder, PromiseError};
-use super::device::{Buffer, Disk, IO_UNIT, NicHold, RefusalReason, SubmitRefusal};
+use super::completed::{CompleteError, Completed};
+use super::device::{Buffer, Disk, IO_UNIT, LIST_HOLDS, NicHold, RefusalReason, SubmitRefusal};
 use super::extent::ExtentLocator;
 use super::fill::{self, FillSerial, Record};
 use super::kept::KeptTail;
 use super::layout::{AllocationLayout, LayoutError, ObjectGeometry, object_geometry};
 use super::os::Platform;
 use super::owner::Storage;
-use super::place_claim::{self, return_fill_credits};
+use super::place_claim::{self, return_credits, return_fill_credits};
+use super::portable::PortableExpiry;
 use super::probe::{self, Primitive};
 use super::publish::{Refusal, Tables, take_gate};
 use super::record::{
@@ -119,6 +122,7 @@ use super::record::{
 };
 use super::reserve::ReserveError;
 use super::row::FillFailure;
+use super::tables::Naming;
 use super::volume::{Volume, WriteProgress, WriteSet};
 use crate::index::{Key, Prefetch, RouteError, ShardIndex};
 
@@ -152,6 +156,7 @@ pub enum FillReserveError {
     /// The retired charge reached the volume's allowance `T`; the attempt
     /// claimed no slot or extent, and an incumbent stays current.
     RetiredPressure,
+    WritesFailed,
     /// The decision was made for other lengths or under another record format, the key's fingerprint routes to a shard other than the record's or to no enabled shard, or the record no longer carries this attempt's unrevoked serial and key.
     /// An installation-state mismatch (`index.hasher.installed() != record.installed`) supersedes the attempt.
     Superseded,
@@ -179,6 +184,7 @@ impl From<ReserveError> for FillReserveError {
             ReserveError::PayloadFull => Self::PayloadFull,
             ReserveError::CleanReserve => Self::CleanReserve,
             ReserveError::RetiredPressure => Self::RetiredPressure,
+            ReserveError::WritesFailed => Self::WritesFailed,
             ReserveError::Bootstrapping => Self::Bootstrapping,
             ReserveError::Withdrawn => Self::Withdrawn,
         }
@@ -280,6 +286,9 @@ pub struct WritableFill<'s, 'a, P: Platform> {
     admitted: bool,
     refuted: bool,
     kept: KeptTail,
+    /// `bound` is zero while the reservation owns a filling slot. After a bind, the slot is resident and `bound` counts the credits the fill must return.
+    pub(super) bound: u8,
+    pub(super) busy: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -287,6 +296,9 @@ enum Given {
     Verified(u32),
     Stated(u32),
 }
+
+/// The second segment's run holds this many unsent pieces. If listing fails, the optional pair carries the rejected piece and its checksum.
+type Unsent<'a> = (usize, Option<(NicHold<'a>, u32)>);
 
 /// The object a fill writes: its whole `metadata_len` and `body_len` and
 /// its geometry.
@@ -649,6 +661,8 @@ fn revalidated<'s, 'a, P: Platform>(
                 admitted: false,
                 refuted: false,
                 kept,
+                bound: 0,
+                busy: false,
             })
         }
         Err(error) => {
@@ -988,10 +1002,14 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     /// It returns `None` for an empty payload, for an object of several extents, and on a volume whose write command is shorter than two chunks or ends inside a chunk. [`lend`](Self::lend) refuses each fragment of such a fill.
     pub fn lends<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> Option<usize> {
         let layout = &self.extent.layout;
-        let (segment, chunk) = (volume.segment_len(), layout.chunk_len() as usize);
+        let (segment, chunk) = (
+            Cut::of(volume, layout).segment,
+            u64::from(layout.chunk_len()),
+        );
         let lends = self.object.geometry.extents() == 1
             && segment >= 2 * chunk
-            && segment.is_multiple_of(chunk);
+            && segment.is_multiple_of(chunk)
+            && volume.takes_pieces(self.object.units());
         let first = layout.chunk(0).filter(|_| lends)?;
         Some((first.end - first.start) as usize)
     }
@@ -1037,7 +1055,9 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     ) -> Result<usize, (usize, NicHold<'a>, ReceiveError)> {
         self.admitted = false;
         let mut taken = 0;
-        if let Some(counts) = self.later_first(volume) {
+        if let Some(counts) = self.later_first(volume)
+            && (pieces.size_hint().1).is_none_or(|most| most >= counts.0 + counts.1)
+        {
             taken = self.lend_rest(volume, pieces, counts, budget)?;
         }
         match self.lend_in_order(volume, pieces, budget) {
@@ -1069,7 +1089,8 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         let ahead = self.ahead == Some(true) && !self.refuted;
         let staging = self.staging.as_ref().filter(|_| ahead)?;
         self.lends(volume)?;
-        let (layout, segment) = (&self.extent.layout, Cut::of(volume).bound(0));
+        let layout = &self.extent.layout;
+        let segment = Cut::of(volume, layout).bound(0);
         let received = self.received - self.extent.offset;
         let two = layout.record_len() > segment && layout.record_len() <= 2 * segment;
         let starts = layout
@@ -1086,9 +1107,12 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         }
         let later = (segment / u64::from(layout.chunk_len()) - layout.first_window()) as u32;
         let counts = (later - staging.chunk, layout.chunk_count() - later);
-        Some((counts.0 as usize, counts.1 as usize))
+        let counts = (counts.0 as usize, counts.1 as usize);
+        ((1..=LIST_HOLDS).contains(&counts.0) && counts.1 <= LIST_HOLDS).then_some(counts)
     }
 
+    /// `lend_rest` parks the first segment's `prefix` pieces, lists the second segment's `later` pieces straight from `pieces` and submits that segment, then lends the parked pieces in order and flushes the header segment.
+    /// If the offer ends before `prefix` pieces arrive or `send_later` returns `Err`, `lend_rest` lends the pulled pieces in arrival order.
     #[inline(never)]
     fn lend_rest<D: Disk, I: Iterator<Item = (NicHold<'a>, u32)>>(
         &mut self,
@@ -1104,10 +1128,10 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             return Err((0, first.0, refusal));
         }
         self.admitted = true;
-        let mut parked: [Option<(NicHold<'a>, u32)>; SUMS] = [const { None }; SUMS];
+        let mut parked: [Option<(NicHold<'a>, u32)>; LIST_HOLDS] = [const { None }; LIST_HOLDS];
         parked[0] = Some(first);
         let mut pulled = 1;
-        while pulled < prefix + later {
+        while pulled < prefix {
             let Some(piece) = pieces.next() else {
                 break;
             };
@@ -1115,13 +1139,15 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             pulled += 1;
         }
         let parked = &mut parked[..pulled];
-        let sent =
-            pulled == prefix + later && self.send_later(volume, &mut parked[prefix..], budget);
+        let sent = match pulled == prefix {
+            true => self.send_later(volume, pieces, later, budget),
+            false => Err((0, None)),
+        };
+        if let Err(unsent) = sent {
+            return self.lend_unsent(volume, parked, unsent, later, budget);
+        }
         let mut rest = parked.iter_mut().filter_map(Option::take);
         let taken = self.lend_in_order(volume, &mut rest, budget)?;
-        if !sent {
-            return Ok(taken);
-        }
         let extent = self.extent;
         let layout = &extent.layout;
         let Some(staging) = self.staging.as_mut() else {
@@ -1146,70 +1172,91 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         Ok(taken + later)
     }
 
-    fn send_later<D: Disk>(
+    /// `lend_unsent` restores arrival order by lending `parked` first, followed by pieces recovered from the second run and then any `unlisted` piece.
+    #[cold]
+    #[inline(never)]
+    fn lend_unsent<D: Disk>(
         &mut self,
         volume: &mut Volume<'s, 'a, P, D>,
-        later: &mut [Option<(NicHold<'a>, u32)>],
+        parked: &mut [Option<(NicHold<'a>, u32)>],
+        (listed, unlisted): Unsent<'a>,
+        later: usize,
         budget: &mut WorkBudget,
-    ) -> bool {
+    ) -> Result<usize, (usize, NicHold<'a>, ReceiveError)> {
+        let mut back: [Option<(NicHold<'a>, u32)>; LIST_HOLDS] = [const { None }; LIST_HOLDS];
+        let chunk = self.extent.layout.chunk_count() - later as u32;
+        if listed > 0
+            && let Some(staging) = self.staging.as_ref()
+            && let First::Filling(first) = &staging.first
+            && let Some(run) = volume.lent_run(staging.set, 1)
+        {
+            for (place, (n, hold)) in back.iter_mut().zip(run.drain().enumerate()) {
+                *place = Some((hold, stored_chunk_crc(first.bytes(), chunk + n as u32)));
+            }
+        }
+        let mut rest = (parked.iter_mut().chain(&mut back))
+            .filter_map(Option::take)
+            .chain(unlisted);
+        self.lend_in_order(volume, &mut rest, budget)
+    }
+
+    /// `send_later` lists the next `later` pieces from `pieces` in the second segment's run and attempts to submit that segment.
+    fn send_later<D: Disk, I: Iterator<Item = (NicHold<'a>, u32)>>(
+        &mut self,
+        volume: &mut Volume<'s, 'a, P, D>,
+        pieces: &mut I,
+        later: usize,
+        budget: &mut WorkBudget,
+    ) -> Result<(), Unsent<'a>> {
         let unit = IO_UNIT as u32;
         let layout = self.extent.layout;
         let Some(staging) = self.staging.as_mut() else {
-            return false;
+            return Err((0, None));
         };
         let First::Filling(first) = &mut staging.first else {
-            return false;
+            return Err((0, None));
         };
-        let chunk = layout.chunk_count() - later.len() as u32;
-        let plain = later.iter().enumerate().all(|(n, slot)| {
-            let span = slot.as_ref().map(|(piece, _)| u64::from(piece.span().1));
-            let chunk = layout.chunk(chunk + n as u32);
-            chunk.is_some_and(|range| Some(range.end - range.start) == span)
-        });
+        let chunk = layout.chunk_count() - later as u32;
         // `fronts` succeeds if `staging.set` has no pair, the first run's pending header length is zero, or its first reference accepts a header of that length.
         if !volume.fronts(staging.set) {
-            return false;
+            return Err((0, None));
         }
         let Ok(buffer) = volume.acquire_write_buffer() else {
-            return false;
+            return Err((0, None));
         };
-        let Some(mut run) = volume.lent_run(staging.set, 1).filter(|_| plain) else {
-            return false;
+        let Some(mut run) = volume.lent_run(staging.set, 1) else {
+            return Err((0, None));
         };
+        let (closed, state) = (self.storage.closed(), &self.record.state);
+        let sums = first.bytes_mut();
         let (mut bytes, mut payload) = (0, 0);
-        for n in 0..later.len() {
-            let stopped = self.storage.closed().load(Ordering::Relaxed)
-                || fill::revoked(self.record.state.load(Ordering::Relaxed));
-            let Some((piece, checksum)) = later[n].take_if(|_| !stopped) else {
-                break;
+        for n in 0..later {
+            let Some((piece, checksum)) = pieces.next() else {
+                return Err((n, None));
             };
             let span = piece.span().1;
+            let stopped =
+                closed.load(Ordering::Relaxed) || fill::revoked(state.load(Ordering::Relaxed));
+            let range = layout.chunk(chunk + n as u32).filter(|_| !stopped);
+            let plain = range.is_some_and(|range| range.end - range.start == u64::from(span));
             // The record's last piece may end inside a unit, where its hold pads it.
-            let listed = match (span.is_multiple_of(unit), n + 1 == later.len()) {
-                (true, _) => run.list(piece),
-                (false, true) => run.list_padded(piece),
-                (false, false) => Err(piece),
+            let listed = match (plain, span.is_multiple_of(unit), n + 1 == later) {
+                (false, _, _) | (true, false, false) => Err(piece),
+                (true, true, _) => run.list(piece).map_err(|(piece, _)| piece),
+                (true, false, true) => run.list_padded(piece).map_err(|(piece, _)| piece),
             };
             if let Err(piece) = listed {
-                later[n] = Some((piece, checksum));
-                break;
+                return Err((n, Some((piece, checksum))));
             }
-            put_chunk_crc(first.bytes_mut(), chunk + n as u32, checksum);
+            put_chunk_crc(sums, chunk + n as u32, checksum);
             (bytes, payload) = (bytes + span.next_multiple_of(unit), payload + span);
-        }
-        if later.iter().any(Option::is_some) {
-            for (n, hold) in run.drain().enumerate() {
-                let checksum = stored_chunk_crc(first.bytes(), chunk + n as u32);
-                later[n] = Some((hold, checksum));
-            }
-            return false;
         }
         if self.stated == self.checked {
             self.check = staging.chunk;
         }
         self.stated += u64::from(payload);
         #[cfg(test)]
-        LENT.set((LENT.get().0, LENT.get().1 + later.len()));
+        LENT.set((LENT.get().0, LENT.get().1 + later));
         staging.lent[1] = Run { at: 0, len: bytes };
         let place = (staging.set, staging.locator);
         let segment = (buffer, &mut staging.lent[1], 1);
@@ -1221,28 +1268,32 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             Err((buffer, _)) => staging.current = Some(buffer),
         }
         self.admitted = false;
-        true
+        Ok(())
     }
 
     /// `lend_between` counts pieces lent within the segment in `taken` and returns the first unprocessed piece to [`lend_piece`](Self::lend_piece), or `None` at iterator exhaustion.
     /// The loop reuses the segment's lent run and checksum buffer across pieces. For admission, it rechecks only the storage cutoff and record revocation.
+    #[inline(never)]
     fn lend_between<D: Disk, I: Iterator<Item = (NicHold<'a>, u32)>>(
         &mut self,
         volume: &mut Volume<'s, 'a, P, D>,
         pieces: &mut I,
         taken: &mut usize,
     ) -> Option<(NicHold<'a>, u32)> {
-        let (layout, cut) = (&self.extent.layout, Cut::of(volume));
+        let layout = self.extent.layout;
+        let cut = Cut::of(volume, &layout);
         let owed = self.admitted && self.stated != self.checked;
+        let (closed, state) = (self.storage.closed(), &self.record.state);
         let Some(staging) = self.staging.as_mut().filter(|_| owed) else {
             return pieces.next();
         };
-        let mut received = self.received - self.extent.offset;
-        let mut at = layout.header_bytes() as u64 + received;
-        let (index, end) = (staging.index, cut.end(layout, staging.index));
+        let start = self.received - self.extent.offset;
+        let header = layout.header_bytes() as u64;
+        let (index, end) = (staging.index, cut.end(&layout, staging.index));
         let kind = usize::from(index > 0);
         let run = staging.lent[kind];
-        let reaches = run.len > 0 && u64::from(run.at + run.len) == at - cut.start(index);
+        let at = header + start - cut.start(index);
+        let reaches = run.len > 0 && u64::from(run.at + run.len) == at;
         let First::Filling(first) = &mut staging.first else {
             return pieces.next();
         };
@@ -1250,31 +1301,35 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             return pieces.next();
         };
         let sums = first.bytes_mut();
-        let (mut chunk, mut chunk_end) = (staging.chunk, staging.chunk_end);
-        let (mut bytes, mut count) = (0, 0);
+        let (full, payload) = (u64::from(layout.chunk_len()), layout.payload_len());
+        let (mut received, mut chunk, mut chunk_end) = (start, staging.chunk, staging.chunk_end);
+        let mut bytes = 0;
         // The loop relies on the last full admission check for volume loss, closure, and serving authority.
         let next = loop {
             let Some((piece, checksum)) = pieces.next() else {
                 break None;
             };
             let span = piece.span().1;
-            let len = chunk_end - received;
-            let between = at + len < end
-                && u64::from(span) == len
-                && !self.storage.closed().load(Ordering::Relaxed)
-                && !fill::revoked(self.record.state.load(Ordering::Relaxed));
+            let between = header + chunk_end < end
+                && u64::from(span) == chunk_end - received
+                && !closed.load(Ordering::Relaxed)
+                && !fill::revoked(state.load(Ordering::Relaxed));
             if !between {
                 break Some((piece, checksum));
             }
-            if let Err(piece) = lent.list(piece) {
+            if let Err((piece, _)) = lent.list(piece) {
                 break Some((piece, checksum));
             }
             put_chunk_crc(sums, chunk, checksum);
             chunk += 1;
-            (received, at) = (received + len, at + len);
-            chunk_end = layout.chunk(chunk).map_or(chunk_end, |range| range.end);
-            (bytes, count) = (bytes + span, count + 1);
+            (received, chunk_end) = (chunk_end, (chunk_end + full).min(payload));
+            debug_assert_eq!(
+                chunk_end,
+                layout.chunk(chunk).map_or(received, |range| range.end)
+            );
+            bytes += span;
         };
+        let count = (chunk - staging.chunk) as usize;
         (staging.chunk, staging.chunk_end) = (chunk, chunk_end);
         staging.lent[kind].len += bytes;
         self.received += u64::from(bytes);
@@ -1306,7 +1361,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         let unit = IO_UNIT as u32;
         let (offset, span) = piece.span();
         let layout = self.extent.layout;
-        let joins = volume.joins_writes();
+        let joins = volume.joins_writes() && !volume.lists(self.object.units());
         let fronts = self.received == 0
             && !joins
             && layout.chunk_count() > 1
@@ -1327,7 +1382,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         let Some(staging) = self.staging.as_mut() else {
             unreachable!("the first fragment staged the fill")
         };
-        let cut = Cut::of(volume);
+        let cut = Cut::of(volume, layout);
         let at = layout.header_bytes() as u64 + self.received - extent.offset;
         let mut index = staging.index;
         if at == cut.end(layout, index) {
@@ -1438,7 +1493,8 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     ) -> Result<(), ReceiveError> {
         let submits = self.ahead == Some(true)
             && self.staging.as_ref().is_none_or(|staging| {
-                let (layout, cut) = (&self.extent.layout, Cut::of(volume));
+                let layout = &self.extent.layout;
+                let cut = Cut::of(volume, layout);
                 let at = layout.header_bytes() as u64 + self.received - self.extent.offset;
                 let index = staging.index + u64::from(at == cut.end(layout, staging.index));
                 at + len as u64 == cut.end(layout, index)
@@ -1470,7 +1526,8 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         let (extent, staging) = (self.extent, self.staging.as_mut().expect("staged above"));
         let received = self.received - extent.offset;
         let at = extent.layout.header_bytes() as u64 + received;
-        if (staging.current.is_some() && at == Cut::of(volume).end(&extent.layout, staging.index))
+        let cut = Cut::of(volume, &extent.layout);
+        if (staging.current.is_some() && at == cut.end(&extent.layout, staging.index))
             || received == extent.layout.payload_len()
         {
             flush(
@@ -1622,7 +1679,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             }
             let (extent, staging) = (self.extent, self.staging.as_mut().expect("staged above"));
             let layout = &extent.layout;
-            let cut = Cut::of(volume);
+            let cut = Cut::of(volume, layout);
             let received = self.received - extent.offset;
             let at = layout.header_bytes() as u64 + received;
             let mut index = staging.index;
@@ -1768,6 +1825,33 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         self.kept
     }
 
+    pub fn is_bound(&self) -> bool {
+        self.bound != 0
+    }
+
+    pub fn returned(&self) -> bool {
+        self.busy
+    }
+
+    #[inline(always)]
+    pub(super) fn bind(
+        &self,
+        expires_at_ticks: u64,
+        expiry: PortableExpiry,
+        naming: Naming,
+        budget: &mut WorkBudget,
+    ) -> Result<(), CompleteError> {
+        let (key, fingerprint) = (self.record.key, self.record.fingerprint);
+        (self.reservation).bind(key, fingerprint, expires_at_ticks, expiry, naming, budget)
+    }
+
+    #[inline(always)]
+    pub(super) fn end_writes<D: Disk>(&mut self, volume: &mut Volume<'s, 'a, P, D>) {
+        if let Some(staging) = self.staging.take() {
+            volume.end_fill(staging.set);
+        }
+    }
+
     /// Ends the write set on `volume` and transfers the reservation, the undeparted record and the fill's two `Shared` credits without running `Drop`; the receiver owes the disposal and the departure in that order, and each credit's return or its transfer to a lease or the row. Staged buffers return to their pool.
     pub(super) fn into_parts<D: Disk>(
         self,
@@ -1789,9 +1873,12 @@ struct Cut {
 }
 
 impl Cut {
-    fn of<P: Platform, D: Disk>(volume: &Volume<'_, '_, P, D>) -> Self {
+    fn of<P: Platform, D: Disk>(volume: &Volume<'_, '_, P, D>, layout: &RecordLayout) -> Self {
+        let object = u64::from(layout.metadata_len()) + u64::from(layout.body_len());
+        let whole = layout.payload_len() == object;
+        let units = layout.record_units() as u32;
         Cut {
-            segment: volume.segment_len() as u64,
+            segment: u64::from(volume.cut().command_len(units, whole)),
         }
     }
 
@@ -1819,7 +1906,7 @@ fn submit_segment<'s, 'a, P: Platform, D: Disk>(
     budget: &mut WorkBudget,
 ) -> Result<(), (Buffer<'a>, ReceiveError)> {
     let unit = IO_UNIT as u64;
-    let cut = Cut::of(volume);
+    let cut = Cut::of(volume, layout);
     let start = cut.start(index);
     let end = cut.bound(index).min(u64::from(locator.len_units()) * unit);
     if let Err(short) = budget.debit_command(WorkKind::Update, 0, (end - start) as usize) {
@@ -2008,7 +2095,7 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
     budget: &mut WorkBudget,
 ) -> Result<(), ReceiveError> {
     let layout = &extent.layout;
-    let cut = Cut::of(volume);
+    let cut = Cut::of(volume, layout);
     let at = layout.header_bytes() as u64 + received;
     let carries = layout.chunk_count() as usize <= SUMS;
     let complete = received == layout.payload_len() && (!owed || (ahead && carries));
@@ -2082,6 +2169,14 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
         0,
         budget,
     );
+    // Prefetch hints at submission can overlap cache-line fetches with the device write.
+    if submitted.is_ok()
+        && let Some(pool) = volume.storage().live_pool()
+    {
+        let slot = reservation.id().slot().0;
+        pool.prefetch_retirement(slot);
+        pool.prefetch_slot(slot);
+    }
     if sent || (submitted.is_ok() && layout.record_len() > cut.bound(0)) {
         let _ = volume.ring();
     }
@@ -2098,6 +2193,9 @@ impl<P: Platform> WritableFill<'_, '_, P> {
     // Forced inline: out of line, the owner's fields are read back from the memory the caller's move just wrote them to.
     #[inline(always)]
     fn end(&mut self) {
+        if self.bound != 0 {
+            return self.end_bound();
+        }
         // The reservation is disposed of where it lies: a returned extent leaves it forgotten, and a retained one is abandoned in place, as its drop would.
         // An abandonment whose park found the slot word malformed or naming another incarnation left the slot to no one, so the record stays occupied.
         if self.reservation.rollback().is_ok() || self.reservation.abandon_in_place() {
@@ -2106,6 +2204,20 @@ impl<P: Platform> WritableFill<'_, '_, P> {
         drop(self.staging.take());
         return_fill_credits(self.storage);
     }
+
+    #[cold]
+    #[inline(never)]
+    fn end_bound(&mut self) {
+        let id = self.reservation.id();
+        #[cfg(not(test))]
+        let completed = Completed::new(self.storage, id);
+        #[cfg(test)]
+        let completed = Completed::new(self.storage, id, self.record.key);
+        if ManuallyDrop::new(completed).abandon_in_place() {
+            self.record.depart();
+        }
+        return_credits(self.storage, usize::from(self.bound));
+    }
 }
 
 impl<P: Platform> Drop for WritableFill<'_, '_, P> {
@@ -2113,6 +2225,9 @@ impl<P: Platform> Drop for WritableFill<'_, '_, P> {
     /// Only a panicking disposal differs: here the unwinding reservation parks its abandonment.
     #[inline(always)]
     fn drop(&mut self) {
+        if self.bound != 0 {
+            return self.end_bound();
+        }
         // SAFETY: the reservation is taken exactly once, here, and `self` is not used as a whole afterwards.
         let reservation = unsafe { ManuallyDrop::take(&mut self.reservation) };
         end_parts(self.record.state, self.record.serial, reservation);
