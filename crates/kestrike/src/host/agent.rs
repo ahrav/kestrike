@@ -1364,7 +1364,7 @@ impl Agent {
     /// it does not say whether the receipt takes the status, and it does not say whether the entry encodes
     /// under the status's phase and exit label, without which a seal leaves out an entry this function
     /// returns. `Agent::takes`, which the supervisor's sealer calls, asks all three.
-    fn own_entry(status: &Status) -> Option<VolumeEntry> {
+    pub(crate) fn own_entry(status: &Status) -> Option<VolumeEntry> {
         let entry = VolumeEntry {
             ended_exit: None,
             ..status.entry?
