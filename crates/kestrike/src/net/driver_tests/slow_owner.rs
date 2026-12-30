@@ -134,7 +134,7 @@ fn session(scene: &Scene<'_, '_>) -> (SessionState, u64) {
     (row.session.state, row.session.activations)
 }
 
-/// Runs the three spans, healthy, slow and healthy again, with each caller asking again as its get ends, and returns what the rounds showed.
+/// Runs the three spans, healthy, slow and healthy again, with each caller asking again as its get ends, and returns what the rounds showed. The rounds end once every get has ended, and a get that stands with no terminal behind the turn at its deadline fails the case there, since no later round would end it.
 fn a_slow_healthy_owner() -> Seen {
     let keys: [[u8; 32]; CALLERS] = std::array::from_fn(|at| key(1 + at as u8));
     let stored: [Vec<u8>; CALLERS] = std::array::from_fn(|at| payload(STORED_LEN, 40 + at as u64));
@@ -201,6 +201,11 @@ fn a_slow_healthy_owner() -> Seen {
                         matches_stored: terminal.bytes() == stored[at].as_slice(),
                     });
                     *hold = None;
+                } else {
+                    assert!(
+                        now < submitted_us + WAIT_US,
+                        "caller {at}'s get of {submitted_us} has no terminal behind the turn at {now}, the first at or after its deadline"
+                    );
                 }
             }
         }
