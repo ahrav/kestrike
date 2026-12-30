@@ -3113,8 +3113,8 @@ impl<'m> PutCore<'m> {
             copied: !put.lends(),
         };
         let body = put_body_at(lease.bytes())..lease.len();
-        let hold = receive.hold_inner(lease, body);
-        *keep = hold.ok().map(|hold| (place, hold, opened.peer));
+        let hold = (put.count() > 1).then(|| receive.hold_inner(lease, body).ok());
+        *keep = hold.flatten().map(|hold| (place, hold, opened.peer));
         self.lanes[usize::from(put.lane)].keep(at, received);
         put.held += 1;
         #[cfg(test)]

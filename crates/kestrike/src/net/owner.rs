@@ -2878,15 +2878,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if !self.verdicts_wait() {
             self.take_verdicts(now_us);
         }
-        if self.checks.threads() == 0 {
-            self.put.take_checked(
-                &mut self.requests,
-                &mut self.serve,
-                &mut self.volume,
-                self.receive,
-                now_us,
-            );
-        }
+        self.put.take_checked(
+            &mut self.requests,
+            &mut self.serve,
+            &mut self.volume,
+            self.receive,
+            now_us,
+        );
         self.serve.tick(&mut self.requests, now_us);
         self.put.tick(&mut self.requests, &mut self.serve, now_us);
         self.cancel_ended();

@@ -17,10 +17,10 @@ use super::put::{
     GRANTS_AT, OFFERED_PIECES, OFFERS, Offers, PutConfig, take_fill_reads, take_granted,
 };
 use super::put_ahead_tests::set_of;
-use super::put_ebs_checks_tests::check_on;
+use super::put_ebs_checks_tests::{JOINING, check_on};
 use super::put_tests::{
     Scene, cancel, lending_storage, prepare, replay_window, request, scene_roomy,
-    scene_roomy_capped, scene_roomy_over, scene_with,
+    scene_roomy_capped, scene_roomy_on, scene_roomy_over, scene_with,
 };
 use super::serve::ServeConfig;
 use super::session::Caps;
@@ -2030,7 +2030,7 @@ fn holds_as_sent(scene: &Scene<'_, '_>, sent: &[Vec<u8>], case: &str) {
 /// With `ahead`, the volume takes and writes every fragment while its check is out. Without it, every fragment waits in its lane, and a frame sent again takes the place of the one whose check is owed. A second datagram of the first fragment and of the last, each under a header of its own, arrives in both. The checks then hold the packets they were given, as those came. A lane that wrote the second datagram over the first would change what the checking thread reads.
 #[test]
 fn a_fragment_sent_again_leaves_the_packet_that_the_checks_hold_as_it_came() {
-    for ((len, fragments), ahead) in [(1, 1), (16_385, 3), (253_888, 32)]
+    for ((len, fragments), ahead) in [(8_193, 2), (16_385, 3), (253_888, 32)]
         .into_iter()
         .flat_map(|body| [(body, true), (body, false)])
     {
@@ -3041,18 +3041,18 @@ fn an_owner_that_drains_or_closes_behind_a_fragment_takes_the_verdicts_and_makes
 
 #[test]
 fn a_verdict_left_beside_a_stream_holds_a_fill_only_where_its_write_ends_within_four_turns() {
-    let held: Vec<u64> = (1..=6)
-        .map(|write_turns| {
+    let held = |len: usize, fragments: u32| -> Vec<u64> {
+        let behind = |write_turns| {
             let mut held = None;
             scene_of_sixteen_with_room(1, |mut scene| {
-                let (object, short) = (payload(253_888, 4505), payload(4_096, 4506));
+                let (object, short) = (payload(253_888, 4505), payload(len, 4506));
                 let (stream, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
                 let (small, count) = ready(&mut scene, PEER, request(1, 1), 6, &short);
-                assert_eq!(count, 1, "premise: the small body is one fragment");
+                assert_eq!(count, fragments, "premise: {len} bytes");
                 scene.polls(1);
                 for turn in 0..12 {
                     if turn == 0 {
-                        inject(&mut scene, small, &short, 0..1);
+                        inject(&mut scene, small, &short, 0..count);
                     }
                     inject(&mut scene, stream, &object, turn..turn + 1);
                     match u64::from(turn) < write_turns {
@@ -3070,37 +3070,28 @@ fn a_verdict_left_beside_a_stream_holds_a_fill_only_where_its_write_ends_within_
                 }
             });
             held.expect("the small body is published beside the stream")
-        })
-        .collect();
+        };
+        (1..=6).map(behind).collect()
+    };
     assert_eq!(
-        held,
-        [3, 2, 1, 0, 0, 0],
-        "turns from a write's end to its fill's publication, for writes of one to six turns"
+        (held(12_000, 2), held(4_096, 1)),
+        (vec![3, 2, 1, 0, 0, 0], vec![0; 6]),
+        "turns from a write's end to its fill's publication, for writes of one to six turns: a body of one fragment is checked in the turn that takes it"
     );
 }
 
 #[test]
 fn a_copied_fragment_s_write_leaves_in_the_turn_behind_its_check_beside_a_stream() {
-    scene_of_sixteen_with_room(1, |mut scene| {
-        let (object, short) = (payload(253_888, 4507), payload(4_096, 4508));
+    scene_roomy_on(JOINING, OWNER, &PRINCIPALS, |mut scene| {
+        scene.owner.lend_ahead(true);
+        check_on(&mut scene, 1);
+        let (object, short) = (payload(45_000, 4507), payload(12_000, 4508));
         let (stream, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
-        let at = request(1, 1);
-        let serial = scene.begin(PEER, at, 6);
-        let header = scene.frame(PEER, Kind::PutPrepare, at, 6, |header| {
-            prepare(serial, 4_096, 60_000)(header);
-            header.grant = 1;
-        });
-        let ready = scene.one(PEER, &header);
-        assert_eq!((ready.kind, ready.offset), (Kind::PutReady, 0), "{ready:?}");
-        let small = Upload {
-            peer: PEER,
-            at,
-            serial,
-            name: 6,
-            first: 8192,
-        };
+        let (small, count) = ready(&mut scene, PEER, request(1, 1), 6, &short);
+        assert_eq!(count, 2, "premise: the small body is two fragments");
+        inject(&mut scene, small, &short, 0..count);
         let now = scene.turn * 100;
-        let sent = poll_with(&mut scene, Some((small, &short[..], 0)), now).0;
+        let sent = poll_with(&mut scene, None, now).0;
         assert_eq!(
             sent, 0,
             "premise: the owner copies this body, so its write waits for its check"
@@ -3112,6 +3103,30 @@ fn a_copied_fragment_s_write_leaves_in_the_turn_behind_its_check_beside_a_stream
             "the turn takes a fragment of the stream and sends the copied body"
         );
     });
+}
+
+#[test]
+fn a_lone_fragment_with_a_wrong_tag_is_dropped_and_the_right_one_publishes() {
+    for threads in [1, 0] {
+        scene_roomy_over(lending_storage(6, 4, 6), THREE, &PRINCIPALS, |mut scene| {
+            check_on(&mut scene, threads);
+            let object = payload(4_000, 4519);
+            let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+            assert_eq!(count, 1, "premise: the body is one fragment");
+            let (header, body) = piece(&mut scene, upload, &object, 0);
+            let right = scene.sealed(PEER, &header, &body, |_| {});
+            let wrong = wrongly_tagged(&scene, PEER, &right);
+            let dropped = scene.owner.report().dropped;
+            scene.nets[PEER].borrow_mut().inject(1, &wrong);
+            scene.turns(8);
+            assert_eq!(scene.replies(PEER), [], "{threads} threads");
+            assert_eq!(scene.owner.report().dropped - dropped, 1);
+            fragments(&mut scene, upload, &object, 0..1);
+            scene.turns(8);
+            assert_eq!(results(&scene.replies(PEER)), 1, "{threads} threads");
+            assert_eq!(scene.fetch(5), object, "{threads} threads");
+        });
+    }
 }
 
 #[test]
@@ -3134,8 +3149,8 @@ fn a_stream_of_bodies_of_one_fragment_leaves_nothing_for_a_later_turn() {
         });
         assert_eq!(
             turns,
-            [(1, true, 1); 4],
-            "each turn sends its body's write, takes the verdicts and makes the due call"
+            [(1, false, 1); 4],
+            "each turn sends its body's write and makes the due call, and the owner looks for a verdict only while a check is out"
         );
     });
 }
@@ -3259,11 +3274,12 @@ fn four_fragments_taken_as_a_run_leave_the_verdicts_and_the_due_call() {
 fn a_write_that_ends_in_a_turn_that_leaves_its_verdict_is_published_in_the_next_turn_with_nothing_arriving()
  {
     scene_of_sixteen_with_room(1, |mut scene| {
-        let (object, short) = (payload(253_888, 4515), payload(4_096, 4516));
+        let (object, short) = (payload(253_888, 4515), payload(12_000, 4516));
         let (stream, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
-        let (small, _) = ready(&mut scene, PEER, request(1, 1), 6, &short);
+        let (small, count) = ready(&mut scene, PEER, request(1, 1), 6, &short);
+        assert_eq!(count, 2, "premise: the small body is two fragments");
         let held = Held::hold();
-        inject(&mut scene, small, &short, 0..1);
+        inject(&mut scene, small, &short, 0..count);
         scene.polls(1);
         assert_eq!(writes_out(&scene), 1, "premise: the small body's write");
         drop(held);
@@ -3278,7 +3294,7 @@ fn a_write_that_ends_in_a_turn_that_leaves_its_verdict_is_published_in_the_next_
         });
         assert_eq!(
             turns,
-            [(0, 0, 0, 0), (0, 2, 1, 1)],
+            [(0, 0, 0, 0), (0, 3, 1, 1)],
             "writes out, verdicts taken, maintenance calls and bodies published. The first turn takes a \
              fragment, and the write's buffer comes back in it"
         );

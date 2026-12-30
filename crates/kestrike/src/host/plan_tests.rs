@@ -2794,6 +2794,7 @@ thread_local! {
     /// The turns whose work the owner does in one turn of a round, for a load that an owner of shorter turns carries.
     static TURNS: Cell<u32> = const { Cell::new(1) };
     static UPLOAD_RESENDS: Cell<u32> = const { Cell::new(20) };
+    static CHECKED: Cell<bool> = const { Cell::new(false) };
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -3588,7 +3589,10 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         },
         transport: Mux::new(owner_ends),
         receive: &receive,
-        body_check_cpus: Vec::new(),
+        body_check_cpus: match CHECKED.get() {
+            true => plan.body_check_cpus().to_vec(),
+            false => Vec::new(),
+        },
     };
     let side = serving.map_or(0, |_| {
         let mut priced = EngineBudget::new(plan.allowance());

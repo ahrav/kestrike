@@ -450,12 +450,12 @@ fn row(op: Op, key: u64) -> Row {
     }
 }
 
-fn load(at: u64) -> Load {
+fn load(at: u64, class: Class) -> Load {
     let rows = |op| (0..KEYS).map(move |key| row(op, key)).collect::<Vec<_>>();
-    let pool = Pool::drawn(7 + at, CLASS.staged(), BLOCKS * BLOCK * 64).expect("a pool");
+    let pool = Pool::drawn(7 + at, class.staged(), BLOCKS * BLOCK * 64).expect("a pool");
     let (laid, asked) = (rows(Op::Fill), rows(Op::Get));
     let late = late_ns(DeviceKind::Nvme);
-    Load::new(&laid, &asked, vec![CLASS], pool, Compare::Whole, late).expect("a load")
+    Load::new(&laid, &asked, vec![class], pool, Compare::Whole, late).expect("a load")
 }
 
 struct Told {
@@ -475,7 +475,14 @@ fn told(owners: u8, plant: Plant) -> Told {
 fn told_of(memory: SharedMemory, simulated: Simulated) -> Told {
     let (owners, plant) = (simulated.setups.len() as u64, simulated.plant);
     let (run_of, laid) = simulated.owners();
-    let mut loads: Vec<Load> = (0..owners).map(load).collect();
+    let class = match plant {
+        Plant::UnwindsOut(_, Check::Body) => Class {
+            body: 16_000,
+            ..CLASS
+        },
+        _ => CLASS,
+    };
+    let mut loads: Vec<Load> = (0..owners).map(|at| load(at, class)).collect();
     let pace = Pace::Closed;
     let asks = [Ask::Standing, Ask::Own, Ask::Hits { pace, sends: KEYS }];
     let how = (&asks[..], WAIT_NS, unattended());
