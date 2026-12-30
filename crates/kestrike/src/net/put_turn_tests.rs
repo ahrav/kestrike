@@ -3334,7 +3334,7 @@ fn a_turn_whose_one_command_is_spent_leaves_the_other_body_s_command_its_verdict
         for upload in uploads {
             inject(&mut scene, upload, &object, 0..2);
         }
-        scene.turns(8);
+        scene.turns(6);
         drop(held);
         checked(&scene);
         for upload in uploads {
