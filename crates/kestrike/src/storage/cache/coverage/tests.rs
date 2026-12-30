@@ -191,13 +191,14 @@ fn absorb_refuses_a_page_past_b_or_a_key_of_another_page() {
 }
 
 /// The coverage places every key by format 2, so it absorbs a page of format 1 only where the table of the formats
-/// takes it. In a coverage of two pages a saturated format-1 page blocks the keys format 1 placed on it, and a
-/// format-1 page that holds an entry blocks a key format 1 placed on it; the coverage can state neither, so each is
-/// refused and nothing is covered. The entry's key is one that format 2 places on the same page, so the table alone
-/// refuses its page: it reads no key of a page. The same two pages under format 2 are absorbed, and so are the empty
-/// unsaturated page of format 1 and, in a coverage of one page, both format-1 pages. A coverage that took the
-/// saturated page would block the keys that format 2 places on it and admit the ones it does not, and a table that
-/// asked a page's saturation alone would take the page with the entry.
+/// takes it. In a coverage of two pages a saturated format-1 page blocks the keys format 1 placed on it, which the
+/// coverage cannot state, so the page is refused and nothing is covered. A format-1 page that holds an entry is
+/// refused as well, by the table's rule alone: the table reads no key of a page. The entry's key here is one that
+/// format 2 places on the same page, so the coverage could state this entry's block, and the table still refuses
+/// the page. The same two pages under format 2 are absorbed, and so are the empty unsaturated page of format 1
+/// and, in a coverage of one page, both format-1 pages. A coverage that took the saturated page would block the
+/// keys that format 2 places on it and admit the ones it does not, and a table that asked a page's saturation
+/// alone would take the page with the entry.
 #[test]
 fn absorb_refuses_a_format_1_page_that_the_table_of_the_formats_refuses() {
     const TWO: NonZeroU16 = NonZeroU16::new(2).unwrap();
