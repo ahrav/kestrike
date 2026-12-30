@@ -4083,10 +4083,12 @@ decodes and holds every raise the service recorded, so keep it and restore
 nothing: remove the file's other names, and start once `stat -c %h` on the
 file prints 1. Behind the exit 3 the file can have another length than the
 service gave it as well, which the line does not show, since a raise looks
-at the names ahead of the length. The next start then exits 4 with a line
-for a file that did not load, `does not decode as a watermark` or
-`is longer than a watermark file can be, or its read ended short of its length`,
-in the place of the line above ([Exit codes](#exit-codes)).
+at the names ahead of the length. Where such a file does not load, the next
+start exits 4 with `does not decode as a watermark` or
+`is longer than a watermark file can be, or its read ended short of its length`
+in the place of the line above ([Exit codes](#exit-codes)). A whole older copy
+of another length loads with no line, so a start that runs does not show that
+the file holds every raise.
 `find <mount point> -xdev -samefile <state>/watermark` lists the names on
 the file's mount. Take a backup of `watermark` as a copy (`cp`), which is a
 file of its own. `ln`, `cp -l` and `rsync --link-dest` give the same file a

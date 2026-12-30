@@ -7151,6 +7151,7 @@
           "`No such file or directory (os error 2)`: the name `watermark` is gone, which is a lost file.",
           "Another error, or no such line, as a build that prints none leaves it: the cause is not named, and the disk under `{state_dir}` is one cause among those above.",
           "The line names the first failed step of one write and rules out no second cause, so the reads that follow stand in every case.",
+          "Behind any other error the count changes no act: what this branch says of that error holds.",
           "A limit above those counts, or a line that names another error: repair what the line named, and the disk under `{state_dir}` where it named an error of the disk or no line stands;"],
    "out": ["A count of 1: repair the disk under `{state_dir}`;", "or none, which is a lost or replaced file", "`systemctl show -p LimitNOFILE kestrike-reconciler`"],
    "order": ["first read the line `the watermark did not record: <error>`", "Read whether a mount covers the entry", "Read the watermark's link count"]},
