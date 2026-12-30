@@ -1310,6 +1310,7 @@ struct Version {
     place: (u64, u32),
     inserted: u64,
     removed: Option<(u64, usize)>,
+    evicted: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1415,6 +1416,14 @@ struct Live<'s, 'a> {
     out: Option<(u8, std::ops::Range<u64>, (u64, u32))>,
     pages: Vec<Page>,
     owing: (bool, bool),
+    matched: Option<Matched>,
+}
+
+struct Matched {
+    place: (u64, u32),
+    header: Vec<u8>,
+    at: usize,
+    piece: Vec<u8>,
 }
 
 struct Lent<'h> {
@@ -1516,6 +1525,11 @@ impl<'s, 'a> Live<'s, 'a> {
         serve_fills(self.storage);
     }
 
+    fn on_medium(&self, (unit, units): (u64, u32)) -> Vec<u8> {
+        let at = (super::warm_sim::prefix() + unit) as usize * IO_UNIT;
+        self.dev.control.device(at, units as usize * IO_UNIT)
+    }
+
     fn evictions(&mut self, lsn: u64, before: u64) {
         let evicted = self.storage.maintain_totals().evicted - before;
         if evicted == 0 {
@@ -1531,7 +1545,9 @@ impl<'s, 'a> Live<'s, 'a> {
                 lookup(&mut reader, &key(name), 4),
                 Err(LookupError::Missing)
             ) {
+                let stands = self.on_medium(self.versions[at].place);
                 self.versions[at].removed = Some((lsn, self.clock));
+                self.versions[at].evicted = Some(stands);
                 self.live[name as usize] = None;
                 gone += 1;
             }
@@ -1586,6 +1602,7 @@ impl<'s, 'a> Live<'s, 'a> {
             place,
             inserted: lsn,
             removed: None,
+            evicted: None,
         });
     }
 
@@ -1746,6 +1763,8 @@ impl<'s, 'a> Live<'s, 'a> {
         let under = (self.versions.iter().rev())
             .find(|old| old.removed.is_some() && old.place == place && old.bytes.len() == body)
             .map(|old| old.bytes.clone());
+        let header = self.on_medium(place)[..lent.header].to_vec();
+        self.matched = None;
         self.dev.control.clear_capture();
         let mut bodies: Vec<Vec<u8>> = Vec::new();
         let (mut counted, mut refuted, mut seen) = (0, false, 0);
@@ -1758,7 +1777,15 @@ impl<'s, 'a> Live<'s, 'a> {
             let mut bytes = truth.to_vec();
             if wrong == Some(piece) {
                 match &under {
-                    Some(old) if truth.len() >= 8 => bytes = matching(&old[range.clone()], 0),
+                    Some(old) if truth.len() >= 8 => {
+                        bytes = matching(&old[range.clone()], 0);
+                        self.matched = Some(Matched {
+                            place,
+                            header: header.clone(),
+                            at: lent.header + range.start,
+                            piece: bytes.clone(),
+                        });
+                    }
                     _ => bytes[0] ^= 0x40,
                 }
             }
@@ -1903,6 +1930,8 @@ struct Ran {
     pages: Vec<Page>,
     out: Option<(u8, (u64, u32))>,
     owing: (bool, bool),
+    matched_ahead: bool,
+    unwritten: Vec<u64>,
 }
 
 fn ran(plan: &Plan, cut_at: usize, lands: Option<Lands>) -> Ran {
@@ -1946,6 +1975,7 @@ fn ran(plan: &Plan, cut_at: usize, lands: Option<Lands>) -> Ran {
         out: None,
         pages: Vec::new(),
         owing: (false, false),
+        matched: None,
     };
     live.dev.volume.lend_ahead(true);
     if cut_at == 0 {
@@ -1983,6 +2013,18 @@ fn ran(plan: &Plan, cut_at: usize, lands: Option<Lands>) -> Ran {
         };
     }
     let (prefix, head) = (live.at_cut).unwrap_or_else(|| (prefix(&live.dev), head(&storage)));
+    let matched_ahead = live.at_cut.is_some()
+        && live.matched.as_ref().is_some_and(|matched| {
+            let laid = live.on_medium(matched.place);
+            laid[matched.at..].starts_with(&matched.piece) && laid.starts_with(&matched.header)
+        });
+    let unwritten = (live.versions.iter())
+        .filter_map(|version| {
+            let (lsn, _) = version.removed?;
+            let stands = version.evicted.as_ref()?;
+            (lsn < prefix && live.on_medium(version.place) == *stands).then_some(lsn)
+        })
+        .collect();
     let stood = live.dev.control.shared_media().borrow().clone();
     let media: Media = std::rc::Rc::new(std::cell::RefCell::new(stood));
     live.dev.control.drop_pending();
@@ -2014,6 +2056,8 @@ fn ran(plan: &Plan, cut_at: usize, lands: Option<Lands>) -> Ran {
         pages,
         out: out.map(|(name, _, place)| (name, place)),
         owing,
+        matched_ahead,
+        unwritten,
     }
 }
 
@@ -2270,6 +2314,8 @@ struct Told {
     puts: usize,
     over: usize,
     own: usize,
+    matched_ahead: usize,
+    unwritten: usize,
     every_road: bool,
 }
 
@@ -2418,6 +2464,12 @@ fn judged(
         ),
         _ => {
             told.returned += judge(plan, cut_at, cut, lost, &opened.found);
+            told.matched_ahead += usize::from(cut.matched_ahead);
+            let kept = match lost {
+                Lost::TailFrom(end) => end,
+                _ => u64::MAX,
+            };
+            told.unwritten += cut.unwritten.iter().filter(|&&lsn| lsn < kept).count();
         }
     }
     for name in 1..=NAMES {
@@ -2543,6 +2595,16 @@ fn drawn_histories_over_an_open_suffix_bring_back_no_object_over_units_written_a
         ("opens that name no checkpoint", told.opens[2], 900),
         ("later PUTs over the cut fill's units", told.over, 1200),
         ("keys that answer their last PUT", told.own, 5000),
+        (
+            "warm opens over a piece with the removed object's checksum landed ahead of its header",
+            told.matched_ahead,
+            1,
+        ),
+        (
+            "evicted objects whose units stood unwritten behind their durable removal at a warm open",
+            told.unwritten,
+            20,
+        ),
     ];
     for (kind, ran, floor) in kinds {
         assert!(ran >= floor, "{kind}: {ran} below {floor}: {told:?}");
