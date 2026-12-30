@@ -579,6 +579,8 @@ It lasts until that client opens a session of another number with the owner, or 
 
 Ahead of the `Rollback`, compare the source revision of the build that the hosts run with the earlier artifact's, as step 1's stop on the unit total reads them. Where the first holds `put_ahead` and the second does not, each client of the zone runs a build in which `UploadCore::owner_takes` writes the word at each session, ahead of the first restart. Where one cannot, record it, and restart that client behind the restart of each owner that it uses: its first session then takes the owner's own word. A revision that cannot be read counts as such a pair and as such a client. A step forward needs neither act: such a client sends nothing ahead until a session of another number, and each PUT publishes.
 
+The word for larger bodies, the high byte of the same count (`put_ahead_large`), adds no such pair. A client that reads the two bytes apart writes the word at each session (`UploadCore::owner_takes`). A client of an earlier source revision reads them as one count and asks only whether it is zero, for a body of one fragment.
+
 ### The code at step 1
 
 - **Precondition:** No record of this repository collects the format set that a build's own program prints by its word `format-set`.
