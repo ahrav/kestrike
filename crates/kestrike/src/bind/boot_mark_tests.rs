@@ -2029,7 +2029,12 @@ fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads(
 ///   once more. Where the name links nothing, it ends behind a directory sync with `ok`. Where another
 ///   writer's mark of the running boot stands there, it refuses as `Displaced` in the process's name, by
 ///   its printed words, that mark stands at the process's name by its inode and its bytes, and the boot's
-///   next admission is refused by it in that name. Each row holds that the action behind the pin ran.
+///   next admission is refused by it in that name. Where the look that follows finds that mark on another
+///   mount, by the comparison's scripted answer at that look alone, the removal refuses with the look's
+///   words in the process's name, behind no rename, no unlink and no directory sync, and the mark stands at
+///   the process's name by its inode and its bytes; the row holds that the answer was spent. Where the name
+///   links nothing and the directory's sync fails, the sync's error is the refusal. Each row holds that the
+///   action behind the pin ran.
 /// - A look finds the entry on another mount, by the comparison's scripted answer of two mount IDs. The
 ///   rows bind no file: the case of a removal under a mount holds the kernel's part. At the mark's name the
 ///   removal ends at that look, with the look's words in the mark's name, and the mark stands at its name.
@@ -2044,6 +2049,9 @@ fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads(
 /// file with no link left: it reaches an `Unlink` step in the first of those two rows, and in the second it
 /// answers `ok` with the other writer's mark gone. A removal that answers `Displaced` bare in the second of
 /// them fails it too: its line names the mark's name, and the entry that stays stands at the process's. A
+/// removal that reads a failed look there as a name that links nothing answers `ok` over the other
+/// writer's mark, and one that drops the error of the sync behind a name that links nothing answers `ok`
+/// with the sync failed: each fails its row. A
 /// removal whose look at either name reads no mount fails
 /// the rows of the scripted answer, in a run that mounts nothing: it leaves that answer unspent, and it
 /// unlinks its file or answers `Displaced`. So does one that unlinks an entry behind a look that found it
@@ -2153,15 +2161,32 @@ fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_
         assert_eq!(steps(&reached), RETURN, "lift: {lift}");
         assert_eq!(state.entries(), other.alone(), "lift: {lift}");
 
-        // Behind the pin of the look at the process's name the removal's file is unlinked there, and in the
-        // second row another writer's mark takes that name.
-        for replaced in [false, true] {
+        // Behind the pin of the look at the process's name the removal's file is unlinked there, and the
+        // removal looks at that name once more. The rows, each with whether another writer's mark takes the
+        // name behind that pin, whether the comparison answers two mount IDs at the look that follows, the
+        // run's script and the answer: the name links nothing; the other writer's mark stands there; that
+        // mark is found on another mount; and the name links nothing and the directory's sync fails.
+        let displaced = format!(
+            "{set_aside}: its name links another file than the one this process laid or read, which stays \
+             as it stands"
+        );
+        let apart = elsewhere(&set_aside);
+        let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
+        let unsynced = format!("StorageFull: {MARK}: directory sync: {full}");
+        let failing = [(RecordStep::DirectorySync, Scripted::Errno(libc::ENOSPC))];
+        let lost: [(bool, bool, &[(RecordStep, Scripted)], &str); 4] = [
+            (false, false, &[], "ok"),
+            (true, false, &[], &displaced),
+            (true, true, &[], &apart),
+            (false, false, &failing, &unsynced),
+        ];
+        for (replaced, mounted, script, said_as) in lost {
             let state = State::new();
             let (_, _, run) = removal(&state, lift);
             let other = replaced.then(|| Another::new(&state));
             let side = other.as_ref().map(|other| other.side.clone());
             let at = aside(&state);
-            let unlinking = at_step(RecordStep::Rename, 1, move || {
+            let mut unlinking = at_step(RecordStep::Rename, 1, move || {
                 let (at, side) = (at.clone(), side.clone());
                 PINNED.set(Some(Box::new(move || {
                     fs::remove_file(&at).unwrap();
@@ -2170,31 +2195,45 @@ fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_
                     }
                 })));
             });
-            let (answer, reached) = scripted_run(&[], unlinking, run);
-            let left = PINNED.take().is_some();
-            let row = format!("lift: {lift}; replaced: {replaced}");
-            let looked = [RecordStep::Probe, RecordStep::Rename, RecordStep::Probe];
-            let (said_as, behind, stands) = match &other {
-                None => ("ok".to_owned(), &REMOVAL[4..], vec![]),
-                Some(other) => {
-                    let mark = Some(BOOT.as_bytes().to_vec());
-                    (
-                        format!(
-                            "{set_aside}: its name links another file than the one this process laid or \
-                             read, which stays as it stands"
-                        ),
-                        &[][..],
-                        vec![(set_aside.clone(), other.inode, mark)],
-                    )
+            let mut third = at_step(RecordStep::Probe, 3, move || {
+                if mounted {
+                    MOUNTED.set(Some((7, 3)));
                 }
+            });
+            let hook = move |step| {
+                unlinking(step);
+                third(step);
             };
-            assert_eq!((said(answer), left), (said_as, false), "{row}");
-            let reached = steps(&reached);
+            let (answer, reached) = scripted_run(script, hook, run);
+            let left = (PINNED.take().is_some(), MOUNTED.take().is_some());
+            let row = format!(
+                "lift: {lift}; replaced: {replaced}; on another mount: {mounted}; {script:?}"
+            );
             assert_eq!(
-                reached,
+                (said_with_kind(answer).as_str(), left),
+                (said_as, (false, false)),
+                "{row}"
+            );
+            // A name that links nothing is synced behind the look, and no step follows a refusal there.
+            let looked = [RecordStep::Probe, RecordStep::Rename, RecordStep::Probe];
+            let behind = match replaced {
+                false => &REMOVAL[4..],
+                true => &[][..],
+            };
+            assert_eq!(
+                steps(&reached),
                 [&looked[..], &looked[2..], behind].concat(),
                 "{row}"
             );
+            let stands: Vec<_> = (other.iter())
+                .map(|other| {
+                    (
+                        set_aside.clone(),
+                        other.inode,
+                        Some(BOOT.as_bytes().to_vec()),
+                    )
+                })
+                .collect();
             assert_eq!(state.entries(), stands, "{row}");
             if replaced {
                 let next = told(state.lock.admit_boot(Some(BOOT)));
