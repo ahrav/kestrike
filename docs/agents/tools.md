@@ -5602,9 +5602,13 @@ without words prints the rows, the states, the words of a void pair and of a ref
 - Name the series of two builds in one call to see a change: each row then holds both, the first named ahead.
   The loads of one build also belong in one call, since a paced row takes its `limit` from the saturation's.
 - `ratio` compares the cache with the raw side of its own pair, and `share` with the ceiling. Read the states:
-  `met` and `missed` each hold at 95 percent, one side at a time, and `bound` is the figure behind `met` alone.
+  `met` and `missed` each hold at 95 percent, one side at a time, and `bound` is the figure behind `met` alone. The
+  raw side rounds each object's own bytes up to 4 KiB and leaves its metadata out, so at the sealed sizes of `nvme`
+  it asks the drive for 68,608 bytes an object where the cache's record takes 69,632: a drive that moves as many
+  bytes for both sides reads a `ratio` of 0.985.
 - Choose the count of pairs ahead of the first run. Pairs added to a series that read `undecided` give no bound at 95
-  percent: run a new and longer series.
+  percent: run a new and longer series. A verdict needs ten whole pairs, so with ten set ahead the first void pair
+  ends it; a caller that expects one sets more than ten.
 - The pairs are the sample. The bound takes the logarithms of their ratios as independent and normal, and it
   covers the drives, the boot and the condition of the series alone.
 - A fault of one run voids its pair, and a row under ten whole pairs reads `no verdict`. So does a row behind two
