@@ -1,7 +1,8 @@
-//! The `net` and `storage` Quint replays share this loader for the ITF traces that `quint run --mbt`
-//! writes. [`fixtures!`] builds each replay's table of embedded traces, [`plain`] reads each number
-//! of a trace as one integer type, and [`opened`] checks a trace's model digest and length ahead
-//! of its first state. Each replay interprets its own model's steps.
+//! The Quint replays share this loader for the ITF traces that `quint run --mbt` writes, and the
+//! check of the model's `step` declaration. [`fixtures!`] builds each replay's table of embedded
+//! traces, [`plain`] reads each number of a trace as one integer type, [`opened`] checks a trace's
+//! model digest and length ahead of its first state, and [`step_line`] holds a model's text to the
+//! choices that its replay drives. Each replay interprets its own model's steps.
 //!
 //! A trace's number is a single-member `#bigint` object whose text parses as the replay's integer
 //! type, or a JSON integer that type represents; [`plain`] refuses every other number as
@@ -119,6 +120,113 @@ pub(crate) fn edited(json: &str, edit: impl FnOnce(&mut Value)) -> String {
     let mut trace = parsed(json).unwrap();
     edit(&mut trace);
     trace.to_string()
+}
+
+/// `step_line` requires `step`, the declaration of the model's `step` whose choices a replay
+/// drives, to stand in `model` as consecutive whole lines and to be the one `action step` there.
+///
+/// The count of `action step` ignores whitespace and includes comments, so a copy of `step` in a
+/// block comment counts as a second match beside a live declaration. The count reads no comment as
+/// one: a live declaration whose two words a comment parts is not counted, so a text that holds
+/// such a declaration beside a copy of `step` on a comment's lines of its own passes.
+///
+/// # Errors
+///
+/// `step_line` returns `Err` for every other `model`.
+pub(crate) fn step_line(model: &str, step: &str) -> Result<(), &'static str> {
+    let (lines, step): (Vec<&str>, Vec<&str>) = (model.lines().collect(), step.lines().collect());
+    let dense: String = model.split_whitespace().collect();
+    if lines.windows(step.len()).any(|run| run == step) && dense.matches("actionstep").count() == 1
+    {
+        Ok(())
+    } else {
+        Err("the model's step chooses among other actions than the replay drives")
+    }
+}
+
+/// `refuses_a_grown_step` is the control of a replay's [`step_line`]. It asserts that `step_line`
+/// refuses each text of `model` whose `step` holds one more choice, the model's own `init` ahead
+/// of its first or behind its last, and each text that keeps `step`, byte for byte, in line
+/// comments or in a block comment above that grown declaration, whatever blanks part the grown
+/// declaration's two words.
+pub(crate) fn refuses_a_grown_step(model: &[u8], step: &str) {
+    let model = std::str::from_utf8(model).unwrap();
+    let refused = Err("the model's step chooses among other actions than the replay drives");
+    assert!(
+        model.contains("\n  action init = ") && !step.contains("init"),
+        "premise: the model defines `init`, which its step does not choose"
+    );
+    for (at, grown) in [("any {", "any {init, "), ("}", ", init}")] {
+        let grown = step.replacen(at, grown, 1);
+        let text = model.replacen(step, &grown, 1);
+        assert_ne!(text, model, "premise: the text holds the declaration");
+        assert_eq!(step_line(&text, step), refused);
+        let lines: Vec<String> = step.lines().map(|line| format!("//{line}")).collect();
+        let block = format!("/*\n{step}\n*/");
+        for kept in [lines.join("\n"), block.clone()] {
+            let text = model.replacen(step, &format!("{kept}\n{grown}"), 1);
+            assert_eq!(step_line(&text, step), refused, "{kept}");
+        }
+        let verdicts = ["  ", "\t", "\n  "].map(|between| {
+            let parted = grown.replacen("action step", &format!("action{between}step"), 1);
+            assert_ne!(parted, grown, "premise: the grown step names both words");
+            let text = model.replacen(step, &format!("{block}\n{parted}"), 1);
+            assert!(text.contains(step), "premise: the declaration stays whole");
+            step_line(&text, step)
+        });
+        assert_eq!(
+            verdicts, [refused; 3],
+            "the grown step parted by two spaces, by a tab, by a line's end"
+        );
+    }
+}
+
+/// `refuses_a_partial_trace` is the control of a replay's length and of its first state, over the
+/// committed trace `json` of the family `family`. It asserts that `replay` refuses the trace cut
+/// ahead of its first state at state 0, with the recorded steps lowered to match and the entry of
+/// that step taken out of a recipe that names one, and refuses the trace for its length before any
+/// state where one state is gone at its end, and where every state is gone beside steps of -1, of
+/// 0, of null and of no member.
+pub(crate) fn refuses_a_partial_trace<T: PartialEq + std::fmt::Debug>(
+    json: &str,
+    family: &str,
+    replay: impl Fn(&str) -> Result<T, String>,
+) {
+    let mut second = String::new();
+    let cut = edited(json, |trace| {
+        let states = trace["states"].as_array_mut().unwrap();
+        states.remove(0);
+        let steps = states.len() - 1;
+        let mut members = states[0].as_object().unwrap().values();
+        second = (members.find_map(|member| member["ev"]["act"].as_str()))
+            .unwrap()
+            .to_owned();
+        let meta = &mut trace["#meta"][family];
+        meta["steps"] = steps.into();
+        if let Some(recipe) = meta["recipe"]
+            .as_array_mut()
+            .filter(|recipe| !recipe.is_empty())
+        {
+            recipe.remove(0);
+        }
+    });
+    let refused = format!("action 0: the trace starts at {second}, not at init");
+    assert_eq!(replay(&cut), Err(refused));
+    let short = edited(json, |trace| {
+        trace["states"].as_array_mut().unwrap().pop();
+    });
+    assert_eq!(replay(&short), Err("fixture length".into()));
+    for steps in [Some((-1).into()), Some(0.into()), Some(Value::Null), None] {
+        let empty = edited(json, |trace| {
+            trace["states"].as_array_mut().unwrap().clear();
+            let meta = trace["#meta"][family].as_object_mut().unwrap();
+            match steps.clone() {
+                Some(steps) => meta.insert("steps".into(), steps),
+                None => meta.remove("steps"),
+            };
+        });
+        assert_eq!(replay(&empty), Err("fixture length".into()), "{steps:?}");
+    }
 }
 
 fn parsed(json: &str) -> Result<Value, String> {

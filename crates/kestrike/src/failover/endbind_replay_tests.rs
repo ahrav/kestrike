@@ -74,11 +74,31 @@ use crate::failover::reconcile::{
 };
 use crate::failover::records::{ERA, EventKind, Host, Reach, ShardRecord, VolumeRecord};
 use crate::failover::sim::{host, instance_of_host};
+use crate::replay_trace;
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog};
 use crate::storage::store::{Client, Key, Outcome, Refusal, Store, StoreError, Write};
 use crate::storage::store_tests::{OWNER, SPARE, client, record, shard as sid};
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/endbind.qnt");
+/// The model's `step`, whose six choices the replay drives, with the draws of their arguments.
+const STEP: &str = "  action step = any {
+    nondet p = PROCS.oneOf()
+    nondet op = OPS.oneOf()
+    nondet h = HOSTS.oneOf()
+    nondet lookup = LOOKUPS.oneOf()
+    begin(p, op, h, lookup),
+    nondet p = PROCS.oneOf()
+    request(p),
+    nondet p = PROCS.oneOf()
+    nondet fault = FAULTS.oneOf()
+    unknown(p, fault),
+    deliver,
+    touch,
+    nondet e = st.entries.indices().oneOf()
+    nondet kind = KINDS.oneOf()
+    nondet inst = LOOKUPS.oneOf()
+    bind(e, kind, inst),
+  }";
 const STATE: &str = "endbindCase::endbind::st";
 
 /// Each named trace beside its committed text.
@@ -628,24 +648,9 @@ fn committed_endbind_traces_replay_and_reach_every_step_choice() {
             reached.extend(steps);
         }
     }
-    let model = std::str::from_utf8(MODEL).unwrap();
-    let step = model.split_once("  action step = any {\n").unwrap().1;
-    let chosen: Vec<&str> = step
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.ends_with(',') && !line.starts_with("nondet"))
-        .collect();
     assert_eq!(
-        chosen,
-        [
-            "begin(p, op, h, lookup),",
-            "request(p),",
-            "unknown(p, fault),",
-            "deliver,",
-            "touch,",
-            "bind(e, kind, inst),"
-        ],
-        "the model's step chooses among other actions than the replay drives"
+        replay_trace::step_line(std::str::from_utf8(MODEL).unwrap(), STEP),
+        Ok(())
     );
     let actions: BTreeSet<&str> = reached.iter().map(|(act, ..)| act.as_str()).collect();
     assert_eq!(
@@ -716,6 +721,13 @@ fn record_of(entries: &[(u64, &str, u64)], version: u64) -> Seen {
         .map(|&(h, kind, instance)| (h, kind.to_owned(), instance))
         .collect();
     (entries, version)
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also beside the committed declaration in a
+/// comment.
+#[test]
+fn negative_control_an_endbind_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 /// Each wrong driver changes one row of the action map, and the replay refuses it at the first state the row

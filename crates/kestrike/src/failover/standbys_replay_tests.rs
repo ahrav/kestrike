@@ -88,6 +88,7 @@ use crate::failover::standbys::{
     ActiveVolume, Attach, Census, Entry, Population, Refusal as PopulationRefusal, Slot, Zone,
 };
 use crate::net::ownership::{Shard, ShardGeneration};
+use crate::replay_trace;
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Shared};
 use crate::storage::store::{
     Client, Item, Key, Outcome, Refusal, Store, StoreError, Unavailable, Version, Write,
@@ -95,6 +96,9 @@ use crate::storage::store::{
 use crate::storage::store_tests::{client, record};
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/standbys.qnt");
+/// The model's `step`, whose ten choices the replay drives.
+const STEP: &str = "  action step = any {beginStep, procStep, faultStep, deliver, hostStep, evidenceStep, attachStep, endStep,
+    tenureStep, flipStep}";
 const ST: &str = "standbysCase::standbys::st";
 const EV: &str = "standbysCase::standbys::ev";
 const PROCS: &str = "standbysCase::standbys::procs";
@@ -1911,6 +1915,7 @@ fn committed_standbys_traces_replay_and_reach_every_step_choice() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     let model = std::str::from_utf8(MODEL).unwrap();
+    assert_eq!(replay_trace::step_line(model, STEP), Ok(()));
     for choice in [
         "    any {request(r), crash(r)}\n",
         "    any {lose(h), occupy(h)}\n",
@@ -1921,7 +1926,6 @@ fn committed_standbys_traces_replay_and_reach_every_step_choice() {
         "    flip(s, h)\n",
         "    unknown(r, fault)\n",
         "    begin(r, op, s, h)\n",
-        "  action step = any {beginStep, procStep, faultStep, deliver, hostStep, evidenceStep, attachStep, endStep,\n    tenureStep, flipStep}\n",
     ] {
         assert!(
             model.contains(choice),
@@ -2172,6 +2176,13 @@ fn generated_standbys_traces_replay() {
         "core replay: traces={} actions={actions} agreement=all",
         FIXTURES.len()
     );
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also beside the committed declaration in a
+/// comment.
+#[test]
+fn negative_control_a_standbys_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 #[test]
