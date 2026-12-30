@@ -30822,7 +30822,7 @@
         "storage::device::spdk::record_tests::pending_records_in_sparse_slots_drain_in_ceil_m_over_room_calls"
       ],
       "controls": [],
-      "no_control": "The failing form is stored source patch i10-free-ahead-of-proof, which frees queue pairs before the disable register proof. On Linux aarch64 at 978a228abd9f51e79d1f159c4065e63dfaa80d15, the unchanged main case storage::device::spdk::record_tests::a_started_disable_frees_after_its_proof_and_drains_every_abort passed unpatched and failed with the patch at crates/kestrike/src/storage/device/spdk/record_tests.rs:1325, `no free before the proof`: the events before proof contained a free.",
+      "no_control": "The failing form is a source patch that the tree held at 978a228abd9f51e79d1f159c4065e63dfaa80d15 as verification/plants/i10-free-ahead-of-proof, which frees queue pairs before the disable register proof. The tree holds no form of it for the later code of the disable, and no run repeats its reading there. On Linux aarch64 at that commit, the unchanged main case storage::device::spdk::record_tests::a_started_disable_frees_after_its_proof_and_drains_every_abort passed unpatched and failed with the patch at crates/kestrike/src/storage/device/spdk/record_tests.rs:1325, `no free before the proof`: the events before proof contained a free.",
       "reference": "the Scripted fixture's call log and handle log, register answers and Free-origin callbacks, judged by disable_proven, and the table's terminal ledger; planted mutations recorded outside the repository"
     },
     {
