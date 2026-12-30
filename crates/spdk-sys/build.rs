@@ -180,6 +180,8 @@ use std::process::{Child, Command, Stdio};
 mod answer;
 #[path = "native/metadata.rs"]
 mod metadata;
+#[path = "native/refusal.rs"]
+mod refusal;
 #[path = "native/select.rs"]
 mod select;
 // `hex` takes the digests of the commit's patch set. `is_hex` is dead code here: `native/select.rs`
@@ -1161,10 +1163,7 @@ fn select_install(target: &str, sanitizer: Option<&str>, cflags: &[String]) -> s
                 .map(|install| &install.target)
                 .filter(|line| line.starts_with(&format!("Target: {target}. ")))
                 .collect();
-            fail(&format!(
-                "no install record names `{wanted}` (recorded for {target}: {lines:?}); \
-                 run crates/spdk-sys/regenerate.sh on a host with this install"
-            ))
+            fail(&refusal::unrecorded(&wanted, target, &lines))
         }
         several => {
             let records: Vec<&Path> = several
@@ -1231,10 +1230,10 @@ fn check_generation_inputs(
     };
     let header_digest = headers.finish();
     if install.header_digest != header_digest {
-        fail(&format!(
-            "the installed headers (digest {header_digest}) differ from the ones {} records; \
-             install the pinned release or regenerate the bindings",
-            install.record.display()
+        fail(&refusal::other_headers(
+            &header_digest,
+            &install.record,
+            &install.target,
         ));
     }
     let generator_digest = generator.finish();
