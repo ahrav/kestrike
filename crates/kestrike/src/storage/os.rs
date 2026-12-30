@@ -87,8 +87,9 @@ impl HugepageSize {
 /// [`map_hugepages`](Self::map_hugepages) result must meet the same
 /// requirements with alignment to the requested hugepage size. A
 /// [`map_held_hugepages`](Self::map_held_hugepages) result must be live,
-/// page-aligned and disjoint from every other unreleased mapping this
-/// implementation handed out, and exactly `len` bytes long where the
+/// page-aligned and, in its address range, disjoint from every other
+/// unreleased mapping this implementation handed out, and exactly `len` bytes
+/// long where the
 /// hugepage size of `file` is the `size` named. That is the caller's to hold,
 /// as `BufferArena::initialize_held` requires it of the held directory ahead
 /// of the call: `LinuxPlatform` holds `len` to `size` and reads no page size
@@ -96,7 +97,10 @@ impl HugepageSize {
 /// them, the kernel rounds the mapping up; that method then returns the code
 /// of the dump advice that the kernel refuses over `len`, with no base and
 /// the rounded mapping still mapped. The result need not be private or
-/// zero-filled: a shared mapping of a file holds the file's bytes.
+/// zero-filled: a shared mapping of a file holds the file's bytes. Its
+/// disjointness is of address ranges alone: two held mappings of one file
+/// stand at disjoint ranges and share the file's bytes, so a write through
+/// one is read through the other.
 ///
 /// Those three methods are the permitted sources of a mapping. Where a
 /// method's safety section names a mapping from
