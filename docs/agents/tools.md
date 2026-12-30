@@ -4899,13 +4899,14 @@ What a pass does not show:
 - It judges `HEAD`, and only where someone runs it.
 - It resolves no link of a path the compiler names: a laid file that a message names through a link
   inside the start tree is read by the name the compiler wrote.
-- Three more start forms stand under the hardware tests and have no row:
-  `crates/kestrike/src/storage/device/spdk/hardware_tests/io2_duties/host_form.start.rs` and
-  `crates/kestrike/src/storage/device/spdk/hardware_tests/io2_ceiling/cell_form.start.rs`, whose lays
+- Four more start forms stand under the hardware tests and have no row:
+  `crates/kestrike/src/storage/device/spdk/hardware_tests/io2_duties/host_form.start.rs`,
+  `crates/kestrike/src/storage/device/spdk/hardware_tests/io2_ceiling/cell_form.start.rs` and
+  `crates/kestrike/src/storage/device/spdk/hardware_tests/io2_journal/mod.start.rs`, whose lays
   over the start commit of `io2` no tool makes, and
   `crates/kestrike/src/storage/device/spdk/hardware_tests/io2_journal/volume_form.start.rs`, whose lay
   does not build. A case of the tool's directory walks the hardware tests for files named `*start.rs`
-  and holds each to a row or to one of those three paths.
+  and holds each to a row or to one of those four paths.
 
 The cases of `cargo test -p kestrike-tools --lib -- tools::start_form_overlays::` run the tool's core,
 `checked` of `check.rs`, which takes its rows as a value, over a scratch checkout of two commits with
