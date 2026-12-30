@@ -1275,7 +1275,7 @@ pub use join::{
     Sought, SoughtError,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use kept::PLACE_BYTES as KEPT_PLACE_BYTES;
+pub use kept::KeptBytes;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use lease::{ExtentLease, LeaseReport};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

@@ -239,6 +239,22 @@ nine tenths of its objects.
   where the configuration omits the key. The charge grows
   with the keys and with the volume's units, so a larger volume leaves room
   for fewer keys.
+- **On `ebs` and `nvme` an owner keeps the last bytes of some records in
+  memory.** A record is a header, the metadata and the body, so a body of a
+  whole number of 4,096-byte units ends a few bytes past a unit. Where a
+  record's last unit holds 176 bytes or fewer on `ebs`, or 128 on `nvme`, the
+  owner keeps those bytes and a hit reads the units ahead of them. On `ebs`,
+  with 48 bytes of metadata, these are the bodies of 4,096 to 28,672 bytes.
+  The plan gives a place to each object slot, from the lowest, as far as the
+  engine budget reaches behind every other charge. A slot with no place serves
+  the same hits and reads one more block. At 978,469 keys of 241,011 bytes on
+  64 GiB the absent `engine_bytes` gives 572,842 of 985,549 slots a place of
+  184 bytes, and an `engine_bytes` of 344,373,432 gives each slot one. The
+  line `engine` of the command prints the count as `kept_places`, and its
+  `charge_bytes` stands ahead of them. A start keeps no place from the tenure
+  before: the first hit of such an object reads its last block and fills its
+  place. Where gets fall evenly on the objects, half of the places are full
+  behind 0.7 gets an object, nine tenths behind 2.3 and 99 in 100 behind 4.6.
 - **A larger volume holds no more objects once the keys bind.** In the column
   of 20,000 bytes the units bind on 4 GiB, on 16 GiB and on 20 GiB. From
   64 GiB on the count is `keys_max` less 2,598, and the rest of the volume
@@ -1517,9 +1533,9 @@ device at once, under the 39 write slots and the metadata slot. Its arena holds 
 of 2 MiB. Each maintenance buffer holds 1,048,576 bytes, the 256 blocks of
 one journal command, where it held 262,144: the arena of an owner on `hdd`
 grows by 12,582,912 bytes, 6 pages of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
-volume of 1 GiB, an owner on `hdd` charges 95,123,372 bytes inside its
+volume of 1 GiB, an owner on `hdd` charges 95,125,292 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
-stages and the capture's side list, where one on `ebs` charges 58,720,108;
+stages and the capture's side list, where one on `ebs` charges 58,720,684;
 the charge grows with `keys_max`.
 
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and

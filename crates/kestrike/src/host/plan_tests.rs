@@ -548,8 +548,8 @@ fn a_plan_of_2_048_slots_holds_them_in_one_shard_with_the_bytes_and_the_layout_o
         charges.index,
         charges.startup,
     );
-    assert_eq!(charged, (4096, 325_560, 94_632, 1024));
-    assert_eq!(charges.total(), Some(425_312));
+    assert_eq!(charged, (4096, 325_560 + 2048 * 184, 94_632, 1024));
+    assert_eq!(charges.total(), Some(425_312 + 2048 * 184));
 }
 
 /// The serving gate admits the lab configuration's plan: its storage, its arena and its command table's depth
@@ -13386,11 +13386,14 @@ fn an_nvme_plan_keeps_a_place_for_each_slot_its_engine_budget_holds_and_starts_a
     assert_eq!(some.configured.volume.kept_tails, 1_000);
     assert!(total(&some.storage) <= some.storage.engine_budget().limit());
     let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
-    let keeps = kinds.map(|kind| AttachShape::facts(kind).kept_tails);
-    assert_eq!(keeps, [false, true, false]);
+    let places = kinds.map(|kind| AttachShape::facts(kind).kept_bytes.place_bytes());
+    assert_eq!(places, [184, 136, 8]);
     let shared = planned(&configured()).expect("the lab configuration plans");
-    assert_eq!(shared.kept_tails(), None);
-    assert_eq!(shared.storage.volume().kept_tails, 0);
+    let slots = shared.storage.volume().slot_count;
+    assert_eq!(shared.kept_tails(), Some((slots, slots)));
+    let rotating = planned_on(&configured(), DeviceKind::Hdd).expect("the rotating disk plans");
+    assert_eq!(rotating.kept_tails(), None);
+    assert_eq!(rotating.storage.volume().kept_tails, 0);
 }
 
 #[derive(Debug)]

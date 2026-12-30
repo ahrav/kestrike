@@ -210,7 +210,7 @@ use crate::storage::portable::{ProviderShape, StartReading};
 use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
     CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, Follows, HostGrant, HostShare,
-    HugepageSize, IO_UNIT, KEPT_PLACE_BYTES, KindFacts, LoadLimits, NextStart, NodeMask, PUTS_MAX,
+    HugepageSize, IO_UNIT, KeptBytes, KindFacts, LoadLimits, NextStart, NodeMask, PUTS_MAX,
     PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, REPORT_SERVICE_US, RecordConfig,
     RecoveryLimits, ReportShare, ReservationLimits, Rest, SMALL_EXTENT, SMALL_UNITS, ServingClock,
     ShapeRefusal, Shaped, Slice, SpdkConfig, Storage, StorageCharges, StorageConfig, TickConfig,
@@ -1056,7 +1056,7 @@ fn free_slots(slots: usize, keys: usize, share: usize, kept: usize) -> Option<us
         .map(|(spare, floor)| spare.max(floor))
 }
 
-/// `keeping` reserves two pages beyond `total` and sizes `volume.kept_tails` at one place per `KEPT_PLACE_BYTES` of remaining budget, capped at `storage.volume().slot_count`. It returns the candidate only if the count is positive, the configuration validates, and the engine budget accepts the recomputed charge including `index`; otherwise it returns `(configured, storage)`.
+/// `keeping` reserves two pages beyond `total` and sizes `volume.kept_tails` at one place per [`KeptBytes::place_bytes`] of remaining budget, capped at `storage.volume().slot_count`. It returns the candidate only if the count is positive, the configuration validates, and the engine budget accepts the recomputed charge including `index`; otherwise it returns `(configured, storage)`.
 pub(crate) fn keeping(
     configured: StorageConfig,
     storage: ValidatedConfig,
@@ -1065,7 +1065,8 @@ pub(crate) fn keeping(
 ) -> (StorageConfig, ValidatedConfig) {
     let room = (storage.engine_budget().limit()).saturating_sub(total);
     let spare = room.saturating_sub(2 * storage.page_size());
-    let places = (spare / KEPT_PLACE_BYTES).min(storage.volume().slot_count);
+    let places =
+        (spare / configured.volume.kept_bytes.place_bytes()).min(storage.volume().slot_count);
     let mut kept = configured;
     kept.volume.kept_tails = places;
     let fits = kept.validate().ok().filter(|validated| {
@@ -1560,6 +1561,7 @@ impl Plan {
             // one the storage holds objects of one extent and refuses a fill of more at its reservation.
             block_roots: 0,
             kept_tails: 0,
+            kept_bytes: AttachShape::facts(kind).kept_bytes,
             shared_tails: false,
             reserve_units: RESERVE_UNITS,
             record: RecordConfig { chunk_len: CHUNK },
@@ -1606,7 +1608,7 @@ impl Plan {
             (charges.total()).ok_or_else(|| sizing("storage: the engine charge".to_owned()))?;
         let charged = storage.engine_budget().charge(total);
         charged.map_err(|error| refused(&ENGINE)(format!("storage: {error:?}; {ENGINE_WORDS}")))?;
-        let keeps = AttachShape::facts(kind).kept_tails;
+        let keeps = AttachShape::facts(kind).kept_bytes != KeptBytes::NONE;
         let (configured, storage) = match keeps {
             true => keeping(configured, storage, &index, total),
             false => (configured, storage),

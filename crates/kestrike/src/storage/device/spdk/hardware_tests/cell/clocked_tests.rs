@@ -239,6 +239,8 @@ fn with_no_shape_record_a_measure_attaches_the_product_s_shape_for_its_kind() {
         best_fit: false,
         hold_full: false,
         write_buffers: Some(96),
+        kept_tails: false,
+        kept_bytes: crate::storage::KeptBytes::NONE,
         ..ebs
     });
     assert_eq!(
@@ -292,7 +294,7 @@ fn a_measure_with_no_shape_record_holds_the_shape_of_the_plan_for_each_kind() {
 #[test]
 fn a_measure_with_no_shape_record_keeps_the_tails_the_plan_keeps_for_its_kind() {
     use super::shape::Record;
-    for (word, keeps) in [("nvme", true), ("ebs", false), ("hdd", false)] {
+    for (word, keeps) in [("nvme", true), ("ebs", true), ("hdd", false)] {
         let mut shape = plan().shape;
         shape.record = Record::selected(word, None).unwrap();
         let (_, storage, _) = shape.plan(false).unwrap();
