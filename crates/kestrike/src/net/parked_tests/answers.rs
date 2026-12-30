@@ -261,8 +261,10 @@ fn read_out(
 /// then loses the transfer's DATA frames toward the reader until the
 /// owner took two duplicates of the GET, a request it holds bound to a read
 /// and no longer parked. Both duplicates fall inside the 100 ms behind the
-/// wake, in which the rule of a waiting read draws no answer; behind that
-/// span a repeat of a GET that still waits on its read draws one. The GET
+/// wake, in which the rule of a waiting read draws no answer. A later
+/// repeat of a GET that still waits for a read seat or on its read draws
+/// one once 100 ms stand behind both its latest progress and its last
+/// answer; this case sends none. The GET
 /// ends `Complete` with the published bytes,
 /// and the owner's answers stand at the one it sent for the GET's first
 /// frame, while it held the request parked.
