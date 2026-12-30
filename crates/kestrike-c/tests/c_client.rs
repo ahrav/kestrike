@@ -164,6 +164,11 @@ const WRITE_SIGNALS: [(&str, u32); 3] = [("SIGPIPE", 13), ("SIGTTOU", 22), ("SIG
 const HOLDS: &str =
     "c_client: the stop's report reads the contained outcome, so the process stays alive";
 
+/// The line the service writes on its error stream ahead of its hold behind
+/// a stop whose report names the start's stages.
+const NOTICED: &str =
+    "c_client: the stop returned on a containment's notice, so the process stays alive";
+
 /// The word the stand-in writes on the service's error stream in the call
 /// the service stays in, `SCRIPTED_HELD` of `c_client/scripted.c`: only a
 /// process that stays writes it.
@@ -332,7 +337,7 @@ fn killed(id: u32) {
     let _ = kill.arg(id.to_string()).status();
 }
 
-/// Runs `service` over the stand-in under its stop script `contained`, with
+/// Runs `service` over the stand-in under its stop script `stop`, with
 /// the scene's words as [`unit`] starts it, and stops it where the service
 /// manager is told ready.
 /// It then reads the service's error stream to the stand-in's word of the
@@ -346,10 +351,10 @@ fn killed(id: u32) {
 ///
 /// Panics where the service ends, or is still silent at [`LIMIT`], ahead of
 /// its first datagram.
-fn held(scene: &Scene, service: &Path) -> Vec<String> {
+fn held(scene: &Scene, service: &Path, stop: &str) -> Vec<String> {
     let scripts = [
         ("KESTRIKE_SCRIPT_READY", "inside"),
-        ("KESTRIKE_SCRIPT_STOP", "contained"),
+        ("KESTRIKE_SCRIPT_STOP", stop),
     ];
     // The pipe of the service's standard output stays open to the hold: its lines are left unread.
     let (mut unit, manager, _out) = unit(&scene.words(&scene.key), service, &scripts);
@@ -575,6 +580,7 @@ native/hosted.rs :: batch: batch.min(self.reserve).min(INVALIDATED_INBOX), :: c_
 native/hosted.rs :: key_epoch: credential.epoch, :: c_words.h :: config->key_epoch = EPOCH;
 native/hosted.rs :: endpoints: (0..).take(self.endpoints.len()).collect(), :: c_words.h :: start->endpoints[peer] = peer;
 native/hosted.rs :: key_function: KeyFunction::KeyNumber, :: c_words.h :: config->key_function = KESTRIKE_KEY_FUNCTION_KEY_NUMBER;
+native/hosted.rs :: supervisor: Supervision::Parking, :: c_words.h :: config->supervisor = KESTRIKE_SUPERVISOR_PARKING;
 native/hosted.rs :: entries: words::ENTRIES.max(self.slots), :: c_words.h :: config->entries = read[SLOTS] > ENTRIES ? (uint32_t)read[SLOTS] : ENTRIES;
 native/hosted.rs :: metadata_cap: words::METADATA, :: c_words.h :: config->metadata_cap = METADATA;
 native/hosted.rs :: body_cap: words::BODY_CAP, :: c_words.h :: config->body_cap = BODY_CAP;
@@ -655,8 +661,8 @@ mod program {
     use kestrike::storage::{BufferConfig, HugepageSize, NodeMask, PoolKind, PoolSpec};
 
     use super::{
-        HELD, HOLDS, OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS, asked,
-        bound, client, entries, held, keyed, probed, ran, reload, scripted, served, shipped,
+        HELD, HOLDS, NOTICED, OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS,
+        asked, bound, client, entries, held, keyed, probed, ran, reload, scripted, served, shipped,
         symlink, valued,
     };
 
@@ -1022,38 +1028,50 @@ mod program {
     /// A `serve` whose stop reports the contained outcome keeps its process
     /// alive. The stand-in's stop, under its script `contained`, answers
     /// `KESTRIKE_OK` with a release held at the header pool beside the
-    /// contained outcome, as a stop that contained its runtime does. The
+    /// contained outcome, as a stop that contained its runtime does; under
+    /// its script `noticed` it answers `KESTRIKE_OK` with the contained
+    /// outcome, no release stage and a stage of the start named, as a stop
+    /// that returned on a containment's notice does. The
     /// service is stopped where the service manager is told ready. It then
     /// writes the hold's own line on its error stream and stays, and the
     /// stand-in, in the call the service stays in, writes its word of the
     /// hold behind that line. The case reads the stream to that word, which
     /// only a process that stays writes, or to the stream's end, and holds
-    /// the stream's last two lines to the hold's line and the word.
+    /// the stream's last two lines to the hold's line and the word. Behind
+    /// the notice the state directory holds no `end` record: that stop read
+    /// no release, and its report holds no release stage for the record's
+    /// verdict to read.
     ///
     /// The case rejects a service that writes the hold's line and then ends
     /// its process, and one that holds only where a stage is held with the
     /// outcome absent, a report the library does not write: the stream of
     /// either ends with no word. A service that stays with no line of its
     /// own fails at the line, and one that stays outside the stand-in's call
-    /// is ended at the limit and fails at the word.
+    /// is ended at the limit and fails at the word. It rejects a service
+    /// that takes a stop on a containment's notice for one that read its
+    /// release and writes an `end` record with no stage held.
     #[test]
     fn a_serve_whose_stop_reads_the_contained_outcome_keeps_its_process_alive() {
-        let scene = Scene::made();
-        let service = scripted(&scene.own);
-        let said = held(&scene, &service);
-        let last: Vec<&str> = said
-            .iter()
-            .rev()
-            .take(2)
-            .rev()
-            .map(String::as_str)
-            .collect();
-        assert_eq!(
-            last,
-            [HOLDS, HELD],
-            "the hold's line, then the word: {said:?}"
-        );
-        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+        for (stop, line, recorded) in [("contained", HOLDS, true), ("noticed", NOTICED, false)] {
+            let scene = Scene::made();
+            let service = scripted(&scene.own);
+            let said = held(&scene, &service, stop);
+            let last: Vec<&str> = said
+                .iter()
+                .rev()
+                .take(2)
+                .rev()
+                .map(String::as_str)
+                .collect();
+            assert_eq!(
+                last,
+                [line, HELD],
+                "the hold's line, then the word: {said:?}"
+            );
+            let end = scene.state.join("end").exists();
+            assert_eq!(end, recorded, "the `end` record under `{stop}`");
+            fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+        }
     }
 
     /// The start of a line with two `--peer` words is given both peers in
