@@ -6,7 +6,7 @@ use super::loads::{self, Answer, End, Planned};
 use super::memory::{Inside, Port, Posted};
 use super::ops::{Class, Compare, Op};
 use super::peer::{
-    Form, GETS, LARGE, LaidLines, NEAR_NS, Phase, Prepares, READY, SMALL, Shared, Wire, seat,
+    BATCH, Form, GETS, LARGE, LaidLines, NEAR_NS, Phase, Prepares, READY, SMALL, Shared, Wire, seat,
 };
 use crate::net::{
     Bootstrap, Caps, Direction, FLOWS, FRAGMENT_LEN, FragmentGeometry, HEADER_LEN, HEADER_TAG_LEN,
@@ -17,7 +17,8 @@ use crate::net::{
 use crate::storage::{Crc32c, EngineBudget};
 
 const OWNER: PeerId = PeerId(0);
-const GROUP: usize = 4;
+const GROUP: usize = BATCH as usize;
+const EARLY: usize = 4;
 const TAKES: usize = 4;
 const RETRY_NS: u64 = 3_000_000;
 const GREET_NS: u64 = 1_000_000_000;
@@ -1331,7 +1332,7 @@ impl<'e> Ahead<'e> {
     }
 
     /// Seals up to `GROUP` of the first `within` fragments that the fill in `slot` sends next, where no fresh seal stands, and lays those that lie in no buffer. Returns whether it sealed one.
-    fn seal_parts(&mut self, slot: u16, within: u32) -> Result<bool, String> {
+    fn seal_parts(&mut self, slot: u16, within: u32, most: usize) -> Result<bool, String> {
         let Some(flight) = self.flights[usize::from(slot)].as_mut() else {
             return Ok(false);
         };
@@ -1369,7 +1370,7 @@ impl<'e> Ahead<'e> {
         let mut heads = [[0; HEADER_LEN]; GROUP];
         let mut places = [0; GROUP];
         let (mut made, mut at) = (0, 0);
-        while made < GROUP && at < end {
+        while made < most.min(GROUP) && at < end {
             let index = first + at as u32;
             if at == laid.parts.len() {
                 copied = true;
@@ -1472,7 +1473,7 @@ impl<'e> Ahead<'e> {
             return Ok(false);
         }
         while let Some(&slot) = self.sealing.front() {
-            if self.seal_parts(slot, self.window)? {
+            if self.seal_parts(slot, self.window, EARLY)? {
                 return Ok(true);
             }
             self.sealing.pop_front();
@@ -1530,7 +1531,7 @@ impl<'e> Ahead<'e> {
         };
         let mut count = sealed(self);
         if count == 0 {
-            self.seal_parts(slot, granted)?;
+            self.seal_parts(slot, granted, GROUP)?;
             count = sealed(self);
         }
         let Self {

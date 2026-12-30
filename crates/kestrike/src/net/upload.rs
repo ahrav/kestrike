@@ -9,7 +9,7 @@
 //!   PUT AUTHORITY of the upload's serial that arrives in `Prepared` restarts
 //!   the resend count: the owner holds the PUT while the client awaits PUT
 //!   READY.
-//!   [`UploadCore::supply`] copies each fragment into a source slot, and PUT
+//!   [`UploadCore::supply_with`] copies each fragment into a source slot, and PUT
 //!   DATA leaves only below the grant. A receipt covering every fragment
 //!   moves the upload to `Received`, which awaits PUT RESULT, the only reply
 //!   that publishes.
@@ -48,7 +48,7 @@
 //!   `Failed(RequestPressure)`. The session's request slots bound the
 //!   uploads in flight, and the source slots bound the fragments held.
 //! - Supply order. Every live upload draws its source slots from one free
-//!   list. While two or more slots are free, [`UploadCore::supply`] admits
+//!   list. While two or more slots are free, [`UploadCore::supply_with`] admits
 //!   any in-range fragment of the right length that the upload does not
 //!   hold. The last free slot goes only to the upload's lowest fragment at
 //!   or above its receipt base that it holds no slot for; any other fragment
@@ -81,7 +81,7 @@ use crate::storage::{
 use super::client_namespace::{ClientRequest, ClientRequests, IdentityPressure, Left};
 use super::datagram::PeerId;
 use super::fetch::{FetchCoreError, GAP_WAIT_US, Releases};
-use super::frame::{Header, Kind, PUT_AHEAD, Status, put_offset, put_pad};
+use super::frame::{DATA_DIGEST_LEN, Header, Kind, PUT_AHEAD, Status, put_offset, put_pad};
 use super::geometry::{FLOWS, FRAGMENT_LEN, FragmentGeometry};
 use super::namespace::Operation;
 use super::requests::RequestId;
@@ -236,7 +236,7 @@ pub struct Upload {
     /// The first and last source slots this upload holds, a chain linked through each slot ascending by fragment index.
     first: Option<u32>,
     last: Option<u32>,
-    /// The number of source slots on this upload's chain, parked slots included; `supply` and `release` keep it equal to the chain's length.
+    /// The number of source slots on this upload's chain, parked slots included; `supply_with` and `release` keep it equal to the chain's length.
     held: u32,
     /// The held due slot with the lowest fragment index, or `None` while no held slot is due; [`next_data`](UploadCore::next_data) moves it past fragments the receipt passed.
     cursor: Option<u32>,
@@ -450,6 +450,8 @@ pub struct SourceSlot<'a> {
     sends: u8,
     /// The crc32c of the held fragment's bytes, as the frame's body crc carries it.
     crc: u32,
+    /// When `hash` supplies a digest, `digest` holds the upload session's data digest of the fragment bytes.
+    digest: Option<[u8; DATA_DIGEST_LEN]>,
 }
 
 impl<'a> SourceSlot<'a> {
@@ -466,11 +468,21 @@ impl<'a> SourceSlot<'a> {
             due: false,
             sends: 0,
             crc: 0,
+            digest: None,
         }
     }
 
     pub(super) fn crc(&self) -> u32 {
         self.crc
+    }
+
+    pub(super) fn digest(&self) -> Option<&[u8; DATA_DIGEST_LEN]> {
+        self.digest.as_ref().filter(|_| self.resends() == 0)
+    }
+
+    #[cfg(test)]
+    pub(super) fn change(&mut self, at: usize) {
+        self.buffer.bytes_mut()[usize::from(self.pad) + at] ^= 1;
     }
 
     fn repeat(&mut self, now_us: u64, retry_us: u64) {
@@ -528,6 +540,9 @@ pub(crate) fn sends_ahead(formed: u16, fragments: u32) -> (bool, bool) {
     let single = formed & 0xFF != 0 && fragments == 1;
     (single, single || formed >> 8 != 0 && fragments >= 2)
 }
+
+/// The data digest and the crc32c of a fragment.
+type Hashed = ([u8; DATA_DIGEST_LEN], u32);
 
 /// The client's uploads: their timers, due frames and source slots.
 ///
@@ -869,12 +884,25 @@ impl<'a> UploadCore<'a> {
         wanted
     }
 
+    #[cfg(test)]
     pub fn supply(
         &mut self,
         requests: &mut ClientRequests<'_>,
         id: RequestId,
         index: u32,
         bytes: &[u8],
+    ) -> Result<usize, SupplyRefused> {
+        self.supply_with(requests, id, index, bytes, |_, _, _| None)
+    }
+
+    /// `hash` receives the upload's epoch, its wire ID and the slot's bytes for the fragment. `Some` states that `hash` copied `bytes` to the slot; on `None` the core copies them.
+    pub(super) fn supply_with(
+        &mut self,
+        requests: &mut ClientRequests<'_>,
+        id: RequestId,
+        index: u32,
+        bytes: &[u8],
+        hash: impl FnOnce(u64, u64, &mut [u8]) -> Option<Hashed>,
     ) -> Result<usize, SupplyRefused> {
         self.check_pair(requests);
         // Events free every slot no device reads once its upload no longer needs it, so only a parked slot can still be freed here.
@@ -929,10 +957,10 @@ impl<'a> UploadCore<'a> {
                 }
             }
         }
-        self.fill(upload, id, index, (pad, bytes), at, after)
+        self.fill(upload, id, index, (pad, bytes), (at, after), hash)
     }
 
-    /// Writes `pad` zero bytes and then `bytes` into free slot `at`, keeps the crc32c of `bytes` and links the slot into `upload`'s chain after `after`, once `supply`'s checks admitted fragment `index`.
+    /// Writes `pad` zero bytes and then `bytes` into free slot `at`, keeps the crc32c of `bytes` and links the slot into `upload`'s chain after `after`, once `supply_with`'s checks admitted fragment `index`.
     ///
     /// # Errors
     ///
@@ -944,8 +972,8 @@ impl<'a> UploadCore<'a> {
         id: RequestId,
         index: u32,
         (pad, bytes): (usize, &[u8]),
-        at: u32,
-        after: Option<u32>,
+        (at, after): (u32, Option<u32>),
+        hash: impl FnOnce(u64, u64, &mut [u8]) -> Option<Hashed>,
     ) -> Result<usize, SupplyRefused> {
         let Self {
             slots, free, crc, ..
@@ -954,9 +982,15 @@ impl<'a> UploadCore<'a> {
         let target = slot.writable().ok_or(SupplyRefused::Slots)?;
         let (zeros, target) = target.split_at_mut(pad);
         zeros.fill(0);
-        let mut running = crc.start();
-        running.update_and_copy(bytes, &mut target[..bytes.len()]);
-        let sum = running.finish();
+        let target = &mut target[..bytes.len()];
+        let (sum, digest) = match hash(upload.epoch, upload.wire, target) {
+            Some((digest, sum)) => (sum, Some(digest)),
+            None => {
+                let mut running = crc.start();
+                running.update_and_copy(bytes, target);
+                (running.finish(), None)
+            }
+        };
         *free = slot.next;
         let before = after.map_or(upload.first, |after| slots[after as usize].next);
         let slot = &mut slots[at as usize];
@@ -972,6 +1006,7 @@ impl<'a> UploadCore<'a> {
         slot.due = true;
         slot.sends = 0;
         slot.crc = sum;
+        slot.digest = digest;
         match after {
             Some(after) => slots[after as usize].next = Some(at),
             None => upload.first = Some(at),
@@ -1103,7 +1138,7 @@ impl<'a> UploadCore<'a> {
         requests.upload(id)?.outcome
     }
 
-    /// The first fragment's length of upload `id` while [`supply`](Self::supply) takes its fragments; `None` otherwise.
+    /// The first fragment's length of upload `id` while [`supply_with`](Self::supply_with) takes its fragments; `None` otherwise.
     pub fn first(&self, requests: &ClientRequests<'_>, id: RequestId) -> Option<u32> {
         let upload = requests.upload(id)?;
         upload.takes_data().then_some(upload.cut)
