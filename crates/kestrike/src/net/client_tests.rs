@@ -4816,6 +4816,7 @@ mod first_send;
 mod late_writes;
 mod packed;
 mod policy_items;
+mod rekey;
 mod request_numbers;
 
 #[test]
