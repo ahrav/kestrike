@@ -616,9 +616,11 @@ has a default ACL, in which case the receipt inherits that ACL with
 permissions limited by `0666`.
 
 The soak run maps its DMA arena from 2 MiB hugepages on NUMA node 0, three on
-kind `nvme`, six on `ebs` and eleven on `hdd`, at every `KESTRIKE_N_REG` it
-admits: its two reservation buffers hold 4 KiB
-each up to 62 registrants and at most 256 KiB each, at 4,094. The arena's
+kind `nvme`, six on `ebs` and eleven on `hdd`. The count on `ebs` holds at
+every `KESTRIKE_N_REG` the run admits: the two reservation buffers of that
+arena hold 4 KiB
+each up to 62 registrants and at most 256 KiB each, at 4,094, and the arenas
+of `nvme` and `hdd` hold no reservation buffer. The arena's
 maintenance pool holds 16 buffers, of 131,072 bytes each on `nvme`, 262,144
 on `ebs` and 1,048,576 on `hdd`. DPDK's own
 allocations draw from the same hugepage pool. In IOMMU mode the arena's
