@@ -467,8 +467,9 @@ A drive bound to a user-space driver has no path and is refused as absent.
                  count from the kernel's list, and fio counts by its own C library
   --limit-s N    seconds of CLOCK_MONOTONIC from the command's start, 1 to 604800, for its waits and
                  its runs of fio. The making of the record, its first sync and its write stand
-                 outside them, and so does the wait for a killed fio to end: a drive that stops
-                 answering holds that wait for as long as the kernel's own timeouts take
+                 outside them, and so do the reads of the drive's facts and the wait for a killed fio
+                 to end: a drive that stops answering holds that wait for as long as the kernel's own
+                 timeouts take
   --fio PATH     fio 3.32 with its libaio engine, an absolute path to fio itself and to no script or
                  launcher: a stop ends the one process that the command started. The command asks it
                  for its release ahead of the first write. It holds that program open, so a name
@@ -520,8 +521,8 @@ that changes and returns between two of these reads is not seen. device_commands
 that the device queues of the rung hold together, one fewer than its entries for each.
 device_in_flight is a bound worked out from these and no reading: at most so many of
 asked_in_flight are whole at the device, since each request takes as many commands as the smallest
-size asked needs. It counts whole requests: commands of one request more can be at the device, and
-it can be 0 while one request works, where that request takes more commands than a queue holds. The
+size asked needs. It counts whole requests: commands of one request more for each device queue can be
+at the device, and it can be 0 while requests work, where each takes more commands than a queue holds. The
 rest waits in the kernel, but for neighbouring writes that it merges into one command. load_ahead_s
 is 12 s for each rung of the same climb right ahead of this one that asked for as much in flight or
 more, back to the first that asked for less, and this one's warm-up; a point has its warm-up alone.
