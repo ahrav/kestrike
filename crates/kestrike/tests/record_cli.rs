@@ -699,9 +699,10 @@ fn a_page_s_fence_prints_its_generation_and_its_epoch_behind_its_number() {
             fence,
             saturated: false,
             entries: Vec::new(),
+            ..CoveragePage::default()
         };
         let lines = format!(
-            "key: page#7#0\nformat: 1\nfence: {shown}\nsaturated: false\nentries: 0 bytes\n"
+            "key: page#7#0\nformat: 2\nfence: {shown}\nsaturated: false\nentries: 0 bytes\n"
         );
         assert_prints("page#7#0", &page.encode(), &lines);
     }
