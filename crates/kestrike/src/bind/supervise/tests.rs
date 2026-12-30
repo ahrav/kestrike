@@ -992,9 +992,12 @@ fn unstarted(name: &str, first: &str, starts: usize) -> (Stage, Vec<(u64, Option
     std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
     let stop = AtomicBool::new(false);
     let asked = RefCell::new(Vec::new());
+    let cell = StatusCell::default();
+    let read = RefCell::new(Vec::new());
     let words = |incarnation: Incarnation, ended: Option<Ended>, _: bool, status: RawFd| {
         let mut asked = asked.borrow_mut();
         asked.push((incarnation.get(), ended));
+        read.borrow_mut().push(cell.unstarted());
         if asked.len() == 2 {
             fs::remove_file(&program).unwrap();
         }
@@ -1018,11 +1021,17 @@ fn unstarted(name: &str, first: &str, starts: usize) -> (Stage, Vec<(u64, Option
         },
         policy: policy(),
         time: &Source::INITIAL,
-        cell: &StatusCell::default(),
+        cell: &cell,
         stop: &stop,
         err: &mut err,
     });
     assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+    let unsent: Vec<bool> = (0..starts).map(|ended| ended >= 3).collect();
+    assert_eq!(
+        read.into_inner(),
+        unsent,
+        "the starts that ended with no status"
+    );
     (stage, asked.into_inner(), err)
 }
 
