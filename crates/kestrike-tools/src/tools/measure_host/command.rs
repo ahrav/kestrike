@@ -67,7 +67,8 @@ A refusal prints one word, the unit's serial and the reason:
   unlike         a form other than 1; another kind, workload digest, stated concurrency or drive span than
                  FILE's; phases other than the five or the first three; units that differ in phases,
                  class, seed, tools digest, the rates of their volumes, shape, clock, compare,
-                 pool_bytes, concurrency, fills_in_flight, journal, bodies, bounds or recovery_share
+                 pool_bytes, concurrency, fills_in_flight, journal, journal_opening, bodies, but for the
+                 number of a checker's processor, bounds or recovery_share
   serving        for the kind ebs alone, a record whose serving is absent or null: its owner served under a
                  clock that stood still and sent no Report behind its attach gate
   queue          a record whose io.queue states another count of queue pairs than its owner asked; an owner

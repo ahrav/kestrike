@@ -45,6 +45,7 @@ const FIVE: &str = "[\"load\",\"steady\",\"saturation\",\"restart\",\"refill\"]"
 const DRAINED: &str = "{\"load\":{\"hit\":0,\"other\":0},\"steady\":{\"hit\":0,\"other\":7},\"saturation\":{\"hit\":0,\"other\":0},\"restart\":{\"hit\":0,\"other\":0},\"refill\":{\"hit\":0,\"other\":0}}";
 const LATER: &str = ",\"restart\":{\"hit\":0,\"other\":0},\"refill\":{\"hit\":0,\"other\":0}";
 const SERVING: &str = "{\"clock\":\"boottime\",\"period_us\":100000,\"deadline_us\":1000000,\"reports\":{\"sent\":12,\"ended\":11,\"given_up\":1},\"answer_us\":{\"p99\":930,\"max\":null},\"start_gap_us_max\":100400}";
+const FRAGMENTS: &str = "{\"arena_bytes\":4429676544,\"arrival\":\"in the turn\",\"begins\":\"at the offer, every fragment ready\",\"buffer_bytes\":16384,\"check\":\"tag and crc32c\",\"checker_cpu\":7,\"edged\":[false,true],\"fragment_at\":4096,\"gap_ns\":0,\"lies\":\"the volume's arena, pool packet-receive\",\"pace_us\":0,\"turn_copy_bytes\":270336,\"turn_fragments\":32,\"word\":\"fragments\"}";
 const FIRST: &str = "vol0a1";
 const SECOND: &str = "vol0b2";
 const THIRD: &str = "vol0c3";
@@ -1444,15 +1445,6 @@ fn every_key_of_the_merge_s_compared_is_refused_where_one_unit_holds_another_val
     assert!(MERGE.contains("const BOUND_PPM: u64 = 250_000;"));
     let digest = format!("\"{}\"", sha256::hex(b"another"));
     let shape = SHAPE.replace("\"read_ops\":8", "\"read_ops\":16");
-    let mut case = Case::new();
-    for unit in &mut case.units {
-        unit.record.extend(rates(256_000));
-    }
-    case.write();
-    let (code, _, err, _) = case.run();
-    let alike = "premise: units of one pair of rates";
-    assert_eq!((code, err.as_str()), (Some(0), ""), "{alike}");
-    let [(_, other), _] = rates(16_000);
     let shared = [
         ("bounds", "{\"gets\":2,\"fills\":2}"),
         (
@@ -1461,6 +1453,16 @@ fn every_key_of_the_merge_s_compared_is_refused_where_one_unit_holds_another_val
         ),
     ];
     let shared = shared.map(|(key, value)| (key, value.to_owned()));
+    let mut case = Case::new();
+    for unit in &mut case.units {
+        unit.record.extend(rates(256_000));
+        unit.record.extend(shared.clone());
+    }
+    case.write();
+    let (code, _, err, _) = case.run();
+    let alike = "premise: units of one pair of rates, of counts and of one recovery share";
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{alike}");
+    let [(_, other), _] = rates(16_000);
     let sets = [false, true].into_iter();
     for (rated, key) in sets.flat_map(|rated| keys.iter().map(move |key| (rated, *key))) {
         let (word, value) = match key {
@@ -1499,6 +1501,98 @@ fn every_key_of_the_merge_s_compared_is_refused_where_one_unit_holds_another_val
                 "volume_rates" if !rated => record.extend(rates(16_000)),
                 "bounds" | "recovery_share" if !rated => record.push((key, value.to_owned())),
                 _ => set(record, key, value),
+            }
+        });
+    }
+}
+
+#[test]
+fn units_differ_in_each_setting_of_their_fragments_but_the_number_of_the_checker_s_processor() {
+    let turn = changed(FRAGMENTS, "\"turn_fragments\":32", "\"turn_fragments\":16");
+    let inline = changed(FRAGMENTS, "\"checker_cpu\":7", "\"checker_cpu\":null");
+    let another = changed(FRAGMENTS, "\"checker_cpu\":7", "\"checker_cpu\":9");
+    let laid = |case: &mut Case, second: &str| {
+        for (unit, bodies) in case.units.iter_mut().zip([FRAGMENTS, second]) {
+            set(&mut unit.record, "class", "\"characterization\"");
+            set(&mut unit.record, "compare", "\"edges\"");
+            set(&mut unit.record, "bodies", bodies);
+        }
+    };
+    let mut case = Case::new();
+    laid(&mut case, &another);
+    case.write();
+    let (code, _, err, record) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let checker = Value::Text("the owner's own".to_owned());
+    assert_eq!(*at(&record, "bodies.checker_cpu"), checker);
+    for second in [&turn, &inline] {
+        refused("unlike", SECOND, "in bodies", |case| laid(case, second));
+    }
+}
+
+#[test]
+fn units_of_an_open_journal_that_differ_in_its_opening_are_refused() {
+    let opening = |blocks: u64| {
+        format!(
+            "{{\"pass_run_units\":32,\"pass_unit_ns\":61036,\"region_blocks\":{blocks},\
+             \"share_bytes\":67108864,\"share_interval_us\":1000000}}"
+        )
+    };
+    let opened = |case: &mut Case, second: u64| {
+        for (unit, blocks) in case.units.iter_mut().zip([259, second]) {
+            set(&mut unit.record, "journal", "\"open\"");
+            unit.record.push(("journal_opening", opening(blocks)));
+        }
+    };
+    let mut case = Case::new();
+    opened(&mut case, 259);
+    case.write();
+    let (code, _, err, _) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let key = "in journal_opening";
+    refused("unlike", SECOND, key, |case| opened(case, 263));
+}
+
+#[test]
+fn a_setting_of_bodies_bounds_or_the_recovery_share_of_another_form_is_refused_as_missing() {
+    for (key, value, reason) in [
+        ("bodies", "null", "no object as the member bodies"),
+        (
+            "bodies",
+            "{\"word\":\"parts\"}",
+            "no known word as the member word",
+        ),
+        (
+            "bodies",
+            "{\"word\":\"whole\",\"gap_ns\":0}",
+            "no word whole alone or fragments",
+        ),
+        ("bounds", "null", "no object as the member bounds"),
+        (
+            "bounds",
+            "{\"gets\":0,\"fills\":2}",
+            "no pair of counts above 0",
+        ),
+        (
+            "bounds",
+            "{\"gets\":-2,\"fills\":2}",
+            "no whole number as the member gets",
+        ),
+        (
+            "recovery_share",
+            "null",
+            "no object as the member recovery_share",
+        ),
+        (
+            "recovery_share",
+            "{\"bytes\":4096,\"interval\":8}",
+            "lacks the member owners",
+        ),
+    ] {
+        refused("missing", FIRST, reason, |case| {
+            for unit in &mut case.units {
+                unit.record.retain(|(name, _)| *name != key);
+                unit.record.push((key, value.to_owned()));
             }
         });
     }
