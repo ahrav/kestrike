@@ -311,11 +311,17 @@
 //!   shard's route refuses counts as none too, and the poll that refuses it
 //!   ends the undecided GETs of the session that the route withholds, that
 //!   GET among them, as the session's end ends them: `SessionMismatch`,
-//!   with no CANCEL, ahead of the poll's retries. An owner whose
-//!   answers the reader accepts keeps
-//!   the ladder open, so the reader's own `OwnerUnavailable` means an owner
-//!   whose answers the reader did not accept, lost on the way or refused at
-//!   its session among them, and its decider tells it from the
+//!   with no CANCEL, ahead of the poll's retries. Under a count of
+//!   `attempts` above zero, an owner whose answers the reader accepts
+//!   ahead of each spent count keeps the ladder open; at a count of zero
+//!   the GET ends at its first due retry, one `retry_us` behind its first
+//!   GET's hand-over, whatever the owner answered. The reader's own
+//!   `OwnerUnavailable` therefore means that the count was spent: that many
+//!   retries in a row fell due with no accepted answer between them. An
+//!   owner's answers lost on the way or refused at the reader's session
+//!   are among its causes, and so are resends that the transport refused
+//!   or the link lost, which gave the owner no frame to answer: the status
+//!   says nothing of which end failed, and its decider tells it from the
 //!   status of an owner that answered.
 
 use crate::index::ShardIndex;
