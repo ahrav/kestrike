@@ -327,6 +327,10 @@ mod owner_view;
 test_module! { mod owner_view_contradiction_tests; }
 #[cfg(test)]
 test_module! { mod owner_window_order_tests; }
+#[cfg(test)]
+mod owners_loop_tests;
+#[cfg(test)]
+mod owners_ports_tests;
 mod pace;
 #[cfg(test)]
 mod pace_model_tests;
@@ -421,7 +425,7 @@ test_module! { mod put_terminal_window_tests; }
 #[cfg(test)]
 pub(crate) mod put_tests;
 #[cfg(test)]
-mod put_turn_tests;
+pub(crate) mod put_turn_tests;
 #[cfg(test)]
 mod put_waiter_bound_tests;
 #[cfg(test)]
@@ -551,7 +555,7 @@ mod upload_outcome_tests;
 #[cfg(test)]
 test_module! { mod upload_publication_tests; }
 #[cfg(test)]
-test_module! { mod upload_read_back_tests; }
+mod upload_read_back_tests;
 #[cfg(test)]
 test_module! { mod upload_resend_count_tests; }
 #[cfg(test)]
@@ -611,6 +615,8 @@ pub use frame::{
     parse, seal,
 };
 pub(crate) use frame::{INDEX_AT, KIND_AT, REQUEST_AT};
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use frame::{encode_with_body_crc, parse_apart, put_offset, put_pad};
 #[cfg(fuzzing)]
 pub use frame_differential::{Verdict, judge};
 pub(crate) use geometry::GET_WINDOW;
@@ -628,12 +634,16 @@ pub use namespace::{
     Cached, Namespace, Operated, Operation, Refusal as NamespaceRefusal, Route, WireSlot,
 };
 pub(crate) use owner::INVALIDATIONS;
+#[cfg(test)]
+pub(crate) use owner::MAINTAIN_REST_US;
 pub(crate) use owner::events as tick_events;
 pub use owner::{
     Blockers, Bundle, DrainStage, DropReason, Handoff, Keys, Owner, OwnerCharges, OwnerConfig,
     OwnerError, OwnerRekeyError, OwnerReport, POLL_GAP_BUCKETS, Refused, RetainedCensus, Shutdown,
     TurnSources,
 };
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use owner::{MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US};
 pub use pace::Pacer;
 pub use packet::{
     PacketExhausted, PacketLease, PacketPool, PacketPoolError, PacketPoolReport, PacketUse,
@@ -647,6 +657,8 @@ pub use requests::{
     GENERATION_LIMIT, MAX_REQUEST_SLOTS, PeerCensus, RequestCensus, RequestId, RequestPressure,
     RequestTable,
 };
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use serve::header as frame_header;
 pub use serve::{
     Chunk, ChunkInput, GetOutcome, GetRow, Manifest, Out, PressureRefusals, ReadEnd, Retained,
     Serve, ServeConfig, ServeCore, ServeReport,

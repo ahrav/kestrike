@@ -48,6 +48,43 @@
 //!   `Announce::ended` in `incarnation`.
 //!   When the volume guard holds back the first format before `Live`, `serve::ended_short` hands over an
 //!   EARLY-END status that `held_back_status` builds.
+//! - REQUEST-PARK: two ends of an incarnation ahead of serving park on a status that carries the report entry of
+//!   their request to retire: a fresh first acquisition's refusal that asks to retire (`fresh_request_status`,
+//!   which `incarnation::begin` builds for a role read of `Role::Fresh` and for a restart role's resumed first
+//!   acquisition) and a bring-up that ends short of `Live` with the request
+//!   (`short_request_status`, which `serve::ended_short` builds from the owner in its custody). The status names
+//!   no tenure and carries the request's `(g, owner, E)` as its target, which a holder of the status reads and no
+//!   report carries. Its entry holds the role `Owner` beside the fields its end observed (NO-INVENTED-VALUES),
+//!   under the phase `Parked`, which states a process that still runs, and the label `retire`. A fresh
+//!   acquisition acquired no tenure and built no serving authority, so its entry names neither and holds no flip
+//!   flag; a bring-up's entry names the tenure its own sequence acquired. The entry's recovery part is dated at
+//!   one reading of the turn clock, as the status is built, and the park publishes that status as it stands
+//!   (ONE-EXIT in `incarnation`), so the part's age stays at that reading for as long as the park lasts. What
+//!   the agent seals of the status and counts for it is the agent's rule for a parked status, which this end
+//!   leaves as it is: a report carries the entry only while the agent's last receipt of the status is within
+//!   `STALE_US`, no later status of the volume has replaced it and the entry fits under the report's cap of 128
+//!   entries, and the agent counts a sealed entry as the owned role's, since the process still runs. A report
+//!   without the entry does not show that the park ended. A first bump whose reply is unknown is settled by the
+//!   acquisition itself (`Fresh::settle` in `failover::fresh`), and it refuses `fresh::Check::Bump` with the store
+//!   class `unknown`, the refusal such a request parks on, only where that settlement ends unknown: a read of it
+//!   finds another tenure than attempt 1 of its own, a first acquisition's checks refuse, its rounds or its span
+//!   run out, or the store client withdrew. A bump that committed behind its lost reply leaves the record at
+//!   `E = 1`, where the settlement sends no bump: a round of it that reads that record ends the acquisition with no
+//!   request (`fresh::Check::Restart`), and where no round reads it the request parks in the fresh role over a
+//!   record at `E = 1`. Where the park's
+//!   first role read
+//!   returns the restart role, its wait ends for a changed role ahead of the first period, behind one offer of
+//!   the status, so the entry may reach no report; the incarnation's end reports `Rerun::RoleChanged` for a run
+//!   announced settled and `Rerun::RoleUnsettled` otherwise (`Settling::changed`), and the next run surveys anew.
+//!   The commit alone does not give that read: a first read that fails on a usable client keeps the park, and so
+//!   does a volume record that names another shard, which reads as the retired role and leaves the request's
+//!   status as it stands. What the park does at that read is one rule, and whether the request is admitted is
+//!   another (`Retirement::admit`). The commit wrote `E = 1`: the request of the plain refusal of that bump
+//!   (`fresh::Check::Bump`) is admitted there, on the same shard, generation, owner and active volume, and the
+//!   request of that refusal inside `fresh::Check::Retention`, which names its exact target, is stale there. The
+//!   status confers nothing, as every report entry (`ReportsConferNoAuthority`). The request to retire of a
+//!   restart's own sequence parks on no such status: its incarnation hands the request to its caller
+//!   (RETIRE-HANDED in `incarnation`).
 
 use super::agent::STALE_US;
 use super::cause::Cause;
@@ -1637,8 +1674,93 @@ pub fn held_load_status(
     })
 }
 
+/// The parked status of an incarnation whose fresh first acquisition refused with a request to retire
+/// (REQUEST-PARK): `exit` is [`Exit::Retire`], and the last attempt `recovery` reads is a refused one of kind
+/// `fresh`, as [`recover`] left it for the incarnation that ended with `exit`. The status is the one `early_end`
+/// builds in the phase `Parked`, with the request's `(g, owner, E)` as its target. The entry holds the recovery part
+/// `recovery` reads at `now_us`: kind `fresh`, outcome `refused`, the refusal's check, the next step `flip` and
+/// the store class of a check that has one. The sequence acquired no tenure and built no serving authority, so the
+/// entry names no tenure and no serving state and holds no flip flag: the zone loop joins it to no shard and reads
+/// no request from it.
+///
+/// `None` for every other end: another exit, and an end whose last attempt is no refused one of kind `fresh`
+/// ([`fresh_request`]). The builder takes no role: its caller admits a fresh acquisition alone, a role read of
+/// `Role::Fresh` or a restart role's resumed first acquisition, and the builder requires a refused fresh attempt.
+pub(super) fn fresh_request_status(
+    key: (&Holder, Shard, Run),
+    exit: &Exit,
+    recovery: &RecoveryStatus,
+    now_us: u64,
+) -> Option<Status> {
+    let Exit::Retire(target) = *exit else {
+        return None;
+    };
+    fresh_request(exit, recovery).then(|| {
+        let part = recovery.recovery(now_us);
+        early_end(key, (Phase::Parked, exit), Some(target), (None, part))
+    })
+}
+
+/// Whether an end is one [`fresh_request_status`] builds a status for: `exit` is [`Exit::Retire`], and the last
+/// attempt `recovery` reads is a refused one of kind `fresh`. The judgment reads no clock and builds no status, so
+/// a caller that dates the status at a reading of its own takes that reading behind it, and builds the status once.
+pub(super) fn fresh_request(exit: &Exit, recovery: &RecoveryStatus) -> bool {
+    let part = recovery.recovery(0);
+    matches!(exit, Exit::Retire(_))
+        && part.kind == Some(RecoveryKind::Fresh)
+        && part.outcome == Some(RecoveryOutcome::Refused)
+}
+
+/// What a bring-up that ended short of `Live` reads of the owner in its custody for the entry of its request to
+/// retire, each through a reading that takes no clock sample: the `(g, a)` of the tenure's session, the serving
+/// machine's state, its flip request and its withdrawal cause.
+pub(super) type Risen = (
+    (ShardGeneration, ActivatedEpoch),
+    State,
+    Option<Target>,
+    Option<crate::failover::serving::Cause>,
+);
+
+/// The parked status of an incarnation whose bring-up ended short of `Live` with a request to retire
+/// (REQUEST-PARK): `exit` is [`Exit::Retire`], `risen` is what the owner in the bring-up's custody reads of its
+/// tenure and of its authority, and `metadata` is the metadata outcome of its volume. The status is the one
+/// `early_end` builds in the phase `Parked`, with the request's `(g, owner, E)` as its target. The entry holds the
+/// tenure's `(g, a)`, the authority's state, its flip flag and its withdrawal, the metadata outcome and the recovery
+/// part `recovery` reads at `now_us`, for the sequence that acquired the tenure. The zone loop reads the request from
+/// those fields, as it reads a serving owner's: a flip flag, or metadata `foreign-format` beside a state that
+/// stands on a shard of shared reach. The entry's other flags that a serving state makes readable, readiness
+/// withheld among them, are read at a clock sample or by serving duties, which this end has none of, and stay
+/// unobserved. `None` for every exit other than [`Exit::Retire`].
+pub(super) fn short_request_status(
+    key: (&Holder, Shard, Run),
+    exit: &Exit,
+    (risen, metadata): (Risen, MetadataOutcome),
+    recovery: RecoveryStatus,
+    now_us: u64,
+) -> Option<Status> {
+    let Exit::Retire(target) = *exit else {
+        return None;
+    };
+    let (tenure, state, flip, withdrawal) = risen;
+    let read = (Some(Metadata::from(&metadata)), recovery.recovery(now_us));
+    let status = early_end(key, (Phase::Parked, exit), Some(target), read);
+    let entry = VolumeEntry {
+        tenure: Some(tenure),
+        serving: Some(state),
+        flip: flip.is_some(),
+        withdrawal: withdrawal.map(Withdrawal::from),
+        ..status.entry?
+    };
+    Some(Status {
+        entry: Some(entry),
+        ..status
+    })
+}
+
 /// The status of an end ahead of serving that carries an owner's entry with no tenure: the final status of an early
-/// end (EARLY-END), the parked status of [`uncompletable_status`] and the status that [`device_status`] builds,
+/// end (EARLY-END), the parked status of [`uncompletable_status`], the parked status of a request to retire
+/// ([`fresh_request_status`], and [`short_request_status`], which sets the entry's tenure, serving state, flip flag
+/// and withdrawal behind this call) and the status that [`device_status`] builds,
 /// which sets the entry's tenure behind this call. For the volume of `holder` and the run `run`:
 /// phase `phase` with no
 /// tenure, the label of `exit`, `target`, and an entry with no tenure whose role is `Owner`, whose phase and exit
@@ -1779,7 +1901,7 @@ pub(super) fn device_status(key: (&Holder, Shard, Run), exit: &Exit) -> Option<S
 /// entry holds the role
 /// `Owner`, since the run's own sequence acquired the tenure, and no recovery part: this end reads no clock, so
 /// it has no reading to date one at. `None` for every other exit.
-pub(super) fn setup_fault_status(key: (&Holder, Shard, Run), exit: &Exit) -> Option<Status> {
+pub(crate) fn setup_fault_status(key: (&Holder, Shard, Run), exit: &Exit) -> Option<Status> {
     let unobserved = (None, RecoveryPart::UNAVAILABLE);
     matches!(exit, Exit::Fault(_))
         .then(|| early_end(key, (Phase::Starting, exit), None, unobserved))
