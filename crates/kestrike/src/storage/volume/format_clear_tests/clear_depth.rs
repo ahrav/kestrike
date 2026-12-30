@@ -5,7 +5,7 @@ use super::survey_depth::{
 };
 use super::*;
 use crate::bind::DeviceKind;
-use crate::storage::volume::metadata::survey_reads;
+use crate::storage::volume::metadata::{BOOTSTRAP_COMMAND_BOUND_NS, survey_reads};
 use crate::storage::volume::volume_tests::CHUNK;
 use crate::storage::{AttachShape, DriverGrant, HostGrant};
 
@@ -233,4 +233,128 @@ fn a_device_lost_with_zero_writes_out_ends_the_start_and_their_later_ends_bring_
     assert_eq!(start.sent(), [&once()[..], &zeros()[..rig.bound]].concat());
     assert_eq!(volume.metadata_outcome(), BOOTSTRAPPING);
     assert_eq!(generations(&rig.store), [None; 2]);
+}
+
+#[test]
+fn zero_writes_of_the_last_wait_that_end_one_at_a_time_hold_the_verification_survey_behind_the_last_end()
+ {
+    for reversed in [false, true] {
+        let rig = Rig::over(used_media(1 << 22), (1, 16));
+        let (mut volume, control) = rig.attach();
+        mark(&rig.store, &volume, 15..40);
+        let mut start = Start::formatted(&mut volume, &control);
+        let mut left = READS;
+        while left > rig.bound {
+            hold_zeros(&mut start, rig.bound);
+            for token in start.held.clone() {
+                start.release(token);
+            }
+            left -= rig.bound;
+        }
+        hold_zeros(&mut start, left);
+        let mut last = start.held.clone();
+        if reversed {
+            last.reverse();
+        }
+        for token in last {
+            start.release(token);
+            start.round_of(Operation::Write, |_| true);
+            let sent = start.sent();
+            let reads = sent.iter().filter(|command| command.0 == Operation::Read);
+            assert!(
+                start.held.is_empty() || reads.count() == READS,
+                "reversed {reversed}: a read of the second survey beside {} zero writes",
+                start.held.len()
+            );
+        }
+        start.finish();
+        let sent = start.sent();
+        assert_eq!(
+            sent,
+            [once(), zeros(), once()].concat(),
+            "reversed {reversed}"
+        );
+        ended_ahead_of_its_roots(&mut volume, &control, (&rig.store, BOOTSTRAPPING));
+        assert!(volume.zeroed(), "reversed {reversed}");
+    }
+}
+
+#[test]
+fn two_zero_writes_that_fail_beside_each_other_each_go_again_within_their_own_retries() {
+    let rig = Rig::over(used_media(1 << 22), (1, 16));
+    let (mut volume, control) = rig.attach();
+    mark(&rig.store, &volume, 15..40);
+    let mut start = Start::formatted(&mut volume, &control);
+    hold_zeros(&mut start, rig.bound);
+    let (twice, single) = (start.held[3], start.held[5]);
+    let fail = |start: &mut Start<'_, '_, '_>, token: CommandToken| {
+        control.fault(token, Fault::Status(FAILED));
+        start.release(token);
+        start.round_of(Operation::Write, |_| true);
+        *start.surveys.last().expect("a zero write")
+    };
+    let again = fail(&mut start, twice);
+    fail(&mut start, single);
+    fail(&mut start, again);
+    for token in start.held.clone() {
+        start.release(token);
+    }
+    start.finish();
+    let writes = written(&control);
+    let tries = |unit: u64| writes.iter().filter(|write| write.0 == unit * UNIT).count();
+    assert_eq!(
+        (tries(18), tries(20), writes.len()),
+        (3, 2, READS + 3),
+        "two failures of one zero write and one of another, each written again over its own range"
+    );
+    ended_ahead_of_its_roots(&mut volume, &control, (&rig.store, BOOTSTRAPPING));
+    assert!(volume.zeroed());
+    let zero = |unit| unit_of(&rig.store, unit).iter().all(|&byte| byte == 0);
+    assert!(zero(18) && zero(20));
+}
+
+#[test]
+fn a_zero_write_that_is_never_answered_among_others_ends_the_start_held_past_the_command_bound_and_later_starts_clear_and_open()
+ {
+    const T0: u64 = 7_000_000_000;
+    const UNANSWERED: usize = 4;
+    let rig = Rig::over(used_media(1 << 22), (1, 16));
+    let (mut volume, control) = rig.attach();
+    mark(&rig.store, &volume, 15..40);
+    volume.storage().platform.ticks(&[Some(T0)]);
+    let mut start = Start::formatted(&mut volume, &control);
+    hold_zeros(&mut start, rig.bound);
+    control.fault(start.held[UNANSWERED], Fault::DropCommand);
+    for token in start.held.clone() {
+        start.release(token);
+    }
+    for _ in 0..64 {
+        start.round_of(Operation::Write, |_| false);
+    }
+    assert!(
+        start.running() && written(&control).len() == READS,
+        "premise: every zero write went out and the start waits for the one that the device dropped"
+    );
+    let storage = start.volume.storage();
+    storage
+        .platform
+        .ticks(&[Some(T0 + BOOTSTRAP_COMMAND_BOUND_NS + 1)]);
+    for _ in 0..4 {
+        start.round_of(Operation::Write, |_| false);
+    }
+    assert!(!start.running(), "the start ends past the command bound");
+    ended_ahead_of_its_roots(&mut volume, &control, (&rig.store, BOOTSTRAPPING));
+    assert!(!volume.zeroed());
+    let left = unit_of(&rig.store, 15 + UNANSWERED as u64);
+    assert!(
+        left.iter().any(|&byte| byte != 0),
+        "premise: the unanswered write moved no byte"
+    );
+    drop(volume);
+    assert_eq!(
+        opened(&rig.store).0,
+        2,
+        "one start clears the unit that is left, one opens"
+    );
+    holds_zeros_in(&rig.store, 15 * 4_096..40 * 4_096);
 }
