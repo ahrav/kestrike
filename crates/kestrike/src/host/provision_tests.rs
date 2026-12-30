@@ -711,6 +711,18 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
         assert_eq!(rig.entries(), before, "{what}: nothing is removed");
     }
     assert_eq!(reset(&mut lock), Ok(1));
+    // The key file's name as a link, made behind the admission, to an entry of the store directory: the reset
+    // holds the file the link names, so the entry is the key file under another name and stays.
+    let entry = store.join("watermark");
+    fs::write(&entry, b"a key file behind a link").unwrap();
+    fs::remove_file(&keys).unwrap();
+    std::os::unix::fs::symlink(&entry, &keys).unwrap();
+    let before = rig.entries();
+    let refused = "soak store: the entry \"watermark\" of the store directory is the principal key file \
+                   under another name, which a reset keeps; nothing is removed";
+    assert_eq!(reset(&mut lock), Err(refused.to_owned()));
+    assert_eq!(rig.entries(), before, "nothing is removed");
+    fs::remove_file(&entry).unwrap();
     // A key file that does not stand is not compared, and the reset goes on.
     fs::remove_file(&keys).unwrap();
     assert_eq!(provision.kept().map(|held| held.len()), Ok(1));
