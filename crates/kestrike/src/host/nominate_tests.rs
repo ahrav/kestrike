@@ -27,7 +27,7 @@ use crate::failover::takeover::tests::{
 };
 use crate::storage::gate_fixture::{bounds_of, limits};
 use crate::storage::store::sim::{MemLog, Point, Recorder, Request, Shared, hooked};
-use crate::storage::store::{Client, Key, Store};
+use crate::storage::store::{Client, Item, Key, Outcome, Store, Unavailable, Write};
 use crate::storage::store_tests::{client, shard};
 
 /// The attempt counter of the cases' owner: its shard record holds `E = 4`.
@@ -422,6 +422,104 @@ fn an_attach_entry_under_another_incarnation_than_the_assignment_s_ends_the_nomi
     let entry = volume_now(&store).attach_key(d_host());
     assert_eq!(entry.map(|key| key.incarnation().get()), Some(3));
     assert_eq!(volume_now(&store).enrolled(d_host()), None);
+}
+
+/// A store over `inner` that runs `then` ahead of the write of the shard's record that `ahead` further
+/// writes of that record precede, and that takes at most [`BackedWrites::MOST`] requests on that record:
+/// a nomination that retries one step without end fails its case.
+struct BackedWrites {
+    inner: Shared,
+    ahead: usize,
+    seen: usize,
+    asked: usize,
+    then: Option<Box<dyn FnOnce()>>,
+}
+
+impl BackedWrites {
+    const MOST: usize = 200;
+
+    fn asked(&mut self, key: &Key) -> bool {
+        let record = *key == Key::Shard(shard());
+        self.asked += usize::from(record);
+        assert!(
+            self.asked <= Self::MOST,
+            "the nomination asks for the shard's record without end"
+        );
+        record
+    }
+}
+
+impl Store for BackedWrites {
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.asked(key);
+        self.inner.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        if self.asked(key) {
+            if self.seen == self.ahead
+                && let Some(then) = self.then.take()
+            {
+                then();
+            }
+            self.seen += 1;
+        }
+        self.inner.write(key, write)
+    }
+}
+
+/// STALE-RETRIES at the two write-backs. The attach record and the end of the owner's entry each write
+/// the shard's record back at the version they read. In the first two rows another client writes that
+/// record back unchanged ahead of that write, as the standby's enrollment does beside a nomination: ahead
+/// of the attach record's write-back, the nomination's first write of the shard's record, and ahead of
+/// the end's, its third. The write-back loses its condition and the step returns `Conflict`; the
+/// nomination writes the attach record again, or starts again at the read of the target, and ends with
+/// the owner's mark. A nomination that took that `Conflict` for a refusal ends short in both rows, in the
+/// second behind the owner's end with no mark. In the third row page 0 holds no fence, so the attach
+/// record's check of the owner's service fails with `Conflict` behind a write-back that the store took:
+/// the nomination ends with that refusal. One that retried every `Conflict`, or every one behind which
+/// the shard record's version had moved, writes the attach record without end, each time raising that
+/// version itself.
+#[test]
+fn a_write_back_that_lost_its_condition_is_retried_and_a_conflict_of_another_cause_ends_it() {
+    for (row, ahead) in [("the attach record's", 0), ("the end's", 2)] {
+        let store = served();
+        let beside = store.clone();
+        let back = move || {
+            let mut other = client(&beside);
+            let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+            (other.replace(&read, *read.value())).expect("another client's write-back");
+        };
+        let over = BackedWrites {
+            inner: store.clone(),
+            ahead,
+            seen: 0,
+            asked: 0,
+            then: Some(Box::new(back)),
+        };
+        let (ended, _) = nominated(&store, over, (None, true), |_| {});
+        assert!(ended.is_ok(), "{row} write-back: {ended:?}");
+        let marked = volume_now(&store).deposed(owner_host());
+        assert!(marked.is_some(), "{row} write-back: no mark");
+    }
+    let volume = volume_record_of(volume_id(), owner_host(), owner_pair());
+    let unfenced = store(shard_record(ATTEMPTS), volume);
+    let over = BackedWrites {
+        inner: unfenced.clone(),
+        ahead: usize::MAX,
+        seen: 0,
+        asked: 0,
+        then: None,
+    };
+    let ended = short(&standby(&bounds_of(limits())), over);
+    assert!(
+        matches!(&ended, Err(Unnominated::Attach(ReconcileError::Conflict))),
+        "{ended:?}"
+    );
 }
 
 /// The poll of the owner A over the records as they stand, as an owner that serves makes it: its Report

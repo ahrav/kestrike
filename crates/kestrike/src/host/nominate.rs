@@ -46,9 +46,14 @@
 //!   takeover, so a run cannot tell from its records which of the two the standby's wait took first.
 //! - STALE-RETRIES: a step that finds another `(g, owner, E)` than the one read ahead of it, a write that
 //!   lost its version condition, and a second read that shows another target each start again at the read
-//!   of the target. The census slot and the designation follow the record: a reservation over a slot of
-//!   the earlier target takes the record's target, and a designation that stands is written no second
-//!   time.
+//!   of the target. The attach record and the end of the owner's entry each write the shard's record back
+//!   at the version they read, which a standby's own enrollment and an owner's bump raise beside them,
+//!   and return `Conflict` where that write lost its condition. Where the store refused a write of the
+//!   shard's record in such a call ([`shard_refusals`]), the nomination writes the attach record again, or
+//!   starts again at the read of the target behind the end. A `Conflict` of any other cause ends the
+//!   nomination (REFUSAL-ENDS). The census slot and the designation follow the record: a reservation
+//!   over a slot of the earlier target takes the record's target, and a designation that stands is
+//!   written no second time.
 //! - REFUSAL-ENDS: every other refusal ends the nomination with that refusal and no further write, the
 //!   census's refusal of the candidate among them.
 //! - PAIR-BY-LOOKUP: the nomination is given the standby and a lookup of an owner host's instance, and
@@ -98,7 +103,7 @@ use crate::failover::standbys::{Population, Zone};
 use crate::failover::zone_loop::config::DETACH_SETTLE_US;
 use crate::net::ownership::Shard;
 use crate::storage::store::{
-    Client, FileLog, Key, Refusal, Store, StoreError, Watermark, WatermarkLog,
+    Client, FileLog, Key, RecordClass, Refusal, Store, StoreError, Tallied, Watermark, WatermarkLog,
 };
 
 /// The name of a nomination's watermark log in the standby's state directory (OWN-LOG).
@@ -249,6 +254,15 @@ fn candidate(holder: &Holder) -> HostReport {
 fn moved(refused: &ReconcileError) -> bool {
     let lost = ReconcileError::Store(StoreError::Refused(Refusal::Condition));
     matches!(refused, ReconcileError::Stale) || *refused == lost
+}
+
+/// The writes of the shard's record that the store refused, as `reconciler`'s client tallied them. The
+/// attach record and the end of an entry each write that record once, back at the version they read, and
+/// return `Conflict` where that write lost its condition: a `Conflict` of such a call in which this count
+/// rose is that loss (STALE-RETRIES), and a `Conflict` of any other cause leaves the count as it was.
+fn shard_refusals<S: Store, L: WatermarkLog>(reconciler: &Reconciler<S, L>) -> u64 {
+    let (_, tally) = reconciler.store_state();
+    tally.get(RecordClass::Shard, Tallied::Refused)
 }
 
 /// The clock, the wait and the listing of [`Beside`], as a fence takes them.
@@ -403,9 +417,11 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
         stated: &[],
     };
     loop {
+        let before = shard_refusals(reconciler);
         match reconciler.record_standby(gate, shard, volume, host, ERA, bounds, &binding) {
             Ok(_) => break,
             Err(refused) if moved(&refused) => {}
+            Err(ReconcileError::Conflict) if shard_refusals(reconciler) > before => {}
             Err(refused) => return Err(Unnominated::Attach(refused)),
         }
     }
@@ -472,6 +488,7 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
         }
         let named = (shard, volume, host);
         let pair = (read, &peers);
+        let before = shard_refusals(reconciler);
         match fenced(
             gate,
             reconciler,
@@ -481,6 +498,11 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
         ) {
             Ok(()) => {}
             Err(Unnominated::Fence(refused)) if moved(&refused) => continue,
+            Err(Unnominated::Fence(ReconcileError::Conflict))
+                if shard_refusals(reconciler) > before =>
+            {
+                continue;
+            }
             Err(refused) => return Err(refused),
         }
         // FENCE-ENDS-THE-WITNESSES: the mark starts the takeover in the standby's wait.
