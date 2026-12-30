@@ -460,6 +460,30 @@ fn piece(body: &[u8], first: u32, index: u32) -> Option<&[u8]> {
     Some(&body[range.start as usize..range.end as usize])
 }
 
+/// Supplies the fragments of `body` from fragment `next` on, cut under a first fragment of `first`
+/// bytes, the length the owner granted: each goes to `supply` with its index, until the object's last
+/// fragment or a refusal for want of a slot or of readiness, which a later turn cures. Gives the index
+/// of the first fragment that is not supplied.
+///
+/// # Errors
+///
+/// The fragment's index and the refusal's word, for every other refusal of `supply`.
+fn supplied(
+    body: &[u8],
+    first: u32,
+    mut next: u32,
+    mut supply: impl FnMut(u32, &[u8]) -> Result<usize, SupplyRefused>,
+) -> Result<u32, String> {
+    while let Some(piece) = piece(body, first, next) {
+        match supply(next, piece) {
+            Ok(_) => next += 1,
+            Err(SupplyRefused::Slots | SupplyRefused::NotReady) => break,
+            Err(refused) => return Err(format!("fragment {next}: {refused:?}")),
+        }
+    }
+    Ok(next)
+}
+
 /// One PUT of `body`, with no metadata, under `key` at `version`, to its end and through its retire.
 /// The object is cut by the first fragment's length that the owner grants.
 ///
@@ -504,13 +528,9 @@ fn put<'m, D: Datagrams<'m>>(
         }
         if let Some(first) = client.put_first(id) {
             count = FragmentGeometry::cut_fragments(first, body.len() as u64);
-            while let Some(piece) = piece(body, first, next) {
-                match client.supply(id, next, piece) {
-                    Ok(_) => next += 1,
-                    Err(SupplyRefused::Slots | SupplyRefused::NotReady) => break,
-                    Err(refused) => return Err(format!("fragment {next}: {refused:?}")),
-                }
-            }
+            next = supplied(body, first, next, |index, piece| {
+                client.supply(id, index, piece)
+            })?;
         }
         pump.turn(client);
     };
@@ -1333,6 +1353,23 @@ fn an_object_is_cut_by_the_first_fragment_the_owner_grants() {
     assert_eq!(lengths(100), [100, 8_192, 8_192, 3_516]);
     assert_eq!(lengths(8_192), [8_192, 8_192, 3_616]);
     assert_eq!(pieces(100).collect::<Vec<_>>().concat(), body);
+}
+
+/// The supply loop of a PUT cuts by the grant ([`supplied`]). Under a grant of 100 bytes an object of
+/// 20,000 bytes goes out in four calls, of 100, 8,192, 8,192 and 3,516 bytes at the indices 0 to 3, and
+/// the loop gives 4 as the next index. A loop that handed the cut a whole fragment in the grant's place
+/// would make three calls, of 8,192, 8,192 and 3,616 bytes, and an owner that granted 100 bytes refuses
+/// the first of them.
+#[test]
+fn a_put_supplies_its_fragments_by_the_granted_length() {
+    let body = object(3, 7, 20_000);
+    let mut calls = Vec::new();
+    let next = supplied(&body, 100, 0, |index, piece| {
+        calls.push((index, piece.len()));
+        Ok(piece.len())
+    });
+    assert_eq!(calls, [(0, 100), (1, 8_192), (2, 8_192), (3, 3_516)]);
+    assert_eq!(next, Ok(4));
 }
 
 /// The carried open file is read as a regular file of a bounded length, opened without a wait. A file
