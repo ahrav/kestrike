@@ -10,7 +10,7 @@ use regex::Regex;
 use crate::classes::{SPACE, WORD, compiled, word_edges};
 use crate::{rust_text, text};
 
-use super::generated::item_starts_at;
+use super::generated::starts_item;
 use super::items::{identifier, lists};
 
 /// A blank between two tokens, for a pattern: a character of [`SPACE`], or U+200E or U+200F,
@@ -456,10 +456,10 @@ enum Override<'a> {
 /// names `path` is [`Override::Unread`]: the word
 /// inside another attribute's arguments, a second `path` attribute, and a literal the pattern
 /// does not read to the closing bracket. So is a header that starts where no item may
-/// ([`item_starts_at`]): behind an attribute ahead of `start`, which heads the run, or behind
+/// ([`starts_item`]): behind an attribute ahead of `start`, which heads the run, or behind
 /// a qualifier, which carries the run above it to the header and leaves this one with none.
 fn owned_path<'a>(source: &'a str, code: &str, run: Range<usize>, start: usize) -> Override<'a> {
-    if !item_starts_at(code, start) {
+    if !starts_item(&code[..start]) {
         return Override::Unread;
     }
     let mut found = Override::Default;
@@ -523,7 +523,7 @@ pub(super) fn declarations<'a>(source: &'a str, scan: &Scan, name: &str) -> Vec<
             Override::Default => None,
             Override::File(path) => Some(path),
             Override::Unread => {
-                let unread = if item_starts_at(code, header.start()) {
+                let unread = if starts_item(&code[..header.start()]) {
                     Declaration::Unknown
                 } else {
                     Declaration::Unowned

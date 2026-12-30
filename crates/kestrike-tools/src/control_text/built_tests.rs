@@ -3,8 +3,9 @@
 //! `built` and a text it does not apply under the word `decoy`. What the compiler expects is
 //! the answer of the pinned compiler's own test harness for the row's files, and no answer of
 //! the reader: for each row it was taken once from the harness that
-//! `rustc 1.99.0 --edition 2024 --crate-name k --test <root>` builds, as
-//! `-Zunpretty=expanded` prints its entry for the row's id. No case runs the compiler.
+//! `rustc 1.99.0 --edition 2024 --crate-name k --test <root>` builds, as the same command with
+//! `-Zunpretty=expanded`, under `RUSTC_BOOTSTRAP=1`, prints its entry for the row's id. A root that
+//! the first command does not build has no row. No case runs the compiler.
 //!
 //! The strict read, by which the catalog's admission takes a control's expected text, gives the
 //! compiler's text for a row or takes
@@ -12,6 +13,7 @@
 //! `verify_receipts::catalog_tests` holds it for that admission over the same rows.
 
 use std::ffi::OsStr;
+use std::io;
 
 use super::recorded_tests::below;
 use super::walk::constant_gate;
@@ -301,9 +303,14 @@ fn interpreter_lines() -> Vec<Made> {
         |live: &str, shown: &str| format!("#!/usr/bin/env tool \"\n/* \"\n{shown}*/ {live}");
     let (live, other) = (module("n", BUILT), module("n", DECOY));
     let mut rows = Vec::new();
-    for (opened, make) in [
-        ("a comment", &hidden as &dyn Fn(&str, &str) -> String),
-        ("a literal", &shown),
+    // The call of an include behind the comment of the second form does not open its line.
+    for (opened, make, included_as) in [
+        (
+            "a comment",
+            &hidden as &dyn Fn(&str, &str) -> String,
+            Strict::Built,
+        ),
+        ("a literal", &shown, Strict::Absent),
     ] {
         let form = |what: &str| format!("an interpreter line that opens {opened} over {what}");
         let declared = make("mod n;\n", &other);
@@ -333,14 +340,8 @@ fn interpreter_lines() -> Vec<Made> {
         let included = make("::core::include!(\"cases.rs\");\n", &other);
         let files = [(LIB, &*included), ("src/cases.rs", &*live)];
         let what = form("an include of a root");
-        // The call behind the comment of the second form does not open its line.
-        let strict = if opened == "a comment" {
-            Strict::Built
-        } else {
-            Strict::Absent
-        };
         rows.push(Made {
-            strict,
+            strict: included_as,
             ..made(&what, "n::t", &files)
         });
         let direct = make(&format!("\n{BUILT}"), DECOY) + "fn main() {}\n";
@@ -511,13 +512,11 @@ fn includes() -> Vec<Made> {
                 &[(MAIN, &*ahead), (LIB, "#!/usr/bin/env tool r\"")],
             ))
         },
-        Made {
-            ..read(made(
-                "an interpreter line of main.rs that opens a literal, which lib.rs includes",
-                "m::t",
-                &[(LIB, "::core::include!(\"main.rs\");\n"), (MAIN, &*two)],
-            ))
-        },
+        read(made(
+            "an interpreter line of main.rs that opens a literal, which lib.rs includes",
+            "m::t",
+            &[(LIB, "::core::include!(\"main.rs\");\n"), (MAIN, &*two)],
+        )),
     ];
     let quiet = |name: &str| format!("macro_rules! {name} {{\n    ($($t:tt)*) => {{}};\n}}\n");
     let taken = quiet("include");
@@ -740,6 +739,7 @@ fn a_read_from_one_root_gives_the_compiler_s_expected_text_or_takes_no_function(
                     let told = fault.error().to_string();
                     assert!(told.contains(words), "{form}: {told}");
                     assert_eq!(fault.path(), top.0.join("crates/k").join(file), "{form}");
+                    assert_eq!(fault.error().kind(), io::ErrorKind::InvalidData, "{form}");
                 }
             }
             (strict, own, said) => {

@@ -1063,6 +1063,7 @@ fn the_cases_of_a_table_come_from_the_module_that_holds_it_in_the_root_and_no_ot
     let filed = format!("{disabled}mod cases;\n{main}");
     let unreached = format!("{disabled}{main}");
     let sole = format!("mod cases {{\n    {}}}\n{main}", table("sole::case"));
+    let lined = format!("#!/usr/bin/env tool /*\n{sole}");
     let linux = "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]";
     let worker = format!(
         "{linux}\nmod cases {{\n    {}    mod contract {{\n        ::core::include!(\"part.rs\");\n    }}\n}}\n{main}",
@@ -1091,6 +1092,7 @@ fn the_cases_of_a_table_come_from_the_module_that_holds_it_in_the_root_and_no_ot
             ("crates/spliced/src/worker.rs", spliced.as_str()),
             ("crates/spliced/src/part.rs", "fn part() {}\n"),
             ("crates/stub/tests/probe.rs", stub.as_str()),
+            ("crates/lined/tests/probe.rs", lined.as_str()),
         ],
     );
     let mut reader = Reader::new(&top.0);
@@ -1113,6 +1115,7 @@ fn the_cases_of_a_table_come_from_the_module_that_holds_it_in_the_root_and_no_ot
     let left = "declares its table `const CASES` in a module that the build leaves out";
     assert_eq!(read("left", target), Err(left.to_owned()));
     assert_eq!(read("sole", target), Ok(vec!["sole::case".to_owned()]));
+    assert_eq!(read("lined", target), Ok(vec!["sole::case".to_owned()]));
     let source = Start::Source("worker.rs");
     assert_eq!(read("worker", source), Ok(vec!["worker::case".to_owned()]));
     assert_eq!(read("spliced", source), Err(elsewhere.to_owned()));

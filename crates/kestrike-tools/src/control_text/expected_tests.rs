@@ -695,7 +695,8 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
     assert_eq!((selected, passed_over), (64, 53));
     // The rows of a module. The body of an inline module opens no file, so the compiler discards
     // no line of it, and a body can open with `#!` and a word as the input of a macro that drops
-    // the two. A module file opens one, wherever its declaration stands.
+    // the two. The lookup selects no function behind them, since no item starts there. A module file
+    // opens one, wherever its declaration stands.
     let commented = "mod m {#! marker /*\n#[should_panic(expected = \"commented\")]\n// */\n#[test]\nfn t() {}\n}\n";
     let written =
         "mod m {#! marker #[should_panic(expected = \"a text\")]\n#[test]\nfn t() {}\n}\n";
@@ -706,18 +707,21 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             "m::t",
             vec![("k/src/lib.rs", commented)],
             NoText,
+            false,
         ),
         (
-            "behind `#!` and a word on the first line of an inline module's body, which is no interpreter line",
+            "behind `#!` and a word on the first line of an inline module's body, where no item starts",
             "m::t",
             vec![("k/src/lib.rs", written)],
-            text("a text"),
+            NoText,
+            false,
         ),
         (
             "in such a comment of an inline module's body in a module file, whose first line is no interpreter line",
             "f::m::t",
             vec![("k/src/lib.rs", "mod f;\n"), ("k/src/f.rs", commented)],
             NoText,
+            false,
         ),
         (
             "below the interpreter line of a module file that an inline module declares, which the compiler discards with the comment it opens",
@@ -727,6 +731,7 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
                 ("k/src/f/m.rs", headed),
             ],
             text("a text"),
+            true,
         ),
         (
             "below the interpreter line of a module file that a `#[path]` attribute names, which the compiler discards with the comment it opens",
@@ -736,13 +741,14 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
                 ("k/src/other.rs", headed),
             ],
             text("a text"),
+            true,
         ),
     ];
-    for (what, id, files, expected) in of_a_module {
+    for (what, id, files, expected, selected) in of_a_module {
         let top = checkout(&files);
         let mut reader = Reader::new(&top.0);
         assert_eq!(read(&mut reader, id, "k"), expected, "{what}");
-        assert!(selects(&mut reader, id), "{what}");
+        assert_eq!(selects(&mut reader, id), selected, "{what}");
     }
 }
 
@@ -842,11 +848,13 @@ fn the_own_text_of_a_declaration_with_no_body_ends_ahead_of_the_next_item() {
             "",
         ),
     ];
+    let mut selected = 0;
     for (what, source, own) in rows {
         let top = checkout(&[("k/src/lib.rs", source)]);
         let mut reader = Reader::new(&top.0);
         let (k, gate) = (OsStr::new("k"), &mut constant_gate);
         let said = if selects(&mut reader, "t") {
+            selected += 1;
             let own = reader.own_text_in("t", k, Start::Library, "", gate);
             own.unwrap()
         } else {
@@ -855,4 +863,6 @@ fn the_own_text_of_a_declaration_with_no_body_ends_ahead_of_the_next_item() {
         };
         assert_eq!(said, own, "{what}");
     }
+    // Which rows the reader selects is a part of the answer, so their count is held.
+    assert_eq!(selected, 4);
 }

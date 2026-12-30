@@ -23,7 +23,7 @@ use super::views::rust_views;
 use crate::classes::{SPACE, captures_bounded, compiled, is_word};
 use crate::control_text::{
     Declared, Formula, Input, Refusal, Root, Siblings, attributed, body_opens_inner, cfg_formula,
-    cfg_truth, cfg_weigh, gated_listing_walk, item_starts_at, listed_name, nested, outermost,
+    cfg_truth, cfg_weigh, gated_listing_walk, listed_name, nested, outermost, starts_item,
 };
 use crate::json::Value;
 use crate::python;
@@ -479,7 +479,7 @@ impl ScopeViews {
             if !unbuilt && attributed(&masked[..lines.start]) {
                 return Err(Unowned::Run);
             }
-            if !unbuilt && !item_starts_at(masked, lines.start) {
+            if !unbuilt && !starts_item(&masked[..lines.start]) {
                 return Err(Unowned::Form);
             }
             if !unbuilt && kind == Kind::Fn && body_opens_inner(masked, item.name().end) {

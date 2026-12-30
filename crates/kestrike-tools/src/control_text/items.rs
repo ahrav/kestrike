@@ -8,7 +8,7 @@ use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
 use super::declarations::{blank, blanks, outermost, spaces, visibility};
-use super::generated::{KEYWORDS, item_starts_at};
+use super::generated::{KEYWORDS, starts_item};
 use super::walk::Gate;
 #[cfg(target_os = "linux")]
 use crate::classes::word_edges;
@@ -229,7 +229,7 @@ fn behind_attributes(code: &str, mut at: usize) -> usize {
 }
 
 /// `placed_run` reads the run of outer attributes that one item owns, from line start `at` in
-/// masked `code`. The run is whole where an item may start at `at` ([`item_starts_at`]), each of
+/// masked `code`. The run is whole where an item may start at `at` ([`starts_item`]), each of
 /// its attributes opens with `#[` behind spaces and tabs and runs to its matching `]`, and
 /// [`feed`] matches behind that bracket, so an attribute may span lines and ends its last
 /// line. A line that [`feed`] matches from its start belongs to the run. Every other run is
@@ -238,7 +238,7 @@ fn behind_attributes(code: &str, mut at: usize) -> usize {
 /// closes, and one with a token behind an attribute's closing bracket on its line.
 fn placed_run(code: &str, mut at: usize) -> Run {
     let bytes = code.as_bytes();
-    if !item_starts_at(code, at) {
+    if !starts_item(&code[..at]) {
         return Run::Unread(behind_attributes(code, at));
     }
     let mut test = false;

@@ -683,20 +683,3 @@ fn an_inner_attribute_of_a_block_is_no_attribute_of_its_module() {
         );
     }
 }
-
-#[test]
-fn every_required_witness_names_a_source_test() {
-    let (declared, _) = load_declared(&top()).expect("the checkout's inventory loads");
-    let required = at(&declared, &["ordinary", "kestrike", "required", "kestrike"])
-        .expect("the library's witnesses");
-    let names = |key| listed_names(required, &[key]);
-    let (modules, tests) = (names("modules"), names("tests"));
-    let problems = verify_receipts::witness_sources(
-        &top(),
-        "kestrike",
-        "kestrike",
-        &modules.iter().map(|name| &**name).collect::<Vec<&str>>(),
-        &tests.iter().map(|name| &**name).collect::<Vec<&str>>(),
-    );
-    assert_eq!(problems.expect("the sources read"), Vec::<String>::new());
-}

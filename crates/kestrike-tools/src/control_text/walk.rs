@@ -414,6 +414,10 @@ pub(super) fn walk_with(
     Ok(found.into_iter().map(read).collect())
 }
 
+/// The scopes that a walk reaches, each with the file that holds it, and `None` for one it does not
+/// read.
+type Reached = Vec<(Option<String>, PathBuf)>;
+
 /// `walked` follows `names` from `first` and gives each text it reaches with the file that holds
 /// it, and the count of the scopes at the end of the way that the gate leaves out in a `listing`
 /// walk. A module on the way that is declared in a form the reader does not read gives `None` in the
@@ -444,7 +448,7 @@ fn walked(
     listing: bool,
     step: &mut dyn FnMut(&Path),
     gate: &mut Gate<'_>,
-) -> Result<(Vec<(Option<String>, PathBuf)>, usize), PathError> {
+) -> Result<(Reached, usize), PathError> {
     let mut opened = |path: &Path| open_source_with(path, || step(path));
     let total = names.len();
     // A state holds whether its text is the root's own: the root, or an inline module of the
