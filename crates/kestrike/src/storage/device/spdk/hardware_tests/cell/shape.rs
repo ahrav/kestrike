@@ -586,6 +586,7 @@ pub(crate) fn planned(
     session: Session,
 ) -> Result<usize, String> {
     let storage = shape.storage(true)?;
+    storage.platform.returning();
     let specs: Vec<PoolSpec> = (PoolKind::ALL.into_iter())
         .map(|kind| pools.pool(kind))
         .filter(|spec| spec.count > 0)
@@ -727,7 +728,9 @@ pub(crate) fn charged(shape: &Shape, arena: Arena) -> Result<usize, String> {
         return planned((planner, &pools), &disk, (shape, layout), &file, session);
     }
     let storage = shape.storage(false)?;
+    storage.platform.returning();
     let arena = unbudgeted_arena(&pools, shape.platform())?;
+    arena.platform().returning();
     let authority = ServingAuthority::fixture_limits_under(limits, session);
     let charged = Volume::attach_charge(
         &storage,
