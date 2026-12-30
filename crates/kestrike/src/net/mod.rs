@@ -279,7 +279,7 @@ mod observe;
 #[cfg(test)]
 test_module! { mod orphan_lease_tests; }
 #[cfg(test)]
-test_module! { mod owner_purge_tests; }
+mod owner_purge_tests;
 #[cfg(test)]
 test_module! { mod owner_put_begin_unavailable_tests; }
 #[cfg(test)]
