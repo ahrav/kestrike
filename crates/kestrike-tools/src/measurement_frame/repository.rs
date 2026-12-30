@@ -219,12 +219,13 @@ pub fn own_commit(sources: &Sources, id: &Text) -> Result<(), Refusal> {
 /// `revision`, and then the blob at `path` in that commit's tree as [`git_show`] reads it,
 /// `Ok(None)` where the commit holds no such path. The lookup of `<revision>^{commit}` is made
 /// once, by [`own_commit`]. Git starts five times for a read that returns a blob (the lookup, the
-/// listing and the three `cat-file` starts) and for bytes that differ from the size or the id;
-/// four times for a blob past the limit and for a size that is negative or no number; three times
-/// for an entry that `cat-file -t` does not read as a blob; twice for a path the commit lacks, for
-/// an entry of another kind than a blob, for a listing off its form and for a listing that fails;
-/// once for a nonempty `revision` that [`own_commit`] refuses; and not at all for an empty one. A
-/// start that ends as a fault is the read's last.
+/// listing and the three `cat-file` starts), for bytes that differ from the size or the id and
+/// for a `cat-file blob` that ends otherwise than with exit 0; four times for a blob past the
+/// limit, for a size that is negative or no number and for a `cat-file -s` that ends otherwise
+/// than with exit 0; three times for an entry that `cat-file -t` does not read as a blob, by its
+/// exit or by its print; twice for a path the commit lacks, for an entry of another kind than a
+/// blob, for a listing off its form and for a listing that fails; once for a nonempty `revision`
+/// that [`own_commit`] refuses or whose lookup fails; and not at all for an empty one.
 ///
 /// # Errors
 ///
