@@ -611,6 +611,9 @@ pub(crate) const MAINTAIN_PASS_US: u64 = 15;
 /// A longer body defers maintenance from its PUT READY to its last write command, for at most this many microseconds, and never this many behind the stage's last turn: one for each fragment of the largest body.
 pub(crate) const MAINTAIN_BODY_US: u64 = 32;
 
+/// The owner holds a longer body's fragments from the checking threads only while at most this many uploads are live. With more, fragments come in nearly every turn and their acknowledgments would wait for the hold's end.
+pub(super) const HELD_UPLOADS: u32 = 4;
+
 /// A volume at its marks defers maintenance only while fewer than this many PUT PREPAREs came since the last turn that reached the stage. A full volume lacks one slot and its units behind each fill, so without the deferral every turn calls for the one victim.
 pub(crate) const MAINTAIN_PASS_PREPARES: u32 = 8;
 
@@ -867,6 +870,8 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     offered: [Option<RequestId>; DATA_GROUP],
     unoffered: [Option<RequestId>; HAND_OVER],
     unoffered_len: usize,
+    /// Set where `handing` holds a copied fragment, whose write waits for its check, or one of a short body.
+    hands_now: bool,
     run: Option<Run>,
     /// `handing` holds placed fragments pending [`hand_over`](Self::hand_over).
     handing: [Option<(Place, NicHold<'a>, PeerId)>; HAND_OVER],
@@ -2161,6 +2166,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             offered: [None; DATA_GROUP],
             unoffered: [None; HAND_OVER],
             unoffered_len: 0,
+            hands_now: false,
             run: None,
             handing: [const { None }; HAND_OVER],
             handed: 0,
@@ -3004,6 +3010,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             if self.foreign_waiting > 0 {
                 self.answer_foreign(now_us);
             }
+        }
+        // A longer body's fragments stay for a further turn while the body has a write command to send that their hand-over would delay.
+        if self.handed > 0 && !(self.turn_fragment && self.body_unsent().is_some()) {
+            self.hand_over(now_us);
         }
         self.release(now_us);
         if now_us >= self.timed_at_us {
@@ -4057,7 +4067,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if count > 0 {
             self.take_group(&mut group, now_us);
         }
-        self.hand_over(now_us);
+        self.end_takes(now_us);
     }
 
     /// The lookup context and window tag of the frame at `ordinal`, which the window `run` holds. A window frame
@@ -4347,6 +4357,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         );
         if taken > 0 {
             self.turn_fragment = true;
+            self.hands_now |=
+                (self.handing[keep].as_ref()).is_some_and(|(place, ..)| place.copied());
             self.handed += taken;
             self.report.handled += taken as u64;
             self.report.run_fragments += taken as u64;
@@ -4471,7 +4483,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if count > 0 {
             self.take_group(&mut group, now_us);
         }
-        self.hand_over(now_us);
+        self.end_takes(now_us);
     }
 
     fn short_bodies_first(&mut self, end: usize) {
@@ -4593,7 +4605,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     fn take_behind_hits(&mut self, now_us: u64) {
         let mut group = [None, None, None, None];
         self.take_set_aside(&mut group, &mut 0, now_us);
-        self.hand_over(now_us);
+        self.end_takes(now_us);
     }
 
     #[inline(never)]
@@ -4731,6 +4743,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         continue;
                     }
                     if self.handing[keep].is_some() {
+                        self.hands_now |= place.copied() || header.count <= SHORT_FRAGMENTS;
                         self.handed = keep + 1;
                         outcomes[at] = Some(Ok(()));
                     } else {
@@ -4801,13 +4814,28 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.handed
     }
 
-    /// `hand_over` processes pending fragments in reverse insertion order.
-    fn hand_over(&mut self, now_us: u64) {
+    /// Ends a loop over received datagrams. It offers the uploads whose fragments the loop took and hands the fragments in `handing` to the checking threads. With at most [`HELD_UPLOADS`] uploads live, longer bodies' fragments stay until the turn has rung for its write commands, those of earlier turns among them.
+    fn end_takes(&mut self, now_us: u64) {
+        let stay = self.checks.threads() > 0 && !self.hands_now && self.put.live() <= HELD_UPLOADS;
+        match stay {
+            true => self.offer_unoffered(now_us),
+            false => self.hand_over(now_us),
+        }
+    }
+
+    fn offer_unoffered(&mut self, now_us: u64) {
         for at in 0..std::mem::take(&mut self.unoffered_len) {
             if let Some(table) = self.unoffered[at] {
                 self.offer(table, now_us);
             }
         }
+        self.run = None;
+    }
+
+    /// `hand_over` processes pending fragments in reverse insertion order.
+    fn hand_over(&mut self, now_us: u64) {
+        self.offer_unoffered(now_us);
+        self.hands_now = false;
         let (key_epoch, endpoint) = (self.ring.epoch(), self.config.endpoint);
         #[cfg(test)]
         if self.handed > 0 {
@@ -4838,7 +4866,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 self.drop_as(reason, 1);
             }
         }
-        self.run = None;
         self.checks.publish();
     }
 
@@ -4990,7 +5017,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     fn take_granted_ahead(&mut self, now_us: u64) {
         self.settle_ahead(now_us);
-        self.hand_over(now_us);
+        self.end_takes(now_us);
     }
 
     fn settle_ahead(&mut self, now_us: u64) {
