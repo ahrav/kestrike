@@ -394,7 +394,7 @@ pub fn stays(owner: usize, owners: usize, lost: bool, ground: Ground) -> String 
 }
 pub fn unstarted(owner: usize, by: usize) -> String {
     format!(
-        "owner {owner} ended and starts no more: the port of owner {by} is not proven stopped, its driver gave \
+        "owner {owner} starts no more: the port of owner {by} is not proven stopped, its driver gave \
          its rings back to the memory every port of this process takes its own from, and no owner of this \
          process starts again"
     )
