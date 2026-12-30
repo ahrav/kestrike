@@ -23,6 +23,7 @@ use super::draws::{self, Draws, Refusal, Tag};
 /// over the shards with a load on the host, of each shard's largest load there. A correct run passes the check only
 /// while that sum is at most twice `share_bytes` on each host. Under `Config::limited` H3 loads three shards once
 /// each.
+/// H3's two takeovers and one boot read twice [`LIMITED_SHARE_BYTES`](super::LIMITED_SHARE_BYTES) in sum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Shape {
     pub(crate) zones: u16,

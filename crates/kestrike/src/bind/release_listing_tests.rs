@@ -7,26 +7,30 @@
 //! another device holds the word, and no command runs where it does or
 //! where the listing does not show one device at the index.
 //!
-//! Each case binds the fixture's ENI alone, describes the host's links
+//! Each case binds the fixture's ENI, alone but for one row that binds
+//! the controller beside it, describes the host's links
 //! once ([`fake_links::script`]), runs `Binder::release` over the fake
 //! kernel and reads what the release did from the kernel's command log
-//! and write log. A restore's route read lists the same links as `ip -o`
-//! lines, behind the addresses, and refuses a line it cannot read: a case
-//! whose links print such a line ends at the `network` step there, with
-//! the record kept and every command it ran naming the ENI.
+//! and write log. A restore's route read lists the same links again, behind
+//! the addresses, and reads them as the first listing does.
 
 use super::binder::{BindError, mappings_path};
-use super::binder_tests::{ALLOWLISTED, bind_eni, bind_volume, new_binder};
-use super::eni::EniError;
+use super::binder_tests::{ALLOWLISTED, bind_eni, bind_volume, new_binder, observed};
 use super::fake_links::{self, LINKS, Link, VERSION};
-use super::fixture::{ENI_MAC, FakeMetadata, Fixture, VOLUME};
+use super::fixture::{BDF, ENI_BDF, ENI_MAC, FakeMetadata, Fixture, VOLUME, group_of};
+use super::listing::{Refusal, Version};
 use super::replay_control::lists;
 use super::restore_target_tests::{MTU, Seen, bound, release, targets_only_if6};
 
 /// The MAC of the fixture's other device, `ens5` at the interface index 5.
 const OTHER_MAC: &str = "0a:00:00:00:00:01";
-/// A version line of an iproute2 below the floor.
-const BELOW: &str = "ip utility, iproute2-6.0.0, libbpf 0.8.1\n";
+/// The version lines of two tools below the floor: iproute2 6.0.0, and
+/// 6.1.0, the release ahead of the floor, each as a build with libbpf
+/// prints it.
+const BELOW: [&str; 2] = [
+    "ip utility, iproute2-6.0.0, libbpf 0.8.1\n",
+    "ip utility, iproute2-6.1.0, libbpf 1.3.0\n",
+];
 
 /// The command lines of `seen` that are no listing: each sets or replaces
 /// state.
@@ -59,24 +63,43 @@ fn released_beside(links: &[Link]) -> Seen {
     seen
 }
 
-/// An `ip` below 6.1.0 is refused ahead of a release's first driver write:
-/// the release reads the tool's version, fails at its `network` step with
-/// the record kept, runs no other `ip` process and writes no driver file.
-/// The version line of the fixture's own tool is the control, under which
-/// the same release restores the ENI.
-#[test]
-fn a_release_under_a_tool_below_the_floor_fails_ahead_of_its_first_driver_write() {
-    let (fixture, binder) = bound();
+/// Binds the fixture's ENI, with the controller where `volume` names it,
+/// and releases the record twice: under a tool that prints `line`, which
+/// is below the floor, and then under the fixture's own.
+/// The first release reads the tool's version, fails at its `network`
+/// step with the record kept, starts and runs no other `ip` process and
+/// writes no driver file, so each recorded device stays on `vfio-pci`.
+/// The second is the control: the same release restores each recorded
+/// device and removes the record.
+fn refused_below_then_released(line: &str, volume: Option<&str>) {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_eni(&binder, volume, &FakeMetadata::new()).expect("premise: the bind succeeds");
+    binder.kernel.runs.borrow_mut().clear();
+    // The driver of the controller and of the ENI, as the fixture's sysfs shows them.
+    let drivers = || [observed(&fixture, BDF).0, observed(&fixture, ENI_BDF).0];
+    let vfio = Some("vfio-pci".to_owned());
+    let recorded = [
+        volume.map_or(Some("nvme".to_owned()), |_| vfio.clone()),
+        vfio,
+    ];
+    assert_eq!(
+        drivers(),
+        recorded,
+        "premise: the bind moved what it records"
+    );
     let bind_writes = binder.kernel.writes.borrow().len();
-    (binder.kernel.outputs.borrow_mut()).insert(VERSION.to_owned(), Some(BELOW.to_owned()));
+    // The bind's own starts stand in the record ahead of the release's.
+    let bind_starts = binder.kernel.starts.borrow().len();
+    // One reply for the refused release's read; the control reads the fixture's own line.
+    (binder.kernel.queued.borrow_mut()).insert(VERSION.to_owned(), [Some(line.to_owned())].into());
     let below = release(&fixture, &binder);
     let driver_writes = binder.kernel.writes.borrow().len() - bind_writes;
-    (binder.kernel.outputs.borrow_mut()).insert(
-        VERSION.to_owned(),
-        Some(fake_links::VERSION_LINE.to_owned()),
-    );
+    let started = binder.kernel.starts.borrow()[bind_starts..].to_vec();
+    let below_drivers = drivers();
     binder.kernel.runs.borrow_mut().clear();
     let at = release(&fixture, &binder);
+    let at_drivers = drivers();
     drop(binder);
     drop(fixture);
     assert_eq!(
@@ -84,28 +107,72 @@ fn a_release_under_a_tool_below_the_floor_fails_ahead_of_its_first_driver_write(
             below.ended.as_str(),
             below.record_kept,
             &below.runs[..],
-            driver_writes
+            &started[..],
+            driver_writes,
+            below_drivers
         ),
-        ("step:network", true, &[VERSION.to_owned()][..], 0),
-        "(the release's end, the record kept, the command lines, the driver writes) under {BELOW:?}"
+        (
+            "step:network",
+            true,
+            &[VERSION.to_owned()][..],
+            &[VERSION.to_owned()][..],
+            0,
+            recorded
+        ),
+        "(the release's end, the record kept, the command lines, the processes started, the \
+         driver writes, the drivers of the controller and the ENI) under {line:?} over a record \
+         with the volume {volume:?}"
     );
     assert_eq!(
-        (at.ended.as_str(), at.record_kept, wrote_the_eni_alone(&at)),
-        ("ok", false, true),
-        "the control, under the fixture's own tool: {:?}",
+        (
+            at.ended.as_str(),
+            at.record_kept,
+            wrote_the_eni_alone(&at),
+            at_drivers
+        ),
+        (
+            "ok",
+            false,
+            true,
+            [Some("nvme".to_owned()), Some("ena".to_owned())]
+        ),
+        "the control, under the fixture's own tool, over a record with the volume {volume:?}: \
+         {:?}",
         at.runs
     );
 }
 
-/// An `ip` below 6.1.0 is refused ahead of a bind's first `ip` process:
-/// the bind of an ENI answers `Unverifiable("version")`, starts no `ip`
-/// beside the read of the version, fed or unfed, writes no driver file
-/// and leaves no record.
+/// An `ip` below 6.2.0 is refused ahead of a release's first driver write,
+/// iproute2 6.0.0 and 6.1.0 alike, over a record of the ENI alone
+/// ([`refused_below_then_released`]).
 #[test]
-fn a_bind_under_a_tool_below_the_floor_is_refused_ahead_of_its_first_ip_process() {
+fn a_release_under_a_tool_below_the_floor_fails_ahead_of_its_first_driver_write() {
+    for line in BELOW {
+        refused_below_then_released(line, None);
+    }
+}
+
+/// An `ip` of iproute2 6.1.0 is refused ahead of a release's first driver
+/// write over a record that holds the controller beside the ENI as well
+/// ([`refused_below_then_released`]). A release restores the controller
+/// ahead of the ENI, so a release that held the tool to the floor behind
+/// the controller's restore passes the record of an ENI alone and fails
+/// here, at its driver writes and at the controller's driver.
+#[test]
+fn a_release_below_the_floor_writes_no_driver_file_of_a_recorded_controller() {
+    refused_below_then_released(BELOW[1], Some(VOLUME));
+}
+
+/// What a bind of the fixture's ENI did on a host whose `ip -V` answers
+/// `reply`, `None` for a run that fails: the bind's answer, the command
+/// lines it ran, the processes it started, the count of its driver writes
+/// and whether it left a record.
+fn bound_under(
+    reply: Option<&str>,
+) -> (Result<(), BindError>, Vec<String>, Vec<String>, usize, bool) {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
-    (binder.kernel.outputs.borrow_mut()).insert(VERSION.to_owned(), Some(BELOW.to_owned()));
+    (binder.kernel.outputs.borrow_mut()).insert(VERSION.to_owned(), reply.map(str::to_owned));
     let answer = bind_eni(&binder, None, &FakeMetadata::new()).map(drop);
     let runs = binder.kernel.runs.borrow().clone();
     let starts = binder.kernel.starts.borrow().clone();
@@ -113,12 +180,112 @@ fn a_bind_under_a_tool_below_the_floor_is_refused_ahead_of_its_first_ip_process(
     let record = mappings_path(&fixture.state_dir()).exists();
     drop(binder);
     drop(fixture);
-    assert!(
-        matches!(
-            answer,
-            Err(BindError::Eni(EniError::Unverifiable("version")))
-        ),
-        "{answer:?}"
+    (answer, runs, starts, driver_writes, record)
+}
+
+/// The reader's refusal that a bind's failed read of the tool's version
+/// carries, where the bind answered `IpVersion` with one.
+fn version_refusal(answer: &Result<(), BindError>) -> Option<&Refusal> {
+    match answer {
+        Err(BindError::IpVersion(error)) => error.get_ref()?.downcast_ref(),
+        _ => None,
+    }
+}
+
+/// An `ip` below 6.2.0 is refused ahead of a bind's first other `ip`
+/// process, iproute2 6.0.0 and 6.1.0 alike:
+/// the bind of an ENI answers `IpVersion` with the reader's refusal of that
+/// version, prints as the refusal's name, `Eni(Unverifiable("version"))`,
+/// starts no `ip`
+/// beside the read of the version, fed or unfed, writes no driver file
+/// and leaves no record.
+#[test]
+fn a_bind_under_a_tool_below_the_floor_is_refused_ahead_of_its_first_other_ip_process() {
+    let below = [Version(6, 0, 0), Version(6, 1, 0)];
+    for (line, version) in BELOW.into_iter().zip(below) {
+        let (answer, runs, starts, driver_writes, record) = bound_under(Some(line));
+        assert_eq!(
+            version_refusal(&answer),
+            Some(&Refusal::Below(version)),
+            "{line:?}: {answer:?}"
+        );
+        assert_eq!(
+            answer.expect_err("the bind is refused").to_string(),
+            "Eni(Unverifiable(\"version\"))",
+            "the refusal's name under {line:?}"
+        );
+        assert_eq!(
+            (&runs[..], &starts[..], driver_writes, record),
+            (
+                &[VERSION.to_owned()][..],
+                &[VERSION.to_owned()][..],
+                0,
+                false
+            ),
+            "(the command lines, the processes started, the driver writes, a record) of the bind \
+             refused under {line:?}"
+        );
+    }
+}
+
+/// A version line outside the one form the binder takes refuses a bind as
+/// a version below the floor does: here the line of an `ip` that names its
+/// release by a snapshot's date, as older releases of iproute2 printed it,
+/// and the
+/// fixture's own line with a word behind it. The bind answers `IpVersion`
+/// with the reader's refusal of the line, starts no `ip` beside the read
+/// of the version, writes no driver file and leaves no record. A bind that
+/// admitted a line it cannot read would go on to its capture.
+#[test]
+fn a_bind_under_a_version_line_outside_the_form_is_refused_ahead_of_its_first_other_ip_process() {
+    let outside = [
+        "ip utility, iproute2-ss200127\n",
+        "ip utility, iproute2-6.10.0, libbpf 1.6.1 patched\n",
+    ];
+    for line in outside {
+        let (answer, runs, starts, driver_writes, record) = bound_under(Some(line));
+        assert_eq!(
+            version_refusal(&answer),
+            Some(&Refusal::VersionLine),
+            "{line:?}: {answer:?}"
+        );
+        assert_eq!(
+            (&runs[..], &starts[..], driver_writes, record),
+            (
+                &[VERSION.to_owned()][..],
+                &[VERSION.to_owned()][..],
+                0,
+                false
+            ),
+            "(the command lines, the processes started, the driver writes, a record) of the bind \
+             refused under {line:?}"
+        );
+    }
+}
+
+/// A bind whose run of `ip -V` fails answers with that run's own error:
+/// `IpVersion` carries it, where the refusal prints as its name,
+/// `Eni(Unverifiable("version"))`, so a caller tells a failed run from an
+/// old tool, as the bind tool does in the line of the refusal's cause.
+/// The bind starts no `ip` beside that run,
+/// writes no driver file and leaves no record. A bind that answered every
+/// failure of the read with the word `version` alone fails here.
+#[test]
+fn a_bind_whose_version_read_fails_answers_with_the_run_s_own_error() {
+    let (answer, runs, starts, driver_writes, record) = bound_under(None);
+    let carried = match &answer {
+        Err(BindError::IpVersion(error)) => Some((error.kind(), error.to_string())),
+        _ => None,
+    };
+    assert_eq!(
+        carried,
+        Some((std::io::ErrorKind::Other, "refused".to_owned())),
+        "the error of the fake's failed run, carried through: {answer:?}"
+    );
+    assert_eq!(
+        answer.expect_err("the bind is refused").to_string(),
+        "Eni(Unverifiable(\"version\"))",
+        "the refusal's name"
     );
     assert_eq!(
         (&runs[..], &starts[..], driver_writes, record),
@@ -128,7 +295,152 @@ fn a_bind_under_a_tool_below_the_floor_is_refused_ahead_of_its_first_ip_process(
             0,
             false
         ),
-        "(the command lines, the processes started, the driver writes, a record) of the refused bind"
+        "(the command lines, the processes started, the driver writes, a record) of the bind"
+    );
+}
+
+/// A release reads the tool's version behind its checks of the recorded
+/// devices and behind its group guards, so a record whose device fails its
+/// check, or whose VFIO group another process holds, is refused by that
+/// check with no `ip` process started, also on a host whose `ip` is below
+/// the floor. The recorded ENI first shows a PCI device ID that is no
+/// ENA's and the release answers `NotRecorded`; then its group file is
+/// held and the release answers `VfioInUse`; each time it runs no command
+/// and keeps the record. With both put back, the control reads the
+/// version and fails at its `network` step. A release that read the
+/// version ahead of the device checks or of the guards would answer the
+/// first two as it answers the control.
+#[test]
+fn a_release_reads_the_tool_s_version_behind_its_device_checks_and_its_group_guards() {
+    let (fixture, binder) = bound();
+    (binder.kernel.outputs.borrow_mut()).insert(VERSION.to_owned(), Some(BELOW[1].to_owned()));
+    let started = binder.kernel.starts.borrow().len();
+    let record = mappings_path(&fixture.state_dir());
+    // What a refused release left: its command lines, the processes it started, the record.
+    let left = || {
+        (
+            binder.kernel.runs.borrow().clone(),
+            binder.kernel.starts.borrow().len() - started,
+            record.exists(),
+        )
+    };
+    let device = format!("sys/bus/pci/devices/{ENI_BDF}/device");
+    fixture.file(&device, "0x8061\n");
+    let unrecorded = binder.release(&[]);
+    assert!(
+        matches!(unrecorded, Err(BindError::NotRecorded(_))),
+        "a recorded ENI whose PCI device ID is no ENA's: {unrecorded:?}"
+    );
+    assert_eq!(left(), (vec![], 0, true), "behind the refused device");
+    fixture.file(&device, "0xec20\n");
+    let group = (fixture.host.dev).join(format!("vfio/noiommu-{}", group_of(ENI_BDF)));
+    fixture.hold(&group);
+    let held = binder.release(&[]);
+    assert!(
+        matches!(held, Err(BindError::VfioInUse)),
+        "a recorded ENI whose group file another process holds: {held:?}"
+    );
+    assert_eq!(left(), (vec![], 0, true), "behind the held group");
+    fixture.unhold(&group);
+    let below = release(&fixture, &binder);
+    drop(binder);
+    drop(fixture);
+    assert_eq!(
+        (below.ended.as_str(), below.record_kept, &below.runs[..]),
+        ("step:network", true, &[VERSION.to_owned()][..]),
+        "the control: the same release once the device and its group pass their checks"
+    );
+}
+
+/// The error a release's `network` step fails with where each of its link
+/// listings prints `listing`: the error's kind and the reader's refusal it
+/// carries.
+fn first_listing_failure(listing: String) -> (std::io::ErrorKind, Option<Refusal>) {
+    let (fixture, binder) = bound();
+    (binder.kernel.outputs.borrow_mut()).insert(LINKS.to_owned(), Some(listing));
+    let answer = binder.release(&[]);
+    let commands: Vec<String> = (binder.kernel.runs.borrow().iter())
+        .filter(|run| !lists(run))
+        .cloned()
+        .collect();
+    let kept = mappings_path(&fixture.state_dir()).exists();
+    drop(binder);
+    drop(fixture);
+    assert_eq!(
+        (commands, kept),
+        (Vec::new(), true),
+        "(the commands, the record kept) of a release refused at its first listing"
+    );
+    match answer {
+        Err(BindError::Step {
+            step: "network",
+            error: Some(error),
+            ..
+        }) => {
+            let refusal = (error.get_ref())
+                .and_then(|inner| inner.downcast_ref::<Refusal>())
+                .cloned();
+            (error.kind(), refusal)
+        }
+        other => panic!("the release ended otherwise than at its network step: {other:?}"),
+    }
+}
+
+/// A first listing that shows no one device for the release's word fails
+/// the `network` step as `NotFound`, with the reader's refusal: no device
+/// at the ENI's interface index, two devices at it, and the word `if6` as
+/// the name of another device. A conversion of the reader's refusals that
+/// gave these the kind of a text outside the form fails here.
+#[test]
+fn a_first_listing_with_no_one_device_for_the_word_fails_the_network_step_as_not_found() {
+    let eni = || Link::ether(6, "ens6", ENI_MAC);
+    let rows = [
+        (vec![Link::ether(5, "ens5", OTHER_MAC)], Refusal::Absent(6)),
+        (
+            vec![eni(), Link::ether(6, "ens9", OTHER_MAC)],
+            Refusal::Twice(6),
+        ),
+        (
+            vec![Link::ether(5, "if6", OTHER_MAC), eni()],
+            Refusal::Held { index: 6, by: 5 },
+        ),
+    ];
+    for (links, refusal) in rows {
+        assert_eq!(
+            first_listing_failure(fake_links::json(&links)),
+            (std::io::ErrorKind::NotFound, Some(refusal.clone())),
+            "{refusal:?}"
+        );
+    }
+}
+
+/// A first listing outside the closed form fails the `network` step as
+/// `InvalidData`, with the reader's refusal: a space ahead of the array's
+/// close, an element that is no object, and a device with no `ifname`. A
+/// conversion of the reader's refusals that gave these the kind of a
+/// device that is not found fails here.
+#[test]
+fn a_first_listing_outside_the_form_fails_the_network_step_as_invalid_data() {
+    let listed = fake_links::json(&[Link::ether(6, "ens6", ENI_MAC)]);
+    let spaced = listed.replace("}]", "} ]");
+    assert_ne!(spaced, listed, "premise: the array closes behind an object");
+    let nameless = listed.replace("\"ifname\":\"ens6\",", "");
+    assert_ne!(nameless, listed, "premise: the listing names the device");
+    let invalid = std::io::ErrorKind::InvalidData;
+    let form = first_listing_failure(spaced);
+    assert!(
+        matches!(form, (kind, Some(Refusal::Form { .. })) if kind == invalid),
+        "a space ahead of the array's close: {form:?}"
+    );
+    assert_eq!(
+        first_listing_failure("[6]\n".to_owned()),
+        (invalid, Some(Refusal::Element)),
+        "an element that is no object"
+    );
+    assert_eq!(
+        first_listing_failure(nameless),
+        (invalid, Some(Refusal::Member("ifname"))),
+        "a device with no `ifname`"
     );
 }
 
@@ -160,27 +472,35 @@ fn a_first_listing_outside_the_closed_form_fails_the_release_before_any_command(
 fn a_bind_and_a_release_that_name_no_eni_start_no_ip_and_meet_no_floor() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
-    (binder.kernel.outputs.borrow_mut()).insert(VERSION.to_owned(), Some(BELOW.to_owned()));
+    (binder.kernel.outputs.borrow_mut()).insert(VERSION.to_owned(), Some(BELOW[1].to_owned()));
     let bound = bind_volume(&binder, VOLUME, ALLOWLISTED).map(drop);
     let bind_runs = binder.kernel.runs.borrow().clone();
     let released = binder.release(&[]);
     let runs = binder.kernel.runs.borrow().clone();
+    // A process can be started and never fed: the record of starts holds it where the command
+    // lines do not.
+    let ip_starts: Vec<String> = (binder.kernel.starts.borrow().iter())
+        .filter(|start| start.split_whitespace().next() == Some("ip"))
+        .cloned()
+        .collect();
     drop(binder);
     drop(fixture);
     assert!(bound.is_ok() && released.is_ok(), "{bound:?}, {released:?}");
     assert_eq!(
-        (bind_runs, runs),
-        (vec![], vec![]),
-        "(the command lines of the bind, those of the bind and the release)"
+        (bind_runs, runs, ip_starts),
+        (vec![], vec![], vec![]),
+        "(the command lines of the bind, those of the bind and the release, the ip processes \
+         either started)"
     );
 }
 
-/// A host with a bridge, whose timers `ip` prints as fractions under
-/// `-details`, and with a link whose peer's network namespace has no id,
-/// which `ip` prints as a `link_netnsid` of `-1`, releases as a host
-/// without them: the first listing reads neither member, finds the ENI
-/// alone at its index, and the release restores the ENI and removes the
-/// record.
+/// A link listing that holds numbers of another form in members a release
+/// does not read restores as one without them: the `link_netnsid` of `-1`
+/// that `ip` prints for a link whose peer's network namespace has no id,
+/// and a bridge's timers as fractions, as `ip` prints them where it is
+/// asked for `-details`. The first listing reads neither member, finds
+/// the ENI alone at its index, and the release restores the ENI and
+/// removes the record.
 #[test]
 fn a_release_beside_a_bridge_and_a_link_of_an_unnamed_namespace_restores_the_eni() {
     let bridge = Link::ether(9, "docker0", "02:42:ac:11:00:01").with(
@@ -205,12 +525,9 @@ fn a_release_beside_a_bridge_and_a_link_of_an_unnamed_namespace_restores_the_eni
 }
 
 /// A link's alias that holds a newline names no device and holds no word:
-/// the first listing reads the alias as one string, finds the ENI alone at
-/// its index and the word `if6` on no other device, and the release's
-/// commands go to the ENI. The route read lists the same links as lines,
-/// where the words behind the newline open a line with no index, so the
-/// release ends at its `network` step behind the addresses with the record
-/// kept.
+/// the first listing and the route read's link listing each read the alias
+/// as one string, find the ENI alone at its index and the word `if6` on no
+/// other device, and the release restores the ENI and removes the record.
 #[test]
 fn an_alias_that_holds_a_newline_leaves_the_first_listing_the_eni() {
     let seen = released_beside(&links_beside(
@@ -222,18 +539,16 @@ fn an_alias_that_holds_a_newline_leaves_the_first_listing_the_eni() {
             seen.ended.as_str(),
             seen.record_kept
         ),
-        (true, "step:network", true),
+        (true, "ok", false),
         "(every command names if6 and the MTU's is first, the release's end, the record kept): {:?}",
         seen.runs
     );
 }
 
 /// An alias with a backslash ahead of the words `altname if6` is an alias
-/// and no alternative name: the first listing reads `altnames` alone for a
-/// device's alternative names, so the release's commands go to the ENI.
-/// The route read's lines print the alias's backslash as the listing
-/// prints its own separator and refuse the read, so the release ends at
-/// its `network` step behind the addresses with the record kept.
+/// and no alternative name: both link listings of a release read
+/// `altnames` alone for a device's alternative names, so the release
+/// restores the ENI and removes the record.
 #[test]
 fn an_alias_with_a_backslash_ahead_of_altname_gives_its_device_no_altname() {
     let seen = released_beside(&links_beside(
@@ -245,7 +560,7 @@ fn an_alias_with_a_backslash_ahead_of_altname_gives_its_device_no_altname() {
             seen.ended.as_str(),
             seen.record_kept
         ),
-        (true, "step:network", true),
+        (true, "ok", false),
         "(every command names if6 and the MTU's is first, the release's end, the record kept): {:?}",
         seen.runs
     );
@@ -253,10 +568,9 @@ fn an_alias_with_a_backslash_ahead_of_altname_gives_its_device_no_altname() {
 
 /// An alias whose words behind a newline spell a link line of the ENI's
 /// index, as `6:`, `+6:` or `06:` opens one, is no second device at the
-/// index: the first listing counts objects, of which one carries the
-/// index, so the release's commands go to the ENI. The route read's lines
-/// refuse the read in each spelling, and the release ends at its `network`
-/// step behind the addresses with the record kept.
+/// index: each link listing of a release counts objects, of which one
+/// carries the index, so the release restores the ENI and removes the
+/// record, in each spelling.
 #[test]
 fn an_alias_that_spells_a_link_line_of_the_index_is_no_second_device_there() {
     for spelled in ["6:", "+6:", "06:"] {
@@ -270,7 +584,7 @@ fn an_alias_that_spells_a_link_line_of_the_index_is_no_second_device_there() {
                 seen.ended.as_str(),
                 seen.record_kept
             ),
-            (true, "step:network", true),
+            (true, "ok", false),
             "{spelled}: (every command names if6 and the MTU's is first, the release's end, the \
              record kept): {:?}",
             seen.runs
@@ -279,9 +593,8 @@ fn an_alias_that_spells_a_link_line_of_the_index_is_no_second_device_there() {
 }
 
 /// A device whose name holds an `@` holds the word `if6` only where its
-/// whole name is `if6`. A device named `if6@x` does not, and the release's
-/// commands go to the ENI; the route read's lines print that name as they
-/// print a device `if6` stacked on `x`, and refuse the read. A device
+/// whole name is `if6`. A device named `if6@x` does not: the release
+/// restores the ENI and removes the record. A device
 /// named `if6` that is stacked on `x` holds the word: the first listing
 /// refuses it, and the release runs no command.
 #[test]
@@ -294,7 +607,7 @@ fn a_name_that_holds_an_at_sign_holds_the_word_only_as_its_whole_name() {
             named.ended.as_str(),
             named.record_kept
         ),
-        (true, "step:network", true),
+        (true, "ok", false),
         "a device named if6@x: {:?}",
         named.runs
     );

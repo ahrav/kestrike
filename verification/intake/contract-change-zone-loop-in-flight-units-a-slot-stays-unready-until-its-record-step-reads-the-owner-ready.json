@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-in-flight-units-a-slot-stays-unready-until-its-record-step-reads-the-owner-ready",
+  "kind": "contract-change",
+  "changed": "zone-loop-in-flight-units changes in the clause on a slot whose attach record step found its owner unready. Slots::stepped cleared the slot's unready mark on every verdict of the record step but OwnerNotReady, so a step that ended ahead of its read of the owner (Budget, Moved, Settling, Unlisted, Overrun) let the slot ask for a unit on the next survey beside an owner that was still unready. The mark now leaves in Slots::owner_ready alone, which ZoneLoop::record calls where standby_ready answers Ready on a marked slot. ZoneLoop::slots kept no clock for a named standby with no listed attach of the active volume, so Slots::owner_waits marked nothing and that slot kept its unit for as long as its owner stayed unready; it now keeps a clock for such a standby that runs no bound and carries the mark. The cases: successor::a_slot_marked_unready_asks_for_no_unit_behind_a_record_step_that_the_budget_stops and units::a_named_standby_s_bare_slot_beside_an_unfenced_owner_gives_its_unit_to_the_other_start, each of which fails on the earlier code. It read: \"a slot whose attach record step last found its owner unready (Slots::owner_waits in failover/zone_loop/slot.rs), a conflict of the record write that answers the same verdict counting for nothing, hold no unit,\" It reads: \"a slot whose attach record step found its owner unready and has not read it ready since (Slots::owner_waits and Slots::owner_ready in failover/zone_loop/slot.rs), the slot of a named standby with no listed attach of the active volume among them, a conflict of the record write that answers the same verdict and a record step that ends ahead of its read of the owner, as on the tick's budget, counting for nothing, hold no unit,\"",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-in-flight-units",
+    "reason": "That record states which slots hold no unit, and its clause on an unready owner now states when the mark leaves and that a named standby's bare slot carries it."
+  }
+}

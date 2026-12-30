@@ -9,12 +9,16 @@
 //!   type tag of the type above, `pk` is the requested key, `ver` is a
 //!   positive canonical decimal, `val` decodes to at most `ITEM_LIMIT`
 //!   bytes and `wid` decodes to 16 bytes.
-//! - An HTTP 200 is a success when its body is one JSON object without
-//!   `__type` and without another action's result member, and either holds
-//!   the action's member (`Item` for `GetItem`, `Attributes` for `PutItem`)
-//!   as a stored item for the requested key or is the empty object. A
-//!   write's committed version is the old item's `ver + 1` from
-//!   `ReturnValues = ALL_OLD`, or 1 when the reply is empty. An HTTP 4xx
+//! - An HTTP 200 success requires a single JSON object. A `__type` member
+//!   or another action's result member invalidates the response. For
+//!   `GetItem`, an empty object signals a miss; otherwise, `Item` must
+//!   contain a stored item for the requested key. A `write` sends
+//!   `ReturnValues = ALL_OLD`: `Attributes` must contain a stored item for
+//!   the requested key, and the committed version is that item's `ver + 1`;
+//!   an empty object commits at version 1. Each write of a `write_all` call
+//!   sends `ReturnConsumedCapacity = TOTAL`: the object's one member must be
+//!   `ConsumedCapacity` with the table's name at `TableName`, and the
+//!   committed version is the `ver` the request stores. An HTTP 4xx
 //!   whose whole body parses as JSON with a `__type` of at most `CODE_MAX`
 //!   visible ASCII characters is `Fault::Error` with that code. A call that
 //!   `Client::send` ended at `Stage::Credentials` or `Stage::Connect`, before
@@ -48,19 +52,24 @@
 //!   namespace, and a `Table` opened afterwards reads the new one.
 
 use std::fmt;
+use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use kestrike::failover::records::Namespace;
 use kestrike::net::{EntropyError, boot_nonce};
-use kestrike::storage::store::dynamo::{Exchange, Fault};
-use kestrike::storage::store::{AT_ONCE, ITEM_LIMIT, Item, Version, Write};
+use kestrike::storage::store::dynamo::{Exchange, Fault, classify};
+use kestrike::storage::store::{
+    AT_ONCE, Ask, CallTimes, ITEM_LIMIT, Item, Outcome, Pace, SLOW_CALL_US, Version, Write,
+};
 use serde_json::{Map, Value, json};
 
 use crate::client::{Call, Client, Fault as CallFault, Stage};
 use crate::clock::{Clock, SystemClock};
-use crate::wire::{Reply, Wire};
+use crate::config::ASK;
+use crate::wire::{IDLE_CONNECTIONS, Reply, Wire};
 
 const CONTENT_TYPE: &str = "application/x-amz-json-1.0";
 
@@ -71,11 +80,19 @@ const CODE_MAX: usize = 256;
 /// `Item` for `GetItem` and `Attributes` for `PutItem`.
 const RESULTS: [&str; 3] = ["Table", "Item", "Attributes"];
 
+/// DynamoDB returns the item a `write` replaced.
+const OLD_ITEM: (&str, &str) = ("ReturnValues", "ALL_OLD");
+
+/// DynamoDB returns the capacity each write of a `write_all` call consumed.
+const CAPACITY: (&str, &str) = ("ReturnConsumedCapacity", "TOTAL");
+
 /// The bytes of an item outside `pk`'s value and `val`'s bytes, by
 /// DynamoDB's item sizing: the attribute names `pk`, `ver`, `val` and `wid`
 /// (11 bytes), `ver` at its largest (a 20-digit number, 11 bytes), and the
 /// 16-byte `wid`.
 const FIXED_BYTES: usize = 11 + 11 + 16;
+
+const CALL_BYTES: usize = AT_ONCE * ITEM_LIMIT;
 
 /// The code of a write `Table` rejects before sending.
 const REFUSED: &str = "ValidationException";
@@ -93,6 +110,52 @@ pub struct Table<W, C = SystemClock> {
     nonce: [u8; 8],
     writes: u64,
     faults: Faults,
+    opened: Instant,
+    asked: Option<Instant>,
+    calls: Calls,
+}
+
+const MINUTE_US: u64 = 60_000_000;
+
+/// `slow` counts the calls that took longer than `SLOW_CALL_US`. Each entry of `minutes` holds a minute's
+/// number since `Table::open`, plus one, and the longest call that ended in that minute, in microseconds.
+struct Calls {
+    slow: u64,
+    minutes: [(u64, u64); 60],
+}
+
+impl Calls {
+    const NONE: Self = Self {
+        slow: 0,
+        minutes: [(0, 0); 60],
+    };
+
+    fn note(&mut self, ended_us: u64, took_us: u64) {
+        if took_us > SLOW_CALL_US {
+            self.slow = self.slow.saturating_add(1);
+        }
+        let minute = ended_us / MINUTE_US;
+        let kept = &mut self.minutes[(minute % 60) as usize];
+        if kept.0 != minute + 1 {
+            *kept = (minute + 1, 0);
+        }
+        kept.1 = kept.1.max(took_us);
+    }
+
+    /// `slow` covers all minutes; `longest_us` covers calls that ended in the minute containing `now_us` or the
+    /// preceding 59 minutes.
+    fn times(&self, now_us: u64) -> CallTimes {
+        let minute = now_us / MINUTE_US;
+        let recent = (self.minutes.iter()).filter(|(at, _)| *at != 0 && at + 59 > minute);
+        CallTimes {
+            slow: self.slow,
+            longest_us: recent.map(|&(_, took_us)| took_us).max().unwrap_or(0),
+        }
+    }
+}
+
+fn micros(span: Duration) -> u64 {
+    u64::try_from(span.as_micros()).unwrap_or(u64::MAX)
 }
 
 impl<W, C> fmt::Debug for Table<W, C> {
@@ -134,25 +197,14 @@ impl fmt::Display for OpenError {
 
 impl std::error::Error for OpenError {}
 
-/// The `get` and `write` calls that ended before a complete reply since
+/// `first` is the first `get` or `write` call that ended before a complete reply since
 /// the last `Faults::take`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallFaults {
-    pub count: u64,
     pub first: CallFault,
 }
 
-impl fmt::Display for CallFaults {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "store calls that ended before a complete reply: {}; the first: {:?}",
-            self.count, self.first
-        )
-    }
-}
-
-/// A handle on a `Table`'s count of call faults, for a holder that has
+/// A handle on a `Table`'s first call fault, for a holder that has
 /// given the `Table` to a store client.
 #[derive(Debug, Clone, Default)]
 pub struct Faults(Arc<Mutex<Option<CallFaults>>>);
@@ -162,14 +214,10 @@ impl Faults {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
-    fn counted(&self, failure: Failure) -> Failure {
+    fn noted(&self, failure: Failure) -> Failure {
         if let Failure::Call(fault) = &failure {
             let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            let faults = held.get_or_insert(CallFaults {
-                count: 0,
-                first: *fault,
-            });
-            faults.count = faults.count.saturating_add(1);
+            held.get_or_insert(CallFaults { first: *fault });
         }
         failure
     }
@@ -262,6 +310,9 @@ impl<W: Wire, C: Clock> Table<W, C> {
             nonce,
             writes: 0,
             faults: Faults::default(),
+            opened: Instant::now(),
+            asked: None,
+            calls: Calls::NONE,
         })
     }
 
@@ -281,15 +332,21 @@ impl<W: Wire, C: Clock> Table<W, C> {
 impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
         let body = self.key_body(key);
-        got(&self.faults, self.client.send(&get_call(&body)), key)
+        let start = Instant::now();
+        let sent = self.client.send(&get_call(&body));
+        self.ended(start);
+        got(&self.faults, sent, key)
     }
 
     fn get_all(&mut self, keys: &[String]) -> Vec<Result<Option<Item>, Fault>> {
         let mut read = Vec::with_capacity(keys.len());
-        for group in keys.chunks(AT_ONCE) {
+        for group in keys.chunks(IDLE_CONNECTIONS) {
             let bodies: Vec<_> = group.iter().map(|key| self.key_body(key)).collect();
             let calls: Vec<Call<'_>> = bodies.iter().map(|body| get_call(body)).collect();
-            let mut sent = self.client.send_all(&calls).into_iter();
+            let start = Instant::now();
+            let sent = self.client.send_all(&calls);
+            self.ended(start);
+            let mut sent = sent.into_iter();
             read.extend(group.iter().map(|key| match sent.next() {
                 Some(reply) => got(&self.faults, reply, key),
                 None => Err(Fault::Transport),
@@ -302,24 +359,113 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     /// value budget, or that finds every write-ID count used returns
     /// `Fault::Error("ValidationException")` without sending.
     fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault> {
-        let body = self.put(key, write)?;
-        committed(&self.faults, self.client.send(&put_call(&body)), key)
+        let (_, body) = self.put(key, write, OLD_ITEM)?;
+        let start = Instant::now();
+        let sent = self.client.send(&put_call(&body));
+        self.ended(start);
+        committed(&self.faults, sent, key)
     }
 
     fn write_all(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
         let mut written = Vec::with_capacity(writes.len());
-        for group in writes.chunks(AT_ONCE) {
-            written.extend(self.write_group(group));
+        for group in writes.chunks(IDLE_CONNECTIONS) {
+            written.extend(self.write_group(group, None).0);
         }
         written
+    }
+
+    /// `Ask::Short` sets the last write's deadline to `ASK` after `write_asked` starts. `Ask::Rest` measures the
+    /// service deadline from the saved silent `Ask::Short` start when present; otherwise it uses the same
+    /// deadline as `Ask::Full`. A short ask is silent when its call timed out at `Stage::Exchange`. A committed
+    /// last write yields `Pace::Brisk` when less than `ASK / 2` has elapsed since `write_asked` started.
+    fn write_asked(
+        &mut self,
+        writes: &[(String, &Write)],
+        ask: Ask,
+    ) -> (Vec<Result<Version, Fault>>, Pace) {
+        let start = Instant::now();
+        let full = self.client.deadline_from_now();
+        let saved = self.asked.take().filter(|_| ask == Ask::Rest);
+        let lead = match ask {
+            Ask::Short => start + ASK,
+            Ask::Rest => saved.map_or(full, |asked| asked + (full - start)),
+            Ask::Full => full,
+        };
+        let (written, timed_out) = match writes {
+            [(key, write)] => self.write_until(key, write, lead),
+            writes => {
+                let split = writes.len().saturating_sub(1) / IDLE_CONNECTIONS * IDLE_CONNECTIONS;
+                let (beside, led) = writes.split_at(split);
+                let mut written = self.write_all(beside);
+                let (group, timed_out) = self.write_group(led, Some(lead));
+                written.extend(group);
+                (written, timed_out)
+            }
+        };
+        let committed = written.last().is_some_and(Result::is_ok);
+        let throttled = matches!(written.last(), Some(Err(Fault::Error(code)))
+            if classify(code) == Outcome::Throttled);
+        if throttled {
+            self.asked = Some(saved.unwrap_or(start));
+        }
+        let pace = match (ask, timed_out) {
+            (Ask::Short, true) => {
+                self.asked = Some(start);
+                Pace::Silent
+            }
+            _ if committed && start.elapsed() < ASK / 2 => Pace::Brisk,
+            _ => Pace::Slow,
+        };
+        (written, pace)
     }
 
     fn namespace(&self) -> Namespace {
         self.namespace
     }
+
+    fn limit(&self, key: &str) -> usize {
+        budget(key).unwrap_or(0)
+    }
+
+    /// `pause` returns `None` before sleeping if `asked` is set and the requested nonzero delay would reach or
+    /// exceed the `Ask::Rest` deadline measured from `asked`.
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        let pause = Duration::from_micros(us);
+        let now = Instant::now();
+        let full = self.client.deadline_from_now();
+        let spent = (self.asked).is_some_and(|asked| {
+            (now.checked_add(pause)).is_none_or(|end| end >= asked + (full - now))
+        });
+        if us > 0 && spent {
+            return None;
+        }
+        std::thread::sleep(pause);
+        Some(micros(self.opened.elapsed()))
+    }
+
+    fn call_times(&self) -> Option<CallTimes> {
+        Some(self.calls.times(micros(self.opened.elapsed())))
+    }
+
+    fn at_once(&self) -> usize {
+        IDLE_CONNECTIONS
+    }
+
+    fn call_bytes(&self) -> usize {
+        CALL_BYTES
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        Some(micros(self.client.deadline()))
+    }
 }
 
 impl<W: Wire, C: Clock> Table<W, C> {
+    fn ended(&mut self, start: Instant) {
+        let ended_us = micros(self.opened.elapsed());
+        self.calls.note(ended_us, micros(start.elapsed()));
+    }
+
     fn key_body(&self, key: &str) -> Vec<u8> {
         let request = json!({
             "TableName": self.name,
@@ -329,30 +475,66 @@ impl<W: Wire, C: Clock> Table<W, C> {
         request.to_string().into_bytes()
     }
 
-    fn write_group(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
-        let bodies: Vec<_> = writes
+    /// `lead` applies only if the group's last write produced a request. The flag is true only when `lead`
+    /// applies and that write's call timed out at `Stage::Exchange`.
+    fn write_group(
+        &mut self,
+        writes: &[(String, &Write)],
+        lead: Option<Instant>,
+    ) -> (Vec<Result<Version, Fault>>, bool) {
+        let puts: Vec<_> = writes
             .iter()
-            .map(|(key, write)| self.put(key, write))
+            .map(|(key, write)| self.put(key, write, CAPACITY))
             .collect();
-        let calls: Vec<Call<'_>> = bodies
+        let calls: Vec<Call<'_>> = puts
             .iter()
-            .filter_map(|body| body.as_deref().ok())
-            .map(put_call)
+            .filter_map(|put| put.as_ref().ok())
+            .map(|(_, body)| put_call(body))
             .collect();
-        let mut sent = self.client.send_all(&calls).into_iter();
-        writes
+        let lead = lead.filter(|_| puts.last().is_some_and(Result::is_ok));
+        let start = Instant::now();
+        let sent = match lead {
+            Some(lead) => self.client.send_led(&calls, lead),
+            None => self.client.send_all(&calls),
+        };
+        self.ended(start);
+        let timed_out = lead.is_some() && sent.last().is_some_and(timed_out);
+        let mut sent = sent.into_iter();
+        let written = puts
             .iter()
-            .zip(&bodies)
-            .map(|((key, _), body)| {
-                body.as_ref().map_err(Clone::clone)?;
+            .map(|put| {
+                let (version, _) = put.as_ref().map_err(Clone::clone)?;
                 sent.next().map_or(Err(Fault::Transport), |reply| {
-                    committed(&self.faults, reply, key)
+                    charged(&self.faults, reply, &self.name, *version)
                 })
             })
-            .collect()
+            .collect();
+        (written, timed_out)
     }
 
-    fn put(&mut self, key: &str, write: &Write) -> Result<Vec<u8>, Fault> {
+    fn write_until(
+        &mut self,
+        key: &str,
+        write: &Write,
+        lead: Instant,
+    ) -> (Vec<Result<Version, Fault>>, bool) {
+        let body = match self.put(key, write, OLD_ITEM) {
+            Ok((_, body)) => body,
+            Err(fault) => return (vec![Err(fault)], false),
+        };
+        let start = Instant::now();
+        let reply = self.client.send_until(&put_call(&body), lead);
+        self.ended(start);
+        let timed_out = timed_out(&reply);
+        (vec![committed(&self.faults, reply, key)], timed_out)
+    }
+
+    fn put(
+        &mut self,
+        key: &str,
+        write: &Write,
+        returns: (&str, &str),
+    ) -> Result<(Version, Vec<u8>), Fault> {
         let (value, version, condition, values) = match write {
             Write::Create(value) => (
                 value,
@@ -382,12 +564,12 @@ impl<W: Wire, C: Clock> Table<W, C> {
                 "wid": { "B": STANDARD.encode(wid) },
             },
             "ConditionExpression": condition,
-            "ReturnValues": "ALL_OLD",
         });
+        request[returns.0] = json!(returns.1);
         if let Some(values) = values {
             request["ExpressionAttributeValues"] = values;
         }
-        Ok(request.to_string().into_bytes())
+        Ok((version, request.to_string().into_bytes()))
     }
 }
 
@@ -410,7 +592,7 @@ fn get_call(body: &[u8]) -> Call<'_> {
 }
 
 fn got(faults: &Faults, reply: Result<Reply, CallFault>, key: &str) -> Result<Option<Item>, Fault> {
-    let reply = reply.map_err(|fault| faults.counted(Failure::Call(fault)))?;
+    let reply = reply.map_err(|fault| faults.noted(Failure::Call(fault)))?;
     let reply = parsed(&reply, "Item")?;
     member(&reply, "Item", key)
 }
@@ -423,16 +605,40 @@ fn put_call(body: &[u8]) -> Call<'_> {
     }
 }
 
+fn timed_out(reply: &Result<Reply, CallFault>) -> bool {
+    matches!(reply, Err(fault) if fault.stage == Stage::Exchange && fault.kind == io::ErrorKind::TimedOut)
+}
+
 fn committed(
     faults: &Faults,
     reply: Result<Reply, CallFault>,
     key: &str,
 ) -> Result<Version, Fault> {
-    let reply = reply.map_err(|fault| faults.counted(Failure::Call(fault)))?;
+    let reply = reply.map_err(|fault| faults.noted(Failure::Call(fault)))?;
     let reply = parsed(&reply, "Attributes")?;
     match member(&reply, "Attributes", key)? {
         Some(old) => old.version.next().ok_or(Fault::Transport),
         None => Ok(Version::FIRST),
+    }
+}
+
+/// `charged` returns `version` when the reply is an HTTP 200 whose one
+/// member is `ConsumedCapacity` with `name` at `TableName`. Any other HTTP
+/// 200 is `Fault::Transport`.
+fn charged(
+    faults: &Faults,
+    reply: Result<Reply, CallFault>,
+    name: &str,
+    version: Version,
+) -> Result<Version, Fault> {
+    let reply = reply.map_err(|fault| faults.noted(Failure::Call(fault)))?;
+    let reply = answer(&reply)?;
+    let named = reply.len() == 1
+        && (reply.get("ConsumedCapacity")).is_some_and(|used| used["TableName"] == name);
+    if named {
+        Ok(version)
+    } else {
+        Err(Fault::Transport)
     }
 }
 
@@ -490,8 +696,8 @@ fn answer(reply: &Reply) -> Result<Map<String, Value>, Failure> {
     }
 }
 
-/// The success rule shared by `get` and `write`: the reply's member `name`
-/// as a stored item for `key`, or `None` when the reply is the empty
+/// For `get` and `write`, `member` accepts the reply's member `name` as a
+/// stored item for `key`, and returns `None` when the reply is the empty
 /// object. Any other reply is `Fault::Transport`.
 fn member(reply: &Map<String, Value>, name: &str, key: &str) -> Result<Option<Item>, Fault> {
     match reply.get(name) {

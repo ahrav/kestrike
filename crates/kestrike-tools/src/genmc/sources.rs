@@ -4,8 +4,8 @@
 //! both is a member of [`WORD`]: a letter, a number or `_` that Unicode had assigned by version 13.0.
 //!
 //! Offsets are byte offsets. [`read_text`] decodes a file as UTF-8 and reads `\r\n` and a lone `\r` as
-//! `\n`. [`walk`] lists every entry under a directory, hidden entries included, and enters each
-//! directory it meets that is no link. It passes over a directory it may not list.
+//! `\n`. [`walk`] lists all entries under a directory, including hidden entries and symbolic links, and
+//! recurses only into entries of type directory.
 //! [`walk`] trusts the directory its caller names, with every link in it. [`package_sources`] holds
 //! each file of the package to the checkout root: a file that leaves it through a link is refused
 //! before any file of the package is read.
@@ -20,7 +20,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::classes::{SPACE, compiled};
-use crate::ownership::{ignored, status};
+use crate::ownership::{Opened, PathError, ignored, open_regular, status};
 use crate::paths::{Outside, resolve, within};
 use crate::production_text::closing;
 use crate::python::{self, WORD};
@@ -135,14 +135,29 @@ pub fn read_text(path: &Path) -> io::Result<String> {
 ///
 /// # Errors
 ///
-/// `read_decoded` returns the error of opening or reading the file, and an error of kind
-/// [`io::ErrorKind::InvalidData`] for bytes that are no UTF-8.
+/// `read_decoded` propagates open and read errors. `read_decoded` returns
+/// [`io::ErrorKind::InvalidData`] for invalid UTF-8 and [`io::ErrorKind::Other`] for a FIFO, a socket or a
+/// device, which it does not wait on. A directory gives the error of a read of it.
 pub fn read_decoded(top: &Path, path: &str) -> io::Result<String> {
     let relative: PathBuf = Path::new(path)
         .components()
         .filter(|component| *component != Component::CurDir)
         .collect();
-    fs::read_to_string(top.join(relative))
+    read_regular(&top.join(relative))
+}
+
+pub(crate) fn read_regular(path: &Path) -> io::Result<String> {
+    match open_regular(path).map_err(PathError::into_error)? {
+        Opened::File(file) => io::read_to_string(file),
+        Opened::Other => Err(match fs::metadata(path) {
+            Ok(found) if found.is_dir() => io::Error::from_raw_os_error(libc::EISDIR),
+            _ => io::Error::other("the entry is no regular file"),
+        }),
+        Opened::Absent => {
+            let missing = || io::ErrorKind::NotFound.into();
+            Err(fs::metadata(path).err().unwrap_or_else(missing))
+        }
+    }
 }
 
 /// The metadata of `path` with links followed, or `None` for a path that names no file.
@@ -161,7 +176,7 @@ pub fn is_file(path: &Path) -> io::Result<bool> {
 }
 
 /// Adds every entry under the directory `directory` to `found`, entering each subdirectory that is no
-/// link. A listing refused permission adds nothing.
+/// link.
 fn entries_under(directory: &Path, found: &mut Vec<PathBuf>, depth: usize) -> io::Result<()> {
     if depth > WALK_DEPTH {
         return Err(io::Error::other(format!(
@@ -174,12 +189,7 @@ fn entries_under(directory: &Path, found: &mut Vec<PathBuf>, depth: usize) -> io
             .map(|entry| entry.map(|entry| (entry.path(), entry.file_type())))
             .collect::<io::Result<Vec<_>>>()
     });
-    let entries = match listed {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    for (path, kind) in entries {
+    for (path, kind) in listed? {
         found.push(path.clone());
         if descends(kind)? {
             entries_under(&path, found, depth + 1)?;
@@ -212,9 +222,7 @@ fn descends(kind: io::Result<fs::FileType>) -> io::Result<bool> {
 ///
 /// # Errors
 ///
-/// `walk` returns an error of a listing other than a refused permission, of an entry's type lookup other
-/// than one refused permission or naming no file, of the lookup of `root` other than one that names no
-/// file, and an error for directories nested more than [`WALK_DEPTH`] deep.
+/// If a directory listing fails, `walk` returns the listing error.
 pub fn walk(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     if stat(root)?.is_some_and(|metadata| metadata.is_dir()) {

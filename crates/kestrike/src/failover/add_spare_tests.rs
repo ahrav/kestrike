@@ -15,7 +15,8 @@ use crate::failover::evidence::Pair;
 use crate::failover::identity::{Epoch, Exhid, Incarnation, Key as ReservationKey};
 use crate::failover::reconcile::{AttachRecorded, ReconcileError, Reconciler};
 use crate::failover::records::{
-    ERA, EventKind, Modification, RecordedPair, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    ERA, EventKind, Modification, Reach, RecordedPair, ShardRecord, VolumeId, VolumeRecord,
+    VolumeState,
 };
 use crate::failover::retire::Target;
 use crate::failover::sim::{host, layout};
@@ -48,7 +49,9 @@ fn attach(
     id: VolumeId,
     holder: u64,
 ) -> AttachRecorded {
-    reconciler.provision(sid(), id, layout()).unwrap();
+    reconciler
+        .provision(sid(), id, layout(), crate::failover::records::Reach::Shared)
+        .unwrap();
     reconciler.record_attach(id, host(holder), ERA).unwrap()
 }
 
@@ -57,7 +60,14 @@ fn world() -> Shared {
     let mut provisioner =
         Reconciler::new(Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap());
     let first = provisioner
-        .provision_first(sid(), record().active, layout())
+        .provision_first(
+            sid(),
+            record().active,
+            layout(),
+            (host(OWNER), ERA),
+            Reach::Shared,
+            None,
+        )
         .unwrap();
     provisioner.create_shard(&first, empty()).unwrap();
     reconciler(&store)
@@ -103,6 +113,7 @@ fn registered(held: &VolumeRecord) -> VolumeRecord {
                 key: ReservationKey::new(Epoch::new(2).unwrap(), Incarnation::new(1).unwrap()),
             },
             attach: held.events[0].seq,
+            limits: None,
         }],
         ..held.clone()
     }
@@ -237,7 +248,9 @@ fn another_tenure_is_stale_and_the_active_volume_or_an_occupied_slot_conflicts()
 fn attach_naming(store: &Shared, id: VolumeId, shard: Option<Shard>) -> AttachRecorded {
     let mut reconciler = reconciler(store);
     match shard {
-        Some(shard) => reconciler.provision(shard, id, layout()).unwrap(),
+        Some(shard) => reconciler
+            .provision(shard, id, layout(), crate::failover::records::Reach::Shared)
+            .unwrap(),
         None => {
             let unnamed = crate::failover::reconcile_tests::unnamed;
             let created = client(store).create(Key::Volume(id), unnamed(id, layout()));

@@ -45,6 +45,11 @@ fn charges(storage: &Storage<TestPlatform>) -> (u64, u64, u64) {
 }
 
 fn sweep(storage: &Storage<TestPlatform>) -> (Option<Commit>, bool) {
+    storage.pool().ask_sweep();
+    step(storage)
+}
+
+fn step(storage: &Storage<TestPlatform>) -> (Option<Commit>, bool) {
     let report = storage.expire_step(&mut generous()).unwrap();
     (report.commit, report.at_bound)
 }
@@ -200,6 +205,50 @@ fn at_its_bound_the_sweep_rests_and_a_lookup_refuses_each_expired_resident() {
         removed(sweep(&storage)),
         "the sweep goes on once units returned"
     );
+}
+
+/// The address-ordered sweep checks the `S` bound before scanning the queue.
+#[test]
+fn at_its_bound_the_sweep_by_place_reads_no_member_and_takes_the_oldest_once_units_returned() {
+    let storage = storage_changed(|config| {
+        config.volume.maintenance = Some(marks(1, 2, 1));
+        config.volume.write_join = IO_UNIT as u32;
+    });
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    let slots: Vec<usize> = (1..=4)
+        .map(|n| expiring(&storage, &mut dev, n, SECOND).id().slot_index())
+        .collect();
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    storage.platform.ticks(&[Some(SECOND)]);
+    let free = charges(&storage).2;
+    let step = || {
+        storage.pool().ask_sweep();
+        let report = storage.expire_step(&mut generous()).unwrap();
+        let victim = match report.commit {
+            Some(Commit::Evicted { victim, .. }) => Some(victim.slot_index()),
+            _ => None,
+        };
+        (victim, report.visited, report.at_bound)
+    };
+    assert_eq!(step(), (Some(slots[0]), 1, false));
+    assert_eq!(step(), (Some(slots[1]), 1, false));
+    assert_eq!(
+        step(),
+        (None, 0, true),
+        "S = 2 units is used up: the step reads no member"
+    );
+    assert_eq!(charges(&storage), (0, 2, free));
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    assert_eq!(
+        charges(&storage),
+        (0, 0, free + 2),
+        "premise: both units returned"
+    );
+    assert_eq!(step(), (Some(slots[2]), 1, false));
+    assert_eq!(step(), (Some(slots[3]), 1, false));
 }
 #[test]
 fn a_claim_at_the_bound_refuses_clean_reserve_and_succeeds_once_the_removals_return() {
@@ -454,6 +503,7 @@ fn parked_expiry(serviced_first: bool) {
     doomed(storage, &mut dev, 1..=1);
     let free = charges(storage).2;
     let holder = hold_pool_gate_from_the_retirement(storage);
+    storage.pool().ask_sweep();
     let report = storage.expire_step(&mut generous()).unwrap();
     RETIREMENT_BARRIER
         .with(|cell| cell.borrow().clone().unwrap())
@@ -573,4 +623,106 @@ fn a_right_held_object_of_several_extents_moves_its_units_once_and_returns_them_
         (2, Some(&empty)),
         "one extent a visit: {returns:?}"
     );
+}
+
+#[test]
+fn an_expired_resident_stands_with_room_and_leaves_charged_apart_once_the_volume_is_short() {
+    const RESERVE: u64 = 60;
+    const MARK: u64 = RESERVE + 2;
+    let storage = storage_changed(|config| {
+        config.volume.reserve_units = RESERVE;
+        config.volume.maintenance = Some(VolumeWatermarks {
+            low_units: MARK,
+            ..marks(1, 2, 1)
+        });
+    });
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    doomed(&storage, &mut dev, 1..=3);
+    let standing = |storage: &Storage<TestPlatform>| storage.expired_in_place();
+    assert_eq!(charges(&storage), (0, 0, MARK));
+    assert_eq!(step(&storage), (None, false), "with room the three stand");
+    assert_eq!(standing(&storage), Some(3));
+    drop(publish(&storage, &mut dev, &key(4), &[4; 40]).unwrap());
+    assert!(removed(step(&storage)), "one unit short, one leaves");
+    assert_eq!(charges(&storage), (0, 1, MARK - 1), "charged apart from T");
+    assert_eq!(
+        step(&storage),
+        (None, false),
+        "its unit in flight meets the mark"
+    );
+    assert_eq!(standing(&storage), Some(2));
+    drop(publish(&storage, &mut dev, &key(5), &[5; 40]).unwrap());
+    assert!(removed(step(&storage)), "short again, a second leaves");
+    assert_eq!(
+        charges(&storage),
+        (0, 2, MARK - 2),
+        "S = 2 units is used up"
+    );
+    assert_eq!(
+        step(&storage),
+        (None, false),
+        "with room the step reads no bound"
+    );
+    assert_eq!(standing(&storage), Some(1));
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    assert_eq!(charges(&storage), (0, 0, MARK));
+    assert_eq!(
+        step(&storage),
+        (None, false),
+        "the returned units meet the mark"
+    );
+    let mut reader = storage.register().unwrap();
+    assert_eq!(standing(&storage), Some(1));
+    let refusals: Vec<_> = (1..=3)
+        .filter_map(|n| lookup(&mut reader, &key(n), 4).err())
+        .collect();
+    let expired = |refusal: &&LookupError| **refusal == LookupError::Expired;
+    assert_eq!(
+        (refusals.len(), refusals.iter().filter(expired).count()),
+        (3, 1)
+    );
+    for n in 4..=5 {
+        drop(lookup(&mut reader, &key(n), 4).unwrap());
+    }
+}
+
+#[test]
+fn a_service_call_whose_every_retired_slot_waits_for_its_block_probes_no_word() {
+    let storage = storage_with(1, Some(marks(4, 4, 1)));
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    for n in 1..=2 {
+        drop(publish(&storage, &mut dev, &key(n), &[n; 40]).unwrap());
+    }
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    let free = charges(&storage).2;
+    for n in 1..=2 {
+        let mut budget = WorkBudget::new(1 << 20);
+        storage.invalidate(&key(n), 4, &mut budget).unwrap();
+    }
+    serve(&storage);
+    let waiting = storage.service(&mut WorkBudget::new(1 << 10)).unwrap();
+    assert_eq!(
+        (
+            waiting.probes,
+            waiting.visited,
+            waiting.awaiting_journal,
+            waiting.pending,
+            waiting.budget_exhausted
+        ),
+        (0, 0, 2, true, false),
+        "both retired slots stand in the waiting set, so the call reads no summary word"
+    );
+    assert_eq!(charges(&storage), (2, 0, free), "no unit returned");
+    settle(&storage, &mut dev.volume, &dev.control);
+    let returned = storage.service(&mut WorkBudget::new(1 << 10)).unwrap();
+    assert_eq!(
+        (returned.serviced, returned.awaiting_journal),
+        (2, 0),
+        "the call behind the block's write visits both slots and returns them"
+    );
+    assert_eq!(charges(&storage), (0, 0, free + 2));
 }

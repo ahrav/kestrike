@@ -7,6 +7,14 @@
  *   c_client serve <the words of `kestrike-client serve`>
  *   c_client stop --state <dir> -- <the service manager's stop of the unit>
  *
+ * Beside the hosted program's words `serve` takes a second `--peer`. The
+ * first peer is the owner of the words' one slot and a second its standby:
+ * the record holds the peers in the words' order, a client for each, and the
+ * slot's endpoints as those clients' indexes. Each client's record asks fetch
+ * boxes of its own, WINDOW for each slot, and the library holds the receive
+ * pool to the clients' sum at its driver stage, so the words of two peers
+ * size that pool for both.
+ *
  * `serve` builds the record from its words, looks that no service of the
  * hosted program holds the state directory's lock, takes its own, on the
  * entry `c_client.lock`, at one try, removes the records `end` and `ready`
@@ -44,7 +52,8 @@
  * record named a run ahead of them and no `end` record stood, the `end`
  * record behind them is that run's as its writer writes one, each pair once
  * and `ok=true` by the start's rule computed again over the record's facts,
- * and the host's free hugepages equal that record's first count. It tries the
+ * its first and second counts are that `ready` record's, and the host's free
+ * hugepages equal that first count. It tries the
  * lock every turn and ends at 1 once the `ready` record is no longer the one
  * it noted; a service that keeps itself alive keeps the lock, and the wait.
  *
@@ -63,14 +72,23 @@
  * The records hold no count behind a stage of the start, which no call of the
  * header gives, so the hosted program's `stop` and `check` do not read them.
  *
+ * The answer of `status` holds, behind the facts of the steps the start
+ * answered, the fact `peers`: the rows kestrike_counters_peers gives, as the
+ * header gives them, a row for each peer in the words' order once a turn of
+ * the polling thread has finished, and none until then.
+ *
  * Words the program refuses end it at status 2 with the usage line, ahead of
  * any effect. A `serve` that cannot start ends at 1 with its reason on the
  * error stream, or keeps itself alive where the header's table "When the
- * process may end" reads "stays alive": behind such an answer of the start and
- * behind a stop that left a stage held with no outcome, whose `end` record it
- * attempts first. It keeps itself alive as well behind a stop that did not
- * return KESTRIKE_OK, which shows no runtime down. A process that called
- * kestrike_start makes no copy of itself, for its life; a `stop` never calls it.
+ * process may end" reads "stays alive", behind such an answer of the start.
+ * Beyond that table it keeps itself alive behind a start refused at a stage
+ * from the environment's through the port's attach, where the table reads
+ * "may end": the stage's number alone shows the program no proven stop.
+ * It keeps itself alive as well behind a stop whose report reads the
+ * contained outcome, whose `end` record it attempts first, and behind a stop
+ * that did not return KESTRIKE_OK, which shows no runtime down. A process that
+ * called kestrike_start makes no copy of itself, for its life; a `stop` never
+ * calls it.
  */
 
 #define _GNU_SOURCE
@@ -736,11 +754,59 @@ static void concurrent(kestrike_handle_token handle, const uint64_t *value, uint
 }
 
 /*
+ * Writes the fact `peers` into `text`, behind a space: the rows that
+ * kestrike_counters_peers gives for `handle`, read by the header's two calls,
+ * the count alone and then the rows, into an array whose pages are written
+ * here, ahead of the copy the library makes under the polling thread's lock.
+ * A row is its members in the header's order, a colon apart, each a decimal
+ * number but the two of 16 bytes, which are 32 hexadecimal digits, and the
+ * rows stand a comma apart. A runtime whose polling thread has finished no
+ * turn holds no row, and the fact is then empty. Returns 0, with `text` as it
+ * stood, where a call did not answer KESTRIKE_OK or counted more rows than
+ * PEERS, the most a start's words configure.
+ */
+static int peered(kestrike_handle_token handle, struct line *text)
+{
+	kestrike_peer_row rows[PEERS];
+	uint32_t count = 0, at;
+
+	memset(rows, 0, sizeof rows);
+	if (kestrike_counters_peers(handle, sizeof *rows, rows, 0, &count) != KESTRIKE_OK ||
+	    count > PEERS)
+		return 0;
+	if (count > 0 &&
+	    (kestrike_counters_peers(handle, sizeof *rows, rows, PEERS, &count) != KESTRIKE_OK ||
+	     count > PEERS))
+		return 0;
+	add(text, " peers=");
+	for (at = 0; at < count; at++) {
+		const kestrike_peer_row *row = &rows[at];
+		const uint8_t *wide[2] = { row->owner_nonce, row->tenure_host };
+		unsigned member, byte;
+
+		add(text,
+		    "%s%" PRIu64 ":%" PRIu64 ":%" PRIu32 ":%" PRIu32 ":%" PRIu32 ":%" PRIu32 ":%" PRIu32
+		    ":%" PRIu32 ":%" PRIu32 ":%" PRIu32,
+		    at > 0 ? "," : "", row->activations, row->tenure_generation, row->slot,
+		    row->admitted, row->fault_present, row->fault, row->state, row->active_present,
+		    row->shard, row->tenure_epoch);
+		for (member = 0; member < 2; member++) {
+			add(text, ":");
+			for (byte = 0; byte < 16; byte++)
+				add(text, "%02x", (unsigned)wide[member][byte]);
+		}
+	}
+	return 1;
+}
+
+/*
  * Answers `line`, a request's line, through `handle` into `reply`. WHAT A STEP
  * PASSES ON: a put passes only as published, a get only as complete with its
  * object's exact bytes, and a miss only as missing, which the owner decided. A
  * walk of gets starts no read at or behind the step's deadline, and a walk the
- * deadline cut fails its step. A line the table refuses reads the code
+ * deadline cut fails its step. `status` answers the facts kept and, behind
+ * them, the peers' rows, or the code `check:peers` where their read failed. A
+ * line the table refuses reads the code
  * `check:words`, a put behind a puts' fact of a frame's length the code
  * `check:frame`, with nothing submitted, and so does every reply that would
  * pass a frame.
@@ -789,6 +855,8 @@ static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 		answered(reply, passed, MISSED, &text, &us);
 	} else if (step == CONCURRENT_GETS) {
 		concurrent(handle, value, deadline_us, &text, &us, reply);
+	} else if (!peered(handle, &text)) {
+		add(reply, "failed code=check:peers");
 	} else {
 		add(reply, "ok");
 		for (at = 0; at < FACTS; at++) {
@@ -797,6 +865,8 @@ static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 			add(reply, " %s=%s", FACT[at], facts[at].text);
 			reply->over |= facts[at].over;
 		}
+		add(reply, "%s", text.text);
+		reply->over |= text.over;
 	}
 	if (reply->over)
 		strcpy(reply->text, "failed code=check:frame");
@@ -1254,11 +1324,11 @@ static int serve(struct start *start)
 		       (int64_t)backing_pages(start));
 	ok = recorded(state, "end", pairs) && ok;
 	/*
-	 * A stage held with no outcome leaves memory the device may still reach:
-	 * the record's attempt comes first, and the process stays.
+	 * A report that reads the contained outcome shows no stop of the port
+	 * proven: the record's attempt comes first, and the process stays.
 	 */
-	if (report.held_present == KESTRIKE_PRESENT && report.outcome_present == KESTRIKE_ABSENT) {
-		failed("the stop left a stage held with no outcome, so the process stays alive", "");
+	if (report.outcome == KESTRIKE_OUTCOME_CONTAINED) {
+		failed("the stop's report reads the contained outcome, so the process stays alive", "");
 		stay_alive();
 	}
 	(void)printed("END", pairs);
@@ -1301,7 +1371,12 @@ static ssize_t record_read(int state, const char *name, char *text)
  * The words run whatever the state directory reads, as a child whose exit this
  * process reaps under the default action of SIGCHLD, and the step never calls
  * kestrike_start, so its child is no copy of a process that did. A stop that
- * found no run has no start to bind the `end` record to. A whole `end` record
+ * found no run has no start to bind the `end` record to. Beside the run it
+ * notes the `ready` record's first and second counts: a `serve` writes both
+ * records from the same two counts, so the noted start's `end` record holds
+ * each as the same text, `unread` among them, and one that names the run
+ * with another first or second count disagrees with the `ready` record of
+ * that run. A whole `end` record
  * is the writer's as well: the text `end_pairs` writes again from the facts
  * read, so each pair once, in its order and spelling, with the shortfall and
  * the verdict that the start's own rule gives again over those facts.
@@ -1309,7 +1384,7 @@ static ssize_t record_read(int state, const char *name, char *text)
 static int stop(const char *path, char **words)
 {
 	char ready[RECORD + 3], end[RECORD + 3], again[RECORD + 3], run[RECORD], theirs[RECORD];
-	char pair[4][COUNT], counts[3][COUNT], count[COUNT];
+	char pair[4][COUNT], noted[2][COUNT], counts[3][COUNT], count[COUNT];
 	uint64_t kilobytes = 0, backing = 0;
 	int64_t first;
 	struct stat entry;
@@ -1324,10 +1399,10 @@ static int stop(const char *path, char **words)
 	whole = length > 0 &&
 		sscanf(ready, " format=c1 word=serve run=%[^\n] first=%47[^\n] second=%47[^\n]"
 			      " start_us=%47[^\n]",
-		       run, pair[0], pair[1], pair[2]) == 4 &&
+		       run, noted[0], noted[1], pair[2]) == 4 &&
 		snprintf(again, sizeof again,
 			 "\nformat=c1\nword=serve\nrun=%s\nfirst=%s\nsecond=%s\nstart_us=%s\n", run,
-			 pair[0], pair[1], pair[2]) > 0 &&
+			 noted[0], noted[1], pair[2]) > 0 &&
 		strcmp(again, ready) == 0;
 	(void)signal(SIGCHLD, SIG_DFL);
 	if (posix_spawnp(&child, words[0], NULL, NULL, words, environ) != 0)
@@ -1372,6 +1447,8 @@ static int stop(const char *path, char **words)
 		return failed("the state directory holds no whole end record", "");
 	if (strcmp(theirs, run) != 0)
 		return failed("the end record is another start's than the one that was up", "");
+	if (strcmp(counts[0], noted[0]) != 0 || strcmp(counts[1], noted[1]) != 0)
+		return failed("the ready and end records of the run disagree on their counts", "");
 	if (!ok)
 		return failed("the end record reads no stop that freed", "");
 	first = count_of(counts[0], &kilobytes);

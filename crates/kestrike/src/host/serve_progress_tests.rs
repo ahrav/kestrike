@@ -1,8 +1,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use super::tests::{Wire, attachment, endpoint, inline, warm_volume_with};
-use super::{Handover, Unbrought, bring_up};
+use super::tests::{Wire, attachment, endpoint, inline, warm_volume_wide, warm_volume_with};
+use super::{Handover, Unbrought, bring_up, progress_until};
 use crate::failover::arbiter::{ArbiterBounds, Clock, Partition};
 use crate::failover::detect::DetectBounds;
 use crate::failover::detect::host::WatchBounds;
@@ -10,9 +10,10 @@ use crate::failover::report::{Ended, Phase, RecoveryStatus};
 use crate::failover::restart::tests::{host as a_host, shard_now, volume_id};
 use crate::failover::sim::host;
 use crate::failover::takeover::tests::{c_host, holder_of};
-use crate::host::agent::tests::{boot_of, keys, reporting};
+use crate::host::agent::tests::{boot_of, directory, keys, reporting};
 use crate::host::agent::{Agent, Inputs, PROGRESS_US, RESTART_GRACE_US, Synced};
 use crate::host::duties::STATUS_US;
+use crate::host::fallback::{Held, Verdict};
 use crate::host::fencer_tests::commands;
 use crate::host::link::tests::run;
 use crate::host::link::{Link, Status};
@@ -21,20 +22,25 @@ use crate::host::recover_tests::{own_holds, recovered_on, role_pair, tenure};
 use crate::host::serve::tests::host_over;
 use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate};
-use crate::storage::device::sim::SimControl;
+use crate::storage::device::DeviceStatus;
+use crate::storage::device::sim::{Captured, Fault, Media, SimControl};
 use crate::storage::gate_fixture::{Ticking, arena_with};
+use crate::storage::store::sim::Shared;
 use crate::storage::store_tests::shard;
-use crate::storage::warm_sim::storage;
-use crate::storage::{EngineBudget, Operation, ServingClock};
+use crate::storage::warm_sim::{layout, storage};
+use crate::storage::{EngineBudget, IO_UNIT, Operation, ServingClock};
 
 const STEP_US: u64 = 5_000_000;
 const WINDOW_US: u64 = 1_000_000;
+/// The NVMe status Unrecovered Read Error: status code type 2, status code 0x81.
+const UNREADABLE: DeviceStatus = DeviceStatus::Nvme((2 << 9) | (0x81 << 1));
 
 struct Turn {
     at: u64,
     taken: Option<Status>,
     healthy: bool,
     reads: usize,
+    unreadable: usize,
     cell: Option<Phase>,
     reports: usize,
 }
@@ -42,6 +48,8 @@ struct Turn {
 struct Risen {
     live: bool,
     exit: Option<Exit>,
+    verdict: Option<Verdict>,
+    started: Option<u64>,
     turns: Vec<Turn>,
     last: Option<Status>,
 }
@@ -78,12 +86,13 @@ fn agent() -> Agent {
         shards: 16,
         per_tick: 4,
         self_suspect: 3,
+        sync: None,
     };
     Agent::new(
         (&HostGate::qualified(), &Source::INITIAL),
         (a_host(), boot_of(a_host()), 1_000),
         bounds,
-        keys(a_host(), &[c_host(), host(21), host(22)]),
+        keys(a_host()),
         reporting(a_host(), 3 * WINDOW_US),
     )
     .unwrap()
@@ -113,10 +122,32 @@ fn risen(
 fn risen_in(
     clocked: Turns,
     (label, damaged, taking): (Option<Ended>, bool, bool),
-    mut device: impl FnMut(u64, &SimControl),
+    device: impl FnMut(u64, &SimControl),
     stop_at: Option<u64>,
 ) -> Risen {
     let (store, media, _) = warm_volume_with(damaged);
+    risen_over(
+        (store, media, false),
+        clocked,
+        (label, taking),
+        device,
+        stop_at,
+    )
+}
+
+fn ended_unreadable(control: &SimControl) -> usize {
+    let events = control.capture().events;
+    let unreadable = |event: &&Captured| matches!(event, Captured::Delivered { status, .. } if *status == UNREADABLE);
+    events.iter().filter(unreadable).count()
+}
+
+fn risen_over(
+    (store, media, captures): (Shared, Media, bool),
+    clocked: Turns,
+    (label, taking): (Option<Ended>, bool),
+    mut device: impl FnMut(u64, &SimControl),
+    stop_at: Option<u64>,
+) -> Risen {
     let registry = own_holds();
     let placement = [
         (a_host(), Partition(1)),
@@ -124,6 +155,7 @@ fn risen_in(
         (host(21), Partition(2)),
         (host(22), Partition(3)),
     ];
+    let listed = directory(1, &placement);
     let mut agent = agent();
     let link = Link::default();
     let time = Rc::new(Cell::new(0_u64));
@@ -134,7 +166,7 @@ fn risen_in(
         let records = [shard_now(&store)];
         let sync = synced.then_some(Synced {
             records: &records,
-            placement: &placement,
+            directory: &listed,
         });
         let inputs = Inputs {
             statuses: &statuses,
@@ -150,6 +182,7 @@ fn risen_in(
             taken,
             healthy: agent.healthy(now),
             reads: control.map_or(0, |control| control.delivered(Operation::Read)),
+            unreadable: control.map_or(0, ended_unreadable),
             cell: link.status.hold().map(|status| status.phase),
             reports: reports.iter().filter(|name| **name == "report").count(),
         });
@@ -167,7 +200,7 @@ fn risen_in(
     let served = Rc::new(Cell::new(0_u64));
     let serving = Box::new(Following(Rc::clone(&served)));
     let marks = (&mut attempts, 0);
-    let acquired = tenure(recovered_on(
+    let mut acquired = tenure(recovered_on(
         Role::Restart,
         &store,
         disk,
@@ -176,6 +209,7 @@ fn risen_in(
         serving,
         marks,
     ));
+    acquired.capturing(progress_until(attempts.started_us()).filter(|_| captures));
     turned(WINDOW_US, true, Some(&control));
     time.set(WINDOW_US + clocked.behind);
     let volume_storage = storage(1);
@@ -229,23 +263,26 @@ fn risen_in(
     for held in control.held() {
         control.release(held.token);
     }
-    let (live, exit) = match brought {
+    let (live, exit, verdict) = match brought {
         Ok(owner) => {
             drop(super::tests::release(
                 super::Custody::Owner(Box::new(owner)),
                 &control,
             ));
-            (true, None)
+            (true, None, None)
         }
         Err(unbrought) => {
+            let verdict = unbrought.verdict();
             let Unbrought { exit, custody, .. } = *unbrought;
             drop(super::tests::release(custody, &control));
-            (false, Some(exit))
+            (false, Some(exit), verdict)
         }
     };
     Risen {
         live,
         exit,
+        verdict,
+        started: attempts.started_us(),
         turns: turns.into_inner(),
         last,
     }
@@ -331,6 +368,132 @@ fn a_device_that_stops_in_the_middle_of_a_load_reads_unhealthy_one_grace_behind_
         unhealthy > last_status + RESTART_GRACE_US
             && unhealthy <= last_status + RESTART_GRACE_US + STEP_US,
         "the last status at {last_status} and the bit false at {unhealthy}"
+    );
+}
+
+#[test]
+fn a_lost_unit_whose_reads_together_pass_the_restart_grace_keeps_its_host_healthy() {
+    let (store, media) = warm_volume_wide();
+    let named = shard_now(&store).checkpoint.expect("a named checkpoint");
+    let second = layout().prefix_unit(named.slot, 2);
+    let unit = second.expect("the slot's second data unit") * IO_UNIT as u64;
+    let alone = Cell::new(true);
+    let mut paced = pace(10);
+    let unreadable = |turn: u64, control: &SimControl| {
+        for event in &control.capture().events {
+            if let Captured::Submitted {
+                token,
+                operation: Operation::Read,
+                device,
+                ..
+            } = *event
+                && (device.start()..device.start() + u64::from(device.byte_len())).contains(&unit)
+            {
+                alone.set(alone.get() && device.byte_len() as usize == IO_UNIT);
+                let _ = control.try_fault(token, Fault::Status(UNREADABLE));
+            }
+        }
+        paced(turn, control);
+    };
+    let volume = (store, media, true);
+    let half = Turns {
+        step: STEP_US / 2,
+        ..PLAIN
+    };
+    let risen = risen_over(volume, half, (None, true), unreadable, None);
+    assert!(risen.live, "{:?}", risen.exit);
+    let returned = |turn: &Turn| turn.reads - turn.unreadable;
+    let (mut longest, mut from) = ((0, 0), &risen.turns[0]);
+    for turn in &risen.turns {
+        if returned(turn) > returned(from) {
+            from = turn;
+        }
+        longest = longest.max((turn.at - from.at, turn.unreadable - from.unreadable));
+    }
+    let last = risen.turns.last().expect("the last turn");
+    assert_eq!(
+        (last.unreadable, longest.1, alone.get()),
+        (3, 3, true),
+        "premise: three reads of the unit alone, one and the fixture's two retries, ended unreadable in a row"
+    );
+    assert!(
+        longest.0 > RESTART_GRACE_US + STEP_US,
+        "premise: the device returned no read for {} us",
+        longest.0
+    );
+    assert_eq!(first_unhealthy(&risen), None);
+}
+
+#[test]
+fn a_lost_unit_s_reads_past_ten_minutes_of_its_start_end_and_the_start_holds_ahead_of_its_host_s_grace()
+ {
+    let run = |behind: u64| {
+        let (store, media) = warm_volume_wide();
+        let named = shard_now(&store).checkpoint.expect("a named checkpoint");
+        let second = layout().prefix_unit(named.slot, 2);
+        let unit = second.expect("the slot's second data unit") * IO_UNIT as u64;
+        let mut paced = pace(3);
+        let slow = move |turn: u64, control: &SimControl| {
+            for event in &control.capture().events {
+                if let Captured::Submitted {
+                    token,
+                    operation: Operation::Read,
+                    device,
+                    ..
+                } = *event
+                    && device.start() == unit
+                {
+                    let _ = control.try_fault(token, Fault::Status(UNREADABLE));
+                }
+            }
+            paced(turn, control);
+        };
+        let records = store.clone();
+        let turns = Turns { behind, ..PLAIN };
+        let risen = risen_over((store, media, true), turns, (None, true), slow, None);
+        assert_eq!(shard_now(&records).checkpoint, Some(named));
+        risen
+    };
+    let ends = |risen: &Risen| {
+        let turns = risen.turns.windows(2);
+        let ended = turns.filter(|pair| pair[1].unreadable > pair[0].unreadable);
+        ended.map(|pair| pair[1].at).collect::<Vec<_>>()
+    };
+    let control = run(0);
+    assert!(control.live, "{:?}", control.exit);
+    let read = ends(&control);
+    assert_eq!(read.len(), 3, "premise: one read of the unit and two more");
+    assert!(
+        read.windows(2).all(|pair| pair[1] - pair[0] == 3 * STEP_US),
+        "premise: each read of the unit alone takes 15 s: {read:?}"
+    );
+    let until = control.started.expect("the attempt's start") + PROGRESS_US;
+    let behind = until - read[1] - STEP_US;
+    let late = run(behind);
+    assert_eq!(
+        ends(&late),
+        [read[0] + behind, read[1] + behind, read[2] + behind],
+        "the read under way at the deadline is drained"
+    );
+    assert!(read[1] + behind < until && until < read[2] + behind);
+    assert!(
+        matches!(late.exit, Some(Exit::Held { .. })),
+        "{:?}",
+        late.exit
+    );
+    assert_eq!(late.verdict, Some(Verdict::Hold(Held::Cause)));
+    let last = late.last.expect("the final status");
+    assert_eq!((last.phase, last.ended), (Phase::Held, Some(Ended::Held)));
+    let end = late.turns.last().expect("the last turn").at;
+    assert!(
+        end <= until + RESTART_GRACE_US,
+        "the start holds at {end}, and its bound is {until}"
+    );
+    let earlier = run(behind - 5 * STEP_US);
+    assert!(
+        earlier.live,
+        "a start whose reads alone end ahead of the bound opens: {:?}",
+        earlier.exit
     );
 }
 

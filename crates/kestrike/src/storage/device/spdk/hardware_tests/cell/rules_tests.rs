@@ -107,6 +107,7 @@ pub(crate) fn takeover(
             session: pair.1,
         },
         last_seq,
+        marked: last_seq,
         replies,
         store: Store::Apart,
         silent: false,
@@ -2348,7 +2349,7 @@ fn a_takeover_gives_each_of_its_two_cells_its_boundary_and_refuses_a_third_cell_
     let record = takeover(pair, Some(4), &replies);
     let seen = |here: bool| {
         format!(
-            "Boundary {{ here: {here}, former: {}, successor: Some(({}, Apart)), last_seq: Some(4), probed: None, replies: [(Get, Miss)], silent: false, ended: None }}",
+            "Boundary {{ here: {here}, former: {}, successor: Some(({}, Apart)), last_seq: Some(4), marked: Some(4), probed: None, replies: [(Get, Miss)], silent: false, ended: None }}",
             pair.0, pair.1
         )
     };

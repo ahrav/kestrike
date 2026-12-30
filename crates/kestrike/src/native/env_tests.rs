@@ -9,10 +9,12 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::env::{probe_words, probed};
 use super::{
     ArenaRegistration, DeviceStopped, DmaMode, DmaPolicy, EnvConfig, EnvError, Environment,
     MempoolError, PacketMempool, Supervisor, Watchdog,
 };
+use crate::storage::area_listing::assert_on_every_area;
 use crate::storage::{
     BufferArena, BufferConfig, EngineBudget, HugepageSize, LinuxPlatform, NodeMask, PoolKind,
     PoolSpec, Released,
@@ -96,6 +98,10 @@ fn the_environment_registers_and_verifies_a_hugepage_arena_then_finishes_in_orde
     let witness = super::registration_tests::dma_witness(&report)
         .unwrap_or_else(|short| panic!("the registration earned no address witness: {short}"));
     let (base, extent) = registration.range();
+    // The kernel's listing of the arena behind `register`, `map` and `verify`: each area over the backing is
+    // still a hugetlb area (`ht`) and still carries `VM_DONTDUMP` (`dd`), so no native call that the three
+    // made on the registered range took the arena's exclusion from a core dump away.
+    assert_on_every_area("arena", (base, extent), &["dd", "ht"]);
     if report.mode == DmaMode::NoIommu {
         // Each registered IOVA is the page's physical address, which DPDK's own translation must give.
         for page in 0..extent / report.page_size {
@@ -168,7 +174,7 @@ fn mempools(
         receive_reserve: 8,
         batch: 8,
     }
-    .validate::<u64>(arena.config())
+    .validate::<u64>(arena.config(), 0)
     .unwrap();
     let memory = endpoint.initialize(arena, budget).unwrap();
     let view = &memory.receive;
@@ -577,16 +583,17 @@ fn an_echo_with_no_shim_stream_reaches_a_datagram_standard_error_in_parts() {
 const APART: &str =
     "native::env_tests::a_c_writer_s_line_follows_the_last_part_of_an_echo_with_no_shim_stream";
 
+unsafe extern "C" {
+    fn ftrylockfile(stream: *mut libc::FILE) -> libc::c_int;
+    fn flockfile(stream: *mut libc::FILE);
+    fn funlockfile(stream: *mut libc::FILE);
+}
+
 /// When `spdk_sys_log_stream()` returns null, `echo` holds the C library's `stderr` lock across all parts. The small send buffer keeps `echo` from finishing while the writer waits for a readable datagram and probes the lock. The reader then drains the socket; datagram boundaries distinguish each echo part from the writer's trailing line.
 #[test]
 fn a_c_writer_s_line_follows_the_last_part_of_an_echo_with_no_shim_stream() {
     use std::os::fd::{AsFd, AsRawFd};
     use std::sync::atomic::{AtomicBool, Ordering};
-    unsafe extern "C" {
-        fn ftrylockfile(stream: *mut libc::FILE) -> libc::c_int;
-        fn flockfile(stream: *mut libc::FILE);
-        fn funlockfile(stream: *mut libc::FILE);
-    }
     crate::exact_child::run(APART, Duration::from_secs(120), || {
         // SAFETY: `spdk_sys_log_stream` reads the shim's own state.
         let opened = unsafe { spdk_sys::spdk_sys_log_stream() };
@@ -680,13 +687,11 @@ fn a_c_writer_s_line_follows_the_last_part_of_an_echo_with_no_shim_stream() {
 const BEHIND: &str =
     "native::env_tests::another_writer_s_line_follows_the_tail_of_an_echo_it_found_in_progress";
 
+/// At the first line boundary, the observer waits for the other thread to confirm that `echo` holds the stream lock.
 #[test]
 fn another_writer_s_line_follows_the_tail_of_an_echo_it_found_in_progress() {
-    unsafe extern "C" {
-        fn ftrylockfile(stream: *mut libc::FILE) -> libc::c_int;
-        fn flockfile(stream: *mut libc::FILE);
-        fn funlockfile(stream: *mut libc::FILE);
-    }
+    use std::cell::Cell;
+    use std::rc::Rc;
     crate::exact_child::run(BEHIND, Duration::from_secs(120), || {
         use spdk_sys as sys;
         // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
@@ -697,36 +702,95 @@ fn another_writer_s_line_follows_the_tail_of_an_echo_it_found_in_progress() {
         let shim = dpdk_stream() as usize;
         let (ask, asked) = std::sync::mpsc::channel();
         let (tell, told) = std::sync::mpsc::channel();
-        let mut met = None;
+        let seen = Rc::new(Cell::new((0, None)));
         let whole = "first\nsecond\ntailother\n";
         let printed = on_a_pipe(whole, || {
             let other = std::thread::spawn(move || {
                 let stream = shim as *mut libc::FILE;
-                asked.recv().unwrap();
+                let asked = asked.recv().is_ok();
                 // SAFETY: the shim's stream stays open, and each lock this thread takes it releases.
                 unsafe {
                     let met = ftrylockfile(stream) != 0;
                     if !met {
                         funlockfile(stream);
                     }
-                    tell.send(met).unwrap();
+                    if asked {
+                        tell.send(met).unwrap();
+                    }
                     flockfile(stream);
                     libc::fputs(c"other\n".as_ptr(), stream);
                     funlockfile(stream);
                 }
             });
-            let lines = ["first\n", "second\n", "tail"].into_iter().inspect(|line| {
-                if *line == "second\n" {
+            let stops = Rc::clone(&seen);
+            let between = move || {
+                let (runs, mut met) = stops.get();
+                if runs == 0 {
                     ask.send(()).unwrap();
                     met = told.recv_timeout(Duration::from_secs(10)).ok();
                 }
-            });
-            // SAFETY: The shim keeps its stream open through the call.
-            unsafe { super::env::echoed(shim as *mut libc::FILE, lines) };
+                stops.set((runs + 1, met));
+            };
+            super::env::BETWEEN.set(Some(Box::new(between)));
+            super::env::echo("first\nsecond\ntail");
+            super::env::BETWEEN.set(None);
             other.join().unwrap();
         });
-        assert_eq!(met, Some(true), "the stream's lock between two lines");
+        assert_eq!(
+            seen.get(),
+            (2, Some(true)),
+            "the stops between the three lines of one call of `echoed`, and the stream's lock at the first"
+        );
         assert_eq!(printed, whole);
+    });
+}
+
+const UNWOUND: &str =
+    "native::env_tests::an_unwind_out_of_an_echo_s_lines_leaves_the_stream_s_lock_free";
+
+/// `flockfile` is recursive for its owner, so a second thread tries the stream's lock.
+#[test]
+fn an_unwind_out_of_an_echo_s_lines_leaves_the_stream_s_lock_free() {
+    crate::exact_child::run(UNWOUND, Duration::from_secs(120), || {
+        use spdk_sys as sys;
+        // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
+        let admitted = Environment::ahead(|| unsafe { sys::spdk_sys_log_hold() });
+        assert!(admitted, "premise: the child's latch is clear");
+        let shim = dpdk_stream() as usize;
+        let lines = ["first\n", "second\n"].into_iter().inspect(|line| {
+            assert_ne!(*line, "second\n", "the case's unwind");
+        });
+        let unwound = std::panic::catch_unwind(move || {
+            // SAFETY: the shim opened its stream for byte writes and keeps it open.
+            unsafe { super::env::echoed(shim as *mut libc::FILE, lines) };
+        });
+        assert!(unwound.is_err(), "premise: the echo's lines unwound");
+        let tried = std::thread::spawn(move || {
+            let stream = shim as *mut libc::FILE;
+            // SAFETY: the shim's stream stays open, and this thread releases the lock it takes.
+            unsafe {
+                let free = ftrylockfile(stream) == 0;
+                if free {
+                    funlockfile(stream);
+                }
+                free
+            }
+        });
+        let free = tried.join().unwrap();
+        let mut held = [0u8; 64];
+        let mut refused = u64::MAX;
+        // SAFETY: `held` is writable for its length and `refused` for one count.
+        let taken = unsafe {
+            sys::spdk_sys_log_take(held.as_mut_ptr().cast(), held.len(), &raw mut refused)
+        };
+        assert_eq!(
+            (&held[..taken], refused),
+            (&b"first\n"[..], 0),
+            "premise: the echo wrote its first line ahead of the unwind"
+        );
+        assert!(free, "the stream's lock behind the unwind");
+        // SAFETY: the call touches the shim's own state alone.
+        unsafe { sys::spdk_sys_log_release() };
     });
 }
 
@@ -1024,4 +1088,52 @@ fn a_released_capture_cell_is_reported_as_a_use_after_free() {
         !stderr.contains("escaped the sanitizer"),
         "the copy was reported before its bytes were used"
     );
+}
+
+#[test]
+fn a_probe_is_read_from_the_bus_s_line_for_its_function_alone() {
+    let log = "PCI_BUS: Probe PCI driver: net_ena (1d0f:ec20) device: 0000:00:06.0 (socket 0)\n";
+    assert!(probed(log, "0000:00:06.0"));
+    assert!(!probed(log, "0000:00:06.1"));
+    assert!(!probed("EAL: Detected NUMA nodes: 1\n", "0000:00:06.0"));
+    assert!(probed("", "0000:00:06.0"));
+}
+
+#[test]
+fn a_capture_whose_stream_failed_reads_as_an_empty_log() {
+    let written = |fails: bool| {
+        let ((), log) = super::env::capture(|| {
+            let line = c"EAL: a line ahead of the failure\n";
+            // SAFETY: `rte_log_get_stream` returns the open capture stream, `line` is a C string, and a stream of the C library opens with its flags word.
+            unsafe {
+                let stream = spdk_sys::rte_log_get_stream().cast::<libc::FILE>();
+                libc::fputs(line.as_ptr(), stream);
+                if fails {
+                    const IO_ERR_SEEN: libc::c_int = 0x20;
+                    *stream.cast::<libc::c_int>() |= IO_ERR_SEEN;
+                    assert_ne!(libc::ferror(stream), 0, "premise: the stream reads failed");
+                }
+            }
+        });
+        log
+    };
+    assert_eq!(written(false), "EAL: a line ahead of the failure\n");
+    assert_eq!(written(true), "");
+    assert_eq!(written(false), "EAL: a line ahead of the failure\n");
+}
+
+#[test]
+fn the_words_of_a_failed_probe_are_the_lines_behind_its_call() {
+    let log = "EAL: Detected NUMA nodes: 1\n\
+               PCI_BUS: Probe PCI driver: net_ena (1d0f:ec20) device: 0000:00:06.0 (socket 0)\n\
+               ENA_DRIVER: ena_device_init(): Cannot initialize ENA admin queue\n\
+               PCI_BUS: Requested device 0000:00:06.0 cannot be used\n\
+               PCI_BUS: Probe PCI driver: net_ena (1d0f:ec20) device: 0000:00:07.0 (socket 0)\n\
+               ENA_DRIVER: another function's line\n";
+    assert_eq!(
+        probe_words(log, "0000:00:06.0"),
+        "ENA_DRIVER: ena_device_init(): Cannot initialize ENA admin queue | PCI_BUS: Requested \
+         device 0000:00:06.0 cannot be used"
+    );
+    assert_eq!(probe_words("", "0000:00:06.0"), "it wrote no line");
 }

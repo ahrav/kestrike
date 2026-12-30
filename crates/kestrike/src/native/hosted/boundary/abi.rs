@@ -12,13 +12,15 @@ use crate::net::{EndpointConfigError, FetchLadderError, PacketPoolError, Session
 use crate::storage::{BufferConfigError, HugepageSize, PoolKind};
 
 /// The generation of the interface's ABI: the header's constant, the second head word its initializer writes, and the version call's answer.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 4;
 /// A call of the boundary that ran to its end and wrote its out-parameter, where it has one. What the handle answered, a refusal's cause among them, stands in that record.
 pub const OK: i32 = 0;
 /// A call the boundary refused for an argument: it wrote no out-parameter and changed nothing.
 pub const REFUSED: i32 = 1;
 /// A call whose body panicked, which the one guard caught.
 pub const PANICKED: i32 = 2;
+/// What a call returns where the hosted client answers with a value the header binds to no number: a contained start, for which the header names no start error, a stop that returned on a containment's notice, whose report has no member that says no release ran, and a configuration refused for its supervisor, which no record names. It is the library's one number for a failure inside it, [`PANICKED`], which tells its caller what a containment asks: the process stays alive until the host or the device is confirmed contained from outside. The call wrote nothing.
+pub(super) const UNBOUND: i32 = PANICKED;
 /// A start that found the process's one start taken: another start is under way, or an earlier one took it, whether it came up, was stopped since, or failed behind the point that spends it. It names no runtime and no token, and it is held for one loaded image of the library: a process that links the client directly and also loads this library is outside what the boundary promises. The number 4 is reserved and names no start error.
 pub const START_STARTED: i32 = 3;
 /// A start whose configuration record's head words differ from the library's own size and version: the configuration's start error, under a number no field of the handle's configuration holds.
@@ -89,7 +91,7 @@ pub struct Client {
     pub batch: u32,
 }
 
-/// What a C caller starts from, a member for each leaf value of the handle's configuration behind the two head words: `kestrike_config`. `key_function` is a number of [`key_function`]. A list is a pointer and a count, a path a pointer and a length in bytes, and the credential 32 bytes behind a pointer. `port`, the client's own base UDP port, is a number in the host's byte order, as a peer's is.
+/// What a C caller starts from, a member for each leaf value of the handle's configuration behind the two head words, but for the supervisor, which the boundary's build fixes at the one that parks: `kestrike_config`. `key_function` is a number of [`key_function`]. A list is a pointer and a count, a path a pointer and a length in bytes, and the credential 32 bytes behind a pointer. `port`, the client's own base UDP port, is a number in the host's byte order, as a peer's is.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
@@ -156,7 +158,7 @@ pub struct StartResult {
     pub runtime: RuntimeToken,
 }
 
-/// What a stop left: `kestrike_stop_report`. `outcome` is the stop's outcome, under `outcome_present`: the one it gave each request that had no terminal, but for a put that still waited in its entry, which ends as not started; absent where the release shows no proven stop, and those requests end at their own deadlines. `held` is the release stage the release is held at, under `held_present`, and nothing is held only where that reads absent.
+/// What a stop left: `kestrike_stop_report`. `outcome` is the stop's outcome, under `outcome_present`, which reads present in every report: the stop's number behind the port's proven stop, the one the stop gave each request that had no terminal, but for a put that still waited in its entry, which ends as not started; and the containment's number where the release shows no proven stop, where the stop contained the runtime and those requests ended contained. `held` is the release stage the release is held at, under `held_present`, and nothing is held only where that reads absent.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StopReport {
@@ -299,12 +301,13 @@ pub struct Taken {
     pub state: u32,
 }
 
-/// The number `kestrike_start` returns for `error`: one for each kind, for a refused configuration one for each field name the handle gives, and for a refused stage the stage.
+/// The number `kestrike_start` returns for `error`: one for each kind, for a refused configuration one for each field name the handle gives, and for a refused stage the stage. A contained start is [`UNBOUND`].
 pub fn start_error(error: &StartError) -> i32 {
     match error {
         StartError::Config(refused) => config_error(refused),
         StartError::Started => START_STARTED,
         StartError::Stage(refusal) => stage(refusal.stage),
+        StartError::Contained { .. } => UNBOUND,
     }
 }
 
@@ -342,7 +345,7 @@ fn config_error(error: &ConfigError) -> i32 {
         Refused::Clients => 110,                     // `clients`
         Refused::Principal => 111,                   // `principal`
         Refused::Batch | Refused::Endpoint(Endpoint::Batch) => 112, // `clients.batch`
-        Refused::Endpoint(Endpoint::Receive(Packets::Reserve)) => 113, // `dataplane.reserve`
+        Refused::Endpoint(Endpoint::Receive(Packets::Reserve) | Endpoint::Ring { .. }) => 113, // `dataplane.reserve`
         Refused::Endpoint(
             Endpoint::NoPeers
             | Endpoint::RequestSlots
@@ -352,14 +355,18 @@ fn config_error(error: &ConfigError) -> i32 {
         | Refused::Caps => 114, // `clients.caps`
         Refused::FetchLadder(FetchLadderError::RetryUs { .. }) => 115, // `clients.fetch.retry_us`
         Refused::FetchLadder(FetchLadderError::Attempts { .. }) => 116, // `clients.fetch.attempts`
-        Refused::BootstrapAttempts => 117,           // `clients.bootstrap_attempts`
-        Refused::BootstrapRetry => 118,              // `clients.bootstrap_retry_us`
-        Refused::BackoffCeiling => 119,              // `backoff_ceiling_us`
-        Refused::SilenceFloor => 120,                // `silence_floor_us`
-        Refused::EntryRoom => 121,                   // `body_cap`
+        Refused::BootstrapAttempts => 117, // `clients.bootstrap_attempts`
+        Refused::BootstrapRetry => 118,    // `clients.bootstrap_retry_us`
+        Refused::BackoffCeiling => 119,    // `backoff_ceiling_us`
+        Refused::SilenceFloor => 120,      // `silence_floor_us`
+        Refused::EntryRoom => 121,         // `body_cap`
         Refused::Entries | Refused::EntryBytes(_) => START_CONFIG_ENTRIES, // `entries`
-        Refused::EngineBytes { .. } => 123,          // `dataplane.engine_bytes`
-        Refused::Slots => 124,                       // `slots`
+        Refused::EngineBytes { .. } => 123, // `dataplane.engine_bytes`
+        Refused::Slots => 124,             // `slots`
+        // A later client's refusal has the number of its kind's field: the record has no member for the client's index.
+        Refused::Client { refusal, .. } => config_error(refusal),
+        // `supervisor`: the record has no member for it and the boundary's build names the parking one, so no start through the boundary is refused for a controller's endpoint.
+        Refused::Supervisor(_) => UNBOUND,
     }
 }
 
@@ -407,7 +414,7 @@ pub fn release_stage(stage: ReleaseStage) -> u32 {
     }
 }
 
-/// The number of a pool kind, 1 to 6 in the order of `PoolKind::ALL`.
+/// `pool_kind` returns the 1-based position of `kind` in `PoolKind::ALL`.
 pub fn pool_kind(kind: PoolKind) -> u32 {
     match kind {
         PoolKind::ReadResponse => 1,
@@ -416,6 +423,7 @@ pub fn pool_kind(kind: PoolKind) -> u32 {
         PoolKind::PacketReceive => 4,
         PoolKind::PacketHeader => 5,
         PoolKind::Reservation => 6,
+        PoolKind::ReceiveSmall => 7,
     }
 }
 
@@ -428,7 +436,8 @@ pub fn pool_kind_of(word: u32) -> Option<PoolKind> {
         4 => Some(PoolKind::PacketReceive),
         5 => Some(PoolKind::PacketHeader),
         6 => Some(PoolKind::Reservation),
-        0 | 7..=u32::MAX => None,
+        7 => Some(PoolKind::ReceiveSmall),
+        0 | 8..=u32::MAX => None,
     }
 }
 
@@ -507,7 +516,7 @@ pub fn session_state(state: SessionState) -> u32 {
     }
 }
 
-/// The number of an outcome: the one the contract gives it, which its own enumeration holds, 1 to 12 for the twelve the handle has. The match names every member and no catch-all arm, so a later one stops the build here until the match names it; 13 is reserved, and the header states it.
+/// The number of an outcome: the one the contract gives it, which its own enumeration holds, 1 to 13. The match names every member and no catch-all arm, so a later one stops the build here until the match names it. 13 is a containment's: a take or a wait writes it for a request a containment ended, and a stop for a runtime it contained.
 pub fn outcome(outcome: Outcome) -> u8 {
     match outcome {
         Outcome::Complete
@@ -521,14 +530,15 @@ pub fn outcome(outcome: Outcome) -> u8 {
         | Outcome::OwnerUnavailable
         | Outcome::Expired
         | Outcome::Cancelled
-        | Outcome::Stopped => outcome as u8,
+        | Outcome::Stopped
+        | Outcome::Contained => outcome as u8,
     }
 }
 
-/// The number of a refusal's cause: the one the contract gives it, which its own enumeration holds, 1 to 3 for the three the handle has. The match names every member and no catch-all arm, as [`outcome`]'s does; 4 stays free for a containment's, which the header states.
+/// The number of a refusal's cause: the one the contract gives it, which its own enumeration holds, 1 to 4. The match names every member and no catch-all arm, as [`outcome`]'s does. 4 is a contained runtime's, which a get, an invalidate, a lend and a put each write.
 pub fn cause(cause: Refusal) -> u8 {
     match cause {
-        Refusal::Busy | Refusal::Invalid | Refusal::Stopped => cause as u8,
+        Refusal::Busy | Refusal::Invalid | Refusal::Stopped | Refusal::Contained => cause as u8,
     }
 }
 

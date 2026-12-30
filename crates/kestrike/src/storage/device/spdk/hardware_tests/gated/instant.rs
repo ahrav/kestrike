@@ -25,7 +25,7 @@
 
 use std::ffi::OsString;
 
-use super::super::cell::commands::Var;
+use super::super::cell::commands::{Var, once_each};
 use super::super::cell::inputs::Reader;
 use super::super::cell::rules::Arm;
 
@@ -50,6 +50,12 @@ The gated start and its owner also read:
                              takes no pass on such a word. A crash exercise's cycle is judged by
                              gated::crash::check, which reads no instant's word and takes each interrupted
                              start's instant from its cell-armed.<ordinal> record under either arm
+  KESTRIKE_CELL_POINT        unset or empty, or one of segment-write, segment-landed, header-write, header-landed,
+                             suffix-write, suffix-landed, checkpoint-write, checkpoint-landed, invalidation-write,
+                             invalidation-landed: the point of a crash exercise's kill, read under either arm.
+                             Another word exits 2, and so does a point beside a nonempty KESTRIKE_CELL_INSTANT,
+                             a point other than the one the cycle's cell-writes states, and checkpoint-write or
+                             checkpoint-landed beside KESTRIKE_CELL_CEILING in the cycle's first tenure
 With an instant, the cycle's first tenure writes cell-writes in the state directory: a header line, then,
 where the tenure arms a hold, a line of the regions that hold was armed by, a
 line behind each driver's attach that states the attach's facts and the persistence profile the cache
@@ -232,14 +238,11 @@ pub(crate) fn named(var: Var<'_>) -> Result<Option<Instant>, String> {
 
 /// `worded` reads what the instant's word names to the writes record's reader, with one read of each of the
 /// two variables.
-///
-/// # Errors
-///
-/// The arm's name for a word that is neither `event` nor `control`, and [`refused`] for an instant's word outside
-/// the nine names and a crash's three, or one that is not UTF-8.
 pub(crate) fn worded(var: Var<'_>) -> Result<Word, String> {
     let reader = Reader(var);
-    let arm = Arm::parse(reader.set(ARM)?.as_deref()).ok_or_else(|| Reader::name(ARM))?;
+    let arm = reader.set(ARM)?;
+    let arm = Arm::parse(arm.as_deref())
+        .ok_or_else(|| Reader::refused(ARM, arm.as_deref().unwrap_or(""), Arm::WORDS))?;
     if arm == Arm::Control {
         return Ok(Word::Unset);
     }
@@ -279,11 +282,7 @@ pub(crate) fn observed(var: Var<'_>) -> impl Fn(&str) -> Option<OsString> + '_ {
 /// the value observed here, whatever `var` gives for the name later. Every other variable reads as `var`
 /// gives it.
 pub(crate) fn once(var: Var<'_>, name: String) -> impl Fn(&str) -> Option<OsString> + '_ {
-    let word = var(&name);
-    move |asked| match asked == name {
-        true => word.clone(),
-        false => var(asked),
-    }
+    once_each(var, vec![name])
 }
 
 /// `beside` is the one refusal of a gated start and of a gated owner for what the crash's reader refused,

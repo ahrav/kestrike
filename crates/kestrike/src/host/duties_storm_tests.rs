@@ -2,7 +2,9 @@ use std::sync::LazyLock;
 
 use super::super::step_tests::versioned;
 use super::*;
-use crate::failover::report::alarm_tests::{EntryRows, entry_rows, fired_on_entries};
+use crate::failover::report::alarm_tests::{
+    EntryRows, entry_rows, fired_on_entries, timed_fired_on_entries,
+};
 use crate::storage::page_coverage::Interval;
 use crate::storage::{CacheVersion, Decision, FillPublishError, ReceiveError, WritableFill};
 
@@ -15,17 +17,28 @@ static ROWS: LazyLock<EntryRows> = LazyLock::new(entry_rows);
 /// tenure, every time window has zero gain, so `store-unknown-rate` stays silent. A monitor that holds the writer's
 /// report one sequence below with no entry of the tenure counts that first reading from zero, and no case here
 /// judges it.
+/// The reference evaluator checks `store-refused-rate` and `store-unavailable-rate` with successive entries one
+/// fixture step apart.
 fn firing(entries: &[VolumeEntry]) -> Vec<(&'static str, usize)> {
     let (counted, timed) = &*ROWS;
     let timed: Vec<(&str, &str)> = (timed.iter())
         .map(|(id, signal)| (id.as_str(), signal.as_str()))
         .collect();
-    assert_eq!(timed, [("store-unknown-rate", "entries.store.unknown")]);
+    assert_eq!(
+        timed,
+        [
+            ("store-unknown-rate", "entries.store.unknown"),
+            ("store-refused-rate", "entries.store.refused"),
+            ("store-unavailable-rate", "entries.store.unavailable"),
+        ]
+    );
     let unknown = entries[0].store.unknown;
     let gained = entries.iter().any(|entry| entry.store.unknown != unknown);
+    let evaluated = (timed[1..].iter()).map(|(id, _)| (*id, timed_fired_on_entries(id, entries)));
     (counted.iter())
         .map(|id| (id.as_str(), fired_on_entries(id, entries)))
         .chain([(timed[0].0, usize::from(gained))])
+        .chain(evaluated)
         .filter(|(_, count)| *count != 0)
         .collect()
 }
@@ -133,7 +146,7 @@ fn duties_over<'w>(
     let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
     let bounds = SuffixBounds {
         limits: SuffixLimits {
-            flush_ns: tenure.flush_ns,
+            flush_ns: u32::try_from(tenure.flush_ns).expect("the interval fits 32 bits"),
             ..wide().limits
         },
         ..wide()
@@ -262,6 +275,7 @@ fn serve<'w>(
     (tenure, label): (Tenure, &str),
     tap: &Rc<RefCell<Tap>>,
 ) -> Served {
+    stage.patience = 1_000 * crate::host::serve::loop_tests::ROUND_US;
     let mut duties = duties_over(&stage, tenure, identity, link);
     let storage = stage.storage;
     let (store, media) = (stage.store.clone(), stage.media.clone());
@@ -863,6 +877,8 @@ fn a_payload_unit_that_fails_every_write_is_handed_out_again_and_fails_each_fill
             reads: false,
             writes: true,
             times: u64::MAX,
+            bad: Bad::Failed,
+            least: 1,
         }));
         let mut told = Told::default();
         for seed in SEEDS {
@@ -873,10 +889,14 @@ fn a_payload_unit_that_fails_every_write_is_handed_out_again_and_fails_each_fill
             told.fills_most = told.fills_most.max(stats.fills_most);
             told.writes += stats.writes;
             told.members += stats.members;
-            let fired: Vec<&&str> = (stats.rows.keys())
-                .filter(|row| **row != "handoff-due")
+            let fired: Vec<&str> = (stats.rows.keys().copied())
+                .filter(|row| *row != "handoff-due")
                 .collect();
-            assert!(fired.is_empty(), "seed {seed}: {fired:?}");
+            let failed: &[&str] = match stats.defect_writes {
+                0 => &[],
+                _ => &["write-failed"],
+            };
+            assert_eq!(fired, failed, "seed {seed}");
         }
         told
     };

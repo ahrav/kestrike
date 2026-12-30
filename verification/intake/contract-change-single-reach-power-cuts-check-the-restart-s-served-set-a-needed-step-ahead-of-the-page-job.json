@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-single-reach-power-cuts-check-the-restart-s-served-set-a-needed-step-ahead-of-the-page-job",
+  "kind": "contract-change",
+  "changed": "The invariant of single-reach-power-cuts-check-the-restart-s-served-set states two counts of its seed 1 lines anew: on Instance reach 73 cuts behind an acknowledged cover where it stated 70, and on Attached reach 47 where it stated 46. Duties::turn now submits a suffix step that the appender needs ahead of the turn's page job (Duties::step_first), where it submitted that step behind the page job, so the swept tenure's coverage page writes and shard-record steps reach the store in another order and more of the sweep's cuts fall behind an acknowledged cover. Each line still reads that every restart served a durable prefix, and the other counts the invariant states stand: 32 and 33, 52, 74 and 59 on Instance reach, 16 and 27, 13, 47 and 40 on Attached reach, and a chain of 8 cuts with 4 over a ledger on both. The identity of each line folds every cut, so the two cases of host::duties::step_tests::power_cut_tests pin new identities with the new counts. No property of the record changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-power-cuts-check-the-restart-s-served-set"
+  }
+}

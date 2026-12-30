@@ -278,6 +278,12 @@ fn a_successor_takes_the_carried_store_s_volume_warm_and_serves_what_the_former_
     assert_eq!(result["reason_code"], OPENED_WARM, "{result}");
 
     warm(&took.setup, 1).unwrap();
+    let start = record(&took.setup, "cell-gated.1");
+    assert_eq!(
+        start.get("recovery"),
+        Some(&serde_json::Value::Null),
+        "{start}"
+    );
     let open = record(&took.setup, "cell-open.1");
     assert_eq!(
         (&open["open"], &open["authority"], &open["coverage"]),
@@ -808,6 +814,92 @@ fn the_record_s_reader_refuses_a_missing_act_another_tenure_and_a_member_out_of_
     assert!(Record::parse(text.trim_end()).is_err(), "no line feed");
 }
 
+#[test]
+fn a_takeover_s_record_whose_two_reports_show_one_holder_is_refused() {
+    let (_former, _doubled, took, _) = taken_over();
+    let dir = &took.setup.state;
+    let text = super::super::cell::state::read(dir, "cell-successor.1")
+        .unwrap()
+        .unwrap();
+    let open = opening(dir, 1);
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let rows = |report: usize| value["reports"][report]["rows"].as_array().unwrap().len();
+    assert_eq!(
+        (rows(0), rows(1)),
+        (1, 1),
+        "premise: each Report holds one registrant, so either stands in the other's place"
+    );
+    assert_ne!(value["former"]["pair"], value["successor"]["pair"]);
+    let refused =
+        [(0, "former", "successor"), (1, "successor", "former")].map(|(kept, named, renamed)| {
+            let mut one = value.clone();
+            for member in ["bytes", "rows"] {
+                one["reports"][1 - kept][member] = value["reports"][kept][member].clone();
+            }
+            one[renamed]["pair"] = value[named]["pair"].clone();
+            Record::parse(&format!("{one}\n")).unwrap().held_to(&open)
+        });
+    let one_pair = "the record names one pair as the former owner's and the successor's";
+    assert_eq!(
+        refused,
+        [Err(one_pair.to_owned()), Err(one_pair.to_owned())],
+        "both Reports show the former's pair holding, then both the successor's"
+    );
+}
+
+#[test]
+fn a_report_of_reservation_type_zero_in_an_accepted_record_shows_nobody_holding() {
+    let untyped = |value: &serde_json::Value, report: usize| {
+        let mut zero = value.clone();
+        let bytes = value["reports"][report]["bytes"].as_str().unwrap();
+        assert_eq!(
+            &bytes[8..10],
+            "02",
+            "premise: Report {report} states Exclusive Access in byte 4"
+        );
+        zero["reports"][report]["bytes"] = format!("{}00{}", &bytes[..8], &bytes[10..]).into();
+        format!("{zero}\n")
+    };
+    let (former, mut doubled, took, record) = taken_over();
+    let dir = &took.setup.state;
+    let (value, _) = successor_record(&took.setup, 1);
+    let open = opening(dir, 1);
+    assert_eq!(
+        successor::recorded(dir, true, 0),
+        0,
+        "premise: the start's read passes the record as the owner wrote it"
+    );
+    let holder =
+        "the Reports show another holder than the former owner first and the successor alone last";
+    for report in [0, 1] {
+        let line = untyped(&value, report);
+        assert_eq!(
+            Record::parse(&line).unwrap().held_to(&open),
+            Err(holder.to_owned()),
+            "type zero in Report {report} alone"
+        );
+        std::fs::write(dir.join("cell-successor.1"), line).unwrap();
+        assert_eq!(successor::recorded(dir, true, 0), 1, "Report {report}");
+    }
+    std::fs::write(dir.join("cell-successor.1"), format!("{value}\n")).unwrap();
+
+    let again = restarted((&former, &mut doubled, took, &record));
+    let dir = &again.setup.state;
+    let (value, _) = successor_record(&again.setup, 2);
+    assert_eq!(
+        successor::recorded(dir, false, 1),
+        0,
+        "premise: the start's read passes the restart's record as the owner wrote it"
+    );
+    let line = untyped(&value, 0);
+    assert_eq!(
+        Record::parse(&line).unwrap().held_to(&opening(dir, 2)),
+        Err("the restart's first Report shows the successor's pair holding nothing".to_owned())
+    );
+    std::fs::write(dir.join("cell-successor.2"), line).unwrap();
+    assert_eq!(successor::recorded(dir, false, 1), 1, "the restart");
+}
+
 fn restarted(taken: (&Former, &mut Doubled, Succeeded, &LocalRecord)) -> Succeeded {
     restarted_at(taken, 2)
 }
@@ -947,6 +1039,50 @@ fn a_restart_whose_first_report_names_nobody_is_refused_and_its_record_shows_the
 }
 
 #[test]
+fn a_restart_whose_first_report_names_a_second_holder_is_refused() {
+    let (former, mut doubled, took, record) = taken_over();
+    let again = restarted((&former, &mut doubled, took, &record));
+    let open = opening(&again.setup.state, 2);
+    let (value, parsed) = successor_record(&again.setup, 2);
+    parsed.held_to(&open).unwrap();
+    let bytes = value["reports"][0]["bytes"].as_str().unwrap();
+    assert_eq!(&bytes[8..14], "020100", "one registrant under type 2");
+    let row = &bytes[128..256];
+    let beside = |host: &str, key: u64| {
+        let mut two = value.clone();
+        let raw: String = (key.to_le_bytes().iter())
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let second = format!("{}{raw}{host}{}", &row[..16], &row[64..]);
+        let (head, tail) = (&bytes[14..256], &bytes[256..]);
+        two["reports"][0]["bytes"] = format!("{}020200{head}{second}{tail}", &bytes[..8]).into();
+        let mut rows = value["reports"][0]["rows"].clone();
+        let mut other = rows[0].clone();
+        other["host_id"] = host.into();
+        other["key"] = key.into();
+        rows.as_array_mut().unwrap().push(other);
+        two["reports"][0]["rows"] = rows;
+        Record::parse(&format!("{two}\n")).unwrap().held_to(&open)
+    };
+    let own = &value["reports"][0]["rows"][0];
+    let (host, key) = (
+        own["host_id"].as_str().unwrap(),
+        own["key"].as_u64().unwrap(),
+    );
+    assert_eq!(
+        beside(host, key),
+        Ok(()),
+        "one pair through two controllers"
+    );
+    let two = "the restart's first Report shows another pair holding beside the successor's";
+    let other = former_pair();
+    assert_eq!(
+        beside(&hex(other.exhid.bytes()), other.key.encode()),
+        Err(two.to_owned())
+    );
+}
+
+#[test]
 fn a_restart_in_the_state_directory_of_a_host_that_never_took_over_is_refused_ahead_of_the_device()
 {
     for carries in [true, false] {
@@ -997,7 +1133,11 @@ fn a_restart_in_the_state_directory_of_a_host_that_never_took_over_is_refused_ah
 fn a_restart_behind_a_takeover_that_fell_back_is_refused_and_a_cold_open_fails_the_ask_for_warm() {
     let mut doubled = Doubled::new();
     let mut former = former(&mut doubled, false);
-    assert!(shard_record(&former.setup).checkpoint.is_some());
+    let named = shard_record(&former.setup).checkpoint.unwrap();
+    assert!(
+        named.units > 1,
+        "the premise: the former's checkpoint holds an entry: {named:?}"
+    );
     former.media = crate::storage::device::sim::media(shape().bytes + 4096);
     let arena = shape().arena(TestPlatform::heap(4096));
     let taking = taking(Some(words(former.session)));
@@ -1081,7 +1221,7 @@ fn worded(words: &[(&str, &str)]) -> Result<Words, String> {
     Words::read(&var)
 }
 
-const STATED: [(&str, &str); 5] = [
+pub(super) const STATED: [(&str, &str); 5] = [
     ("FORMER_INSTANCE", "i-0123456789abcdef0"),
     ("FORMER_SESSION", "4294967298"),
     ("DETACHED_US", "1700000000000000"),
@@ -1119,44 +1259,57 @@ fn the_takeover_s_words_read_as_stated_and_a_word_out_of_its_rule_is_refused_by_
     let stated = STATED.map(|(short, value)| (format!("KESTRIKE_CELL_{short}"), value.to_owned()));
     assert_eq!(passed, stated);
     assert_eq!(Words::names(), stated.map(|(name, _)| name));
+    let number = Some("a whole number of digits alone, at most 18446744073709551615");
     let rows = [
-        ("FORMER_INSTANCE", "vol-0123456789abcdef0"),
-        ("FORMER_SESSION", "4294967297"),
-        ("FORMER_SESSION", "2"),
-        ("FORMER_SESSION", "+4294967298"),
-        ("DETACHED_US", "1.7e15"),
-        ("LISTING_FIRST", "1700000300000000"),
+        ("FORMER_INSTANCE", "vol-0123456789abcdef0", None),
+        ("FORMER_SESSION", "4294967297", None),
+        ("FORMER_SESSION", "2", None),
+        ("FORMER_SESSION", "+4294967298", number),
+        ("DETACHED_US", "1.7e15", number),
+        ("LISTING_FIRST", "1700000300000000", None),
         (
             "LISTING_FIRST",
             ":vol-0123456789abcdef0:i-0bbbbbbbbbbbbbbb0",
+            None,
         ),
-        ("LISTING_FIRST", "1700000300000000:i-0bbbbbbbbbbbbbbb0"),
+        (
+            "LISTING_FIRST",
+            "1700000300000000:i-0bbbbbbbbbbbbbbb0",
+            None,
+        ),
         (
             "LISTING_FIRST",
             "1700000300000000:volume:i-0bbbbbbbbbbbbbbb0",
+            None,
         ),
         (
             "LISTING_SECOND",
             "1700000600000000:vol-0123456789abcdef0:i-0bbbbbbbbbbbbbbb0,",
+            None,
         ),
         (
             "LISTING_SECOND",
             "1700000600000000:vol-0123456789abcdef0:i-0bbb bbbb",
+            None,
         ),
-        ("LISTING_SECOND", "-1:vol-0123456789abcdef0:"),
+        ("LISTING_SECOND", "-1:vol-0123456789abcdef0:", None),
     ];
-    for (short, value) in rows {
+    for (short, value, rule) in rows {
         let mut words = STATED;
         let at = words.iter().position(|(word, _)| *word == short).unwrap();
         words[at].1 = value;
         let name = format!("KESTRIKE_CELL_{short}");
-        assert_eq!(worded(&words), Err(name), "{short}={value}");
+        let refused = match rule {
+            Some(rule) => format!("{name}: {value}: {rule}"),
+            None => name,
+        };
+        assert_eq!(worded(&words), Err(refused), "{short}={value}");
     }
     for (at, (short, _)) in STATED.iter().enumerate() {
         let mut words = STATED.to_vec();
         words.remove(at);
-        let name = format!("KESTRIKE_CELL_{short}");
-        assert_eq!(worded(&words), Err(name), "{short} unset");
+        let unset = format!("KESTRIKE_CELL_{short} is not set");
+        assert_eq!(worded(&words), Err(unset), "{short} unset");
     }
 }
 
@@ -1877,4 +2030,134 @@ fn a_restart_admits_the_start_records_a_refused_bind_left_and_no_start_that_ente
         assert_eq!(doubled.registry().borrow().log.len(), before, "{what}");
         assert_eq!(again.drivers, 0, "{what}");
     }
+}
+
+/// `restart_behind` is the restart at start 3 of a successor whose accepted takeover is start 1, behind what
+/// `lay` leaves in its state directory for start 2. It returns the restart with the count of device commands
+/// that it issued.
+fn restart_behind(lay: impl FnOnce(&Setup)) -> (Succeeded, usize) {
+    restart_at(3, lay)
+}
+
+/// `restart_at` is the restart at start `ordinal` of a successor whose accepted takeover is start 1, behind
+/// what `lay` leaves in its state directory for the starts between the two. It returns the restart with the
+/// count of device commands that it issued.
+fn restart_at(ordinal: u64, lay: impl FnOnce(&Setup)) -> (Succeeded, usize) {
+    let (former, mut doubled, took, record) = taken_over();
+    lay(&took.setup);
+    let before = doubled.registry().borrow().log.len();
+    let again = restarted_at((&former, &mut doubled, took, &record), ordinal);
+    let issued = doubled.registry().borrow().log.len() - before;
+    (again, issued)
+}
+
+/// `refused_behind` holds a restart at start 3 to the refusal of one that follows no accepted takeover, as
+/// [`refused_at`] states it.
+fn refused_behind(restart: &(Succeeded, usize), why: &str, what: &str) {
+    refused_at(restart, 3, why, what);
+}
+
+/// `refused_at` holds a restart at start `ordinal` to the refusal of one that follows no accepted takeover,
+/// for the reason `why`: a refused open under the code `carried`, no device command and no driver, and a
+/// record that names no takeover and counts no try.
+fn refused_at((again, issued): &(Succeeded, usize), ordinal: u64, why: &str, what: &str) {
+    let tenured = &again.tenured;
+    let reason = format!("a restart follows an accepted takeover: {why}");
+    assert_eq!(
+        (
+            tenured.open,
+            tenured.code.as_str(),
+            tenured.reason.as_deref()
+        ),
+        (Opened::Refused, "carried", Some(reason.as_str())),
+        "{what}: {tenured:?}"
+    );
+    assert_eq!((*issued, again.drivers), (0, 0), "{what}");
+    let (value, parsed) = successor_record(&again.setup, ordinal);
+    assert_eq!(
+        (&value["tries"], &parsed.behind),
+        (&serde_json::Value::Null, &None),
+        "{what}: {value}"
+    );
+}
+
+/// Takeover 1 is accepted. Start 2 then opened and served an operation with its endings record armed, and
+/// the directory lost that start's tenure record and open record: its start record and `cell-endings.2`
+/// stand. The entry proves, by its name, an owner that entered start 2, so start 2 is no try that a refused
+/// bind left. The restart at start 3 is refused by the entry's name ahead of its count of tries, whatever
+/// the entry holds: a whole line, nothing, a cut line or a directory.
+#[test]
+fn a_restart_is_refused_where_a_start_between_it_and_its_takeover_left_an_endings_entry() {
+    let unentered = "cell-endings.2 stands with no tenure record of its start";
+    let whole = &b"{\"form\":1,\"run\":\"made-run-1\",\"cycle\":4,\"start\":2,\"seq\":0}\n"[..];
+    for (what, held) in [("whole", whole), ("empty", &b""[..]), ("cut", &whole[..17])] {
+        let restart = restart_behind(|setup| {
+            started(setup, 2, SECOND_BOOT);
+            std::fs::write(setup.state.join("cell-endings.2"), held).unwrap();
+        });
+        refused_behind(&restart, unentered, what);
+    }
+    let restart = restart_behind(|setup| {
+        started(setup, 2, SECOND_BOOT);
+        std::fs::create_dir(setup.state.join("cell-endings.2")).unwrap();
+    });
+    refused_behind(&restart, unentered, "a directory");
+}
+
+/// The same history with another record of start 2's owner as the one that survives, alone and empty: the
+/// ready record behind its accepted open, the took record of an owner that held the device when it was cut,
+/// or the end record of one that ended. Each proves an entered owner of start 2 by its name and refuses the
+/// restart by that name.
+#[test]
+fn a_restart_is_refused_by_each_record_that_the_owner_of_a_start_between_left() {
+    for kind in ["ready", "took", "end"] {
+        let name = format!("cell-{kind}.2");
+        let restart = restart_behind(|setup| {
+            started(setup, 2, SECOND_BOOT);
+            std::fs::write(setup.state.join(&name), b"").unwrap();
+        });
+        let unentered = format!("{name} stands with no tenure record of its start");
+        refused_behind(&restart, &unentered, kind);
+    }
+}
+
+/// Takeover 1 is accepted. Start 2 left its start record and a ready entry, alone and empty, and start 3 its
+/// start record alone, a try that a refused bind left. The restart at start 4 passes start 3 and is refused
+/// for start 2 by the ready entry's name: the search holds each start between the restart and its takeover
+/// to the names, and not the start right ahead of the restart alone.
+#[test]
+fn a_restart_is_refused_by_a_ready_entry_of_a_start_behind_a_try_that_it_passes() {
+    let restart = restart_at(4, |setup| {
+        started(setup, 2, SECOND_BOOT);
+        std::fs::write(setup.state.join("cell-ready.2"), b"").unwrap();
+        started(setup, 3, SECOND_BOOT);
+    });
+    let unentered = "cell-ready.2 stands with no tenure record of its start";
+    refused_at(&restart, 4, unentered, "a ready entry behind a try");
+}
+
+/// Controls on directories that lost no record. Start 2 with its tenure record and its open record beside
+/// its ready and endings records is a tenure that left no takeover's record, and the restart is refused as
+/// before. Start 2 with its start record alone is a try that a refused bind left: the restart is admitted
+/// and counts it.
+#[test]
+fn a_restart_answers_as_before_where_the_start_between_lost_no_record() {
+    let whole = restart_behind(|setup| {
+        started(setup, 2, SECOND_BOOT);
+        entered(setup, 2);
+        let open = std::fs::read(setup.state.join("cell-open.1")).unwrap();
+        std::fs::write(setup.state.join("cell-open.2"), open).unwrap();
+        for kind in ["ready", "endings"] {
+            std::fs::write(setup.state.join(format!("cell-{kind}.2")), b"{}\n").unwrap();
+        }
+    });
+    refused_behind(&whole, "cell-successor.2 is absent", "an entered tenure");
+    let (tried, _) = restart_behind(|setup| started(setup, 2, SECOND_BOOT));
+    assert_eq!(tried.tenured.open, Opened::Warm, "{:?}", tried.tenured);
+    let (value, _) = successor_record(&tried.setup, 3);
+    assert_eq!(
+        (&value["behind"]["ordinal"], &value["tries"]),
+        (&1.into(), &1.into()),
+        "one try stands between the takeover and the restart: {value}"
+    );
 }

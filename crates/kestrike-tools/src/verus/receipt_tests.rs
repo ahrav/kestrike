@@ -16,6 +16,17 @@ use crate::verus::command::command;
 use crate::verus::command::tests::{at, items, members, utf8};
 use crate::verus::judgment::tests::{Placed, head, name_of, rows};
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_copy_below_another_repository_has_no_revision() {
+    let repository = crate::paths::tests::Scratch::new("verus-copy");
+    let copy = crate::kani::top::tests::copy_below_a_repository(&repository);
+    let environ = crate::measurement_frame::tracked_tree::environ();
+    let revision = |top: &Path| super::revision_of(top, &environ).expect("git runs");
+    assert_eq!(revision(&copy), Value::Null);
+    assert_ne!(revision(&repository.0), Value::Null);
+}
+
 fn placed(row: &Object) -> Placed {
     let placed = crate::verus::judgment::tests::placed(row);
     let record = row.get("record").unwrap_or_else(|| at(head(), "record"));

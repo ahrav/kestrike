@@ -52,7 +52,9 @@ fn a_held_directory_is_locked_as_its_path_is() {
         .map(drop)
         .map_err(|e| e.kind());
     drop(lock);
-    let freed = OwnerLock::acquire(&state).map(drop).map_err(|e| e.kind());
+    let freed = super::fixture::acquired_once_free(&state)
+        .map(drop)
+        .map_err(|e| e.kind());
     fs::remove_dir_all(&dir).unwrap();
     assert!(holds, "the lock's directory is the held one");
     assert_eq!(names, (state.clone(), state));
@@ -76,7 +78,9 @@ fn a_state_path_that_names_another_directory_refuses_the_held_lock() {
         aside.join(LOCK_NAME).exists(),
         state.join(LOCK_NAME).exists(),
     );
-    let freed = OwnerLock::acquire(&aside).map(drop).map_err(|e| e.kind());
+    let freed = super::fixture::acquired_once_free(&aside)
+        .map(drop)
+        .map_err(|e| e.kind());
 
     let (link, other) = (dir.join("link"), dir.join("other"));
     fs::create_dir(&other).unwrap();
@@ -84,7 +88,11 @@ fn a_state_path_that_names_another_directory_refuses_the_held_lock() {
     let through = HeldDirectory::open(&link).unwrap();
     fs::remove_file(&link).unwrap();
     symlink(&other, &link).unwrap();
-    let relinked = refusal(OwnerLock::acquire_held(&through, &link));
+    let asked = || OwnerLock::acquire_held(&through, &link);
+    let relinked = refusal(super::fixture::once_free(
+        asked,
+        super::fixture::would_block,
+    ));
     let target = (place(&aside), place(&other));
     let unmade = other.join(LOCK_NAME).exists();
     fs::remove_dir_all(&dir).unwrap();

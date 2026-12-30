@@ -260,7 +260,7 @@ impl Derived {
                 0 < self.min_free_slots && self.min_free_slots < self.slots,
             ),
             (
-                "shard visible limits sum within the slots",
+                "the shard's visible limit is within the slots",
                 self.visible <= self.slots,
             ),
             (
@@ -620,6 +620,10 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
             read_ahead: derived.read_ahead as u8,
             metadata_commands: METADATA_COMMANDS as u32,
             write_join: 0,
+            pages_out: 0,
+            payload_parts: 1,
+            best_fit: false,
+            hold_full: false,
             metadata_retries: 2,
             clock: crate::storage::TEST_CLOCK,
             feed: crate::storage::TEST_FEED,
@@ -628,6 +632,9 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
             },
             nodes: NodeMask::from_nodes(&[0]).expect("node 0"),
             block_roots: 0,
+            kept_tails: 0,
+            kept_bytes: crate::storage::KeptBytes::NONE,
+            shared_tails: false,
             reserve_units: derived.reserve,
             maintenance: Some(VolumeWatermarks {
                 low_units: derived.low_units,
@@ -648,7 +655,10 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
 pub(super) fn owner_config(derived: &Derived, maintain_minimum: usize) -> OwnerConfig {
     let slots = derived.request_slots as u32;
     OwnerConfig {
-        caps: Caps { slots, window: 4 },
+        caps: Caps {
+            slots: derived.peer_requests as u32,
+            window: 4,
+        },
         serve: ServeConfig {
             slots,
             ..OWNER.serve
@@ -662,7 +672,10 @@ pub(super) fn owner_config(derived: &Derived, maintain_minimum: usize) -> OwnerC
         put: PutConfig {
             puts: derived.puts as u32,
             peer_puts: derived.peer_puts as u32,
+            small_puts: 0,
+            peer_small_puts: 0,
             run_waiters: derived.puts as u32,
+            run_wait_us: 30_000_000,
             get_backlog: u32::MAX,
             commands: 8,
             command_bytes: derived.put_command_bytes as usize,
@@ -670,6 +683,8 @@ pub(super) fn owner_config(derived: &Derived, maintain_minimum: usize) -> OwnerC
             copy_bytes: 1 << 16,
             publish_tries: 4,
             publish_work: 1 << 12,
+            ahead: 0,
+            ahead_large: 0,
         },
         ..OWNER
     }
@@ -724,7 +739,7 @@ fn start(derived: &Derived) -> Result<Served, String> {
     let (volume, control) =
         attach_shaped(&storage, &arena, table_depth(derived), derived.span as u32)
             .map_err(|error| format!("attach: {error:?}"))?;
-    // Headroom counts free runs in whole charges of the largest object's
+    // The empty volume's placeable units count whole charges of the largest object's
     // first extent, which is `record_units` since every row's largest object
     // spans one extent. The object leaves the target rounded up to whole
     // charges free in one run, so maintenance keeps it resident through the
@@ -761,9 +776,9 @@ fn start(derived: &Derived) -> Result<Served, String> {
         put: &PRINCIPALS[peers - 1..peers],
     };
     let (faults, corrupt) = profile_faults(derived.profile);
-    let (client_end, first_end, net) = network(64, 8384, 1, [faults; 2]);
+    let (client_end, first_end, net) = network(64, 8400, 1, [faults; 2]);
     let mut ends = vec![first_end];
-    ends.extend((1..peers).map(|peer| network(4, 8384, peer as u64 + 1, [Faults::default(); 2]).1));
+    ends.extend((1..peers).map(|peer| network(4, 8400, peer as u64 + 1, [Faults::default(); 2]).1));
     let receive = pool();
     let config = owner_config(derived, storage.maintain_minimum());
     let bundle = Bundle {
@@ -951,7 +966,7 @@ fn every_constraint_refuses_a_derivation_that_breaks_it() {
         ),
         (
             |d| d.visible = d.slots + 1,
-            "shard visible limits sum within the slots",
+            "the shard's visible limit is within the slots",
         ),
         (|d| d.span = 4096, "span at least a fragment and a chunk"),
         (|d| d.header_max = d.span + 1, "header windows fit the span"),

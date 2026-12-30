@@ -10,8 +10,33 @@
 //! reads from another build: a record in the store, a structure on a cache volume or on the host, or a message
 //! between two builds. The reconciler seals one status record per pass for operators and an external alarm
 //! evaluator. The status record is operator telemetry (`report::status`).
+//!
+//! LOOP-RULES: a [`Family`] numbers a stored form or a rule between two processes. [`Family::TakeoverFence`] and
+//! [`Family::WaveGrade`] number rules between the zone's loop and a host. A build writes the version its loop
+//! keeps and reads that version and each later one. [`compatible`] compares two host builds and skips both
+//! families. The deploy gate requires the target to read the takeover fence version its own build writes. At a
+//! `Start`, the same requirement applies to the wave grade. The fence version rises
+//! when a takeover requires an additional mark on the volume record. The grade version rises when a healthy grade
+//! requires the report entry to satisfy a stricter condition or a halt reads an additional field.
+//!
+//! HOST-RULES: [`Family::GenerationWait`] numbers a rule between two hosts. A displaced single-reach owner serves
+//! for at most the window ceiling of its build, and its successor on another host waits the generation wait of its
+//! own build before it serves (`failover::single_reach`). A version names a ceiling that stays as declared. A build
+//! writes the version whose declared ceiling bounds its own window ceiling, and
+//! reads each version whose ceiling its wait outlasts. Both sides of this rule are hosts, so [`compatible`]
+//! compares the family between two host builds in both directions. One side of each rule of LOOP-RULES is the
+//! zone's loop, so the deploy gate compares those families with its own build. A window ceiling above the version's
+//! declared ceiling takes a new version, and a lower window ceiling keeps its version. A generation wait that no
+//! longer outlasts a version's ceiling leaves that version out of the reads, and for the build's own version that
+//! takes a new version at a lower ceiling.
+//!
+//! [`Family::SuffixBound`] identifies the build-specific limit on the suffix a tenure records above a settled cut.
 
-use crate::failover::{assignment, detect, loss, planned, record, records, report, standbys};
+use crate::failover::rollout::grade;
+use crate::failover::{
+    assignment, detect, loss, planned, record, records, report, single_reach, standbys, takeover,
+};
+use crate::storage::AttachShape;
 
 /// One persisted or exchanged format that a build of the fleet reads from another build (FLEET-READ).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -59,11 +84,22 @@ pub enum Family {
     /// The binary era of the attachment events a volume record holds. A build writes its own era and reads every era
     /// from its floor up, so a later era is compatible and a raised floor is a format change.
     AttachmentEra,
+    /// The marks a takeover requires on the volume record; the zone loop's fence steps write them (LOOP-RULES).
+    TakeoverFence,
+    /// The demands of the deploy gate's grade on a restarted host's report entry (LOOP-RULES).
+    WaveGrade,
+    /// The window ceiling of a single-reach owner and the generation wait of its successor (HOST-RULES).
+    GenerationWait,
+    /// The run form of a suffix log, which bounds the blocks one write command of the log carries.
+    SuffixRun,
+    /// The limit on the suffix a tenure records above a settled cut. A warm start charges replay of that suffix
+    /// (HOST-RULES).
+    SuffixBound,
 }
 
 const CHECKPOINT_READS: (u32, u32) = (
     crate::storage::CHECKPOINT_LEAST_READ_FORM,
-    crate::storage::CHECKPOINT_KEYED_VERSION,
+    crate::storage::CHECKPOINT_MARKED_VERSION,
 );
 const CHECKPOINT_WRITES: u32 = crate::storage::CHECKPOINT_WRITTEN_VERSION;
 const CHECKPOINT_KEPT: u32 = {
@@ -74,13 +110,43 @@ const CHECKPOINT_KEPT: u32 = {
         CHECKPOINT_WRITES
     }
 };
+const SHARED_PAGE_HEADER: u32 = 4;
+const SHARED_PAGE_UNIT: u32 = 4;
+const SHARED_PAGE_RECORD: u32 = 5;
+const SHARED_PAGE_READ: bool = true;
+const SHARED_PAGE_WRITTEN: bool = false;
+
+const MOVED_PAGE_RECORD: u32 = 6;
+const MOVED_PAGE_READ: bool = true;
+const MOVED_PAGE_WRITTEN: bool = false;
+
+const _: () = assert!(
+    SHARED_PAGE_READ || !SHARED_PAGE_WRITTEN,
+    "a build that writes the forms of a shared page declares that it starts over a volume that holds them"
+);
+const _: () = assert!(
+    SHARED_PAGE_HEADER == crate::storage::RECORD_HEADER_VERSION + 1
+        && SHARED_PAGE_UNIT == crate::storage::CHECKPOINT_MARKED_VERSION + 1
+        && SHARED_PAGE_RECORD == AttachShape::RUN_FORMS_READ.1 + 1,
+    "each version of a shared page is the next one of its family, so a read range that reaches it has no gap"
+);
+const _: () = assert!(
+    MOVED_PAGE_READ || !MOVED_PAGE_WRITTEN,
+    "a build that writes a MOVE declares that it starts over a volume that holds one"
+);
+const _: () = assert!(
+    MOVED_PAGE_RECORD == SHARED_PAGE_RECORD + 1
+        && (SHARED_PAGE_READ || !MOVED_PAGE_READ)
+        && (SHARED_PAGE_WRITTEN || !MOVED_PAGE_WRITTEN),
+    "a MOVE's version follows that of the records with a place, so a range that reaches it holds theirs"
+);
 const _: () = assert!(
     crate::storage::CHECKPOINT_WRITTEN_FORM != 1 || CHECKPOINT_WRITES.saturating_sub(1) != 0,
     "a build that writes checkpoint form 1 declares a family version above the reads of a build that loads it within the row charge"
 );
 
 impl Family {
-    pub const COUNT: usize = 21;
+    pub const COUNT: usize = 26;
 
     /// Every family, in declaration order.
     pub const ALL: [Self; Self::COUNT] = [
@@ -105,7 +171,17 @@ impl Family {
         Self::Heartbeat,
         Self::Probe,
         Self::AttachmentEra,
+        Self::TakeoverFence,
+        Self::WaveGrade,
+        Self::GenerationWait,
+        Self::SuffixRun,
+        Self::SuffixBound,
     ];
+
+    /// Whether the family numbers a rule between the zone's loop and a host (LOOP-RULES).
+    pub const fn loop_rule(self) -> bool {
+        matches!(self, Self::TakeoverFence | Self::WaveGrade)
+    }
 }
 
 impl Family {
@@ -134,6 +210,11 @@ impl Family {
             heartbeat,
             probe,
             attachment_era,
+            takeover_fence,
+            wave_grade,
+            generation_wait,
+            suffix_run,
+            suffix_bound,
         ] = report::status::positions::<{ Self::COUNT }>();
         match self {
             Self::ShardRecord => shard_record,
@@ -157,6 +238,11 @@ impl Family {
             Self::Heartbeat => heartbeat,
             Self::Probe => probe,
             Self::AttachmentEra => attachment_era,
+            Self::TakeoverFence => takeover_fence,
+            Self::WaveGrade => wave_grade,
+            Self::GenerationWait => generation_wait,
+            Self::SuffixRun => suffix_run,
+            Self::SuffixBound => suffix_bound,
         }
     }
 }
@@ -185,6 +271,14 @@ impl Versions {
         Self {
             reads: (low, high),
             writes: (low, high),
+        }
+    }
+
+    fn ranged((low, high): (u16, u16), written: u16) -> Self {
+        let written = u32::from(written);
+        Self {
+            reads: (u32::from(low), u32::from(high)),
+            writes: (written, written),
         }
     }
 
@@ -229,16 +323,16 @@ impl FormatSet {
     }
 
     /// This build's set, read from its codecs' version constants and, for the attachment era, from the era this build
-    /// writes and the floor its decoder accepts. The volume record's write range holds every version this build's
-    /// writers give a record: it runs to format 4, which a writer gives every record that names a shard.
+    /// writes and the floor its decoder accepts. `FormatSet::current()` advertises `VolumeRecord` read formats 2
+    /// through 5 and write formats 2 through `records::LIMITS_VERSION`.
     /// [`compatible`] reads these ranges and no stored record, so it refuses a build that reads volume formats 2 and
     /// 3 only while the other build of the comparison declares writes of format 4. A stored volume record keeps the
     /// shard it names under every later build, and a build that reads formats 2 and 3 refuses that record at its
     /// length check, whichever builds a later comparison holds. Every row passes the rule of [`FormatSet::new`]:
-    /// Each family reads every version it writes. The recovery block also reads a version above its write range,
-    /// and so does the watermark log: this build writes format 2 and reads formats 2 to 3, so
-    /// [`compatible`] admits it beside a build that reads and writes format 2 alone and beside one that reads both and
-    /// writes format 3.
+    /// Each family reads every version it writes. The recovery block's reads and writes are one range. The watermark
+    /// log reads a version below its write range: this build writes format 3 and reads formats 2 to 3, so
+    /// [`compatible`] admits it beside a build that reads both and writes format 2, and refuses it, in both
+    /// directions, beside a build that reads and writes format 2 alone.
     ///
     /// The receipt's write range names the formats this build may introduce.
     pub fn current() -> Self {
@@ -254,20 +348,30 @@ impl FormatSet {
                     version(records::SHARD_CREATE_MAX.max(records::SHARD_SUCCESSOR_MAX)),
                 ),
             },
-            Family::VolumeRecord => Versions::both(
-                version(records::VOLUME_VERSION),
-                version(records::STAMP_VERSION),
-            ),
+            Family::VolumeRecord => Versions {
+                reads: (
+                    version(records::VOLUME_VERSION),
+                    version(records::LIMITS_VERSION),
+                ),
+                writes: (
+                    version(records::VOLUME_VERSION),
+                    version(records::LIMITS_VERSION),
+                ),
+            },
             Family::CoveragePage => Versions::one(version(records::PAGE_VERSION)),
             Family::Census => Versions::one(version(standbys::CENSUS_VERSION)),
             Family::Receipt => Versions {
                 reads: (
                     version(loss::RECEIPT_VERSION),
-                    version(loss::RECEIPT_JUDGED_VERSION),
+                    version(loss::RECEIPT_CAUSE_VERSION),
                 ),
                 writes: (
                     version(loss::RECEIPT_VERSION),
-                    version(loss::RECEIPT_WRITE_MAX.max(loss::RECEIPT_JUDGED_WRITE_MAX)),
+                    version(loss::write_max([
+                        loss::RECEIPT_WRITE_MAX,
+                        loss::RECEIPT_JUDGED_WRITE_MAX,
+                        loss::RECEIPT_CAUSE_WRITE_MAX,
+                    ])),
                 ),
             },
             Family::HostRecord => Versions::one(record::VERSION),
@@ -282,22 +386,21 @@ impl FormatSet {
                 reads: CHECKPOINT_READS,
                 writes: (CHECKPOINT_WRITES, CHECKPOINT_KEPT),
             },
-            Family::Watermark => {
-                let (low, high) = crate::storage::store::WATERMARK_READS;
-                let written = version(crate::storage::store::WATERMARK_FORMAT);
-                Versions {
-                    reads: (version(low), version(high)),
-                    writes: (written, written),
-                }
-            }
+            Family::Watermark => Versions::ranged(
+                crate::storage::store::WATERMARK_READS,
+                crate::storage::store::WATERMARK_FORMAT,
+            ),
             Family::Assignment => Versions::one(assignment::VERSION),
             Family::Frame => Versions::one(version(crate::net::VERSION)),
             Family::ClockContract => {
                 Versions::one(u32::from(crate::storage::portable::CONTRACT_VERSION))
             }
-            Family::Mappings => Versions::one(crate::bind::MAPPINGS_VERSION),
-            Family::Link => Versions::one(version(crate::host::link::VERSION)),
-            Family::Report => Versions::one(version(report::SCHEMA)),
+            Family::Mappings => Versions {
+                reads: crate::bind::MAPPINGS_READS,
+                writes: (crate::bind::MAPPINGS_VERSION, crate::bind::MAPPINGS_VERSION),
+            },
+            Family::Link => Versions::ranged(crate::host::link::READS, crate::host::link::VERSION),
+            Family::Report => Versions::ranged(report::READS, report::SCHEMA),
             Family::Request => Versions::one(version(planned::SCHEMA)),
             Family::Heartbeat => Versions::one(version(detect::beat::VERSION)),
             Family::Probe => Versions::one(version(detect::probe::VERSION)),
@@ -305,27 +408,96 @@ impl FormatSet {
                 reads: (records::MIN_ERA, u32::MAX),
                 writes: (records::ERA, records::ERA),
             },
+            Family::TakeoverFence => Versions {
+                reads: (takeover::FENCE, u32::MAX),
+                writes: (takeover::FENCE, takeover::FENCE),
+            },
+            Family::WaveGrade => Versions {
+                reads: (grade::VERSION, u32::MAX),
+                writes: (grade::VERSION, grade::VERSION),
+            },
+            Family::GenerationWait => Versions {
+                reads: single_reach::WAIT_COVERS,
+                writes: (single_reach::WAIT_VERSION, single_reach::WAIT_VERSION),
+            },
+            Family::SuffixRun => Versions {
+                reads: AttachShape::RUN_FORMS_READ,
+                writes: (AttachShape::RUN_FORM_WRITTEN, AttachShape::RUN_FORM_LONG),
+            },
+            Family::SuffixBound => Versions {
+                reads: crate::storage::SUFFIX_BOUNDS_CHARGED,
+                writes: (
+                    crate::storage::SUFFIX_BOUND_VERSION,
+                    crate::storage::SUFFIX_BOUND_VERSION,
+                ),
+            },
         }))
+        .sharing(SHARED_PAGE_READ, SHARED_PAGE_WRITTEN)
+        .moving(MOVED_PAGE_READ, MOVED_PAGE_WRITTEN)
+    }
+
+    pub(super) fn sharing(mut self, read: bool, written: bool) -> Self {
+        for (family, version) in [
+            (Family::RecordHeader, SHARED_PAGE_HEADER),
+            (Family::CheckpointUnit, SHARED_PAGE_UNIT),
+            (Family::SuffixRun, SHARED_PAGE_RECORD),
+        ] {
+            let row = &mut self.0[family.position()];
+            if read {
+                row.reads.1 = version;
+            }
+            if written {
+                row.writes.1 = version;
+            }
+        }
+        self
+    }
+
+    pub(super) fn moving(mut self, read: bool, written: bool) -> Self {
+        let run = &mut self.0[Family::SuffixRun.position()];
+        if read {
+            run.reads.1 = MOVED_PAGE_RECORD;
+        }
+        if written {
+            run.writes.1 = MOVED_PAGE_RECORD;
+        }
+        self
     }
 
     pub fn versions(&self, family: Family) -> Versions {
         self.0[family.position()]
     }
+
+    pub fn reads(&self, writer: &Self, family: Family) -> bool {
+        self.versions(family).reads_all(&writer.versions(family))
+    }
 }
 
-/// Whether the builds of `present` and `target` each read every version in the other's declared write range.
+/// For [`Family::Link`], `target` must read every version `present` writes when `rollback` is false; `present`
+/// must read every version `target` writes when `rollback` is true. [`compatible`] skips the families of
+/// LOOP-RULES. For every other family, each build must read every version the other writes.
 ///
 /// # Errors
 ///
 /// [`compatible`] reports the first incompatible family in [`Family::ALL`] order. The refusal identifies which
 /// build cannot read a version the other writes.
-pub fn compatible(present: &FormatSet, target: &FormatSet) -> Result<(), FormatRefusal> {
-    for family in Family::ALL {
+pub fn compatible(
+    present: &FormatSet,
+    target: &FormatSet,
+    rollback: bool,
+) -> Result<(), FormatRefusal> {
+    for family in Family::ALL.into_iter().filter(|family| !family.loop_rule()) {
+        #[cfg(test)]
+        if super::tests::planted(super::tests::Plant::HostRowOut(family)) {
+            continue;
+        }
         let (old, new) = (present.versions(family), target.versions(family));
-        if !old.reads_all(&new) {
+        let (reads, read) = (old.reads_all(&new), new.reads_all(&old));
+        let ordered = family == Family::Link && if rollback { reads } else { read };
+        if !reads && !ordered {
             return Err(FormatRefusal::PresentReads(family));
         }
-        if !new.reads_all(&old) {
+        if !read && !ordered {
             return Err(FormatRefusal::TargetReads(family));
         }
     }

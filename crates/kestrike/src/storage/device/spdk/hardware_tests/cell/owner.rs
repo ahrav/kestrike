@@ -7,8 +7,10 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use super::binding::{DeviceDir, Journal};
+use super::journal::Stored;
 use super::ops::{Class, SHARDS};
 use super::shape::{Dry, Planner, Record, Values, planned};
 use super::state;
@@ -18,7 +20,9 @@ use crate::failover::records::{
 };
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
 use crate::storage::block_order::{ROOT_BYTES, block_bytes, block_order};
-use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
+use crate::storage::checkpoint::{
+    Cut as CutCopy, PossiblyNamed, StageRefusal, StagedCheckpoint, Units,
+};
 use crate::storage::recovery::Session;
 use crate::storage::recovery::checkpoint::Checkpoint;
 use crate::storage::test_platform::TestPlatform;
@@ -34,9 +38,15 @@ pub(crate) const FORM: u64 = 1;
 pub(crate) const SCOPE_FORM: u64 = 1;
 pub(crate) const AUTHORIZATION_FORM: u64 = 1;
 const DELTA_UNITS: u64 = 32;
+/// A cold open reads the delta region twice, one command at a time, ahead of its RESET. An `st1` volume answers those reads at 21 MB/s, so 65,539 blocks take 26 s.
+const SURVEY_WAIT: Duration = Duration::from_secs(60);
 pub(crate) const EVENTS: usize = 16;
 const GUARD_LIMIT: usize = 1 << 26;
 pub(crate) const ENGINE_BUDGET: usize = 1 << 28;
+
+pub(crate) fn lease_limit(held: usize) -> usize {
+    2 * held + 16
+}
 pub(crate) const BUFFER_BYTES: u32 = 16_384;
 /// The record chunk length of the rig's volume. The attach admits a shape whose buffer length is a multiple of it.
 pub(crate) const CHUNK_LEN: u32 = 8192;
@@ -148,6 +158,8 @@ pub(crate) struct Shape {
 pub(crate) struct Cpus {
     owner: u32,
     recovery: CpuSet,
+    /// The memory node the host states for `owner`; `None` where it states none.
+    node: Option<u32>,
 }
 
 impl Cpus {
@@ -158,15 +170,34 @@ impl Cpus {
     pub(crate) fn recovery(&self) -> CpuSet {
         self.recovery
     }
+
+    pub(crate) fn node(&self) -> Option<u32> {
+        self.node
+    }
+
+    /// The node of the arena and of the storage: `owner`'s, and 0 where the host states none.
+    pub(crate) fn memory_node(&self) -> u32 {
+        self.node.unwrap_or(0)
+    }
+
+    pub(crate) fn on(self, node: Option<u32>) -> Self {
+        Self { node, ..self }
+    }
 }
 
 /// The thread that runs the owner's loop calls `cpus` before the environment's start pins it to `owner`. `cpus` samples the thread's permitted set and then its current CPU, once each. An affinity change between the two samples can place the CPU outside the set.
 pub(crate) fn cpus() -> Result<Cpus, String> {
     let set = CpuSet::current();
+    let policy = set.as_ref().map(CpuSet::seat_current);
+    if let Ok(Err(error)) = policy {
+        let kind = error.kind();
+        return Err(format!("recovery-cpus: the thread's seat: {kind:?}"));
+    }
     // SAFETY: Any thread may call `sched_getcpu` to query its current CPU.
     let cpu = unsafe { libc::sched_getcpu() };
     let cpu = u32::try_from(cpu).map_err(|_| std::io::Error::last_os_error());
-    cpus_of(set, cpu)
+    let pair = cpus_of(set, cpu)?;
+    Ok(pair.on(super::binding::node_of(pair.owner)))
 }
 
 /// When `cpu` falls outside a nonempty `set`, the recovery uses the entire set. Errors start with `recovery-cpus:` and identify the failed read or, when the recovery set is empty, the owner's CPU.
@@ -188,7 +219,12 @@ pub(crate) fn cpus_of(
             "recovery-cpus: the thread may use the owner's CPU {owner} alone"
         ));
     }
-    Ok(Cpus { owner, recovery })
+    let node = None;
+    Ok(Cpus {
+        owner,
+        recovery,
+        node,
+    })
 }
 
 /// Driver environment startup requires `cpus.owner` to be below `spdk_sys::RTE_MAX_LCORE`.
@@ -207,26 +243,55 @@ impl Shape {
         (self.record.as_ref()).map_or_else(|| Values::absent(self.concurrency), Record::values)
     }
 
+    pub(crate) fn node(&self) -> u32 {
+        self.cpus.map_or(0, |cpus| cpus.memory_node())
+    }
+
+    pub(crate) fn placement(&self) -> PlacementConfig {
+        let control_home = self.node() as usize;
+        PlacementConfig { control_home }
+    }
+
+    /// The platform of the storage: where the host states the node of the owner's processor, the storage lies on it.
+    pub(crate) fn platform(&self) -> TestPlatform {
+        super::binding::platform_on(self.cpus.and_then(|cpus| cpus.node()))
+    }
+
     pub(crate) fn largest(&self) -> Result<usize, String> {
         let sizes = (self.classes.iter()).map(|class| class.metadata.checked_add(class.body));
         let largest = sizes.collect::<Option<Vec<_>>>().ok_or("classes: a size")?;
         Ok(largest.into_iter().max().ok_or("classes: none")?)
     }
 
+    fn paced(&self) -> Option<u64> {
+        self.record.as_ref().and_then(Record::journal)
+    }
+
+    pub(crate) fn journaled(&self) -> bool {
+        self.paced().is_some()
+    }
+
     pub(crate) fn layout(&self) -> Result<Layout, String> {
         let extents = (self.largest()? as u64).div_ceil(EXTENT_PAYLOAD) + 1;
         let cap = (self.keys.checked_mul(extents)).ok_or("keys: the entry cap")?;
         let entries = u32::try_from(cap).map_err(|_| "keys: the entry cap")?;
-        let floor = prefix_floor(MIN_SLOTS, cap).ok_or("keys: the prefix floor")?;
+        let most = self.record.as_ref().and_then(Record::region);
+        let planned = most.and_then(|most| Journal::laid(self.keys, most));
+        let (slots, delta) = planned.unwrap_or((MIN_SLOTS, DELTA_UNITS));
+        let floor = prefix_floor(slots, cap).ok_or("keys: the prefix floor")?;
         let slot = u32::try_from(slot_units(cap)).map_err(|_| "keys: slot units")?;
-        let units = (floor.checked_add(DELTA_UNITS))
+        let units = (floor.checked_add(delta))
             .and_then(|units| units.checked_next_multiple_of(MAX_ROOT_UNIT / IO_UNIT as u64));
         Ok(Layout {
             units: units.ok_or("keys: the prefix")?,
-            slots: MIN_SLOTS as u32,
+            slots: slots as u32,
             slot_units: slot,
             entries,
         })
+    }
+
+    pub(crate) fn filling(&self) -> u32 {
+        self.values().fills.unwrap_or(self.concurrency)
     }
 
     /// `admitted` returns the cold plan's layout. A shape with a warm guard must also pass the warm plan's checks.
@@ -281,11 +346,11 @@ impl Shape {
 
     #[cfg(test)]
     pub(crate) fn pools(&self) -> Result<ValidatedBufferConfig, String> {
-        self.pooled(self.values().pools())
+        self.pooled(self.values().pools(self.node()))
     }
 
     pub(crate) fn cell_pools(&self) -> Result<ValidatedBufferConfig, String> {
-        self.pooled(self.values().cell_pools())
+        self.pooled(self.values().cell_pools(self.node()))
     }
 
     fn pooled(
@@ -343,11 +408,21 @@ impl Shape {
         payload: usize,
         units: u64,
         slots: usize,
-    ) -> crate::storage::VolumeConfig {
-        match self.cpus {
+    ) -> Result<crate::storage::VolumeConfig, String> {
+        let mut volume = match self.cpus {
             Some(cpus) => super::binding::volume_on(cpus.recovery(), payload, units, slots),
             None => crate::storage::test_volume_with(payload, units, slots),
+        };
+        volume.nodes = super::shape::mask_of(self.node())?;
+        if let Some(share) = self.record.as_ref().and_then(Record::share) {
+            volume.recovery.io = share;
         }
+        Ok(volume)
+    }
+
+    pub(crate) fn recovery_share(&self) -> Result<crate::storage::HostShare, String> {
+        let (_, config, _) = self.plan(false)?;
+        Ok(config.volume().recovery.io)
     }
 
     pub(super) fn plan(
@@ -358,7 +433,7 @@ impl Shape {
         let payload = self.payload(&layout)?;
         let largest = self.largest()?;
         let slots = usize::try_from(self.keys).map_err(|_| "keys: past usize")? + 1;
-        let mut volume = self.fixture(payload, layout.units, slots);
+        let mut volume = self.fixture(payload, layout.units, slots)?;
         volume.record.chunk_len = CHUNK_LEN;
         let record_units = (largest / IO_UNIT) as u64 + 2;
         volume.alloc_search_words =
@@ -369,6 +444,13 @@ impl Shape {
         volume.read_ahead = values.read_ahead;
         volume.metadata_commands = values.metadata_commands;
         super::binding::joined(&mut volume, values.write_join)?;
+        if let Some(parts) = self.record.as_ref().and_then(Record::parts) {
+            super::binding::parted(&mut volume, parts);
+        }
+        super::binding::fitted(&mut volume, values.best_fit, values.hold_full);
+        if values.kept_tails {
+            volume.kept_bytes = values.kept_bytes;
+        }
         volume.block_roots = self.roots()?;
         const GUARDED: usize = 2;
         let jobs = (crate::storage::checkpoint::WINDOWS + GUARDED) as u32;
@@ -381,6 +463,18 @@ impl Shape {
         let output = window.saturating_mul(recovery.output_bytes / recovery.input_bytes);
         recovery.input_bytes = recovery.input_bytes.max(window);
         recovery.output_bytes = recovery.output_bytes.max(output);
+        if let Some(paced) = self.paced() {
+            if largest as u64 > EXTENT_PAYLOAD {
+                return Err(format!(
+                    "classes: a record of {largest} bytes: under an open journal a record holds at most {EXTENT_PAYLOAD} bytes, one extent, since a warm load installs no object of more"
+                ));
+            }
+            let sized = (slots, payload / IO_UNIT);
+            let paced = (values.buffer_bytes, paced);
+            if let Some(io) = Journal::share(recovery, sized, paced)? {
+                recovery.io = io;
+            }
+        }
         if warm {
             // The plan budgets for `warm_reads` concurrent checkpoint windows and one guard per job above `WINDOWS`.
             let guard = self.guard()?.ok_or("bytes: the warm load's guard")?;
@@ -390,9 +484,13 @@ impl Shape {
             recovery.input_bytes = recovery.input_bytes.max(input);
             recovery.output_bytes = recovery.output_bytes.max(output.saturating_mul(reads));
         }
+        let filling = self.filling();
+        let held = values.gets.unwrap_or(self.concurrency).max(filling) as usize;
         let config = StorageConfig {
             page_size: 4096,
-            engine_budget: ENGINE_BUDGET,
+            engine_budget: (self.record.as_ref())
+                .and_then(Record::budget)
+                .unwrap_or(ENGINE_BUDGET),
             body_cap: (self.classes.iter())
                 .map(|class| class.body)
                 .max()
@@ -403,8 +501,8 @@ impl Shape {
                     .max()
                     .unwrap_or(0),
             ),
-            lease_limit: 2 * self.concurrency as usize + 16,
-            object_rights: (self.concurrency as usize + 1).max(8),
+            lease_limit: lease_limit(held),
+            object_rights: (held + 1).max(8),
             reader_limit: 2,
             volume,
         };
@@ -412,7 +510,7 @@ impl Shape {
             .validate()
             .map_err(|error| format!("storage config: {error:?}"))?;
         let limits = [slots; SHARDS];
-        let fills = [self.concurrency.max(1) as usize; SHARDS];
+        let fills = [filling.max(1) as usize; SHARDS];
         let index = IndexConfig {
             shards: ShardLimits::Explicit(&limits),
             load: Ratio {
@@ -435,15 +533,18 @@ impl Shape {
         (validated.engine_budget().charge(total)).map_err(|error| {
             format!("storage: {:?}", crate::storage::InitError::Envelope(error))
         })?;
+        let validated = match values.kept_tails {
+            true => super::binding::kept(config, validated, &index, total),
+            false => validated,
+        };
         Ok((layout, validated, index))
     }
 
     pub(crate) fn storage(&self, warm: bool) -> Result<Storage<TestPlatform>, String> {
         let (_, validated, index) = self.plan(warm)?;
-        let placement = PlacementConfig { control_home: 0 };
-        let storage =
-            Storage::initialize_indexed(&validated, index, &placement, TestPlatform::heap(4096))
-                .map_err(|failure| format!("storage: {:?}", failure.error))?;
+        let placement = self.placement();
+        let storage = Storage::initialize_indexed(&validated, index, &placement, self.platform())
+            .map_err(|failure| format!("storage: {:?}", failure.error))?;
         storage.platform.ticks(&[Some(1)]);
         Ok(storage)
     }
@@ -470,6 +571,17 @@ pub(crate) enum Turn {
     Taken,
     Over,
     Cut(Cut),
+}
+
+impl Turn {
+    /// The wait polls only when the caller's clock reading at the start of the turn precedes the exclusive `until_us` deadline.
+    pub(crate) fn within(reading: Option<u64>, until_us: u64) -> Self {
+        match reading {
+            None => Self::Cut(Cut::new("clock")),
+            Some(at) if at < until_us => Self::Taken,
+            Some(_) => Self::Over,
+        }
+    }
 }
 
 impl<F: FnMut() -> Result<(), Cut>> Attach for F {
@@ -524,8 +636,8 @@ pub(crate) trait CellRig<'a>: Rig<'a> {
     /// A fresh driver whose reported capacity is the byte count the owner may write.
     fn driver(&mut self) -> Result<Self::Disk, Refused>;
 
-    /// `device_dir` returns the device's private cell directory, outside every state directory. The directory holds the warm open's authorization at `entry(serial)`. Precondition: during each tenure and between successive tenures of the device, across reboots, the directory and its parent stay in place and visible, and both paths keep resolving to the same directories, with no host mount over either. The cell does not detect a breach of this precondition.
-    fn device_dir(&self) -> Result<&Path, Refused>;
+    /// `device_dir` returns the path of the device's private cell directory and a handle when the directory exists. The handle keeps access to the warm open's authorization at `entry(serial)` bound to the admitted directory even if the path later resolves elsewhere.
+    fn device_dir(&self) -> Result<AdmittedDevice<'_>, Refused>;
 
     /// Advances the device of a driver that a command table holds.
     fn service(&mut self);
@@ -537,7 +649,38 @@ pub(crate) trait CellRig<'a>: Rig<'a> {
     fn contain<T>(&mut self, held: T) {
         std::mem::forget(held);
     }
+
+    fn contracted(&self, storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
+        storage
+    }
+
+    /// The default returns `Refused` with code `clock-provider` and reason [`NO_PROVIDER`].
+    fn try_attach_under<'s>(
+        &mut self,
+        _storage: &'s Storage<TestPlatform>,
+        _authority: ServingAuthority,
+        _clock: Box<dyn crate::storage::PhysicalClock>,
+    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+        Err(Refused {
+            reason: Some(NO_PROVIDER.to_owned()),
+            ..Refused::new("clock-provider")
+        })
+    }
+
+    fn refusing(&mut self, _volume: &RigVolume<'_, 'a, Self::Disk>) {}
+
+    /// The default delegates to [`Rig::step`] for every `_now_us` value.
+    fn step_at(
+        &mut self,
+        volume: &mut RigVolume<'_, 'a, Self::Disk>,
+        out: &mut Vec<ReadEvent<'a>>,
+        _now_us: u64,
+    ) {
+        self.step(volume, out);
+    }
 }
+
+pub(crate) const NO_PROVIDER: &str = "this rig attaches its own clock and takes no provider";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Opened {
@@ -610,15 +753,24 @@ pub(crate) fn warm_reads_peak<D: crate::storage::Disk>(
 pub(crate) struct Storages {
     first: OnceCell<Storage<TestPlatform>>,
     fallback: OnceCell<Storage<TestPlatform>>,
+    pub(crate) journal: Option<Stored>,
 }
 
 impl Storages {
-    fn slot<'s>(
+    pub(crate) fn behind(stored: Option<Stored>) -> Self {
+        Self {
+            journal: stored,
+            ..Self::default()
+        }
+    }
+
+    fn slot<'s, 'a, R: CellRig<'a>>(
         &'s self,
         cell: &'s OnceCell<Storage<TestPlatform>>,
         (shape, warm): (&Shape, bool),
+        rig: &R,
     ) -> Result<&'s Storage<TestPlatform>, Refused> {
-        let storage = shape.storage(warm).map_err(Refused::shape)?;
+        let storage = rig.contracted(shape.storage(warm).map_err(Refused::shape)?);
         let taken = || Refused::shape("storages: the cell holds a storage");
         cell.set(storage).map_err(|_| taken())?;
         cell.get().ok_or_else(taken)
@@ -629,7 +781,8 @@ impl Storages {
 #[derive(Debug)]
 pub(crate) struct Marks {
     dir: PathBuf,
-    device: PathBuf,
+    /// The device directory the tenure's open held. The retirement acts through it.
+    device: Option<DeviceDir>,
     serial: String,
     retired: bool,
     foreign: bool,
@@ -637,10 +790,10 @@ pub(crate) struct Marks {
 }
 
 impl Marks {
-    pub(super) fn new(dir: &Path, (device, serial): (&Path, &str)) -> Self {
+    pub(super) fn new(dir: &Path, (device, serial): (Option<DeviceDir>, &str)) -> Self {
         Self {
             dir: dir.to_owned(),
-            device: device.to_owned(),
+            device,
             serial: serial.to_owned(),
             retired: false,
             foreign: false,
@@ -661,7 +814,7 @@ impl Marks {
             if self.foreign && state::staged(&self.dir, state::OWNER) {
                 return Err(std::io::ErrorKind::AlreadyExists);
             }
-            let retired = retire_owner((&self.device, &self.serial), &self.dir);
+            let retired = retire_owner((self.device.as_ref(), &self.serial), &self.dir);
             self.foreign = retired.as_ref().is_err_and(state::foreign_staging);
             retired.map_err(|error| error.kind())?;
             self.retired = true;
@@ -675,23 +828,81 @@ pub(crate) fn entry(serial: &str) -> String {
     sha256_of(serial.as_bytes())
 }
 
-/// `revoke` retires `serial`'s authorization at `device/entry(serial)` through [`state::retire`]. It treats `Ok(false)` from `state::held_private(device)` and `NotFound` from the entry's metadata lookup as successful revocation.
-pub(crate) fn revoke(device: &Path, serial: &str) -> std::io::Result<()> {
-    if !state::held_private(device)? {
-        return Ok(());
+/// The device directory's path beside the directory held at that path, `None` while the path is absent.
+pub(crate) type AdmittedDevice<'d> = (&'d Path, Option<DeviceDir>);
+
+/// `held_device` opens the device directory at `dir` once and reads the opened directory's owner and mode through that descriptor. It returns `None` while `dir` is absent. An open or metadata error refuses with `device-directory` and `view <kind>`. A directory that the process's user does not own, or whose mode differs from 0700, refuses with `device-directory` and `owner <uid> mode <mode>`.
+pub(crate) fn held_device(dir: &Path) -> Result<Option<DeviceDir>, Refused> {
+    use std::os::unix::fs::MetadataExt;
+    let refused = |reason: String| Refused {
+        reason: Some(reason),
+        ..Refused::new("device-directory")
+    };
+    let view = |error: std::io::Error| refused(format!("view {:?}", error.kind()));
+    let Some(held) = DeviceDir::open(dir).map_err(view)? else {
+        return Ok(None);
+    };
+    let meta = held.metadata().map_err(view)?;
+    let user = std::fs::metadata("/proc/self").map_err(view)?.uid();
+    if !state::private(&meta, user) {
+        let mode = meta.mode() & 0o7777;
+        return Err(refused(format!("owner {} mode {mode:o}", meta.uid())));
     }
+    Ok(Some(held))
+}
+
+fn private_hold(device: &DeviceDir) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let user = std::fs::metadata("/proc/self")?.uid();
+    match state::private(&device.metadata()?, user) {
+        true => Ok(()),
+        false => Err(std::io::ErrorKind::InvalidData.into()),
+    }
+}
+
+/// `revoke` retires `serial`'s authorization at `entry(serial)` of the held device directory through [`state::retire`]. It treats `None` for `device` and `NotFound` from the entry's metadata lookup as successful revocation.
+pub(crate) fn revoke(device: Option<&DeviceDir>, serial: &str) -> std::io::Result<()> {
+    let Some(device) = device else {
+        return Ok(());
+    };
+    private_hold(device)?;
+    let device = device.path();
     let entry = entry(serial);
     match std::fs::symlink_metadata(device.join(&entry)) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
-        Ok(_) => state::retire(device, &entry),
+        Ok(_) => state::retire(&device, &entry),
     }
 }
 
 /// `retire_owner` revokes `serial`'s authorization in `device`, then retires the owner file of `dir`. A failed revocation returns its error with the owner file as it stood.
-fn retire_owner((device, serial): (&Path, &str), dir: &Path) -> std::io::Result<()> {
+fn retire_owner((device, serial): (Option<&DeviceDir>, &str), dir: &Path) -> std::io::Result<()> {
     revoke(device, serial)?;
     state::retire(dir, state::OWNER)
+}
+
+/// A clean stop uses its own admitted directory. If the tenure's open held a directory, the stop requires a match by device and inode. A missing or different directory yields `device-directory moved`; an identity read error also cuts the stop.
+fn unmoved(
+    opened: Option<&DeviceDir>,
+    admitted: Option<DeviceDir>,
+) -> Result<Option<DeviceDir>, Cut> {
+    use std::os::unix::fs::MetadataExt;
+    let Some(opened) = opened else {
+        return Ok(admitted);
+    };
+    let identity = |held: &DeviceDir| held.metadata().map(|meta| (meta.dev(), meta.ino()));
+    let same = match &admitted {
+        Some(admitted) => identity(opened).and_then(|open| Ok(open == identity(admitted)?)),
+        None => Ok(false),
+    };
+    match same {
+        Ok(true) => Ok(admitted),
+        Ok(false) => Err(Cut::new("device-directory moved")),
+        Err(error) => Err(Cut::new(format!(
+            "device-directory view {:?}",
+            error.kind()
+        ))),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -868,6 +1079,8 @@ pub(crate) struct OwnerFile {
     pub(crate) captured: Captured,
     /// `checkpoint` draws a nonce for each clean stop. When serial, session and checkpoint counters match, distinct nonces bind each line's authorization to its stop's owner file.
     pub(crate) nonce: u128,
+    /// The owner-file line records the volume's format ID at the clean stop when `format_id` is present.
+    pub(crate) format: Option<u128>,
 }
 
 /// `OwnerScope::parse` accepts a scope line only when `OwnerScope::line` reproduces its bytes exactly, including the trailing newline.
@@ -938,13 +1151,16 @@ impl<'s, 'a, D: crate::storage::Disk> Tenure<'s, 'a, D> {
 
 impl OwnerFile {
     pub(crate) fn line(&self) -> String {
-        let value = serde_json::json!({
+        let mut value = serde_json::json!({
             "form": FORM,
             "serial": self.serial,
             "session": self.session,
             "checkpoint": self.captured.line(),
             "nonce": format!("{:032x}", self.nonce),
         });
+        if let Some(format) = self.format {
+            value["format_id"] = format!("{format:032x}").into();
+        }
         format!("{value}\n")
     }
 
@@ -956,19 +1172,39 @@ impl OwnerFile {
             session: object.get("session")?.as_u64()?,
             captured: Captured::parse(object.get("checkpoint")?.as_str()?)?,
             nonce: u128::from_str_radix(object.get("nonce")?.as_str()?, 16).ok()?,
+            format: match object.get("format_id") {
+                Some(format) => Some(u128::from_str_radix(format.as_str()?, 16).ok()?),
+                None => None,
+            },
         };
         let activated = crate::storage::recovery::Session::is_activated(file.session);
         let agreed = file.session == file.captured.named.session;
-        (activated && agreed && file.nonce != 0 && file.line() == text).then_some(file)
+        let drawn = file.nonce != 0 && file.format != Some(0);
+        (activated && agreed && drawn && file.line() == text).then_some(file)
     }
 }
 
 fn waited<'a, R: Rig<'a>, T>(attempt: impl FnMut() -> Option<T>) -> Option<T> {
-    turned::<R, T>(|| Turn::Patience, attempt).unwrap_or(None)
+    waited_behind::<R, T>(Duration::ZERO, attempt)
+}
+
+fn waited_behind<'a, R: Rig<'a>, T>(
+    wait: Duration,
+    attempt: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    turned_behind::<R, T>(wait, || Turn::Patience, attempt).unwrap_or(None)
 }
 
 /// `turned` calls `turn` before every attempt, including the first. `Turn::Patience` checks `R::PATIENCE` against elapsed time since entry and all prior attempts, including those authorized by `Turn::Taken`.
 fn turned<'a, R: Rig<'a>, T>(
+    turn: impl FnMut() -> Turn,
+    attempt: impl FnMut() -> Option<T>,
+) -> Result<Option<T>, Cut> {
+    turned_behind::<R, T>(Duration::ZERO, turn, attempt)
+}
+
+fn turned_behind<'a, R: Rig<'a>, T>(
+    wait: Duration,
     mut turn: impl FnMut() -> Turn,
     mut attempt: impl FnMut() -> Option<T>,
 ) -> Result<Option<T>, Cut> {
@@ -976,7 +1212,8 @@ fn turned<'a, R: Rig<'a>, T>(
     loop {
         match turn() {
             Turn::Taken => {}
-            Turn::Patience if R::PATIENCE.allows(polls, started.elapsed()) => {}
+            Turn::Patience if R::PATIENCE.allows(polls, started.elapsed().saturating_sub(wait)) => {
+            }
             Turn::Patience | Turn::Over => return Ok(None),
             Turn::Cut(cut) => return Err(cut),
         }
@@ -1092,9 +1329,10 @@ fn cold<'s, 'a, R: CellRig<'a>>(
     storage: &'s Storage<TestPlatform>,
     authority: ServingAuthority,
 ) -> Result<RigVolume<'s, 'a, R::Disk>, Refused> {
+    let wait = super::binding::generation_wait(&authority);
     let mut volume = rig.try_attach(storage, authority)?;
-    let mut out = Vec::with_capacity(EVENTS);
-    let opened = waited::<R, _>(|| {
+    let mut out = Vec::with_capacity(super::binding::events(&volume));
+    let opened = waited_behind::<R, _>(wait + SURVEY_WAIT, || {
         if let Some(failure) = rig.read_failure() {
             return Some(Err(failure));
         }
@@ -1140,23 +1378,28 @@ fn cold<'s, 'a, R: CellRig<'a>>(
 
 /// On a refused load, `warm` returns the load's label in the inner `Err` once `shut` succeeds; a failed `shut` is the outer `Refused`.
 /// The wait asks `hooks.attach.turn()` before each attempt. On `Turn::Cut`, `warm` records the cut in `hooks.cut`, calls `shut`, and returns the `warm-wait` refusal in the outer `Err`.
+/// `entries` is the owner file's count of members at the stop. The load leaves out the entries that the coverage pages exclude, at most `excluded`; a member filled behind its removal is counted and left out, and an entry removed since the last pass is left out alone.
 fn warm<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     storage: &'s Storage<TestPlatform>,
     authority: ServingAuthority,
-    entries: usize,
+    (file, excluded): (&OwnerFile, u64),
     hooks: &mut Hooks<'_>,
 ) -> Result<Result<RigVolume<'s, 'a, R::Disk>, String>, Refused> {
     let mut volume = rig.try_attach(storage, authority)?;
-    let mut out = Vec::with_capacity(EVENTS);
+    let mut out = Vec::with_capacity(super::binding::events(&volume));
     let refused = |volume: &RigVolume<'s, 'a, R::Disk>| {
         let outcome = volume.metadata_outcome();
         let warm = volume.recovery_report().warm;
         if outcome != MetadataOutcome::Open {
             Some(label(&outcome))
+        } else if super::binding::FORMAT_IDS && super::binding::format_id(volume) != file.format {
+            Some("OtherDevice".to_owned())
         } else if warm.first_damage.is_some() {
             Some("Damage".to_owned())
-        } else if warm.installed != entries as u64 {
+        } else if !(warm.installed..=warm.installed + warm.omitted.min(excluded))
+            .contains(&(file.captured.entries as u64))
+        {
             Some("Installed".to_owned())
         } else {
             None
@@ -1198,6 +1441,7 @@ fn warm<'s, 'a, R: CellRig<'a>>(
             None => return Err(Refused::new("Replay").behind(shut(rig, volume))),
         },
     };
+    rig.refusing(&volume);
     match shut(rig, volume) {
         Ok(()) => Ok(Err(refusal)),
         stop => Err(Refused::new(refusal).behind(stop)),
@@ -1215,7 +1459,7 @@ pub(super) fn placed(shape: &Shape, layout: Layout, file: &OwnerFile) -> Result<
     {
         return Err("OwnerFile");
     }
-    if u64::from(named.capture) != layout.units {
+    if !shape.journaled() && u64::from(named.capture) != layout.units {
         return Err("Layout");
     }
     Ok(())
@@ -1226,18 +1470,38 @@ pub(super) fn sourced(
     file: &OwnerFile,
     authority: &ServingAuthority,
 ) -> Result<WarmSource, &'static str> {
+    sourced_from(layout, file, authority, None)
+}
+
+fn sourced_from(
+    layout: Layout,
+    file: &OwnerFile,
+    authority: &ServingAuthority,
+    stored: Option<&Stored>,
+) -> Result<WarmSource, &'static str> {
     if file.session >= authority.session().get() {
         return Err("Session");
     }
+    let named = Some(file.captured.named);
+    let (cut, ancestry) = match stored.map(|stored| &stored.record) {
+        Some(stored) if stored.checkpoint == named => (stored.cut, stored.ancestry),
+        Some(_) => return Err("Journal"),
+        None => (0, Ancestry::default()),
+    };
     let record = ShardRecord {
         shard: authority.session().shard(),
         generation: authority.session().generation(),
-        checkpoint: Some(file.captured.named),
-        cut: 0,
-        ancestry: Ancestry::default(),
+        checkpoint: named,
+        cut,
+        ancestry,
         ..super::binding::planned_record()
     };
-    WarmSource::new(&record, layout, authority.session(), &fenced(&[])).ok_or("Unnamed")
+    let session = authority.session();
+    let source = match stored.map(Stored::coverage) {
+        Some(covered) => WarmSource::new(&record, layout, session, &covered.into()),
+        None => WarmSource::new(&record, layout, session, &fenced(&[])),
+    };
+    source.ok_or("Unnamed")
 }
 
 fn standing<'a, R: CellRig<'a>>(
@@ -1293,17 +1557,23 @@ fn scoped<'a, R: CellRig<'a>>(
     }
 }
 
-/// `authorized` returns `Ok(true)` when `state::held_private(device)` returns `Ok(true)` and the record at `entry(serial)`, read within `state::AUTHORIZATION_LIMIT` bytes, equals byte for byte the [`Authorization`] line of `serial` and the SHA-256 of `file.line()`. Directory-check and entry-read errors produce an `owner-file` refusal. All other outcomes yield `Ok(false)`.
-pub(super) fn authorized(device: &Path, serial: &str, file: &OwnerFile) -> Result<bool, Refused> {
+/// `authorized` returns `Ok(true)` when the record at `entry(serial)` of the held device directory, read within `state::AUTHORIZATION_LIMIT` bytes, equals byte for byte the [`Authorization`] line of `serial` and the SHA-256 of `file.line()`. An entry-read error produces an `owner-file` refusal. All other outcomes yield `Ok(false)`.
+pub(super) fn authorized(
+    device: Option<&DeviceDir>,
+    serial: &str,
+    file: &OwnerFile,
+) -> Result<bool, Refused> {
     let failed = |error: std::io::Error| Refused {
         reason: Some(format!("authorization {:?}", error.kind())),
         ..Refused::new("owner-file")
     };
-    if !state::held_private(device).map_err(failed)? {
+    let Some(device) = device else {
         return Ok(false);
-    }
+    };
+    private_hold(device).map_err(failed)?;
+    let device = device.path();
     let limit = state::AUTHORIZATION_LIMIT;
-    let bytes = state::read_bounded(device, &entry(serial), limit).map_err(failed)?;
+    let bytes = state::read_bounded(&device, &entry(serial), limit).map_err(failed)?;
     let expected = Authorization {
         serial: serial.to_owned(),
         owner_sha256: sha256_of(file.line().as_bytes()),
@@ -1311,8 +1581,13 @@ pub(super) fn authorized(device: &Path, serial: &str, file: &OwnerFile) -> Resul
     Ok(bytes.is_some_and(|bytes| bytes.len() <= limit && bytes == expected.line().as_bytes()))
 }
 
-/// `authorize` creates `device` if missing and publishes an [`Authorization`] at `entry(serial)` binding `serial` to the SHA-256 of `line`. If the serialized record exceeds `state::AUTHORIZATION_LIMIT` bytes, `authorize` returns a `Cut` before changing `device`.
-pub(super) fn authorize(device: &Path, serial: &str, line: &[u8]) -> Result<(), Cut> {
+/// `authorize` publishes an [`Authorization`] at `entry(serial)` of `device`, binding the rig's serial to the SHA-256 of `line`. Given `None`, it first creates the device directory at `path` with `state::made_private` and holds it through `rig.device_dir()`. If the serialized record exceeds `state::AUTHORIZATION_LIMIT` bytes, `authorize` returns a `Cut` before creating or changing the directory.
+pub(super) fn authorize<'a, R: CellRig<'a>>(
+    rig: &R,
+    (path, device): AdmittedDevice<'_>,
+    line: &[u8],
+) -> Result<(), Cut> {
+    let serial = rig.serial();
     let record = Authorization {
         serial: serial.to_owned(),
         owner_sha256: sha256_of(line),
@@ -1324,10 +1599,44 @@ pub(super) fn authorize(device: &Path, serial: &str, line: &[u8]) -> Result<(), 
             record.len()
         )));
     }
-    let failed =
-        |error: std::io::Error| Cut::new(format!("owner-authorization {:?}", error.kind()));
-    state::made_private(device).map_err(failed)?;
-    state::publish(device, &entry(serial), record.as_bytes()).map_err(failed)
+    let failed = |error: std::io::Error| custody_cut("owner-authorization", &error);
+    let device = match device {
+        Some(device) => {
+            state::sync_parent(path).map_err(failed)?;
+            device
+        }
+        None => {
+            state::made_private(path).map_err(failed)?;
+            let (_, made) = rig.device_dir().map_err(Cut::from)?;
+            made.ok_or_else(|| failed(std::io::ErrorKind::NotFound.into()))?
+        }
+    };
+    private_hold(&device).map_err(failed)?;
+    let published = state::publish(&device.path(), &entry(serial), record.as_bytes());
+    published.map_err(|error| spelled(failed(error), Some(&device), path))
+}
+
+/// `spelled` names the device directory by `path` wherever the cut's text names it by the held descriptor's path.
+fn spelled(cut: Cut, device: Option<&DeviceDir>, path: &Path) -> Cut {
+    let Some(held) = device.map(DeviceDir::path) else {
+        return cut;
+    };
+    let (held, path) = (
+        format!(" in {} ", held.display()),
+        format!(" in {} ", path.display()),
+    );
+    Cut {
+        what: cut.what.replace(&held, &path),
+        ..cut
+    }
+}
+
+fn custody_cut(code: &str, error: &std::io::Error) -> Cut {
+    let kind = error.kind();
+    match state::foreign_staging(error) {
+        true => Cut::new(format!("{code} {kind:?}: {error}")),
+        false => Cut::new(format!("{code} {kind:?}")),
+    }
 }
 
 /// `open` selects a cold open when the owner file is absent, empty, noncanonical, or names another serial. For a canonical file matching the device serial, a [`scoped`] refusal ends `open` before session selection and preserves the owner file and any scope line. A `placed` or `sourced` refusal selects a cold open. After a warm load yields a refusal code, `open` attempts a cold open under the next session if the warm volume shuts down. In the warm attempt, a refused attach, terminal replay, replay wait ending without a refusal code, or failed volume shutdown preserves the owner file and scope line. Before a cold attach, `open` removes the owner file if present and syncs the directory regardless of file presence.
@@ -1355,8 +1664,8 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         if !dir.is_absolute() {
             return Err(Refused::new("state-directory"));
         }
-        let device = rig.device_dir()?.to_owned();
-        if overlap(dir, &device) != Overlap::Apart {
+        let (device, held) = rig.device_dir()?;
+        if overlap(dir, device) != Overlap::Apart {
             return Err(Refused::new("state-directory"));
         }
         let standing = standing(rig, dir).inspect_err(|_| record.owner_file = true)?;
@@ -1386,8 +1695,9 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                 }
             }
         }
+        let stated = |file: &OwnerFile| file.format.is_some() || !super::binding::FORMAT_IDS;
         if let Some(file) = placing
-            && !authorized(&device, rig.serial(), file)?
+            && !(stated(file) && authorized(held.as_ref(), rig.serial(), file)?)
         {
             placing = None;
             record.fallback = true;
@@ -1395,19 +1705,20 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         }
         let mut drawn = None;
         if let Some(file) = placing {
-            let storage = storages.slot(&storages.first, (shape, true))?;
+            let storage = storages.slot(&storages.first, (shape, true), &*rig)?;
             hooks.admit()?;
             let authority = rig.authority()?;
             note(&mut record, &authority);
-            match sourced(layout, file, &authority) {
+            match sourced_from(layout, file, &authority, storages.journal.as_ref()) {
                 Ok(source) => {
                     let loading = warmed(authority, source);
                     hooks.attach.observe();
-                    match warm(rig, storage, loading, file.captured.entries, &mut hooks)? {
+                    let excluded = storages.journal.as_ref().map_or(0, Stored::excluded);
+                    match warm(rig, storage, loading, (file, excluded), &mut hooks)? {
                         Ok(volume) => {
                             record.open = Opened::Warm;
                             record.reason_code = label(&MetadataOutcome::Open);
-                            let marks = Marks::new(dir, (&device, rig.serial()));
+                            let marks = Marks::new(dir, (held, rig.serial()));
                             let shape = carried;
                             return Ok(Tenure {
                                 volume,
@@ -1431,7 +1742,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             Some(_) => &storages.fallback,
             None => &storages.first,
         };
-        let storage = storages.slot(cell, (shape, false))?;
+        let storage = storages.slot(cell, (shape, false), &*rig)?;
         let authority = match drawn {
             Some(authority) => authority,
             None => {
@@ -1441,18 +1752,20 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                 authority
             }
         };
-        let mut marks = Marks::new(dir, (&device, rig.serial()));
+        let mut marks = Marks::new(dir, (held, rig.serial()));
         marks.retire().map_err(|kind| Refused {
             reason: Some(format!("{kind:?}")),
             ..Refused::new("owner-file")
         })?;
         hooks.attach.observe();
         // The cold tenure writes its checkpoint under the shape's layout, which its attach binds.
-        let volume = cold(
+        let mut volume = cold(
             rig,
             storage,
             super::binding::cold_authority(authority, layout),
         )?;
+        volume.lend_ahead(true);
+        volume.certify_to(0);
         record.open = Opened::Cold;
         if !record.fallback {
             record.reason_code = label(&MetadataOutcome::Open);
@@ -1466,7 +1779,10 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         })
     })();
     match attempt {
-        Ok(tenure) => (record, Some(tenure)),
+        Ok(tenure) => {
+            super::binding::lock_program(rig.arena());
+            (record, Some(tenure))
+        }
         Err(refused) => {
             record.stop = refused.stop;
             record.fallback = false;
@@ -1494,14 +1810,39 @@ pub(super) fn clean_stop_by<'a, R: CellRig<'a>>(
     admit: &mut dyn FnMut() -> Result<(), Cut>,
     draw: impl FnOnce(&mut [u8; 16]) -> Result<(), crate::entropy::EntropyError>,
 ) -> Result<OwnerFile, Cut> {
+    stopped(rig, tenure, None, admit, draw)
+}
+
+pub(crate) fn clean_stop_journaled<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    tenure: Tenure<'_, 'a, R::Disk>,
+    journal: &mut Journal,
+    admit: &mut dyn FnMut() -> Result<(), Cut>,
+) -> Result<OwnerFile, Cut> {
+    stopped(
+        rig,
+        tenure,
+        Some(journal),
+        admit,
+        crate::entropy::os_entropy,
+    )
+}
+
+fn stopped<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    tenure: Tenure<'_, 'a, R::Disk>,
+    journal: Option<&mut Journal>,
+    admit: &mut dyn FnMut() -> Result<(), Cut>,
+    draw: impl FnOnce(&mut [u8; 16]) -> Result<(), crate::entropy::EntropyError>,
+) -> Result<OwnerFile, Cut> {
     let Tenure {
         mut volume,
         marks,
         layout,
         shape,
     } = tenure;
-    let dir = (marks.dir(), layout, &shape);
-    let written = checkpoint(rig, dir, &mut volume, admit, draw);
+    let placed = (&marks, layout, &shape);
+    let written = checkpoint(rig, placed, &mut volume, journal, admit, draw);
     let shut = shut(rig, volume);
     match written {
         Ok(file) => shut.map(|()| file),
@@ -1550,26 +1891,30 @@ fn bound<'a, R: CellRig<'a>>(rig: &R, (bytes, line): (u64, &str)) -> Result<Stri
     Ok(scope)
 }
 
-fn checkpoint<'a, R: CellRig<'a>>(
-    rig: &mut R,
-    (dir, layout, shape): (&Path, Layout, &Shape),
-    volume: &mut RigVolume<'_, 'a, R::Disk>,
-    admit: &mut dyn FnMut() -> Result<(), Cut>,
-    draw: impl FnOnce(&mut [u8; 16]) -> Result<(), crate::entropy::EntropyError>,
-) -> Result<OwnerFile, Cut> {
-    let failed = |error: std::io::Error| Cut::new(format!("owner-file {:?}", error.kind()));
-    // A refusal keeps the owner file.
-    admit()?;
+type Staged = (StagedCheckpoint, PossiblyNamed, u32);
+
+fn staged<D: crate::storage::Disk>(
+    volume: &RigVolume<'_, '_, D>,
+    layout: Layout,
+) -> Result<(Staged, usize), Cut> {
     let storage = volume.storage();
     let session = volume.session();
     let cap = layout.entries as usize;
     let capture = |error| Cut::new(format!("capture {error:?}"));
     let counter = storage.start_capture(cap, true, cap).map_err(capture)?;
-    let mut entries = Vec::new();
+    let budget = EngineBudget::new(usize::MAX);
+    let staging = |refusal: StageRefusal| Cut::new(format!("checkpoint {refusal:?}"));
+    let mut cut = CutCopy::new();
     for _ in 0..storage.pool().records().len() {
-        entries.extend(storage.capture_next(counter).map_err(capture)?);
+        if let Some(entry) = storage.capture_next(counter).map_err(capture)? {
+            let copied = cut.push(&entry, &budget);
+            copied.map_err(|refusal| staging(StageRefusal::Encode(refusal)))?;
+        }
     }
-    entries.extend(storage.capture_saved(counter).map_err(capture)?);
+    cut.save(storage.capture_saved(counter).map_err(capture)?);
+    if let Some(pair) = storage.capture_key_pair() {
+        cut.key(pair);
+    }
     let shard = volume.tenure().shard();
     let mut possible = PossiblyNamed::new((shard, session), layout, None);
     let checkpoint = Checkpoint {
@@ -1578,42 +1923,85 @@ fn checkpoint<'a, R: CellRig<'a>>(
         capture: u32::try_from(layout.units).map_err(|_| Cut::new("checkpoint capture"))?,
     };
     let seal = super::binding::seal(storage).ok_or_else(|| Cut::new("checkpoint block-write"))?;
-    let mut stage = StagedCheckpoint::new(
-        seal,
-        &mut possible,
-        (checkpoint, &entries),
-        &EngineBudget::new(usize::MAX),
-    )
-    .map_err(|error| Cut::new(format!("checkpoint {error:?}")))?;
+    let reservation = possible.reserve_stage(checkpoint, &cut);
+    let reservation = reservation.map_err(|refusal| staging(StageRefusal::Reserve(refusal)))?;
+    let stage = StagedCheckpoint::encode(seal, reservation, (&cut, &mut Units::default()), &budget)
+        .map_err(|(refusal, _)| staging(refusal))?;
+    Ok(((stage, possible, counter), cut.len()))
+}
+
+fn checkpoint<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    (marks, layout, shape): (&Marks, Layout, &Shape),
+    volume: &mut RigVolume<'_, 'a, R::Disk>,
+    journal: Option<&mut Journal>,
+    admit: &mut dyn FnMut() -> Result<(), Cut>,
+    draw: impl FnOnce(&mut [u8; 16]) -> Result<(), crate::entropy::EntropyError>,
+) -> Result<OwnerFile, Cut> {
+    let dir = marks.dir();
+    let failed = |error: std::io::Error| custody_cut("owner-file", &error);
+    // A refusal keeps the owner file.
+    admit()?;
+    let storage = volume.storage();
+    let session = volume.session();
+    let shard = volume.tenure().shard();
+    let (staged, captured) = match journal {
+        Some(journal) => (None, journal.last(rig, volume, admit)?),
+        None => {
+            let (staged, entries) = staged(volume, layout)?;
+            let named = staged.0.named();
+            (Some(staged), Captured { named, entries })
+        }
+    };
     let nonce = crate::entropy::nonce_from(draw)
         .map_err(|error| Cut::new(format!("owner-nonce {error:?}")))?;
     let file = OwnerFile {
         serial: rig.serial().to_owned(),
         session,
-        captured: Captured {
-            named: stage.named(),
-            entries: entries.len(),
-        },
+        captured,
         nonce: u128::from_be_bytes(nonce),
+        format: super::binding::format_id(volume),
     };
     // A charge refusal returns before owner-file retirement and checkpoint-unit writes.
     enveloped(rig, &Dry::attached(volume), (shape, layout), &file)?;
-    let device = rig.device_dir().map_err(Cut::from)?.to_owned();
+    let (path, device) = rig.device_dir().map_err(Cut::from)?;
+    let path = path.to_owned();
+    let device = unmoved(marks.device.as_ref(), device)?;
     // If the owner line exceeds `state::OWNER_LIMIT` or the scope line exceeds `state::SCOPE_LIMIT`, the function returns a `Cut` before retiring the owner file or writing checkpoint units.
     let line = file.line();
     if line.len() > state::OWNER_LIMIT {
         return Err(Cut::new(format!("owner-file {} bytes", line.len())));
     }
     let scope = bound(rig, (shape.bytes, &line))?;
-    retire_owner((&device, rig.serial()), dir).map_err(failed)?;
-    let mut out = Vec::with_capacity(EVENTS);
+    let revoked = revoke(device.as_ref(), rig.serial());
+    revoked.map_err(|error| spelled(failed(error), device.as_ref(), &path))?;
+    state::retire(dir, state::OWNER).map_err(failed)?;
+    if let Some((mut stage, possible, counter)) = staged {
+        units(rig, volume, (&possible, &mut stage), admit)?;
+        (storage.cut_intact((shard, session), counter))
+            .map_err(|error| Cut::new(format!("capture {error:?}")))?;
+    }
+    authorize(&*rig, (&path, device), line.as_bytes())?;
+    state::publish(dir, state::SCOPE, scope.as_bytes())
+        .map_err(|error| custody_cut("owner-scope", &error))?;
+    state::publish(dir, state::OWNER, line.as_bytes()).map_err(failed)?;
+    Ok(file)
+}
+
+fn units<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    volume: &mut RigVolume<'_, 'a, R::Disk>,
+    (possible, stage): (&PossiblyNamed, &mut StagedCheckpoint),
+    admit: &mut dyn FnMut() -> Result<(), Cut>,
+) -> Result<(), Cut> {
+    let mut out = Vec::with_capacity(super::binding::events(volume));
     let units = stage.units().len() as u32;
     let mut unit = 0;
     while unit < units {
         // A refusal ends the unit writes.
         admit()?;
         let count = super::binding::checkpoint_run(volume).min(units - unit);
-        super::binding::stage_run(volume, &possible, &mut stage, (unit, count))
+        super::binding::stage_run(volume, possible, stage, (unit, count))
             .map_err(|error| Cut::new(format!("checkpoint-unit {error:?}")))?;
         let done = waited::<R, _>(|| {
             if rig.read_failure().is_some() {
@@ -1641,13 +2029,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
         }
         unit += count;
     }
-    (storage.cut_intact((shard, session), counter))
-        .map_err(|error| Cut::new(format!("capture {error:?}")))?;
-    authorize(&device, rig.serial(), line.as_bytes())?;
-    state::publish(dir, state::SCOPE, scope.as_bytes())
-        .map_err(|error| Cut::new(format!("owner-scope {:?}", error.kind())))?;
-    state::publish(dir, state::OWNER, line.as_bytes()).map_err(failed)?;
-    Ok(file)
+    Ok(())
 }
 
 /// `stop` ends the tenure by closing the volume and stopping the driver. It preserves the owner file.
@@ -1690,8 +2072,8 @@ fn zero_by<'a, R: CellRig<'a>>(
     if !dir.is_absolute() {
         return Err(Cut::new("state-directory"));
     }
-    let device = rig.device_dir().map_err(Cut::from)?.to_owned();
-    if overlap(dir, &device) != Overlap::Apart {
+    let (device, held) = rig.device_dir().map_err(Cut::from)?;
+    if overlap(dir, device) != Overlap::Apart {
         return Err(Cut::new("state-directory"));
     }
     let end = shape.prefix().map_err(Cut::new)?;
@@ -1702,7 +2084,7 @@ fn zero_by<'a, R: CellRig<'a>>(
     removal_admitted(dir, &mount_root, owner(dir)?)?;
     // A refusal returns with the owner file, the soak store and the medium unchanged.
     admit()?;
-    retire_owner((&device, rig.serial()), dir)
+    retire_owner((held.as_ref(), rig.serial()), dir)
         .map_err(|error| Cut::new(format!("owner-file {:?}", error.kind())))?;
     admit()?;
     let disk = rig.driver().map_err(Cut::from)?;
@@ -1867,6 +2249,7 @@ fn record(name: &str) -> bool {
         (rest.split_once('-')).is_some_and(|(of, page)| shard(of) && number::<u16>(page).is_some())
     };
     name == "watermark"
+        || name == "label"
         || ["shard-", "replacement-"]
             .iter()
             .any(|kind| name.strip_prefix(kind).is_some_and(shard))

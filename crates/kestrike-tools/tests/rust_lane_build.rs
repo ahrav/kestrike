@@ -16,9 +16,9 @@ use crate::fis_support::absent;
 use crate::locale_support::turkish;
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{bounded, executable, shell_word};
-use crate::rust_lane::Lane;
 use crate::rust_lane::suite::{RUSTC, body, first, made};
 use crate::rust_lane::tool;
+use crate::rust_lane::{LIMIT, Lane};
 use crate::rust_lane_deadline::{PAIR, await_untracked, cut, lane_script, tracked};
 use crate::rust_lane_workflows::workflow::workflow_jobs;
 use kestrike_tools::json::{self, Text, Value};
@@ -73,8 +73,8 @@ fn the_compiler_bound_fails_a_build_step_on_two_jobs_and_states_its_figure_on_an
         .parse()
         .expect("the bound is a count");
     assert!(
-        mib < 16 << 10,
-        "the bound stands under the memory maximum of 16 GiB that a build runner of this lane gives its service"
+        mib < 20 << 10,
+        "the bound stands under the memory maximum of 20 GiB that a build runner of this lane gives its service"
     );
     let at = mib << 10;
     let remedy_line = first(r#"(?m)^COMPILER_REMEDY="([^"\n]+)"$"#, &script);
@@ -1144,9 +1144,15 @@ fn a_listing_that_hangs_behind_the_build_fails_at_the_listing_s_own_deadline() {
         listed.calls,
         stable_calls(&BUILDS, &["test --locked --workspace -- --list"])
     );
-    let stopped =
-        format!("    Finished the test profile\ndeadline: cargo passed {limit}s; stopping it\n");
-    assert_eq!(listed.evidence("list.txt"), stopped);
+    // The tool gives the write of its limit line one second and goes on to its stop, so the line
+    // stands behind the listing's own line or is absent. `exit.txt` holds the stop either way.
+    let finished = "    Finished the test profile\n";
+    let stopped = format!("{finished}deadline: cargo passed {limit}s; stopping it\n");
+    let list = listed.evidence("list.txt");
+    assert!(
+        list == stopped || list == finished,
+        "list.txt holds another line than the listing's and the tool's limit line: {list}"
+    );
     assert_eq!(
         listed.ran.stdout.lines().last(),
         Some(format!("::error::{reason}").as_str())
@@ -1329,8 +1335,9 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
     let script = lane_script();
     let lane_text = body(&script, "workspace");
     let run = "\n  runner_variable\n  RUN=(env \"$RUNNER=$BUILT . peak-rss run\" PEAK_RSS_RECORD=\"$EVIDENCE/peak-rss.txt\" \
-               WEAKEN_BUILD_RECORD=\"$record\" \"${HELD[@]}\"\n    \"${STABLE_CARGO[@]}\" test --locked --workspace \
-               --no-fail-fast)\n  rm -f \"$EVIDENCE/peak-rss.txt\"\n  judge 123m --cfg ordinary\n";
+               PEAK_RSS_OUTCOMES=\"$EVIDENCE\"\n    PEAK_RSS_THREADS=tools=8 WEAKEN_BUILD_RECORD=\"$record\" \"${HELD[@]}\" \"${STABLE_CARGO[@]}\" \
+               test --locked --workspace --no-fail-fast)\n  rm -f \"$EVIDENCE/peak-rss.txt\"\n  \
+               judge 150m --cfg ordinary --outcomes \"$EVIDENCE\"\n";
     assert!(lane_text.contains(run), "{lane_text}");
     first(
         r"\n  suite_hold\n(?:  #[^\n]*\n)*  runner_variable\n",
@@ -1380,7 +1387,7 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
     );
     let again = body(&script, "unheld_case");
     let second: u64 = first(
-        r#"\n  deadline (\d+)s env KESTRIKE_REQUIRE_BODY=1 "\$\{STABLE_CARGO\[@\]\}" test --locked --workspace --lib \\\n    --exclude kestrike-c -- --exact "\$\{MOUNT_CASE\[@\]\}" --show-output >&"\$log" 2>&1 \{log\}>&- \|\| code=\$\?\n"#,
+        r#"\n  deadline (\d+)s env KESTRIKE_REQUIRE_BODY=1 "\$\{STABLE_CARGO\[@\]\}" test --locked --workspace --lib --test tools \\\n    --exclude kestrike-c -- --exact "\$\{MOUNT_CASE\[@\]\}" --show-output >&"\$log" 2>&1 \{log\}>&- \|\| code=\$\?\n"#,
         again,
     )[1]
         .parse()
@@ -1569,7 +1576,9 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
         cleared(&evidence, true);
         let checkout = lane.path(name);
         made(&checkout);
-        tool::evidenced(&checkout);
+        made(&checkout.join("scripts"));
+        let launcher = tool::supervising("#!/bin/bash\n[ \"$1\" = cargo-config ] || exit 97\n");
+        executable(&checkout.join("scripts/tool.sh"), &launcher);
         let mut command = lane.command("bash");
         command
             .arg(top().join("scripts/rust-lane.sh"))
@@ -1772,6 +1781,118 @@ fn the_lane_starts_the_owner_binary_that_cargo_built_and_no_file_left_at_the_hos
         let kept = fs::read_to_string(&standing).unwrap_or_default() == left;
         assert_eq!(kept, target.is_some(), "{row}: {shown}");
     }
+}
+
+/// A stand-in for Cargo in the lab step's lines. Each call appends its subcommand, its target directory and
+/// its build directory to `calls.txt` in the working directory, and the subcommand `LAB_FAILS` names exits 1.
+/// The build of the owner binary writes the run's name, `LAB_RUN`, at the binary's place in its target
+/// directory, marks the run in the directory `LAB_BUILT` and polls there 3,000 times, 10 ms apart, for the mark
+/// of the run `LAB_OTHER`, so of two runs at once each has written its binary before either starts. The start
+/// of the binary copies the file at that place to `started.txt` in the working directory and exits 2, and
+/// every other build exits 101, as a build the guard refuses does.
+const LAB_CARGO: &str = r#"#!/usr/bin/env bash
+printf '%s\t%s\t%s\n' "$2" "${CARGO_TARGET_DIR-}" "${CARGO_BUILD_BUILD_DIR-}" >> calls.txt
+[ "$2" != "${LAB_FAILS-}" ] || exit 1
+place=${CARGO_TARGET_DIR-}/debug/kestrike-owner
+case " $* " in
+  *" build "*" --bin kestrike-owner "*)
+    mkdir -p "${place%/*}" && printf '%s\n' "$LAB_RUN" > "$place" && : > "$LAB_BUILT/$LAB_RUN" || exit 1
+    for _ in {1..3000}; do [ ! -e "$LAB_BUILT/$LAB_OTHER" ] || exit 0; sleep 0.01; done
+    exit 1 ;;
+  *" build "*) exit 101 ;;
+  *" run "*) cat "$place" > started.txt || exit 1; exit 2 ;;
+esac
+"#;
+
+/// A stand-in for the launcher in the lab step's lines: it starts the command of a `lane-probe` call, the
+/// words behind `pair` where that word stands and behind the three words that follow, and exits 0 whatever
+/// the command's ending. The probes' verdicts are the cases of `rust_lane_deadline`.
+const LAB_LAUNCHER: &str =
+    "#!/bin/bash\nshift\n[ \"$1\" != pair ] || shift\nshift 3\n\"$@\" > /dev/null 2>&1\nexit 0\n";
+
+/// The lab step's own lines, from the one that assigns the step's flags to the lane's end, taken from the
+/// lane's text, run behind the lane's `fail` and `step` over a stand-in Cargo and a stand-in launcher. Two
+/// runs at once, in the tops of two checkouts that share one `CARGO_TARGET_DIR` as two lanes of one account
+/// do, each hand Cargo one directory as its target directory and as its build directory in all eight
+/// commands: another directory than the other run's and than the name the two would share, `CARGO_TARGET_DIR`
+/// with `-lab` behind it. Each run starts the file its own build wrote, though both builds have written before
+/// either start, and each leaves no directory behind it. A run whose `lab-test` fails leaves none either: the
+/// shell's exit removes it.
+#[test]
+fn two_lab_steps_at_once_each_build_and_start_in_a_directory_of_their_own_and_leave_none_behind() {
+    let script = lane_script();
+    let (_, lines) = body(&script, "workspace")
+        .split_once("\n  lab_flags=")
+        .expect("workspace runs the lab step");
+    let functions = cut(&script, &["fail", "step"]);
+    let program = format!(
+        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n{functions}deadline() {{ shift; \"$@\"; }}\n\
+         unheld_kept() {{ :; }}\nSTABLE_CARGO=(cargo \"+$STABLE\")\nRUNNER=LANE_RUNNER\nLAB_CASES=()\n\
+         LAB_DOC_CASES=()\n  lab_flags={lines}\n"
+    );
+    let lane = Lane::new();
+    executable(&lane.bin().join("cargo"), LAB_CARGO);
+    let shared = lane.path("run");
+    let built = lane.path("built");
+    made(&built);
+    let started = |name: &str, other: &str, fails: &str| {
+        let top = lane.path(name);
+        for directory in [top.clone(), top.join("target"), top.join("scripts")] {
+            made(&directory);
+        }
+        executable(&top.join("scripts/tool.sh"), LAB_LAUNCHER);
+        let mut command = bash(&lane, &program);
+        command
+            .current_dir(&top)
+            .env("EVIDENCE", top.join("evidence"))
+            .env("GITHUB_STEP_SUMMARY", top.join("summary.md"))
+            .env("CARGO_TARGET_DIR", &shared)
+            .env("LAB_BUILT", &built)
+            .env("LAB_RUN", name)
+            .env("LAB_OTHER", other)
+            .env("LAB_FAILS", fails);
+        lane.start(command)
+    };
+    // The directory a run's first call names as its target directory.
+    let named = |name: &str| {
+        let calls = lane.read(&format!("{name}/calls.txt"));
+        let first = calls.lines().next().expect("a first call");
+        first.split('\t').nth(1).expect("a directory").to_owned()
+    };
+    let runs = [
+        ("first", started("first", "second", "")),
+        ("second", started("second", "first", "")),
+    ];
+    let mut directories = Vec::new();
+    for (name, running) in runs {
+        let (status, stdout, stderr) = running.wait(LIMIT);
+        let shown = format!("{name}: {stdout}{stderr}");
+        assert_eq!(status.code(), Some(0), "{shown}");
+        let directory = named(name);
+        let calls: Vec<String> = [
+            "clippy", "test", "test", "build", "run", "build", "build", "build",
+        ]
+        .iter()
+        .map(|command| format!("{command}\t{directory}\t{directory}\n"))
+        .collect();
+        assert_eq!(
+            lane.read(&format!("{name}/calls.txt")),
+            calls.concat(),
+            "{shown}"
+        );
+        assert_ne!(directory, format!("{}-lab", shared.display()), "{shown}");
+        assert_eq!(
+            lane.read(&format!("{name}/started.txt")),
+            format!("{name}\n"),
+            "{shown}"
+        );
+        assert!(absent(Path::new(&directory)), "{shown}");
+        directories.push(directory);
+    }
+    assert_ne!(directories[0], directories[1]);
+    let (status, stdout, stderr) = started("third", "third", "test").wait(LIMIT);
+    assert_eq!(status.code(), Some(1), "{stdout}{stderr}");
+    assert!(absent(Path::new(&named("third"))), "{stdout}{stderr}");
 }
 
 /// `cleared` removes the file at `path`, or the directory tree where `tree` holds, if present.

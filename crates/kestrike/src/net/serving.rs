@@ -4,13 +4,16 @@
 //! mask, and opens the signal on the installing thread, so a SIGTERM sent to a process that
 //! started with it blocked reaches the handler. `drop` runs on that thread. It blocks the
 //! signal if it was blocked before the install, then restores the saved action.
+//!
+//! EVERY-WORD: `request_close` sets `REQUESTED` before setting every stop word. A [`StopWord`]'s registration
+//! clears its word and then reads `REQUESTED`, so the word is set after both registration and `request_close`
+//! complete.
 
 #[cfg(test)]
 use std::io::Write;
 use std::marker::PhantomData;
 use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 #[cfg(test)]
 use std::time::Instant;
@@ -27,36 +30,38 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// SIGINT and SIGHUP, each with the name [`Serving::asked`] returns for it.
 const TERMINAL: [(libc::c_int, &str); 2] = [(libc::SIGINT, "SIGINT"), (libc::SIGHUP, "SIGHUP")];
 
-/// A guard holds this lock while it installs or restores the actions of [`TERMINAL`], and it preserves those
-/// actions while the value is `true`.
-static PARKED: Mutex<bool> = Mutex::new(false);
+/// `WORDS` limits concurrent registrations and fixes the number of stop-word stores per `request_close` call.
+const WORDS: usize = 16;
+
+struct Place {
+    taken: AtomicBool,
+    word: AtomicBool,
+}
+
+static OWNERS: [Place; WORDS] = [const {
+    Place {
+        taken: AtomicBool::new(false),
+        word: AtomicBool::new(false),
+    }
+}; WORDS];
 
 extern "C" fn request_close(signal: libc::c_int) {
     let _ = ASKED.compare_exchange(0, signal, Ordering::Relaxed, Ordering::Relaxed);
-    REQUESTED.store(true, Ordering::Release);
+    REQUESTED.store(true, Ordering::SeqCst);
+    for place in &OWNERS {
+        place.word.store(true, Ordering::SeqCst);
+    }
 }
 
 fn close_action() -> libc::sigaction {
     // SAFETY: all-zero bytes are a valid `sigaction`, and `sigemptyset` initializes its mask. The handler
-    // performs one compare-exchange and one store on atomics, which are async-signal-safe.
+    // performs one compare-exchange and [`WORDS`] + 1 stores on atomics, which are async-signal-safe.
     unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
         action.sa_sigaction = request_close as extern "C" fn(libc::c_int) as libc::sighandler_t;
         action.sa_flags = libc::SA_RESTART;
         libc::sigemptyset(&mut action.sa_mask);
         action
-    }
-}
-
-/// Sets SIGINT, SIGHUP and SIGQUIT ignored for the process, ahead of a park. A guard's drop and a later guard
-/// leave SIGINT and SIGHUP so.
-pub(crate) fn ignore_terminal_signals() {
-    let mut parked = PARKED.lock().unwrap_or_else(PoisonError::into_inner);
-    *parked = true;
-    for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
-        // SAFETY: `SIG_IGN` selects the kernel's ignore disposition, and the call changes the disposition
-        // of `signal` alone.
-        unsafe { libc::signal(signal, libc::SIG_IGN) };
     }
 }
 
@@ -99,16 +104,7 @@ const _: () = {
     let _ = <Serving as AmbiguousIfSync<_>>::item;
 };
 
-pub(crate) fn only(signal: libc::c_int) -> libc::sigset_t {
-    // SAFETY: all-zero bytes are a valid `sigset_t`, which `sigemptyset` empties and `sigaddset`
-    // extends by `signal`; an invalid `signal` leaves the set empty.
-    unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, signal);
-        set
-    }
-}
+pub(crate) use crate::storage::device::connect::{ignore_terminal_signals, only, signals_ignored};
 
 /// `opened` unblocks `signal` on the calling thread and returns whether that thread had it blocked.
 ///
@@ -197,7 +193,7 @@ impl Serving {
     }
 
     fn take_terminal(&mut self) -> std::io::Result<()> {
-        let parked = PARKED.lock().unwrap_or_else(PoisonError::into_inner);
+        let parked = signals_ignored();
         if *parked {
             return Ok(());
         }
@@ -322,7 +318,7 @@ impl Serving {
 
 impl Drop for Serving {
     fn drop(&mut self) {
-        let parked = PARKED.lock().unwrap_or_else(PoisonError::into_inner);
+        let parked = signals_ignored();
         for (saved, (signal, _)) in self.terminal.iter().zip(TERMINAL).rev() {
             let Some((inherited, blocked)) = saved else {
                 continue;
@@ -350,6 +346,54 @@ impl Drop for Serving {
         // flags and mask it replaced, and a null old action is valid.
         unsafe { libc::sigaction(self.signal, self.previous.as_ptr(), std::ptr::null_mut()) };
         ACTIVE.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Each `StopWord` reserves one table entry until drop.
+pub struct StopWord(&'static Place);
+
+#[cfg(test)]
+thread_local! {
+    /// Runs inside a registration on this thread, between the clear of the word and the read of `REQUESTED`.
+    pub(super) static CLEARED: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
+}
+
+impl StopWord {
+    /// Takes a free place, clears its word, then sets the word if `REQUESTED` reads set. The stores and the
+    /// read are sequentially consistent: a handler that stored into the word ahead of the clear stored
+    /// `REQUESTED` ahead of the read.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ErrorKind::Other` without an OS error number if the scan finds each place taken when checked.
+    pub fn registered() -> std::io::Result<Self> {
+        for place in &OWNERS {
+            if place.taken.swap(true, Ordering::SeqCst) {
+                continue;
+            }
+            place.word.store(false, Ordering::SeqCst);
+            #[cfg(test)]
+            if let Some(cleared) = CLEARED.get() {
+                cleared();
+            }
+            if REQUESTED.load(Ordering::SeqCst) {
+                place.word.store(true, Ordering::SeqCst);
+            }
+            return Ok(Self(place));
+        }
+        Err(std::io::Error::other(
+            "every stop word of the process stands registered",
+        ))
+    }
+
+    pub fn flag(&self) -> &AtomicBool {
+        &self.0.word
+    }
+}
+
+impl Drop for StopWord {
+    fn drop(&mut self) {
+        self.0.taken.store(false, Ordering::SeqCst);
     }
 }
 
@@ -398,6 +442,8 @@ impl Drop for Serving {
 #[must_use = "a dropped guard no longer holds SIGTERM: keep it until the last release has ended"]
 #[cfg(kestrike_lab)]
 pub struct LabStop {
+    /// The guard's [`StopWord`], which reserves one table entry until drop.
+    word: StopWord,
     /// Its drop tries to put back the action the install replaced.
     _serving: Serving,
 }
@@ -419,15 +465,21 @@ impl LabStop {
     /// - The error number of a refused `sigaction`, behind which the signal's action stands as it stood.
     /// - The error number of a refused `pthread_sigmask`, behind which the close handler was installed and
     ///   the install has tried to put the replaced action back, with no report of that attempt.
+    /// - If [`StopWord::registered`] fails, `install` drops `serving` before returning the registration error.
     pub fn install() -> std::io::Result<Self> {
-        Serving::try_installed().map(|serving| Self { _serving: serving })
+        let serving = Serving::try_installed()?;
+        let word = StopWord::registered()?;
+        Ok(Self {
+            word,
+            _serving: serving,
+        })
     }
 
     /// The flag the handler sets: it reads `true` once a SIGTERM reached the handler since the install. The
     /// borrow ends with the guard, so no caller reads the flag through it behind the drop. The end of the
     /// borrow says nothing of the handler: one that a SIGTERM started ahead of the drop's restore can set the
     /// word behind the drop, and so can a later SIGTERM where that restore was refused. The word itself is
-    /// the process's one request word, which the next install clears. A handler that a SIGTERM started on
+    /// the guard's own [`StopWord`], which [`StopWord::registered`] clears. A handler that a SIGTERM started on
     /// another thread under an earlier guard, this type's or the crate's own serving guard, can set the word
     /// behind that clear, so the flag of a later guard of one process can read a request that an earlier
     /// guard's handler took. A process with one guard in its whole life has no such handler. No count of
@@ -438,6 +490,6 @@ impl LabStop {
     /// flag that reads unset at the install's return shows that no handler ran, and not that no SIGTERM is
     /// pending.
     pub fn flag(&self) -> &AtomicBool {
-        &REQUESTED
+        self.word.flag()
     }
 }

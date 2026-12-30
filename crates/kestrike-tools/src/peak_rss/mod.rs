@@ -4,6 +4,8 @@
 //! Starting the child requires Linux 5.11 for `CLOSE_RANGE_CLOEXEC`. On a 32-bit ABI whose
 //! `wait4` leaves usage unwritten, every terminal wait fails with `missing peak resident memory`.
 //! `check` compares the largest matching peak with a MiB bound.
+//! `run` copies libtest's log of a child named `<target>-<hash>` into the directory that a nonempty
+//! `PEAK_RSS_OUTCOMES` names.
 //! The caller trusts the binary it starts and the directory it names for the record.
 
 mod check;

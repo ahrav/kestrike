@@ -17,9 +17,9 @@
 //! expected time is stated from those four waits.
 
 use crate::net::fetch::{Decider, FetchConfig, FetchLadderError, GAP_WAIT_US, Outcome, Releases};
-use crate::net::fetch_tests::{SESSION, limited};
+use crate::net::fetch_tests::{SESSION, deliver_at, limited};
 use crate::net::frame::{Header, Kind, Status};
-use crate::net::serve::{Manifest, header, manifest_header};
+use crate::net::serve::{Manifest, READ_ANSWER_US, header, manifest_header};
 use crate::net::session::Admitted;
 use crate::storage::EngineBudget;
 
@@ -43,7 +43,7 @@ const OTHER_KEY: [u8; 32] = [8; 32];
 #[derive(Debug, PartialEq, Eq)]
 struct Run {
     /// The times behind its first frame at which the core sent the GET's
-    /// frame again: a GET before START, an ACK from START on.
+    /// frame again: a GET before the first fragment, an ACK from it on.
     sent: Vec<u64>,
     /// When the GET ended, with its outcome and its decider.
     ended: Option<(u64, Outcome, Decider)>,
@@ -61,14 +61,14 @@ fn parked(wire: u64, key: [u8; 32]) -> Header {
     header(Kind::Parked, wire, key)
 }
 
-/// The START of a four-fragment object for the request of wire ID `wire`.
-fn start(wire: u64, key: [u8; 32]) -> Header {
+/// Fragment 0 of a four-fragment object for the request of wire ID `wire`.
+fn fragment(wire: u64, key: [u8; 32]) -> Header {
     let manifest = Manifest {
         allocation: 9,
         metadata_len: 0,
         body_len: 4 * 8192,
     };
-    manifest_header(Kind::Start, wire, key, &manifest)
+    manifest_header(Kind::Data, wire, key, &manifest)
 }
 
 /// Fetches the watched GET, which names a wait of `wait_us`, and a second
@@ -76,6 +76,8 @@ fn start(wire: u64, key: [u8; 32]) -> Header {
 /// steps the clock to `until_us`. With `watch_second` the run reads the
 /// second GET's frames and end.
 fn run(wait_us: u64, until_us: u64, frames: Frames, watch_second: bool) -> Run {
+    let crc = crate::storage::Crc32c::detect();
+    let pool = crate::net::packet::test_pool(16, 2).expect("the pool fits its budget");
     let releases =
         Releases::new(4, &mut EngineBudget::new(1 << 20)).expect("the releases fit their budget");
     let mut client = limited(&releases, R, ATTEMPTS);
@@ -100,15 +102,15 @@ fn run(wait_us: u64, until_us: u64, frames: Frames, watch_second: bool) -> Run {
         client.core.expire(&mut client.requests, now);
         for (_, session, header) in frames.iter().filter(|(at, _, _)| *at == now) {
             match header.kind {
-                Kind::Start => {
+                Kind::Data => {
                     let named = (session.peer, session.epoch, header.request, header.key);
                     if named == (SESSION.peer, SESSION.epoch, wire, key) {
                         resent = Kind::Ack;
                     }
-                    client.start(*session, header, now);
+                    deliver_at(&mut client, &pool, crc, *session, header, 0, now);
                 }
                 Kind::Parked => client.parked(*session, header),
-                kind => panic!("a run hands START and PARKED frames alone: {kind:?}"),
+                kind => panic!("a run hands DATA and PARKED frames alone: {kind:?}"),
             }
         }
         client.tick(now);
@@ -383,17 +385,17 @@ fn a_parked_frame_of_a_decided_get_changes_nothing() {
 
 #[test]
 fn a_parked_frame_of_a_started_get_restarts_its_count_alone() {
-    let started: Frames = |wire, _| vec![(1_500, SESSION, start(wire, KEY))];
+    let started: Frames = |wire, _| vec![(1_500, SESSION, fragment(wire, KEY))];
     let answered: Frames = |wire, _| {
         vec![
-            (1_500, SESSION, start(wire, KEY)),
+            (1_500, SESSION, fragment(wire, KEY)),
             (3_500, SESSION, parked(wire, KEY)),
         ]
     };
     assert_eq!(
         run(WAIT_US, 30_000, started, false),
         Run {
-            sent: vec![1_000, 1_500, 2_500, 4_500, 8_500],
+            sent: vec![1_000, 2_000, 2_500, 4_500, 8_500],
             ended: spent(16_500),
             parked_answers: 0,
         }
@@ -401,7 +403,7 @@ fn a_parked_frame_of_a_started_get_restarts_its_count_alone() {
     assert_eq!(
         run(WAIT_US, 30_000, answered, false),
         Run {
-            sent: vec![1_000, 1_500, 2_500, 4_500, 8_500, 16_500],
+            sent: vec![1_000, 2_000, 2_500, 4_500, 8_500, 16_500],
             ended: spent(24_500),
             parked_answers: 1,
         }
@@ -412,8 +414,8 @@ fn a_parked_frame_of_a_started_get_restarts_its_count_alone() {
             ..SESSION
         };
         vec![
-            (500, SESSION, start(wire, OTHER_KEY)),
-            (1_500, SESSION, start(wire, KEY)),
+            (500, SESSION, fragment(wire, OTHER_KEY)),
+            (1_500, SESSION, fragment(wire, KEY)),
             (3_500, SESSION, parked(wire, OTHER_KEY)),
             (3_500, later, parked(wire, KEY)),
             (3_500, SESSION, parked(other, OTHER_KEY)),
@@ -422,19 +424,14 @@ fn a_parked_frame_of_a_started_get_restarts_its_count_alone() {
     assert_eq!(
         run(WAIT_US, 30_000, mismatched, false),
         Run {
-            sent: vec![1_000, 1_500, 2_500, 4_500, 8_500],
+            sent: vec![1_000, 2_000, 2_500, 4_500, 8_500],
             ended: spent(16_500),
             parked_answers: 1,
         },
-        "frames that name the started GET under another key or session, or another request, leave its ladder, and the one that names the second GET counts"
+        "frames that name the bound GET under another key or session, or another request, leave its ladder, and the one that names the second GET counts"
     );
 }
 
-/// START restarts the count with the retries: a GET answered at 7,500,
-/// behind its third resend, and started at 8,000 sends its ACK at once and,
-/// with no DATA behind it, resends it after waits of 1,000, 2,000 and
-/// 4,000, and ends 8,000 behind the last, as a GET with no answer behind it
-/// does.
 #[test]
 fn a_start_behind_a_parked_frame_restarts_the_count() {
     let answered = run(
@@ -443,7 +440,7 @@ fn a_start_behind_a_parked_frame_restarts_the_count() {
         |wire, _| {
             vec![
                 (7_500, SESSION, parked(wire, KEY)),
-                (8_000, SESSION, start(wire, KEY)),
+                (8_000, SESSION, fragment(wire, KEY)),
             ]
         },
         false,
@@ -451,7 +448,7 @@ fn a_start_behind_a_parked_frame_restarts_the_count() {
     assert_eq!(
         answered,
         Run {
-            sent: vec![1_000, 3_000, 7_000, 8_000, 9_000, 11_000, 15_000],
+            sent: vec![1_000, 3_000, 7_000, 8_500, 9_000, 11_000, 15_000],
             ended: spent(23_000),
             parked_answers: 1,
         }
@@ -472,6 +469,13 @@ fn the_ladder_check_names_the_value_under_its_low_end_and_the_defaults_pass() {
         }
         .check_ladder()
     };
+    let few = |found, retry_us, least| {
+        Err(FetchLadderError::Attempts {
+            found,
+            retry_us,
+            least,
+        })
+    };
     assert_eq!(
         (FetchConfig::DEFAULT_RETRY_US, FetchConfig::DEFAULT_ATTEMPTS),
         (3_000, 30)
@@ -488,7 +492,21 @@ fn the_ladder_check_names_the_value_under_its_low_end_and_the_defaults_pass() {
         ladder(FetchConfig::DEFAULT_RETRY_US, FetchConfig::DEFAULT_ATTEMPTS),
         Ok(())
     );
-    assert_eq!(ladder(1_000, 3), Ok(()));
+    // At 1,000 us, the last of 14 resends falls due at 95 ms and the last of 15 at 103 ms; the floor is 101 ms.
+    assert_eq!(ladder(1_000, 3), few(3, 1_000, 15));
+    assert_eq!(ladder(1_000, 14), few(14, 1_000, 15));
+    assert_eq!(ladder(1_000, 15), Ok(()));
+    // At 3,000 us, the last of 6 resends falls due at 93 ms and the last of 7 at 117 ms; the floor is 103 ms.
+    assert_eq!(ladder(3_000, 0), few(0, 3_000, 7));
+    assert_eq!(ladder(3_000, 6), few(6, 3_000, 7));
+    assert_eq!(ladder(3_000, 7), Ok(()));
+    // The last of three resends falls due at `7 * retry_us`: 4 us below the floor at 16,666 us and 2 us above it at 16,667 us.
+    assert_eq!(ladder(16_666, 3), few(3, 16_666, 4));
+    assert_eq!(ladder(16_667, 3), Ok(()));
+    // At 50,000 us, the last of 2 resends falls due at the 150 ms floor; `MIN_ATTEMPTS` requires 3.
+    assert_eq!(ladder(50_000, 2), few(2, 50_000, 3));
+    assert_eq!(ladder(u64::MAX, 2), few(2, u64::MAX, 3));
+    assert_eq!(ladder(u64::MAX, 3), Ok(()));
     assert_eq!(ladder(u64::MAX, u32::MAX), Ok(()));
     assert_eq!(
         ladder(999, 3),
@@ -496,16 +514,27 @@ fn the_ladder_check_names_the_value_under_its_low_end_and_the_defaults_pass() {
     );
     assert_eq!(ladder(0, 30), Err(FetchLadderError::RetryUs { found: 0 }));
     assert_eq!(
-        ladder(1_000, 2),
-        Err(FetchLadderError::Attempts { found: 2 })
-    );
-    assert_eq!(
-        ladder(3_000, 0),
-        Err(FetchLadderError::Attempts { found: 0 })
-    );
-    assert_eq!(
         ladder(999, 2),
         Err(FetchLadderError::RetryUs { found: 999 }),
         "the retry time is named first"
     );
+}
+
+#[test]
+fn the_least_resends_of_a_retry_time_are_the_fewest_whose_last_resend_meets_the_owners_answer() {
+    let last = |retry_us: u64, attempts: u32| -> u64 {
+        (0..attempts).map(|resend| retry_us << resend.min(3)).sum()
+    };
+    for retry_us in 1..=60_000 {
+        let least = FetchConfig::least_attempts(retry_us);
+        let floor = READ_ANSWER_US + retry_us;
+        assert!(
+            last(retry_us, least) >= floor
+                && (least == 3 || last(retry_us, least - 1) < floor)
+                && least >= 3,
+            "{least} resends at {retry_us} us"
+        );
+    }
+    assert_eq!(READ_ANSWER_US, 100_000);
+    assert_eq!(FetchConfig::least_attempts(0), u32::MAX);
 }

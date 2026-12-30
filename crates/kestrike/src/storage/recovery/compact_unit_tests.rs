@@ -321,7 +321,7 @@ pub(crate) fn read(
     fed.finish()
 }
 
-fn logical(write: BlockWrite, unit: &[u8; UNIT_LEN]) -> Vec<u8> {
+pub(crate) fn logical(write: BlockWrite, unit: &[u8; UNIT_LEN]) -> Vec<u8> {
     let mut whole = Box::new(*unit);
     if write == BlockWrite::Sealed {
         super::sector::gather(&mut whole);
@@ -527,7 +527,7 @@ type Plant<'a> = (&'a str, &'a dyn Fn(&mut Vec<u8>), u32);
 const INDEX: usize = 8 + 8 + 8 + 8 + 4;
 
 const DATA: [Change; 13] = [
-    ("form 2", |payload| payload[4] = 2),
+    ("form 3", |payload| payload[4] = 3),
     ("form 255", |payload| payload[4] = 255),
     ("mask bit 7", |payload| payload[5] |= 0x80),
     ("byte 6", |payload| payload[6] = 1),
@@ -598,10 +598,10 @@ fn word(payload: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(payload[at..at + 8].try_into().unwrap())
 }
 
-const UNIT_0: [Change; 8] = [
-    ("form 2", |payload| payload[20] = 2),
-    ("a form word above 1", |payload| payload[23] = 1),
-    ("a key pair word above 1", |payload| payload.push(2)),
+const UNIT_0: [Change; 11] = [
+    ("form 3", |payload| payload[20] = 3),
+    ("a form word above 2", |payload| payload[23] = 1),
+    ("a stated-parts word above 3", |payload| payload.push(4)),
     ("a byte after a zero key pair word", |payload| {
         payload.resize(32, 0);
         payload.push(1);
@@ -609,6 +609,21 @@ const UNIT_0: [Change; 8] = [
     ("a byte after the key pair", |payload| {
         payload.push(1);
         payload.resize(48, 0);
+        payload.push(1);
+    }),
+    ("a hand's session behind a clear hand bit", |payload| {
+        payload.push(1);
+        payload.resize(56, 0);
+        payload.push(1);
+    }),
+    ("a hand's slot past 32 bits", |payload| {
+        payload.push(2);
+        payload.resize(52, 0);
+        payload.push(1);
+    }),
+    ("a byte after the hand", |payload| {
+        payload.push(3);
+        payload.resize(64, 0);
         payload.push(1);
     }),
     ("rows that need more units", |payload| set(payload, 0, 163)),
@@ -1867,8 +1882,8 @@ fn the_decode_s_estimate_counts_a_second_window_for_each_read_split_reads_counts
         let wide = (UNIT_LEN as u128) << 64;
         assert_eq!(
             chunk_bytes((8, 8), destinations, wide) as i128,
-            3 * window,
-            "{destinations} destinations: one window of eight named units and a split for each of its two touched reads"
+            4 * window,
+            "{destinations} destinations: two touched windows of eight named units and a split for each"
         );
     }
     use super::checkpoint::split_reads;
@@ -1877,6 +1892,24 @@ fn the_decode_s_estimate_counts_a_second_window_for_each_read_split_reads_counts
             .map(|(units, reads)| split_reads(units, 1000, reads)),
         [0, 1, 8, 3, 0]
     );
+}
+
+#[test]
+fn the_chunk_state_charge_covers_every_window_a_slot_touches_from_any_start() {
+    use super::checkpoint::chunk_bytes;
+    let window = chunk_bytes((1, 1), 1, UNIT_LEN as u128);
+    for per in 1..=64u32 {
+        for units in 1..=4096u32 {
+            let charged = chunk_bytes((units, units), 1, u128::from(per) * UNIT_LEN as u128);
+            let touched = (0..per).map(|start| (start + units).div_ceil(per)).max();
+            let touched = u128::from(touched.unwrap());
+            assert!(
+                charged >= touched * window,
+                "{units} units in windows of {per} touch {touched} and are charged {}",
+                charged / window
+            );
+        }
+    }
 }
 
 #[test]

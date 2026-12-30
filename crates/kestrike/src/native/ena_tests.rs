@@ -10,18 +10,20 @@ use std::time::Duration;
 use spdk_sys as sys;
 
 use super::burst::{Port, PortCounts};
-use super::dataplane::{StopFailure, stop_port_watched};
+use super::dataplane::{StopFailure, stop_port, stop_port_watched};
 use super::dma::DmaPolicy;
 use super::ena::{
     CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, Lookup, MTU, PortClaim, PortError, PortReading,
     RESET_CAUSES, Unclosed, Written, all_found, counted, each_found, errno_of, holds_frame, llq,
-    on_reset, qualify, received, reset_due, resolved, rx_ring_for, uncertain,
+    on_reset, qualify, received, reset_due, resolved, rx_ring_for, uncertain, unkept, unmarked,
+    unreset,
 };
 use super::env::Environment;
-use super::mempool::{PacketMempool, Role};
+use super::mempool::{PacketMempool, Role, entries};
 use super::mock;
 use super::pci::Function;
 use super::pci_tests::Dir;
+use super::recovery::RecoveryWatch;
 use super::registration::ArenaRegistration;
 use super::registration_tests::{Fake, Recorder, new_arena, ready, register, undone, watchdog};
 use super::watchdog::{Supervisor, Watchdog};
@@ -56,7 +58,7 @@ fn only_a_started_port_stops_on_drop() {
     ));
     assert_eq!(never_started.command(), COMMAND, "bus mastering stays on");
 
-    let started = Dir::new(COMMAND, None);
+    let started = Dir::new(COMMAND, Some(false));
     drop(EnaPort::detached(
         Function::file_backed(&started.0).unwrap(),
         Some(ptr::NonNull::dangling()),
@@ -103,7 +105,7 @@ fn close_returns_its_driver_s_failure() {
     let (env, arena) = (Environment::detached(), new_arena());
     let registration = ready(&env, &arena);
     let id = registration.id();
-    let dir = Dir::new(0x0402, None);
+    let dir = Dir::new(0x0402, Some(false));
     let calls = Rc::new(Cell::new(0_u32));
     let port = |stopped, status: c_int| {
         let function = Function::file_backed(&dir.0).unwrap();
@@ -180,6 +182,7 @@ fn a_native_close_returns_the_close_s_own_status_and_not_the_unregistration_s() 
     assert_eq!(failed.error(), PortError::Native("close", -libc::ENODEV));
 }
 
+/// A leased port ahead of its stop: configured, so the public stop stops it.
 fn leased_port(
     dir: &Dir,
     registration: &mut ArenaRegistration<'_>,
@@ -190,7 +193,7 @@ fn leased_port(
         Function::file_backed(&dir.0).unwrap(),
         None,
         registration.id(),
-        true,
+        false,
         supervisor,
     )
     .leased(lease)
@@ -200,7 +203,7 @@ fn leased_port(
 fn a_stop_proven_within_its_watchdog_certifies() {
     let (env, arena) = (Environment::detached(), new_arena());
     let mut registration = ready(&env, &arena);
-    let dir = Dir::new(0x0406, None);
+    let dir = Dir::new(0x0406, Some(false));
     let supervisor = Arc::new(Recorder::new());
     let mut port = leased_port(&dir, &mut registration, Arc::clone(&supervisor));
     let deadline = Watchdog::arm(Duration::from_secs(60), supervisor.clone()).unwrap();
@@ -216,7 +219,7 @@ fn a_stop_proven_within_its_watchdog_certifies() {
 fn a_stop_returning_after_its_watchdog_expired_is_late() {
     let (env, arena) = (Environment::detached(), new_arena());
     let mut registration = ready(&env, &arena);
-    let dir = Dir::new(0x0406, None);
+    let dir = Dir::new(0x0406, Some(false));
     let supervisor = Arc::new(Recorder::new());
     let mut port = leased_port(&dir, &mut registration, Arc::clone(&supervisor));
     let deadline = Watchdog::arm(Duration::ZERO, supervisor.clone()).unwrap();
@@ -290,7 +293,7 @@ fn expected(rc: i32) -> StopOutcome {
 fn stop_twice(first: i32, retry: i32) -> StopOutcome {
     let (env, arena) = (Environment::detached(), new_arena());
     let mut registration = ready(&env, &arena);
-    let dir = Dir::new(0x0406, None);
+    let dir = Dir::new(0x0406, Some(false));
     let supervisor = Arc::new(Recorder::new());
     let lease = registration.device_attached();
     let seen = Rc::new(RefCell::new(Vec::new()));
@@ -374,7 +377,7 @@ fn a_proven_stop_is_not_repeated_over_a_function_that_stopped_reading_back() {
     for repeat in [false, true] {
         let (env, arena) = (Environment::detached(), new_arena());
         let mut registration = ready(&env, &arena);
-        let dir = Dir::new(0x0406, None);
+        let dir = Dir::new(0x0406, Some(false));
         let supervisor = Arc::new(Recorder::new());
         let lease = registration.device_attached();
         let mut port = EnaPort::detached(
@@ -420,17 +423,61 @@ fn a_proven_stop_is_not_repeated_over_a_function_that_stopped_reading_back() {
     }
 }
 
-/// The placement comes from the probe's one low-latency report and its entry size, the push prefix two descriptors shorter; a regular placement, a missing size, two probes or a descriptor fallback prove nothing.
+/// The public stop of a port whose stop is already proven gives the proof
+/// the port holds and makes no access to its function. Over a command
+/// register that no longer reads back, the call returns the proof, asks
+/// for no containment and leaves the port stopped; over one that still
+/// reads back, with bus mastering clear, no clear is written. Behind the
+/// taken proof a further call is unproven, as a proof is given once, and
+/// still writes nothing and asks nothing.
+///
+/// The case rejects a public stop that stops the port again ahead of
+/// taking its proof: that stop's read of the register, ahead of its
+/// write, is refused in the first row, which loses the port and asks for
+/// containment. Its second row rejects a public stop that writes the
+/// clear again over a register that takes it, where nothing is lost and
+/// the first row's claims cannot see the write.
 #[test]
-fn llq_placement_is_read_from_one_probe_report() {
+fn the_public_stop_of_a_stopped_port_gives_its_proof_and_writes_no_register() {
+    for unreadable in [true, false] {
+        let (env, arena) = (Environment::detached(), new_arena());
+        let mut registration = ready(&env, &arena);
+        let dir = Dir::new(0x0406, Some(false));
+        let supervisor = Arc::new(Recorder::new());
+        let mut port = leased_port(&dir, &mut registration, Arc::clone(&supervisor));
+        Port::stop(&mut port).expect("the premise: the port's stop is proven");
+        assert_eq!(dir.command(), 0x0402, "the stop cleared bus mastering");
+        let written = Arc::new(AtomicBool::new(false));
+        if unreadable {
+            // An all-zero command register is a read the function refuses.
+            std::fs::write(dir.0.join("config"), [0u8; 256]).unwrap();
+        } else {
+            // The register still reads back, so a further clear would be proven: its write runs this, armed behind the first stop's own clear.
+            let written = Arc::clone(&written);
+            port.stall_before_proof(move || written.store(true, Ordering::SeqCst));
+        }
+        let proof = stop_port(&mut port).expect("a stopped port gives its proof");
+        assert_eq!(supervisor.requests(), 0, "no containment is asked");
+        assert!(port.is_stopped(), "the port stays stopped");
+        registration.device_stopped(proof).unwrap();
+        assert!(stop_port(&mut port).is_err(), "a proof is given once");
+        assert_eq!(supervisor.requests(), 0, "behind the taken proof");
+        assert!(port.is_stopped(), "the port stays stopped");
+        let written = written.load(Ordering::SeqCst);
+        assert!(!written, "a stopped port's clear was written again");
+        let _undone = undone(registration);
+    }
+}
+
+/// When every probe report specifies low-latency placement and the same entry size, `llq` sets `push` to `entry` minus two descriptors (32 bytes). A descriptor fallback changes the prefix, so `llq` returns `None`.
+#[test]
+fn llq_placement_is_read_from_probe_reports_that_agree() {
     let probe = "ENA_DRIVER: eth_ena_dev_init(): LLQ entry size 128B\nENA_DRIVER: eth_ena_dev_init(): Placement policy: Low latency\n";
-    assert_eq!(
-        llq(probe),
-        Some(Llq {
-            entry: 128,
-            push: 96
-        })
-    );
+    let attached = Some(Llq {
+        entry: 128,
+        push: 96,
+    });
+    assert_eq!(llq(probe), attached);
     let large = probe.replace("128B", "256B");
     assert_eq!(
         llq(&large),
@@ -441,7 +488,13 @@ fn llq_placement_is_read_from_one_probe_report() {
     );
     assert_eq!(llq("Placement policy: Regular\n"), None);
     assert_eq!(llq("Placement policy: Low latency\n"), None);
-    assert_eq!(llq(&format!("{probe}{probe}")), None);
+    assert_eq!(llq(&format!("{probe}{probe}")), attached, "two functions");
+    assert_eq!(llq(&format!("{probe}{probe}{probe}")), attached);
+    assert_eq!(llq(&format!("{probe}{large}")), None, "two sizes");
+    let regular = probe.replace("Low latency", "Regular");
+    assert_eq!(llq(&format!("{probe}{regular}")), None);
+    let bare = format!("{probe}Placement policy: Low latency\n");
+    assert_eq!(llq(&bare), None, "a report with no entry size");
     assert_eq!(llq(""), None);
     let fallback = format!(
         "[ENA_COM: ena_com_config_llq_info]Default llq num descs before header is not supported, performing fallback, default: 0x2, supported: 0x1, used: 0x1\n{probe}"
@@ -623,7 +676,7 @@ fn only_a_preparation_error_makes_a_short_burst_uncertain() {
     ));
 }
 
-/// A read by ID gives its values only where the driver counts every statistic asked for as read. Behind a statistics command that failed, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` writes no allowance counter and counts none, so its answer to a read of the five is a count of zero. A count one short leaves a value unwritten that the count does not name, a count above the five says the table was too small and holds no valid entry, and a negative return is the read's error: none of them is a reading, whatever the read wrote.
+/// A read by ID gives its values only where the driver counts every statistic asked for as read. Behind a statistics command that failed, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` returns the command's error, a negative number, and writes no allowance counter; the driver of an install without the eighth of them, which the build links as well, answers a count of zero. A count of zero or one short leaves a value unwritten that the count does not name, a count above the five says the table was too small and holds no valid entry, and a negative return is the read's error: none of them is a reading, whatever the read wrote.
 #[test]
 fn a_read_by_id_gives_its_values_only_where_the_driver_counts_every_one() {
     let wrote = |count: c_int| {
@@ -633,15 +686,51 @@ fn a_read_by_id_gives_its_values_only_where_the_driver_counts_every_one() {
         }
     };
     assert_eq!(
-        counted(|_: &mut [u64; 5]| 0),
+        counted(|_: &mut [u64; 5]| -libc::ETIME),
         None,
-        "a failed fetch: no allowance written and none counted"
+        "a failed fetch: the command's error and no allowance written"
     );
     assert_eq!(counted(wrote(0)), None, "none counted");
     assert_eq!(counted(wrote(4)), None, "one of the five not counted");
     assert_eq!(counted(wrote(6)), None, "a count above the five asked for");
     assert_eq!(counted(wrote(-libc::EAGAIN)), None, "an error number");
     assert_eq!(counted(wrote(5)), Some([11, 12, 13, 14, 15]));
+}
+
+/// Over a linked ENA driver without the statistics mark a start's line names the mark, what the driver predates and the install script's build. The line is a notice and speaks of no counter: the port reads its allowance counters over every driver the build links. Over a driver with the mark there is no line. A line that said the port reads no allowance counter, or stood over a driver that defines the mark, fails here. That the port's three reads of a metric, `EnaPort::allowances`, the read of the five behind `Port::counts` and `Port::egress_read`, ask no mark is held by reading them: a port with no device reads none whatever they ask.
+#[test]
+fn a_start_s_line_names_the_statistics_mark_only_over_a_driver_without_it() {
+    assert_eq!(
+        unmarked(false, "the_mark").as_deref(),
+        Some(
+            "the linked ENA driver lacks the_mark: it predates the repair of its statistics reads; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
+        )
+    );
+    assert_eq!(unmarked(true, "the_mark"), None);
+}
+
+/// Over a linked ENA driver without the probe's mark a start's line names the mark, what such a driver's failed probe may do and the install script's build. Over a driver with the mark there is no line. A line that spoke of the statistics reads, or stood over a driver that defines the mark, fails here.
+#[test]
+fn a_start_s_line_names_the_probe_s_mark_only_over_a_driver_without_it() {
+    assert_eq!(
+        unreset(false, "the_mark").as_deref(),
+        Some(
+            "the linked ENA driver lacks the_mark: it predates the repair of its probe, which on a failure may free memory the device still holds; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
+        )
+    );
+    assert_eq!(unreset(true, "the_mark"), None);
+}
+
+/// `unkept` returns a rebuild-and-relink notice only for linked ENA drivers that predate the failed-start repair.
+#[test]
+fn a_start_s_line_names_the_start_s_mark_only_over_a_driver_without_it() {
+    assert_eq!(
+        unkept(false, "the_mark").as_deref(),
+        Some(
+            "the linked ENA driver lacks the_mark: it predates the repair of its start, which on a failure may free queue memory the device still holds; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
+        )
+    );
+    assert_eq!(unkept(true, "the_mark"), None);
 }
 
 /// Transmit queue 0 exists from start to stop. `tx_cleanup` returns zero locally for configured and stopped ports; `rte_eth_tx_done_cleanup` returns `-ENODEV` for the detached port ID.
@@ -781,7 +870,7 @@ fn a_receive_burst_keeps_every_written_packet_and_flags_an_undercounted_return()
 }
 
 /// A detached port over `dir`, leased from `registration`, holding a receive pool as `start` leaves it, stopped when `stopped`, whose driver stop returns zero.
-fn restartable(
+pub(super) fn restartable(
     dir: &Dir,
     registration: &mut ArenaRegistration<'_>,
     stopped: bool,
@@ -841,7 +930,7 @@ fn reinitialized_over(log: &str) -> (Result<(), i32>, Option<PortError>, Result<
     (step, error, start)
 }
 
-/// Re-initialization echoes the driver's probe log to standard error and acts on the reset's result, so a standard error that refuses every write changes nothing else: the step returns as it does with a writable one, recording the configure failure of a detached port. Runs in a child of the test executable, whose descriptor 2 the echo writes; the child points it at `/dev/full` for the step and first checks that a write there fails.
+/// A port that was lent no writer echoes the log of its re-initialization, to standard error in a process that started no environment, and acts on the reset's result, so a standard error that refuses every write changes nothing else: the step returns as it does with a writable one, recording the configure failure of a detached port. Runs in a child of the test executable that starts no environment, whose descriptor 2 the echo writes; the child points it at `/dev/full` for the step and first checks that a write there fails.
 #[test]
 fn reinitialization_returns_its_result_when_standard_error_cannot_be_written() {
     crate::exact_child::run(
@@ -874,6 +963,53 @@ fn reinitialization_returns_its_result_when_standard_error_cannot_be_written() {
             );
             assert!(step.is_err());
             assert_eq!(start, Err(libc::EINVAL), "a port not configured");
+        },
+    );
+}
+
+/// The probe report of a driver that names a 128-byte low-latency entry, and one that names 256 bytes.
+const PROBED: [&str; 2] = [
+    "ENA_DRIVER: eth_ena_dev_init(): LLQ entry size 128B\nENA_DRIVER: eth_ena_dev_init(): Placement policy: Low latency\n",
+    "ENA_DRIVER: eth_ena_dev_init(): LLQ entry size 256B\nENA_DRIVER: eth_ena_dev_init(): Placement policy: Low latency\n",
+];
+
+/// DPDK's line for a call on a port ID that names no device, as the pinned `rte_ethdev.h` logs it for the detached port's ID.
+const NO_PORT: &str = "ETHDEV: Invalid port_id=65535\n";
+
+/// A port's re-initialization runs on the polling thread under the recovery's watch. With the error stream full it returns inside that watch, here one of thirty seconds that no supervisor is asked under, and inside half the time the native log's one wait takes at the most, which stands nowhere on this path; and it still reads the low-latency line from the captured report: the port attached with a 128-byte entry passes the placement check and fails at the detached port's configure, and the same port over a report of 256 bytes is refused `Llq`. The reader of the error stream then gets, behind the fill, each report's lines and DPDK's own line of the refused configure, in the order the step produced them. Runs in a child of the test executable, whose start set up what a start sets up for the native log.
+#[test]
+fn a_re_initialization_on_a_full_error_stream_returns_inside_its_watch_and_reads_its_placement() {
+    use super::log_tests::{CHILD, Unread, refused_start};
+    crate::exact_child::run(
+        "native::ena_tests::a_re_initialization_on_a_full_error_stream_returns_inside_its_watch_and_reads_its_placement",
+        CHILD,
+        || {
+            let mut error = Unread::standard_error();
+            refused_start();
+            let full = error.filled_behind(2);
+            let supervisor = Arc::new(Recorder::new());
+            let mut watch = RecoveryWatch::new(Duration::from_secs(30), supervisor.clone());
+            assert!(watch.arm(), "premise: the watch arms");
+            let began = std::time::Instant::now();
+            let (step, attached, start) = reinitialized_over(PROBED[0]);
+            let (_, other, _) = reinitialized_over(PROBED[1]);
+            let took = began.elapsed();
+            let expired = watch.disarm();
+            error.restored();
+            assert!(!expired, "the watch expired");
+            let half = super::log::LAST_LINES / 2;
+            assert!(took < half, "the two re-initializations took {took:?}");
+            assert_eq!(supervisor.requests(), 0);
+            assert!(
+                matches!(attached, Some(PortError::Native("configure", _))),
+                "{attached:?}"
+            );
+            assert!(step.is_err());
+            assert_eq!(start, Err(libc::EINVAL), "a port not configured");
+            assert_eq!(other, Some(PortError::Llq));
+            let expected = format!("{}{NO_PORT}{}", PROBED[0], PROBED[1]);
+            let read = error.read_behind(full, |text| text.len() >= expected.len());
+            assert_eq!(read, expected);
         },
     );
 }
@@ -949,6 +1085,34 @@ fn a_failed_function_reset_refuses_the_attach_time_start() {
     assert_eq!(supervisor.requests(), 0);
 }
 
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+fn a_lost_port_of_the_environment_refuses_the_attach_time_start_of_another() {
+    let env = Environment::detached();
+    let arena = super::mock::arena();
+    let mut registration = ready(&env, arena);
+    let dir = Dir::new(0x0402, Some(true));
+    let mut port = restartable(&dir, &mut registration, false, Arc::new(Recorder::new()))
+        .sharing(env.registrations());
+    let device = port.device_lease().unwrap().device();
+    let receive = super::mock::mempool(arena, PoolKind::PacketReceive, device);
+    assert_eq!(
+        port.start(&receive, &registration),
+        Err(PortError::NotReady),
+        "control: a configured port, on a thread with no lcore"
+    );
+    env.registrations().lose("0000:7b:00.0");
+    env.registrations().lose("0000:7a:00.0");
+    assert_eq!(
+        port.start(&receive, &registration),
+        Err(PortError::LostPort("0000:7b:00.0")),
+        "the first lost port is the one named"
+    );
+}
+
 /// A driver re-initialization that fails leaves the reset port needing a fresh stop proof, so the attach-time start refuses it `State` as it refuses the reset port before the re-initialization ran: it would otherwise start a driver whose re-initialization failed, or ran with a placement the low-latency check refused.
 #[test]
 #[cfg_attr(
@@ -989,9 +1153,9 @@ const ROOM: u16 = 16384;
 
 /// A native pool structure with the packet-pool private header that follows it when the pool has no per-lcore cache.
 #[repr(C)]
-struct NativePool {
-    pool: sys::rte_mempool,
-    private: sys::rte_pktmbuf_pool_private,
+pub(super) struct NativePool {
+    pub(super) pool: sys::rte_mempool,
+    pub(super) private: sys::rte_pktmbuf_pool_private,
 }
 
 /// Initializes the EAL with no PCI, no hugepages, 64 MiB and no shared memory, which gives the calling thread an lcore without a device, a hugepage or root.
@@ -1034,8 +1198,14 @@ fn start_refuses_not_ready_until_the_registration_verified_and_after_a_failed_re
             let mut registration = register(&env, arena, &fake, IOMMU).unwrap();
             let lease = registration.device_attached();
             let device = lease.device();
-            let dir = Dir::new(0x0406, None);
+            let dir = Dir::new(0x0406, Some(false));
             let supervisor = Arc::new(Recorder::new());
+            assert!(arena.pools().pool(PoolKind::PacketReceive).claim_served());
+            let mocked = mock::arena_pool(arena, PoolKind::PacketReceive, Role::Receive);
+            let (enqueue, dequeue) = entries(Role::Receive);
+            let kept = Rc::new(RefCell::new(Vec::new()));
+            let seen = Rc::new(RefCell::new(Vec::new()));
+            let (returns, calls, armed) = (Rc::clone(&kept), Rc::clone(&seen), mocked.mp);
             let mut port = EnaPort::detached(
                 Function::file_backed(&dir.0).unwrap(),
                 None,
@@ -1043,11 +1213,19 @@ fn start_refuses_not_ready_until_the_registration_verified_and_after_a_failed_re
                 false,
                 supervisor.clone(),
             )
-            .leased(lease);
+            .leased(lease)
+            .driver_stop(move |pci| {
+                let mut returns = returns.borrow_mut();
+                calls
+                    .borrow_mut()
+                    .push((pci.command().unwrap(), returns.len()));
+                // SAFETY: each object came from the armed mock pool's dequeue and is returned once.
+                let rc = unsafe { enqueue(armed, returns.as_ptr(), returns.len() as u32) };
+                returns.clear();
+                rc
+            });
 
             // The leased device's receive pool: the mock pool's state under a native structure whose private header is real memory.
-            assert!(arena.pools().pool(PoolKind::PacketReceive).claim_served());
-            let mocked = mock::arena_pool(arena, PoolKind::PacketReceive, Role::Receive);
             // SAFETY: all zeroes is a valid empty pool and private header.
             let native: &'static mut NativePool =
                 Box::leak(Box::new(unsafe { std::mem::zeroed() }));
@@ -1099,7 +1277,24 @@ fn start_refuses_not_ready_until_the_registration_verified_and_after_a_failed_re
                 "{restarted:?}"
             );
 
+            // The driver can retain posted receive buffers after a failed start until its stop returns them.
+            let mut posted = [ptr::null_mut(); 2];
+            // SAFETY: `posted` holds two slots and `mocked.mp` is the armed mock pool of the receive ops.
+            assert_eq!(unsafe { dequeue(mocked.mp, posted.as_mut_ptr(), 2) }, 0);
+            kept.borrow_mut().extend(posted);
+            assert_eq!(arena.report(PoolKind::PacketReceive).posted, 2);
+
             assert!(Port::stop(&mut port).is_ok());
+            assert_eq!(
+                *seen.borrow(),
+                [(0x0402, 2)],
+                "the driver's stop ran once, with bus mastering clear and both buffers still posted"
+            );
+            assert_eq!(
+                arena.report(PoolKind::PacketReceive).posted,
+                0,
+                "the driver's stop returned both ahead of the proof"
+            );
             let stopped = port.stop_proof().expect("a proven stop returns the lease");
             registration.device_stopped(stopped).unwrap();
             assert_eq!(supervisor.requests(), 0, "no containment was asked");

@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-attach-shape-follows-the-kind-held-to-the-grant-the-shape-of-hdd-joins-its-writes",
+  "kind": "contract-change",
+  "changed": "AttachShape::expected of crates/kestrike/src/storage/device/shape.rs gives the kind hdd the shape AttachShape::HDD: the members of AttachShape::EBS with a write_join of 262,144 bytes, one buffer. The start's plan and the attach take the join from the shape, so an hdd volume whose device grants 262,144 bytes joins its payload writes, holds the newest run and cuts a segment at a run's end. A device of the kind that grants less takes the shape its grant selects, with a write_join of 0, and ebs and nvme keep a write_join of 0. The invariant of the record attach-shape-follows-the-kind-held-to-the-grant changes in its sentence on the shape of ebs and hdd. No rule text and no model changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "attach-shape-follows-the-kind-held-to-the-grant"
+  }
+}

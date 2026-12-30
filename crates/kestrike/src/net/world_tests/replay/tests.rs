@@ -1,6 +1,6 @@
 //! Strict replay and reduction of mixed-world bundles.
 
-use crate::oracle::Obligation;
+use crate::oracle::{Obligation, RuleText};
 use crate::sim::action::ActionKind;
 use crate::sim::manifest::Manifest;
 use crate::sim::trace::{RECORD, load, reseal};
@@ -917,13 +917,13 @@ fn violation_bundle(
 }
 
 /// The cataloged rule the synthetic reductions start from.
-const CATALOGED: Failure = Failure::Violation(Obligation::Bytes, UNREGISTERED_BYTES);
+const CATALOGED: Failure = Failure::Violation(Obligation::Bytes, rule!(UNREGISTERED_BYTES));
 
 /// A rule sharing the cataloged rule's first 41 bytes, which the violation
 /// record keeps.
 const SAME_PREFIX: Failure = Failure::Violation(
     Obligation::Bytes,
-    "a bound slot's bytes match no registered contents",
+    RuleText::unlisted("a bound slot's bytes match no registered contents"),
 );
 
 /// Two rules that share the violation record's truncated prefix share one
@@ -940,7 +940,7 @@ fn rules_sharing_a_truncated_prefix_keep_distinct_identities() {
     assert_ne!(
         original,
         identity(
-            &Failure::Violation(Obligation::History, UNREGISTERED_BYTES),
+            &Failure::Violation(Obligation::History, rule!(UNREGISTERED_BYTES)),
             Site::Run
         )
     );
@@ -1059,7 +1059,10 @@ fn an_interrupted_reduction_keeps_its_best_candidate_and_log() {
 #[test]
 fn a_missing_or_unsupported_enabling_condition_refuses_reduction() {
     let manifest = manifest("corrupted");
-    let uncataloged = Failure::Violation(Obligation::History, "a rule no catalog names");
+    let uncataloged = Failure::Violation(
+        Obligation::History,
+        RuleText::unlisted("a rule no catalog names"),
+    );
     let identity = super::FailureIdentity::of_failure;
     assert!(conditions(&identity(&uncataloged, Site::Run)).is_none());
     assert!(conditions(&identity(&CATALOGED, Site::Settled)).is_none());

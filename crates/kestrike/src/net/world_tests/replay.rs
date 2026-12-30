@@ -53,7 +53,7 @@ use super::bundle::{
     identity_event, run_into, scenario, traced,
 };
 use super::{Plan, Plant, WorldKind};
-use crate::oracle::Obligation;
+use crate::oracle::{Obligation, RuleText};
 
 /// A plan flag a reducer may clear: its name and its field.
 type FlagField = (&'static str, fn(&mut Plan) -> &mut bool);
@@ -632,17 +632,17 @@ const BOUNDARY_CHECKED: Condition = Condition {
 /// site it surfaced at and its full text. Each rule here is raised by one
 /// check. An unplanted failure whose rule and site are not here has no
 /// checkable conditions and refuses reduction.
-const CATALOG: &[(Obligation, Site, &str, &[Condition])] = &[
+const CATALOG: &[(Obligation, Site, RuleText, &[Condition])] = &[
     (
         Obligation::Bytes,
         Site::Run,
-        UNREGISTERED_BYTES,
+        rule!(UNREGISTERED_BYTES),
         &[BOUNDARY_CHECKED],
     ),
     (
         Obligation::Bytes,
         Site::Run,
-        UNCHECKED_RECORD,
+        rule!(UNCHECKED_RECORD),
         &[BOUNDARY_CHECKED],
     ),
 ];
@@ -653,7 +653,7 @@ pub(crate) fn conditions(identity: &FailureIdentity) -> Option<&'static [Conditi
     CATALOG
         .iter()
         .find(|(obligation, site, rule, _)| {
-            FailureIdentity::of_failure(&Failure::Violation(*obligation, rule), *site) == *identity
+            FailureIdentity::of_failure(&Failure::Violation(*obligation, *rule), *site) == *identity
         })
         .map(|(.., conditions)| *conditions)
 }

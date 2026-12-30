@@ -1,3 +1,4 @@
+use super::family::HANDOFF_REPLAY;
 use super::reclaim_cases::bounded;
 use super::*;
 use crate::json::Integer;
@@ -20,7 +21,7 @@ fn init_of(run: &str) -> &'static str {
     }
 }
 
-fn scheduled(mut f: CaseFields, schedule: Option<Schedule>) -> CaseFields {
+pub(super) fn scheduled(mut f: CaseFields, schedule: Option<Schedule>) -> CaseFields {
     if let Some(Schedule { step, settings }) = schedule {
         f.step = Some(step.into());
         for &(name, value) in settings {
@@ -36,7 +37,7 @@ fn at(recipe: &[String], case: &str, action: &str, from: usize) -> Result<usize,
     found.map(|found| found + from).ok_or_else(refusal)
 }
 
-fn control(
+pub(super) fn control(
     name: &str,
     invariant: &str,
     recipe: &[String],
@@ -195,6 +196,15 @@ pub(super) fn family_cases() -> Result<Vec<Case>, Refusal> {
     let at = cases.iter().position(|case| case.fields().name == last);
     let at = at.ok_or_else(|| Refusal(format!("tenure: the reclaim cases hold no case {last}")))?;
     cases.splice(at + 1..at + 1, ready_cases()?);
+    cases.extend(resume_cases(&*RESUME_RUNS, &RESUME_CONTROLS)?);
+    cases.extend(mark_cases()?);
+    cases.extend(settle_cases()?);
+    cases.extend(again_cases()?);
+    cases.push(Case::try_from(CaseFields {
+        command: Command::Replay,
+        family: "tenure".into(),
+        ..CaseFields::new(HANDOFF_REPLAY)
+    })?);
     Ok(cases)
 }
 

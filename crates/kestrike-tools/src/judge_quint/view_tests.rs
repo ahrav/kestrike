@@ -17,7 +17,8 @@ fn top() -> PathBuf {
 
 /// A case with what the view gives for it. `argv` stands for the case started with the program
 /// `/q/quint` in the directory `/out/<name>`. The input texts are the model `model` as it stands
-/// under `quint/` and an instance module `module` that binds `constants` in their order.
+/// under `quint/`, an instance module `module` that binds `constants` in their order and, behind
+/// it, each model of `further` as it stands under `quint/`.
 struct Row {
     name: &'static str,
     port: Option<u16>,
@@ -25,6 +26,8 @@ struct Row {
     model: &'static str,
     module: &'static str,
     constants: &'static [(&'static str, &'static str)],
+    /// The models behind `case.qnt`: each model that a trace the case binds names beside its own.
+    further: &'static [&'static str],
     replays: bool,
 }
 
@@ -36,6 +39,7 @@ const ROWS: [Row; 3] = [
         model: "session",
         module: "q1case",
         constants: &session("2"),
+        further: &[],
         replays: false,
     },
     Row {
@@ -59,6 +63,7 @@ const ROWS: [Row; 3] = [
         model: "session",
         module: "q1case",
         constants: &session("3"),
+        further: &[],
         replays: false,
     },
     Row {
@@ -79,6 +84,7 @@ const ROWS: [Row; 3] = [
         model: "detect",
         module: "coreCase",
         constants: &[("BOUND", "7")],
+        further: &["route"],
         replays: true,
     },
 ];
@@ -133,12 +139,20 @@ fn the_view_gives_the_argv_the_input_texts_and_the_constants_of_a_case_of_each_k
             "module {module} {{\n  import {model}({}).* from \"./{model}\"\n}}\n",
             bound.join(", ")
         );
-        let file = format!("{model}.qnt");
-        let text = fs::read_to_string(top().join("quint").join(&file)).unwrap();
-        let inputs = [(file, text), ("case.qnt".to_owned(), instance)];
+        let read = |model: &str| {
+            let file = format!("{model}.qnt");
+            let text = fs::read_to_string(top().join("quint").join(&file)).unwrap();
+            (file, text)
+        };
+        let mut inputs = vec![read(model), ("case.qnt".to_owned(), instance)];
+        inputs.extend(row.further.iter().copied().map(read));
         assert!(view.inputs(case).unwrap() == inputs, "{name}: its inputs");
         let constants = json::Value::Object(view.constants(case).unwrap());
         assert_eq!(json::line(&constants), object(row.constants), "{name}");
+        let (member, stated) = view.stated(case).unwrap();
+        assert_eq!(member, "constants", "{name}");
+        let stated = json::Value::Object(stated);
+        assert_eq!(json::line(&stated), object(row.constants), "{name}");
         assert_eq!(view.replays(case).unwrap(), row.replays, "{name}");
     }
 }

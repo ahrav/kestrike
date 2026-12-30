@@ -1,5 +1,5 @@
-// The crate's module tree, included by the library root and the
-// simulation worker's root so both compile the same modules.
+// The crate's module tree, included by the library's root and by the root
+// of each test target that compiles it.
 
 // Outside the four exempt configurations below, an aarch64 build of the crate
 // compiles with the `lse` target feature, so its atomic read-modify-writes are
@@ -24,15 +24,44 @@
      when set, replace the flags of .cargo/config.toml, which Cargo reads from the working directory's ancestors."
 );
 
+// `test_module!` hands the declaration of one test module to the
+// `unit_test!` in scope at the call: the unit target that keeps the
+// module's tests compiles it, and the other unit targets drop it with its
+// fixtures. A keeping root puts its test attribute on the first item,
+// `dropped`, and `#[cfg(any())]` removes both. The call takes the
+// visibility and the `mod` item alone; the module's `cfg` stands on the
+// call. "Test wraps" of `docs/agents/ci.md` says which declarations may
+// stand in one, and `select-tests check` and `weaken-orderings check` hold
+// this definition to its tokens.
+#[cfg(test)]
+macro_rules! test_module {
+    ($visibility:vis mod $name:ident;) => {
+        unit_test! { #[cfg(any())] fn dropped() {} $visibility mod $name; }
+    };
+}
+
 // A root that brings in the `#[test]` attribute of `unit-test-attribute`
 // receives each test function of the tree through the `unit_test!` in scope
 // where the function stands. This one covers every module that defines none
 // of its own and gives the tests to the library's test target; `storage`,
 // `failover`, `net` and `host` define their own. A root without the
-// attribute compiles the standard `#[test]` and never expands these macros.
+// attribute compiles the standard `#[test]` and reaches these macros through
+// `test_module!` alone: the simulation worker's, whose root macros pass
+// their tokens through.
 #[cfg(test)]
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+macro_rules! rule {
+    ($text:expr) => {{
+        const LISTED_RULE: $crate::oracle::RuleText = $crate::oracle::RuleText::listed(
+            $text,
+            &$crate::net::world_tests::narrate::rules::LISTS,
+        );
+        LISTED_RULE
+    }};
 }
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -69,12 +98,24 @@ mod entropy;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod net;
 
+#[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
+mod geometry_kani;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod failover_identity_control_tests;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod failover_records_control_tests;
+
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod records;
 #[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
 mod records_kani;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod records_tests;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod record_layout_control_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod scratch;
@@ -114,10 +155,16 @@ mod own_peak_tests;
 mod oracle;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod arena_control_tests;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod clients_closed_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod gates_closed_tests;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod sequences_closed_tests;
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[cfg_attr(test, warn(clippy::disallowed_methods))]

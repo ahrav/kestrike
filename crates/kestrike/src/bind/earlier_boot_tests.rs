@@ -5,12 +5,17 @@ use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 use std::rc::Rc;
 
 use super::binder::{
-    BindError, BindRequest, Binder, EarlierBoot, EarlierRecord, EniRequest, VFIO, mappings_path,
+    BindError, BindRequest, Binder, EarlierBoot, EarlierRecord, EniRequest, OtherRecord, Released,
+    VFIO, mappings_path,
 };
 use super::binder_tests::{
-    ALLOWLISTED, LATER_BOOT, PEERS, kernel_logs, new_binder, observed, rebooted, request, untouched,
+    ALLOWLISTED, LATER_BOOT, PEERS, kernel_logs, new_binder, observed, put_back, rebooted, request,
+    untouched,
 };
-use super::fixture::{BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME};
+use super::fixture::{
+    BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, StandInOverflow, VOLUME, owner_dir,
+    record_at,
+};
 use super::identity::IdentityError;
 use super::kind::{DeviceKind, DeviceRequest};
 use super::kind_tests::admitted;
@@ -96,6 +101,11 @@ fn earlier(
     binder.bind_earlier(request).0
 }
 
+fn named(boot: &str, at: &str) -> OtherRecord {
+    let (boot, at) = (boot.to_owned(), at.to_owned());
+    OtherRecord::Named { boot, at }
+}
+
 fn volume<'r>(device: DeviceRequest<'r>, wc: &'r WcManifest) -> BindRequest<'r> {
     BindRequest {
         device: Some(device),
@@ -162,7 +172,7 @@ fn a_bind_over_an_earlier_record_replaces_it_and_binds_each_kind_again() {
         binder.bind(&request).expect(case);
         let stale = record(&binder).expect(case);
         binder.release(&[]).expect(case);
-        fs::write(mappings_path(&binder.state_dir), &stale).unwrap();
+        put_back(&binder, &stale);
         boot_id(&fixture, LATER_BOOT);
         assert_eq!(
             observed(&fixture, BDF).0.as_deref(),
@@ -371,6 +381,41 @@ fn a_directory_with_no_record_binds_nothing() {
 }
 
 #[test]
+fn a_bind_over_an_earlier_record_refuses_a_controller_that_another_owner_s_record_names() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let stale = rebooted(&fixture, &binder, (true, false));
+    let other = fixture.root.join("owner-2");
+    owner_dir(&other).unwrap();
+    record_at(mappings_path(&other), &stale).unwrap();
+    let manifest = Fixture::manifest_of(&binder.host);
+    let others = [other.clone()];
+    let beside = BindRequest {
+        others: &others,
+        ..volume(DeviceRequest::ebs(VOLUME), &manifest)
+    };
+    let writes = binder.kernel.writes.borrow().len();
+    let refused = earlier(&binder, &beside);
+    assert!(
+        matches!(&refused, Err(BindError::OtherOwner { bdf, state_dir, record })
+            if bdf == BDF && *state_dir == other && *record == named(BOOT, BDF)),
+        "{refused:?}"
+    );
+    assert_eq!(
+        (
+            record(&binder),
+            binder.kernel.writes.borrow().len(),
+            drivers(&fixture)
+        ),
+        (Some(stale), writes, kernel_drivers()),
+        "the record stands byte for byte, with no driver write"
+    );
+    fs::remove_file(mappings_path(&other)).unwrap();
+    let (cleared, _) = earlier(&binder, &beside).expect("beside a directory with no record");
+    assert_eq!(cleared, BOOT);
+}
+
+#[test]
 fn a_bind_refused_ahead_of_its_record_keeps_the_earlier_record_and_the_next_call_binds() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
@@ -505,12 +550,7 @@ fn a_failed_step_of_the_publication_leaves_a_record_of_the_earlier_boot_and_the_
         let request = volume(DeviceRequest::ebs(VOLUME), &manifest);
         let first = nth(step, 1, libc::ENOSPC);
         let (refused, _) = scripted_run(&first, |_| {}, || earlier(&binder, &request));
-        let Err(BindError::Step {
-            step: "mappings",
-            error: Some(error),
-            state,
-        }) = &refused
-        else {
+        let Err(BindError::EarlierKept { error, state }) = &refused else {
             panic!("{step:?}: {refused:?}");
         };
         assert_eq!(
@@ -618,9 +658,9 @@ fn a_publication_and_an_earlier_record_s_write_that_both_fail_ahead_of_their_ren
         (RecordStep::Create, Scripted::Errno(libc::ENOSPC)),
     ];
     let (refused, _) = scripted_run(&both, |_| {}, || earlier(&binder, &request));
-    let step = matches!(&refused, Err(BindError::Step { step: "mappings", error: Some(error), .. })
+    let kept = matches!(&refused, Err(BindError::EarlierKept { error, .. })
         if error.kind() == kind_of(libc::ENOSPC));
-    assert!(step, "{refused:?}");
+    assert!(kept, "{refused:?}");
     assert_eq!(
         (recorded(&binder), drivers(&fixture)),
         (standing(BOOT, BDF), kernel_drivers())
@@ -694,32 +734,40 @@ fn an_unwind_at_each_step_of_the_earlier_record_s_write_leaves_the_bind_s_record
 
 #[test]
 fn the_earlier_record_s_write_runs_under_the_lock_of_the_device_it_names() {
-    let fixture = Fixture::new(4096);
-    let binder = new_binder(&fixture);
-    rebooted(&fixture, &binder, (true, false));
-    let manifest = Fixture::manifest_of(&binder.host);
-    let request = volume(DeviceRequest::ebs(VOLUME), &manifest);
-    binder.kernel.fail.replace(Some(UNBIND));
-    let probe = Rc::new(RefCell::new(None));
-    let (locks, keep) = (fixture.device_locks(), probe.clone());
-    let ahead = replay_control::ahead_of("republish", move || {
-        *keep.borrow_mut() = Some(DeviceLock::acquire(&locks, BDF).is_ok());
-    });
-    let refused = earlier(&binder, &request);
-    drop(ahead);
-    assert!(
-        matches!(refused, Err(BindError::Step { step: "unbind", .. })),
-        "{refused:?}"
-    );
-    assert_eq!(
-        *probe.borrow(),
-        Some(false),
-        "the device's lock is held at the write"
-    );
-    assert!(
-        DeviceLock::acquire(&fixture.device_locks(), BDF).is_ok(),
-        "premise: the lock is free behind the call"
-    );
+    for moved in [true, false] {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        rebooted(&fixture, &binder, (true, false));
+        let manifest = Fixture::manifest_of(&binder.host);
+        let request = volume(DeviceRequest::ebs(VOLUME), &manifest);
+        let (publication, step) = match moved {
+            true => (Vec::new(), "unbind"),
+            false => (nth(RecordStep::Create, 1, libc::ENOSPC), "mappings"),
+        };
+        binder.kernel.fail.replace(moved.then_some(UNBIND));
+        let probe = Rc::new(RefCell::new(None));
+        let (locks, keep) = (fixture.device_locks(), probe.clone());
+        let ahead = replay_control::ahead_of("republish", move || {
+            *keep.borrow_mut() = Some(DeviceLock::acquire(&locks, BDF).is_ok());
+        });
+        let (refused, _) = scripted_run(&publication, |_| {}, || earlier(&binder, &request));
+        drop(ahead);
+        let ended = match &refused {
+            Err(BindError::Step { step, .. }) => *step,
+            Err(BindError::EarlierKept { .. }) => "mappings",
+            _ => "another end",
+        };
+        assert_eq!(ended, step, "{refused:?}");
+        assert_eq!(
+            *probe.borrow(),
+            Some(false),
+            "{step}: the device's lock is held at the write"
+        );
+        assert!(
+            super::fixture::device_acquired_once_free(&fixture.device_locks(), BDF).is_ok(),
+            "{step}, premise: the lock is free behind the call"
+        );
+    }
 }
 
 #[test]
@@ -779,6 +827,49 @@ fn a_record_of_another_address_binds_the_controller_where_its_serial_stands() {
 }
 
 #[test]
+fn a_detached_release_keeps_an_earlier_boot_s_record_of_each_kind_whose_controller_stands_at_another_address()
+ {
+    for (case, fixture, device, ..) in admitted() {
+        let binder = new_binder(&fixture);
+        let manifest = Fixture::manifest_of(&binder.host);
+        binder.bind(&volume(device, &manifest)).expect(case);
+        let stale = record(&binder).expect(case);
+        binder.release(&[]).expect(case);
+        put_back(&binder, &stale);
+        boot_id(&fixture, LATER_BOOT);
+        let stale = recorded_at(&binder, EMPTY_BDF);
+        let logs = kernel_logs(&binder);
+        let refused = binder.release_expecting(&[], VOLUME, true).0;
+        let at_another = EarlierBoot::Serial {
+            bdf: EMPTY_BDF.to_owned(),
+            found: Ok(BDF.to_owned()),
+        };
+        assert!(
+            matches!(&refused, Err(BindError::EarlierBoot(unmet)) if *unmet == at_another),
+            "{case}: {refused:?}"
+        );
+        assert_eq!(
+            (record(&binder), kernel_logs(&binder)),
+            (Some(stale), logs),
+            "{case}: the record and the kernel's logs"
+        );
+        let replaced = "AWS9F8E7D6C5B4A3210";
+        fixture.file("sys/class/nvme/nvme1/serial", &format!("{replaced:<20}\n"));
+        let cleared = binder.release_expecting(&[], VOLUME, true).0;
+        let boot = BOOT.to_owned();
+        assert!(
+            matches!(&cleared, Ok(Released::Cleared { boot: of }) if *of == boot),
+            "{case}, a controller of another serial in the place of the recorded one: {cleared:?}"
+        );
+        assert_eq!(
+            (record(&binder), kernel_logs(&binder)),
+            (None, logs),
+            "{case}: the cleared record and the kernel's logs"
+        );
+    }
+}
+
+#[test]
 fn a_command_with_no_serial_or_with_another_volume_id_binds_nothing_over_a_record_of_a_stated_serial()
  {
     let mut stated = 0;
@@ -792,7 +883,7 @@ fn a_command_with_no_serial_or_with_another_volume_id_binds_nothing_over_a_recor
         binder.bind(&volume(device, &manifest)).expect(case);
         let stale = record(&binder).expect(case);
         binder.release(&[]).expect(case);
-        fs::write(mappings_path(&binder.state_dir), &stale).unwrap();
+        put_back(&binder, &stale);
         boot_id(&fixture, LATER_BOOT);
         let logs = kernel_logs(&binder);
         let unstated = DeviceRequest {
@@ -862,7 +953,7 @@ fn a_record_of_one_hdd_row_binds_nothing_for_a_command_of_the_other_row_under_th
         first.expect("premise: the controller carries the serial under the recorded row");
         let stale = record(&binder).expect(case);
         binder.release(&[]).expect(case);
-        fs::write(mappings_path(&binder.state_dir), &stale).unwrap();
+        put_back(&binder, &stale);
         boot_id(&fixture, LATER_BOOT);
         retype(later);
         let logs = kernel_logs(&binder);
@@ -920,6 +1011,43 @@ fn a_record_that_group_or_others_can_write_binds_nothing_and_stays() {
             earlier(&binder, &request).expect("a record that its owner alone writes");
         assert_eq!(cleared, BOOT, "{mode:o}");
     }
+}
+
+#[test]
+fn a_record_whose_owner_reads_as_the_overflow_user_binds_nothing_and_stays() {
+    use std::os::unix::fs::MetadataExt;
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let stale = rebooted(&fixture, &binder, (true, false));
+    let manifest = Fixture::manifest_of(&binder.host);
+    let request = volume(DeviceRequest::ebs(VOLUME), &manifest);
+    let logs = kernel_logs(&binder);
+    let owner = fs::metadata(mappings_path(&binder.state_dir))
+        .unwrap()
+        .uid();
+    let stand_in = Rc::new(RefCell::new(None));
+    let (keep, held) = (stand_in.clone(), fixture.root.clone());
+    let ahead = replay_control::ahead_of("readRecord", move || {
+        *keep.borrow_mut() = Some(StandInOverflow::holding(&held, &format!("{owner}\n")));
+    });
+    let refused = earlier(&binder, &request);
+    drop(ahead);
+    assert!(
+        stand_in.borrow_mut().take().is_some(),
+        "premise: from the record's read on, the record's owner is the overflow user"
+    );
+    assert!(
+        matches!(&refused, Err(BindError::Mappings(MappingsError::Io(error)))
+            if error.kind() == io::ErrorKind::InvalidData),
+        "{refused:?}"
+    );
+    assert_eq!(
+        (record(&binder), kernel_logs(&binder), drivers(&fixture)),
+        (Some(stale), logs, kernel_drivers()),
+        "the record, the kernel's logs and the drivers"
+    );
+    let (cleared, _) = earlier(&binder, &request).expect("a record of an owner the rule trusts");
+    assert_eq!(cleared, BOOT);
 }
 
 #[test]

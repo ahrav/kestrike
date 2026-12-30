@@ -16,7 +16,8 @@
 //!    reads every object.
 //! 2. The reconciler's fresh-host steps name D standby. C's production serving duties are built as the
 //!    `alarm_histories` tenure's are ([`capturing_duties`]), over a store client that records its requests, with a
-//!    view period longer than the window and a capture policy whose time ceiling falls inside it. C turns until its
+//!    view period longer than the window and a capture policy whose time ceiling falls inside it. Each turn of C
+//!    marks a publication due once the ceiling is due ([`owe_when_due`]). C turns until its
 //!    journal is open; the open's one view followed the designation. The record's version, the named slot's bytes
 //!    and the bytes of C's recorded suffix are noted.
 //! 3. D's takeover runs over a device that runs the window before it forwards the preempt ([`Windowed`]), so the
@@ -182,10 +183,11 @@ enum Window {
 }
 
 /// A takeover's device that runs `window` before it forwards the preempt to `card`: the window lies behind the
-/// takeover's compare-and-swap, which precedes every device call (CAS-BEFORE-DEVICE), and ahead of the fence.
-struct Windowed<'a> {
-    card: Card,
-    window: &'a mut dyn FnMut(),
+/// takeover's compare-and-swap, which precedes every device call (CAS-BEFORE-DEVICE), and ahead of the fence. A
+/// `window` that fails ends the preempt with that failure, and the card sees no preempt.
+pub(super) struct Windowed<'a> {
+    pub(super) card: Card,
+    pub(super) window: &'a mut dyn FnMut() -> Result<(), Failed>,
 }
 
 impl Device for Windowed<'_> {
@@ -210,7 +212,7 @@ impl Device for Windowed<'_> {
     }
 
     fn preempt(&mut self, preempt: LineagePreempt) -> Result<(), Failed> {
-        (self.window)();
+        (self.window)()?;
         Device::preempt(&mut self.card, preempt)
     }
 }
@@ -258,6 +260,10 @@ impl Store for Dropping {
     fn namespace(&self) -> Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 /// `host`'s takeover of the record as it stands, as [`World::takeover`] runs it, with `window` run between the
@@ -279,7 +285,10 @@ fn takeover_around(
     let mut client =
         StoreClient::open(store, MemLog::default()).expect("the takeover's store client");
     let taken = {
-        let mut window = || window(world);
+        let mut window = || {
+            window(world);
+            Ok(())
+        };
         let mut device = Windowed {
             card,
             window: &mut window,
@@ -394,7 +403,7 @@ impl<'a, 'w> Capturing<'a, 'w> {
         let periods = Periods::new(&world.bounds, view_us, view_us, (1, ROUND_US));
         // `policy_bounded` builds the policy at time zero of the turn clock, so its ceiling is a time on that clock.
         let ceiling_ns = (c.time() + ceiling * ROUND_US) * 1_000;
-        let duties = capturing_duties(
+        let mut duties = capturing_duties(
             c,
             c_host(),
             client.expect("the duties' store client"),
@@ -403,12 +412,15 @@ impl<'a, 'w> Capturing<'a, 'w> {
                 policy_bounded(ceiling_ns, 1 << 12),
             ),
         );
+        duties.period_only = true;
         Self { c, duties, sent }
     }
 
-    /// One round of C, then the turn of its duties.
+    /// When C reaches the capture policy's time ceiling, [`owe_when_due`] marks publication due before
+    /// `duties.turn` runs.
     fn turn(&mut self) {
         let now = self.c.step();
+        owe_when_due(&mut self.duties, now);
         let exit = self.duties.turn(&mut self.c.owner, now);
         assert_eq!(exit, None, "C's duties keep the tenure serving");
     }
@@ -673,6 +685,7 @@ struct Ran {
 /// first block where the window holds C's commands, that D's warm load omitted no entry, and that D's device
 /// reads no unit of a checkpoint slot but those of the named checkpoint.
 fn run(drawn: Drawn, window: Window, carried: Carried) -> Ran {
+    let _owing = Owing::set();
     let mut world = World::new(OBJECTS, false);
     let seeded = world.a.named;
     let served = serve_taken(&mut world, c_host(), |world, c, _| {

@@ -6,7 +6,9 @@
 //! stands in for no object of a commit, with `GIT_GRAFT_FILE` empty, so that a graft file gives
 //! no commit other parents than it stores, with the targets of Git's second tracing off where
 //! the caller's environment names none, so that a target of the caller's Git configuration
-//! writes no trace, and without the variables that set Git's pathspec mode, so
+//! writes no trace, with Git's search for a repository ended at the checkout's top, by
+//! [`confined`], so that a checkout with no repository of its own is compared with no commit of
+//! a repository above it, and without the variables that set Git's pathspec mode, so
 //! those modes change no
 //! judgment and end no admission. Both hold each record to the catalog's shape rule through
 //! [`malformed`] before
@@ -15,22 +17,25 @@
 //! records under the tree's, the base's under those of the merge base.
 //! [`base_contract`] uses tree-entry object ids for catalog and inventory reads.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Child, Output, Stdio};
 
+use super::admit::{limited, read_strict};
 use super::fault::Fault;
 use super::records::{keyed, malformed, records_of};
 use super::register::{Files, try_strict_json};
 use super::report::Refusal;
 use super::shared::{Crash, READ_LIMIT, nonblank};
+use super::values::{member, members};
 use crate::environ::{Environ, get, remove, set};
-use crate::json::{Object, Text, Unfit, Value};
+use crate::json::{self, Object, Text, Unfit, Value};
 use crate::research_artifacts::{Entry, tree_entries};
 use crate::selector::qualified_lanes;
 use crate::text::{strip_str, text};
+use crate::tools::record_places::top::{CEILING, LEVEL, apart, ceiling};
 use crate::{git, python};
 
 const CODE: &str = "contract-change";
@@ -45,6 +50,11 @@ const TRACE_TARGETS: [&str; 3] = ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_
 const CATALOG: &str = "verification/obligations.json";
 const INVENTORY: &str = "scripts/test-inventory.json";
 const REGISTER: &str = "verification/intake";
+/// `NUMBERED` lists the host report and reconciler status contracts that [`schema_judgment`] compares.
+const NUMBERED: [&str; 2] = [
+    "crates/kestrike/src/failover/report/contract.json",
+    "crates/kestrike/src/failover/report/status_contract.json",
+];
 
 /// The caller writes `UNCOMPARED` to standard error when [`contract_command`] returns it as the
 /// notice.
@@ -165,14 +175,59 @@ pub fn contract_judgment(
     Ok((refusals, changes))
 }
 
+fn coded(contract: &Object) -> BTreeSet<String> {
+    let mut rows = BTreeSet::new();
+    for member in ["labels", "label_first_code", "wire"] {
+        let Some(Value::Object(tables)) = contract.get(member) else {
+            continue;
+        };
+        for (name, table) in tables.iter() {
+            let items = match table {
+                Value::Array(items) => &items[..],
+                Value::Integer(_) => std::slice::from_ref(table),
+                _ => &[],
+            };
+            let row = |(at, item)| format!("{member}.{name}[{at}] {}", json::line_sorted(item));
+            rows.extend(items.iter().enumerate().map(row));
+        }
+    }
+    rows
+}
+
+/// Changes to [`coded`] rows require `tree.schema > base.schema`. A violation produces a
+/// `contract-schema` [`Refusal`].
+fn schema_judgment(name: &str, base: &Value, tree: &Value) -> Result<Option<Refusal>, Fault> {
+    let (from, to) = (member(base, "schema")?, member(tree, "schema")?);
+    let (held, now) = (coded(members(base)?), coded(members(tree)?));
+    if held == now || python::less(from, to) == Some(true) {
+        return Ok(None);
+    }
+    let gone = held.difference(&now).map(|row| format!(" -{row}"));
+    let new = now.difference(&held).map(|row| format!(" +{row}"));
+    let (rows, from, to) = (
+        gone.chain(new).collect::<String>(),
+        json::line(from),
+        json::line(to),
+    );
+    Ok(Some(Refusal {
+        code: "contract-schema",
+        record: Value::String(name.into()),
+        reason: format!(
+            "{name} states schema {to}, no number above the base's {from}, and differs in{rows}"
+        )
+        .into(),
+    }))
+}
+
 /// `Base` holds what [`base_contract`] read: the whole id of the commit compared, the `invariant`
-/// of each record of that commit's catalog under its id, and the stems of the `*.json` names
-/// directly under that commit's register.
+/// of each record of that commit's catalog under its id, the stems of the `*.json` names
+/// directly under that commit's register, and each contract of [`NUMBERED`] that the commit holds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Base {
     pub commit: Text,
     pub invariants: HashMap<Text, Value>,
     pub rows: HashSet<Text>,
+    contracts: Vec<(&'static str, Value)>,
 }
 
 /// `untraced` sets each of [`TRACE_TARGETS`] that `environ` leaves unset or empty to `0`: a
@@ -244,6 +299,74 @@ pub(super) fn git_read(
 ) -> Result<Option<Vec<u8>>, Crash> {
     let done = git_ended(top, environ, args)?;
     Ok(done.status.success().then_some(done.stdout))
+}
+
+/// `confined` is `environ` with Git's search for a repository ended at `top`, so a checkout that
+/// holds no repository of its own is read through none that stands above it, and without the
+/// variables that set Git's pathspec mode, which Git refuses beside the literal mode the pointer
+/// rule's children ask for and for a listing of a tree by its paths. Where the directory above
+/// `top` holds a
+/// colon, which the variable that ends
+/// the search cannot state, Git is asked which repository it finds from `top`, and the search
+/// stays open where that repository is the checkout's own: its top level is `top` itself, and
+/// its Git directory is the one that the `.git` entry at `top` names, a directory or the file of
+/// a linked work tree. The top level alone shows no such thing: a repository above the checkout
+/// whose `core.worktree` names the checkout prints the checkout's path as its own.
+///
+/// # Errors
+///
+/// `confined` returns a crash where `top` does not resolve, and where the directory above it
+/// holds a colon and Git finds no repository whose top level is `top` and whose Git directory
+/// the `.git` entry at `top` names, or a Git child that is asked cannot run.
+pub(super) fn confined(top: &Path, environ: &Environ) -> Result<Environ, Fault> {
+    let mut given = git::without_pathspec_modes(environ.clone());
+    match ceiling(top, environ) {
+        Ok(Some(value)) => set(&mut given, CEILING, value),
+        Ok(None) => (),
+        Err(reason) => {
+            let mut found = given.clone();
+            for name in git::REPOSITORY_VARIABLES {
+                remove(&mut found, name);
+            }
+            let level = git_ended(top, &found, &LEVEL.map(OsStr::new))?;
+            let level = level.status.success() && apart(top, &level.stdout).is_none();
+            if !(level && own_repository(top, &found)?) {
+                return Err(Crash::new(Text::from(reason)).into());
+            }
+        }
+    }
+    Ok(given)
+}
+
+/// The words that ask Git for the absolute path of the Git directory of the repository it reads.
+const GIT_DIRECTORY: [&str; 2] = ["rev-parse", "--absolute-git-dir"];
+/// The word that names the `.git` entry of the directory a Git child runs in as its repository,
+/// with no search: a directory, or the file by which a linked work tree names its own.
+const OWN: &str = "--git-dir=.git";
+
+/// `own_repository` tells whether the repository Git finds from `top` under an open search, in
+/// `found`, is the one that the `.git` entry at `top` names: Git answers the question of its Git
+/// directory both ways, and the two answers resolve to one path. A checkout with no `.git`
+/// entry has no second answer, whatever repository above it claims its directory as a work
+/// tree.
+///
+/// # Errors
+///
+/// `own_repository` returns the crash of a Git child that cannot run.
+fn own_repository(top: &Path, found: &Environ) -> Result<bool, Fault> {
+    let asked = |words: &[&str]| -> Result<Option<std::path::PathBuf>, Fault> {
+        let words: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        let printed = git_read(top, found, &words)?;
+        Ok(printed.and_then(|printed| {
+            let printed = printed.strip_suffix(b"\n").unwrap_or(&printed);
+            let named = Path::new(OsStr::from_bytes(printed));
+            let whole = named.is_absolute();
+            whole.then(|| crate::paths::resolve(named).ok()).flatten()
+        }))
+    };
+    let open = asked(&GIT_DIRECTORY)?;
+    let own = asked(&[&[OWN][..], &GIT_DIRECTORY[..]].concat())?;
+    Ok(open.is_some() && open == own)
 }
 
 fn commit_of(answer: &[u8]) -> Result<&str, Fault> {
@@ -372,22 +495,27 @@ fn base_invariants(catalog: &Value, fuzz: &[Text]) -> Result<HashMap<Text, Value
 }
 
 /// `base_contract` reads the contract of the merge base of `base` and `HEAD`. Its Git children
-/// run in `environ` without the variables that set Git's pathspec mode: Git refuses the listing
+/// run in `environ` as [`confined`] gives it: with Git's search for a repository ended at
+/// `top`, so that the base is a commit of the checkout's own repository and a checkout that
+/// holds none is compared with no commit of a repository above it, and without the variables
+/// that set Git's pathspec mode: Git refuses the listing
 /// of a tree by its paths under the glob mode and under the mode that folds case, and each path
 /// the listing names is one the tool wrote, to be read as it is written.
 ///
 /// # Errors
 ///
 /// `base_contract` returns a `Crash` [`Fault`] when a Git child cannot run, when `base` names no
-/// commit, when the commit shares no history with `HEAD`, when the tree, the catalog or the
+/// commit of the checkout's own repository, a `base` that only a repository above the checkout
+/// holds among them, when the commit shares no history with
+/// `HEAD`, when the tree, the catalog or the
 /// inventory cannot be read, when either file exceeds [`READ_LIMIT`] bytes, contains invalid
 /// UTF-8 or is no strict JSON, when the parse of either finds no room, which the crash says
 /// with the reservation, and when the catalog fails [`records_of`] or holds an item
 /// the shape rule fails: that crash ends in `record`, the item's name and the sentence of the
 /// failed rule. It returns a `UnicodeDecodeError` [`Fault`] when Git prints a commit id
-/// containing invalid UTF-8.
+/// containing invalid UTF-8. It returns the crash of [`confined`] as well.
 pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base, Fault> {
-    let environ = &git::without_pathspec_modes(environ.clone());
+    let environ = &confined(top, environ)?;
     let shown = || python::repr_3_9(&Value::String(Text::from_os(base)));
     let mut word = base.to_owned();
     word.push("^{commit}");
@@ -414,6 +542,7 @@ pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base
     let files: Vec<&OsStr> = files
         .into_iter()
         .chain([CATALOG, INVENTORY])
+        .chain(NUMBERED)
         .map(OsStr::new)
         .collect();
     let entries = tree_entries(&git_read(top, environ, &files)?.ok_or_else(unlisted)?);
@@ -447,6 +576,10 @@ pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base
         invariants = base_invariants(&catalog, &fuzz)
             .map_err(|reason| Crash::new(text!(unreadable(CATALOG), ": ", reason)))?;
     }
+    let mut contracts = Vec::new();
+    for name in NUMBERED {
+        contracts.extend(held(name)?.map(|contract| (name, contract)));
+    }
     let rows = listed
         .split(|&byte| byte == 0)
         .filter_map(|name| {
@@ -459,6 +592,7 @@ pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base
         commit: Text::from(commit),
         invariants,
         rows,
+        contracts,
     })
 }
 
@@ -478,8 +612,8 @@ pub struct Compared {
 ///
 /// # Errors
 ///
-/// `contract_command` propagates a [`Fault`] from [`base_contract`]
-/// and from [`contract_judgment`].
+/// `contract_command` propagates a [`Fault`] from [`base_contract`], from [`contract_judgment`]
+/// and from [`read_strict`] for a contract of [`NUMBERED`] that the base holds.
 pub fn contract_command(
     top: &Path,
     catalog: &Value,
@@ -499,7 +633,12 @@ pub fn contract_command(
         });
     };
     let base = base_contract(top, base, environ)?;
-    let (refusals, changes) = contract_judgment(catalog, rows, &base.invariants, &base.rows, fuzz)?;
+    let (mut refusals, changes) =
+        contract_judgment(catalog, rows, &base.invariants, &base.rows, fuzz)?;
+    for (name, held) in &base.contracts {
+        let tree = read_strict(top, name, limited)?;
+        refusals.extend(schema_judgment(name, held, &tree)?);
+    }
     let changes = changes
         .into_iter()
         .map(|change| {

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-single-reach-successor-write-exact-version-the-named-volume",
+  "kind": "contract-change",
+  "changed": "The invariant of single-reach-successor-write-exact-version adds one refusal of the shard write: Stale, with no write, where the receipt records another created volume than the one its caller names. `Reconciler::supersede` takes that volume beside the shard, as `record_attach_bound` does. Before, it moved the shard to whatever volume the receipt recorded at the call. Its reference no longer says that the constructors of the loss evidence compile for tests and Kani alone, and names the zone loop's step as the caller.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-successor-write-exact-version",
+    "reason": "The caller judges the host and the listing of one volume, and a second caller can give that volume up and record the next one between that look and the call."
+  }
+}

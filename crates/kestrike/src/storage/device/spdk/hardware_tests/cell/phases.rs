@@ -1,25 +1,30 @@
 //! The five phases of a measured run (load, steady, saturation, restart, refill) through the one timed loop. A run is four stretches over a bench's rig with a session draw directly behind each zeroing, so every open takes a session that the store has recorded since the device was last zeroed.
 
-use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Write};
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::num::NonZeroUsize;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::binding::Journal;
+use super::clocked::{Clocked, Clocks};
+use super::journal::{Drain, Journaled, OPENED, Opening, Reading, Stored};
 use super::measure::StepEnds;
-use super::ops::{Drained, Local, STAGED_LIMIT, Written, overstaged};
+use super::ops::{Drained, Local, Pool, STAGED_LIMIT, Written, overstaged};
 use super::owner::{
-    Attach, CellRig, Cut, EVENTS, OpenRecord, Shape, Storages, Tenure, Turn, clean_stop, idle,
-    open, stop, warm_reads_peak, zero, zero_held,
+    Attach, CellRig, Cut, OpenRecord, Opened, Shape, Storages, Tenure, Turn, clean_stop,
+    clean_stop_journaled, idle, open, stop, warm_reads_peak, zero, zero_held,
 };
 use super::samples::{Samples, unwritten};
+use super::seconds::Second;
 use super::tape::Tape;
-use super::timed::{Bounds, Ends, Mode, Row, Turns, counted, forward};
+use super::timed::{Bounds, Ends, Mode, Row, Turns, forward, placed};
 use super::tools::{POLL, readable, threaded, until};
-use crate::storage::os::{LinuxPlatform, OsCode, Platform};
+use crate::storage::Storage;
+use crate::storage::test_platform::TestPlatform;
 
 const SECOND_US: u64 = 1_000_000;
 
@@ -31,6 +36,21 @@ fn compared(tape: &Tape, plan: &Plan, key: u64) -> Option<u64> {
 
 /// `PHASES` lists the phases in execution order.
 pub(crate) const PHASES: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
+
+/// The rows a second that the saturation's room in the samples' store is sized for: the phase runs to a cutoff, so its count of rows has no bound of the tape's.
+pub(crate) const SATURATION_ROWS_A_SECOND: u64 = 1 << 19;
+
+/// The most rows that `phase` of a run of `plan` hands the samples' store, which a runner reserves ahead of the phase ([`Samples::roomed`]): the load and the refill one fill of each of the tape's `load` rows; steady and the restart a get of each row of their span and a fill behind it; and the saturation [`SATURATION_ROWS_A_SECOND`] for each of its seconds. A phase that passes its count grows the store, and the record says so.
+pub(crate) fn rows_most(phase: &str, plan: &Plan, load: usize) -> u64 {
+    let spanned = |seconds: u64| plan.rate.saturating_mul(seconds).saturating_mul(2);
+    match phase {
+        "load" | "refill" => load as u64,
+        "steady" => spanned(plan.steady_s),
+        "restart" => spanned(plan.restart_span_s),
+        "saturation" => plan.saturation_s.saturating_mul(SATURATION_ROWS_A_SECOND),
+        _ => 0,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Plan {
@@ -44,6 +64,24 @@ pub(crate) struct Plan {
     pub(crate) refill_cap_s: u64,
     pub(crate) limit_us: u64,
     pub(crate) samples_limit: u64,
+    /// `Some(count)` makes `storing` use `record.filling(count)` for an existing record. `None` preserves the record.
+    pub(crate) fills: Option<u32>,
+    /// The workload fills its volume to the marks of the owner's plan.
+    pub(crate) full: bool,
+}
+
+impl Plan {
+    /// `storing` returns a clone of `shape`. When `shape.record` is `Some(record)` and `fills` is `Some(count)`, the clone's record is `Some(record.filling(count))`.
+    pub(crate) fn storing(&self) -> Shape {
+        let stated = |record: &super::shape::Record| match self.fills {
+            Some(fills) => record.filling(fills),
+            None => record.clone(),
+        };
+        Shape {
+            record: self.shape.record.as_ref().map(stated),
+            ..self.shape.clone()
+        }
+    }
 }
 
 /// When `cut` is `None`, the run reached its planned end; rows in `samples` can still read `refused`, `error` or `mismatched`.
@@ -56,10 +94,15 @@ pub(crate) struct Ran {
     pub(crate) drained: Vec<(&'static str, Drained)>,
     /// `written` records per-phase counts of submitted payload write commands and the members they carried, in execution order.
     pub(crate) written: Vec<(&'static str, Written)>,
+    pub(crate) drive_seconds: Vec<(&'static str, Vec<Second>)>,
     /// `restart_wait_us` is the restart gate's wait in microseconds on a gated run: from the wait's opening reading, which follows the clean stop and the release of its storages, to the restart's first reading. It is `None` on an ungated run and on a run cut ahead of that first reading.
     pub(crate) restart_wait_us: Option<u64>,
     /// `busy` records, in execution order, each phase whose closing succeeded and whose span `samples.spanned` returned.
     pub(crate) busy: Vec<(&'static str, Busy)>,
+    pub(crate) concurrency: u32,
+    pub(crate) fills: u32,
+    pub(crate) journal: Journaled,
+    pub(crate) lives: Vec<serde_json::Value>,
     pub(crate) cut: Option<Cut>,
 }
 
@@ -169,6 +212,11 @@ pub(crate) trait Bench<'a> {
 
     /// Draws the sessions that the next `opens` opens can take, in place of any session left of an earlier draw. The phases call it directly behind a zeroing that ran to its end, with no driver of the bench standing.
     fn draw(&mut self, opens: usize) -> Result<(), Cut>;
+
+    /// `Some` is the run of the product's owner over this bench, where the command's words name that owner.
+    fn product(&mut self, _: &Plan, _: &Tape, _: Option<&mut Step>) -> Option<Ran> {
+        None
+    }
 }
 
 /// What a run holds across its stretches: the clock, the samples and the open records.
@@ -177,6 +225,9 @@ pub(crate) struct Runner<'r, C: FnMut() -> Option<u64>> {
     plan: &'r Plan,
     tape: &'r Tape,
     slots: NonZeroUsize,
+    fills: NonZeroUsize,
+    gets: Option<NonZeroUsize>,
+    storing: Shape,
     clock: C,
     samples: Samples,
     opens: Vec<OpenRecord>,
@@ -184,8 +235,42 @@ pub(crate) struct Runner<'r, C: FnMut() -> Option<u64>> {
     step: Option<&'r mut Step>,
     drained: Vec<(&'static str, Drained)>,
     written: Vec<(&'static str, Written)>,
+    drive_seconds: Vec<(&'static str, Vec<Second>)>,
     restart_wait_us: Option<u64>,
     busy: Vec<(&'static str, Busy)>,
+    pool: Option<&'r Pool>,
+    end: End,
+    journals: Journals,
+    clocks: Option<&'r Clocks>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum End {
+    Refill,
+    Saturation,
+}
+
+impl End {
+    pub(crate) const VARIABLE: &'static str = "ENDS";
+    pub(crate) const RULE: &'static str = "saturation";
+
+    pub(crate) fn named(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Self, String> {
+        use super::inputs::Reader;
+        match Reader(var).set(Self::VARIABLE)?.as_deref() {
+            None => {
+                let mut end = Self::Refill;
+                super::binding::head_form! {
+                    // Several owners give no samples of a restart or a refill, so no judge of samples is asked.
+                    if super::counted::several_named(var)? {
+                        end = Self::Saturation;
+                    }
+                }
+                Ok(end)
+            }
+            Some("saturation") => Ok(Self::Saturation),
+            Some(other) => Err(Reader::refused(Self::VARIABLE, other, Self::RULE)),
+        }
+    }
 }
 
 /// `Place::Held` names a descriptor that the bench keeps open on the admitted directory. Zeroings and opens resolve names through that descriptor.
@@ -210,20 +295,45 @@ fn reading(clock: &mut (impl FnMut() -> Option<u64> + ?Sized), limit_us: u64) ->
     }
 }
 
-/// The unit announces each phase by writing a [`PHASES`] entry and a line feed to `ready`. The starter writes the same line to `go` to release the unit. The `Step` worker owns both pipe ends and handles all pipe I/O: a peer stalled during a copy can hold the kernel pipe lock and block even `O_NONBLOCK` reads and writes. The read buffer holds [`packet_bytes`] bytes, the largest `go` packet in packet mode.
+/// The unit announces each phase by writing a [`PHASES`] entry and a line feed to `ready`. The starter writes the same line to `go` to release the unit. The `Step` worker reads `go`, writes `ready` and closes `go`; [`Closer`] closes `ready`. A peer stalled during a copy can hold the kernel pipe lock, which blocks `O_NONBLOCK` reads and writes and the last close of an end.
 ///
-/// The worker processes one request at a time from a two-slot queue. `Say` writes the phase line, `Look` sends one read result, and `End` stops the worker. Before each request, the worker checks `ended` and discards queued work if drop has begun. On exit, the worker closes both pipe ends before closing the reply channel. [`threaded`] starts the worker with an independent copy of the creating thread's CPU mask.
+/// The worker processes one request at a time from a two-slot queue. `Say` writes the phase line, `Look` sends one read result, and `End` stops the worker. Before each request, the worker checks `ended` and discards queued work if the shutdown has begun. On exit, the worker closes `go` before it closes the reply channel. [`threaded`] starts the worker with an independent copy of the creating thread's CPU mask.
 ///
-/// A look request sets `look` to [`Look::Owed`]; receiving the reply restores [`Look::Idle`]. After a timeout, each turn waits up to `POLL` for the outstanding reply. Only [`Look::Idle`] permits a look request, so the one-slot reply channel has room for its answer. The worker makes each pipe call outside every channel call.
+/// A look request sets `look` to [`Look::Owed`]; receiving the reply restores [`Look::Idle`]. After a timeout, each turn waits up to `POLL` for the outstanding reply. Only [`Look::Idle`] permits a look request. A step made over pipe ends is idle only while the one-slot reply channel is empty, so that channel has room for the answer; a step made by the test constructor `Step::answered` starts idle with its reply in the slot. The worker makes each pipe call outside every channel call.
 ///
-/// Drop sets `ended`, queues `End` if the queue has room, and waits up to one [`WATCH`] in total for the worker to close the reply channel.
+/// [`Step::end`] shuts the gate down. Drop calls it on a gate that is still open.
 ///
-/// The worker checks `ended` before each request, so a request that passes the check can continue after drop begins.
+/// The worker checks `ended` before each request, so a request that passes the check can continue after the shutdown begins.
 pub(crate) struct Step {
     asks: SyncSender<Ask>,
     looks: Receiver<Option<usize>>,
     look: Look,
     ended: Arc<AtomicBool>,
+    closer: Option<Closer>,
+}
+
+/// The worker holds this lock across each write to `ready` and frees it before it reads `go`.
+type Ready = Arc<Mutex<Option<PipeWriter>>>;
+
+/// Dropping `close` asks the `Closer` thread to close `ready`. The [`Ready`] lock orders the close after any write in progress. `closed` disconnects after the close returns.
+struct Closer {
+    close: mpsc::Sender<()>,
+    closed: Receiver<()>,
+}
+
+impl Closer {
+    fn of(ready: &Ready) -> io::Result<Self> {
+        let (close, asked) = mpsc::channel::<()>();
+        let (closing, closed) = mpsc::channel::<()>();
+        let held = ready.clone();
+        threaded(Box::new(move || {
+            let _ = asked.recv();
+            let ready = held.lock().unwrap_or_else(PoisonError::into_inner).take();
+            drop(ready);
+            drop(closing);
+        }))?;
+        Ok(Self { close, closed })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,14 +351,11 @@ enum Ask {
 /// The turn that requests a look waits up to `WATCH` for its reply. After a timeout, later turns wait up to `POLL` each for the same reply. [`released`] further caps each wait at the greater of [`FLOOR`] and the time remaining until the limit.
 pub(crate) const WATCH: Duration = Duration::from_secs(1);
 
+/// [`Step::end`] reports `STEP_HELD` when its [`WATCH`] deadline expires before both pipes close.
+pub(crate) const STEP_HELD: &str = "step-held";
+
 /// When less than `FLOOR` remains before the limit, [`released`] caps the reply timeout at `FLOOR`. That timeout can extend past the limit and covers the `POLL` interval of an empty-pipe look.
 pub(crate) const FLOOR: Duration = Duration::from_millis(20);
-
-/// A packet-mode pipe discards the remainder of a packet on a short read, and a packet holds at most one page of the kernel. `packet_bytes` sizes the read buffer to hold a whole packet.
-pub(crate) fn packet_bytes(page: Result<usize, OsCode>) -> io::Result<usize> {
-    let page = page.map_err(|code| io::Error::from_raw_os_error(code.0))?;
-    Ok(page.max(libc::PIPE_BUF))
-}
 
 /// For each wait, `say` writes the wait's line to `ready` and keeps it where the write succeeds, and `look` matches the kept line across reads from `go`.
 pub(crate) trait Peer: Send + 'static {
@@ -260,8 +367,9 @@ pub(crate) trait Peer: Send + 'static {
 
 /// `line` holds the latest `say`'s line where its write succeeded, and `None` where that write failed or no `say` ran. For a FIFO `go` awaiting its first writer, [`readable`] returns `Ok(false)`; there, with a saved line, `heard` at or before its end and an empty `go` buffer, `look` returns `Some(0)`.
 struct Pipes {
-    go: BufReader<PipeReader>,
-    ready: PipeWriter,
+    go: Arc<PipeReader>,
+    unmatched: Vec<u8>,
+    ready: Ready,
     line: Option<Vec<u8>>,
     readable: Readable,
 }
@@ -270,27 +378,84 @@ pub(crate) type Readable = Box<dyn Fn(&PipeReader) -> io::Result<bool> + Send>;
 
 impl Peer for Pipes {
     fn say(&mut self, line: Vec<u8>) {
-        self.line = self.ready.write_all(&line).is_ok().then_some(line);
+        let mut ready = self.ready.lock().unwrap_or_else(PoisonError::into_inner);
+        let said = (ready.as_mut()).is_some_and(|ready| ready.write_all(&line).is_ok());
+        self.line = said.then_some(line);
     }
 
     fn look(&mut self, heard: usize) -> Option<usize> {
         let left = self.line.as_ref()?.get(heard..)?;
-        if self.go.buffer().is_empty() && !(self.readable)(self.go.get_ref()).ok()? {
-            return Some(0);
-        }
-        let got = match self.go.fill_buf() {
-            Ok([]) => return None,
-            Ok(held) => {
-                let got = held.len().min(left.len());
-                (held[..got] == left[..got]).then_some(got)?
+        if self.unmatched.is_empty() {
+            if !(self.readable)(&self.go).ok()? {
+                return Some(0);
             }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => 0,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
-            Err(_) => return None,
-        };
-        self.go.consume(got);
+            let read = pipe_bytes(&self.go)
+                .and_then(|room| read_whole(&self.go, room, &mut self.unmatched));
+            match read {
+                Ok(0) => return None,
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => return Some(0),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Some(0),
+                Err(_) => return None,
+            }
+        }
+        let got = self.unmatched.len().min(left.len());
+        (self.unmatched[..got] == left[..got]).then_some(got)?;
+        self.unmatched.drain(..got);
         Some(got)
     }
+}
+
+#[cfg(test)]
+pub(crate) type Looked = Box<dyn FnMut(Option<usize>) + Send>;
+
+#[cfg(test)]
+struct Observed {
+    peer: Pipes,
+    looked: Looked,
+}
+
+#[cfg(test)]
+impl Peer for Observed {
+    fn say(&mut self, line: Vec<u8>) {
+        self.peer.say(line);
+    }
+
+    fn look(&mut self, heard: usize) -> Option<usize> {
+        let seen = self.peer.look(heard);
+        (self.looked)(seen);
+        seen
+    }
+}
+
+/// `pipe_bytes` returns the nominal capacity of `go` in bytes: the pipe's slot count times the kernel page size.
+fn pipe_bytes(go: &PipeReader) -> io::Result<usize> {
+    // SAFETY: `F_GETPIPE_SZ` takes only the descriptor and command arguments, and `go` holds the descriptor open.
+    let size = unsafe { libc::fcntl(go.as_raw_fd(), libc::F_GETPIPE_SZ) };
+    usize::try_from(size).map_err(|_| io::Error::last_os_error())
+}
+
+pub(crate) const ROOM_MOST: usize = 1 << 20;
+
+/// `read_whole` reuses the allocation of `read` for a single read from `go`. The kernel returns any stream bytes preceding the first packet, then the packet, and discards any packet bytes that exceed the remaining buffer space. The extra byte beyond `room`, the capacity reported by [`pipe_bytes`], lets `read_whole` detect a read that exceeds that capacity.
+pub(crate) fn read_whole(
+    mut go: &PipeReader,
+    room: usize,
+    read: &mut Vec<u8>,
+) -> io::Result<usize> {
+    read.clear();
+    if room > ROOM_MOST {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let size = room + 1;
+    read.try_reserve_exact(size)?;
+    read.resize(size, 0);
+    let got = match go.read(read) {
+        Ok(got) if got > room => Err(io::ErrorKind::InvalidData.into()),
+        got => got,
+    };
+    read.truncate(got.as_ref().map_or(0, |got| *got));
+    got
 }
 
 impl Step {
@@ -316,15 +481,30 @@ impl Step {
             looks,
             look: Look::Idle,
             ended: Arc::new(AtomicBool::new(false)),
+            closer: None,
         };
         (step, asked)
     }
 
     /// When `go`'s buffer is empty, the worker calls `readable` on the underlying `PipeReader` and reads from it only if `readable` returns `Ok(true)`.
     fn with_readable(ends: StepEnds, readable: Readable) -> io::Result<Self> {
+        Self::over(ends, readable, |pipes| pipes)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observed(ends: StepEnds, looked: Looked) -> io::Result<Self> {
+        Self::over(ends, Box::new(readable), |peer| Observed { peer, looked })
+    }
+
+    fn over<P: Peer>(
+        ends: StepEnds,
+        readable: Readable,
+        peer: impl FnOnce(Pipes) -> P,
+    ) -> io::Result<Self> {
         let (go, ready) = ends.ends();
-        let packet = packet_bytes(LinuxPlatform.page_size())?;
-        for fd in [go.as_raw_fd(), ready.as_raw_fd()] {
+        let fds = [go.as_raw_fd(), ready.as_raw_fd()];
+        let (go, ready) = (Arc::new(go), Arc::new(Mutex::new(Some(ready))));
+        let unblocked = |fd| {
             // SAFETY: `go` and `ready` hold `fd` open across both calls, and `fcntl` with these commands reads and sets the descriptor's status flags and touches no memory of this process.
             let set = unsafe {
                 match libc::fcntl(fd, libc::F_GETFL) {
@@ -332,17 +512,27 @@ impl Step {
                     flags => libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK),
                 }
             };
-            if set < 0 {
-                return Err(io::Error::last_os_error());
+            match set {
+                set if set < 0 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
             }
+        };
+        let set = fds.into_iter().try_for_each(unblocked);
+        let made = set.and_then(|()| Closer::of(&ready)).and_then(|closer| {
+            let mut step = Self::apart(peer(Pipes {
+                go: go.clone(),
+                unmatched: Vec::new(),
+                ready: ready.clone(),
+                line: None,
+                readable,
+            }))?;
+            step.closer = Some(closer);
+            Ok(step)
+        });
+        if made.is_err() {
+            std::mem::forget((go, ready));
         }
-        let go = BufReader::with_capacity(packet, go);
-        Self::apart(Pipes {
-            go,
-            ready,
-            line: None,
-            readable,
-        })
+        made
     }
 
     pub(crate) fn apart(mut peer: impl Peer) -> io::Result<Self> {
@@ -365,7 +555,7 @@ impl Step {
                     Ask::End => break,
                 }
             }
-            // A stalled peer can block even `O_NONBLOCK` I/O, so the worker retains both pipe ends until the blocked call returns.
+            // `Step::end` reads the reply channel's disconnect as the end of the worker's pipe calls, so `peer` drops first.
             drop(peer);
             drop(answers);
         }))?;
@@ -374,7 +564,23 @@ impl Step {
             looks,
             look: Look::Idle,
             ended,
+            closer: None,
         })
+    }
+
+    /// `end` signals the worker to stop and drops [`Closer`]'s `close`. One monotonic [`WATCH`] deadline bounds the wait for both pipes to close. Later calls return `Ok` immediately.
+    pub(crate) fn end(&mut self) -> Result<(), Cut> {
+        let until = Instant::now() + WATCH;
+        if self.ended.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let _ = self.asks.try_send(Ask::End);
+        let closed = self.closer.take().map(|closer| {
+            drop(closer.close);
+            closer.closed
+        });
+        let ended = gone(&self.looks, until) && closed.is_none_or(|closed| gone(&closed, until));
+        ended.then_some(()).ok_or_else(|| Cut::new(STEP_HELD))
     }
 
     fn ask(&mut self, ask: Ask) -> Result<(), Cut> {
@@ -403,15 +609,23 @@ impl Step {
 
 impl Drop for Step {
     fn drop(&mut self) {
-        self.ended.store(true, Ordering::Release);
-        let _ = self.asks.try_send(Ask::End);
-        let until = Instant::now() + WATCH;
-        while let Some(left) = until.checked_duration_since(Instant::now()) {
-            if self.looks.recv_timeout(left).is_err() {
-                break;
-            }
+        let _ = self.end();
+    }
+}
+
+/// `gone` discards messages from `from` until its senders disconnect or `until` passes. It returns `true` on disconnect.
+fn gone<T>(from: &Receiver<T>, until: Instant) -> bool {
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
+        if matches!(from.recv_timeout(left), Err(RecvTimeoutError::Disconnected)) {
+            return true;
         }
     }
+    false
+}
+
+pub(crate) fn ended_behind(why: String, step: Option<&mut Step>) -> String {
+    let ended = step.map_or(Ok(()), Step::end);
+    Cut::new(why).behind(ended).what
 }
 
 /// The worker writes `word\n` to `ready` and matches that line across reads from `go`, retaining trailing bytes for the next phase. `released` returns `step` if a look is pending at entry. It calls `reading` before requesting the write and after each `looked` call. A missing clock value yields `clock`; a value at or above `limit_us` yields `limit`. Each new look has a [`WATCH`] reply timeout. After a timeout, `released` waits for the same reply in `POLL` intervals. Each wait also uses the greater of [`FLOOR`] and the remaining time as an upper bound. After a partial match, zero progress, or a timeout, `released` calls `turn` once before `reading`. `Interrupted` and `WouldBlock` reads are zero progress. A complete match yields `Ok` of the reading taken before the write, the wait's opening reading; other read errors, write errors, `readable` errors, EOF, and mismatches yield `step`. An error from the following `reading` takes precedence over either result.
@@ -536,6 +750,108 @@ fn live<'s, 'a, R: CellRig<'a>, T>(
     }
 }
 
+/// The journal that the present tenure of a run holds, and the journal's readings of each tenure as the record states them.
+#[derive(Default)]
+pub(crate) struct Journals {
+    pub(crate) open: Option<Journal>,
+    pub(crate) stated: Journaled,
+}
+
+impl Journals {
+    pub(crate) fn begun<'s, 'a, R: CellRig<'a>>(
+        &mut self,
+        rig: &mut R,
+        mut tenure: Tenure<'s, 'a, R::Disk>,
+        (plan, clock): (&Plan, &mut impl FnMut() -> Option<u64>),
+        stored: Option<&Stored>,
+    ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
+        self.open = None;
+        if !plan.shape.journaled() {
+            return Ok(tenure);
+        }
+        let layout = plan.shape.admitted();
+        let layout = match layout.map_err(|refused| Cut::new(format!("shape {refused}"))) {
+            Ok(layout) => layout,
+            Err(cut) => return Err(halt(rig, tenure, cut)),
+        };
+        let share = tenure.volume().storage().recovery.io;
+        let (volume, _) = tenure.parts();
+        let mut admit = admitting(clock, plan.limit_us);
+        let opened = Journal::begun(rig, volume, (layout, stored), &mut admit);
+        let (mut tenure, journal) = live(rig, tenure, opened)?;
+        journal.lends(tenure.parts().0);
+        let (pass_unit_ns, pass_run_units) = journal.pace();
+        self.stated.opening = Some(Opening {
+            region: journal.region(),
+            share_bytes: share.bytes,
+            share_interval: share.interval,
+            pass_unit_ns,
+            pass_run_units,
+        });
+        self.open = Some(journal);
+        self.read(OPENED, tenure.volume().storage());
+        Ok(tenure)
+    }
+
+    /// Writes out the blocks that a phase left unwritten, so the next phase counts its own blocks.
+    pub(crate) fn drained<'s, 'a, R: CellRig<'a>>(
+        &mut self,
+        rig: &mut R,
+        mut tenure: Tenure<'s, 'a, R::Disk>,
+        (plan, clock): (&Plan, &mut impl FnMut() -> Option<u64>),
+    ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
+        let Some(journal) = self.open.as_mut() else {
+            return Ok(tenure);
+        };
+        let begun = reading(clock, plan.limit_us);
+        let (volume, _) = tenure.parts();
+        let drained = begun.and_then(|begin_us| {
+            let mut admit = admitting(clock, plan.limit_us);
+            journal.drained(rig, volume, &mut admit).map(|()| begin_us)
+        });
+        let read = Reading {
+            blocks: journal.blocks(volume.storage()),
+            counts: journal.counts(),
+        };
+        let spanned = drained
+            .and_then(|begin_us| Ok(reading(clock, plan.limit_us)?.saturating_sub(begin_us)));
+        if let Some(&(phase, _)) = self.stated.phases.last() {
+            let us = spanned.as_ref().ok().copied();
+            let drain = Drain { us, reading: read };
+            self.stated.drains.push((phase, drain));
+        }
+        live(rig, tenure, spanned).map(|(tenure, _)| tenure)
+    }
+
+    /// States the journal's reading behind `phase`, where the tenure holds one.
+    pub(crate) fn read(&mut self, phase: &'static str, storage: &Storage<TestPlatform>) {
+        if let Some(journal) = &self.open {
+            let reading = Reading {
+                blocks: journal.blocks(storage),
+                counts: journal.counts(),
+            };
+            self.stated.phases.push((phase, reading));
+        }
+    }
+
+    /// Stops the tenure cleanly and returns what its journal leaves the next tenure.
+    pub(crate) fn stopped<'a, R: CellRig<'a>>(
+        &mut self,
+        rig: &mut R,
+        tenure: Tenure<'_, 'a, R::Disk>,
+        (plan, clock): (&Plan, &mut impl FnMut() -> Option<u64>),
+    ) -> Result<Option<Stored>, Cut> {
+        let mut admit = admitting(clock, plan.limit_us);
+        match self.open.take() {
+            Some(mut journal) => {
+                clean_stop_journaled(rig, tenure, &mut journal, &mut admit)?;
+                Ok(Some(journal.stored()))
+            }
+            None => clean_stop(rig, tenure, &mut admit).map(|_| None),
+        }
+    }
+}
+
 impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
     fn now(&mut self) -> Result<u64, Cut> {
         reading(&mut self.clock, self.plan.limit_us)
@@ -559,8 +875,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         if self.step.is_none() {
             return Ok(tenure);
         }
-        let mut out = Vec::with_capacity(EVENTS);
         let (volume, _) = tenure.parts();
+        let mut out = Vec::with_capacity(super::binding::events(volume));
         let waited = self.waited(word, &mut || idle(rig, volume, &mut out));
         live(rig, tenure, waited).map(|(tenure, _)| tenure)
     }
@@ -572,6 +888,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         commanded: Option<(&'static str, u64)>,
         warm_s: Option<u64>,
     ) -> Result<(Tenure<'s, 'a, R::Disk>, u64), Cut> {
+        if let Some((phase, _)) = commanded {
+            let rows = rows_most(phase, self.plan, self.tape.load().len());
+            self.samples.roomed(rows);
+        }
         let mut gate = Gate {
             clock: &mut self.clock,
             limit_us: self.plan.limit_us,
@@ -580,7 +900,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             command: None,
             warm_s,
         };
-        let shape = &self.plan.shape;
+        let shape = &self.storing;
         let (record, tenure) = open(rig, self.place.path(), shape, storages, &mut gate);
         let command = gate.command;
         let refused = match &record.reason {
@@ -590,6 +910,12 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let cut = record.cut.clone();
         let unproven = record.unproven;
         let stopped = (record.stop.as_deref()).map_or(Ok(()), |stop| Err(Cut::new(stop)));
+        if let Some(clocks) = self.clocks {
+            let records = tenure
+                .as_ref()
+                .map(|_| rig.records().map(|records| &*records));
+            clocks.noted(records.map(super::binding::label));
+        }
         self.peaks.push(warm_reads_peak(&record, tenure.as_ref()));
         self.opens.push(record);
         match (tenure, command) {
@@ -611,6 +937,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         tenure: Tenure<'s, 'a, R::Disk>,
         phase: &'static str,
     ) -> Result<(Tenure<'s, 'a, R::Disk>, u64), Cut> {
+        let rows = rows_most(phase, self.plan, self.tape.load().len());
+        self.samples.roomed(rows);
         let begun = self.now().and_then(|begin_us| {
             self.samples.begin(phase, begin_us, None)?;
             Ok(begin_us)
@@ -628,42 +956,71 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
     ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
         let shape = &self.plan.shape;
         let seed = self.tape.header().seed;
+        let arena = rig.arena();
         let Some(mut ops) = Local::new(rig, &mut tenure, seed, &shape.classes) else {
             return Err(halt(rig, tenure, Cut::new("reader")));
         };
+        ops.holds_version = true;
+        ops.pool = self.pool;
+        let recovery = shape.cpus.map(|cpus| cpus.recovery());
+        if let Err(why) = ops.lay(arena, recovery) {
+            drop(ops);
+            return Err(halt(rig, tenure, Cut::new(why)));
+        }
+        ops.timed = span.phase == "saturation";
+        ops.journal = self.journals.open.as_mut();
+        ops.again = mode == Mode::Closed;
         let limit_us = self.plan.limit_us;
         let (cut_us, cut) = match span.cap_us {
             Some(cap_us) if cap_us < limit_us => (cap_us, "refill-cap"),
             _ => (limit_us, "limit"),
         };
         let bounds = Bounds {
-            concurrency: self.slots,
+            concurrency: match span.phase {
+                "load" | "refill" => self.fills,
+                _ => self.slots,
+            },
             cut_us,
             cut,
             phase: span.phase,
             filling: span.filling,
             ends: Ends::AtPoll,
         };
+        let apart = self.gets.map(|gets| [gets, self.fills]);
         let (samples, tape, plan) = (&mut self.samples, self.tape, self.plan);
+        super::seconds::begin();
         let ahead = processor();
-        let ran = counted(
+        let ran = placed(
             &mut ops,
             &mut self.clock,
             (rows, &shape.classes),
             mode,
-            bounds,
+            (bounds, apart),
             &mut |sample| samples.take(sample),
         );
+        let seconds = super::seconds::end();
         let [cpu_ns, owner_cpu_ns] = spent(ahead, processor());
         let drained = ops.drained();
         let written = ops.written();
+        let counted = ops.pool.map(|_| ops.compared());
+        let pending = ops.pending();
+        let waited = ops.waited();
         drop(ops);
+        if let Some(arrival) = self.pool.and_then(|pool| pool.arrival.as_ref()) {
+            arrival.waited(waited);
+            arrival.closed(span.phase);
+        }
         self.drained.push((span.phase, drained));
         self.written.push((span.phase, written));
+        self.drive_seconds.push((span.phase, seconds));
+        self.journals.read(span.phase, tenure.volume().storage());
         let ended = match ran {
             Ok((end_us, turns)) => {
-                let closed = match span.phase {
-                    "saturation" => samples.end_compared(end_us, &|key| compared(tape, plan, key)),
+                let closed = match (span.phase, counted) {
+                    ("saturation", Some(counted)) => samples.end_counted(end_us, counted),
+                    ("saturation", None) => {
+                        samples.end_compared(end_us, &|key| compared(tape, plan, key))
+                    }
                     _ => samples.end(end_us),
                 };
                 if let (Ok(()), Some(spanned)) = (&closed, samples.spanned(span.phase)) {
@@ -675,11 +1032,26 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                     };
                     self.busy.push((span.phase, busy));
                 }
+                if let Some(clocks) = self.clocks {
+                    clocks.read(tenure.volume(), closed.is_ok());
+                }
                 closed.and_then(|()| hits_reported_at_done(span.phase, drained))
             }
             // A cut tries to write the phase's staged rows and leaves the phase open either way, so the samples
             // text ends with that phase's opening line followed by any rows already written.
-            Err(cut) => Err(unwritten(cut, samples.rows())),
+            Err(cut) => {
+                if let Some(clocks) = self.clocks {
+                    clocks.read(tenure.volume(), false);
+                }
+                let cut = match pending {
+                    Some(key) => Cut {
+                        what: format!("{}; {}: fill of key {key} pending", cut.what, span.phase),
+                        ..cut
+                    },
+                    None => cut,
+                };
+                Err(unwritten(cut, samples.rows()))
+            }
         };
         live(rig, tenure, ended).map(|(tenure, ())| tenure)
     }
@@ -715,7 +1087,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
     }
 
     fn fitted(&self) -> Result<(), Cut> {
-        let slots = self.slots.get();
+        let slots = match self.gets {
+            Some(_) => self.fills.get(),
+            None => self.slots.max(self.fills).get(),
+        };
         let records = (self.plan.shape.classes.iter()).map(|class| class.staged());
         if let Some(largest) = overstaged(slots, records) {
             return Err(Cut::new(format!(
@@ -744,7 +1119,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         if !self.fits() {
             return Err(Cut::new("tape"));
         }
-        let prefix = self.plan.shape.prefix();
+        let prefix = self.storing.prefix();
         prefix.map_err(|refused| Cut::new(format!("shape {refused}")))?;
         Ok(())
     }
@@ -754,8 +1129,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let limit_us = self.plan.limit_us;
         let mut admit = admitting(&mut self.clock, limit_us);
         match &self.place {
-            Place::Held(held) => zero_held(rig, held, &self.plan.shape, &mut admit),
-            Place::Named(dir) => zero(rig, dir, &self.plan.shape, &mut admit),
+            Place::Held(held) => zero_held(rig, held, &self.storing, &mut admit),
+            Place::Named(dir) => zero(rig, dir, &self.storing, &mut admit),
         }
     }
 
@@ -770,8 +1145,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         self.now()?;
         let storages = Storages::default();
         let (tenure, _) = self.open(rig, &storages, None, None)?;
+        let tenure = (self.journals).begun(rig, tenure, (plan, &mut self.clock), None)?;
         let (tenure, _) = self.begin(rig, tenure, "load")?;
         let tenure = self.timed(rig, tenure, tape.load(), Mode::Closed, whole)?;
+        let tenure = (self.journals).drained(rig, tenure, (plan, &mut self.clock))?;
 
         let tenure = self.stepped(rig, tenure, "steady")?;
         let (tenure, begin_us) = self.begin(rig, tenure, "steady")?;
@@ -781,6 +1158,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             until_us: None,
         };
         let tenure = self.timed(rig, tenure, rows, open, Span::of("steady"))?;
+        let tenure = (self.journals).drained(rig, tenure, (plan, &mut self.clock))?;
 
         let tenure = self.stepped(rig, tenure, "saturation")?;
         let (tenure, begin_us) = self.begin(rig, tenure, "saturation")?;
@@ -793,8 +1171,12 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             cycle,
             Span::of("saturation"),
         )?;
-        clean_stop(rig, tenure, &mut admitting(&mut self.clock, plan.limit_us))?;
+        let tenure = (self.journals).drained(rig, tenure, (plan, &mut self.clock))?;
+        let stored = (self.journals).stopped(rig, tenure, (plan, &mut self.clock))?;
         drop(storages);
+        if self.end == End::Saturation {
+            return Ok(());
+        }
 
         let stopped_us = self.waited("restart", &mut || {})?;
         let begin_us = self.now()?;
@@ -803,17 +1185,29 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             None => None,
         };
         after(begin_us, plan.restart_span_s)?;
-        let storages = Storages::default();
+        let storages = Storages::behind(stored.clone());
         let restart = Some(("restart", begin_us));
         // The warm-load gate measures `plan.restart_span_s` from `command_us`. A successful clock reading at or past that deadline yields `Turn::Over`.
         let span_s = Some(plan.restart_span_s);
         let (tenure, command_us) = self.open(rig, &storages, restart, span_s)?;
+        let warm = self
+            .opens
+            .last()
+            .is_some_and(|open| open.open == Opened::Warm);
+        let tenure = (self.journals).begun(
+            rig,
+            tenure,
+            (plan, &mut self.clock),
+            stored.as_ref().filter(|_| warm),
+        )?;
         let (tenure, until) = live(rig, tenure, after(command_us, plan.restart_span_s))?;
         let replay = Mode::Open {
             begin_us: command_us,
             until_us: Some(until),
         };
         let tenure = self.timed(rig, tenure, tape.open(), replay, Span::of("restart"))?;
+        let tenure = (self.journals).drained(rig, tenure, (plan, &mut self.clock))?;
+        self.journals.open = None;
         stop(rig, tenure)
     }
 
@@ -825,12 +1219,16 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let storages = Storages::default();
         let refill = Some(("refill", begin_us));
         let (tenure, command_us) = self.open(rig, &storages, refill, None)?;
+        let tenure = (self.journals).begun(rig, tenure, (plan, &mut self.clock), None)?;
         let (tenure, cap) = live(rig, tenure, after(command_us, plan.refill_cap_s))?;
         let span = Span {
             cap_us: Some(cap),
+            filling: self.journals.open.is_some(),
             ..Span::of("refill")
         };
         let tenure = self.timed(rig, tenure, tape.load(), Mode::Closed, span)?;
+        let tenure = (self.journals).drained(rig, tenure, (plan, &mut self.clock))?;
+        self.journals.open = None;
         stop(rig, tenure)?;
         self.now().map(|_| ())
     }
@@ -841,11 +1239,22 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         rig: &mut R,
         stretch: Stretch,
     ) -> Result<(), Cut> {
+        let Some(clocks) = self.clocks else {
+            return self.carried(rig, stretch);
+        };
+        self.carried(&mut Clocked::over(rig, clocks), stretch)
+    }
+
+    fn carried<'a, R: CellRig<'a>>(&mut self, rig: &mut R, stretch: Stretch) -> Result<(), Cut> {
         match stretch {
             Stretch::Zero => self.zeroed(rig),
             Stretch::Serve => self.served(rig),
             Stretch::Refill => self.refilled(rig),
         }
+    }
+
+    fn readers(&self, opens: usize) -> Result<(), Cut> {
+        self.clocks.map_or(Ok(()), |clocks| clocks.draw(opens))
     }
 }
 
@@ -877,9 +1286,17 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
     };
     bench.over(run, Stretch::Zero)?;
     bench.draw(SERVE_OPENS)?;
+    run.readers(match run.end {
+        End::Refill => SERVE_OPENS,
+        End::Saturation => 1,
+    })?;
     bench.over(run, Stretch::Serve)?;
+    if run.end == End::Saturation {
+        return Ok(());
+    }
     bench.over(run, Stretch::Zero)?;
     bench.draw(REFILL_OPENS)?;
+    run.readers(REFILL_OPENS)?;
     bench.over(run, Stretch::Refill)
 }
 
@@ -895,7 +1312,8 @@ pub(crate) fn five_phases<'a, B: Bench<'a>>(
     gated(bench, dir, plan, tape, clock, None)
 }
 
-/// `gated` is [`five_phases`] with a gate: where `step` is given, the run waits through [`released`] at each word of [`PHASES`]. The load's wait stands behind the first zeroing and its draw, ahead of the open; the steady's and the saturation's ahead of their opening readings with the tenure open; the restart's behind the clean stop ahead of its first reading; the refill's behind the second zeroing and its draw, ahead of its first reading.
+/// `gated` is [`five_phases`] with a gate: where `step` is given, the run waits through [`released`] at each word of [`PHASES`]. The load's wait stands behind the first zeroing and its draw, ahead of the open; the steady's and the saturation's ahead of their opening readings with the tenure open; the restart's behind the clean stop ahead of its first reading; the refill's behind the second zeroing and its draw, ahead of its first reading. Behind the last stretch or the cut, `gated` calls [`Step::end`] and adds its error to `Ran.cut`.
+#[cfg(test)]
 pub(crate) fn gated<'a, B: Bench<'a>>(
     bench: &mut B,
     dir: &Path,
@@ -904,6 +1322,29 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
     clock: impl FnMut() -> Option<u64>,
     step: Option<&mut Step>,
 ) -> Ran {
+    gated_pooled(
+        bench,
+        dir,
+        plan,
+        tape,
+        clock,
+        step,
+        (None, End::Refill, None),
+    )
+}
+
+pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
+    bench: &mut B,
+    dir: &Path,
+    plan: &Plan,
+    tape: &Tape,
+    clock: impl FnMut() -> Option<u64>,
+    mut step: Option<&mut Step>,
+    (pool, end, clocks): (Option<&Pool>, End, Option<&Clocks>),
+) -> Ran {
+    if let Some(ran) = bench.product(plan, tape, step.as_deref_mut()) {
+        return ran;
+    }
     let samples = Samples::bounded(plan.samples_limit);
     let opens = Vec::new();
     let Some(slots) = NonZeroUsize::new(plan.shape.concurrency as usize) else {
@@ -913,9 +1354,14 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
             peaks: Vec::new(),
             drained: Vec::new(),
             written: Vec::new(),
+            drive_seconds: Vec::new(),
             restart_wait_us: None,
             busy: Vec::new(),
-            cut: Some(Cut::new("concurrency")),
+            concurrency: plan.shape.concurrency,
+            fills: plan.fills.unwrap_or(plan.shape.concurrency),
+            journal: Journaled::default(),
+            lives: Vec::new(),
+            cut: Some(Cut::new("concurrency").behind(step.map_or(Ok(()), Step::end))),
         };
     };
     let mut runner = Runner {
@@ -923,6 +1369,12 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
         plan,
         tape,
         slots,
+        fills: (plan
+            .fills
+            .and_then(|fills| NonZeroUsize::new(fills as usize)))
+        .unwrap_or(slots),
+        gets: (plan.shape.values().gets).and_then(|gets| NonZeroUsize::new(gets as usize)),
+        storing: plan.storing(),
         clock: forward(clock),
         samples,
         opens,
@@ -930,20 +1382,35 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
         step,
         drained: Vec::new(),
         written: Vec::new(),
+        drive_seconds: Vec::new(),
         restart_wait_us: None,
         busy: Vec::new(),
+        pool,
+        end,
+        journals: Journals::default(),
+        clocks,
     };
     let cut = (runner.samples.header(tape.header(), &plan.run))
         .and_then(|()| ordered(bench, &mut runner))
         .err();
+    let ended = runner.step.as_deref_mut().map_or(Ok(()), Step::end);
+    let cut = match cut {
+        Some(cut) => Some(cut.behind(ended)),
+        None => ended.err(),
+    };
     Ran {
         samples: runner.samples,
         opens: runner.opens,
         peaks: runner.peaks,
         drained: runner.drained,
         written: runner.written,
+        drive_seconds: runner.drive_seconds,
         restart_wait_us: runner.restart_wait_us,
         busy: runner.busy,
+        concurrency: plan.shape.concurrency,
+        fills: plan.fills.unwrap_or(plan.shape.concurrency),
+        journal: runner.journals.stated,
+        lives: Vec::new(),
         cut,
     }
 }

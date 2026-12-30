@@ -15,7 +15,7 @@ use regex::bytes::Regex;
 
 use super::case_tests::{array, text};
 use super::dispatch::DETECT_WITNESS_REPLAY;
-use super::recorded_tests::{noticed, other_blob};
+use super::recorded_tests::{noticed, other_blob, stands};
 use super::{DISPATCH, sweep_tests};
 use crate::json::{self, Value};
 use crate::paths::tests::{Scratch, names_in};
@@ -149,8 +149,11 @@ fn model() -> PathBuf {
 }
 
 /// Whether the tree's model is the blob the recording names, under which the digests hold.
-static RECORDED_MODEL: LazyLock<bool> =
-    LazyLock::new(|| other_blob(&model(), sweep_tests::frozen_blob(MODEL_PATH)).is_none());
+static RECORDED_MODEL: LazyLock<bool> = LazyLock::new(|| {
+    let same = other_blob(&model(), sweep_tests::frozen_blob(MODEL_PATH)).is_none();
+    stands("detect-witness", "detect.qnt", same).unwrap();
+    same
+});
 
 fn copied(change: impl FnOnce(&Path)) -> Scratch {
     let scratch = Scratch::new("detect-witness-recorded");

@@ -1,6 +1,7 @@
 //! `OwnerView` holds the latest accepted record of the owner's shard, the caller's attachment binding for that record's
 //! host, the owner's own volume identity and retirement state, the own volume's last read state and recorded layout,
-//! and the time the named checkpoint was first read. Accepted shard reads move forward only: each one
+//! and the time the named checkpoint's age counts from: its first read, or the last turn on which the capture duty
+//! found it current. Accepted shard reads move forward only: each one
 //! carries a store version and a `(g, E)` at or above the last accepted read's. The retirement state also becomes
 //! true where an observation's shard read returned no value and its own-volume read returned the own volume's
 //! record naming another shard than the session's (HOLD-UNDER-NAMED-SHARD in `failover::flip`).
@@ -42,7 +43,8 @@ pub(super) struct OwnerView {
     layout: Option<Layout>,
     /// The live attaches the own volume's last read record lists.
     attaches: Option<usize>,
-    /// The checkpoint `shard` names, with the time of the first accepted read that named it.
+    /// The checkpoint `shard` names, with the time its age counts from: the first accepted read that named it, or
+    /// the last turn on which the capture duty found it current ([`OwnerView::current`]), whichever is later.
     named_since: Option<(NamedCheckpoint, u64)>,
 }
 
@@ -50,7 +52,7 @@ pub(super) struct OwnerView {
 /// the local host, whether that shard record names the local host its standby on the own volume, `None` before an
 /// accepted shard record, the last accepted
 /// shard record, the layout the last own-volume read recorded, and the checkpoint the shard record names with the
-/// time of its first read.
+/// time its age counts from.
 pub(super) struct Recorded<'a> {
     pub(super) volume: VolumeId,
     pub(super) role: Option<RecordedRole>,
@@ -215,6 +217,17 @@ impl OwnerView {
             named_since: self.named_since,
             attaches: self.attaches,
         })
+    }
+
+    /// Restarts the age of `named` at `now_us` where the last accepted shard read names that checkpoint: the
+    /// capture duty found it current and deferred a start. A view that names another checkpoint, or none, keeps
+    /// its time.
+    pub(super) fn current(&mut self, named: NamedCheckpoint, now_us: u64) {
+        if let Some((since, at)) = &mut self.named_since
+            && *since == named
+        {
+            *at = now_us;
+        }
     }
 
     /// `admitted` is whether the authority admits a read at emission. [`Validity::REPORT`] and the Report age state a

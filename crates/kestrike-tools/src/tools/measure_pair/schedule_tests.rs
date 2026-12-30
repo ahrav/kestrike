@@ -385,7 +385,12 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         ),
         (
             headed(&digest, &"0".repeat(64)),
-            whole("the header names another workload file's digest"),
+            whole(&format!(
+                "the header names another workload file's digest: it names {}, and the workload \
+                 file's is {}",
+                "0".repeat(64),
+                workload().sha256()
+            )),
         ),
         (
             headed("\"seed\":1", "\"seed\":3"),
@@ -632,7 +637,8 @@ fn the_most_requests_in_flight_count_each_request_through_its_end() {
 ///
 /// Three workload files whose tape would hold more than 800,000 rows, a text of more than
 /// 16 MiB, refuse the fixture under their own digest: 1,048,576 keys by the count of the load
-/// rows, 800,000 steady GETs by the count of the steady GETs, and a `restart_span_s` of 2,000
+/// rows, 800,000 steady GETs, 10,000 a second for 80 seconds, by the count of the steady GETs,
+/// and a `restart_span_s` of 2,000
 /// seconds by its place above `steady_s`, each for less than 1 KiB. A `restart_span_s` one
 /// second above `steady_s` is refused the same way.
 ///
@@ -679,8 +685,10 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
     );
     let rate = wide(
         "\"requests_per_second\": 400",
-        "\"requests_per_second\": 100000",
-    );
+        "\"requests_per_second\": 10000",
+    )
+    .replace("\"steady_s\": 8", "\"steady_s\": 80");
+    assert!(rate.contains("\"steady_s\": 80"), "the steady seconds");
     let (far, near, under) = (restart(2000), restart(9), restart(4));
     let hit = late_hit(&base);
     let miss = steady.clone().find(|at| base[*at].contains("\"miss\""));
@@ -743,7 +751,12 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
         (
             WORKLOAD,
             headed(&base, workload().sha256(), &"0".repeat(64)),
-            "the header names another workload file's digest".to_owned(),
+            format!(
+                "the header names another workload file's digest: it names {}, and the workload \
+                 file's is {}",
+                "0".repeat(64),
+                workload().sha256()
+            ),
             ahead,
         ),
         (
@@ -1002,13 +1015,7 @@ fn the_schedule_takes_each_file_the_form_allows() {
             .filter(|row| left.is_none_or(|(left, _)| left != *row))
             .collect();
         assert_eq!(printed, expected, "{what}: {:?}", ended.err);
-        let counts = |line: &&String| line.contains("\"hit\"") || line.contains("\"acked\"");
-        let samples = lines.iter().filter(|line| line.starts_with('['));
-        let uncounted = samples.filter(|line| !counts(line)).count();
-        let mut notes = vec![format!(
-            "measure-pair: {uncounted} samples are neither a hit nor an acknowledged fill and \
-             count for no measure"
-        )];
+        let mut notes = vec![fixtures::uncounted(&lines)];
         notes.extend(left.map(|(row, note)| format!("measure-pair: {row}: {note}")));
         assert_eq!(fixtures::noted(&ended), notes, "{what}");
     }
@@ -1145,15 +1152,18 @@ fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
     let ended = desk.lines(&lines, &[]);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""));
     assert!(ended.err[0].ends_with(SPARE), "{:?}", ended.err);
+    let digests = format!(
+        "the header names another workload file's digest: it names {}, and the workload file's \
+         is {}",
+        workload().sha256(),
+        spare.sha256()
+    );
     for (lines, refusal) in [
         (
             headed(&lines, "\"kind\":\"io2-served\"", "\"kind\":\"io9\""),
             "the header names another kind than the workload file",
         ),
-        (
-            planted(1),
-            "the header names another workload file's digest",
-        ),
+        (planted(1), digests.as_str()),
         (
             headed(&lines, "\"seed\":1", "\"seed\":3"),
             "the seed is none of the workload file's seeds",

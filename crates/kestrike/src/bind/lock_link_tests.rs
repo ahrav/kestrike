@@ -44,7 +44,7 @@ struct Observed {
 
 /// Whether a second open file of `path` is refused the lock, which an exclusive lock on any other open file
 /// of it causes. A path that cannot be opened is not locked.
-fn locked(path: &Path) -> bool {
+pub(super) fn locked(path: &Path) -> bool {
     fs::File::open(path)
         .is_ok_and(|file| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)))
 }
@@ -412,7 +412,7 @@ fn a_device_lock_file_reads_mode_0600_as_made() {
         taken.and(mode).map_err(|error| error.kind())
     };
     let made = read(DeviceLock::acquire(&locks, BDF).map(drop));
-    let found = read(DeviceLock::acquire(&locks, BDF).map(drop));
+    let found = read(super::fixture::device_acquired_once_free(&locks, BDF).map(drop));
     drop(fixture);
     assert_eq!(
         (absent, made, found),
@@ -512,7 +512,14 @@ struct Raced {
     regular: Result<bool, io::ErrorKind>,
     /// The regular file holds the bytes the case wrote, read behind a taken lock alone.
     kept: bool,
+    /// For a `0o400` regular file at `entry`, `ownerLockMade` records the initial mode, the `acquire` result,
+    /// and the final mode.
+    unwritable: Option<Unwritable>,
 }
+
+/// What the race over a regular file of mode `0o400` read: the file's mode ahead of the acquisition, the
+/// acquisition's result, and the file's mode behind it.
+type Unwritable = (Option<u32>, Result<bool, io::ErrorKind>, Option<u32>);
 
 /// An entry that takes a lock's name between the acquisition's pin, which found none, and its create is pinned
 /// in its turn and judged as an entry that stood at the first pin. The case makes a FIFO beside each lock's
@@ -528,6 +535,10 @@ struct Raced {
 /// and the acquisition takes that file: a second open of it reads the lock while the guard lives, and it
 /// holds the bytes the case wrote. The case removes each entry it placed and reads the file behind a taken
 /// lock alone, so an entry that stays at the name fails the case and makes no read of it wait.
+/// When a `0o400` regular file appears at `bind.lock` between the pin and the create, the owner lock sets its
+/// mode to `0o600` before opening it for writing, and the acquisition holds the lock on that file. An
+/// unprivileged owner cannot open a `0o400` file for writing. A caller with `CAP_DAC_OVERRIDE` opens the
+/// file at either mode, so only an unprivileged run detects a write-open attempt at `0o400`.
 #[test]
 fn an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood() {
     const ID: &str = "bind::lock_link_tests::an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood";
@@ -592,6 +603,20 @@ fn an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood() {
         drop(ahead);
         let kept = regular.is_ok()
             && fs::read(&entry).is_ok_and(|bytes| bytes == b"made ahead of the create");
+        let unwritable = (step == "ownerLockMade").then(|| {
+            let _ = fs::remove_file(&entry);
+            let mode = |at: &Path| fs::metadata(at).map(|found| found.mode() & 0o7777).ok();
+            let made = Rc::new(Cell::new(None));
+            let (as_made, at) = (Rc::clone(&made), entry.clone());
+            let ahead = ahead_of(step, move || {
+                fs::write(&at, "").unwrap();
+                fs::set_permissions(&at, fs::Permissions::from_mode(0o400)).unwrap();
+                as_made.set(mode(&at));
+            });
+            let taken = acquire(&entry).map_err(|error| error.kind());
+            drop(ahead);
+            (made.get(), taken, mode(&entry))
+        });
         Raced {
             fifo,
             fifo_opened: told && opened,
@@ -602,10 +627,11 @@ fn an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood() {
             target_opened,
             regular,
             kept,
+            unwritable,
         }
     });
     drop(fixture);
-    let judged = || Raced {
+    let judged = |unwritable| Raced {
         fifo: Err(io::ErrorKind::PermissionDenied),
         fifo_opened: false,
         hung_up: Some(false),
@@ -615,10 +641,12 @@ fn an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood() {
         target_opened: false,
         regular: Ok(true),
         kept: true,
+        unwritable,
     };
+    let owner = judged(Some((Some(0o400), Ok(true), Some(0o600))));
     assert_eq!(
         observed,
-        [judged(), judged()],
+        [judged(None), owner],
         "for the device lock and for the owner lock: an entry that took the lock's name ahead of the create \
          is judged as one that stood; where `hung_up` reads true, \
          a writer came to and left the FIFO behind it"
@@ -721,76 +749,14 @@ fn a_fifo_that_takes_a_lock_name_behind_the_type_s_read_is_not_opened() {
     );
     assert_eq!(
         observed,
-        [expected(Ok(true)), expected(Err(io::ErrorKind::Other))],
+        [
+            expected(Ok(true)),
+            expected(Err(io::ErrorKind::PermissionDenied))
+        ],
         "for the device lock and for the owner lock: \
          an acquisition opened the FIFO that took the lock's name behind the type's read"
     );
     assert!(tells, "{NO_WATCH}");
-}
-
-#[test]
-fn a_lock_entry_replaced_behind_its_open_refuses_the_owner_lock() {
-    let fixture = Fixture::new(4096);
-    let state = state_dir(&fixture);
-    let entry = state.join("bind.lock");
-    fs::write(&entry, "").unwrap();
-    let acted = std::rc::Rc::new(std::cell::Cell::new((0_usize, false)));
-    let (ran, at) = (std::rc::Rc::clone(&acted), entry.clone());
-    let ahead = super::replay_control::ahead_of("ownerLockLook", move || {
-        let (runs, _) = ran.get();
-        let replaced = fs::remove_file(&at).is_ok() && fs::write(&at, "").is_ok();
-        ran.set((runs + 1, replaced));
-    });
-    let refused = OwnerLock::acquire(&state)
-        .map(drop)
-        .map_err(|error| error.kind());
-    drop(ahead);
-    let replacement_free = !locked(&entry);
-    let later = OwnerLock::acquire(&state)
-        .map(drop)
-        .map_err(|error| error.kind());
-    drop(fixture);
-    assert_eq!(
-        (acted.get(), refused, replacement_free, later),
-        ((1, true), Err(io::ErrorKind::Other), true, Ok(())),
-        "((act runs, replaced), acquire, the replacement unlocked, a later acquire)"
-    );
-}
-
-/// The act replaces the `bind.lock` entry while `acquire` holds the entry's lock, ahead of `acquire`'s
-/// comparison of the state path. `acquire` returns `io::ErrorKind::Other` and leaves both files unlocked.
-#[test]
-fn a_lock_entry_replaced_while_the_state_path_is_compared_refuses_the_owner_lock() {
-    let fixture = Fixture::new(4096);
-    let state = state_dir(&fixture);
-    let (entry, aside) = (state.join("bind.lock"), state.join("bind.lock.aside"));
-    let acted = std::rc::Rc::new(std::cell::Cell::new((0_usize, false, false)));
-    let (ran, at, moved) = (std::rc::Rc::clone(&acted), entry.clone(), aside.clone());
-    let ahead = super::replay_control::ahead_of("ownerLockNames", move || {
-        let (runs, ..) = ran.get();
-        let held = locked(&at);
-        let replaced = fs::rename(&at, &moved).is_ok() && fs::write(&at, "").is_ok();
-        ran.set((runs + 1, held, replaced));
-    });
-    let refused = OwnerLock::acquire(&state)
-        .map(drop)
-        .map_err(|error| error.kind());
-    drop(ahead);
-    let still_locked = [locked(&aside), locked(&entry)];
-    let later = OwnerLock::acquire(&state)
-        .map(drop)
-        .map_err(|error| error.kind());
-    drop(fixture);
-    assert_eq!(
-        (acted.get(), refused, still_locked, later),
-        (
-            (1, true, true),
-            Err(io::ErrorKind::Other),
-            [false, false],
-            Ok(())
-        ),
-        "((act runs, the entry locked at the act, replaced), acquire, [the file acquire locked, the replacement] still locked, a later acquire)"
-    );
 }
 
 #[test]

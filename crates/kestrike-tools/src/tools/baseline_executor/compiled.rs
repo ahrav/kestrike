@@ -5,12 +5,14 @@
 //! the build names ([`executable`]). It reads the lines Cargo displays and nothing else: it sees no
 //! argument a line does not show, and none that a compiler wrapper passes on to the compiler.
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 
 use regex::Regex;
 
@@ -18,12 +20,36 @@ use super::environment::TICK;
 use super::kind::Kind;
 use crate::environ::{Environ, set};
 use crate::git::spawned;
+use crate::process::{Overlong, spawned_hooked};
+use crate::tools::lane_supervise;
 
 /// The name of the build's log in the start tree's `target` directory.
 pub(super) const BUILD_LOG: &str = "measure-build.log";
 
 /// How many of the log's last lines a failed build writes to the caller's standard error.
 const SHOWN: usize = 40;
+
+const LIMIT: &str = "6h";
+
+fn ended_with_parent(command: &mut Command) {
+    // SAFETY: `getpid` takes no argument and cannot fail.
+    let parent = unsafe { libc::getpid() };
+    // SAFETY: the hook runs in the forked child before `exec` and calls `prctl`, `getppid` and
+    // `_exit`. The hook reads the child's copy of `parent`.
+    unsafe {
+        command.pre_exec(move || {
+            let (death, unused): (libc::c_ulong, libc::c_ulong) =
+                (libc::SIGTERM as libc::c_ulong, 0);
+            if libc::prctl(libc::PR_SET_PDEATHSIG, death, unused, unused, unused) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                libc::_exit(1);
+            }
+            Ok(())
+        });
+    }
+}
 
 /// A setting of the codegen units as it opens an argument, behind a space: `-C`, `--C` or
 /// `--codegen` with `codegen-units=` or `codegen_units=` behind one space or one equals sign, or the
@@ -138,8 +164,9 @@ fn version(tree: &Path, children: &Environ) -> Result<String, String> {
 /// `rustc --version` fails in `tree` or prints another count of lines than one.
 pub(super) fn compiled(
     kind: &Kind<'_>,
-    tree: &Path,
+    [top, tree]: [&Path; 2],
     children: &Environ,
+    image: &OsStr,
     said: &mut dyn Write,
 ) -> Result<Compiled, String> {
     let target = tree.join("target");
@@ -151,16 +178,28 @@ pub(super) fn compiled(
     let shown = shown.map_err(|error| format!("standard error: {:?}", error.kind()))?;
     let mut build = children.clone();
     set(&mut build, TICK.0, TICK.1.into());
-    let started = spawned(&build, "cargo", |cargo| {
-        cargo.args(["test", "--locked", "--release", "-p", kind.package]);
-        cargo.args(["--lib", "--no-run", "-v"]).current_dir(tree);
-        cargo.stdin(Stdio::null()).stdout(shown.try_clone()?);
-        cargo.stderr(log.try_clone()?);
+    // The build proceeds even if writing the log path to `said` fails.
+    let _ = writeln!(
+        said,
+        "{}: the build's lines go to {}; it writes nothing here for tens of minutes",
+        super::NAME,
+        path.display()
+    );
+    let started = spawned_hooked(image, &build, Overlong::Refused, &mut |supervisor| {
+        supervisor.arg(top);
+        supervisor.args([lane_supervise::NAME, "--drain", LIMIT]);
+        supervisor.args(["cargo", "test", "--locked", "--release", "-p", kind.package]);
+        supervisor
+            .args(["--lib", "--no-run", "-v"])
+            .current_dir(tree);
+        supervisor.stdin(Stdio::null()).stdout(shown.try_clone()?);
+        supervisor.stderr(log.try_clone()?);
+        ended_with_parent(supervisor);
         Ok(())
     });
     drop(log);
     let built = started
-        .and_then(|mut cargo| cargo.wait())
+        .and_then(|mut supervisor| supervisor.wait())
         .is_ok_and(|ended| ended.success());
     let bytes = fs::read(&path).map_err(|error| failed(&error))?;
     let text = String::from_utf8_lossy(&bytes);

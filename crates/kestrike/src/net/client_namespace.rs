@@ -19,8 +19,11 @@ use crate::storage::EngineBudget;
 
 use super::datagram::PeerId;
 use super::fetch::{Fetch, FetchCoreError, Releases};
+use super::frame::{Header, Status};
 use super::namespace::{Operated, Operation};
 use super::requests::{RequestId, RequestPressure, RequestTable};
+use super::serve::Manifest;
+use super::session::Admitted;
 use super::upload::Upload;
 
 /// What the namespace reads from each record it routes and closes.
@@ -41,6 +44,24 @@ pub enum IdentityPressure {
     Generations,
 }
 
+/// Wire identity for a request the client ended while the owner may still hold it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Left {
+    pub peer: PeerId,
+    pub epoch: u64,
+    pub wire: u64,
+    pub key: [u8; 32],
+    pub serial: u64,
+    pub status: Status,
+    pub operation: Operation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Receipt {
+    pub manifest: Manifest,
+    pub grant: u32,
+}
+
 /// One endpoint's requests of every operation, with their wire identities and their release-board slots.
 pub struct ClientNamespace<'p, R: ClientRecord> {
     table: RequestTable<R>,
@@ -53,7 +74,12 @@ pub struct ClientNamespace<'p, R: ClientRecord> {
 impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
     /// Bytes construction charges beyond the table, or `None` when they overflow `usize`.
     pub fn charge(table: &RequestTable<R>) -> Option<usize> {
-        Wires::charge(table.peers(), Wires::width(table))
+        Self::charge_of(table.peers(), table.peer_cap(), table.slots())
+    }
+
+    /// [`charge`](Self::charge) ahead of the table's build, for a table of `slots` request slots over `peers` peers that each hold at most `peer_cap` live requests.
+    pub fn charge_of(peers: u16, peer_cap: u32, slots: u32) -> Option<usize> {
+        Wires::charge(peers, Wires::width(peer_cap, slots))
     }
 
     /// A namespace over the empty `table` and the board `releases`, charging [`charge`](Self::charge) bytes.
@@ -72,7 +98,7 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
             .charge(Self::charge(&table).unwrap_or(usize::MAX))
             .map_err(FetchCoreError::Budget)?;
         releases.attach();
-        let wires = Wires::new(table.peers(), Wires::width(&table));
+        let wires = Wires::new(table.peers(), Wires::width(table.peer_cap(), table.slots()));
         Ok(Self {
             table,
             wires,
@@ -97,7 +123,7 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
         self.cores |= 1 << operation as u8;
     }
 
-    /// Admission prefers the lowest free unmarked wire slot of `peer` below `cap` and falls back to the lowest free marked slot. `build` receives the selected wire ID.
+    /// Admission ranks free wire slots of `peer` below `cap`: first the unmarked slot whose kept receipt has the earliest final ACK time, then the lowest unmarked slot, then the lowest marked slot.
     ///
     /// # Errors
     ///
@@ -126,6 +152,10 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
             .map_err(|(pressure, _)| IdentityPressure::Requests(pressure))?;
         self.releases.issue(generation, id);
         self.wires.hold(peer, slot, id.slot());
+        // Admission makes final ACKs due for `peer`'s kept receipts whose own requests still hold their wire slots.
+        if self.wires.waits > 0 && self.wires.hasten(peer) {
+            self.releases.mark_left(self.table.slots());
+        }
         Ok(id)
     }
 
@@ -158,6 +188,86 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
 
     pub(super) fn forget_refused(&mut self) {
         self.wires.refused.fill(0);
+    }
+
+    pub(super) fn leave(&mut self, left: Left) {
+        self.wires.leave(left);
+    }
+
+    /// `succeed` drops the previous request's kept receipt from the slot named by `wire`.
+    #[inline]
+    pub(super) fn succeed(&mut self, peer: PeerId, wire: u64) {
+        self.wires.succeed(peer, wire);
+    }
+
+    pub(super) fn leave_received(&mut self, left: Left, receipt: Receipt, due_us: u64) {
+        self.wires.leave(left);
+        self.wires.wait(left, receipt, due_us);
+    }
+
+    pub(super) fn receipt(&self, left: &Left) -> Option<Receipt> {
+        self.wires.receipt(left)
+    }
+
+    pub(super) fn ack_deadline(&self) -> Option<u64> {
+        (self.wires.waits > 0).then_some(self.wires.ack_floor)
+    }
+
+    #[inline]
+    pub(super) fn ripen(&mut self, now_us: u64) {
+        if self.wires.waits > 0 && now_us >= self.wires.ack_floor && self.wires.ripen(now_us) {
+            self.releases.mark_left(self.table.slots());
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn answer(&mut self, session: Admitted, header: &Header) {
+        if self.wires.answer(session, header, Operation::Get) {
+            self.releases.mark_left(self.table.slots());
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn answer_upload(&mut self, session: Admitted, header: &Header) {
+        if self.wires.answer(session, header, Operation::Put) {
+            self.releases.mark_left(self.table.slots());
+        }
+    }
+
+    pub(super) fn heard(&mut self) {
+        if self.wires.heard() {
+            self.releases.mark_left(self.table.slots());
+        }
+    }
+
+    pub(super) fn refused(&mut self, peer: PeerId) {
+        if self.wires.refused(peer) {
+            self.releases.mark_left(self.table.slots());
+        }
+    }
+
+    pub(super) fn settle(&mut self, session: Admitted, header: &Header) {
+        self.wires.settle(session, header);
+    }
+
+    pub(super) fn left_due(&self) -> bool {
+        self.wires.dues > 0
+    }
+
+    pub(super) fn take_left(&mut self) -> Option<Left> {
+        self.wires.take()
+    }
+
+    pub(super) fn unsend_left(&mut self, wire: u64) {
+        if self.wires.unsend(wire) {
+            self.releases.mark_left(self.table.slots());
+        }
+    }
+
+    pub(super) fn forget_left(&mut self) {
+        self.wires.forget();
     }
 }
 
@@ -287,18 +397,41 @@ struct Wires {
     busy: Box<[u64]>,
     /// `refused` uses the same bit layout as `busy`. When [`hold`](Self::hold) takes a marked slot, it clears every refusal mark of that peer.
     refused: Box<[u64]>,
+    left: Box<[[Option<Left>; 2]]>,
+    due: Box<[[u64; 2]]>,
+    armed: Box<[u64]>,
+    uploads: Box<[u64]>,
+    dues: u32,
+    receipts: Box<[Option<Receipt>]>,
+    ack_at: Box<[u64]>,
+    /// `kept` uses the same bit layout as `busy`. A bit is set exactly while `ack_at` holds a final ACK time below [`SUCCEEDED`] for its slot.
+    kept: Box<[u64]>,
+    waits: u32,
+    ack_floor: u64,
+}
+
+const SUCCEEDED: u64 = 1 << 63;
+
+fn of(operation: Operation) -> usize {
+    match operation {
+        Operation::Get => 0,
+        Operation::Put => 1,
+    }
 }
 
 impl Wires {
-    /// Wire slots per peer: as many as one peer's live requests can hold.
-    fn width<R>(table: &RequestTable<R>) -> u32 {
-        table.peer_cap().min(table.slots())
+    /// Wire slots per peer: as many as one peer's live requests can hold, in a table of `slots` request slots whose peers each hold at most `peer_cap`.
+    fn width(peer_cap: u32, slots: u32) -> u32 {
+        peer_cap.min(slots)
     }
 
     fn charge(peers: u16, width: u32) -> Option<usize> {
-        usize::from(peers).checked_mul(
-            width as usize * size_of::<u16>() + 2 * width.div_ceil(64) as usize * size_of::<u64>(),
-        )
+        let slot = size_of::<u16>()
+            + size_of::<[Option<Left>; 2]>()
+            + size_of::<Option<Receipt>>()
+            + size_of::<u64>();
+        usize::from(peers)
+            .checked_mul(width as usize * slot + 7 * width.div_ceil(64) as usize * size_of::<u64>())
     }
 
     fn new(peers: u16, width: u32) -> Self {
@@ -310,13 +443,28 @@ impl Wires {
             routes: vec![0; peers * width as usize].into_boxed_slice(),
             busy: vec![0; peers * words].into_boxed_slice(),
             refused: vec![0; peers * words].into_boxed_slice(),
+            left: vec![[None; 2]; peers * width as usize].into_boxed_slice(),
+            due: vec![[0; 2]; peers * words].into_boxed_slice(),
+            armed: vec![0; peers * words].into_boxed_slice(),
+            uploads: vec![0; peers * words].into_boxed_slice(),
+            dues: 0,
+            receipts: vec![None; peers * width as usize].into_boxed_slice(),
+            ack_at: vec![u64::MAX; peers * width as usize].into_boxed_slice(),
+            kept: vec![0; peers * words].into_boxed_slice(),
+            waits: 0,
+            ack_floor: u64::MAX,
         }
     }
 
-    /// The lowest unmarked wire slot of `peer` below `cap` that no live request holds, else the lowest marked one; `None` for a peer outside the table.
+    /// `free` ranks free wire slots of `peer` below `cap`: first the unmarked slot whose kept receipt has the earliest final ACK time, then the lowest unmarked slot, then the lowest marked slot. It returns `None` if no slot qualifies or `peer` is outside the table.
     fn free(&self, peer: PeerId, cap: u32) -> Option<u16> {
         let row = usize::from(peer.0) * self.words;
         let limit = self.width.min(cap);
+        if self.waits > 0
+            && let Some(slot) = self.waiting(peer, limit)
+        {
+            return Some(slot);
+        }
         let (mut first, mut marked) = (0, None);
         while first < limit {
             let at = row + first as usize / 64;
@@ -342,6 +490,48 @@ impl Wires {
         marked
     }
 
+    /// `waiting` returns the free unmarked wire slot of `peer` below `limit` whose kept receipt has the earliest final ACK time.
+    fn waiting(&self, peer: PeerId, limit: u32) -> Option<u16> {
+        let first = usize::from(peer.0) * self.width as usize;
+        let row = usize::from(peer.0) * self.words;
+        let mut earliest: Option<(u64, u16)> = None;
+        for word in 0..self.words {
+            let at = row + word;
+            let mut open = *self.kept.get(at)? & !(self.busy[at] | self.refused[at]);
+            while open != 0 {
+                let slot = word * 64 + open.trailing_zeros() as usize;
+                open &= open - 1;
+                if slot as u32 >= limit {
+                    break;
+                }
+                let due_us = self.ack_at[first + slot];
+                if earliest.is_none_or(|(least, _)| due_us < least) {
+                    earliest = Some((due_us, slot as u16));
+                }
+            }
+        }
+        earliest.map(|(_, slot)| slot)
+    }
+
+    /// `hasten` makes due the final ACK of each kept receipt of `peer` whose own request still holds its wire slot, and returns whether one became due.
+    fn hasten(&mut self, peer: PeerId) -> bool {
+        let first = usize::from(peer.0) * self.width as usize;
+        let row = usize::from(peer.0) * self.words;
+        let mut raised = false;
+        for word in row..row + self.words {
+            let mut held = self.kept[word] & self.busy[word];
+            while held != 0 {
+                let bit = held.isolate_lowest_one();
+                held &= held - 1;
+                let slot = (word - row) * 64 + bit.trailing_zeros() as usize;
+                self.unwait(first + slot);
+                raised |= self.raise(Operation::Get, word, bit);
+            }
+        }
+        raised
+    }
+
+    /// `hold` keeps the previous request's receipt and its final ACK time until [`succeed`](Self::succeed).
     #[inline]
     fn hold(&mut self, peer: PeerId, slot: u16, table: u16) {
         let row = usize::from(peer.0) * self.words;
@@ -350,7 +540,26 @@ impl Wires {
         if self.refused[at] & 1 << (slot % 64) != 0 {
             self.refused[row..row + self.words].fill(0);
         }
-        self.routes[usize::from(peer.0) * self.width as usize + usize::from(slot)] = table;
+        let place = usize::from(peer.0) * self.width as usize + usize::from(slot);
+        self.routes[place] = table;
+        if self.ack_at[place] != u64::MAX {
+            self.ack_at[place] |= SUCCEEDED;
+            self.kept[at] &= !(1 << (slot % 64));
+        }
+    }
+
+    /// `succeed` drops the previous request's kept receipt from the slot named by `wire`.
+    #[inline]
+    fn succeed(&mut self, peer: PeerId, wire: u64) {
+        let Some((at, word, bit)) = self.place(peer, RequestId::from_wire(wire).slot()) else {
+            return;
+        };
+        if self.receipts[at].is_some() && self.left[at][0].is_some_and(|kept| kept.wire != wire) {
+            self.receipts[at] = None;
+            self.left[at][0] = None;
+            self.lower(Operation::Get, word, bit);
+            self.unwait(at);
+        }
     }
 
     /// `mark` sets the refusal bit only when `peer` has a row and `slot` is below `width`.
@@ -366,6 +575,11 @@ impl Wires {
     fn release(&mut self, peer: PeerId, slot: u16) {
         let at = usize::from(peer.0) * self.words + usize::from(slot) / 64;
         self.busy[at] &= !(1 << (slot % 64));
+        let place = usize::from(peer.0) * self.width as usize + usize::from(slot);
+        if self.ack_at[place] != u64::MAX {
+            self.ack_at[place] &= !SUCCEEDED;
+            self.kept[at] |= 1 << (slot % 64);
+        }
     }
 
     /// The table slot that last held wire slot `slot` of `peer`. A `slot` at or past `width` indexes a later peer's row, and a never-held slot reads 0; [`route`](ClientNamespace::route) accepts the routed request only when its peer, wire ID and operation equal the frame's, so neither reaches another request.
@@ -373,5 +587,227 @@ impl Wires {
         self.routes
             .get(usize::from(peer.0) * self.width as usize + usize::from(slot))
             .copied()
+    }
+
+    fn place(&self, peer: PeerId, slot: u16) -> Option<(usize, usize, u64)> {
+        let (peer, slot, width) = (usize::from(peer.0), usize::from(slot), self.width as usize);
+        (slot < width && peer * width + slot < self.left.len()).then(|| {
+            (
+                peer * width + slot,
+                peer * self.words + slot / 64,
+                1 << (slot % 64),
+            )
+        })
+    }
+
+    fn named(
+        &self,
+        session: Admitted,
+        header: &Header,
+        operation: Operation,
+    ) -> Option<(usize, usize, u64)> {
+        let place = self.place(session.peer, RequestId::from_wire(header.request).slot())?;
+        self.left[place.0][of(operation)]
+            .is_some_and(|left| {
+                left.wire == header.request && left.epoch == session.epoch && left.key == header.key
+            })
+            .then_some(place)
+    }
+
+    fn raise(&mut self, operation: Operation, word: usize, bits: u64) -> bool {
+        let due = &mut self.due[word][of(operation)];
+        let fresh = bits & !*due;
+        *due |= bits;
+        self.dues += fresh.count_ones();
+        fresh != 0
+    }
+
+    fn lower(&mut self, operation: Operation, word: usize, bit: u64) {
+        let due = &mut self.due[word][of(operation)];
+        self.dues -= u32::from(*due & bit != 0);
+        *due &= !bit;
+    }
+
+    fn leave(&mut self, left: Left) {
+        let slot = RequestId::from_wire(left.wire).slot();
+        let Some((at, word, bit)) = self.place(left.peer, slot) else {
+            return;
+        };
+        // When `kept.wire != left.wire`, the ending GET preserves the slot's existing receipt.
+        if left.operation == Operation::Get
+            && self.receipts[at].is_some()
+            && self.left[at][0].is_some_and(|kept| kept.wire != left.wire)
+        {
+            return;
+        }
+        let unanswered = left.operation == Operation::Put && left.serial == 0;
+        if !(unanswered && self.left[at][of(Operation::Put)].is_some()) {
+            self.lower(left.operation, word, bit);
+            self.left[at][of(left.operation)] = Some(left);
+            if left.operation == Operation::Get {
+                self.receipts[at] = None;
+                self.unwait(at);
+            }
+        }
+        if left.operation == Operation::Put {
+            self.armed[word] |= bit;
+            self.uploads[word] |= bit;
+            // The owner may still hold the ended upload on this wire slot, so the next request passes over the slot while another is free and unmarked.
+            self.refused[word] |= bit;
+        }
+    }
+
+    fn answer(&mut self, session: Admitted, header: &Header, operation: Operation) -> bool {
+        match self.named(session, header, operation) {
+            Some((at, word, bit)) => {
+                if operation == Operation::Put {
+                    self.armed[word] &= !bit;
+                } else {
+                    self.unwait(at);
+                }
+                self.raise(operation, word, bit)
+            }
+            None => false,
+        }
+    }
+
+    fn wait(&mut self, left: Left, receipt: Receipt, due_us: u64) {
+        let slot = RequestId::from_wire(left.wire).slot();
+        if let Some((at, word, bit)) = self.place(left.peer, slot) {
+            self.unwait(at);
+            self.receipts[at] = Some(receipt);
+            self.ack_at[at] = due_us;
+            self.kept[word] |= bit;
+            self.waits += 1;
+            self.ack_floor = self.ack_floor.min(due_us);
+        }
+    }
+
+    fn receipt(&self, left: &Left) -> Option<Receipt> {
+        let slot = RequestId::from_wire(left.wire).slot();
+        let (at, ..) = self.place(left.peer, slot)?;
+        self.receipts[at].filter(|_| self.left[at][0] == Some(*left))
+    }
+
+    fn unwait(&mut self, at: usize) {
+        if self.ack_at[at] != u64::MAX {
+            self.unkeep(at);
+            self.waits -= 1;
+            if self.waits == 0 {
+                self.ack_floor = u64::MAX;
+            }
+        }
+    }
+
+    fn unkeep(&mut self, at: usize) {
+        let (peer, slot) = (at / self.width as usize, at % self.width as usize);
+        self.ack_at[at] = u64::MAX;
+        self.kept[peer * self.words + slot / 64] &= !(1 << (slot % 64));
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn ripen(&mut self, now_us: u64) -> bool {
+        let (width, mut raised, mut floor) = (self.width as usize, false, u64::MAX);
+        for at in 0..self.ack_at.len() {
+            let kept = self.ack_at[at];
+            if kept == u64::MAX {
+                continue;
+            }
+            let due_us = kept & !SUCCEEDED;
+            if due_us > now_us {
+                floor = floor.min(due_us);
+                continue;
+            }
+            self.unkeep(at);
+            self.waits -= 1;
+            let (peer, slot) = (at / width, at % width);
+            raised |= self.raise(
+                Operation::Get,
+                peer * self.words + slot / 64,
+                1 << (slot % 64),
+            );
+        }
+        self.ack_floor = floor;
+        raised
+    }
+
+    fn heard(&mut self) -> bool {
+        let mut raised = false;
+        for word in 0..self.armed.len() {
+            let armed = std::mem::take(&mut self.armed[word]);
+            raised |= armed != 0 && self.raise(Operation::Put, word, armed);
+        }
+        raised
+    }
+
+    fn refused(&mut self, peer: PeerId) -> bool {
+        let row = usize::from(peer.0) * self.words;
+        let mut raised = false;
+        for word in row..(row + self.words).min(self.uploads.len()) {
+            let uploads = self.uploads[word];
+            self.armed[word] &= !uploads;
+            raised |= uploads != 0 && self.raise(Operation::Put, word, uploads);
+        }
+        raised
+    }
+
+    fn settle(&mut self, session: Admitted, header: &Header) {
+        if let Some((at, word, bit)) = self.named(session, header, Operation::Put) {
+            self.lower(Operation::Put, word, bit);
+            self.armed[word] &= !bit;
+            self.uploads[word] &= !bit;
+            self.left[at][of(Operation::Put)] = None;
+        }
+    }
+
+    fn take(&mut self) -> Option<Left> {
+        if self.dues == 0 {
+            return None;
+        }
+        let word = self.due.iter().position(|due| due[0] | due[1] != 0)?;
+        let [gets, puts] = self.due[word];
+        let bit = (gets | puts).trailing_zeros() as usize;
+        let kind = usize::from(gets & 1 << bit == 0);
+        self.due[word][kind] &= !(1 << bit);
+        self.dues -= 1;
+        self.left[word / self.words * self.width as usize + word % self.words * 64 + bit][kind]
+    }
+
+    fn unsend(&mut self, wire: u64) -> bool {
+        let (slot, width) = (
+            usize::from(RequestId::from_wire(wire).slot()),
+            self.width as usize,
+        );
+        if slot >= width {
+            return false;
+        }
+        let named = |left: Option<Left>| left.is_some_and(|left| left.wire == wire);
+        let kept = self.left.iter().skip(slot).step_by(width);
+        let found = kept.enumerate().find_map(|(peer, kept)| {
+            let operation = [Operation::Get, Operation::Put]
+                .into_iter()
+                .find(|operation| named(kept[of(*operation)]))?;
+            Some((peer, operation))
+        });
+        match found {
+            Some((peer, operation)) => {
+                self.raise(operation, peer * self.words + slot / 64, 1 << (slot % 64))
+            }
+            None => false,
+        }
+    }
+
+    fn forget(&mut self) {
+        self.left.fill([None; 2]);
+        self.due.fill([0; 2]);
+        self.armed.fill(0);
+        self.uploads.fill(0);
+        self.dues = 0;
+        self.receipts.fill(None);
+        self.ack_at.fill(u64::MAX);
+        self.kept.fill(0);
+        self.waits = 0;
+        self.ack_floor = u64::MAX;
     }
 }

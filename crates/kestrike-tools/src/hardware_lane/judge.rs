@@ -3,7 +3,9 @@
 //! the manifest once and runs the caller's registry check over that manifest's `profiles` on every
 //! call, ahead of any reason, so a manifest the check refuses earns no judgment. [`judge`] reads each
 //! receipt by its path and credits it only beside the files of the same run, which `run_files`
-//! reads from that path; [`judge_launch`] takes a decoded receipt and reads no file of a run.
+//! reads from that path, and credits a profile only where the log beside each receipt holds the
+//! exit events of every receipt; [`judge_launch`] takes a decoded receipt and reads no file of a
+//! run.
 
 use std::borrow::Cow;
 use std::ffi::OsString;
@@ -23,7 +25,7 @@ use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized}
 use crate::fixtures::close;
 use crate::json::{self, Object, Value};
 use crate::paths;
-use crate::python::{equal, iterated, repr, truthy};
+use crate::python::{equal, iterated, repr, say, truthy};
 use crate::text::{Text, text};
 
 mod run_files;
@@ -260,14 +262,76 @@ const OPTIONS: [Opt; 5] = [
 /// for which no log is opened; and an observer's log `../observer/<episode>.jsonl` from that
 /// directory that cannot be read, holds no exit event of the case, holds one whose `status` is not
 /// the recorded case's `exit`, or does not hold the exit event the case records under `end`, which
-/// is null in a receipt of a role that ran with no observer directory; and, for a case that is a
+/// is null in a receipt of a role that ran with no observer directory; a case whose entry's
+/// `mappings_unread`, the lane's word of a read behind the case that gave no digest, is not what
+/// that exit event holds, the same value or no member in both; a case whose exit event holds
+/// `mappings_changed`, the digest of that read where the lane found another than the one it read
+/// ahead of the case; a case whose entry records, ahead of the case or behind it, another
+/// digest than its exit event's `mappings_unchanged`, the one digest that both of the lane's
+/// reads gave; and, for a case that is a
 /// release by its declaration, whatever `mappings_after` it records, a log that does not hold the
 /// start event the case
 /// records under `start`, or the case's two observations of the released record, one of each name
 /// with the recorded digest, the selection behind that start event and ahead of the release and
 /// both ahead of that exit event, or transcripts of the case that do not print the line of each
-/// of the two observations once with the recorded digest. A profile that the receipts'
-/// own values leave uncredited keeps the reasons of [`judge_profile`] alone.
+/// of the two observations once with the recorded digest; and, behind a receipt's recorded cases,
+/// a log that holds no event of kind `end` of the receipt's episode, profile and role, on a line
+/// that a line feed ends, alone or behind a carriage return, where a lone carriage return ends
+/// a line and completes no such event, behind the exit event its last case records, one that
+/// does not hold
+/// the recorded exit events in the receipt's order with no such `end` event between two of them
+/// and no start event of the role there that equals no start event the receipt records and the
+/// log holds,
+/// one that holds start events of a recorded case of which none is the start event that case
+/// records, be it null or absent,
+/// one that holds the start event a case records behind the exit event that case records, or
+/// such an `end` event, or a start event of the case that does not equal the recorded one,
+/// between the two,
+/// one that holds a start event of the role between the last exit event and that `end` event,
+/// one whose first such `end` event does not name that last exit event, by a `last_exit` that
+/// is an integer equal to the integer `ordinal` of that exit event in the log,
+/// or one whose first such `end` event holds another `status` than the integer 0, the role's
+/// code when the lane appends the event. Another run of the role that appends to that log at the
+/// same time can take this credit from a whole run, and a
+/// receipt given every event of another run as its own is not told from that run's. An `end`
+/// event of a lane that wrote no `last_exit` names no exit event, so the receipt of such a
+/// lane's whole run is refused.
+/// Behind the reads of every receipt, two
+/// or more receipts whose files left no defect are held to one run, and each has at most one
+/// more reason, which names its role: a case of its own whose recorded exit event holds no text
+/// `host` or no `monotonic_ns` that is an integer of 64 unsigned bits, which the lane's observer
+/// writes into every event; a case of its own whose recorded exit event reads its host's clock
+/// ahead of the start event the case records, where that event holds the two members too and
+/// names the same host, read from the receipt's copy of the exit event and from the log's event
+/// that equals it, the one of these reasons that such a receipt judged alone can have; a log
+/// beside it that does not hold the exit event of a recorded case of one of those receipts, equal
+/// in every member, by that event's role and case; or a log beside it that holds, for the
+/// episode, profile, role and case of such a recorded event, another exit event that does not
+/// equal it, or a start event that does not equal the one the case records, or two start events
+/// that do not equal each other where it records none, as another attempt of the case
+/// leaves them; or a log beside it that holds two `end` events of the episode, profile and role
+/// of one of those receipts that do not equal each other, as another attempt of the role leaves
+/// its own, also one that the lane refused ahead of its first start. Those reasons come in the
+/// order of the roles' names, whatever the order of the
+/// receipt paths. No directory and no log's identity is compared, so the receipts of one run
+/// credit under one artifacts directory and under two, each with the run's log beside it. A rerun
+/// under the first run's episode whose roles append to the first run's log is not told apart
+/// where the other attempt left no start and no exit event of a judged role and case and no
+/// `end` event of a judged role; a whole
+/// pair whose log holds an exit or a start event of such a case that does not equal the
+/// recorded one, or two `end` events of such a role that do not equal each other, is refused, so
+/// a role whose refusal ahead of its first start left an `end` event and that started
+/// again under the same episode earns no credit beside a peer's receipt; nor is a
+/// log written or joined by hand told apart; and a receipt handed over beside a copy of the log
+/// that does not hold another role's exit event, as a copy cut ahead of it or kept to its own
+/// role's lines, is refused, though its run was whole. The rule holds the exit events the
+/// receipts record to each log and does not show that a role's transcripts came from the run of
+/// those events, so a receipt of another run that is given this run's start and exit events as
+/// its own is not told apart. Two runs whose recorded exit events equal each other in every
+/// member, as the same readings behind two boots of one host would give them, are told apart
+/// only by start events that differ or, within one log, by `end` events that differ. A profile
+/// that the receipts' own values
+/// leave uncredited keeps the reasons of [`judge_profile`] alone.
 ///
 /// `judge` writes one line to `out` and returns the corresponding exit code:
 /// `<profile>: credited on platform row <row>` and 0, with the platform row the first receipt's
@@ -275,7 +339,10 @@ const OPTIONS: [Opt; 5] = [
 /// `rejected input: <sentence>` and 2, where the manifest cannot be read or is refused, `registry` or
 /// `revision` fails, a receipt cannot be read or decoded, the manifest declares no such profile,
 /// [`judge_profile`] returns a fault, or the credited or not credited line holds a surrogate, which
-/// UTF-8 cannot encode. A usage fault writes the reader's usage and refusal to `err`
+/// UTF-8 cannot encode. It writes its one line through [`say`], which escapes each code point of
+/// U+0000 to U+001F, U+007F to U+009F, U+2028 and U+2029 as Python's `repr` does, so the answer is
+/// one line whatever a name or a text in it holds. A usage fault writes the reader's usage and
+/// refusal to `err`
 /// and returns 2; `-h` writes the help to `out` and returns 0. The caller gives `registry` and
 /// `revision` for the checkout at `top`. `judge` opens each receipt path of `args`, and the
 /// `--manifest` path or `manifest_path(top)`, through any links, and reads each file whole, so the
@@ -332,7 +399,10 @@ pub fn judge<E: fmt::Display, R: fmt::Display>(
         Ok(judged) => judged,
         Err(sentence) => (2, text!("rejected input: ", sentence)),
     };
-    written(out, &format!("{line}\n"), code)
+    let mut out = out;
+    say(&mut out, &line)?;
+    out.flush()?;
+    Ok(code)
 }
 
 /// `receipts` returns the receipt paths of `args`, which `reader` has parsed: the run of values that
@@ -435,15 +505,16 @@ fn judged<E: fmt::Display, R: fmt::Display>(
     if reasons.is_empty() {
         let roles = keyed(shape::object(declared).ok(), "roles");
         let roles = shape::object(roles).ok();
-        let mut claims = run_files::Claims::new();
+        let mut judgment = run_files::Judgment::default();
         for (place, receipt) in places.iter().zip(&receipts) {
             reasons.extend(run_files::defect(
                 place,
                 section(receipt),
                 roles,
-                &mut claims,
+                &mut judgment,
             ));
         }
+        reasons.extend(judgment.apart());
     }
     if !reasons.is_empty() {
         let reasons = Text::join("; ", &reasons);

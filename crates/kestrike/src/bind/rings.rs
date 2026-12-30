@@ -224,6 +224,14 @@ const RING: &str = "anon_inode:[io_uring]";
 /// table only when it takes the ring's lock without waiting, so a read
 /// beside a submission can print only the count.
 const READS: usize = 8;
+/// Interrupted reads in a row of one ring's `fdinfo`, with no byte read
+/// between them, at which [`Reader::table`] returns the interrupt. A
+/// signal can interrupt a read, and the read is made again. A longer run
+/// is a read that does not run, as a policy that answers each read with
+/// an interrupt gives it: reading on through it would hold the reading
+/// for as long as the answer repeats. [`STALLS`](super::walk::STALLS) is
+/// the same bound for the same event at the wait behind a closing pass.
+const INTERRUPTS: usize = 8;
 /// Passes over one task's descriptor table before the pass fails. Each
 /// pass after the second follows one that showed a sign of a moved ring, as
 /// [`Reader::files`] states.
@@ -253,8 +261,19 @@ impl Host {
     /// a release candidate, reads as one that prints the `UserFiles` count
     /// outside the ring's lock, as [`counts_under_lock`] states.
     ///
-    /// The readers call `matches` concurrently, for each slot whose name
-    /// they have not kept, and copy a name only when `matches` accepts it.
+    /// The pass rests on `matches` accepting no name above [`CARRY`] less
+    /// the 13 bytes of the suffix a kernel appends to an unlinked file's
+    /// path, 4,083 bytes. A reader holds at most [`CARRY`] bytes of a
+    /// slot's last path component as the kernel prints it, that suffix
+    /// among them, and its scan hands over no name for a longer one, which
+    /// a FUSE mount can hold. A file registered under such a name is
+    /// passed over, as a file under any name that `matches` does not
+    /// accept is, so a device's node under one is not reported. The bind's
+    /// check asks for the names of devices, which are short.
+    ///
+    /// The readers call `matches` concurrently, each for every name its
+    /// scan hands over that it has not kept, and copy a name only when
+    /// `matches` accepts it.
     /// Each reader keeps an accepted name once, so the pass holds at most
     /// one copy of each accepted name per reader and one in the result,
     /// beside each reader's scratch for a ring's record, at most
@@ -759,12 +778,18 @@ impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
     ///
     /// A name that names the volume is never read as absent: the call
     /// answers [`Table::Whole`] or [`Table::Short`] only for a record read
-    /// to its end.
+    /// to its end. In such a record the scan hands over the name of every
+    /// slot but one whose last path component, as printed, passes
+    /// [`CARRY`] bytes, and that slot holds no name that `matches`
+    /// accepts, on the premise that `matches` accepts no name above
+    /// [`CARRY`] less the 13 bytes of [`DELETED`], as
+    /// [`Host::registered_through`] states.
     ///
     /// # Errors
     ///
     /// The error of the open or of a read. A read the kernel interrupts is
-    /// made again.
+    /// made again, up to [`INTERRUPTS`] interrupted reads in a row with no
+    /// byte read between them, and the last of them is the call's error.
     fn table(&mut self, info: &Path) -> io::Result<Table> {
         let mut record = record(info)?;
         if self.chunk.is_empty() {
@@ -787,14 +812,20 @@ impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
                 names.insert(name.into_owned());
             }
         };
+        let mut interrupted = 0;
         loop {
             match record.read(chunk) {
                 Ok(0) => return Ok(scan.end()),
                 Ok(read) if scan.feed(&chunk[..read], &mut keep).is_break() => {
                     return Ok(Table::Unread);
                 }
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Ok(_) => interrupted = 0,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    interrupted += 1;
+                    if interrupted == INTERRUPTS {
+                        return Err(error);
+                    }
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -851,9 +882,10 @@ const COUNTED: usize = 32;
 /// escape, and behind the last one the 13 bytes of [`DELETED`]: 1,033
 /// bytes at most. A FUSE mount can hold a longer name, so a component can
 /// pass the carry there. The scan reads past a component that passes it
-/// ahead of the slot's last `/` and keeps no byte of it, and a last
-/// component above the carry reads as [`Table::Unread`]: a name is handed
-/// over whole or not at all.
+/// and keeps no byte of it, ahead of the slot's last `/` and behind it: a
+/// name is handed over whole or not at all, and for a last component
+/// above the carry the scan hands over none, on the premise
+/// [`Host::registered_through`] states.
 pub(super) const CARRY: usize = 4096;
 /// The most bytes one reader holds on the heap for a ring's record, beside
 /// the names it keeps: the piece of [`CHUNK`] bytes it reads the record
@@ -872,18 +904,12 @@ pub(super) const SCRATCH: usize = CHUNK + CARRY + 3 * CARRY;
 ///
 /// As [`Host::regular`].
 fn record(info: &Path) -> io::Result<File> {
-    // A fixture's FIFO stands for a record the host has yet to print: the
-    // test's writer holds the reading there, and what it writes reaches the
-    // scan as a regular file.
-    #[cfg(test)]
-    if let Some(record) = super::fixture::piped_record(info) {
-        return record;
-    }
     Host::regular(info)
 }
 
-/// `name` as text, each run of bytes outside UTF-8 as one replacement
-/// character, as [`String::from_utf8_lossy`] reads it. A name is the
+/// `name` as text, each invalid sequence of its bytes as one replacement
+/// character, a byte that starts no character being one such sequence, as
+/// [`String::from_utf8_lossy`] reads it. A name is the
 /// kernel's copy of a path component and can hold any bytes. The text of a
 /// name outside UTF-8 is allocated once, at three bytes for each byte of
 /// the name, the most the replacement takes.
@@ -906,19 +932,24 @@ fn text(name: &[u8]) -> Cow<'_, str> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Table {
     /// The record lists the table whole, and the scan handed over the name
-    /// of every slot-shaped line behind the count.
+    /// of every slot-shaped line behind the count whose last component is
+    /// at most [`CARRY`] bytes, and no name for a longer one.
     Whole,
-    /// The record has no `UserFiles` count or may list the table short:
-    /// the count is above zero, no slot-shaped line follows it, and the
-    /// kernel prints the count outside the ring's lock. A later read can
-    /// list the table whole.
+    /// The record is empty or ends at a line's end with no `UserFiles`
+    /// count, or may list the table short: the count is above zero, no
+    /// slot-shaped line follows it, and the release does not read as one
+    /// of a kernel that prints the count only under the ring's lock, as
+    /// [`counts_under_lock`] states. A later read can list the table
+    /// whole. On a released 6.15.0, which prints the count under the lock
+    /// while its release does not read so, each read of such a record
+    /// shows the same.
     Short,
     /// The record cannot be read as a table: its count does not parse or
-    /// passes [`COUNTED`] bytes, the last path component of a slot's text
-    /// passes [`CARRY`] bytes, a slot's text is `/` or `/\040(deleted)` and
+    /// passes [`COUNTED`] bytes, a slot's text is `/` or `/\040(deleted)` and
     /// no more, which shows no last component, or the record ends inside a
-    /// line behind the count, where a slot's name may be cut. No later
-    /// read is owed.
+    /// line, ahead of the count or behind it: the kernel ends each line it
+    /// prints, so such a record is a part of one, where a slot's name may
+    /// be cut. No later read is owed.
     Unread,
 }
 
@@ -944,10 +975,14 @@ enum At {
     /// Behind the space that follows the colon, at the first byte of a
     /// slot's text.
     Text,
+    /// In a slot's text that has shown a byte and no `/`: the carry holds
+    /// the text so far.
+    Bare,
     /// In a slot's text that began with `/` and holds no other: the carry
     /// holds what follows that `/`.
     Root,
-    /// In a slot's text: the carry holds what follows its last `/` so far.
+    /// In a slot's text that held a `/`: the carry holds what follows its
+    /// last `/` so far.
     Name,
     /// In a slot's text, in a path component that passed [`CARRY`] bytes:
     /// the carry is empty and takes no byte of the component.
@@ -958,25 +993,30 @@ enum At {
 
 /// Reads a ring's `fdinfo` piece by piece and hands over the last path
 /// component of every slot-shaped line it holds behind its `UserFiles`
-/// count, without the [`DELETED`] suffix of an unlinked file, which the
-/// ring still holds open. A slot-shaped line is blank text, digits, a colon
-/// and a space, then the slot's text. The scan keeps no line: between two
+/// count, where that component is at most [`CARRY`] bytes as the kernel
+/// prints it. A slot-shaped line is blank text, digits, a colon and a
+/// space, then the slot's text, which a line feed alone ends: a carriage
+/// return ahead of it is a byte of the text. Where the text held a `/`,
+/// as a kernel that prints paths prints a file, the scan hands the
+/// component over without the [`DELETED`] suffix of an unlinked file,
+/// which the ring still holds open. A text with no `/` is a name as it
+/// stands, the suffix's text in it. The scan keeps no line: between two
 /// pieces it holds its place in the line and, in the carry, the count's
-/// text or the bytes behind the last `/` of a slot's text. A path
-/// component that passes [`CARRY`] bytes is read past with none of its
-/// bytes kept: behind its `/` the scan takes up the next component, and a
-/// line that ends in it reads the record as [`Table::Unread`], since the
-/// scan hands over a slot's last component whole or not at all.
+/// text or the bytes of a slot's text behind its last `/`, all of them
+/// where it holds none. A path component that passes [`CARRY`] bytes is
+/// read past with none of its bytes kept: behind its `/` the scan takes
+/// up the next component, and for a line that ends in it the scan hands
+/// over no name and reads on, since it hands over a slot's last component
+/// whole or not at all. Such a line is a slot-shaped line as any other.
 ///
 /// A slot whose text is `/` and no more, or `/` and the [`DELETED`] suffix
 /// and no more, shows no last component, and its file can be any, a
 /// claimed device's node among them, as the module documentation states.
 /// The scan calls such a slot a root, though its text proves none. It
 /// tells a root by the bytes as the kernel printed them, ahead of the
-/// strips a name takes, so a name that is a carriage return alone is a
-/// name. It hands over the empty name it reads behind the `/` and keeps,
-/// to the end of the record, that it read a root: the record then reads as
-/// [`Table::Unread`], whatever else it lists.
+/// strip a name takes. It hands over the empty name it reads behind the
+/// `/` and keeps, to the end of the record, that it read a root: the
+/// record then reads as [`Table::Unread`], whatever else it lists.
 ///
 /// The kernel prints slot lines only when it takes the ring's lock without
 /// waiting, and then prints every slot through Linux 6.13, an empty one as
@@ -984,17 +1024,23 @@ enum At {
 /// prints the slots of `UserBufs` under the same lock taken once, so one
 /// slot-shaped line of either table after the count shows the file listing
 /// whole. A table whose slots are all empty then shows only its count, and
-/// from Linux 6.15 the kernel prints that count only under the lock, which
-/// `counted_under_lock` states, so the count alone shows the listing whole.
+/// from Linux 6.15 the kernel prints that count only under the lock.
+/// `counted_under_lock` is what the reading takes from the kernel's
+/// release text, as [`counts_under_lock`] states, and where it is set the
+/// count alone shows the listing whole. A released 6.15.0 prints the count
+/// under the lock while the field is false for it, since a candidate's
+/// build can print the same release: there a count above zero with no
+/// slot-shaped line behind it reads as [`Table::Short`]. A count of zero
+/// is a whole, empty table on every release.
 ///
 /// The kernel prints a registered name raw, so a name that holds a line
 /// break can supply slot-shaped lines of its own and any line that would
 /// end the table. No line therefore ends the read: each slot's own line
 /// starts a line of the record, and the scan takes every such line to the
-/// end of the record. The names handed over are the table's and can be
-/// more: the tail of a name after a line break, and the length of each
-/// registered buffer, which the kernel lists in the same shape under
-/// `UserBufs`.
+/// end of the record. The names handed over are the table's, but for a
+/// last component above [`CARRY`] bytes, and can be more: the tail of a
+/// name after a line break, and the length of each registered buffer,
+/// which the kernel lists in the same shape under `UserBufs`.
 struct Scan<'c> {
     at: At,
     counted_under_lock: bool,
@@ -1024,7 +1070,8 @@ impl<'c> Scan<'c> {
     }
 
     /// Reads the next `piece` of the record and hands `keep` the name of
-    /// each slot-shaped line that ends in it. Breaks where the record reads
+    /// each slot-shaped line that ends in it, and no name for a line whose
+    /// last component passed [`CARRY`] bytes. Breaks where the record reads
     /// as [`Table::Unread`] whatever follows, a root's line aside: the scan
     /// reads on behind it, and [`end`](Self::end) answers for it.
     fn feed(&mut self, piece: &[u8], mut keep: impl FnMut(&[u8])) -> ControlFlow<()> {
@@ -1057,9 +1104,9 @@ impl<'c> Scan<'c> {
                 At::Slot if byte == b':' => At::Colon,
                 At::Colon if byte == b' ' => At::Text,
                 At::Text if byte == b'/' => At::Root,
-                At::Text | At::Root | At::Name if ends => {
+                At::Text | At::Bare | At::Root | At::Name if ends => {
                     // A root is told by the bytes as printed, ahead of
-                    // the strips below: `/` and no more, or `/` and the
+                    // the strip below: `/` and no more, or `/` and the
                     // mark and no more. The name behind its `/` is empty
                     // and names no file.
                     if matches!(self.at, At::Root)
@@ -1067,20 +1114,24 @@ impl<'c> Scan<'c> {
                     {
                         self.rooted = true;
                     }
-                    let name = self.carry.strip_suffix(b"\r").unwrap_or(self.carry);
-                    keep(name.strip_suffix(DELETED.as_bytes()).unwrap_or(name));
+                    // The kernel appends the mark to a path, which holds a
+                    // `/`: a text with none is a name as it stands.
+                    let name = self.carry.as_slice();
+                    let path = matches!(self.at, At::Root | At::Name);
+                    let unlinked = name.strip_suffix(DELETED.as_bytes()).filter(|_| path);
+                    keep(unlinked.unwrap_or(name));
                     self.carry.clear();
                     self.listed = true;
                     At::Start
                 }
-                At::Root | At::Name if byte == b'/' => {
+                At::Bare | At::Root | At::Name if byte == b'/' => {
                     self.carry.clear();
                     At::Name
                 }
-                At::Text | At::Root | At::Name => match self.carried(byte, CARRY) {
-                    // A text that begins with another byte than `/` is a
-                    // name's from that byte on.
-                    ControlFlow::Continue(At::Text) => At::Name,
+                At::Text | At::Bare | At::Root | At::Name => match self.carried(byte, CARRY) {
+                    // A text that begins with another byte than `/` holds
+                    // none from that byte on, until it shows one.
+                    ControlFlow::Continue(At::Text) => At::Bare,
                     ControlFlow::Continue(at) => at,
                     // The component passes the carry. Behind a `/` it is
                     // no slot's name, so the scan drops what it holds of
@@ -1090,10 +1141,13 @@ impl<'c> Scan<'c> {
                         At::Long
                     }
                 },
-                // A line that ends in such a component ends in a name the
-                // scan holds no byte of, and a part of a name answers no
-                // match.
-                At::Long if ends => return ControlFlow::Break(()),
+                // A line that ends in such a component is a slot whose name
+                // the scan holds no byte of, and a part of a name answers
+                // no match: the scan hands over no name for it.
+                At::Long if ends => {
+                    self.listed = true;
+                    At::Start
+                }
                 At::Long if byte == b'/' => At::Name,
                 At::Long => At::Long,
                 At::Slot | At::Colon | At::Skip if ends => At::Start,
@@ -1144,7 +1198,11 @@ impl<'c> Scan<'c> {
             // A root's file may be the one a reading asks for, so a record
             // that holds a root reads as unread, whatever else it showed.
             _ if self.rooted => Table::Unread,
-            (At::Seek(_) | At::Passed, _) => Table::Short,
+            // An empty record, and one that ends at a line's end ahead of
+            // its count, show no table, as a busy ring's can. One that ends
+            // inside a line there is a part of a record, as one cut behind
+            // the count is.
+            (At::Seek(0), _) => Table::Short,
             (At::Start, Some(empty)) if empty || self.counted_under_lock || self.listed => {
                 Table::Whole
             }

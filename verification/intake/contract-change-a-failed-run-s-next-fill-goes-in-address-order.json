@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-failed-run-s-next-fill-goes-in-address-order",
+  "kind": "contract-change",
+  "changed": "The invariant of failed-write-extent-held-for-the-tenure follows the placement of a volume that joins its writes. Before this change it said that behind each failed command of 64 or 65 one-unit members the next fill takes the lowest unit that no hold entry covers. Such a volume now places in address order at a cursor (ExtentAllocator::next_fit of crates/kestrike/src/storage/extent/allocator.rs), so the invariant states what the case a_failed_run_holds_every_member_s_extent_up_to_the_entry_cap of crates/kestrike/src/storage/write_hold_tests.rs holds: the unit that no hold entry covers is free in the bitmap, and the next fill takes the first free unit at or behind the last placement, unit 64 where that is the unit no entry covers and unit 65 otherwise, and the device writes it. The caps, the free-unit counts and the write acknowledgement of the record stand as they were, and a volume of write_join 0 keeps best fit.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "failed-write-extent-held-for-the-tenure",
+    "reason": "The record's invariant names the address-order place of the next fill and the free bit of the returned unit, as its case holds them."
+  }
+}

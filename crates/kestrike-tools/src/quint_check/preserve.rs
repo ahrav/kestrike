@@ -1,3 +1,7 @@
+//! The preservation family's cases. The replay case comes last and binds the committed trace of each run that
+//! [`REPLAYED`] names, the run's recipe as the unchanged model takes it, which the replay against the takeover
+//! histories drives to its last state.
+
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -5,14 +9,35 @@ use std::path::Path;
 use super::coverage::{framed_argv, steps};
 use super::dispatch::{Family, Module};
 use super::tenure::prefixed;
-use super::{Case, CaseFields, Depth, Expected, InputTexts, Refusal, Settings, Traces, forms};
-use crate::fixtures::case::grouped;
+use super::{
+    Case, CaseFields, Command, Declaration, Depth, Expected, InputTexts, Refusal, Settings, Traces,
+    forms,
+};
+use crate::fixtures;
+use crate::fixtures::case::{bounded as case_text, grouped};
 use crate::json::Integer;
 
 #[cfg(test)]
 #[path = "preserve_tests.rs"]
 mod tests;
 
+const FIXTURES: &str = "crates/kestrike/src/net/takeover_history_tests/preserve_replay_fixtures";
+const REPLAY_TEST: &str =
+    "net::takeover_history_tests::preserve_replay::generated_preserve_traces_replay";
+/// The seed of every replay trace. A recipe's picks are all from singleton sets, so it selects nothing.
+const REPLAY_SEED: u64 = 0xbe00;
+/// The runs that have a committed trace. The replay drives each step of each.
+const REPLAYED: [&str; 9] = [
+    "slotsExhausted",
+    "warmTakeover",
+    "chainABC",
+    "fencedCrash",
+    "tombCompleted",
+    "tombLanded",
+    "tombLost",
+    "faultLocal",
+    "faultRepaired",
+];
 const BOUND: &str = "9";
 const CONSTANTS: &[(&str, &str)] = &[("BOUND", BOUND)];
 const DAMAGE_BOUND: &str = "8";
@@ -60,6 +85,10 @@ const NO_END_RUNS: &[(&str, &str)] = &[
     ("faultRepaired", "LossIsFaultLocal"),
 ];
 const KEPT: &str = "val kept = cut.ws.filter(r => loadable(r, cut.lsn)).map(r => m(r).ref)";
+const KEEPS_NOTHING: &[(&str, &str)] = &[(
+    "    val kept = cut.ws.filter(r => loadable(r, cut.lsn)).map(r => m(r).ref)",
+    "    val kept: Set[int] = Set()",
+)];
 const ALL_OR_NOTHING: &[(&str, &str)] = &[(
     KEPT,
     concat!(
@@ -98,6 +127,16 @@ fn journal_fallback() -> Vec<String> {
 
 fn warm() -> Vec<String> {
     [published(), takeover()].concat()
+}
+
+fn fenced_crash() -> Vec<String> {
+    [
+        published(),
+        steps(&[
+            "lose", "takeover", "fence", "lose", "takeover", "fence", "recover",
+        ]),
+    ]
+    .concat()
 }
 
 fn evicted() -> Vec<String> {
@@ -497,13 +536,7 @@ fn runs() -> Vec<Run> {
         ),
         row(
             "fencedCrash",
-            [
-                published(),
-                steps(&[
-                    "lose", "takeover", "fence", "lose", "takeover", "fence", "recover",
-                ]),
-            ]
-            .concat(),
+            fenced_crash(),
             "st.recovered == Set(1, 2) and st.named == 0 and st.ten == 3",
             [],
         ),
@@ -611,6 +644,12 @@ fn mutants() -> Vec<(&'static str, &'static str, Vec<String>, Changes)> {
             "LossIsFaultLocal",
             warm(),
             &[(KEPT, "val kept: Set[int] = Set()")],
+        ),
+        (
+            "total-eviction-behind-a-fenced-crash",
+            "LossIsFaultLocal",
+            fenced_crash(),
+            KEEPS_NOTHING,
         ),
         (
             "all-or-nothing-load",
@@ -1053,7 +1092,38 @@ fn cases_with(runs: &[Run]) -> Result<Vec<Case>, Refusal> {
             ..named(format!("preserve-mutant-{name}"))
         })?);
     }
+    cases.push(Case::try_from(CaseFields {
+        command: Command::Replay,
+        family: "preserve".into(),
+        ..CaseFields::new("preserve-replay")
+    })?);
     Ok(cases)
+}
+
+/// Each replayed run's name and recipe, in the order of [`REPLAYED`], whose names are all names of [`runs`]. It panics
+/// on another name, which no input gives.
+fn replayed() -> Vec<(&'static str, Vec<String>)> {
+    let runs = runs();
+    let recipe = |name: &'static str| {
+        let run = runs.iter().find(|run| run.name == name);
+        let run = run.unwrap_or_else(|| panic!("no run is named {name}"));
+        (name, run.recipe.clone())
+    };
+    REPLAYED.map(recipe).into()
+}
+
+pub(crate) fn writer_traces() -> Vec<fixtures::Trace> {
+    let trace = |(name, recipe): (&str, Vec<String>)| {
+        let actions: Vec<&str> = recipe.iter().map(String::as_str).collect();
+        let case = case_text("preserve", actions.len(), Some(&actions));
+        fixtures::Trace::directed(name.into(), REPLAY_SEED, recipe, case, Vec::new())
+    };
+    replayed().into_iter().map(trace).collect()
+}
+
+/// Each committed trace binds by its recipe, its count of steps and the model's digest.
+fn declaration() -> Result<Declaration, Refusal> {
+    forms::recipe_traces((FIXTURES, "preserve", "preserve.qnt"), replayed())
 }
 
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
@@ -1072,6 +1142,9 @@ fn argv(
     _model: Option<&str>,
 ) -> Result<Vec<OsString>, Refusal> {
     let f = case.fields();
+    if f.command == Command::Replay {
+        return Ok(forms::replay_argv(REPLAY_TEST));
+    }
     let step = if f.recipe.is_empty() {
         f.step.as_deref().filter(|step| !step.is_empty())
     } else {
@@ -1088,5 +1161,5 @@ pub(super) const FAMILY: Family = Family {
     },
     inputs,
     argv,
-    binds_traces: Traces::None,
+    binds_traces: Traces::Bound(|_| declaration()),
 };

@@ -1,7 +1,7 @@
 //! Replays the committed traces of the Starting-order model `quint/starting.qnt` against the supervisor core
 //! ([`Core`]), its keeper ([`Unpublished`]), the volume's status cell ([`StatusCell`]) and the host agent's turn.
-//! The model's cell is the status cell's first slot: the replay's statuses carry no entry, so none of them waits
-//! in the second slot, which holds the final status of a hold on a `collided` or `metadata-failed` load alone.
+//! The model's cell corresponds to the status cell's first slot, which holds the replay's entryless statuses. The
+//! second slot takes only a status that carries an entry.
 //!
 //! The core runs under [`policy`], which holds the model's `TRIES` and `BACKOFF`, and takes the model's `now`
 //! as its clock's reading. The incarnations are stand-ins: a [`Child`] is the handle of one started
@@ -44,11 +44,11 @@ use super::Exit;
 use super::agent::tests::{agent, row_of};
 use super::agent::{Agent, Inputs};
 use super::link::{Incarnation, Status, StatusCell};
-use super::supervise::{Core, Event, Output, Policy, State, Terms, Unpublished};
+use super::supervise::{Carry, Core, Event, Output, Policy, State, Terms, Unpublished};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
 use crate::host::time_namespace::Source;
-use crate::net::ownership::Shard;
+use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/starting.qnt");
 const STATE: &str = "startingCase::starting::st";
@@ -128,7 +128,12 @@ impl Driver {
         {
             let incarnation = Incarnation::next(core.last(), now_us)?;
             let ended = core.ended();
-            return Some(Output::Start { incarnation, ended });
+            let unsettled = core.carry() != Carry::Settled;
+            return Some(Output::Start {
+                incarnation,
+                ended,
+                unsettled,
+            });
         }
         core.step(event)
     }
@@ -140,9 +145,17 @@ impl Driver {
         };
         Some(match (payload, output?) {
             (Payload::Wake, Output::Wake { at_us }) => Output::Wake { at_us: at_us + 1 },
-            (Payload::Label, Output::Start { incarnation, ended }) => Output::Start {
+            (
+                Payload::Label,
+                Output::Start {
+                    incarnation,
+                    ended,
+                    unsettled,
+                },
+            ) => Output::Start {
                 incarnation,
                 ended: ended.xor(Some(Ended::Stopped)),
+                unsettled,
             },
             (Payload::Try, Output::Publish { incarnation }) => Output::Publish {
                 incarnation: Incarnation::new(incarnation.get() + 1)?,
@@ -207,6 +220,12 @@ fn volume() -> VolumeId {
 fn status(incarnation: Incarnation, phase: Phase, ended: Option<Ended>) -> Status {
     let mut status = Status::idle(Shard::new(1).unwrap(), volume(), (PID, incarnation), phase);
     status.ended = ended;
+    status.tenure = (phase == Phase::Serving).then(|| {
+        (
+            ShardGeneration::new(1).unwrap(),
+            ActivatedEpoch::new(2).unwrap(),
+        )
+    });
     status
 }
 
@@ -359,7 +378,9 @@ impl World {
     fn answered(&mut self, output: Option<Output>) -> Option<Output> {
         let output = self.driver.handed(output);
         match output {
-            Some(Output::Start { incarnation, ended }) => self.children.push(Child {
+            Some(Output::Start {
+                incarnation, ended, ..
+            }) => self.children.push(Child {
                 incarnation,
                 ended,
                 announced: false,
@@ -599,6 +620,7 @@ impl World {
             Some(Output::Start {
                 incarnation: started,
                 ended,
+                ..
             }) if Some(started) != incarnation("child")? || ended != label => {
                 let number = started.get();
                 Err(format!("start of {number} behind {ended:?}"))

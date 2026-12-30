@@ -5175,6 +5175,13 @@
    "after": {
     "identity.json": "{\n  \"binary\": {\n    \"path\": \"{top}/toolchain/build/bin/genmc\",\n    \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"\n  },\n  \"clang\": \"clang version 22.1.8\",\n  \"cxx\": \"g++ (GCC) 14.2.1 20250110\",\n  \"genmc_std\": {\n    \"path\": \"{top}/toolchain/genmc-std\",\n    \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"\n  },\n  \"libllvm\": {\n    \"path\": \"{top}/lib64/libLLVM.so.22.1\",\n    \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"\n  },\n  \"llvm\": \"22.1.8\",\n  \"patches\": {},\n  \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\",\n  \"rustc\": {\n    \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\",\n    \"llvm\": \"22.1.8\",\n    \"name\": \"nightly-2026-07-27\",\n    \"release\": \"1.99.0-nightly\",\n    \"sha256\": \"b8992c56296bbfe98040417b5ba8121bd7c94f1f50f06bd4155f47999c17145e\",\n    \"toolchain\": \"{top}/rust/sysroot\"\n  },\n  \"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\"\n}\n",
     "pins.txt": "- GenMC 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7; genmc sha256 700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7; built by g++ (GCC) 14.2.1 20250110\n- recipe sha256 40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81; genmc-std tree 0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\n- LLVM 22.1.8; {top}/lib64/libLLVM.so.22.1 sha256 32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb; clang version 22.1.8\n- rustc 1.99.0-nightly dc3f85158a955a87a6e4363af1fbe9cf2d063cce (LLVM 22.1.8)\n"
+   },
+   "differs": "v",
+   "entry": {
+    "exit": 2,
+    "stdout": "",
+    "stderr": "judge-genmc: Permission denied (os error 13)\n",
+    "after": {}
    }
   },
   {
@@ -5229,6 +5236,13 @@
    "after": {
     "identity.json": "{\n  \"binary\": {\n    \"path\": \"{top}/toolchain/build/bin/genmc\",\n    \"sha256\": \"700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7\"\n  },\n  \"clang\": \"clang version 22.1.8\",\n  \"cxx\": \"g++ (GCC) 14.2.1 20250110\",\n  \"genmc_std\": {\n    \"path\": \"{top}/toolchain/genmc-std\",\n    \"tree\": \"0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\"\n  },\n  \"libllvm\": {\n    \"path\": \"{top}/lib64/libLLVM.so.22.1\",\n    \"sha256\": \"32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb\"\n  },\n  \"llvm\": \"22.1.8\",\n  \"patches\": {\n    \"0001-first.patch\": \"b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\",\n    \"0002-second.patch\": \"44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\"\n  },\n  \"recipe\": \"40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81\",\n  \"rustc\": {\n    \"commit\": \"dc3f85158a955a87a6e4363af1fbe9cf2d063cce\",\n    \"llvm\": \"22.1.8\",\n    \"name\": \"nightly-2026-07-27\",\n    \"release\": \"1.99.0-nightly\",\n    \"sha256\": \"b8992c56296bbfe98040417b5ba8121bd7c94f1f50f06bd4155f47999c17145e\",\n    \"toolchain\": \"{top}/rust/sysroot\"\n  },\n  \"upstream\": \"9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7\"\n}\n",
     "pins.txt": "- GenMC 9f6c4c0772d0c42b325681581acc6a0f3eb9b5f7; genmc sha256 700f4d60ec838b9c20bd3574a36c539f07e2d7b14625199edd7837921933e0b7; built by g++ (GCC) 14.2.1 20250110\n- recipe sha256 40456642a71d0acc5ebd439a034d37ec65e5bd6bd9786822c897dac0b9503e81; genmc-std tree 0f7729dd9ac5f53cbf4feac4742b3774296767369c8992ba252fe1345953395d\n- patch 0001-first.patch sha256 b19a0faee3c9f5aa4b9f3a8e0314d91f348905196028cb20e2b0b779dc335051\n- patch 0002-second.patch sha256 44df5e5653d50b8736f48d20e33f61ca625cb07458084243fd311725878cf01d\n- LLVM 22.1.8; {top}/lib64/libLLVM.so.22.1 sha256 32c3a100834797156d32b3e52a9a67ddd342eb9caab8f7b7f855ae1914f13ceb; clang version 22.1.8\n- rustc 1.99.0-nightly dc3f85158a955a87a6e4363af1fbe9cf2d063cce (LLVM 22.1.8)\n"
+   },
+   "differs": "v",
+   "entry": {
+    "exit": 2,
+    "stdout": "",
+    "stderr": "judge-genmc: Permission denied (os error 13)\n",
+    "after": {}
    }
   },
   {

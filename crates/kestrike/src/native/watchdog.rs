@@ -36,9 +36,12 @@
 //! worker idle, and [`Reserved::begin`] stamps the deadline's start under
 //! the lock and wakes the worker.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+use kept_threads::forget_payload;
 
 /// The process supervisor, which can fence this endpoint and reset its
 /// devices or host. [`contain`](Self::contain) runs on the watchdog's thread
@@ -53,6 +56,25 @@ pub trait Supervisor: Send + Sync {
     /// effect; a supervisor that observes no such proof reports `false`.
     fn verified(&self) -> bool {
         false
+    }
+
+    fn leaves(&self) -> bool {
+        false
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Asked(AtomicU32);
+
+impl Asked {
+    pub fn requests(&self) -> u32 {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+impl Supervisor for Asked {
+    fn contain(&self) {
+        self.0.fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -297,6 +319,42 @@ impl Watchdog {
     pub(crate) fn running(&self) -> bool {
         running(&self.shared)
     }
+
+    /// The owner alone checks the deadline. While armed, each check sees one second remaining because the clock
+    /// stays at zero.
+    #[cfg(test)]
+    pub(crate) fn standing() -> Self {
+        struct Still;
+        impl Timer for Still {
+            fn now(&self) -> Duration {
+                Duration::ZERO
+            }
+
+            fn wait<'a>(
+                &self,
+                state: MutexGuard<'a, State>,
+                wake: &Condvar,
+                _: Duration,
+            ) -> MutexGuard<'a, State> {
+                wake.wait(state).unwrap_or_else(PoisonError::into_inner)
+            }
+        }
+        let state = State {
+            armed: Some(Duration::ZERO),
+            ..State::default()
+        };
+        Self {
+            shared: Arc::new((Mutex::new(state), Condvar::new())),
+            timer: Arc::new(Still),
+            deadline: Duration::from_secs(1),
+            thread: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn watched(&self) -> bool {
+        self.thread.is_some()
+    }
 }
 
 /// A watchdog worker that idles until [`begin`](Self::begin) starts its
@@ -421,6 +479,7 @@ impl Rearmable {
     /// joins the worker where a worker handle remains, so
     /// `Supervisor::contain` has returned or unwound before `disarm` returns;
     /// a later `disarm` call finds the worker joined and returns the flag.
+    /// The payload of a `contain` that unwound is forgotten and never dropped.
     /// With the flag clear, the worker idles until the next
     /// [`rearm`](Self::rearm).
     pub(crate) fn disarm(&mut self) -> bool {
@@ -435,7 +494,7 @@ impl Rearmable {
             state.expired
         };
         if expired && let Some(thread) = self.0.thread.take() {
-            let _ = thread.join();
+            forget_payload(thread.join());
         }
         expired
     }
@@ -508,13 +567,15 @@ impl Drop for Watchdog {
     /// reading, wakes the worker and joins it. A worker that decided expiry,
     /// or that finds an expiry one of the owner's checks latched, contains before
     /// it ends, so that containment runs to its return before the drop
-    /// returns.
+    /// returns. The payload of a panic that ended the worker is forgotten and
+    /// never dropped: its destructor is the supervisor's own code, which could
+    /// panic or block inside this drop.
     fn drop(&mut self) {
         let (lock, wake) = &*self.shared;
         lock.lock().unwrap_or_else(PoisonError::into_inner).done = true;
         wake.notify_all();
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            forget_payload(thread.join());
         }
     }
 }

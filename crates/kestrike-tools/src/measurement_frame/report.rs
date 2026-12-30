@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::binding::{demote, hit_gate};
 use super::bound::{index, object, texts};
-use super::campaign::{admit_hosts, campaign_id, check_shape, registration};
+use super::campaign::{admit_hosts, campaign_id, check_shape, registration, unregistered};
 use super::cell::{Summarized, judge_cell};
 use super::check::check;
-use super::columns::{columns, frame_gaps, hardware_gaps, identity_values};
+use super::columns::{columns, frame_gaps, frame_term, hardware_gaps, identity_values};
 use super::controls::controls;
 use super::level::level;
 use super::measure::{Derived, list, measure, word};
@@ -17,14 +17,14 @@ use super::records::{RecordKind, Records, evidence_problem, pin};
 use super::repository::{Sources, git_show};
 use super::samples::per_request;
 use super::values::VALUES;
-use super::verdict::{DECLARED, authority_gaps, bound_verdict, cited};
+use super::verdict::{DECLARED, authority_gaps, bound_verdict, cited, term};
 use super::vocabulary::{
-    CLASSES, DERIVED, ENVELOPE, FAMILY, HEADER, IDENTITY, KINDS, NO_PATCH, RECORDS_PATH,
-    REGRESSION, SIZING,
+    CLASSES, DERIVED, ENVELOPE, FAMILY, HEADER, IDENTITY, KINDS, LAST_TARGETLESS, NO_PATCH,
+    RECORDS_PATH, REGRESSION, SIZING,
 };
 use crate::hit_gate::judgment::reason;
 use crate::hit_gate::{Lane, ObligationIds, Refusal, parse, worst};
-use crate::json::{self, Object, Value};
+use crate::json::{self, Integer, Object, Value};
 use crate::python::{equal, repr, str_of, truthy};
 use crate::text::{Text, text};
 
@@ -69,6 +69,49 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// contrast. `hit_gate` is the binding's result with the report's demotions. For a revision
 /// contrast, `report` judges the `ticket` in `comparison` from the binding's undemoted result.
 ///
+/// `report` derives the id of a campaign that names a policy with [`campaign_id`], whatever the
+/// campaign's own `campaign` member holds, and a campaign it judges under the records' policy has
+/// every block's order seeded with that id. Where the campaign's policy pin names a version above
+/// `LAST_TARGETLESS`, the last version whose ids leave the target out, the id also takes the class,
+/// the field and the projected stratum of the cell key its `target` names, where that key names a
+/// term: the test [`cited`] applies to the form of those three words of a cited cell's key. Those
+/// three parts are all that the id takes from the target, and the id takes them whether or not the
+/// target resolves. For such a campaign [`cited`] resolves the target on further conditions, which
+/// give the id nothing: the cited receipt's entry for the cell holds one of the four evidence
+/// kinds, the key names the receipt's campaign as a nonempty text, and the frame of `records`
+/// defines the key's field, as a field or as a stage, does not exclude the key's class for it
+/// (`comparison.row_classes` does not name the field without the class, and the field is no
+/// warm-only one under the cold class) and admits the entry's kind and the key's evidence word
+/// under it, as [`cited`] states. The pin decides the id's form,
+/// whatever policy
+/// `records` hold, so a later policy alone leaves a campaign's id as it was; a build that changes
+/// which strata are phases can change it. A pin whose version differs from the one the policy record
+/// at the campaign's commit states is a reason of the receipt, and so is a pin above
+/// `LAST_TARGETLESS` over a record that states none, so neither campaign reads `retained`. The
+/// derivation reads the key from the campaign and opens no receipt. A
+/// citation problem is a reason of the ticket of a revision contrast judged under the records'
+/// policy, and there the key still gives the id its words. The seeded order is held against the
+/// order in which the campaign lists its blocks, which is the driver's declaration: a block listed
+/// in another order is a reason of the comparison, and blocks in the seeded order do not show that
+/// they ran in it.
+///
+/// A campaign whose policy pin names a version above `LAST_TARGETLESS` and that names a target
+/// stands only where its commit registers that target's term. `unregistered` of the campaign
+/// module reads the record from the commit's tree, and the module's documentation states its
+/// form: a commit that holds no such record, a refused read of it, a record off its form and a
+/// record of another term are each a reason of the receipt, also for a target whose key names no
+/// term. A campaign that draws such a reason does not read `retained`; judged under the records'
+/// policy, the reason withholds the ticket's verdict, demotes the hit gate's result and binds no
+/// gate samples, as an unestablished registration does. The tree so fixes at most one term for
+/// such a campaign, and a campaign that names another term there draws that reason also where
+/// its whole blocks are relisted in the order the other term's id seeds. The registered term can
+/// be one the commit inherits and no choice made anew, and it dates neither the commit nor the
+/// blocks. A
+/// second commit that registers the other term gives no such reason; the ticket of a campaign
+/// there leaves H undecided without gate runs of that commit, since the binding takes a gate's
+/// verdict for the candidate the gate judged alone. A campaign with no target, and one whose pin
+/// names a version at or below `LAST_TARGETLESS`, reads no such record.
+///
 /// `records` and `log` are what [`load`](super::load) returns; `document` is a manifest that passed
 /// the whole-manifest check of [`read_document`](crate::hit_gate::read_document) and the hit gate's
 /// [`check`](crate::hit_gate::check), and `manifest_sha256` is the SHA-256 of its bytes.
@@ -79,7 +122,9 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 ///
 /// The root of `sources` is an absolute, resolved path, as [`check`] requires. [`check`] can start
 /// Git, the lister's build and the lister of `sources`, and [`git_show`] starts
-/// Git for each record at the campaign's commit. The caller is each child's only waiter until it is
+/// Git for each record at the campaign's commit and, for a campaign that names a target under a
+/// pin above `LAST_TARGETLESS`, for one more path there, the registered target's. The caller is
+/// each child's only waiter until it is
 /// reaped: `SIGCHLD` stays at its default disposition or at a handler without `SA_NOCLDWAIT`, and
 /// `SIGPIPE` stays ignored until the call returns. `sources` sets the time limit of each
 /// Cargo and lister child and of Git's listing of the tracked files, counted from its spawn
@@ -108,10 +153,22 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// becomes the cell's reason, and a refusal or a fault that the hit gate's judgment meets while it
 /// admits a gate cell's scheduled runs, checks them against one another and judges the cell, a
 /// fault of `lane` among them, becomes that gate cell's reason in
-/// `hit_gate.gate.cells`. `report` faults where a member it reads is missing or of another type than
+/// `hit_gate.gate.cells`. Among the callees' faults is that of [`campaign_id`] for a target's key
+/// that names a term and whose field or stratum holds a lone surrogate, under a policy pin above
+/// `LAST_TARGETLESS`. Among them too is the [`Refusal::unfit`] of [`identity_values`], where the
+/// decode of a cell key fails a reservation: the marked fault with an empty sentence that the parse
+/// of a campaign file's JSON gives for a failed reservation. It is returned for the target's key
+/// under a policy pin above `LAST_TARGETLESS`, ahead of the id and of every receipt behind it, a
+/// `retained` one included; for the cited cell's key in [`cited`]; and for a judged cell's key in
+/// [`columns`] and in the sizing hand-off. A key that is no JSON names no cell, unless its parse
+/// fails a reservation ahead of the syntax error: the failed reservation outranks it, as
+/// `identity_values` states. `report` faults
+/// where a member it reads is missing or of another type than
 /// the shape check admits; a header value off its type is a reason of the receipt. A fault while reading a
-/// control's evidence or a cell's samples ends the report. A refused read of a record in
-/// [`registration`], of a control's evidence or of a cell's samples, and a refusal of
+/// control's evidence or a cell's samples ends the report, and so do a fault of the held read of
+/// the target a commit registers and the [`Refusal::unfit`] of that record's parse. A refused read
+/// of a record in [`registration`], of the registered target in `unregistered`, of a control's
+/// evidence or of a cell's samples, and a refusal of
 /// [`per_request`], are reasons of the receipt or of its cell, and the binding and [`cited`] write
 /// the problems of their references as reasons.
 #[allow(clippy::too_many_arguments)]
@@ -439,11 +496,23 @@ fn report_with(
             )?,
         ]),
     };
+    let targeted = matches!(
+        index(get("policy"), "campaign's policy", "version")?,
+        Value::Integer(version) if *version > Integer::from(LAST_TARGETLESS)
+    );
+    let named = match fields.get("target") {
+        Some(Value::Object(target)) if targeted => match target.get("cell") {
+            Some(Value::String(cell)) => term(cell)?,
+            _ => None,
+        },
+        _ => None,
+    };
     let expected = campaign_id(
         [digests[0], digests[1], digests[2]],
         commit,
         patch,
         baseline,
+        named.as_ref().map(|term| term.words.each_ref()),
     )?;
     let mut provenance = registered.clone();
     if !equal(get("campaign"), &Value::String(expected.clone())) {
@@ -452,6 +521,13 @@ fn report_with(
             &expected,
             ", the one its records and revision derive"
         ));
+    }
+    // The check runs for each campaign that names a target under the id's rule, also where the
+    // target's key names no term: no record registers such a target.
+    if targeted && fields.get("target").is_some() {
+        let words = named.as_ref().map(|term| term.words.each_ref());
+        let read = |commit: &Text, path: &Text| held(sources, commit, path);
+        provenance.extend(unregistered(commit, words, read)?);
     }
     let another_frame =
         || refused("the campaign names another frame or statistics version than its policy");
@@ -468,6 +544,29 @@ fn report_with(
             };
             if !(pinned("frame") && pinned("statistics")) {
                 return Err(another_frame());
+            }
+            // The pin's version selects the id's form, so the held record must state it. A record
+            // that states none passes under a pin at or below `LAST_TARGETLESS` alone.
+            let stated = match &policy_record {
+                Value::Object(members) => members.get("version"),
+                _ => None,
+            };
+            let label = index(get("policy"), "campaign's policy", "version")?;
+            let states = match stated {
+                Some(stated) if equal(stated, label) => None,
+                Some(stated) => Some(text!("version ", str_of(stated))),
+                None => targeted.then(|| Text::from("no version")),
+            };
+            if let Some(states) = states {
+                provenance.push(text!(
+                    "commit ",
+                    commit,
+                    " holds a policy record that states ",
+                    states,
+                    ", not version ",
+                    str_of(label),
+                    ", so nothing shows it preceded the runs"
+                ));
             }
         }
         if !provenance.is_empty() {
@@ -540,10 +639,8 @@ fn report_with(
     };
     let platforms = index(document, "manifest", "platforms")?;
     let envelope = index(frame, "frame", "envelope")?;
-    let terms = [
-        object(index(frame, "frame", "stages")?, "frame's stages")?,
-        object(index(frame, "frame", "fields")?, "frame's fields")?,
-    ];
+    let stages = object(index(frame, "frame", "stages")?, "frame's stages")?;
+    let frame_fields = object(index(frame, "frame", "fields")?, "frame's fields")?;
     let mut samples = Samples {
         cache: HashMap::new(),
         reader,
@@ -577,7 +674,7 @@ fn report_with(
             continue;
         }
         let term = match at("field")? {
-            Value::String(field) => terms.iter().find_map(|table| table.get_text(field)),
+            Value::String(field) => frame_term(stages, frame_fields, field),
             _ => None,
         };
         let judged = judge_cell(
@@ -614,7 +711,7 @@ fn report_with(
     )?;
     let mut sizing_cells = Vec::new();
     for (identity, _) in cells.iter() {
-        let field = identity_values(identity)
+        let field = identity_values(identity)?
             .get("field")
             .cloned()
             .ok_or_else(|| Refusal::fault(text!("the cell key ", identity, " holds no field")))?;
@@ -645,7 +742,7 @@ fn report_with(
                 }
             };
             if revision_contrast {
-                let (target, problem) = match cited(get("target"))? {
+                let (target, problem) = match cited(get("target"), targeted.then_some(frame))? {
                     Ok(target) => (Value::Object(target), None),
                     Err(problem) => (Value::Null, Some(problem)),
                 };

@@ -130,6 +130,7 @@ fn an_attach_whose_rollback_detach_is_refused_parks_in_the_hold_with_its_lease_c
         || {
             const CLEAN: &str = "0000:ab:10.0";
             const KEPT: &str = "0000:ab:11.0";
+            const UNWOUND: &str = "0000:ab:15.0";
             let failure = format!("attach: {}", SpdkAttachError::Capture);
             let (env, arena) = (Environment::detached(), registration_tests::new_arena());
             let registration = registration_tests::registered(&env, &arena);
@@ -143,25 +144,27 @@ fn an_attach_whose_rollback_detach_is_refused_parks_in_the_hold_with_its_lease_c
                 !attached().contains(CLEAN),
                 "the rollback's detach removed the address"
             );
-            let (holding, held) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-                let registration = registration_tests::registered(&env, &arena);
-                let attach = scripted(KEPT);
-                SCRIPT.with_borrow_mut(|script| {
-                    script.namespace_data = None;
-                    script.detach.push_back(-libc::ENOMEM);
-                });
-                connect::HELD.set(Some(Box::new(move |why: &str| {
-                    holding.send(why.to_owned()).unwrap();
-                })));
-                drop(readied(attach, registration, Refused::Stops(WITHIN)));
-            });
             let kept = format!(
                 "{failure}\nkestrike: the refused attach kept the controller attached behind a refused detach"
             );
-            assert_eq!(held.recv_timeout(DEADLINE / 4), Ok(kept));
-            assert!(attached().contains(KEPT));
+            for (bdf, refused) in [(KEPT, Refused::Stops(WITHIN)), (UNWOUND, Refused::Unwinds)] {
+                let (holding, held) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                    let registration = registration_tests::registered(&env, &arena);
+                    let attach = scripted(bdf);
+                    SCRIPT.with_borrow_mut(|script| {
+                        script.namespace_data = None;
+                        script.detach.push_back(-libc::ENOMEM);
+                    });
+                    connect::HELD.set(Some(Box::new(move |why: &str| {
+                        holding.send(why.to_owned()).unwrap();
+                    })));
+                    drop(readied(attach, registration, refused));
+                });
+                assert_eq!(held.recv_timeout(DEADLINE / 4), Ok(kept.clone()), "{bdf}");
+                assert!(attached().contains(bdf), "{bdf}");
+            }
         },
     );
 }
@@ -186,6 +189,7 @@ fn an_attach_whose_rollback_leaves_its_stop_unproven_parks_in_the_hold_with_its_
                 let attach = |registration: &mut ArenaRegistration<'_>| -> Attached {
                     let brief = SpdkConfig {
                         timeout_admin_us: 1,
+                        slice: None,
                         ..CONFIG
                     };
                     let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
@@ -255,7 +259,11 @@ fn a_diagnostic_past_the_file_size_limit_is_a_refused_write_and_no_signal() {
             use std::io::{Seek, SeekFrom};
             use std::os::fd::AsFd;
             const LIMIT: u64 = 1 << 20;
-            let dir = crate::scratch::own_dir(&std::env::temp_dir(), "fence-premise-limit", 0o700);
+            let dir = crate::scratch::own_dir(
+                &crate::bind::fixture::temp_base(),
+                "fence-premise-limit",
+                0o700,
+            );
             let mut at_limit = std::fs::File::create(dir.join("standard-error")).unwrap();
             at_limit.set_len(LIMIT).unwrap();
             assert_eq!(at_limit.seek(SeekFrom::End(0)).unwrap(), LIMIT);

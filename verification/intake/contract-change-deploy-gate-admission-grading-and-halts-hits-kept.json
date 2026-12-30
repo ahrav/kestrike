@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-hits-kept",
+  "kind": "contract-change",
+  "changed": "The invariant of deploy-gate-admission-grading-and-halts in verification/obligations.json gains one passage behind the two counts of an owner's ends, and the record gains 26 tests. One completed read released a restarted owner. A build whose load ended the saved objects, or whose lookups missed them, read Done on every host at a sound wave's tick, and a rollback does not return the contents. Gate::read_hits now reads one restarted owner of a release against the tenure ahead of it and halts HitsLost where its share of hits fell below one half, and Done carries HitsUnread until that reading is made. The passage opens \"of a release that a Start installed\" and ends \"under a Rollback\". Each case of hits_kept fails on the earlier code, at a halt or a reason that never comes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "That record states each reading that halts the gate. The new passage names the one reading of what a restarted owner still serves: which restart is read, against which counts, what it passes over, and what ends it."
+  }
+}

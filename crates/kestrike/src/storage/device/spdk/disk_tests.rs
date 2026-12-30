@@ -15,9 +15,9 @@ use spdk_sys as sys;
 use super::super::disk::{CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus};
 use super::super::geometry::DeviceRange;
 use super::super::status::DeviceStatus;
-use super::disk::{CanaryError, SCRIPTED_DEVICE, SpdkDisk, attached};
+use super::disk::{CanaryError, SCRIPTED_DEVICE, SCRIPTED_QPAIR, SpdkDisk, attached};
 use super::limits::{Limits, NamespaceFacts, completion_cap};
-use super::native::Native;
+use super::native::{Native, Pointers, Spdk};
 use super::statistics::StatisticsFailure;
 use super::statistics_tests;
 use crate::failover::identity::Key;
@@ -104,6 +104,7 @@ pub(super) enum Answer {
 #[derive(Default)]
 pub(super) struct Script {
     calls: Vec<Call>,
+    pub(super) pointers: Option<Pointers>,
     /// The handle address each native call named, by position in the call log; zero for a call that names none.
     pub(super) handles: Vec<usize>,
     pub(super) answers: Vec<(usize, Answer)>,
@@ -113,6 +114,8 @@ pub(super) struct Script {
     pub(super) origins: Vec<Origin>,
     /// Results for the next I/O-queue submits; an empty queue answers 0.
     pub(super) submit_rc: VecDeque<i32>,
+    /// The callback and the argument of the last timeout registration.
+    pub(super) timeout: Option<(sys::spdk_nvme_timeout_cb, *mut c_void)>,
     /// When set, an accepted I/O-queue submit runs its own callback with the next scripted status before it answers, and an accepted Get Features submit does the same with its scripted status.
     pub(super) submit_inline: bool,
     /// When set, a refused I/O-queue submit runs its own callback with the next scripted status before it answers its nonzero result.
@@ -136,7 +139,7 @@ pub(super) struct Script {
     /// The next detach runs the callback before taking its result.
     pub(super) detaching: Option<Box<dyn FnOnce()>>,
     /// The next connect runs the callback once it has recorded its options, before it answers.
-    connecting: Option<Box<dyn FnOnce()>>,
+    pub(super) connecting: Option<Box<dyn FnOnce()>>,
     /// The next disconnect, the call that starts a controller's disable, runs the callback before it answers.
     disconnecting: Option<Box<dyn FnOnce()>>,
     /// The next call matching the stored `Call` waits on [`Paused`] after `record` logs it.
@@ -172,6 +175,7 @@ pub(super) struct Script {
     pub(super) fanout: bool,
     /// Commands the device has finished by each of the next completion polls that run callbacks, oldest first; an empty queue finishes every queued command.
     pub(super) finished: VecDeque<usize>,
+    pub(super) posts: bool,
     /// Answers for the next failure-flag reads; an empty queue answers false.
     pub(super) failed: VecDeque<bool>,
     /// Each removal-flag read on this thread returns `requested`, which defaults to `false`.
@@ -200,7 +204,7 @@ pub(super) struct Script {
     /// Whether the namespace lookup answers a null pointer.
     pub(super) no_namespace: bool,
     /// The IDs the active-namespace walk returns, in order.
-    active: Vec<u32>,
+    pub(super) active: Vec<u32>,
     /// `namespace_count` models Identify Controller's `NN`. While `no_namespace` is false, the namespace lookup answers a handle for each ID in `1..=namespace_count`, active or inactive, and a null pointer for every other ID.
     pub(super) namespace_count: u32,
     /// The namespace ID each namespace lookup named, in call order.
@@ -238,16 +242,23 @@ pub(super) struct Script {
     /// When set, the script models a medium whose sectors are the size of the namespace facts the attach read, the
     /// size the attached driver counts its transfers in: a write the script will accept copies its `count` sectors of
     /// payload into `media`, and a read it will accept fills each sector of its range from `media`, or with zeros for
-    /// a sector `media` lacks, both before the submit runs any callback.
+    /// a sector `media` lacks, both before the submit runs any callback. With `medium` unset and the driver's
+    /// sector size known, an accepted read fills its whole range with zeros.
     pub(super) medium: bool,
     /// The modeled medium's written sectors, by LBA, each one sector long; a sector it lacks reads as zeros.
     pub(super) media: BTreeMap<u64, Vec<u8>>,
+    /// The sectors that writes replaced in `media`, oldest first: the write's position in `submits`, the LBA, and the
+    /// bytes `media` held there before the write. `None` marks an LBA that was absent from `media`.
+    replaced: Vec<(usize, u64, Option<Vec<u8>>)>,
+    pub(super) gathered: Vec<Vec<u8>>,
     /// The sector size of the namespace facts the last attach read.
     attached_sector: Option<usize>,
     /// The extended host identifier and transport address of the last connect.
     pub(super) connected: Option<([u8; 16], String)>,
     /// The `disable_read_changed_ns_list_log_page` byte of the last connect's options.
     pub(super) connected_list_option: Option<u8>,
+    /// The `transport_retry_count` byte of the last connect's options.
+    pub(super) connected_retries: Option<u8>,
     /// The callback the next admin poll runs after the poll's own completions.
     pub(super) polling: Option<Box<dyn FnOnce()>>,
     /// Whether each Changed Namespace List read stays outstanding past the handler's wait, so the handler frees the
@@ -273,6 +284,10 @@ pub(super) struct Script {
     /// The `io_queue_size`, `io_queue_requests` and `delay_cmd_submit` options of the last qpair allocation.
     pub(super) allocated: Option<(u32, u32, bool)>,
     pub(super) connected_host_id: Option<[u8; 8]>,
+    pub(super) connected_queue_size: Option<u32>,
+    pub(super) largest_queue: Option<u32>,
+    pub(super) granted_pairs: Option<u32>,
+    pub(super) live_pairs: Vec<usize>,
     /// The controller address the last successful connect answered.
     pub(super) connected_ctrlr: Option<usize>,
     /// The notices the admin poll in progress has served; each adds 1 to that poll's unscripted result.
@@ -281,6 +296,83 @@ pub(super) struct Script {
     admin_polls: usize,
     /// Each entry identifies the admin poll that served its notice by its 1-based poll number.
     pub(super) noticed_in: Vec<usize>,
+    /// The host identifier of this controller's host and the type that a table with no holder left reads. While set,
+    /// `report_bytes` is the registrant table.
+    registrant_host: Option<([u8; 16], u8)>,
+    /// For `Some((call, n))` with `n > 0`, each newly queued reservation command matching `call` becomes eligible for completion on the nth poll of its qpair.
+    late: Option<(Call, usize)>,
+    held_back: Vec<(usize, usize)>,
+    freed: Option<Box<dyn FnOnce(usize)>>,
+}
+
+impl Script {
+    /// Whether the next accepted command completes with success.
+    fn succeeds(&self) -> bool {
+        self.submit_rc.front().is_none_or(|rc| *rc == 0)
+            && self.status.front().is_none_or(|raw| *raw == 0)
+    }
+
+    fn end_rows(&mut self, gone: impl Fn(&[u8], [u8; 16]) -> bool) {
+        let Some((host, vacant)) = self.registrant_host.filter(|_| self.succeeds()) else {
+            return;
+        };
+        let (rows, _) = self.report_bytes[64..].as_chunks::<64>();
+        let kept: Vec<[u8; 64]> = (rows.iter().copied())
+            .filter(|row| !gone(row, host))
+            .collect();
+        self.report_bytes.truncate(64);
+        self.report_bytes[5..7].copy_from_slice(&(kept.len() as u16).to_le_bytes());
+        if !kept.iter().any(|row| row[2] & 1 != 0) {
+            self.report_bytes[4] = vacant;
+        }
+        self.report_bytes.extend(kept.iter().flatten());
+    }
+
+    fn hold(&mut self, call: Call) {
+        if let (Some((late, polls)), Some(&last)) = (self.late, self.queued.back())
+            && late == call
+        {
+            self.held_back.push((last, polls));
+        }
+    }
+}
+
+/// Scripts this thread's registrant table: `report` is the Report it answers, and with `host` set an unregister
+/// ends the row of `host` under its current key and a preempt ends each other host's row under its second key.
+pub(crate) fn scripted_registrants(host: Option<([u8; 16], u8)>, report: Vec<u8>) {
+    SCRIPT.with_borrow_mut(|script| {
+        script.registrant_host = host;
+        script.report_bytes = report;
+    });
+}
+
+/// One reservation call with its two action words and its 16 payload bytes.
+pub(crate) type Reserved = (Call, u32, u32, [u8; 16]);
+
+/// This thread's reservation calls and the Report the script answers now.
+pub(crate) fn scripted_reservations() -> (Vec<Reserved>, Vec<u8>) {
+    SCRIPT.with_borrow(|script| {
+        let calls = (script.reservation_calls.iter())
+            .map(|&(call, action, word, _, keys)| (call, action, word, keys))
+            .collect();
+        (calls, script.report_bytes.clone())
+    })
+}
+
+pub(crate) fn scripted_answers(statuses: &[u16], late: Option<(Call, usize)>) {
+    SCRIPT.with_borrow_mut(|script| {
+        script.status.extend(statuses);
+        script.late = late;
+    });
+}
+
+/// This thread's next qpair free passes `hook` the number of commands it aborted, once their callbacks ran.
+pub(crate) fn scripted_freed(hook: Box<dyn FnOnce(usize)>) {
+    SCRIPT.with_borrow_mut(|script| script.freed = Some(hook));
+}
+
+pub(crate) fn scripted_medium() {
+    SCRIPT.with_borrow_mut(|script| script.medium = true);
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -345,11 +437,118 @@ pub(super) fn notice_of_at_next_admin_poll(
 
 thread_local! {
     pub(super) static SCRIPT: RefCell<Script> = RefCell::default();
+    static SCRIPTED_SECTORS: RefCell<Vec<([usize; 2], usize)>> = const { RefCell::new(Vec::new()) };
+    static RINGS: RefCell<Vec<DeviceRing>> = const { RefCell::new(Vec::new()) };
+}
+
+struct DeviceRing {
+    base: NonNull<sys::spdk_nvme_cpl>,
+    entries: u32,
+    qpair: usize,
+    tail: u32,
+    phase: u16,
+    posted: usize,
+}
+
+fn zeroed_ring(entries: u32) -> NonNull<sys::spdk_nvme_cpl> {
+    let ring = vec![sys::spdk_nvme_cpl::default(); entries as usize].into_boxed_slice();
+    let base = NonNull::from(Box::leak(ring)).cast();
+    RINGS.with_borrow_mut(|rings| {
+        rings.push(DeviceRing {
+            base,
+            entries,
+            qpair: 0,
+            tail: 0,
+            phase: 1,
+            posted: 0,
+        });
+    });
+    base
+}
+
+fn name_ring(base: *mut sys::spdk_nvme_cpl, qpair: usize) {
+    RINGS.with_borrow_mut(|rings| {
+        let ring = rings.iter_mut().find(|ring| ring.base.as_ptr() == base);
+        ring.expect("the queue pair takes a live completion ring")
+            .qpair = qpair;
+    });
+}
+
+pub(super) fn scripted_rings(pairs: u32, entries: u32) -> Vec<NonNull<sys::spdk_nvme_cpl>> {
+    (0..pairs as usize)
+        .map(|pair| {
+            let base = zeroed_ring(entries);
+            name_ring(base.as_ptr(), SCRIPTED_QPAIR + pair);
+            base
+        })
+        .collect()
+}
+
+fn take_posted(qpair: usize, most: usize) -> usize {
+    RINGS.with_borrow_mut(|rings| {
+        let ring = rings.iter_mut().rfind(|ring| ring.qpair == qpair);
+        let ring = ring.expect("a poll names a live completion ring");
+        let taken = ring.posted.min(most);
+        ring.posted -= taken;
+        taken
+    })
+}
+
+pub(super) fn live_rings() -> usize {
+    RINGS.with_borrow(Vec::len)
+}
+
+pub(super) fn post(qpair: usize, count: u32) {
+    RINGS.with_borrow_mut(|rings| {
+        let ring = rings.iter_mut().rfind(|ring| ring.qpair == qpair);
+        let ring = ring.expect("the device posts to a live completion ring");
+        for _ in 0..count {
+            let entry = sys::spdk_nvme_cpl {
+                __bindgen_anon_1: sys::spdk_nvme_cpl__bindgen_ty_1 {
+                    status_raw: ring.phase,
+                },
+                ..Default::default()
+            };
+            unsafe { ring.base.as_ptr().add(ring.tail as usize).write(entry) };
+            ring.tail += 1;
+            if ring.tail == ring.entries {
+                ring.tail = 0;
+                ring.phase = 1 - ring.phase;
+            }
+            ring.posted += 1;
+        }
+    });
+}
+
+/// Records the sector size of the driver whose first and last completion contexts stand at `contexts`. A read
+/// names its driver by the context it passes as its callback argument.
+pub(super) fn scripted_sector(contexts: [usize; 2], sector: u32) {
+    let sector = usize::try_from(sector).unwrap();
+    SCRIPTED_SECTORS.with_borrow_mut(|sectors| {
+        sectors.retain(|&([first, last], _)| last < contexts[0] || contexts[1] < first);
+        sectors.push((contexts, sector));
+    });
+}
+
+fn sector_of(arg: *mut c_void) -> Option<usize> {
+    let holds = |&&([first, last], _): &&([usize; 2], usize)| (first..=last).contains(&arg.addr());
+    SCRIPTED_SECTORS.with_borrow(|sectors| sectors.iter().find(holds).map(|&(_, sector)| sector))
 }
 
 static CONNECTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// A controller that takes 250 segments of a scatter-gather list, over pages of 4,096 bytes.
+pub(super) const GATHERS: Pointers = Pointers {
+    sgl: true,
+    sges: 250,
+    page: 4096,
+};
+
 impl Script {
+    pub(super) fn pointers(&self) -> Pointers {
+        self.pointers.unwrap_or(GATHERS)
+    }
+
     /// The walk returns IDs from `active`. Namespace lookup uses `count` as its inclusive upper ID bound; a scripted Identify Controller page reports `count` in `nn`.
     pub(super) fn list_namespaces(&mut self, active: &[u32], count: u32) {
         self.active = active.to_vec();
@@ -460,6 +659,24 @@ pub(crate) fn calls() -> Vec<Call> {
     SCRIPT.with_borrow(|script| script.calls.clone())
 }
 
+/// Whether this thread's scripted controller may still write host memory. The script holds the form that runs on a
+/// device showed of a volume's controller: it takes no notice of its bus master bit, goes on writing the pages of
+/// the reads it holds, and ends that at its own disable alone. So this reads true until the last register read
+/// stands behind a disconnect and shows CC.EN and CSTS.RDY clear.
+pub(crate) fn scripted_writes() -> bool {
+    let (enabled, ready) = ready_masks();
+    SCRIPT.with_borrow(|script| {
+        let stopping = (script.calls.iter()).rposition(|call| *call == Call::Disconnect);
+        let read = script.answers.iter().rev().find_map(|&(call, answer)| {
+            let Answer::Registers(cc, csts) = answer else {
+                return None;
+            };
+            Some((call, cc & enabled == 0 && csts & ready == 0))
+        });
+        !matches!((stopping, read), (Some(stopping), Some((call, true))) if call > stopping)
+    })
+}
+
 /// Runs `submission`'s callback inside the native call recorded last, logging its origin first. A reservation Report's first callback finds its scripted bytes in its payload.
 fn run_io(submission: usize, status: Option<u16>) {
     let (callback, arg, report) = SCRIPT.with_borrow_mut(|script| {
@@ -523,18 +740,20 @@ fn run_admin(callback: sys::spdk_nvme_cmd_cb, arg: *mut c_void, status: u16) {
 }
 
 /// The modeled medium's sector size when the script models one and will accept the next I/O-queue submit: the size
-/// the attach read from the namespace facts, which the driver counts its transfers in.
+/// recorded for the driver that owns the completion context `arg`, or else the size the last attach read from the
+/// namespace facts. The driver counts its transfers in that size.
 ///
 /// # Panics
 ///
-/// When the script models a medium for a driver whose attach read no namespace facts.
-fn modeled(script: &Script) -> Option<usize> {
+/// `modeled` panics if the script models a medium, will accept the next I/O-queue submit, and finds neither a sector
+/// size for `arg` nor a fallback size in `script.attached_sector`.
+fn modeled(script: &Script, arg: *mut c_void) -> Option<usize> {
     if !script.medium || script.submit_rc.front().is_some_and(|&rc| rc != 0) {
         return None;
     }
     Some(
-        script
-            .attached_sector
+        sector_of(arg)
+            .or(script.attached_sector)
             .expect("a modeled medium takes its sector size from the attach's namespace facts"),
     )
 }
@@ -594,6 +813,31 @@ fn submit(
         run_io(index, Some(raw));
     }
     answered(rc, Answer::Rc(rc))
+}
+
+fn land(script: &mut Script, lba: u64, bytes: Vec<u8>) {
+    let replaced = script.media.insert(lba, bytes);
+    let submission = script.submits.len();
+    script.replaced.push((submission, lba, replaced));
+}
+
+pub(super) fn cut_power(lands: impl Fn(u64) -> bool) -> Vec<(u64, u32)> {
+    SCRIPT.with_borrow_mut(|script| {
+        let waiting = script.queued.clone();
+        for (submission, lba, held) in std::mem::take(&mut script.replaced).into_iter().rev() {
+            if !waiting.contains(&submission) || lands(lba) {
+                continue;
+            }
+            match held {
+                Some(bytes) => script.media.insert(lba, bytes),
+                None => script.media.remove(&lba),
+            };
+        }
+        (waiting.iter().map(|&at| &script.submits[at]))
+            .filter(|sent| sent.write)
+            .map(|sent| (sent.lba, sent.count))
+            .collect()
+    })
 }
 
 /// The raw NVMe status word with generic status type, aborted by request, and do-not-retry set.
@@ -662,6 +906,7 @@ impl Scripted {
 // controller, namespace, qpair and PCI device pointers as opaque handles.
 // On the next call matching the pause set by `Scripted::entering`, `record`
 // blocks the calling thread on `paused` until the test resumes the call.
+// `process_completions` panics under `poll_unwinds` ahead of its first `run_io`.
 unsafe impl Native for Scripted {
     unsafe fn connect_options(opts: &mut sys::spdk_nvme_ctrlr_opts, exhid: Option<[u8; 16]>) {
         record(Call::ConnectOptions, 0);
@@ -669,6 +914,8 @@ unsafe impl Native for Scripted {
         opts.extended_host_id = [0xa5; 16];
         super::native::set_host_id(opts, exhid);
         opts.disable_read_changed_ns_list_log_page = 0;
+        opts.transport_retry_count = DEFAULT_RETRIES;
+        opts.io_queue_size = DEFAULT_QUEUE_ENTRIES;
     }
 
     /// Records the options' extended host identifier and the transport address, and connects whenever the script
@@ -687,7 +934,9 @@ unsafe impl Native for Scripted {
         SCRIPT.with_borrow_mut(|script| {
             script.connected = Some((opts.extended_host_id, address));
             script.connected_list_option = Some(opts.disable_read_changed_ns_list_log_page);
+            script.connected_retries = Some(opts.transport_retry_count);
             script.connected_host_id = Some(opts.host_id);
+            script.connected_queue_size = Some(opts.io_queue_size);
             script.uncleared = false;
         });
         if let Some(connecting) = SCRIPT.with_borrow_mut(|script| script.connecting.take()) {
@@ -730,15 +979,20 @@ unsafe impl Native for Scripted {
         let bytes = unsafe { payload.cast::<[u8; 16]>().read() };
         SCRIPT.with_borrow_mut(|s| {
             s.reservation_calls
-                .push((Call::Register, action, cptpl, 16, bytes))
+                .push((Call::Register, action, cptpl, 16, bytes));
+            if action == 1 {
+                s.end_rows(|row, host| row[16..32] == host && row[8..16] == bytes[..8]);
+            }
         });
-        submit(
+        let rc = submit(
             false,
             (ns, qpair, payload.cast()),
             (0, 0),
             (callback, arg),
             None,
-        )
+        );
+        SCRIPT.with_borrow_mut(|s| s.hold(Call::Register));
+        rc
     }
 
     unsafe fn reservation_report(
@@ -757,13 +1011,15 @@ unsafe impl Native for Scripted {
             bytes.resize(len as usize, 0);
             bytes
         });
-        submit(
+        let rc = submit(
             false,
             (ns, qpair, payload),
             (0, 0),
             (callback, arg),
             Some(bytes),
-        )
+        );
+        SCRIPT.with_borrow_mut(|s| s.hold(Call::Report));
+        rc
     }
 
     unsafe fn reservation_acquire(
@@ -780,7 +1036,10 @@ unsafe impl Native for Scripted {
         let bytes = unsafe { payload.cast::<[u8; 16]>().read() };
         SCRIPT.with_borrow_mut(|s| {
             s.reservation_calls
-                .push((Call::Acquire, action, rtype, 16, bytes))
+                .push((Call::Acquire, action, rtype, 16, bytes));
+            if action != 0 {
+                s.end_rows(|row, host| row[16..32] != host && row[8..16] == bytes[8..]);
+            }
         });
         submit(
             false,
@@ -880,7 +1139,11 @@ unsafe impl Native for Scripted {
                 script.looked_up.map(|(_, ctrlr)| ctrlr),
                 "`namespace_facts` takes the controller of the last successful namespace lookup"
             );
-            let facts = script.facts.expect("scripted namespace facts");
+            let mut facts = script.facts.expect("scripted namespace facts");
+            if let Some(largest) = script.largest_queue {
+                let asked = script.connected_queue_size.expect("a recorded connect");
+                facts.max_queue_size = asked.min(largest);
+            }
             script.attached_sector = Some(usize::try_from(facts.sector_size).unwrap());
             (facts, script.default_requests)
         });
@@ -899,22 +1162,51 @@ unsafe impl Native for Scripted {
         let delayed = unsafe { opts.__bindgen_anon_1.delay_cmd_submit };
         SCRIPT.with_borrow_mut(|script| {
             script.allocated = Some((opts.io_queue_size, opts.io_queue_requests, delayed));
+            let held = script.live_pairs.len();
+            let granted = script
+                .granted_pairs
+                .is_none_or(|granted| held < granted as usize);
+            if script.no_qpair || !granted {
+                return std::ptr::null_mut();
+            }
+            let first = NonNull::<sys::spdk_nvme_qpair>::dangling().as_ptr().addr();
+            let lowest = (first..).find(|handle| !script.live_pairs.contains(handle));
+            let handle = lowest.expect("a free handle");
+            name_ring(opts.cq.vaddr, handle);
+            script.live_pairs.push(handle);
+            std::ptr::without_provenance_mut(handle)
+        })
+    }
+
+    unsafe fn completion_ring(
+        _: *mut sys::spdk_nvme_ctrlr,
+        entries: u32,
+    ) -> *mut sys::spdk_nvme_cpl {
+        zeroed_ring(entries).as_ptr()
+    }
+
+    unsafe fn free_completion_ring(ring: NonNull<sys::spdk_nvme_cpl>) {
+        let freed = RINGS.with_borrow_mut(|rings| {
+            let at = rings.iter().position(|held| held.base == ring);
+            rings.swap_remove(at.expect("a completion ring is freed once"))
         });
-        if SCRIPT.with_borrow(|script| script.no_qpair) {
-            std::ptr::null_mut()
-        } else {
-            NonNull::dangling().as_ptr()
-        }
+        let memory = std::ptr::slice_from_raw_parts_mut(ring.as_ptr(), freed.entries as usize);
+        drop(unsafe { Box::from_raw(memory) });
+    }
+
+    unsafe fn posted(status: *const u16, phase: u16) -> bool {
+        !SCRIPT.with_borrow(|script| script.posts) || unsafe { Spdk::posted(status, phase) }
     }
 
     unsafe fn register_timeout(
         ctrlr: *mut sys::spdk_nvme_ctrlr,
         _: u64,
         _: u64,
-        _: sys::spdk_nvme_timeout_cb,
-        _: *mut c_void,
+        callback: sys::spdk_nvme_timeout_cb,
+        arg: *mut c_void,
     ) {
         record(Call::RegisterTimeout, ctrlr.addr());
+        SCRIPT.with_borrow_mut(|script| script.timeout = Some((callback, arg)));
     }
 
     unsafe fn read(
@@ -927,7 +1219,8 @@ unsafe impl Native for Scripted {
         arg: *mut c_void,
     ) -> i32 {
         SCRIPT.with_borrow(|script| {
-            if let Some(sector) = modeled(script) {
+            let refused = script.submit_rc.front().is_some_and(|&rc| rc != 0);
+            if let Some(sector) = modeled(script, arg) {
                 let zeros = vec![0; sector];
                 for at in 0..u64::from(count) {
                     let bytes = script.media.get(&(lba + at)).unwrap_or(&zeros);
@@ -943,6 +1236,12 @@ unsafe impl Native for Scripted {
                         )
                     };
                 }
+            } else if let (false, Some(sector)) =
+                (refused, sector_of(arg).or(script.attached_sector))
+            {
+                let len = usize::try_from(count).unwrap() * sector;
+                // SAFETY: the driver supplied `count` sectors of writable payload for this read.
+                unsafe { std::ptr::write_bytes(payload.cast::<u8>(), 0, len) };
             }
         });
         submit(
@@ -964,7 +1263,7 @@ unsafe impl Native for Scripted {
         arg: *mut c_void,
     ) -> i32 {
         SCRIPT.with_borrow_mut(|script| {
-            if let Some(sector) = modeled(script) {
+            if let Some(sector) = modeled(script, arg) {
                 for at in 0..u64::from(count) {
                     let offset = usize::try_from(at).unwrap() * sector;
                     let mut bytes = vec![0; sector];
@@ -977,7 +1276,7 @@ unsafe impl Native for Scripted {
                             sector,
                         )
                     };
-                    script.media.insert(lba + at, bytes);
+                    land(script, lba + at, bytes);
                 }
             }
         });
@@ -988,6 +1287,57 @@ unsafe impl Native for Scripted {
             (callback, arg),
             None,
         )
+    }
+
+    unsafe fn writev(
+        ns: *mut sys::spdk_nvme_ns,
+        qpair: *mut sys::spdk_nvme_qpair,
+        lba: u64,
+        count: u32,
+        callback: sys::spdk_nvme_cmd_cb,
+        arg: *mut c_void,
+        list: (
+            sys::spdk_nvme_req_reset_sgl_cb,
+            sys::spdk_nvme_req_next_sge_cb,
+        ),
+    ) -> i32 {
+        let (Some(reset), Some(next)) = list else {
+            return -libc::EINVAL;
+        };
+        let sector = SCRIPT.with_borrow(|script| modeled(script, arg));
+        let mut bytes = Vec::new();
+        let mut first: *mut c_void = std::ptr::null_mut();
+        // SAFETY: the driver passed its own list callbacks with the record's context, and each piece they name is readable for its length.
+        unsafe {
+            reset(arg, 0);
+            let (mut address, mut length) = (std::ptr::null_mut(), 0u32);
+            while next(arg, &mut address, &mut length) == 0 {
+                if first.is_null() {
+                    first = address;
+                }
+                let piece = std::slice::from_raw_parts(address.cast::<u8>(), length as usize);
+                bytes.extend_from_slice(piece);
+            }
+        }
+        if let Some(sector) = sector {
+            SCRIPT.with_borrow_mut(|script| {
+                for (at, bytes) in bytes.chunks(sector).enumerate() {
+                    land(script, lba + at as u64, bytes.to_vec());
+                }
+            });
+        }
+        SCRIPT.with_borrow_mut(|script| script.gathered.push(bytes));
+        submit(
+            true,
+            (ns, qpair, first),
+            (lba, count),
+            (callback, arg),
+            None,
+        )
+    }
+
+    unsafe fn pointers(_: *mut sys::spdk_nvme_ctrlr) -> Pointers {
+        SCRIPT.with_borrow(Script::pointers)
     }
 
     unsafe fn process_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {
@@ -1001,6 +1351,7 @@ unsafe impl Native for Scripted {
             run_io(submission, status);
         }
         let budget = limit.min(qpair_cap());
+        let polled = qpair.addr();
         let (scripted, ready, children, room): (Option<i32>, Vec<usize>, u32, u32) = SCRIPT
             .with_borrow_mut(|script| {
                 let (rc, runs) = script
@@ -1013,6 +1364,14 @@ unsafe impl Native for Scripted {
                     0 => limit,
                     _ => budget - children,
                 };
+                script.held_back.retain_mut(|(submission, polls)| {
+                    *polls -= usize::from(script.submits[*submission].qpair == polled);
+                    *polls > 0
+                });
+                let held = |at| script.held_back.iter().any(|&(back, _)| back == at);
+                let mine: Vec<usize> = (script.queued.iter().copied())
+                    .filter(|&at| script.submits[at].qpair == polled && !held(at))
+                    .collect();
                 let count = if runs {
                     let finished = script.finished.pop_front().unwrap_or(usize::MAX);
                     let reaped = if script.fanout {
@@ -1020,11 +1379,19 @@ unsafe impl Native for Scripted {
                     } else {
                         room as usize
                     };
-                    script.queued.len().min(reaped).min(finished)
+                    let count = mine.len().min(reaped).min(finished);
+                    match script.posts {
+                        true => take_posted(polled, count),
+                        false => count,
+                    }
                 } else {
                     0
                 };
-                (rc, script.queued.drain(..count).collect(), children, room)
+                let ready = mine[..count].to_vec();
+                script
+                    .queued
+                    .retain(|submission| !ready.contains(submission));
+                (rc, ready, children, room)
             });
         let reaped = ready.len().min(room as usize);
         for (position, &submission) in ready.iter().enumerate() {
@@ -1038,6 +1405,10 @@ unsafe impl Native for Scripted {
         let rc = scripted.unwrap_or(i32::try_from(children).unwrap() + reaped as i32);
         within_the_cap(limit, rc);
         SCRIPT.with_borrow_mut(|script| script.poll_returns.push(rc));
+        if rc > 0 && !SCRIPT.with_borrow(|script| script.posts) {
+            post(polled, rc.unsigned_abs());
+            take_posted(polled, rc.unsigned_abs() as usize);
+        }
         answered(rc, Answer::Rc(rc))
     }
 
@@ -1161,10 +1532,20 @@ unsafe impl Native for Scripted {
     /// Completes every queued command with an abort status, however many there are.
     unsafe fn free_io_qpair(qpair: *mut sys::spdk_nvme_qpair) -> i32 {
         record(Call::Free, qpair.addr());
-        let aborted: Vec<usize> =
-            SCRIPT.with_borrow_mut(|script| script.queued.drain(..).collect());
+        let freed = qpair.addr();
+        let aborted: Vec<usize> = SCRIPT.with_borrow_mut(|script| {
+            script.live_pairs.retain(|&held| held != freed);
+            let (aborted, kept): (VecDeque<usize>, VecDeque<usize>) = (script.queued.drain(..))
+                .partition(|&submission| script.submits[submission].qpair == freed);
+            script.queued = kept;
+            Vec::from(aborted)
+        });
+        let count = aborted.len();
         for submission in aborted {
             run_io(submission, Some(ABORTED_BY_REQUEST));
+        }
+        if let Some(freed) = SCRIPT.with_borrow_mut(|script| script.freed.take()) {
+            freed(count);
         }
         answered(0, Answer::Rc(0))
     }
@@ -1357,6 +1738,69 @@ pub(super) fn script_accepted() {
     });
 }
 
+/// `ScriptedAdmin` exposes a scripted driver's statistics path to tests.
+#[derive(Debug)]
+pub(crate) struct ScriptedAdmin(SpdkDisk<'static, Scripted>);
+
+impl ScriptedAdmin {
+    pub(crate) fn attached(address: &str, page: Option<[u8; 4096]>) -> Self {
+        SCRIPT.take();
+        let disk = SpdkDisk::scripted(address, limits(2));
+        script_accepted();
+        SCRIPT.with_borrow_mut(|script| {
+            script.connected_list_option = Some(1);
+            script.log_page_held = page.is_none();
+            script.page = page.map(Box::new);
+        });
+        Self(disk)
+    }
+
+    pub(crate) fn grown(address: &str) -> Self {
+        let mut admin = Self::attached(address, Some(statistics_tests::page(3, &[])));
+        admin.0.statistics().request();
+        admin.service();
+        Self::resize_namespace_at_next_admin_poll(|sectors| 2 * sectors);
+        admin.service();
+        admin.service();
+        admin
+    }
+
+    pub(crate) fn resize_namespace_at_next_admin_poll(sectors: fn(u64) -> u64) {
+        notice_at_next_admin_poll(move |script| {
+            let facts = script.facts.as_mut().expect("scripted facts");
+            facts.sectors = sectors(facts.sectors);
+        });
+    }
+
+    pub(crate) fn refuse_changed_list(status: u16) {
+        SCRIPT.with_borrow_mut(|script| script.list_status.push_back(status));
+    }
+
+    pub(crate) fn fail_next_page(status: u16) {
+        SCRIPT.with_borrow_mut(|script| script.admin_status.push_back(status));
+    }
+
+    pub(crate) fn refuse_next_page(rc: i32) {
+        SCRIPT.with_borrow_mut(|script| script.log_page_rc.push_back(rc));
+    }
+
+    pub(crate) fn service(&mut self) {
+        self.0.service();
+    }
+
+    pub(crate) fn lost(&self) -> bool {
+        self.0.lost()
+    }
+
+    pub(crate) fn waits(&self) -> bool {
+        self.0.service_waits()
+    }
+
+    pub(crate) fn handle(&self) -> Option<super::statistics::StatisticsHandle> {
+        self.0.statistics_handle()
+    }
+}
+
 /// The two Identify pages of `raw` as the bindings the script's cache holds them in: the controller's and
 /// the namespace's, each read from the page's bytes.
 pub(super) fn identify_pages(
@@ -1416,6 +1860,10 @@ fn a_service_call_that_polls_an_outstanding_statistics_command_allocates_nothing
     );
     assert_eq!(least, (0, 0), "allocations and bytes of one polling call");
 }
+
+pub(super) const DEFAULT_QUEUE_ENTRIES: u32 = 256;
+/// The `transport_retry_count` that the pinned release fills by default.
+const DEFAULT_RETRIES: u8 = 4;
 
 /// A 1 GiB namespace of 512-byte sectors with a 128 KiB transfer limit.
 pub(super) fn facts() -> NamespaceFacts {
@@ -2414,6 +2862,31 @@ fn a_submit_admits_only_whole_sector_lengths_inside_the_limits() {
         assert_eq!(out.len(), 1, "{len} bytes reach a 512-byte-sector device");
         assert_eq!(out[0].token, token);
     }
+    let wide = SpdkDisk::<Scripted>::scripted("scripted:sectors-last", limits);
+    let mut drivers = [(disk, 4096), (fine, 512), (wide, 4096)];
+    drivers[2].0.mark_verified(memory(4096));
+    for (n, at) in [0, 1, 2, 1, 0, 1, 2, 0].into_iter().enumerate() {
+        // For reads 5 through 7, the modeled medium must zero exactly the selected driver's requested range and leave
+        // the guard bytes unchanged.
+        SCRIPT.with_borrow_mut(|script| script.medium = n >= 5);
+        let (driver, len) = &mut drivers[at];
+        // SAFETY: no command holds `page`, and the pointer spans it.
+        unsafe { backing.as_ptr().write_bytes(0xFF, 3 * 4096) };
+        let token = CommandToken::from_raw(300 + n as u64);
+        // SAFETY: `memory(len)` lies in `page`, which outlives the command.
+        unsafe { driver.submit_read(token, DeviceRange::new(0, *len).unwrap(), memory(*len)) }
+            .unwrap();
+        out.clear();
+        driver.pick_completions(&mut CompletionSink::new(&mut out, 1));
+        assert_eq!(out.len(), 1, "read {n}");
+        // SAFETY: the read ended, so no command holds `page`.
+        let bytes = unsafe { std::slice::from_raw_parts(backing.as_ptr(), 3 * 4096) };
+        let (range, guard) = bytes.split_at(*len as usize);
+        assert!(
+            range.iter().all(|&byte| byte == 0) && guard.iter().all(|&byte| byte == 0xFF),
+            "read {n}: the scripted read fills the {len} bytes of its driver's range and none behind them"
+        );
+    }
 }
 
 #[test]
@@ -2496,7 +2969,7 @@ fn the_scripted_driver_s_word_reads_the_loss_a_refused_submit_latches_behind_its
     });
 }
 
-pub(super) fn refuse_submit_as_gone(disk: &mut SpdkDisk<'_, Scripted>) {
+pub(crate) fn refuse_submit_as_gone(disk: &mut SpdkDisk<'_, Scripted>) {
     SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
     assert!(
         submit_one(disk, 0).is_err(),
@@ -2806,6 +3279,58 @@ pub(super) fn submit_kind(
 
 pub(super) fn count(call: Call) -> usize {
     calls().iter().filter(|&&made| made == call).count()
+}
+
+/// A healthy poll can report `0x8004` for an accepted write: generic NVMe Invalid Field in Command with Do Not Retry
+/// set. The driver withholds the terminal, keeps the write's record accepted, records a `Reset` event, and
+/// refuses the next write as `DeviceGone`. With Do Not Retry clear (`0x0004`), the driver delivers the terminal
+/// with its status and accepts the next write.
+#[test]
+fn a_write_ended_with_the_unsent_status_word_gets_no_terminal_and_the_driver_submits_no_more() {
+    use crate::storage::ControllerEvent;
+
+    for (status, delivered, event) in [
+        (0x8004u16, vec![], Some(ControllerEvent::Reset)),
+        (0x0004, vec![(0, DeviceStatus::Nvme(0x0004))], None),
+    ] {
+        SCRIPT.take();
+        let address = format!("scripted:unsent-{status:04x}");
+        let mut disk = SpdkDisk::<Scripted>::scripted(&address, limits(2));
+        let mut page = [0u8; 4096];
+        disk.mark_verified(DmaRange::new(NonNull::from(&mut page).cast(), 0, 4096));
+        SCRIPT.with_borrow_mut(|script| script.status.push_back(status));
+        submit_kind(&mut disk, Kind::Write, 0, &mut page).unwrap();
+        let mut out = Vec::with_capacity(2);
+        disk.pick_completions(&mut CompletionSink::new(&mut out, 2));
+        let picked: Vec<_> = (out.iter())
+            .map(|completion| (completion.token.raw(), completion.status))
+            .collect();
+        assert_eq!(
+            picked, delivered,
+            "{status:#06x}: the terminals of the pick"
+        );
+        let witness = disk.witness();
+        assert_eq!(
+            (witness.accepted, witness.staged, witness.certified),
+            (usize::from(event.is_some()), 0, 0),
+            "{status:#06x}: the write's record"
+        );
+        assert_eq!(
+            (disk.controller_event(), disk.lost()),
+            (event, event.is_some()),
+            "{status:#06x}"
+        );
+        assert_eq!(
+            submit_kind(&mut disk, Kind::Write, 1, &mut page).err(),
+            event.map(|_| (RefusalReason::DeviceGone, None)),
+            "{status:#06x}: the write behind it"
+        );
+        assert_eq!(
+            count(Call::Submit),
+            1 + usize::from(event.is_none()),
+            "{status:#06x}: the writes the native layer was handed"
+        );
+    }
 }
 
 #[test]

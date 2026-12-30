@@ -22,12 +22,13 @@
 //! [`super::geometry_fuzz_tests`] judge them. Every other mode is
 //! unsupported.
 
+use super::super::device::{AttachFacts, AttachShape};
 use super::super::hit_tests::published;
 use super::super::layout::{IO_UNIT, SECTOR};
 use super::super::publish_tests::key;
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{
-    BUFFER, Device, arena_for_chunk, attach_with, drive, extent, settle,
+    BUFFER, Device, OfKind, arena_for_chunk, attach_with, drive, extent, settle,
 };
 use super::super::writable_tests::{bytes as content, wide};
 use super::super::{ReadStatus, Storage};
@@ -41,6 +42,7 @@ use super::header::{
 use super::layout::{RecordConfig, RecordLayout, ValidRecordConfig};
 use super::scan_fuzz_tests::scan_mode;
 use super::{Crc32c, ExpectedHeader, ExtentPosition, seal_header};
+use crate::bind::DeviceKind;
 use crate::sim::fuzz::{Class, MAX_INPUT, Target};
 
 /// The first byte of every input; a mode byte follows it, then the
@@ -151,8 +153,7 @@ impl Judgment {
 /// What a record image is judged against: the identity the reader
 /// expects, the index and payload offset of the extent it expects, the
 /// record chunk length, the extent's units and, for a volume read of a
-/// one-extent object, the bytes it covers: its locator's record end
-/// rounded up to the device block, within the extent.
+/// one-extent object, the read's byte range.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Expected {
     pub(crate) identity: RecordIdentity,
@@ -222,10 +223,32 @@ pub(crate) fn read_back_from(
     payload: &[u8],
     mutate: impl FnOnce(Vec<u8>, u32) -> Vec<u8>,
 ) -> (Judgment, Vec<u8>, Expected) {
+    read_back_on(DeviceKind::Ebs, storage, metadata, payload, mutate)
+}
+
+fn of_kind(facts: &mut AttachFacts, kind: DeviceKind) {
+    (facts.kind, facts.read_share) = (kind, AttachShape::facts(kind).read_share);
+}
+
+pub(crate) fn read_back_on(
+    kind: DeviceKind,
+    storage: &Storage<TestPlatform>,
+    metadata: usize,
+    payload: &[u8],
+    mutate: impl FnOnce(Vec<u8>, u32) -> Vec<u8>,
+) -> (Judgment, Vec<u8>, Expected) {
     let chunk_len = storage.record.chunk_len();
     let buffers = arena_for_chunk(chunk_len);
     // The device moves at least one chunk per command.
-    let (volume, control) = attach_with(storage, &buffers, BUFFER.max(chunk_len));
+    let (volume, control) = {
+        let given: Option<fn(&mut AttachFacts)> = match kind {
+            DeviceKind::Ebs => None,
+            DeviceKind::Nvme => Some(|facts| of_kind(facts, DeviceKind::Nvme)),
+            DeviceKind::Hdd => Some(|facts| of_kind(facts, DeviceKind::Hdd)),
+        };
+        let _kind = given.map(OfKind::hold);
+        attach_with(storage, &buffers, BUFFER.max(chunk_len))
+    };
     let mut dev = Device { volume, control };
     let lease = published(storage, &mut dev, &key(1), metadata, payload);
     let locator = storage.live_pool().unwrap().records()[lease.id().slot_index()].locator();
@@ -243,13 +266,15 @@ pub(crate) fn read_back_from(
         offset: 0,
         chunk_len: storage.record.chunk_len(),
         units: locator.len_units(),
-        // A read covers its locator's record end rounded up to the device
-        // block, the simulated device's one sector, within the extent.
         end: Some(
-            locator
-                .record_end()
-                .next_multiple_of(SECTOR as u64)
-                .min(pristine.len() as u64),
+            if AttachShape::facts(kind).whole_unit && locator.len_units() == 1 {
+                IO_UNIT as u64
+            } else {
+                locator
+                    .record_end()
+                    .next_multiple_of(SECTOR as u64)
+                    .min(pristine.len() as u64)
+            },
         ),
     };
     let mut image = mutate(pristine.clone(), expected.chunk_len);

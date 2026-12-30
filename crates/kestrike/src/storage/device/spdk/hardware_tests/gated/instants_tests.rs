@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant as Reading};
 
 use super::super::cell::commands::{Put, put};
-use super::super::cell::exercise::fill;
+use super::super::cell::exercise::{DISK, fill, record_name};
 use super::super::cell::measure::Stopped;
 use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::Opened;
@@ -16,12 +16,12 @@ use super::commands_tests::{
     remote, unhooked,
 };
 use super::instants::{
-    ASK_PERIOD_US, ASKED, Armed, Flight, Given, Instant, LISTED, MAX_PACE_MS, Record, Reuse, Turn,
-    Watch, ask, earlier, turned, watching,
+    ASK_PERIOD_US, ASKED, Armed, BETWEEN, Flight, Given, Instant, LISTED, MAX_PACE_MS, Record,
+    Reuse, Turn, Watch, ask, earlier, same_stream, turned, watching,
 };
 use super::ops::{Counts, Link, PLANT, Plant};
 use super::owner::Tenured;
-use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
+use super::owner_tests::{Doubled, Paced, PacedTicks, Run, rig, shape, tenured_by};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::checkpoint::LostTries;
 use crate::storage::device::sim::Stage;
@@ -349,6 +349,7 @@ fn first_armed<T: Send>(
             let filled = fill(&mut remote, &dir, (&header(), session), &acts);
             Ok(after(&mut remote, filled))
         });
+        let turns = PacedTicks::default();
         let run = Run {
             pattern: super::commands::counted(&acts),
             stop: Some(&stop),
@@ -360,6 +361,8 @@ fn first_armed<T: Send>(
                 Some(instant) if instant.held() => 200_000,
                 _ => 10_000_000,
             },
+            serving_clock: &Paced::open,
+            ticks_ns: &|| turns.read(),
             ..Run::of(1)
         };
         let tenured = tenured_by(rig, doubled, setup, run);
@@ -680,6 +683,240 @@ fn an_open_record_that_leaves_its_name_between_the_listing_and_its_read_refuses_
         Ok(Some(1)),
         "with the record gone ahead of the listing, the lookup names the start whose open stands"
     );
+}
+
+/// The owner of a start below the asked one publishes its accepted open and then, at the first fill it ends, its
+/// endings entry, both between the lookup's two listings of the state directory: a `start` reads the lookup
+/// under no lock that holds such an owner off. No record left the directory, so the lookup refuses no entry and
+/// answers that start, as a lookup behind both publications does.
+#[test]
+fn an_open_and_an_endings_entry_that_a_start_below_publishes_between_the_lookup_s_two_listings_answer_it_with_that_start()
+ {
+    use super::super::cell::state;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, Run::of(1));
+    assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    // The accepted open of a start 2: the first start's record under the second ordinal.
+    let first = state::read(&dir, "cell-open.1").unwrap();
+    let first = first.expect("the open record of start 1");
+    let mut open: serde_json::Value = serde_json::from_str(first.trim_end()).unwrap();
+    open["ordinal"] = 2.into();
+    let accepted = format!("{open}\n");
+    let found = || earlier(&dir, &base, 3).map(|found| found.map(|(before, _)| before));
+    assert_eq!(
+        found(),
+        Ok(Some(1)),
+        "ahead of the owner of start 2, start 1 answers"
+    );
+    let between = Rc::new(Cell::new(0));
+    let (counted, held) = (Rc::clone(&between), dir.clone());
+    let publishing = move |reader: &str| {
+        assert_eq!(reader, "earlier");
+        counted.set(counted.get() + 1);
+        state::publish(&held, "cell-open.2", accepted.as_bytes()).unwrap();
+        // The lookup reads the entry's name alone, so the entry holds no line.
+        std::fs::write(held.join("cell-endings.2"), b"").unwrap();
+    };
+    BETWEEN.with(|hook| *hook.borrow_mut() = Some(Box::new(publishing)));
+    let answered = found();
+    BETWEEN.with(|hook| hook.borrow_mut().take());
+    assert_eq!(
+        between.get(),
+        1,
+        "the hook runs once, between the two listings"
+    );
+    assert_eq!(
+        answered,
+        Ok(Some(2)),
+        "an open and an endings entry that came between the listings are no lost record"
+    );
+    assert_eq!(
+        found(),
+        Ok(Some(2)),
+        "a lookup behind both publications answers the same start"
+    );
+}
+
+/// The kinds of record that the lookup counts beside the open records, by hand.
+const COUNTED: [&str; 6] = [
+    "endings",
+    "hold",
+    "pending",
+    "fence",
+    "overwrite",
+    "readback",
+];
+
+/// `standing` runs the tenure of a start 1 that opens cold and returns its state directory's setup with the text
+/// of an accepted open record of the start `ordinal`: the first start's record under that ordinal.
+fn standing() -> (Setup, impl Fn(u64) -> String) {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, Run::of(1));
+    assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
+    let first = super::super::cell::state::read(&setup.state, "cell-open.1").unwrap();
+    let first = first.expect("the open record of start 1");
+    let accepted = move |ordinal: u64| {
+        let mut open: serde_json::Value = serde_json::from_str(first.trim_end()).unwrap();
+        open["ordinal"] = ordinal.into();
+        format!("{open}\n")
+    };
+    (setup, accepted)
+}
+
+/// The refusal of the lookup for the record of `kind` that stands with no open record of the start `start`.
+fn unopened<T>(kind: &str, start: u64) -> Result<T, String> {
+    let name = record_name(kind, start);
+    Err(format!("{name} stands with no open record of its start"))
+}
+
+/// An entry of a counted kind shows an accepted open of its start, whatever it holds: the lookup reads its name.
+/// With no open record of that start it refuses the lookup where the start lies above the one that would answer,
+/// and where no open answers at all. Beside the open record of its own start, and below the start that answers,
+/// it refuses nothing. A lookup that left one kind out would answer start 1 above that kind's entry, and one
+/// that refused every such entry would refuse the entry below the answering open.
+#[test]
+fn a_counted_record_with_no_open_of_its_start_refuses_the_lookup_above_the_start_that_would_answer_and_not_below_it()
+ {
+    use super::super::cell::state;
+    let rowed = DISK.iter().all(|kind| COUNTED.contains(kind));
+    assert!(rowed, "a kind of the recording disk with no row here");
+    let (setup, accepted) = standing();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    // A state directory that holds no open record.
+    let bare = owner_setup();
+    let none = based(&bare.state);
+    let found = |dir: &Path, base, ordinal| {
+        earlier(dir, base, ordinal).map(|found| found.map(|(before, _)| before))
+    };
+    for kind in COUNTED {
+        for held in [&b""[..], &b"{}\n"[..]] {
+            let row = format!("{kind}, an entry of {} bytes", held.len());
+            let lays = |dir: &Path, start: u64| {
+                std::fs::write(dir.join(record_name(kind, start)), held).unwrap();
+            };
+            let leaves = |dir: &Path, name: &str| std::fs::remove_file(dir.join(name)).unwrap();
+            lays(&dir, 1);
+            assert_eq!(found(&dir, &base, 2), Ok(Some(1)), "{row}: beside its open");
+            leaves(&dir, &record_name(kind, 1));
+            lays(&dir, 2);
+            assert_eq!(found(&dir, &base, 3), unopened(kind, 2), "{row}: above");
+            state::publish(&dir, "cell-open.3", accepted(3).as_bytes()).unwrap();
+            assert_eq!(found(&dir, &base, 4), Ok(Some(3)), "{row}: below");
+            leaves(&dir, "cell-open.3");
+            leaves(&dir, &record_name(kind, 2));
+            lays(&bare.state, 1);
+            let refused = found(&bare.state, &none, 2);
+            assert_eq!(refused, unopened(kind, 1), "{row}: with no open at all");
+            leaves(&bare.state, &record_name(kind, 1));
+        }
+    }
+    assert_eq!(
+        (found(&dir, &base, 4), found(&bare.state, &none, 2)),
+        (Ok(Some(1)), Ok(None)),
+        "with each entry gone both directories answer as before"
+    );
+}
+
+/// The owner of a start below the asked one publishes its accepted open and then a record of each counted kind,
+/// all behind the lookup's listings of those kinds and ahead of its listing of the open records. No record left
+/// the directory, so the lookup refuses no entry and answers that start. A lookup that listed the open records
+/// first would hold no open of that start beside its entries, and would refuse the first of them.
+#[test]
+fn an_open_and_an_entry_of_each_counted_kind_that_a_start_below_publishes_between_the_lookup_s_listings_answer_it_with_that_start()
+ {
+    use super::super::cell::state;
+    let (setup, accepted) = standing();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let found = || earlier(&dir, &base, 3).map(|found| found.map(|(before, _)| before));
+    assert_eq!(found(), Ok(Some(1)), "ahead of the owner of start 2");
+    let between = Rc::new(Cell::new(0));
+    let (counted, held) = (Rc::clone(&between), dir.clone());
+    let publishing = move |reader: &str| {
+        assert_eq!(reader, "earlier");
+        counted.set(counted.get() + 1);
+        state::publish(&held, "cell-open.2", accepted(2).as_bytes()).unwrap();
+        for kind in COUNTED {
+            std::fs::write(held.join(record_name(kind, 2)), b"").unwrap();
+        }
+    };
+    BETWEEN.with(|hook| *hook.borrow_mut() = Some(Box::new(publishing)));
+    let answered = found();
+    BETWEEN.with(|hook| hook.borrow_mut().take());
+    assert_eq!(
+        between.get(),
+        1,
+        "the hook runs once, behind the last listing of a counted kind"
+    );
+    assert_eq!(
+        answered,
+        Ok(Some(2)),
+        "an open and its entries that came between the listings are no lost record"
+    );
+    assert_eq!(
+        found(),
+        Ok(Some(2)),
+        "and a lookup behind them answers the same"
+    );
+}
+
+/// A `start` holds its stream to the start it stands behind through the lookup, so the lookup's refusal is the
+/// stream check's. Beside the open record of start 1 the check takes that start's stream alone. With that record
+/// gone, an entry of a counted kind at start 1 refuses the next start whatever stream it is given. With no such
+/// entry the start is passed over and every stream is taken.
+#[test]
+fn the_stream_check_of_the_next_start_is_refused_where_a_counted_record_stands_with_no_open_record_of_its_start()
+ {
+    let (setup, _) = standing();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    // The start history is read by its names: start 1 is the last, so the check is the one of start 2.
+    std::fs::write(dir.join("cell-start.1"), b"").unwrap();
+    let streams = [
+        Given::default(),
+        given(&[("INSTANT", "streaming")]).unwrap(),
+    ];
+    let checked = || streams.map(|given| same_stream(&dir, &base, &given));
+    let [plain, streaming] = checked();
+    let other = streaming.unwrap_err();
+    assert_eq!(plain, Ok(()), "start 1 was armed with no stream");
+    assert!(
+        other.contains("start 1 of the cycle was armed with no stream"),
+        "{other}"
+    );
+    std::fs::remove_file(dir.join("cell-open.1")).unwrap();
+    assert_eq!(checked(), [Ok(()), Ok(())], "no record of start 1's open");
+    for kind in COUNTED {
+        std::fs::write(dir.join(record_name(kind, 1)), b"").unwrap();
+        assert_eq!(checked(), [unopened(kind, 1), unopened(kind, 1)]);
+        std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
+    }
+}
+
+/// An owner's watch reads the start it stands behind through the lookup, so the lookup's refusal is the watch's.
+/// Behind the open record of start 1 the watch of start 2 arms no hold. With that record gone, an entry of a
+/// counted kind at start 1 gives the owner of start 2 no watch. With no such entry the start is passed over, and
+/// the watch arms as a first start's does.
+#[test]
+fn an_owner_s_watch_is_refused_where_a_counted_record_stands_with_no_open_record_of_its_start() {
+    let (setup, _) = standing();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let held = Some(Instant::PayloadWrite);
+    let watched = || {
+        let watch = Watch::of(&dir, &base, (2, KEYS), held, Box::new(|| ()));
+        watch.map(|watch| watch.armed(KEYS / 2))
+    };
+    assert_eq!(watched(), Ok(false), "behind the open record of start 1");
+    std::fs::remove_file(dir.join("cell-open.1")).unwrap();
+    assert_eq!(watched(), Ok(true), "no record of start 1's open");
+    for kind in COUNTED {
+        std::fs::write(dir.join(record_name(kind, 1)), b"").unwrap();
+        assert_eq!(watched(), unopened(kind, 1));
+        std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
+    }
 }
 
 #[test]
@@ -1092,22 +1329,21 @@ fn the_lookup_of_an_earlier_start_at_the_last_ordinal_reads_the_open_records_tha
 /// wrote to its standard error meanwhile, read before the deferred lines are written. Its caller is a child that
 /// writes the cell's lines to its own descriptors.
 fn captured<T>(body: impl FnOnce() -> T) -> (Option<T>, String) {
+    let deferred = super::super::cell::said::Deferred::begin();
+    let captured = captured_undeferred(body);
+    drop(deferred);
+    captured
+}
+
+/// `captured_undeferred` is [`captured`] with no deferral, so what the calling thread tells is in the text too.
+pub(super) fn captured_undeferred<T>(body: impl FnOnce() -> T) -> (Option<T>, String) {
     use std::io::{Read, Seek};
     use std::os::fd::AsFd;
-    let path = std::env::temp_dir().join(format!("kestrike-hold-{}", std::process::id()));
-    let opened = std::fs::File::options()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&path);
-    let mut sink = opened.unwrap();
-    std::fs::remove_file(&path).unwrap();
-    let deferred = super::super::cell::said::Deferred::begin();
+    let mut sink = super::instant_tests::unnamed_sink();
     let ran = crate::exact_child::on_standard_error(sink.as_fd(), body);
     let mut written = String::new();
     sink.rewind().unwrap();
     sink.read_to_string(&mut written).unwrap();
-    drop(deferred);
     (ran.ok(), written)
 }
 
@@ -1414,6 +1650,7 @@ fn an_act_is_owed_once_every_block_below_its_journal_end_is_written() {
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 64,
+        rest_ns: 50_000_000,
     };
     let layout = Layout {
         units: FIRST_SLOT_UNIT + 16,
@@ -1881,6 +2118,7 @@ fn opened(log: &mut crate::storage::recovery::suffix::SuffixLog) -> bool {
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 64,
+        rest_ns: 50_000_000,
     };
     let layout = Layout {
         units: FIRST_SLOT_UNIT + 16,
@@ -2218,16 +2456,19 @@ fn a_publisher_s_sample_gives_each_acknowledgment_with_no_end_yet_the_journal_en
     });
     assert_eq!(appended.ok(), Some(true));
     // Two acts are acknowledged and neither has an end yet: each acknowledgment's own try found the mutex held.
+    // The open block holds a record, so the sample states the journal's end one block past the head: a sample that
+    // stated the head there would show a reader of the record an idle journal over an unwritten record.
     let mut ends = Vec::new();
     let (unwritten, pending) = sampled(&storage, &mut ends, 2).expect("the try succeeds");
     assert_eq!(
         (
             unwritten.persisted,
             unwritten.head,
+            unwritten.end,
             pending,
             ends.as_slice()
         ),
-        (0, 0, false, &[1, 1][..]),
+        (0, 0, Some(1), false, &[1, 1][..]),
         "each late acknowledgment takes the end of the publisher's own try, one block past the head"
     );
     assert_eq!(
@@ -2245,8 +2486,13 @@ fn a_publisher_s_sample_gives_each_acknowledgment_with_no_end_yet_the_journal_en
     let mut ends = vec![1];
     let (journal, _) = sampled(&storage, &mut ends, 3).expect("the try succeeds");
     assert_eq!(
-        (journal.persisted, journal.head, ends.as_slice()),
-        (1, 1, &[1, 1, 1][..])
+        (
+            journal.persisted,
+            journal.head,
+            journal.end,
+            ends.as_slice()
+        ),
+        (1, 1, Some(1), &[1, 1, 1][..])
     );
     assert_eq!(
         owed(&ends, journal.persisted),

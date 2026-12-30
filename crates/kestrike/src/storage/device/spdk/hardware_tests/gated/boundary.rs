@@ -19,7 +19,8 @@ use super::super::cell::measure::tagged;
 use super::super::cell::ops::{Op, Outcome, Request};
 use super::super::cell::owner::Opened;
 use super::super::cell::pattern::Pattern;
-use super::super::cell::rules::Opening;
+use super::super::cell::rules::{Composition, Opening};
+use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::super::cell::tools::Printed;
 use super::commands::usage;
@@ -48,6 +49,7 @@ pub(super) const COPY: &str = "cell-refused-store";
 const COPY_ENTRIES: usize = 1 << 10;
 const COPY_BYTES: u64 = 1 << 24;
 const RESERVE: usize = 8;
+const PROBE_ROOM: usize = 1 << 12;
 
 fn failed(why: &str) -> i32 {
     told(format_args!("{why}"));
@@ -83,19 +85,23 @@ pub(super) struct Words {
     at: [String; 2],
 }
 
+fn named(short: &str, holds: bool) -> Result<(), String> {
+    holds.then_some(()).ok_or_else(|| Reader::name(short))
+}
+
 pub(super) fn words(var: Var<'_>) -> Result<Words, String> {
     let reader = Reader(var);
     let formed = |short: &str, form: fn(&str) -> bool| {
         let word = reader.text(short)?;
-        Reader::held(short, form(&word)).map(|()| word)
+        named(short, form(&word)).map(|()| word)
     };
     let (former, successor) = (formed(FORMER, celled)?, formed(SUCCESSOR, celled)?);
-    Reader::held(SUCCESSOR, former != successor)?;
+    named(SUCCESSOR, former != successor)?;
     let (asked, detached) = (formed(ASKED, instant)?, formed(DETACHED, instant)?);
-    Reader::held(DETACHED, asked <= detached)?;
+    named(DETACHED, asked <= detached)?;
     let at = [formed(LISTED[0], instant)?, formed(LISTED[1], instant)?];
-    Reader::held(LISTED[0], detached < at[0])?;
-    Reader::held(LISTED[1], at[0] < at[1])?;
+    named(LISTED[0], detached < at[0])?;
+    named(LISTED[1], at[0] < at[1])?;
     if boundary::instance().as_deref() != Some(former.as_str()) {
         let name = Reader::name(FORMER);
         return Err(format!("{name}: it is this host's own instance ID"));
@@ -163,6 +169,7 @@ pub(super) fn marking(
         Err(why) => return usage(&why),
     };
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let _said = Deferred::begin();
     let admitted = match locked(base, "mark") {
         Ok(admitted) => admitted,
         Err(exit) => return exit,
@@ -209,6 +216,13 @@ pub(super) fn marking(
         former_end: None,
     };
     let (name, line) = (record_name(KIND, last), record.line());
+    let most = state::TEXT_LIMIT - PROBE_ROOM;
+    if line.len() > most {
+        let (bytes, lines) = (line.len(), record.invalidated.len());
+        return failed(&format!(
+            "{name}: {lines} invalidations take {bytes} bytes, more than the {most} that leave a probe its room"
+        ));
+    }
     let published = state::lodged_first(dir, &name, line.as_bytes());
     drop((book, admitted, hold));
     match published {
@@ -266,14 +280,14 @@ pub(super) fn refusal(var: Var<'_>) -> Result<Refusal, String> {
     let reader = Reader(var);
     let formed = |short: &str, form: &dyn Fn(&str) -> bool| {
         let word = reader.text(short)?;
-        Reader::held(short, form(&word)).map(|()| word)
+        named(short, form(&word)).map(|()| word)
     };
     let successor = formed(SUCCESSOR, &celled)?;
     let asked = formed(ATTACH_ASKED, &instant)?;
     formed(CODE, &|code| code == PROVIDER_CODE)?;
     let volume = formed(VOLUME, &|volume| VolumeId::new(volume).is_some())?;
     let former = boundary::instance().ok_or("this host's instance ID is unread")?;
-    Reader::held(SUCCESSOR, former != successor)?;
+    named(SUCCESSOR, former != successor)?;
     Ok(Refusal {
         former,
         successor,
@@ -441,8 +455,15 @@ pub(super) fn asked_standby(
     };
     if laid {
         let layout = floor_layout().ok_or("the laid volume record's layout")?;
-        let written = (reconciler.provision(shard, active, layout).map(drop))
-            .and_then(|()| reconciler.record_attach(active, owner, ERA).map(drop));
+        let written = (reconciler
+            .provision(
+                shard,
+                active,
+                layout,
+                crate::failover::records::Reach::Shared,
+            )
+            .map(drop))
+        .and_then(|()| reconciler.record_attach(active, owner, ERA).map(drop));
         written.map_err(|error| shown("laid volume record", &error))?;
     }
     let standby = owner.get().checked_add(1);
@@ -524,6 +545,7 @@ pub(super) fn refusing<C: Call>(
         Err(why) => return usage(&why),
     };
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let _said = Deferred::begin();
     let admitted = match locked(base, "refused") {
         Ok(admitted) => admitted,
         Err(exit) => return exit,
@@ -532,6 +554,12 @@ pub(super) fn refusing<C: Call>(
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(&exercise, &workload)?;
+        if matches!(opening.composition, Composition::Cache { .. }) {
+            let name = record_name("open", last);
+            return Err(format!(
+                "{name} is an open of the gated owner, whose check takes no record of a refused successor"
+            ));
+        }
         let attached = super::super::cell::binding::attached_volume(dir)?;
         if attached.as_deref() != Some(words.volume.as_str()) {
             let name = Reader::name(VOLUME);
@@ -641,7 +669,7 @@ pub(super) fn refusing<C: Call>(
             _ => Ok(read),
         }
     };
-    let answered = asked(Ok(call), &pattern, (key, version), &mut served)
+    let answered = asked(call, &pattern, (key, version), &mut served)
         .and_then(|(replies, silent)| Ok((replies, silence(dir, listening, silent)?)));
     let (replies, silent) = match answered {
         Ok(asked) => asked,
@@ -716,6 +744,7 @@ pub(super) fn probing<C: Call>(
         Err(why) => return usage(&why),
     };
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let _said = Deferred::begin();
     let admitted = match locked(base, "probe") {
         Ok(admitted) => admitted,
         Err(exit) => return exit,
@@ -752,57 +781,78 @@ pub(super) fn probing<C: Call>(
             "the ledger holds no fill at or below the boundary to ask the former owner for",
         );
     };
-    let mut read = |op: Op, reply: &Reply| Ok(outcome(op, &reply.replied));
-    let heard = listening(dir);
-    let asked = match &heard {
-        Ok(true) => asked(
-            connect(&exercise, &pattern, &opening),
-            &pattern,
-            key,
-            &mut read,
-        ),
-        Ok(false) => Ok((Vec::new(), true)),
-        Err(why) => Err(why.clone()),
-    };
-    let silent = asked.and_then(|(replies, silent)| {
-        let silent = match silent {
-            false => None,
-            true if listening(dir)? => Some(Silent::Unanswered),
-            true => Some(Silent::Ended),
-        };
-        // The former's end is read only where nobody listened at either look, so it is the end of an owner
-        // that this probe asked nothing.
-        let former_end = match (&heard, silent) {
-            (Ok(false), Some(Silent::Ended)) => former_end(dir, last, base)?,
-            _ => None,
-        };
-        Ok((replies, silent, former_end))
-    });
-    let (replies, silent, former_end) = match silent {
-        Ok(asked) => asked,
-        Err(why) => return failed(&why),
-    };
+    // `ledger` holds the ledger lock until the final publication, so the length and digest read here match the
+    // ledger file at every publication.
     let closed = match boundary::closed(&dir.join(LEDGER)) {
         Ok(closed) => closed,
         Err(error) => return failed(&format!("the ledger: {:?}", error.kind())),
     };
-    let mut record = Record {
-        successor: (record.successor.0, Some(session)),
-        replies,
-        silent,
-        former_end,
-        ..record
+    let name = record_name(KIND, last);
+    let publish = |replies, silent, former_end| {
+        let mut probed = Record {
+            successor: (record.successor.0.clone(), Some(session)),
+            replies,
+            silent,
+            former_end,
+            ..record.clone()
+        };
+        if let Excluded::Listing { ledger, .. } = &mut probed.excluded {
+            *ledger = Some(closed.clone());
+        }
+        let line = probed.line();
+        let publish = || state::publish(dir, &name, line.as_bytes());
+        let published = publish().or_else(|_| publish());
+        published
+            .map(|()| line)
+            .map_err(|error| format!("{name}: {:?}", error.kind()))
     };
-    if let Excluded::Listing { ledger, .. } = &mut record.excluded {
-        *ledger = Some(closed);
-    }
-    let (name, line) = (record_name(KIND, last), record.line());
-    let publish = || state::publish(dir, &name, line.as_bytes());
-    let published = publish().or_else(|_| publish());
+    let heard = listening(dir);
+    let call = match &heard {
+        Ok(true) => match connect(&exercise, &pattern, &opening) {
+            Ok(call) => Ok(Some(call)),
+            Err(why) if unanswered(&why) => Ok(None),
+            Err(why) => Err(why),
+        },
+        Ok(false) => Ok(None),
+        Err(why) => Err(why.clone()),
+    };
+    let pending = matches!(call, Ok(Some(_)));
+    let mut read = |op: Op, reply: &Reply| Ok(recorded(op, &reply.replied));
+    let asked = call.and_then(|call| match call {
+        Some(call) => publish(Vec::new(), Some(Silent::Unanswered), None)
+            .and_then(|_| asked(call, &pattern, key, &mut read)),
+        None => Ok((Vec::new(), true)),
+    });
+    let (replies, silent) = match asked {
+        Ok(asked) => asked,
+        Err(why) => return failed(&why),
+    };
+    let looked = silent.then(|| listening(dir));
+    // When the second look fails after the pending publication, the final record keeps `Silent::Unanswered` and
+    // includes the received replies. `probing` reports the look's failure if `publish` succeeds and the
+    // publication failure otherwise.
+    let (silent, unseen) = match looked {
+        None => (None, None),
+        Some(Ok(true)) => (Some(Silent::Unanswered), None),
+        Some(Ok(false)) => (Some(Silent::Ended), None),
+        Some(Err(why)) if pending => (Some(Silent::Unanswered), Some(why)),
+        Some(Err(why)) => return failed(&why),
+    };
+    // The former's end is read only where nobody listened at either look, so it is the end of an owner
+    // that this probe asked nothing.
+    let former_end = match (&heard, silent) {
+        (Ok(false), Some(Silent::Ended)) => former_end(dir, last, base),
+        _ => Ok(None),
+    };
+    let former_end = match former_end {
+        Ok(former_end) => former_end,
+        Err(why) => return failed(&why),
+    };
+    let published = publish(replies, silent, former_end);
     drop((ledger, admitted, hold));
-    match published {
-        Ok(()) => printed(out, &line),
-        Err(error) => failed(&format!("{name}: {:?}", error.kind())),
+    match (published, unseen) {
+        (Ok(line), None) => printed(out, &line),
+        (Ok(_), Some(why)) | (Err(why), _) => failed(&why),
     }
 }
 
@@ -829,21 +879,29 @@ fn unanswered(error: &str) -> bool {
 
 type Judge<'j> = &'j mut dyn FnMut(Op, &Reply) -> Result<Outcome, String>;
 
+fn recorded(op: Op, replied: &Replied) -> Outcome {
+    match (op, replied) {
+        (Op::Get, Replied::Acked) => Outcome::Acked,
+        (
+            Op::Fill,
+            Replied::Hit {
+                judged_error: false,
+                ..
+            },
+        ) => Outcome::Hit,
+        (Op::Fill, Replied::Hit { .. } | Replied::Mismatched) => Outcome::Mismatched,
+        (Op::Fill, Replied::Miss) => Outcome::Miss,
+        _ => outcome(op, replied),
+    }
+}
+
 fn asked<C: Call>(
-    connected: Result<C, String>,
+    mut call: C,
     pattern: &Pattern,
     (key, version): (u64, u64),
     judge: Judge<'_>,
 ) -> Result<(Vec<(Op, Outcome)>, bool), String> {
     let mut replies = Vec::new();
-    let silent = |why: String, replies: Vec<(Op, Outcome)>| match unanswered(&why) {
-        false if replies.is_empty() => Err(why),
-        _ => Ok((replies, true)),
-    };
-    let mut call = match connected {
-        Ok(call) => call,
-        Err(why) => return silent(why, replies),
-    };
     for (op, version) in [(Op::Fill, version), (Op::Get, 0)] {
         let request = Request {
             op,
@@ -853,7 +911,8 @@ fn asked<C: Call>(
         };
         match call.call(request) {
             Ok(reply) => replies.push((op, judge(op, &reply)?)),
-            Err(why) => return silent(why, replies),
+            Err(why) if replies.is_empty() && !unanswered(&why) => return Err(why),
+            Err(_) => return Ok((replies, true)),
         }
     }
     Ok((replies, false))

@@ -6,9 +6,11 @@ fn rollback(color: Color, release: Release) -> Command {
         Command::Start {
             release,
             authorization,
+            order,
         } => Command::Rollback {
             release,
             authorization,
+            order,
         },
         other => other,
     }
@@ -34,6 +36,71 @@ fn a_host_that_states_itself_unhealthy_takes_no_restart_and_hands_a_shard_off() 
         let moved = tick(&mut gate, &mut world, vec![command]);
         assert_eq!(admitted_pairs(&moved), [(1, 5)]);
         assert_eq!(moved.decisions, [Decision::Admitted(moved.admitted[0])]);
+    }
+}
+
+#[test]
+fn a_rollback_restarts_no_owner_that_does_not_serve_as_a_start_restarts_none() {
+    let installs: [fn(Color, Release) -> Command; 2] = [start, rollback];
+    let dark: [fn(&mut World); 2] = [
+        |world| world.entry(1).serving = Some(Serving::Recovering),
+        |world| world.entry(1).phase = Some(Phase::Parked),
+    ];
+    let not_serving = (State::Held, Some(Reason::OwnerNotServing));
+    for install in installs {
+        for spoil in dark {
+            let mut world = solo();
+            spoil(&mut world);
+            let mut gate = gate();
+            let held = tick(&mut gate, &mut world, vec![install(A, release(1, NEW))]);
+            assert_eq!(held.decisions, [Decision::Accepted]);
+            assert_eq!((held.state, held.reason), not_serving);
+            assert_eq!(held.admitted, []);
+            world.later(20);
+            let still = tick(&mut gate, &mut world, Vec::new());
+            assert_eq!((still.state, still.reason), not_serving);
+            assert_eq!(still.admitted, []);
+            let mut serving = solo();
+            serving.now_us = world.now_us + 20;
+            let cleared = tick(&mut gate, &mut serving, Vec::new());
+            assert_eq!(admitted_pairs(&cleared), [(1, 1)]);
+        }
+    }
+}
+
+#[test]
+fn a_rollback_restarts_no_owner_whose_report_shows_a_roll_as_a_start_restarts_none() {
+    let installs: [fn(Color, Release) -> Command; 2] = [start, rollback];
+    let rolling = (State::Verifying, Some(Reason::Busy));
+    for install in installs {
+        let mut world = solo();
+        world.entry(1).roll_active = Some(true);
+        let mut gate = gate();
+        let waits = tick(&mut gate, &mut world, vec![install(A, release(1, NEW))]);
+        assert_eq!(waits.decisions, [Decision::Accepted]);
+        assert_eq!((waits.state, waits.reason), rolling);
+        assert_eq!(waits.admitted, []);
+        world.later(20);
+        let still = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!((still.state, still.reason), rolling);
+        assert_eq!(still.admitted, []);
+        let mut ended = solo();
+        ended.now_us = world.now_us + 20;
+        let cleared = tick(&mut gate, &mut ended, Vec::new());
+        assert_eq!(admitted_pairs(&cleared), [(1, 1)]);
+    }
+}
+
+#[test]
+fn a_rollback_restarts_an_owner_beside_another_host_s_own_roll_as_a_start_does() {
+    let installs: [fn(Color, Release) -> Command; 2] = [start, rollback];
+    for install in installs {
+        let mut world = solo();
+        world.entry(2).roll_active = Some(true);
+        let mut gate = gate();
+        let steps = tick(&mut gate, &mut world, vec![install(A, release(1, NEW))]);
+        assert_eq!(steps.decisions, [Decision::Accepted]);
+        assert_eq!(admitted_pairs(&steps), [(1, 1)]);
     }
 }
 
@@ -83,7 +150,7 @@ fn the_wave_goes_on_behind_the_stalled_shard_s_takeover_once_the_host_reads_heal
     let takeover = (State::Halted, Some(Reason::Takeover));
     assert_eq!((halted.state, halted.reason), takeover);
     world.later(20);
-    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
     assert_eq!(admitted_pairs(&resumed), [(1, 1)]);
 }
 

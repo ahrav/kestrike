@@ -49,7 +49,7 @@ fn a_client_completes_a_get_on_each_build(
     let (object, other) = (payload(30_000, 1), payload(30_000, 2));
     assert_ne!(object, other, "premise: the two objects differ");
     let client_arena = test_arena(32, 16384);
-    let valid = SHAPE.validate(client_arena.config()).unwrap();
+    let valid = SHAPE.validate(client_arena.config(), 0).unwrap();
     let mut budget = EngineBudget::new(1 << 24);
     let EndpointMemory {
         receive, requests, ..
@@ -58,7 +58,7 @@ fn a_client_completes_a_get_on_each_build(
         .expect("the first build fits its budget");
     let releases = Releases::new(SHAPE.request_slots, &mut budget).expect("a release board");
     let routes = super::client_tests::routes();
-    let (end, owner_end, net) = network(64, 8384, 77, [Faults::default(); 2]);
+    let (end, owner_end, net) = network(64, 8400, 77, [Faults::default(); 2]);
     let published = [
         (key(1), 0, object.as_slice()),
         (key(2), 0, other.as_slice()),
@@ -168,7 +168,7 @@ fn each_table_is_charged_its_metadata_bytes_and_a_refused_charge_changes_nothing
     let mut shape = SHAPE;
     (shape.peers, shape.peer_requests) = (2, 1);
     let config = *test_arena(32, 16384).config();
-    let valid = shape.validate::<ClientRequest>(&config).unwrap();
+    let valid = shape.validate::<ClientRequest>(&config, 0).unwrap();
     let counts = (shape.request_slots, shape.peers, shape.peer_requests);
     let bytes = RequestTable::<ClientRequest>::metadata_bytes(counts.0, counts.1)
         .expect("the table's bytes fit a word");

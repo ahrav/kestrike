@@ -38,7 +38,7 @@ fn the_native_cli_gives_the_recorded_binder_results() {
             module_path: "quint/binder_check.py",
             module_blob: "d696f8cbec08219ce7174e199701851d3959440e",
             model_path: "quint/binder.qnt",
-            model_blob: "b6dfacae27b192b0a0c7244ec43c93d9bb284fbd",
+            model_blob: "d1782798472823548411286d76f30fbf3703e711",
         },
         &refusals,
         include_str!("../src/quint_check/binder_cli_recorded.json"),

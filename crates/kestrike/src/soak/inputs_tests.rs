@@ -226,7 +226,7 @@ fn the_help_text_states_each_input_s_bound_the_defaults_and_the_starting_values(
         "The attach also refuses a Report larger than the largest transfer the device grants.",
         "`kestrike-soak` reports the refusal on a line that starts `kestrike-soak: attach shape: ` and exits 2 once the controller's stop is proven and the teardown behind it has ended inside its 30 seconds. The process parks, and returns no exit status, where the stop stays unproven and where that teardown passes its 30 seconds. A stop error takes the refusal's place.",
         "Ahead of that check, the controller attach of a volume whose ownership is by NVMe reservations refuses a device whose effective limits do not hold the reservation share: a queue that grants 2 commands or fewer, or a largest transfer below the Report's bytes. That refusal reads `kestrike-soak: attach: SpdkAttachError::ReservationLimits` and exits 2 once the attach's rollback has disabled and detached the controller; where the rollback leaves the controller attached, the process parks.",
-        "The soak run maps four 2 MiB hugepages on NUMA node 0 for its DMA arena at every `KESTRIKE_N_REG` it admits: its two reservation buffers hold 4 KiB each up to 62 registrants and at most 256 KiB each, at 4,094.",
+        "The soak run maps its DMA arena from 2 MiB hugepages on NUMA node 0, two on kind `nvme` and four on `ebs` and `hdd`, at every `KESTRIKE_N_REG` it admits: its two reservation buffers hold 4 KiB each up to 62 registrants and at most 256 KiB each, at 4,094.",
         "The limit is the soft `RLIMIT_MEMLOCK` of the running thread. A thread that holds `CAP_IPC_LOCK` effective in the initial user namespace has no such limit; the capability in a child user namespace keeps the soft limit.",
         "A proven stop can end the same way: the unregistration, the detach and the environment's finish run under one deadline of 30 seconds, and a teardown that passes it parks the process, which then returns no exit status either.",
         "KESTRIKE_N_RESV a count of reservation commands, exactly 2.",
@@ -240,7 +240,7 @@ fn the_help_text_states_each_input_s_bound_the_defaults_and_the_starting_values(
         "The bound assumes each Report reaches certification within `T_REPORT`, the next submission occurs as soon as both the period has elapsed and the pending Report has completed, and the clock error stays within `KESTRIKE_CLOCK_ERROR_US`.",
         "A scheduling stall of arbitrary length delays a submission past that point, and the window can then close between two Reports that each meet their deadline.",
         "The bound leaves no room for the run's own turn between a Report's completion and the next submission, for a full device queue, or for a refused submit, which waits one more period: choose a window above the bound by more than those.",
-        "under which no run on a device has measured a soak pass, from the gated owner case",
+        "under which six soaks of 60 seconds passed on one `io2` volume, from the gated owner case",
         "`N_REG` 2, `N_RESV` 2, `T_REPORT` and `T_PA` 1,000,000, `N_RETRY` 1, a window of 10,000,000, a period of 100,000 and a clock error of 0.",
     ] {
         assert_eq!(whole.matches(phrase).count(), 1, "{phrase}");

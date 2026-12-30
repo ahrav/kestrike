@@ -13,11 +13,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use super::{Certificate, Config, Controller, Refusal, Registers, Step, admitted};
-use crate::native::pci_tests::Dir;
+use crate::native::pci_tests::{Dir, set_pending};
 use crate::native::{Command, DeviceFile, Unopened};
 
 /// A killed owner's function: memory decoding, bus mastering and interrupt disable.
-const LEFT: u16 = 0x0406;
+pub(crate) const LEFT: u16 = 0x0406;
 /// The function behind an open that cleared bus mastering.
 const OPENED: u16 = 0x0402;
 /// The low word of the capabilities, the configuration and the status a controller of the kind read with no driver bound: a timeout field of 255, enabled, ready.
@@ -27,7 +27,7 @@ const READY: u32 = 0x0000_0009;
 /// The low bit of the configuration is its enable bit and the low bit of the status its ready bit.
 const BIT: u32 = 1;
 /// The configuration the disable writes over [`ENABLED`]: the enable bit clear and every other bit as it read.
-const DISABLED: u32 = 0x0046_4000;
+pub(crate) const DISABLED: u32 = 0x0046_4000;
 /// The bytes the cases' mark holds: a boot's id.
 const BOOT: &str = "0f2c7e9a-5b1d-4c3e-8a6f-9d0b1c2e3f4a";
 
@@ -63,7 +63,7 @@ enum Closing {
 }
 
 /// What a device file's open answers where it does not return: `Unopened` is not `Clone`, so a scene holds the maker of its answer.
-type Answer = fn() -> Unopened;
+pub(crate) type Answer = fn() -> Unopened;
 
 /// The error of a planted failure.
 fn failed() -> io::Error {
@@ -72,7 +72,7 @@ fn failed() -> io::Error {
 
 /// One case's function and controller, and what its doubles answer.
 #[derive(Clone)]
-struct Scene {
+pub(crate) struct Scene {
     /// The command register ahead of the proof, and whether the function advertises function-level reset.
     command: u16,
     flr: bool,
@@ -81,16 +81,18 @@ struct Scene {
     /// Rewrites the bytes of the function's `config` ahead of the proof, for a capability list the fixture does not write.
     relisted: Option<fn(&mut [u8])>,
     /// What the device file's open answers, where it does not return.
-    unopened: Option<Answer>,
+    pub(crate) unopened: Option<Answer>,
     /// The command register the open of the device file leaves.
-    behind_open: u16,
+    pub(crate) behind_open: u16,
+    /// Whether the function's Transactions Pending reads set.
+    pending: bool,
     capabilities: u32,
     configuration: u32,
     status: u32,
     /// The scripted time from which ready reads set on an enabled controller whose status starts with it clear.
     ready_at: Option<Duration>,
     /// How long behind the disable's write ready still reads set. `None` is a controller that never drops it.
-    drops_ready: Option<Duration>,
+    pub(crate) drops_ready: Option<Duration>,
     /// The `n`th read of a register, counted from 0, answers this in place of the controller's value.
     planted: Vec<(Register, usize, Planted)>,
     /// The command register is set to this ahead of the `n`th read of the configuration, counted from 0.
@@ -99,14 +101,14 @@ struct Scene {
     write_fails: bool,
     /// The close that fails.
     close_fails: Option<Closing>,
-    /// The `n`th read of the function's configuration space, counted from 0, fails: its shape is read 0, and its command register is reads 1 and 2.
+    /// The `n`th read of the function's configuration space, counted from 0, fails: its shape is read 0, its command register is reads 1 and 2, and its Transactions Pending is read 3.
     config_fails: Option<usize>,
     lift_fails: bool,
 }
 
 impl Scene {
     /// A killed owner's controller as the kind reads: enabled and ready, dropping ready 25 ms behind the disable's write, behind an open that cleared bus mastering.
-    fn killed() -> Self {
+    pub(crate) fn killed() -> Self {
         Self {
             command: LEFT,
             flr: false,
@@ -114,6 +116,7 @@ impl Scene {
             relisted: None,
             unopened: None,
             behind_open: OPENED,
+            pending: false,
             capabilities: CAPABILITIES,
             configuration: ENABLED,
             status: READY,
@@ -127,6 +130,14 @@ impl Scene {
             lift_fails: false,
         }
     }
+}
+
+fn function(scene: &Scene) -> Rc<Dir> {
+    let dir = Dir::new(scene.command, Some(scene.flr));
+    if scene.pending {
+        set_pending(dir.path(), true);
+    }
+    Rc::new(dir)
 }
 
 /// What the doubles saw of one proof.
@@ -146,10 +157,36 @@ impl Seen {
 }
 
 /// The controller of one case: the file-backed function in `dir`, which its scripted registers share, and the scripted registers.
-struct Double {
+pub(crate) struct Double {
     dir: Rc<Dir>,
     scene: Scene,
     seen: Rc<Seen>,
+}
+
+impl Double {
+    /// The controller of `scene`, over a function of its own. The cell's cases of the start path walk the proof over it.
+    pub(crate) fn over(scene: Scene) -> Self {
+        Self {
+            dir: function(&scene),
+            scene,
+            seen: Rc::default(),
+        }
+    }
+
+    /// Every call the proof made of this controller, in order.
+    pub(crate) fn log(&self) -> Vec<&'static str> {
+        self.seen.log.borrow().clone()
+    }
+
+    /// Each write of the controller's configuration.
+    pub(crate) fn writes(&self) -> Vec<u32> {
+        self.seen.writes.borrow().clone()
+    }
+
+    /// Advances the scripted clock by `interval`, as the proof's pause over this controller does.
+    pub(crate) fn paused(&self, interval: Duration) {
+        self.seen.clock.set(self.seen.clock.get() + interval);
+    }
 }
 
 impl Controller for Double {
@@ -158,8 +195,10 @@ impl Controller for Double {
 
     fn config(&self) -> io::Result<Opened> {
         self.seen.note("config: open");
+        let command = Command::file_backed(self.dir.path())?;
+        command.pause_with(|| ());
         Ok(Opened {
-            command: Command::file_backed(self.dir.path())?,
+            command,
             seen: Rc::clone(&self.seen),
             close_fails: self.scene.close_fails == Some(Closing::Config),
             reads: Cell::new(0),
@@ -184,7 +223,7 @@ impl Controller for Double {
 }
 
 /// The file-backed function's `config`, with each call written to the order log.
-struct Opened {
+pub(crate) struct Opened {
     command: Command,
     seen: Rc<Seen>,
     close_fails: bool,
@@ -216,6 +255,12 @@ impl Config for Opened {
         self.command.command()
     }
 
+    fn no_request_pending(&self) -> io::Result<()> {
+        self.seen.note("config: pending");
+        self.read()?;
+        self.command.no_request_pending()
+    }
+
     fn close(self) -> io::Result<()> {
         self.seen.note("config: close");
         let closed = self.command.close();
@@ -227,7 +272,7 @@ impl Config for Opened {
 }
 
 /// The scripted registers of one case.
-struct Scripted {
+pub(crate) struct Scripted {
     scene: Scene,
     seen: Rc<Seen>,
     configuration: Cell<u32>,
@@ -354,7 +399,7 @@ struct Left {
 
 /// Runs `prove` over `scene` with a mark that holds [`BOOT`], and reads what it left.
 fn left_by(scene: Scene, prove: Proof) -> Left {
-    let dir = Rc::new(Dir::new(scene.command, Some(scene.flr)));
+    let dir = function(&scene);
     let mark = dir.path().join("mark");
     fs::write(&mark, BOOT).unwrap();
     if scene.unconfigured {
@@ -423,7 +468,7 @@ fn refuses(scene: Scene, refusal: (Step, &str), writes: &[u32]) -> Left {
 }
 
 /// The calls of a proof over a killed owner's controller that drops ready 25 ms behind the disable, in the order of the module's table: the steps' numbers stand beside their calls.
-const ORDER: [&str; 17] = [
+pub(crate) const ORDER: [&str; 18] = [
     "config: open",                     // 1
     "config: shape",                    // 2
     "device file: open",                // 3
@@ -438,10 +483,14 @@ const ORDER: [&str; 17] = [
     "registers: configuration",         // 7
     "registers: status",                // 7
     "config: command",                  // 7
+    "config: pending",                  // 7
     "device file: close",               // 8
     "config: close",                    // 8
     "mark: removal",                    // 9
 ];
+
+/// A proof over [`Scene::killed`] makes this many calls of its controller before the mark's removal.
+pub(crate) const CALLS: usize = ORDER.len() - 1;
 
 /// The certificate of a proof over [`Scene::killed`], by its fields: the configuration with its enable bit clear, the status with its ready bit clear, and the command register the open left.
 fn read_backs() -> Option<(u32, u32, u16)> {
@@ -655,6 +704,20 @@ fn a_failed_read_of_the_configuration_space_is_refused_at_its_step() {
     let left = refuses(scene(1), (Step::Command, why), &[]);
     assert_eq!(left.log.last(), Some(&"config: command"));
     refuses(scene(2), (Step::Certificate, why), &[DISABLED]);
+    let why = "Transactions Pending: broken pipe";
+    refuses(scene(3), (Step::Certificate, why), &[DISABLED]);
+}
+
+/// Step 7: after the controller and command-register reads, the certificate requires Transactions Pending to read clear. If the bit stays set through the bounded wait, the proof refuses the start at the certificate and preserves the mark, with the disable already written.
+#[test]
+fn a_request_that_stays_pending_behind_the_command_register_is_refused_at_the_certificate() {
+    let scene = Scene {
+        pending: true,
+        ..Scene::killed()
+    };
+    let why = "Transactions Pending stayed set through its wait";
+    let left = refuses(scene, (Step::Certificate, why), &[DISABLED]);
+    assert_eq!(left.log, ORDER[..15]);
 }
 
 /// Step 3: a group that another holder has and a request the kernel refuses both end the proof at the device file, with no register read.

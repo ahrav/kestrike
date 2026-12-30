@@ -42,7 +42,7 @@ use super::commands::{
 use super::hold;
 use super::instant;
 use super::instants::Given;
-use super::owner::{Attacher, Direct, Inside, Restarting, Tenured};
+use super::owner::{Admitting, Attacher, Direct, Inside, Restarting, Stored, Tenured};
 use super::relay::Relayed;
 use crate::bind::FreshRecords;
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT, Registrant};
@@ -247,12 +247,15 @@ impl<D: Disk> Barred<D> {
         }
     }
 
+    /// `handed` moves completions from `fresh` to `sink` in the driver's order. A completion leaves `fresh` behind its
+    /// push, so one whose `kept` unwinds stays for the next pick. `kept` then finds no entry for it and records nothing.
     fn handed(&mut self, sink: &mut CompletionSink<'_>) {
         while sink.remaining() > 0 && !self.fresh.is_empty() {
-            let completion = self.fresh.remove(0);
+            let completion = self.fresh[0];
             self.kept(completion);
             let pushed = sink.push(completion);
             debug_assert!(pushed.is_ok(), "a sink with room refused a completion");
+            self.fresh.remove(0);
         }
     }
 }
@@ -264,6 +267,10 @@ impl<D: Disk> Barred<D> {
 unsafe impl<D: Disk> Disk for Barred<D> {
     fn geometry(&self) -> DeviceGeometry {
         self.disk.geometry()
+    }
+
+    fn long_write(&self) -> u32 {
+        self.disk.long_write()
     }
 
     unsafe fn submit_read(
@@ -287,6 +294,15 @@ unsafe impl<D: Disk> Disk for Barred<D> {
         // SAFETY: The caller satisfies the inner driver's `submit_write` preconditions for the unchanged `token`,
         // `device` and `memory`.
         unsafe { self.disk.submit_write(token, device, memory) }
+    }
+
+    unsafe fn submit_write_list(
+        &mut self,
+        _: CommandToken,
+        _: DeviceRange,
+        _: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        Err(self.barred(|seen| &mut seen.medium))
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
@@ -370,6 +386,10 @@ unsafe impl<D: Disk> Disk for Barred<D> {
         self.disk.service();
     }
 
+    fn ring(&mut self) -> u32 {
+        self.disk.ring()
+    }
+
     fn lost(&self) -> bool {
         self.disk.lost()
     }
@@ -380,6 +400,10 @@ unsafe impl<D: Disk> Disk for Barred<D> {
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
+    }
+
+    fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        self.disk.write_lane(lane);
     }
 }
 
@@ -650,13 +674,24 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Deposed<'a, W> {
         self.inner.gated(rig)
     }
 
+    fn fresh(
+        &mut self,
+        rig: &mut R,
+        local: &FreshRecords<'_>,
+        admitted: Admitting,
+        storage: &Stored,
+    ) -> Result<(R::Disk, Attacher), Refused> {
+        self.inner.fresh(rig, local, admitted, storage)
+    }
+
     fn restart(
         &mut self,
         rig: &mut R,
         local: &FreshRecords<'_>,
         held: Restarting<'_>,
+        storage: &Stored,
     ) -> Result<(R::Disk, Attacher), Refused> {
-        self.inner.restart(rig, local, held)
+        self.inner.restart(rig, local, held, storage)
     }
 
     fn binds(&self, rig: &R, local: &FreshRecords<'_>) -> Result<(), String> {
@@ -793,7 +828,9 @@ pub(crate) fn placed(var: Var<'_>) -> Result<Placed, String> {
         ));
     }
     let (byte, bytes) = (reader.number(AT)?, reader.bytes()?);
-    Reader::held(AT, byte >= bytes && byte.is_multiple_of(u64::from(BLOCK)))?;
+    if byte < bytes || !byte.is_multiple_of(u64::from(BLOCK)) {
+        return Err(Reader::name(AT));
+    }
     let scope = (reader.run()?, reader.number("CYCLE")?);
     let path = reader.path(SUCCESSOR)?;
     let path = path.into_os_string().into_string();
@@ -940,6 +977,7 @@ fn status_json(status: DeviceStatus) -> Value {
             json!({"nvme": raw, "type": (raw >> 9) & 7, "code": (raw >> 1) & 255})
         }
         DeviceStatus::Kernel(result) => json!({"kernel": result}),
+        DeviceStatus::Unsent => json!({"unsent": true}),
     }
 }
 
@@ -1119,7 +1157,7 @@ fn optional<'v>(of: &'v Members, name: &str) -> Option<&'v Value> {
     of.get(name).filter(|value| !value.is_null())
 }
 
-fn unhex(text: &str) -> Option<Vec<u8>> {
+pub(super) fn unhex(text: &str) -> Option<Vec<u8>> {
     let digit = |byte: u8| match byte {
         b'0'..=b'9' => Some(byte - b'0'),
         b'a'..=b'f' => Some(byte - b'a' + 10),
@@ -1290,14 +1328,21 @@ fn written_of(top: &Members) -> Result<Option<Written<'_>>, String> {
     let write = members(stated, &WRITE)?;
     at_of(write, "ended")?;
     optional(write, "why").map_or(Ok(""), |_| text(write, "why"))?;
+    let (outcome, status) = (text(write, "outcome")?, status_of(write, "status")?);
+    if !matches!(
+        (outcome, status),
+        ("ended", _) | ("refused" | "outstanding", None)
+    ) {
+        return Err("the write states an outcome or a status outside its form".to_owned());
+    }
     Ok(Some(Written {
         byte: number(write, "byte")?,
         len: number(write, "len")?,
         line: text(write, "line")?,
         sha256: text(write, "sha256")?,
         at: at_of(write, "at")?.ok_or("the write states no instant")?,
-        outcome: text(write, "outcome")?,
-        status: status_of(write, "status")?,
+        outcome,
+        status,
     }))
 }
 
@@ -1670,7 +1715,7 @@ pub(crate) fn served_by(
 ) -> i32 {
     let mut road = Return::new((base.run.clone(), base.cycle, ordinal), probe);
     let (mut judged, mut passed) = (None, false);
-    let exit = commands::owner_held(base, ordinal, |lock| {
+    let exit = commands::owner_held(base, ordinal, None, |lock| {
         let (handed, after) = tenure(&mut road, lock);
         judged = road.published(base, (instance, after), put);
         passed = handed && judged == Some(0);
@@ -1843,9 +1888,17 @@ pub(crate) fn ahead(
     let lock = OwnerLock::acquire(&base.state);
     let lock = lock.map_err(|error| super::authority::unlocked(error.kind()))?;
     let size = measure::device(base, binder, &lock)?.size;
-    last_block(byte, size)?;
-    stood(&lock.0)?;
+    admitted_ahead(byte, size, &lock.0)?;
     Ok(last)
+}
+
+pub(crate) fn admitted_ahead(
+    byte: u64,
+    size: u64,
+    lock: &crate::bind::OwnerLock,
+) -> Result<(), String> {
+    last_block(byte, size)?;
+    stood(lock).map(drop)
 }
 
 pub(crate) fn last_block(byte: u64, size: u64) -> Result<(), String> {
@@ -1892,10 +1945,7 @@ pub(crate) fn behind(exit: i32, base: &Base, before: u64, out: &mut impl Write) 
         {
             printed(&verdict, out)
         }
-        Ok(_) => {
-            told(format_args!("{name} names another run, cycle or ordinal"));
-            1
-        }
+        Ok(_) => unread("the record names another run, cycle or ordinal".to_owned()),
         Err(why) => unread(why),
     }
 }

@@ -100,7 +100,14 @@ fn judged(root: u64, form: Form, lingers: bool) {
     assert!(!retired(&row), "{:?}", stall.exit);
     assert!(report.duties.exits.is_empty() && report.hosts.parks.is_empty());
     assert_eq!(stall.no_tenure, 0);
-    assert_eq!(row.credit, Verdict::Pass, "{}", report.summary());
+    let taken_over = Verdict::Fail(hosts::STANDBY_LOSS_TAKEOVER, "1 takeovers".into());
+    let (credit, owners) = match form {
+        Form::Replaced => (taken_over, vec![(5, 1001)]),
+        Form::Stuck => (Verdict::Pass, Vec::new()),
+    };
+    assert_eq!(row.credit, credit, "{}", report.summary());
+    assert_eq!(report.failures().next(), None, "{}", report.summary());
+    assert_eq!(super::host_tests::taken(report), owners);
     assert!(!held.sent && stall.landed.is_none());
 }
 
@@ -123,8 +130,11 @@ fn an_attach_stopped_ahead_of_its_spend_ends_no_owner_behind_a_stuck_entry_s_gon
 #[test]
 #[should_panic(expected = "a held attach case is armed")]
 fn a_shared_run_refuses_an_armed_held_attach_case() {
+    let config = Config::reenroll(1);
+    let warmed = run_shared(&config).map(|_| ());
+    assert_eq!(warmed, Ok(()), "the run with no case");
     let _case = Armed::hold(stall_of(0, Form::Stuck, Land::Unset, false));
-    let _ = run_shared(&two_loops(1));
+    let _ = run_shared(&config);
 }
 
 #[test]
@@ -146,6 +156,18 @@ fn a_held_attach_case_disarms_when_its_run_unwinds() {
         assert!(super::held_attach::armed());
         panic!("the run unwinds");
     });
-    assert!(unwound.is_err());
+    let message = unwound.expect_err("the run unwinds");
+    assert_eq!(message.downcast_ref::<&str>(), Some(&"the run unwinds"));
     assert!(!super::held_attach::armed());
+}
+
+#[test]
+fn a_second_held_attach_case_is_refused_and_leaves_the_armed_case_as_it_stands() {
+    let first = Armed::hold(stall_of(0, Form::Stuck, Land::Unset, false));
+    let second = std::panic::catch_unwind(|| {
+        let _case = Armed::hold(stall_of(1, Form::Stuck, Land::Unset, false));
+    });
+    assert!(second.is_err());
+    let kept = first.observed().map(|stall| stall.actor);
+    assert_eq!(kept, Some(0));
 }

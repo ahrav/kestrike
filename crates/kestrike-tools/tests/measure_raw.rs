@@ -66,7 +66,8 @@ const RECEIPT_MEMBERS: [&str; 5] = [
 ];
 
 const STAND_IN: &str = r#"#!/bin/bash
-dir=${0%/*}
+dir=$(readlink -f "$0")
+dir=${dir%/*}
 if [ "$1" = --version ]; then
   echo asked >> "$dir/asked"
   readlink /proc/self/cwd > "$dir/asked.cwd"
@@ -1144,7 +1145,7 @@ fn each_refusal_ahead_of_fio_names_its_reason_and_writes_no_file() {
             "an unset variable",
             |cell| cell.unset("KESTRIKE_CELL_LIMIT_S"),
             2,
-            "measure-raw: KESTRIKE_CELL_LIMIT_S is unset\nusage: measure-raw\n",
+            "measure-raw: KESTRIKE_CELL_LIMIT_S is unset\nusage: measure-raw\n       measure-raw --help\n",
         ),
         (
             "a limit of the reserve alone",
@@ -1196,10 +1197,20 @@ fn each_refusal_ahead_of_fio_names_its_reason_and_writes_no_file() {
         }
     }
     let cell = Cell::new();
-    let run = cell.run(&["--help"]);
+    let run = cell.run(&["--help", "--help"]);
     assert_eq!(run.status.code(), Some(2), "{}", stderr(&run));
-    assert!(stderr(&run).starts_with("measure-raw: the command takes no argument\nusage: "));
+    let fault = "measure-raw: the command takes no argument\nusage: measure-raw --help\n";
+    assert_eq!(stderr(&run), fault);
     assert!(run.stdout.is_empty() && cell.state().is_empty() && !cell.started_fio());
+    let run = cell.run(&["--help"]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(stderr(&run), "");
+    let text = String::from_utf8(run.stdout).expect("UTF-8");
+    let opening = "usage: measure-raw\n       measure-raw --help\nOne raw-mode measure of a cell";
+    assert!(text.starts_with(opening), "{text}");
+    let closing = "The command makes no cell-unstopped and no bind.lock.\n";
+    assert!(text.ends_with(closing), "{text}");
+    assert!(cell.state().is_empty() && !cell.started_fio());
 }
 
 #[test]
@@ -2017,4 +2028,67 @@ fn a_record_that_is_not_published_prints_no_line_and_lines_not_written_leave_exi
     let record = cell.record();
     assert_eq!(*member(&record, "exit"), Value::Integer(0));
     assert_eq!(*member(&record, "measures"), Value::Integer(7));
+}
+
+#[test]
+fn each_word_prints_a_usage_text_of_its_own_and_a_fault_the_word_s_usage_lines() {
+    let mut cell = Cell::new();
+    cell.variables.clear();
+    for word in ["sweep", "point", "condition"] {
+        let opening = format!("usage: measure-raw {word} --drive PATH=SERIAL ");
+        let run = cell.run(&[word, "--help"]);
+        assert_eq!(run.status.code(), Some(0), "{word}: {}", stderr(&run));
+        let text = String::from_utf8(run.stdout).expect("UTF-8");
+        assert!(text.starts_with(&opening), "{text}");
+        assert!(
+            text.contains(&format!("\n       measure-raw {word} --help\n")),
+            "{text}"
+        );
+        assert!(run.stderr.is_empty(), "{word}");
+        let run = cell.run(&[word, "--bogus", "1"]);
+        assert_eq!(run.status.code(), Some(2), "{word}: {}", stderr(&run));
+        let more = if word == "sweep" { "" } else { " or more" };
+        let fault = format!("measure-raw: {word} takes one --drive{more}\n{opening}");
+        assert!(stderr(&run).starts_with(&fault), "{}", stderr(&run));
+        assert!(
+            stderr(&run).ends_with(&format!("measure-raw {word} --help\n")),
+            "{}",
+            stderr(&run)
+        );
+    }
+}
+
+#[test]
+fn a_word_refuses_a_regular_file_as_its_drive_and_starts_no_fio() {
+    let cell = Cell::new();
+    let drive = format!("{}=SERIAL", cell.path("device.img"));
+    let (fio, record) = (cell.path("fio"), cell.path("record"));
+    let before = cell.device_length_blocks_and_last_write();
+    let status = fs::read_to_string("/proc/self/status").expect("the case's own status");
+    let allowed = status.split("Cpus_allowed_list:\t").nth(1);
+    let allowed = allowed.and_then(|list| list.split([',', '-', '\n']).next());
+    let run = cell.run(&[
+        "condition",
+        "--drive",
+        &drive,
+        "--condition",
+        "fresh",
+        "--cpus",
+        allowed.expect("the case's own processors"),
+        "--limit-s",
+        "60",
+        "--fio",
+        &fio,
+        "--record",
+        &record,
+    ]);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    let reason = format!(
+        "measure-raw condition: {:?} is no block device\n",
+        cell.path("device.img")
+    );
+    assert_eq!(stderr(&run), reason);
+    assert!(run.stdout.is_empty() && !cell.at("record").exists());
+    assert!(!cell.started_fio() && cell.version_starts() == 0);
+    assert_eq!(cell.device_length_blocks_and_last_write(), before);
 }

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-marked-step-carries-no-agent-signature",
+  "kind": "contract-change",
+  "changed": "The invariant of a-marked-step-carries-no-agent-signature, in two clauses. One read: so an agent's name is refused by name. It reads: so a name the operator file does not list, an agent's among them, is refused, the first eight such names by name and the rest by their count. The other read: a pass credits no signature. It reads: the check compares the signers' names with the operator file's lists and verifies no signature, so the line two-person of a strict pass shows two listed names that differ by more than a letter's case, one for each role slot, and nothing of who wrote them. The record's tests gain the unit case that holds that the two names differ by more than a letter's case. No code changes: the tool prints two-person for a strict pass whose signed_by holds two listed names, one for each role slot, and verifies nothing of who wrote a name.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-marked-step-carries-no-agent-signature",
+    "reason": "The record's invariant states what a pass with signers shows and which names are refused. Its cited case activation_records::each_fixture_of_the_table_ends_with_its_status_and_names_its_step_or_its_signer holds the line two-person for a record whose signed_by holds two listed names, one for each role slot, and a refusal for one name, for one name written twice, for two names of one role slot's list where the other slot's list holds neither, and for a name that differs from a listed one by a letter's case or a blank; its control holds the refusal, by the name, of a name the operator file does not list; the unit case tools::activation_records::check::tests::a_signer_passes_only_as_a_person_the_operator_file_lists_for_a_role_slot holds that two listed names a letter's case apart, one in each role slot's list, are refused as one person."
+  }
+}

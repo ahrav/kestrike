@@ -43,7 +43,7 @@ fn number(value: Option<OsString>, default: u64) -> Option<Given<u64>> {
                 given: false,
             });
         }
-        Some(text) => text.to_str()?.parse().ok()?,
+        Some(text) => kestrike::bind::canonical_number(text.as_encoded_bytes())?,
     };
     Some(Given { value, given: true })
 }
@@ -95,18 +95,19 @@ fn clock_reading() -> u8 {
 }
 
 fn status() -> u8 {
-    let selector = std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE");
+    let selector = || std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE");
     let words = std::env::args_os().skip(1);
     let run = || named(|| soak(std::env::var_os, REVISION, ran));
     let accept = |selector: &OsStr| named(|| acceptance(selector));
-    match selected(words, selector.as_deref(), run, accept) {
+    match selected(words, selector, run, accept) {
         Ok(Selected::Ran(status)) => status,
         Ok(Selected::Version) => version::answer("kestrike-soak", REVISION, &FORMATS),
         Ok(Selected::Help) => ended(helped(HELP.trim_end_matches('\n'))),
         Ok(Selected::Clock) => named(clock_reading),
+        Ok(Selected::FormatSet) => kestrike::failover::rollout::print::word("kestrike-soak"),
         Ok(Selected::Refused(word)) => {
             complain(format_args!(
-                "kestrike-soak: the command line holds {word:?}, and it takes --help or -h alone, or --version or -V, or clock-reading alone; the program reads its inputs from the environment, which kestrike-soak --help lists"
+                "kestrike-soak: the command line holds {word:?}, and it takes --help, -h or format-set alone, or --version or -V, or clock-reading alone; the program reads its inputs from the environment, which kestrike-soak --help lists"
             ));
             2
         }
@@ -307,5 +308,31 @@ mod tests {
             });
             assert_eq!((status, handed), (0, Some(taken(revision))), "{revision:?}");
         }
+    }
+
+    #[test]
+    fn the_seconds_and_the_seed_take_the_one_decimal_spelling_of_their_number() {
+        const SECONDS: &str = "KESTRIKE_SOAK_SECONDS";
+        const SEED: &str = "KESTRIKE_SOAK_SEED";
+        const GREATEST: &str = "18446744073709551615";
+        for name in [SECONDS, SEED] {
+            for value in ["+3", "003", "00", "18446744073709551616"] {
+                let refused = [(name, value)];
+                assert_eq!(asked(&refused, (0, None)), (2, None), "{refused:?}");
+            }
+            let (status, handed) = asked(&[(name, GREATEST)], (0, None));
+            let (run, seed, ..) = handed.expect("a run with the greatest number");
+            let taken = match name {
+                SECONDS => run.as_secs(),
+                _ => seed,
+            };
+            assert_eq!((status, taken), (0, u64::MAX), "{name}");
+        }
+        let (status, handed) = asked(&[(SEED, "0")], (0, None));
+        assert_eq!(
+            (status, handed.map(|(_, seed, ..)| seed)),
+            (0, Some(0)),
+            "a seed of zero"
+        );
     }
 }

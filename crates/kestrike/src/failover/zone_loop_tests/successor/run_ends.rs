@@ -168,8 +168,15 @@ fn the_twin_with_no_successor_keeps_its_standby_through_each_event() {
         for (event, _) in EVENTS {
             let (mut twin, first) = settled(hosts);
             let told = follow(&mut twin, event, TICKS);
-            assert_eq!(told.names(first).len(), TICKS, "{hosts}: {event:?}");
-            assert_eq!(told.steps, [], "{hosts}: {event:?}");
+            let lost = event == Event::OwnerLost;
+            let first_step = told.steps.first();
+            let acted = first_step.map(|&(at, kind, host)| (at >= DUE, kind, host != first));
+            let succeeded = lost.then_some((true, "reserve", true));
+            assert_eq!(acted, succeeded, "{hosts}: {event:?}");
+            assert!(
+                lost || told.names(first).len() == TICKS,
+                "{hosts}: {event:?}"
+            );
         }
     }
 }

@@ -244,11 +244,23 @@ fn a_file_appended_cut_or_rewritten_behind_its_digest_has_moved() {
         opened.moved().expect("fstat"),
         Some(Differs::Length { at_open: 3, now: 2 })
     );
-    let cut = opened.differs(&sha256(ABC)).expect_err("a short image");
-    assert_eq!(cut.kind(), std::io::ErrorKind::UnexpectedEof);
+    let (failed, cut) = opened.differs(&sha256(ABC)).expect_err("a short image");
+    assert_eq!(
+        (failed, cut.kind()),
+        ((0, 3), std::io::ErrorKind::UnexpectedEof),
+        "the digest's one read, at offset 0 and of the 3 bytes the image had at its open"
+    );
     let _ = fs::remove_dir_all(path.parent().expect("the scratch directory"));
 }
 
+/// The digest reads its image a mebibyte at a time, and a read of it that fails is handed up with its own
+/// offset and length. The image is two mebibytes and 3 bytes; cut behind its open to one byte past the second
+/// mebibyte, it fails the digest's third read, of the 3 bytes behind the second mebibyte: a digest that
+/// handed up the image's length, a whole read's length or the offset behind the failed read fails the pair.
+/// Cut again to one byte past the first mebibyte, it fails the second read, a whole mebibyte of which the
+/// image gives one byte: a digest that worked the failed read's place out of the image's length, or that
+/// read on behind a failed read and handed up the last one that failed, names the third read there and fails
+/// the pair.
 #[test]
 fn a_digest_over_several_reads_is_the_digest_of_the_whole_file() {
     let bytes: Vec<u8> = (0..(2 << 20) + 3).map(|at| (at % 251) as u8).collect();
@@ -257,6 +269,28 @@ fn a_digest_over_several_reads_is_the_digest_of_the_whole_file() {
     assert_eq!(
         opened.differs(&sha256(&whole.to_string())).expect("read"),
         None
+    );
+    let cut_to = |len: u64| {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("the image opens for writing")
+            .set_len(len)
+            .expect("the cut");
+        let (failed, cut) = opened
+            .differs(&sha256(&whole.to_string()))
+            .expect_err("a cut image");
+        (failed, cut.kind())
+    };
+    assert_eq!(
+        cut_to((2 << 20) + 1),
+        ((2 << 20, 3), std::io::ErrorKind::UnexpectedEof),
+        "the third read, of the image's last 3 bytes"
+    );
+    assert_eq!(
+        cut_to((1 << 20) + 1),
+        ((1 << 20, 1 << 20), std::io::ErrorKind::UnexpectedEof),
+        "the second read, of a whole mebibyte"
     );
     let _ = fs::remove_dir_all(path.parent().expect("the scratch directory"));
 }

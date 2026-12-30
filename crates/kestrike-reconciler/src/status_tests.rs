@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io;
+use std::num::NonZeroU64;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -11,21 +12,27 @@ use std::sync::LazyLock;
 use kestrike::bind::HeldDirectory;
 use kestrike::failover::loss::Phase;
 use kestrike::failover::records::{Host, LayoutRefusal, VolumeId};
-use kestrike::failover::report::status::{CLASSES, Class, MAX_ROWS, StoreAlarm, ZonePart};
+use kestrike::failover::report::ReportError;
+use kestrike::failover::report::status::{
+    CLASSES, Class, MAX_LEN, MAX_ROWS, SCHEMA, StatusKey, StatusWriter, StoreAlarm, ZonePart,
+};
 use kestrike::failover::retire::Target;
 use kestrike::failover::standbys::{Closed, Need, Zone};
 use kestrike::failover::zone_loop::config::{CapBelowShards, Controller, OwnerBounds, ZoneConfig};
 use kestrike::failover::zone_loop::directory::{DirectoryRefusal, SuccessionRefusal};
 use kestrike::failover::zone_loop::observe::{Completeness, Source};
 use kestrike::failover::zone_loop::status::{
-    Blocker, EnrollPhase, Holds, Limit, ShardState, ShardStatus, Unserved, VerdictCounts,
+    Blocker, EnrollPhase, Holds, Limit, Moved, ShardState, ShardStatus, Unserved, VerdictCounts,
     ZoneStatus,
 };
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::StoreError;
 use serde_json::{Value, json};
 
-use super::{Context, DirectoryRead, JSON, Run, SEALED, Unread, document, line, name, publish};
+use super::{
+    Context, DirectoryRead, Held, JSON, Run, SEALED, Unread, Unstamped, document, line, name,
+    publish, sealed_stamp,
+};
 use crate::check;
 use crate::directory::DirectoryError;
 use crate::file::FileError;
@@ -44,6 +51,7 @@ fn row(shard: u32, state: ShardState, blocker: Option<Blocker>) -> ShardStatus {
         exposure_us: None,
         overdue: false,
         unserved: None,
+        moved: None,
     }
 }
 
@@ -113,6 +121,14 @@ fn zone_config() -> ZoneConfig {
 
 static RUN: LazyLock<Run> = LazyLock::new(|| Run::of(&zone_config(), Some(OsStr::new(INVOCATION))));
 
+const HELD_SHA256: &str = "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a";
+const READ_SHA256: &str = "8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b";
+
+static HELD: LazyLock<Held> = LazyLock::new(|| Held {
+    version: 7,
+    sha256: HELD_SHA256.to_owned(),
+});
+
 /// A context for the six rows of [`status`].
 fn context(alarm: StoreAlarm) -> Context<'static> {
     Context {
@@ -120,6 +136,8 @@ fn context(alarm: StoreAlarm) -> Context<'static> {
         alarm,
         run: &RUN,
         read: &DirectoryRead::Admitted(7),
+        read_sha256: Some(HELD_SHA256),
+        held: Some(&HELD),
         now_us: 90,
         ended_us: 140,
         tick_us: 50,
@@ -153,6 +171,10 @@ fn status() -> ZoneStatus {
         counted_us: 1_083_000_001,
         past: true,
         judged: false,
+    });
+    enrolling.moved = Some(Moved {
+        count: 2,
+        last_us: 40,
     });
     ZoneStatus {
         shards: vec![
@@ -202,6 +224,7 @@ fn status() -> ZoneStatus {
             store: true,
         },
         unnamed: None,
+        unjudged: 0,
         gate: None,
         owed: 0,
         tick: 5,
@@ -213,7 +236,7 @@ fn status() -> ZoneStatus {
 fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     let status = status();
     let rendered = document(&status, &part(), &context(StoreAlarm::Clear));
-    let empty = |shard: u32, state: &str, class: &str| json!({ "shard": shard, "state": state, "blocker": null, "limit": null, "closed": null, "target": null, "exposure_us": null, "overdue": false, "unserved_us": null, "unserved_past": false, "class": class });
+    let empty = |shard: u32, state: &str, class: &str| json!({ "shard": shard, "state": state, "blocker": null, "limit": null, "closed": null, "target": null, "exposure_us": null, "overdue": false, "unserved_us": null, "unserved_past": false, "moved": null, "class": class });
     let mut no_candidate = empty(1, "NoCandidate", "Served");
     no_candidate["blocker"] = json!("CensusFull");
     let enrolling = json!({
@@ -221,6 +244,7 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
         "limit": null, "closed": null,
         "target": { "generation": 3, "owner": 11, "attempts": 4 }, "exposure_us": 70, "overdue": true,
         "unserved_us": 1_083_000_001, "unserved_past": true,
+        "moved": { "count": 2, "last_us": 40 },
         "class": "Recovering",
     });
     let mut replacing = empty(3, "Replacing", "Fresh");
@@ -241,13 +265,15 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     assert_eq!(
         rendered,
         json!({
-            "format": 9, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
+            "format": 14, "status_schema": SCHEMA, "zone": 1, "tick": 5, "started_us": 10,
+            "ended_us": 140, "overran": false,
             "observed_us": 90, "observed_at_us": 1_000,
             "run": {
                 "invocation": INVOCATION, "directory": DIRECTORY,
                 "debt_max_us": 1_000_000_007_u64, "detach_settle_us": 400_000_003,
             },
             "directory_version": 7, "directory_read": { "outcome": "admitted", "version": 7 },
+            "directory_held": { "version": 7, "sha256": HELD_SHA256 },
             "client": "Admitted", "store_alarm": "Clear", "census": 2, "cap": 4,
             "cap_below": { "cap": 4, "shards": 5 }, "inflight": 1,
             "unit_holders": [{ "shard": 2, "host": 12 }], "owed": 0,
@@ -306,13 +332,17 @@ fn directory_read_states_the_admitted_version_the_refusing_check_or_the_kind_of_
     let members = |read: &DirectoryRead| {
         let context = Context {
             read,
+            read_sha256: Some(READ_SHA256),
             ..context(StoreAlarm::Clear)
         };
         let rendered = document(&status(), &part(), &context);
         let member = |name: &str| rendered.get(name).expect(name).clone();
         (member("directory_read"), member("directory_version"))
     };
-    let refused = |check: &str| (json!({ "outcome": "refused", "check": check }), Value::Null);
+    let refused = |check: &str| {
+        let read = json!({ "outcome": "refused", "check": check, "sha256": READ_SHA256 });
+        (read, Value::Null)
+    };
     let host = Host::new(12).unwrap();
     let secret = "the report key of host 12: 1212".to_owned();
     let failures = [
@@ -370,7 +400,7 @@ fn directory_read_states_the_admitted_version_the_refusing_check_or_the_kind_of_
     assert_eq!(
         observed(Source::Succession(SuccessionRefusal::Departed(host))),
         (
-            json!({ "outcome": "refused", "succession": "Departed(Host(12))" }),
+            json!({ "outcome": "refused", "succession": "Departed(Host(12))", "sha256": READ_SHA256 }),
             Value::Null
         )
     );
@@ -378,6 +408,58 @@ fn directory_read_states_the_admitted_version_the_refusing_check_or_the_kind_of_
     assert_eq!(
         observed(Source::Store(StoreError::Unavailable)),
         (Value::Null, Value::Null)
+    );
+}
+
+#[test]
+fn directory_held_states_the_loop_s_version_and_digest_under_every_read_and_null_where_it_holds_none()
+ {
+    let member = |read: &DirectoryRead, read_sha256, held| {
+        let context = Context {
+            read,
+            read_sha256,
+            held,
+            ..context(StoreAlarm::Clear)
+        };
+        let mut rendered = document(&status(), &part(), &context);
+        (
+            rendered["directory_read"].take(),
+            rendered["directory_held"].take(),
+        )
+    };
+    let loop_holds = json!({ "version": 7, "sha256": HELD_SHA256 });
+    let host = Host::new(12).unwrap();
+    let by_succession = DirectoryRead::Succession(SuccessionRefusal::Unretired(host));
+    assert_eq!(
+        member(&by_succession, Some(READ_SHA256), Some(&*HELD)),
+        (
+            json!({ "outcome": "refused", "succession": "Unretired(Host(12))", "sha256": READ_SHA256 }),
+            loop_holds.clone()
+        )
+    );
+    let ahead_of_the_read = DirectoryRead::Check("Owner".to_owned());
+    assert_eq!(
+        member(&ahead_of_the_read, None, Some(&*HELD)),
+        (
+            json!({ "outcome": "refused", "check": "Owner", "sha256": null }),
+            loop_holds.clone()
+        )
+    );
+    let unread = DirectoryRead::Unread(io::ErrorKind::NotFound);
+    assert_eq!(
+        member(&unread, None, Some(&*HELD)),
+        (
+            json!({ "outcome": "unread", "kind": "NotFound" }),
+            loop_holds
+        )
+    );
+    let first = DirectoryRead::Check("Syntax".to_owned());
+    assert_eq!(
+        member(&first, Some(READ_SHA256), None),
+        (
+            json!({ "outcome": "refused", "check": "Syntax", "sha256": READ_SHA256 }),
+            Value::Null
+        )
     );
 }
 
@@ -1106,6 +1188,51 @@ fn a_link_at_a_staged_name_keeps_its_target_bytes() {
     }
 }
 
+#[test]
+fn a_sealed_stamp_is_read_only_from_a_private_file_that_verifies_under_the_writer_and_key() {
+    const STAMP_US: u64 = 1_750_000_000_000_000;
+    let scratch = Scratch::new("sealed-stamp");
+    let directory = open(scratch.path());
+    let (writer, key) = (Host::new(900).unwrap(), StatusKey::derive(&[0x99; 32]));
+    let stamp = |writer, key| sealed_stamp(&directory, writer, key);
+    assert!(matches!(stamp(writer, key), Err(Unstamped::Absent)));
+    let mut sealer = StatusWriter::new(writer, key, NonZeroU64::MIN).unwrap();
+    let sealed = sealer.seal(&[ZonePart::blank(Zone(1))], STAMP_US, 0);
+    let sealed = sealed.unwrap();
+    publish(&directory, &json!({ "tick": 5 }), Some(&sealed)).unwrap();
+    assert_eq!(stamp(writer, key).unwrap(), STAMP_US);
+    let refused = |read: Result<u64, Unstamped>| match read {
+        Err(Unstamped::Refused(error)) => error,
+        other => panic!("{other:?}"),
+    };
+    let other = Host::new(901).unwrap();
+    assert_eq!(refused(stamp(other, key)), ReportError::Writer);
+    let another = StatusKey::derive(&[0x98; 32]);
+    assert_eq!(refused(stamp(writer, another)), ReportError::Tag);
+    let path = scratch.path().join(SEALED);
+    let mut changed = sealed.clone();
+    changed[45] ^= 1;
+    fs::write(&path, &changed).unwrap();
+    assert_eq!(refused(stamp(writer, key)), ReportError::Tag);
+    fs::write(&path, vec![0; MAX_LEN]).unwrap();
+    assert_eq!(refused(stamp(writer, key)), ReportError::Magic);
+    let unread = |read: Result<u64, Unstamped>| match read {
+        Err(Unstamped::Unread(error)) => error.to_string(),
+        other => panic!("{other:?}"),
+    };
+    fs::write(&path, vec![0; MAX_LEN + 1]).unwrap();
+    let longer = format!("larger than {MAX_LEN} bytes");
+    assert_eq!(unread(stamp(writer, key)), longer);
+    fs::write(&path, &sealed).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    let shared =
+        "a key file must belong to this process's user and grant no group or other permission";
+    assert_eq!(unread(stamp(writer, key)), shared);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_eq!(unread(stamp(writer, key)), "not a regular file");
+}
+
 /// `files` panics if `directory` contains a subdirectory.
 fn files(directory: &Path) -> BTreeMap<String, Vec<u8>> {
     let names = fs::read_dir(directory)
@@ -1252,25 +1379,95 @@ fn a_publish_with_no_seal_under_a_covered_descriptor_directory_unlinks_in_the_he
     );
     println!("body ran {ID}");
 }
-
-/// The deploy gate renders its state and reason under their variant names, a gate with no reason writes `null` for
-/// the reason, and a tick with no gate writes `null`.
 #[test]
-fn the_gate_renders_its_state_and_reason_and_null_without_one() {
-    use kestrike::failover::rollout::{Reason, State};
+fn the_gate_renders_each_reading_of_its_tick_and_null_without_one() {
+    use kestrike::failover::report::ExitOperation;
+    use kestrike::failover::rollout::{Abandoned, GateReading, Installed, Reason, State};
+    use kestrike::failover::zone_loop::directory::Color;
+    let idle = GateReading {
+        state: State::Idle,
+        reason: None,
+        hold_alarm: false,
+        unreleased: 0,
+        transfers: 0,
+        moves: 0,
+        rebuilt: true,
+        halt: None,
+        abandoned: Vec::new(),
+        abandoned_omitted: 0,
+        abandoned_rows: 0,
+        release: None,
+    };
+    let row = |byte: u8, exiting| Abandoned {
+        id: ExitOperation::new([byte; 16]).unwrap(),
+        host: Host::new(2).unwrap(),
+        shard: Shard::new(7).unwrap(),
+        generation: ShardGeneration::new(3).unwrap(),
+        attempts: 4,
+        exiting,
+    };
+    let held = GateReading {
+        state: State::Held,
+        reason: Some(Reason::Rebuilding),
+        hold_alarm: true,
+        unreleased: 3,
+        transfers: 2,
+        moves: 1,
+        rebuilt: false,
+        halt: Some(Reason::Takeover),
+        abandoned: vec![
+            row(0xAB, Some(true)),
+            row(0x01, None),
+            Abandoned {
+                id: ExitOperation::new(core::array::from_fn(|at| at as u8 + 1)).unwrap(),
+                ..row(0x7F, Some(false))
+            },
+        ],
+        abandoned_omitted: 5,
+        abandoned_rows: 8,
+        release: Some(Installed {
+            release: 9_007_199_254_740_993,
+            target: [0x1E; 32],
+            until_us: u64::MAX,
+            on_target: None,
+            canary_released: true,
+            color: Color(u16::MAX),
+            done: vec![Color(7), Color(0)],
+        }),
+    };
+    let abandoned = |id: &str, exiting: Value| json!({ "id": id, "host": 2, "shard": 7, "generation": 3, "attempts": 4, "exiting": exiting });
     let mut status = status();
     for (gate, rendered) in [
         (None, Value::Null),
         (
-            Some((State::Idle, None)),
-            json!({ "state": "Idle", "reason": null }),
+            Some(idle),
+            json!({
+                "state": "Idle", "reason": null, "hold_alarm": false, "unreleased": 0, "transfers": 0, "moves": 0,
+                "rebuilt": true, "halt": null, "abandoned": [], "abandoned_omitted": 0, "abandoned_rows": 0,
+                "rows_max": 4096, "release": null,
+            }),
         ),
         (
-            Some((State::Halted, Some(Reason::ProgressUnverified))),
-            json!({ "state": "Halted", "reason": "ProgressUnverified" }),
+            Some(held),
+            json!({
+                "state": "Held", "reason": "Rebuilding", "hold_alarm": true, "unreleased": 3, "transfers": 2, "moves": 1,
+                "rebuilt": false, "halt": "Takeover",
+                "abandoned": [
+                    abandoned("abababababababababababababababab", json!(true)),
+                    abandoned("01010101010101010101010101010101", Value::Null),
+                    abandoned("0102030405060708090a0b0c0d0e0f10", json!(false)),
+                ],
+                "abandoned_omitted": 5,
+                "abandoned_rows": 8,
+                "rows_max": 4096,
+                "release": {
+                    "id": "9007199254740993", "target": "1e".repeat(32), "until_us": 18_446_744_073_709_551_615_u64,
+                    "on_target": null, "canary_released": true, "color": 65535, "done": [7, 0],
+                },
+            }),
         ),
     ] {
-        status.gate = gate;
+        status.gate = gate.clone();
         let document = document(&status, &part(), &context(StoreAlarm::Clear));
         assert_eq!(document["gate"], rendered, "{gate:?}");
     }
@@ -1280,25 +1477,46 @@ fn the_gate_renders_its_state_and_reason_and_null_without_one() {
 /// surveys and reads only.
 #[test]
 fn the_service_opens_no_deploy_phase_and_calls_no_actuation() {
-    let sources = [
-        include_str!("main.rs"),
-        include_str!("run.rs"),
-        include_str!("lib.rs"),
-        include_str!("cli.rs"),
-        include_str!("sources.rs"),
-        include_str!("status.rs"),
-        include_str!("state.rs"),
-        include_str!("verdict.rs"),
-        include_str!("process.rs"),
-    ];
-    for source in sources {
-        for call in [
-            ".actuate(",
-            ".open_deploy(",
-            ".rebuild_deploy(",
-            ".command(",
-        ] {
-            assert!(!source.contains(call), "{call}");
+    let mut directories = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let mut calls = Vec::new();
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(&directory).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                directories.push(path);
+                continue;
+            }
+            let name = entry.file_name().into_string().unwrap();
+            if !name.ends_with(".rs") || name == "fixture.rs" || name.ends_with("_tests.rs") {
+                continue;
+            }
+            let text = fs::read_to_string(&path).unwrap();
+            for call in ["actuate", "open_deploy", "rebuild_deploy", "command"] {
+                for form in [format!(".{call}"), format!("::{call}")] {
+                    let names = text.match_indices(&form).any(|(at, found)| {
+                        let rest = &text[at + found.len()..];
+                        !rest.starts_with(|next: char| next.is_alphanumeric() || next == '_')
+                    });
+                    if names {
+                        calls.push((path.clone(), form));
+                    }
+                }
+            }
         }
     }
+    calls.sort();
+    assert!(
+        calls.is_empty(),
+        "{calls:?}: each source of the service that opens or rebuilds a deploy phase, queues a command of the \
+         deploy gate or calls an actuation, with the call. A service that makes one of these calls holds three \
+         parts, which the entry of docs/DECISIONS.md under \"Failover rollout\" on the first shipped service \
+         that opens a deploy phase states, and which docs/agents/deploy-controller.md takes up under its \
+         conditions 1 and 2. First, each admitted action stands in the store ahead of its send, where a \
+         successor reads it (condition 2). Second, the store holds one record for each zone with the start \
+         time of its open deploy phase, each phase reads it ahead of each send, and a phase that reads a later \
+         start than its own sends nothing (condition 1). Third, the fleet harness runs two reconcilers of one \
+         zone and holds two histories as cases that fail without the first two parts: two gates of one zone, \
+         and a successor whose log is short of an action whose copy left."
+    );
 }

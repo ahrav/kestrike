@@ -26,6 +26,8 @@ use crate::paths::tests::Scratch;
 
 const CATALOG: &str = "verification/obligations.json";
 const INVENTORY: &str = "scripts/test-inventory.json";
+const REPORT: &str = "crates/kestrike/src/failover/report/contract.json";
+const STATUS: &str = "crates/kestrike/src/failover/report/status_contract.json";
 
 fn object(text: &str) -> Object {
     match json::parse(text).unwrap_or_else(|error| panic!("{text}: {error}")) {
@@ -394,6 +396,49 @@ fn the_comparison_credits_the_rows_it_is_given_and_reads_no_register_file() {
         Vec::<String>::new(),
         "a comparison handed its rows reads no register directory"
     );
+}
+
+/// Changes to labels or wire rows in `REPORT` or `STATUS` require `schema > base.schema`.
+#[test]
+fn a_label_or_a_wire_row_that_differs_from_the_base_s_takes_a_higher_schema() {
+    let first = r#"{"schema": 12, "labels": {"reason": ["busy"]}, "label_first_code": {"reason": 0}, "wire": {"order": "a sentence", "part": [["zone", 2]]}}"#;
+    let label = first.replace(r#""busy""#, r#""busy", "owner-ended""#);
+    let added = r#"+labels.reason[1] "owner-ended""#;
+    let shifted = "-label_first_code.reason[0] 0 +label_first_code.reason[0] 1";
+    let narrowed = r#"-wire.part[0] ["zone", 2]"#;
+    let records = catalog(&[]);
+    for name in [REPORT, STATUS] {
+        let scratch = repository("contract-schema", &[(CATALOG, records.as_bytes())]);
+        commit(&scratch.0, "no contract");
+        let refused = |text: &str| {
+            write(&scratch.0, name, text);
+            let (head, base) = (json::parse(&records).unwrap(), Some(OsStr::new("HEAD")));
+            let compared = contract_command(&scratch.0, &head, base, &environ(), &[]).unwrap();
+            let [refusal] = &compared.refusals[..] else {
+                return "passes".to_owned();
+            };
+            refusal.reason.to_string()
+        };
+        assert_eq!(refused(first), "passes", "{name}: the base lacks it");
+        commit(&scratch.0, "the contract");
+        for (text, schema, rows) in [
+            (label.clone(), 12, added),
+            (label.replace("12", "11"), 11, added),
+            (first.replace(": 0", ": 1"), 12, shifted),
+            (first.replace(r#"["zone", 2]"#, ""), 12, narrowed),
+        ] {
+            let reason = format!(
+                "states schema {schema}, no number above the base's 12, and differs in {rows}"
+            );
+            assert_eq!(refused(&text), format!("{name} {reason}"));
+        }
+        for text in [
+            label.replace("12", "13"),
+            first.replace("a sentence", "another"),
+        ] {
+            assert_eq!(refused(&text), "passes", "{text}");
+        }
+    }
 }
 
 #[test]
@@ -776,6 +821,23 @@ fn the_base_is_read_from_the_checkout_s_own_repository() {
     }
 }
 
+/// The base is read from no repository above the checkout where the directory above the
+/// checkout holds a colon, which the variable that ends Git's search cannot state. A checkout
+/// there with no repository of its own, inside a repository that holds a commit, ends the read
+/// with the crash that names the directory. A read that left the search open there would
+/// resolve the base in the enclosing repository and return its contract.
+#[test]
+fn the_base_is_read_from_no_repository_above_a_checkout_below_a_directory_with_a_colon() {
+    let scratch = Scratch::new("contract-colon");
+    let above = scratch.0.join("a:b");
+    let top = above.join("checkout");
+    write(&top, CATALOG, &catalog(&[("a", "one")]));
+    git(&above, &["init", "--quiet"]);
+    commit(&above, "the enclosing repository's commit");
+    let read = crash(base_contract(&top, OsStr::new("HEAD"), &environ()));
+    assert!(read.contains("holds a colon"), "{read}");
+}
+
 /// The base is read by its stored objects, whatever the caller's replacement references say: a
 /// `refs/replace` entry of the caller's repository stands in for no commit of the base. The
 /// base's catalog and register are read as the repository stores them, and the history that
@@ -1022,7 +1084,7 @@ fn a_base_file_listed_past_the_read_limit_is_refused_ahead_of_its_read() {
         let mut expected = vec![
             format!("rev-parse --verify --quiet --end-of-options {base}^{{commit}}"),
             format!("merge-base {base} HEAD"),
-            format!("ls-tree -z -l --full-tree {base} -- {CATALOG} {INVENTORY}"),
+            format!("ls-tree -z -l --full-tree {base} -- {CATALOG} {INVENTORY} {REPORT} {STATUS}"),
             format!("ls-tree -z --full-tree --name-only {base} -- verification/intake/"),
         ];
         for name in names {

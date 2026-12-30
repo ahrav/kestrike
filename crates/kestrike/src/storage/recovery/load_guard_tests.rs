@@ -86,6 +86,8 @@ fn limits(slot_count: usize, payload_end: u64, reserve_units: u64) -> LoadLimits
         slot_count,
         n_max: 40,
         record_chunk_len: 8192,
+        extents: EXTENT_LIMIT as usize,
+        tails: false,
     }
 }
 
@@ -201,6 +203,8 @@ fn a_large_checkpoint_of_shared_prefix_keys_is_checked_exactly() {
         slot_count: n,
         n_max: n,
         record_chunk_len: 8192,
+        extents: EXTENT_LIMIT as usize,
+        tails: false,
     };
     let budget = EngineBudget::unlimited();
     assert_eq!(load_guard(&entries, lim, &budget), Ok(()));
@@ -227,6 +231,8 @@ fn extents_sharing_a_sort_key_are_ordered_by_start() {
         slot_count: 8,
         n_max: 8,
         record_chunk_len: 8192,
+        extents: EXTENT_LIMIT as usize,
+        tails: false,
     };
     let key = |n: u8| [n; 32];
     let mut entries = vec![

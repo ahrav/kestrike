@@ -1,6 +1,7 @@
 //! [`Runner::run_case`] over cases of every family of the run table, with stand-ins of Quint and of
 //! Cargo. Each case is held to its declaration: the files in its directory are the dispatch's input
-//! texts, its command is the family's argv, and its result states its constants and its log's facts.
+//! texts, its command is the family's argv, and its result states its constants, or each trace's own
+//! bounds for a replay of the suffix family, and its log's facts.
 
 use std::collections::BTreeSet;
 
@@ -221,13 +222,19 @@ fn a_case_of_each_kind_of_every_family_runs_on_its_own_files_command_and_constan
             .iter()
             .map(|(key, value)| (key.as_str(), value.as_str()))
             .collect();
+        // A replay of the suffix family states each trace's own bounds in the place of its constants.
+        let (member, stated) = DISPATCH.stated(case).unwrap();
+        let stated = match member {
+            "constants" => quoted(&constants),
+            _ => json::line(&Value::Object(stated)),
+        };
         let seconds = json::line(result.get("seconds").unwrap());
         let wanted = format!(
-            r#"{{"case": "{name}", "command": {}, "expected": "{}", "returncode": {exit}, "seconds": {seconds}, "port": {}, "constants": {}{facts}, "inputs": {}}}"#,
+            r#"{{"case": "{name}", "command": {}, "expected": "{}", "returncode": {exit}, "seconds": {seconds}, "port": {}, "{member}": {}{facts}, "inputs": {}}}"#,
             json_texts(&argv[1..]),
             if exit == 0 { "ok" } else { "violation" },
             port.map_or("null".to_owned(), |port| port.to_string()),
-            quoted(&constants),
+            stated,
             quoted(&digests),
         );
         assert_eq!(json::line(&Value::Object(result)), wanted, "{name}");

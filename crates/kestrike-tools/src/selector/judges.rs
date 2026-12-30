@@ -119,7 +119,7 @@ fn list<'a>(names: impl IntoIterator<Item = &'a Text>) -> String {
     ))
 }
 
-fn list_of<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+pub(super) fn list_of<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
     python::repr(&Value::Array(
         names
             .into_iter()
@@ -943,10 +943,11 @@ fn count_of<'a>(counts: &'a Value, key: &str, target: &Text) -> Result<&'a Integ
     )
 }
 
-/// `check_outcomes` holds the outcome lines of `target` to its summary's counts and to its identity:
-/// no failed outcome, as many `ok` outcomes as `executed` and as many `ignored` outcomes as `observed`,
-/// and then the `ok` names equal to the identity's runnable names and the `ignored` names equal to its
-/// ignored ones.
+/// `check_outcomes` holds the outcomes of `target`, its text's lines or its record's, to its summary's
+/// counts and to its identity: no failed outcome, as many `ok` outcomes as `executed` and as many
+/// `ignored` outcomes as `observed`, and then the `ok` names equal to the identity's runnable names and
+/// the `ignored` names equal to its ignored ones. For a summary whose names are a record's, a count
+/// refusal also lists the identity's names that the record lacks.
 fn check_outcomes(
     target: &Text,
     (executed, observed): (&Integer, &Integer),
@@ -969,10 +970,16 @@ fn check_outcomes(
             &identity.ignored,
         ),
     ];
-    for (verb, names, counted, _) in partitions {
+    for (verb, names, counted, expected) in partitions {
         if Integer::from(names.len()) != *counted {
             let found = text!(target, " reports ", names.len(), " ", verb);
-            let reason = text!(found, " outcomes for a summary of ", counted);
+            let mut reason = text!(found, " outcomes for a summary of ", counted);
+            if summary.recorded() {
+                let named: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+                let listed = expected.iter().map(String::as_str);
+                let lacking = listed.filter(|name| !named.contains(name));
+                reason = text!(reason, "; its record lacks ", list_of(lacking));
+            }
             return Err(members.mismatch(reason));
         }
     }

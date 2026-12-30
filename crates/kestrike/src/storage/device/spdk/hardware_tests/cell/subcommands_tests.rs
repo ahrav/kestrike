@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use super::subcommands::{LISTED, Started, Subcommand, chosen, entered, lane, list, started};
 use super::units;
 
-const WORDS: [&str; 11] = [
+const WORDS: [&str; 12] = [
     "measure",
     "merge",
     "owner",
@@ -15,6 +15,7 @@ const WORDS: [&str; 11] = [
     "kinds-owner",
     "kinds-start",
     "kinds-stop",
+    "kinds-prepare",
 ];
 
 fn words(given: &[&str]) -> Vec<OsString> {
@@ -37,6 +38,7 @@ fn each_word_names_its_subcommand_and_that_subcommand_names_the_case_of_its_comm
         "binding::kinds::owner",
         "binding::kinds::start",
         "binding::kinds::stop",
+        "binding::kinds::gated_prepare",
     ];
     for (sub, case) in Subcommand::ALL.into_iter().zip(cases) {
         assert_eq!(chosen(&words(&[sub.word()])), Ok(sub), "{}", sub.word());
@@ -344,7 +346,9 @@ fn the_binary_s_entry_exits_with_the_list_s_status_and_start_submits_its_unit_in
     let commands = include_str!("commands.rs");
     let submitted = concat!(
         "    let lane = (binder.case(), super::subcommands::started());\n",
-        "    let words = cased_words(&unit, base.limit_s, launch, executable, lane);\n",
+        "    let words = (image.map(drop))\n",
+        "        .and_then(|()| passable(&env))\n",
+        "        .and_then(|()| cased_words(&unit, base.limit_s, launch, executable, lane));\n",
     );
     assert_eq!(commands.matches(submitted).count(), 1);
     assert_eq!(

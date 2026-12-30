@@ -10,8 +10,8 @@
 //! - Unit 0 carries the row, entry and unit counts and its form. Each later unit carries its form and up to
 //!   [`UNIT_ENTRIES`] rows of [`ROW_LEN`] bytes under form 0, or up to the capacity its mask gives under the compact
 //!   form 1, one row per extent of an entry, entries in capture order and extents in sequence order. The encode
-//!   writes form 0. When an entry needs more rows than remain in the slot, the encode skips that entry and continues
-//!   with the next.
+//!   writes form 2 for a cut that states places and form 0 for every other. When an entry needs more rows than remain
+//!   in the slot, the encode skips that entry and continues with the next.
 //! - A slot's entries are returned only after every unit the checkpoint names arrived or failed, the rows of the
 //!   decoded units regrouped into whole entries, and the load guard, checked by destination jobs that each own one
 //!   shard of the keys, slots and payload units, judged those entries. A unit that fails its identity or crc check,
@@ -20,28 +20,31 @@
 //!   form.
 //! - CONFIRM-BEFORE-COUNT: a check failure describes one read.
 //!   Incorrect bytes in a device read can invalidate checks for multiple units and blocks in that read.
-//!   The decode defers a window whose read failed a unit's check and requests the whole read again ([`Reread`]).
+//!   When a unit fails its check, the decode requests a second read ([`Reread`]) before it counts the unit.
 //!   The decode uses the second read to decode the deferred window.
 //!   A read opens a block when the block passes its header and chunk checks and its parts decode.
 //!   A block that any issue of its read left without bytes is unread for this load.
 //!   The bytes of a block that was never written fail the magic check.
 //!   If a record remains open at the suffix's end, the record check fails at the suffix's last block.
-//! - The checkpoint's ancestry suffixes replay as one job beside the slot's windows, and each destination gives its
+//! - The checkpoint's ancestry suffixes replay in one job at a time beside the slot's windows, and each destination gives its
 //!   whole entries their fate under the replay's [`Patch`] and withholds those of a session the reader does not admit,
 //!   as the replay withholds them; the load is the destination's kept entries and the suffix's live entries routed to
 //!   it. The guard returns `LoadRefusal::Entries` when the final set contains more than `n_max` entries.
 //!
 //! Payload offsets start after the record header, and behind the sector tags they count into the payload as
-//! [`sector::gather`] joins it. The decoder selects each unit's layout from that unit's form field:
-//! 0 for the rows below, 1 for the compact form. A unit of a form above 1 fails its content check.
+//! [`sector::gather`] joins the payload. The decoder selects each unit's layout from its form field.
 //!
-//! - Unit 0: `0..8` row count, `8..16` entry count, `16..20` unit count, `20..24` form.
+//! - Unit 0: `0..8` row count, `8..16` entry count, `16..20` unit count, `20..24` form, `24..32` the parts it states
+//!   (bit 0 the writer's index key pair, bit 1 the eviction hand), `32..48` the pair, `48..52` the hand's slot,
+//!   `52..56` zero, `56..64` the hand's session. A clear bit in `24..32` requires every byte of its part to be
+//!   zero, and every byte from 64 on is zero.
 //! - A later unit: `0..4` its row count, `4` its form, `5` its mask, `6..8` zero, then from byte 8 its stated
 //!   fields and rows, followed by zero padding. Form 0 uses a zero mask and starts its rows at byte 8.
 //! - A row of form 0: `0..32` entry key, `32..40` allocation, `40..48` session, `48..56` cache version, `56..64`
 //!   deadline, `64..68` lifetime, `68..70` tail, `70..72` the extent's index in its entry, `72..74` the entry's extent
-//!   count, `74..80` zero, `80..88` the extent's locator bits, `88..96` zero. Behind the sector tags a row is its
-//!   first 88 bytes.
+//!   count, `74` the entry's read mark in bit 0, `75..80` zero, `80..88` the extent's locator bits, `88..96` zero.
+//!   A row behind the sector tags holds bytes `0..88` of this layout. The read mark is set only in the first row of
+//!   an entry, in a slot whose unit 0 states the hand.
 //! - A compact data unit (form 1) states once, from byte 8, each field its mask names, in mask-bit order: bit 0 the
 //!   session (8 bytes), bit 1 the cache version (8), bit 2 the deadline (8), bit 3 the lifetime (4), bit 4 the tail
 //!   (2), bit 5 the extent's index (2) and bit 6 the entry's extent count (2); bit 7 is zero. Each row then holds the key (32), the allocation (8) and the extent's locator (8), then each field the
@@ -72,9 +75,11 @@ use std::sync::Arc;
 
 use super::super::IO_UNIT;
 use super::super::allocation::AllocationId;
-use super::super::device::BlockWrite;
+use super::super::device::{BlockWrite, DeviceStatus, RefusalReason};
+use super::super::extent::LOCATOR_START_LIMIT;
 use super::super::geometry::{DIRECT_UNITS, EXTENT_LIMIT};
 use super::super::ledger::EngineBudget;
+use super::super::portable::PortableExpiry;
 use super::super::portable::recovery::absent;
 use super::super::prefetch::hint;
 use super::super::record::{
@@ -82,12 +87,14 @@ use super::super::record::{
     RecordLayout, RecordPricer, ValidRecordConfig, admits, encode_header, header_bytes,
     verify_header,
 };
-use super::capture::CaptureEntry;
+use super::super::tail_page::{ReadPlaces, TailPlace};
+use super::capture::{CaptureEntry, Captured};
 use super::delta::{BlockHole, Identity, identity_of};
-use super::delta_replay::{Checked, Fate, Patch, Seek, SuffixReport, patch, replayed};
+use super::delta_replay::{Checked, Fate, Fold, Patch, Seek, SuffixReport, replayed};
+use super::held::{Live, LiveEntry};
 use super::load_guard::{
-    LoadCause, LoadLimits, LoadRefusal, checked, direct, entry_in_bounds, extent_range,
-    fingerprint, key_high, last_fits, shared_key,
+    LoadCause, LoadLimits, LoadRefusal, apart_in_bounds, checked, direct, end_fits,
+    entry_in_bounds, extent_range, fingerprint, key_high, shared_key,
 };
 use super::sector::{self, WriteId};
 
@@ -182,6 +189,7 @@ enum Form {
     Rows = 0,
     /// Form 1: a data unit states the fields its mask names once, and each row holds the others.
     Compact = 1,
+    Placed = 2,
 }
 
 impl Form {
@@ -189,6 +197,7 @@ impl Form {
         match word {
             0 => Some(Self::Rows),
             1 => Some(Self::Compact),
+            PLACED_FORM => Some(Self::Placed),
             _ => None,
         }
     }
@@ -196,7 +205,7 @@ impl Form {
     /// The fewest and the most rows a data unit of this form holds when it precedes the last unit.
     const fn rows(self, write: BlockWrite) -> (usize, usize) {
         match self {
-            Self::Rows => (ROWS, ROWS),
+            Self::Rows | Self::Placed => (ROWS, ROWS),
             Self::Compact => (least(write), most(write)),
         }
     }
@@ -205,8 +214,15 @@ impl Form {
     /// compact unit holding two or more of them stores each extent index in its row.
     const fn run(self, write: BlockWrite) -> usize {
         match self {
-            Self::Rows => ROWS,
+            Self::Rows | Self::Placed => ROWS,
             Self::Compact => capacity(write, FIELD_MASK & !INDEX_BIT),
+        }
+    }
+
+    const fn shape(self) -> usize {
+        match self {
+            Self::Rows | Self::Placed => 0,
+            Self::Compact => 1,
         }
     }
 }
@@ -229,7 +245,7 @@ impl Counts {
         }
     }
 
-    /// Each form's counts under `write`, indexed by form.
+    /// Callers index the counts for `write` by [`Form::shape`], so `Rows` and `Placed` share an entry.
     const fn of(write: BlockWrite) -> [Self; 2] {
         [
             Self::form(Form::Rows, write),
@@ -246,10 +262,38 @@ const PAIR_AT: usize = 32;
 
 const PAIR_END: usize = PAIR_AT + 16;
 
+const HAND_AT: usize = PAIR_END;
+
+const HAND_END: usize = HAND_AT + 16;
+
+/// Bit 0 of unit 0's word at [`KEYED_AT`] states the writer's index key pair.
+const STATES_PAIR: u64 = 1;
+
+/// Bit 1 of unit 0's word at [`KEYED_AT`] states the eviction hand.
+const STATES_HAND: u64 = 2;
+
+/// Bit 16 of a row's word at byte 72 is bit 0 of byte 74, the entry's read mark.
+const ROW_MARK: u64 = 1 << 16;
+
 pub(crate) const KEYED_VERSION: u32 = READ_FORM + 1;
 
+pub(crate) const MARKED_VERSION: u32 = KEYED_VERSION + 1;
+
+/// The family version of a slot in form 2, whatever its `parts` word states.
+pub(crate) const PLACED_VERSION: u32 = MARKED_VERSION + 1;
+
+/// Unit 0's `form` and its `parts` word at [`KEYED_AT`] determine the slot's checkpoint family version.
+const fn version(form: Form, parts: u64) -> u32 {
+    match form {
+        Form::Rows | Form::Compact if parts & STATES_HAND != 0 => MARKED_VERSION,
+        Form::Rows | Form::Compact if parts & STATES_PAIR != 0 => KEYED_VERSION,
+        Form::Rows | Form::Compact => form as u32,
+        Form::Placed => PLACED_VERSION,
+    }
+}
+
 /// Captures write `WRITTEN_VERSION` as their checkpoint family version.
-pub(crate) const WRITTEN_VERSION: u32 = KEYED_VERSION;
+pub(crate) const WRITTEN_VERSION: u32 = MARKED_VERSION;
 
 pub(crate) const KEPT_VERSION: u32 = KEYED_VERSION;
 
@@ -257,8 +301,11 @@ pub(crate) const WRITTEN_FORM: u32 = Form::Rows as u32;
 
 pub(crate) const LEAST_READ_FORM: u32 = Form::Rows as u32;
 
-/// The decoder accepts form codes in `0..=READ_FORM`.
 pub(crate) const READ_FORM: u32 = Form::Compact as u32;
+
+pub(crate) const PLACED_FORM: u32 = 2;
+
+const PLACE_SHIFT: u32 = 24;
 
 /// The widths of the fields a compact data unit can state once, in mask-bit order: session, cache version, deadline,
 /// lifetime, tail, the extent's index and the entry's extent count.
@@ -287,6 +334,19 @@ const fn room(write: BlockWrite) -> usize {
 
 // The header of a one-unit record fits the header budget, so a unit's payload after its header holds `room` bytes.
 const _: () = assert!(header_bytes(UNIT_LEN as u64, UNIT_LEN as u64) as usize <= UNIT_OVERHEAD);
+
+const _: () = assert!(
+    UNIT_OVERHEAD + HAND_END <= sector::SECTOR,
+    "unit 0's form and parts lie in sector 0, ahead of every sector tag"
+);
+
+pub(crate) fn stated_version(unit: &[u8; UNIT_LEN]) -> Option<u32> {
+    let payload = &unit[layout().1.header_bytes()..];
+    let form = u32::from_le_bytes(payload[FORM_AT..KEYED_AT].try_into().unwrap());
+    let parts = u64::from_le_bytes(payload[KEYED_AT..PAIR_AT].try_into().unwrap());
+    let form = Form::of(form).filter(|_| parts & !(STATES_PAIR | STATES_HAND) == 0)?;
+    Some(version(form, parts))
+}
 
 const fn stated(mask: u8) -> usize {
     let (mut at, mut bytes) = (0, 0);
@@ -418,12 +478,19 @@ impl Counted {
     }
 
     /// Counts one more entry of `extents` extents.
-    fn add(&mut self, allocation: u64, extents: usize) {
+    pub(super) fn add(&mut self, allocation: u64, extents: usize) {
+        #[cfg(test)]
+        COUNTED.with(|entries| entries.set(entries.get() + 1));
         self.rows += extents as u64;
         if self.invalid.is_none() && (extents == 0 || extents > usize::from(u16::MAX)) {
             self.invalid = Some(allocation);
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static COUNTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The words of one row before its extent count: the key in four words, the allocation, the session, the cache
@@ -437,6 +504,23 @@ const FIELDS: usize = 9;
 pub(crate) struct Member<'a> {
     fields: &'a [u64; FIELDS],
     extents: &'a [u64],
+    /// `visited` carries the member's read mark.
+    visited: bool,
+    place: Option<TailPlace>,
+}
+
+#[cfg(any(test, fuzzing))]
+impl Member<'_> {
+    pub(crate) fn marked(self, visited: bool) -> Self {
+        Self { visited, ..self }
+    }
+}
+
+/// A capture writes the eviction hand's slot and writer session as zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Hand {
+    slot: u32,
+    session: u64,
 }
 
 /// The leading words of `entry`'s rows.
@@ -459,6 +543,37 @@ fn fields(entry: &CaptureEntry) -> [u64; FIELDS] {
     ]
 }
 
+impl Member<'_> {
+    /// `entry` reconstructs a [`CaptureEntry`] from the packed fields and extents.
+    fn entry(&self) -> CaptureEntry {
+        let [
+            k0,
+            k1,
+            k2,
+            k3,
+            allocation,
+            session,
+            version,
+            deadline_ns,
+            expiry,
+        ] = *self.fields;
+        let mut key = [0; 32];
+        for (bytes, word) in key.as_chunks_mut::<8>().0.iter_mut().zip([k0, k1, k2, k3]) {
+            *bytes = word.to_le_bytes();
+        }
+        CaptureEntry {
+            key,
+            allocation,
+            session,
+            version,
+            deadline_ns,
+            lifetime_ms: expiry as u32,
+            tail: (expiry >> 32) as u16,
+            extents: self.extents.to_vec(),
+        }
+    }
+}
+
 /// An entry set the encode reads in capture order.
 pub(crate) trait Members {
     /// Calls `each` with every member in capture order, until one call fails.
@@ -474,6 +589,14 @@ pub(crate) trait Members {
     fn pair(&self) -> Option<KeyPair> {
         None
     }
+
+    fn states_marks(&self) -> bool {
+        false
+    }
+
+    fn places(&self) -> Option<u64> {
+        None
+    }
 }
 
 impl Members for [CaptureEntry] {
@@ -485,6 +608,8 @@ impl Members for [CaptureEntry] {
             each(Member {
                 fields: &fields(entry),
                 extents: &entry.extents,
+                visited: false,
+                place: None,
             })
         })
     }
@@ -493,31 +618,198 @@ impl Members for [CaptureEntry] {
 /// The words a [`Cut`] packs of one member before its extent words: its rows' leading words and its extent count.
 const HEAD: usize = FIELDS + 1;
 
-/// The words of one [`Cut`] chunk: 64 KiB, which holds the 451 words of one walk turn's one-extent members many
-/// times over. A member larger than a chunk gets a chunk of its own size.
+/// Bit 63 of a [`Cut`] member's count word carries the member's read mark.
+const CUT_MARK: u64 = 1 << 63;
+
+const CUT_COUNT: u64 = (1 << PLACE_SHIFT) - 1;
+
+const _: () = assert!(EXTENT_LIMIT <= CUT_COUNT);
+const _: () = assert!(LOCATOR_START_LIMIT <= CUT_MARK >> PLACE_SHIFT);
+
+/// The words of one [`Cut`] chunk: 64 KiB, which holds the 4,510 words of the one-extent members of a walk turn of
+/// 410 slots. A member larger than a chunk gets a chunk of its own size.
 const CHUNK: usize = 8192;
+
+/// The words a member of one extent packs into.
+const MEMBER: usize = HEAD + 1;
+
+/// `pack` appends `entry`'s fields, extent count, and extents to `words`. The count carries `CUT_MARK` when `visited`
+/// is true.
+#[inline]
+fn pack(words: &mut Vec<u64>, entry: &CaptureEntry, Captured { visited, place }: Captured) {
+    let extents = &entry.extents[..];
+    let [f0, f1, f2, f3, f4, f5, f6, f7, f8] = fields(entry);
+    let mark = if visited { CUT_MARK } else { 0 };
+    let beside = mark | place.map_or(0, |place| place.unit() << PLACE_SHIFT);
+    // The single-extent branch appends the entire member in one fixed-size copy.
+    match extents {
+        [extent] => {
+            words.extend_from_slice(&[f0, f1, f2, f3, f4, f5, f6, f7, f8, 1 | beside, *extent]);
+        }
+        _ => {
+            let count = extents.len() as u64 | beside;
+            words.extend_from_slice(&[f0, f1, f2, f3, f4, f5, f6, f7, f8, count]);
+            words.extend_from_slice(extents);
+        }
+    }
+}
+
+/// `unpack` calls `each` with every member `words` packs, in order, until one call fails.
+fn unpack(
+    words: &[u64],
+    each: &mut impl FnMut(Member<'_>) -> Result<(), EncodeRefusal>,
+) -> Result<(), EncodeRefusal> {
+    let mut rest = words;
+    while let Some((head, after)) = rest.split_first_chunk::<HEAD>() {
+        let [fields @ .., count] = head;
+        let (extents, after) = after.split_at((*count & CUT_COUNT) as usize);
+        each(Member {
+            fields,
+            extents,
+            visited: *count & CUT_MARK != 0,
+            place: TailPlace::new((*count & !CUT_MARK) >> PLACE_SHIFT),
+        })?;
+        rest = after;
+    }
+    Ok(())
+}
+
+/// `touch` brings forward any first-write page faults in `words`' spare capacity before a pass writes there.
+fn touch(words: &mut Vec<u64>) {
+    let spare = words.spare_capacity_mut();
+    for word in spare.iter_mut().step_by(4096 / size_of::<u64>()) {
+        word.write(0);
+    }
+    if let Some(last) = spare.last_mut() {
+        last.write(0);
+    }
+}
+
+/// `SideList` preserves insertion order and maintains a running row count.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SideList {
+    words: Vec<u64>,
+    counted: Counted,
+}
+
+impl SideList {
+    /// `reserve` requests space for `members` additional single-extent members.
+    ///
+    /// # Errors
+    ///
+    /// `reserve` returns [`EncodeRefusal::Memory`] if `members * MEMBER` overflows or the word reservation fails.
+    pub(super) fn reserve(&mut self, members: usize) -> Result<(), EncodeRefusal> {
+        (members.checked_mul(MEMBER))
+            .and_then(|words| self.words.try_reserve_exact(words).ok())
+            .ok_or(EncodeRefusal::Memory)
+    }
+
+    /// # Errors
+    ///
+    /// `push` returns [`EncodeRefusal::Memory`] if the word reservation fails, and leaves the list unchanged.
+    pub(super) fn push(
+        &mut self,
+        entry: &CaptureEntry,
+        place: Option<TailPlace>,
+    ) -> Result<(), EncodeRefusal> {
+        (self.words.try_reserve(HEAD + entry.extents.len())).map_err(|_| EncodeRefusal::Memory)?;
+        let visited = false;
+        pack(&mut self.words, entry, Captured { visited, place });
+        self.counted.add(entry.allocation, entry.extents.len());
+        Ok(())
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.words.clear();
+        self.counted = Counted::default();
+    }
+
+    pub(crate) fn capacity(&self) -> usize {
+        self.words.capacity()
+    }
+
+    pub(super) fn rows(&self) -> usize {
+        usize::try_from(self.counted.rows).unwrap_or(usize::MAX)
+    }
+
+    pub fn len(&self) -> usize {
+        (self.words.len() - self.rows()) / HEAD
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty()
+    }
+}
+
+impl IntoIterator for SideList {
+    type Item = CaptureEntry;
+    type IntoIter = std::vec::IntoIter<CaptureEntry>;
+    fn into_iter(self) -> Self::IntoIter {
+        let mut entries = Vec::with_capacity(self.len());
+        let read = unpack(&self.words, &mut |member| {
+            entries.push(member.entry());
+            Ok(())
+        });
+        read.expect("the closure refuses no member");
+        entries.into_iter()
+    }
+}
+
+#[cfg(test)]
+impl From<Vec<CaptureEntry>> for SideList {
+    fn from(entries: Vec<CaptureEntry>) -> Self {
+        let mut list = Self::default();
+        for entry in &entries {
+            (list.push(entry, None)).expect("the allocator serves the case");
+        }
+        list
+    }
+}
 
 /// A capture's cut as its walk copies it: each walked member's fields and extent words packed into word chunks of a
 /// fixed size, and the side list the walk took at its end. A push writes into the chunk in use or the next one, so
 /// it moves no member copied before it, and the copy's work a turn is bounded by that turn's members.
-/// [`recycle`](Self::recycle) empties the cut and keeps its chunks, so the next walk writes into memory the tenure
-/// already holds.
 #[derive(Debug, Default)]
 pub struct Cut {
     chunks: Vec<Vec<u64>>,
     /// The chunks that hold members, the first `used`; the last of them takes the next push.
     used: usize,
-    saved: Vec<CaptureEntry>,
+    saved: SideList,
     members: usize,
     counted: Counted,
     /// The bytes the chunks reserved, those kept empty included.
     chunked: usize,
     pair: Option<KeyPair>,
+    marks: bool,
+    places: Option<u64>,
 }
 
 impl Cut {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn provided(members: usize, budget: &EngineBudget) -> Self {
+        let mut cut = Self::new();
+        let chunk = CHUNK * size_of::<u64>() + size_of::<Vec<u64>>();
+        let held = budget.limit().saturating_sub(budget.used()) / chunk;
+        let wanted = members.div_ceil(CHUNK / MEMBER).min(held);
+        if cut.chunks.try_reserve_exact(wanted).is_ok() {
+            while cut.chunks.len() < wanted
+                && let Ok(mut chunk) = cut.reserved(CHUNK, budget)
+            {
+                touch(&mut chunk);
+                cut.chunks.push(chunk);
+            }
+        }
+        if cut.saved.reserve(members).is_ok() {
+            touch(&mut cut.saved.words);
+        }
+        cut
+    }
+
+    pub(crate) fn side_list(&mut self) -> &mut SideList {
+        &mut self.saved
     }
 
     /// Copies `entry` behind the members pushed before it. A member that needs one more chunk takes the next kept
@@ -533,36 +825,30 @@ impl Cut {
         entry: &CaptureEntry,
         budget: &EngineBudget,
     ) -> Result<(), EncodeRefusal> {
-        let extents = &entry.extents[..];
-        let words = HEAD + extents.len();
+        self.push_captured(entry, Captured::default(), budget)
+    }
+
+    /// `captured` sets the copied member's read mark and its tail unit.
+    ///
+    /// # Errors
+    ///
+    /// As [`push`](Self::push).
+    #[inline]
+    pub fn push_captured(
+        &mut self,
+        entry: &CaptureEntry,
+        captured: Captured,
+        budget: &EngineBudget,
+    ) -> Result<(), EncodeRefusal> {
+        let words = HEAD + entry.extents.len();
         let room =
             (self.chunks[..self.used].last()).map_or(0, |chunk| chunk.capacity() - chunk.len());
         if room < words {
             self.advance(words, budget)?;
         }
-        let chunk = &mut self.chunks[self.used - 1];
-        let [f0, f1, f2, f3, f4, f5, f6, f7, f8] = fields(entry);
-        // A member of one extent, the common shape, is one copy of a length the compiler knows.
-        match extents {
-            [extent] => chunk.extend_from_slice(&[f0, f1, f2, f3, f4, f5, f6, f7, f8, 1, *extent]),
-            _ => {
-                chunk.extend_from_slice(&[
-                    f0,
-                    f1,
-                    f2,
-                    f3,
-                    f4,
-                    f5,
-                    f6,
-                    f7,
-                    f8,
-                    extents.len() as u64,
-                ]);
-                chunk.extend_from_slice(extents);
-            }
-        }
+        pack(&mut self.chunks[self.used - 1], entry, captured);
         self.members += 1;
-        self.counted.add(entry.allocation, extents.len());
+        self.counted.add(entry.allocation, entry.extents.len());
         Ok(())
     }
 
@@ -573,14 +859,14 @@ impl Cut {
     #[inline(never)]
     fn advance(&mut self, words: usize, budget: &EngineBudget) -> Result<(), EncodeRefusal> {
         if (self.chunks.get(self.used)).is_none_or(|kept| kept.capacity() < words) {
-            self.grow(words.max(CHUNK), budget)?;
+            let chunk = self.reserved(words.max(CHUNK), budget)?;
+            self.chunks.insert(self.used, chunk);
         }
         self.used += 1;
         Ok(())
     }
 
-    /// Reserves a chunk of `words` words behind the chunks in use when `budget` holds the cut with it.
-    fn grow(&mut self, words: usize, budget: &EngineBudget) -> Result<(), EncodeRefusal> {
+    fn reserved(&mut self, words: usize, budget: &EngineBudget) -> Result<Vec<u64>, EncodeRefusal> {
         self.chunks
             .try_reserve(1)
             .map_err(|_| EncodeRefusal::Memory)?;
@@ -594,39 +880,38 @@ impl Cut {
             .try_reserve_exact(words)
             .map_err(|_| EncodeRefusal::Memory)?;
         self.chunked += chunk.capacity() * size_of::<u64>();
-        self.chunks.insert(self.used, chunk);
-        Ok(())
+        Ok(chunk)
     }
 
     /// Moves the side list `saved` behind the walked members; its entries stay under the charge that held them.
-    pub fn save(&mut self, saved: Vec<CaptureEntry>) {
-        for entry in &saved {
-            self.counted.add(entry.allocation, entry.extents.len());
-        }
+    pub fn save(&mut self, saved: SideList) {
+        let counted = saved.counted;
+        self.counted.rows += counted.rows;
+        self.counted.invalid = self.counted.invalid.or(counted.invalid);
         self.members += saved.len();
         self.saved = saved;
     }
 
-    /// Empties the cut for the next walk, which writes into the chunks this one reserved, and returns the side
-    /// list for the caller to free where it chooses.
-    pub fn recycle(&mut self) -> Vec<CaptureEntry> {
+    /// Empties the cut for the next pass, which writes into the chunks and the side list this one held.
+    pub fn recycle(&mut self) {
         for chunk in &mut self.chunks[..self.used] {
             chunk.clear();
         }
         (self.used, self.members, self.counted) = (0, 0, Counted::default());
-        self.pair = None;
-        std::mem::take(&mut self.saved)
+        (self.pair, self.marks, self.places) = (None, false, None);
+        self.saved.clear();
     }
 
     pub(crate) fn key(&mut self, pair: KeyPair) {
         self.pair = Some(pair);
     }
 
-    /// Frees the chunks behind those in use, so a cut recycled after a whole walk keeps what that walk filled.
-    pub fn trim(&mut self) {
-        for chunk in self.chunks.drain(self.used..) {
-            self.chunked -= chunk.capacity() * size_of::<u64>();
-        }
+    pub(crate) fn state_marks(&mut self) {
+        self.marks = true;
+    }
+
+    pub(crate) fn state_places(&mut self, payload_units: u64) {
+        self.places = Some(payload_units);
     }
 
     /// The most bytes one walk turn reserves when each member it copies takes fewer words than a chunk and the turn's
@@ -669,19 +954,21 @@ impl Members for Cut {
         mut each: impl FnMut(Member<'_>) -> Result<(), EncodeRefusal>,
     ) -> Result<(), EncodeRefusal> {
         for chunk in &self.chunks[..self.used] {
-            let mut rest = &chunk[..];
-            while let Some((head, after)) = rest.split_first_chunk::<HEAD>() {
-                let [fields @ .., count] = head;
-                let (extents, after) = after.split_at(*count as usize);
-                each(Member { fields, extents })?;
-                rest = after;
-            }
+            unpack(chunk, &mut each)?;
         }
-        self.saved.members(each)
+        unpack(&self.saved.words, &mut each)
     }
 
     fn pair(&self) -> Option<KeyPair> {
         self.pair
+    }
+
+    fn states_marks(&self) -> bool {
+        self.marks
+    }
+
+    fn places(&self) -> Option<u64> {
+        self.places
     }
 }
 
@@ -743,6 +1030,11 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
     next_unit(&mut out, &mut used)?;
     let (mut rows, mut entries) = (0u64, 0u64);
     let mut filled = ROWS;
+    let (pair, marks) = (members.pair(), members.states_marks());
+    let form = match members.places() {
+        Some(_) => PLACED_FORM,
+        None => WRITTEN_FORM,
+    };
     members.members(|member| {
         let extents = member.extents.len() as u64;
         if extents > room - rows {
@@ -758,16 +1050,22 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
                 }
                 next_unit(&mut out, &mut used)?;
                 let unit = &mut out[used - 1];
-                unit[start + 4..start + ROWS_AT].fill(0);
+                unit[start + 4..start + ROWS_AT].copy_from_slice(&form.to_le_bytes());
                 filled = 0;
             }
             let unit = &mut out[used - 1];
             let at = start + ROWS_AT + filled * stride;
+            let marked = member.visited && marks && index == 0;
             if write == BlockWrite::Atomic {
-                put_row(&mut unit[at..at + ROW_LEN], &member, index as u16, *extent);
+                put_row(
+                    &mut unit[at..at + ROW_LEN],
+                    &member,
+                    (index as u16, marked),
+                    *extent,
+                );
             } else {
                 let mut row = [0; ROW_LEN];
-                put_row(&mut row, &member, index as u16, *extent);
+                put_row(&mut row, &member, (index as u16, marked), *extent);
                 debug_assert!(row[stride..].iter().all(|&byte| byte == 0));
                 unit[at..at + stride].copy_from_slice(&row[..stride]);
             }
@@ -782,13 +1080,19 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
     first[start..start + 8].copy_from_slice(&rows.to_le_bytes());
     first[start + 8..start + 16].copy_from_slice(&entries.to_le_bytes());
     first[start + 16..start + 20].copy_from_slice(&count.to_le_bytes());
-    let mut written = FORM_AT;
-    if let Some([k0, k1]) = members.pair().map(KeyPair::words) {
-        first[start + FORM_AT..start + KEYED_AT].fill(0);
-        first[start + KEYED_AT..start + PAIR_AT].copy_from_slice(&1u64.to_le_bytes());
+    first[start + FORM_AT..start + KEYED_AT].copy_from_slice(&form.to_le_bytes());
+    let mut written = KEYED_AT;
+    if pair.is_some() || marks {
+        let stated = pair.map_or(0, |_| STATES_PAIR) | if marks { STATES_HAND } else { 0 };
+        let [k0, k1] = pair.map_or([0, 0], KeyPair::words);
+        first[start + KEYED_AT..start + PAIR_AT].copy_from_slice(&stated.to_le_bytes());
         first[start + PAIR_AT..start + PAIR_AT + 8].copy_from_slice(&k0.to_le_bytes());
         first[start + PAIR_AT + 8..start + PAIR_END].copy_from_slice(&k1.to_le_bytes());
         written = PAIR_END;
+    }
+    if marks {
+        first[start + HAND_AT..start + HAND_END].fill(0);
+        written = HAND_END;
     }
     seal(0, &mut out[0], written);
     let last = out.len() - 1;
@@ -796,6 +1100,27 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
         seal(last, &mut out[last], rows_end(filled));
     }
     Ok(out)
+}
+
+pub(crate) fn placed_rows_decode(
+    write: BlockWrite,
+    bytes: &[u8; UNIT_LEN],
+    payload_units: u64,
+) -> bool {
+    let start = layout().1.header_bytes();
+    let mut whole = *bytes;
+    if write == BlockWrite::Sealed {
+        sector::gather(&mut whole);
+    }
+    let filled = u32::from_le_bytes(whole[start..start + 4].try_into().unwrap()) as usize;
+    let stride = row_stride(write);
+    let rows = whole[start + ROWS_AT..].chunks_exact(stride).take(filled);
+    rows.map(|packed| {
+        let mut whole = [0; ROW_LEN];
+        whole[..stride].copy_from_slice(packed);
+        row(&whole, true, Some((0, payload_units)))
+    })
+    .all(|row| row.is_some())
 }
 
 /// Makes the buffer behind the first `used` of `out` the encode's next unit: the kept buffer there, or a fresh zeroed
@@ -838,9 +1163,11 @@ fn zeros<T: Clone + Default>(len: usize) -> Option<Vec<T>> {
 }
 
 /// Writes the row of extent `extent`, the `index`th of `member`, whose extent count a row's 16 bits hold.
-fn put_row(row: &mut [u8], member: &Member<'_>, index: u16, extent: u64) {
+fn put_row(row: &mut [u8], member: &Member<'_>, (index, marked): (u16, bool), extent: u64) {
     let [f0, f1, f2, f3, f4, f5, f6, f7, expiry] = *member.fields;
     let count = member.extents.len() as u16;
+    let mark = if marked { ROW_MARK } else { 0 };
+    let place = (member.place).map_or(0, |place| place.unit() << PLACE_SHIFT);
     #[cfg(test)]
     let tail = u64::from(ROW_TAIL.with(std::cell::Cell::get));
     #[cfg(not(test))]
@@ -855,7 +1182,7 @@ fn put_row(row: &mut [u8], member: &Member<'_>, index: u16, extent: u64) {
         f6,
         f7,
         expiry | (u64::from(index) << 48),
-        u64::from(count),
+        u64::from(count) | mark | place,
         extent,
         tail,
     ];
@@ -881,6 +1208,8 @@ struct Row {
     print: u64,
     dest: u32,
     form: Form,
+    /// Only a row with `index == 0` can carry the entry's read mark.
+    visited: bool,
 }
 
 impl Row {
@@ -915,7 +1244,7 @@ impl Row {
             },
             deadline_ns: self.deadline_ns,
             lifetime_ms: self.lifetime_ms,
-            tail: self.tail,
+            tail: marked(self.tail, self.visited),
             extents: 1,
             print: self.print,
         }
@@ -947,33 +1276,55 @@ impl Row {
     }
 }
 
-fn row(bytes: &[u8; ROW_LEN]) -> Option<Row> {
+fn row(bytes: &[u8; ROW_LEN], marks: bool, placed: Option<(u64, u64)>) -> Option<Row> {
     let u64_at = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
     let u16_at = |at: usize| u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap());
     // Bytes `74..80` are the word at 72 above its low 16 bits, which hold the extent count.
-    if u64_at(72) >> 16 != 0 || u64_at(88) != 0 {
+    let above = u64_at(72) & !0xFFFF;
+    let place = above >> PLACE_SHIFT;
+    let above = above & ((1 << PLACE_SHIFT) - 1);
+    let visited = above == ROW_MARK;
+    if (above != 0 && !(visited && marks)) || u64_at(88) != 0 {
         return None;
     }
     let (index, count) = (u16_at(70), u16_at(72));
-    (count > 0 && index < count).then(|| Row {
+    let (tail, extent) = (u16_at(68), u64_at(80));
+    let apart = apart_in_bounds(usize::from(count), tail);
+    let stated = match (placed, place) {
+        (None, place) => place == 0,
+        (Some(_), 0) => !apart,
+        (Some((from, to)), place) => {
+            let (start, end) = super::delta::span(extent);
+            let payload = from..to.min(LOCATOR_START_LIMIT);
+            apart && payload.contains(&place) && !(start..end).contains(&place)
+        }
+    };
+    (count > 0 && index < count && !(visited && index != 0) && stated).then(|| Row {
         key: bytes[..32].try_into().unwrap(),
         allocation: u64_at(32),
         session: u64_at(40),
         version: u64_at(48),
         deadline_ns: u64_at(56),
         lifetime_ms: u32::from_le_bytes(bytes[64..68].try_into().unwrap()),
-        tail: u16_at(68),
+        tail,
         index,
         count,
-        extent: u64_at(80),
+        extent,
         print: 0,
         dest: 0,
-        form: Form::Rows,
+        form: match placed {
+            Some(_) => Form::Placed,
+            None => Form::Rows,
+        },
+        visited,
     })
 }
 
 /// The values of the [`STATED`] fields, in mask-bit order.
 type Shared = [u64; STATED.len()];
+
+/// The index key pair and the hand that a unit 0 states.
+type Stated = (Option<KeyPair>, Option<Hand>);
 
 /// Reads each field `mask` names from the front of `bytes` into `fields`, little-endian, and returns the bytes after
 /// them.
@@ -1014,6 +1365,7 @@ fn compact_row(bytes: &[u8], mask: u8, shared: &Shared) -> Option<Row> {
         print: 0,
         dest: 0,
         form: Form::Compact,
+        visited: false,
     })
 }
 
@@ -1117,8 +1469,9 @@ impl Damage {
     }
 }
 
-/// Emptied read buffers a decode keeps for reuse: one per read a caller keeps in flight.
-pub const SPARES: usize = super::super::checkpoint::READ_DEPTH;
+pub const SPARES: usize = 1;
+
+pub(super) const LANDED_READS: usize = 32;
 
 /// One whole entry of a load: its identity, expiry and tail, the count of its extents in its chunk's run, and its
 /// key's routing fingerprint.
@@ -1127,9 +1480,21 @@ pub struct Loaded {
     pub identity: Identity,
     pub deadline_ns: u64,
     pub lifetime_ms: u32,
-    pub tail: u16,
+    /// Bits 0 to 14 hold the record's tail and bit 15 the entry's read mark.
+    tail: u16,
     pub extents: u16,
     pub print: u64,
+}
+
+const LOADED_MARK: u16 = 1 << 15;
+
+const _: () = assert!(IO_UNIT <= LOADED_MARK as usize);
+
+fn marked(tail: u16, visited: bool) -> u16 {
+    match visited && tail < LOADED_MARK {
+        true => tail | LOADED_MARK,
+        false => tail,
+    }
 }
 
 impl Loaded {
@@ -1143,6 +1508,32 @@ impl Loaded {
             extents: entry.extents.len() as u16,
             print,
         }
+    }
+
+    fn of_member(member: &LiveEntry<'_>, print: u64) -> Self {
+        Self {
+            identity: *member.identity,
+            deadline_ns: member.deadline_ns,
+            lifetime_ms: member.lifetime_ms,
+            tail: member.tail,
+            extents: member.extents.len() as u16,
+            print,
+        }
+    }
+
+    pub(crate) fn expiry(&self) -> PortableExpiry {
+        PortableExpiry {
+            deadline_ns: self.deadline_ns,
+            lifetime_ms: self.lifetime_ms,
+        }
+    }
+
+    pub fn tail(&self) -> u16 {
+        self.tail & !LOADED_MARK
+    }
+
+    pub fn visited(&self) -> bool {
+        self.tail & LOADED_MARK != 0
     }
 }
 
@@ -1188,6 +1579,7 @@ impl Entries {
     }
 
     /// Appends `entry`, of at most `u16::MAX` extents, with its key's routing fingerprint `print`.
+    #[cfg(test)]
     fn push(&mut self, entry: &CaptureEntry, print: u64) {
         self.entries.push(Loaded::of(entry, print));
         self.extents.extend_from_slice(&entry.extents);
@@ -1295,8 +1687,50 @@ impl Chunk {
     }
 }
 
+/// What left a slot unit or a suffix block unread: how a read ended without its bytes, or for a slot unit that the
+/// reader reads alone, why the reader takes no bytes of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadEnd {
+    /// The device failed the read: the status as the driver returned it.
+    Status(DeviceStatus),
+    /// The read moved `transferred` bytes, fewer than it asked for.
+    Short { transferred: u32 },
+    /// A proven stop ended the read ahead of its completion, the volume cancelled it, or its submission met a
+    /// command table that reads closed or stopped.
+    Stopped,
+    /// The read's submission was refused for good, so the read reached no device: by the driver for its reason,
+    /// or with `None` by the command table's own check of the request.
+    Refused(Option<RefusalReason>),
+    /// The deadline of a load's reads of one unit alone passed ahead of the end of the unit's read alone, and no
+    /// earlier read of it alone had failed.
+    Late,
+    /// The unit's one whole read alone failed its check, and the load, which held already, issued no second read of
+    /// it.
+    Unconfirmed,
+}
+
+impl std::fmt::Display for ReadEnd {
+    /// `Status` prints its status in the `Debug` form, the spelling of a failed device step in an open reason's
+    /// code, `Short` prints `Short(transferred)`, `Refused` prints `Refused(reason)` with the driver's reason by its
+    /// name, or `Refused(Table)` for the command table's own refusal, and each other end prints its name. Each end is
+    /// one word of its line.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Status(status) => write!(f, "{status:?}"),
+            Self::Short { transferred } => write!(f, "Short({transferred})"),
+            Self::Stopped => f.write_str("Stopped"),
+            Self::Refused(Some(reason)) => write!(f, "Refused({reason:?})"),
+            Self::Refused(None) => f.write_str("Refused(Table)"),
+            Self::Late => f.write_str("Late"),
+            Self::Unconfirmed => f.write_str("Unconfirmed"),
+        }
+    }
+}
+
 /// One bit per entry of a chunk, in its entries' order; a missing word holds no bit.
 type Mask = Vec<u64>;
+
+type Route = (u64, u32, bool);
 
 /// A named slot's load with its ancestry suffixes. A caller installs `shards` once `verdict` is `Ok` and
 /// [`installable`](Self::installable) holds, raises the damage's alarm and reports the suffix; the warm install also
@@ -1317,6 +1751,7 @@ pub struct SlotLoad {
     pub damage: Option<Damage>,
     /// The replay's report, whose `superseded` names the suffix's superseded entries.
     pub suffix: SuffixReport,
+    pub lost: Vec<u32>,
     /// The slot's entries a suffix entry superseded.
     pub slot_superseded: u64,
     /// The slot's entries withheld because the reader does not admit their session.
@@ -1325,8 +1760,16 @@ pub struct SlotLoad {
     pub slot_found: u64,
     pub disputed_units: u32,
     pub(crate) pair: Option<KeyPair>,
+    /// `None` when no read of unit 0 passed its checks.
+    pub version: Option<u32>,
     /// `second_reads` counts rereads when the decoder returns them for issuance, saturating at `u32::MAX`.
     pub second_reads: u32,
+    /// What left [`first_unread_unit`](Self::first_unread_unit) unread, the end of the unit's own read where one
+    /// failed, and how the read that left the suffix's `first_missed` LSN unread ended. Each is `None` where the
+    /// place's two completed reads returned other bytes, where nothing is unread, and in a load that no reader
+    /// finished.
+    pub first_unit_read: Option<ReadEnd>,
+    pub first_lsn_read: Option<ReadEnd>,
     /// The replay's patch, which the load holds until it is dropped: finishing a load then releases no large
     /// allocation while the helpers release the seals' buffers.
     patch: Arc<Patch>,
@@ -1343,14 +1786,24 @@ impl SlotLoad {
             shards,
             damage: None,
             suffix: SuffixReport::default(),
+            lost: Vec::new(),
             slot_superseded: 0,
             slot_withheld: 0,
             slot_found: 0,
             disputed_units: 0,
             pair: None,
+            version: None,
             second_reads: 0,
-            patch: Arc::new(Patch::new(&SuffixReport::default(), std::iter::empty())),
+            first_unit_read: None,
+            first_lsn_read: None,
+            patch: Arc::new(Patch::empty()),
         }
+    }
+
+    /// The lowest unit of a damaged slot that the load left unread, a lost one among them.
+    pub fn first_unread_unit(&self) -> Option<u32> {
+        let damage = self.damage.as_ref()?;
+        damage.unread.iter().chain(&self.lost).copied().min()
     }
 
     /// Unread units and blocks may yield entries on a later read, so a caller rereads the slot before it installs a
@@ -1625,6 +2078,9 @@ fn classify(chunk: &mut Chunk, patch: Option<&Patch>, context: &Context) -> Gone
             Fate::Superseded if KEEP_SUPERSEDED.with(std::cell::Cell::get) => Fate::Kept,
             fate => fate,
         };
+        if let (Fate::Excluded, Some(places)) = (fate, &context.places) {
+            places.excluded(entry.identity.allocation);
+        }
         if misfit || fate != Fate::Kept {
             dropped.resize(chunk.entries.len().div_ceil(64), 0);
             dropped[at / 64] |= 1 << (at % 64);
@@ -1738,9 +2194,9 @@ pub(crate) fn chunk_bytes(
     destinations: usize,
     window_len: u128,
 ) -> u128 {
-    let (per, touched) = touched(units, window_len);
+    let (_, touched) = touched(units, window_len);
     let reads = usize::try_from(touched).unwrap_or(usize::MAX);
-    let windows = u128::from(units).div_ceil(per) + split_reads(units, slot_units, reads) as u128;
+    let windows = touched + split_reads(units, slot_units, reads) as u128;
     let chunk = 4 * size_of::<Chunk>() + 4 * size_of::<usize>() + 2 * size_of::<[u64; 4]>() + 32;
     // An `Arc` block holds two counts beside its value.
     let stitched = 2 * size_of::<usize>() + size_of::<Entries>();
@@ -1811,6 +2267,9 @@ struct Context {
     checked: Result<(RecordPricer, u64), LoadRefusal>,
     hasher: KeyHasher,
     routing: std::sync::OnceLock<Option<KeyHasher>>,
+    /// A successful `routing.set(stated)` with `marks == false` sets `unmarked` to true, indicating that every row in the slot is free of read marks.
+    unmarked: std::sync::atomic::AtomicBool,
+    places: Option<Arc<ReadPlaces>>,
     destinations: usize,
     slots: u64,
     units: u64,
@@ -1827,6 +2286,7 @@ struct Context {
 struct Tally {
     counts: Option<(u64, u64)>,
     unit_0: bool,
+    later: bool,
     rows: u64,
     short: Option<usize>,
     shape: bool,
@@ -1837,12 +2297,13 @@ struct Tally {
     damaged: bool,
     slot: bool,
     total: u64,
-    /// `forms` holds the lowest recorded unit for each `Form`.
-    forms: [Option<u32>; 2],
+    /// For each form code, `forms` stores 0 until the first unit arrives, then stores `unit.saturating_add(1)`. Ascending unit order makes that unit the lowest.
+    forms: [u32; 4],
     /// A compact data unit passed every check of its form.
     compact: bool,
     top: Option<u32>,
     pair: Option<KeyPair>,
+    hand: Option<Hand>,
 }
 
 impl Tally {
@@ -1850,6 +2311,7 @@ impl Tally {
     fn add(&mut self, later: Tally) {
         self.counts = self.counts.or(later.counts);
         self.unit_0 |= later.unit_0;
+        self.later |= later.later;
         self.rows += later.rows;
         self.short = self.short.or(later.short);
         self.shape |= later.shape;
@@ -1859,20 +2321,35 @@ impl Tally {
         self.slot |= later.slot;
         self.total = self.total.saturating_add(later.total);
         for (held, later) in self.forms.iter_mut().zip(later.forms) {
-            *held = held.or(later);
+            *held = if *held == 0 { later } else { *held };
         }
         self.compact |= later.compact;
         self.top = later.top.or(self.top);
         self.pair = self.pair.or(later.pair);
+        self.hand = self.hand.or(later.hand);
     }
 
-    /// Units arrive in ascending order, so the first unit recorded for each `Form` is the lowest.
-    fn form(&mut self, form: Form, unit: u32) {
-        self.forms[form as usize].get_or_insert(unit);
+    /// Units arrive in ascending order, so the first unit recorded for each form code is the lowest.
+    fn form(&mut self, code: u32, unit: u32) {
+        let held = &mut self.forms[code as usize];
+        *held = if *held == 0 {
+            unit.saturating_add(1)
+        } else {
+            *held
+        };
     }
 
     fn has_compact(&self) -> bool {
-        self.forms[Form::Compact as usize].is_some()
+        self.forms[Form::Compact as usize] != 0
+    }
+
+    fn version(&self) -> Option<u32> {
+        let stated = |form: &Form| self.forms[*form as usize] == 1;
+        let form = [Form::Rows, Form::Compact, Form::Placed]
+            .into_iter()
+            .find(stated)?;
+        let parts = self.pair.map_or(0, |_| STATES_PAIR) | self.hand.map_or(0, |_| STATES_HAND);
+        Some(version(form, parts))
     }
 
     /// `past` compares the combined row count with `charged` when the tally includes `Form::Compact`.
@@ -1884,12 +2361,11 @@ impl Tally {
         self.past(charged) || (past_charge && self.compact)
     }
 
-    /// The lowest decoded unit whose form differs from the lowest decoded unit's, when units of both forms decoded.
+    /// `mixed` returns the earliest decoded unit whose form code differs from the first decoded unit's, or `None` if fewer than two codes occur.
     fn mixed(&self) -> Option<u32> {
-        let [Some(rows), Some(compact)] = self.forms else {
-            return None;
-        };
-        Some(rows.max(compact))
+        let mut lowest = self.forms.map(|unit| unit.wrapping_sub(1));
+        lowest.sort_unstable();
+        (lowest[1] != u32::MAX).then_some(lowest[1])
     }
 }
 
@@ -1961,6 +2437,14 @@ pub struct Window {
     /// `confirms` supplies first-read unit numbers and `Seen` records for comparison on the second read.
     confirms: Option<Arc<[(u32, Seen)]>>,
     undecoded: Vec<u32>,
+    lost: Vec<u32>,
+}
+
+pub(in crate::storage) struct Alone {
+    pub bytes: Vec<u8>,
+    pub failed: Vec<u32>,
+    pub lost: Vec<u32>,
+    pub unread: Vec<u32>,
 }
 
 /// `Failed` pairs a unit's failed check with the checksum of the full unit.
@@ -1977,6 +2461,7 @@ pub struct WindowOut {
     first: u32,
     count: u32,
     damage: Vec<(u32, Option<Failed>)>,
+    lost: Vec<u32>,
     /// `opened` pairs each unit opened on the first read with its full-unit checksum.
     opened: Vec<(u32, u32)>,
     regroup: Regroup,
@@ -1986,7 +2471,7 @@ pub struct WindowOut {
     refused: bool,
     confirms: bool,
     disputed: u32,
-    /// The window's read buffer, emptied, which the decode keeps for a later read's copy.
+    /// `SlotDecode::keep_spare` can retain the window's read buffer for reuse.
     bytes: Vec<u8>,
     /// The unit whose rows pass the window's room and the count of its rows the window holds.
     rest: Option<(u32, usize)>,
@@ -2006,25 +2491,35 @@ pub struct DestJob {
     refused: bool,
 }
 
-/// The replay of the checkpoint's ancestry from `cut` over the delta region of `prefix`, reading each LSN from the
-/// read that holds it in `blocks`, by first LSN; an LSN no read holds whole is unread.
 #[derive(Debug)]
 pub struct ReplayJob {
     context: Arc<Context>,
     prefix: Layout,
     cut: u64,
     ancestry: Vec<Suffix>,
-    blocks: Reads,
+    fold: Option<Result<Fold, LoadRefusal>>,
+    marks: Vec<Mark>,
+    sums: Vec<u32>,
+    reads: Vec<(u64, u64, Vec<u8>)>,
+    last: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Mark {
+    first: u64,
+    count: u32,
+    at: Option<std::num::NonZeroU32>,
 }
 
 type Reads = BTreeMap<u64, (u64, Vec<u8>)>;
+
+type Firsts = BTreeMap<u64, (u64, Vec<u32>)>;
 
 fn image(bytes: &[u8], place: u64) -> Option<&[u8]> {
     let at = place as usize * UNIT_LEN;
     bytes.get(at..at + UNIT_LEN)
 }
 
-/// A read the decode requests again, whole (CONFIRM-BEFORE-COUNT).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reread {
     /// The slot read of `count` units from unit `first`.
@@ -2039,14 +2534,15 @@ pub struct Replayed {
     patch: Arc<Patch>,
     report: SuffixReport,
     chunks: Vec<Chunk>,
-    unrouted: Option<Vec<CaptureEntry>>,
-    firsts: Reads,
+    unrouted: Option<Live>,
+    firsts: Firsts,
+    taken: usize,
 }
 
 #[derive(Debug)]
 pub struct RouteJob {
     context: Arc<Context>,
-    live: Vec<CaptureEntry>,
+    live: Live,
 }
 
 #[derive(Debug)]
@@ -2073,6 +2569,7 @@ pub enum Done {
     Window(Box<WindowOut>),
     Dest(Box<DestJob>),
     Replay(Box<Replayed>),
+    Folded(Box<ReplayJob>),
     Routed(Box<RoutedLive>),
 }
 
@@ -2119,7 +2616,7 @@ pub fn run(work: Work) -> Done {
             job.refused |= job.guard.key == Some(LoadRefusal::Memory);
             Done::Dest(job)
         }
-        Work::Replay(job) => Done::Replay(Box::new(job.replay())),
+        Work::Replay(job) => job.replay(),
         Work::Route(job) => {
             let RouteJob { context, live } = *job;
             let router = context.router().unwrap_or(&context.hasher);
@@ -2130,44 +2627,77 @@ pub fn run(work: Work) -> Done {
 }
 
 impl ReplayJob {
-    fn replay(self) -> Replayed {
+    fn after(&self, lsn: u64) -> Option<u64> {
+        let mut runs = replayed(&self.ancestry, self.cut, &self.prefix);
+        let run = runs.find(|run| run.start.max(lsn) < run.end)?;
+        Some(run.start.max(lsn))
+    }
+
+    fn replay(mut self: Box<Self>) -> Done {
         #[cfg(test)]
         assert!(!REPLAY_PANIC.with(std::cell::Cell::get));
+        let context = Arc::clone(&self.context);
+        let fold = self.fold.get_or_insert_with(|| {
+            Fold::new(
+                (context.crc, context.write),
+                (context.checkpoint.shard, context.reader),
+                (&self.prefix, &context.limits),
+                (self.cut, &self.ancestry),
+            )
+        });
+        for (first, count, bytes) in &mut self.reads {
+            let whole = bytes.len() / UNIT_LEN == *count as usize;
+            let at = std::num::NonZeroU32::new(self.sums.len() as u32 + 1);
+            self.marks.push(Mark {
+                first: *first,
+                count: *count as u32,
+                at: at.filter(|_| whole),
+            });
+            if whole {
+                let units = bytes.as_chunks::<UNIT_LEN>().0.iter();
+                self.sums
+                    .extend(units.map(|unit| context.crc.checksum(unit)));
+            }
+            if let Ok(fold) = fold {
+                fold.take(*first, *count, bytes);
+            }
+        }
+        match self.last {
+            true => Done::Replay(Box::new(self.finish())),
+            false => Done::Folded(self),
+        }
+    }
+
+    fn finish(mut self) -> Replayed {
         #[cfg(test)]
         REPLAYS.with(|replays| replays.set(replays.get() + 1));
         let context = Arc::clone(&self.context);
-        let replayed = patch(
-            context.write,
-            (context.crc, context.checkpoint.shard, context.reader),
-            (&self.prefix, &context.limits),
-            self.cut,
-            &self.ancestry,
-            |lsn, unit| match self.unit(lsn) {
-                Some(bytes) => {
-                    unit.copy_from_slice(bytes);
-                    true
-                }
-                None => false,
-            },
-        );
-        let (live, report, patch, checked) = replayed.unwrap_or_else(|_| {
-            let first = self
-                .ancestry
-                .first()
-                .map_or(self.cut, |suffix| suffix.start.max(self.cut));
-            (
-                Vec::new(),
-                SuffixReport {
+        let (live, report, patch, checked) = match self.fold.take() {
+            Some(Ok(fold)) => fold.finish(),
+            _ => {
+                let first = self
+                    .ancestry
+                    .first()
+                    .map_or(self.cut, |suffix| suffix.start.max(self.cut));
+                let report = SuffixReport {
                     unread: vec![first],
                     ..SuffixReport::default()
-                },
-                Patch::new(&SuffixReport::default(), std::iter::empty()),
-                Checked::new(),
-            )
+                };
+                (Live::default(), report, Patch::empty(), Checked::new())
+            }
+        };
+        if let Some(places) = &context.places {
+            places.replayed(&live);
+        }
+        let firsts = self.judged(&report, &checked).into_iter().map(|at| {
+            let Mark { first, count, at } = self.marks[at];
+            let sums = at.map_or_else(Vec::new, |at| {
+                let from = at.get() as usize - 1;
+                self.sums[from..from + count as usize].to_vec()
+            });
+            (first, (u64::from(count), sums))
         });
-        let judged = self.judged(&report, &checked);
-        let mut firsts = self.blocks;
-        firsts.retain(|read, _| judged.contains(read));
+        let firsts = firsts.collect();
         let (chunks, unrouted) = match context.router() {
             Some(router) => (context.routed(router, &live), None),
             None => (Vec::new(), Some(live)),
@@ -2179,15 +2709,11 @@ impl ReplayJob {
             chunks,
             unrouted,
             firsts,
+            taken: self.reads.len(),
         }
     }
 
-    fn unit(&self, lsn: u64) -> Option<&[u8]> {
-        let (first, (_, bytes)) = self.blocks.range(..=lsn).next_back()?;
-        image(bytes, lsn - first)
-    }
-
-    fn judged(&self, report: &SuffixReport, checked: &[(u64, u64)]) -> BTreeSet<u64> {
+    fn judged(&self, report: &SuffixReport, checked: &[(u64, u64)]) -> BTreeSet<usize> {
         let holes = report.damage.iter().chain(&report.tails);
         let holes = holes.filter(|hole| hole.cause != BlockHole::Unread);
         let ranges = checked.iter().flat_map(|&(from, at)| from..=at);
@@ -2195,21 +2721,24 @@ impl ReplayJob {
             .chain(report.other.iter().copied())
             .chain(ranges);
         let holding = |lsn: u64| {
-            let (&first, (count, bytes)) = self.blocks.range(..=lsn).next_back()?;
-            let whole = bytes.len() / UNIT_LEN == *count as usize;
-            (lsn - first < *count && whole).then_some(first)
+            let place = self.marks.partition_point(|mark| mark.first <= lsn);
+            let place = place.checked_sub(1)?;
+            let mark = self.marks[place];
+            (lsn - mark.first < u64::from(mark.count) && mark.at.is_some()).then_some(place)
         };
-        let mut judged: BTreeSet<u64> = rested.filter_map(holding).collect();
+        let mut judged: BTreeSet<usize> = rested.filter_map(holding).collect();
         for tail in report.tails.iter().filter(|_| report.missed == 0) {
             let mut suffixes = replayed(&self.ancestry, self.cut, &self.prefix);
             let Some(suffix) = suffixes.find(|lsns| lsns.contains(&tail.lsn)) else {
                 continue;
             };
-            let behind = |&(&first, &(count, _)): &(&u64, &(u64, Vec<u8>))| {
-                first.max(tail.lsn + 1) < suffix.end.min(first.saturating_add(count))
+            let behind = |mark: &Mark| {
+                let end = suffix
+                    .end
+                    .min(mark.first.saturating_add(u64::from(mark.count)));
+                mark.first.max(tail.lsn + 1) < end
             };
-            let later = self.blocks.range(..suffix.end).filter(behind);
-            judged.extend(later.map(|(&first, _)| first));
+            judged.extend((0..self.marks.len()).filter(|&at| behind(&self.marks[at])));
         }
         // A suffix that holds a withheld entry takes a second read of each of its blocks.
         let withheld = (report.withheld_suffixes.iter())
@@ -2420,10 +2949,6 @@ impl Window {
             }
         });
         let facts = facts.collect();
-        let mut bytes = self.bytes;
-        if rest.is_none() {
-            bytes.clear();
-        }
         WindowOut {
             context: Arc::clone(context),
             first,
@@ -2436,7 +2961,8 @@ impl Window {
             refused,
             confirms: self.confirms.is_some(),
             disputed,
-            bytes,
+            lost: self.lost,
+            bytes: self.bytes,
             rest,
             room: self.room,
         }
@@ -2448,9 +2974,10 @@ impl Window {
 /// `blocks`, returns each job through [`landed`](Self::landed), and calls [`finish`](Self::finish) once
 /// [`done`](Self::done). Windows stitch in unit order, regrouping only a window's rows before its first opening row;
 /// each destination's guard moves into one job with every stitched window it has not applied, and a window is
-/// released once every destination applied it. The replay job runs once every suffix LSN landed, and each guard seals
+/// released once every destination applied it. A replay job folds the suffix reads that landed in LSN order, and each guard seals
 /// with its patch in the job after every unit stitched. `window` returns `None` for a window it stores in `waiting`;
 /// while [`waits`](Self::waits) is `true`, [`resume`](Self::resume) selects a waiting window with the lowest `first`.
+/// [`landed`](Self::landed) queues a [`Reread::Units`] for a first read with a failed unit and a [`Reread::Blocks`] for each first read of the adopted replay.
 #[derive(Debug)]
 pub struct SlotDecode {
     context: Arc<Context>,
@@ -2462,13 +2989,15 @@ pub struct SlotDecode {
     damage: Option<UnitDamage>,
     failed: Vec<u32>,
     unread: Vec<u32>,
+    lost: Vec<u32>,
     confirming: BTreeMap<u32, Arc<[(u32, Seen)]>>,
+    alone: Vec<(u32, Option<Kept>)>,
     rereads: VecDeque<Reread>,
     reissued: u32,
     /// Rereads that [`take_reread`](Self::take_reread) returned and whose second read has yet to arrive. A completion
     /// matches one by its kind and range, so a caller delivers each issued read's completion once.
     issued: Vec<Reread>,
-    firsts: Reads,
+    firsts: Firsts,
     disputed: u32,
     /// The whole entries the stitched windows routed.
     found: u64,
@@ -2477,9 +3006,13 @@ pub struct SlotDecode {
     homes: Vec<Option<DestGuard>>,
     queues: Vec<Vec<Facts>>,
     confirmed: Vec<usize>,
-    /// The replay until it is dispatched, the suffix LSNs still to land and the suffix reads landed, and the replay's
-    /// result once it landed.
+    /// `replay` holds the job between helper runs. `suffix` holds completed reads awaiting replay, keyed by first LSN.
     replay: Option<Box<ReplayJob>>,
+    suffix: Reads,
+    fed: u64,
+    folded: bool,
+    batch: usize,
+    landed_reads: usize,
     left: u64,
     reads: usize,
     replayed: Option<Box<Replayed>>,
@@ -2489,9 +3022,7 @@ pub struct SlotDecode {
     settled: bool,
     pair: Option<KeyPair>,
     routing: bool,
-    /// `waiting` stores `(first, count, bytes)` for windows that [`window`](Self::window) defers when `first > 0`
-    /// and both `settled` and `helper_failed` are `false`.
-    waiting: Vec<(u32, u32, Vec<u8>)>,
+    waiting: Vec<Waiting>,
     /// Emptied read buffers of landed windows, at most [`SPARES`], which [`spare`](Self::spare) hands out for the
     /// owner's copy of a later read.
     spares: Vec<Vec<u8>>,
@@ -2500,6 +3031,18 @@ pub struct SlotDecode {
     stitched: usize,
     /// The stitched windows that left a [`Rest`].
     splits: usize,
+}
+
+type Classes = (Vec<u32>, Vec<u32>);
+
+type Kept = (Vec<u8>, Vec<u32>);
+
+#[derive(Debug)]
+struct Waiting {
+    first: u32,
+    count: u32,
+    bytes: Vec<u8>,
+    classes: Classes,
 }
 
 /// `Rest` represents the rows beyond a stitched window's `room`.
@@ -2515,6 +3058,38 @@ struct Rest {
 }
 
 impl SlotDecode {
+    pub(in crate::storage) fn reading_places(&mut self, places: Arc<ReadPlaces>) {
+        let Some(replay) = self.replay.take() else {
+            unreachable!("a decode takes its places ahead of its first job");
+        };
+        let ReplayJob {
+            context,
+            prefix,
+            cut,
+            ancestry,
+            fold,
+            marks,
+            sums,
+            reads,
+            last,
+        } = *replay;
+        drop(context);
+        Arc::get_mut(&mut self.context)
+            .expect("no job of the decode has started")
+            .places = Some(places);
+        self.replay = Some(Box::new(ReplayJob {
+            context: Arc::clone(&self.context),
+            prefix,
+            cut,
+            ancestry,
+            fold,
+            marks,
+            sums,
+            reads,
+            last,
+        }));
+    }
+
     /// A decode of the `units` units of `checkpoint` and of the suffixes `ancestry` from `cut` over the delta region of
     /// `prefix`, for a reader of session `reader`, guarded by `limits`, over `destinations` destinations whose keys
     /// route by `hasher`, one per enabled shard in enabled-shard order; `None` for zero `units`, `units` above
@@ -2549,6 +3124,8 @@ impl SlotDecode {
             checked: checked(limits),
             hasher,
             routing: std::sync::OnceLock::new(),
+            unmarked: std::sync::atomic::AtomicBool::new(false),
+            places: None,
             destinations,
             slots,
             units: payload,
@@ -2577,8 +3154,17 @@ impl SlotDecode {
                 prefix,
                 cut,
                 ancestry: ancestry.to_vec(),
-                blocks: BTreeMap::new(),
+                fold: None,
+                marks: Vec::new(),
+                sums: Vec::new(),
+                reads: Vec::new(),
+                last: false,
             })),
+            suffix: BTreeMap::new(),
+            fed: 0,
+            folded: false,
+            batch: LANDED_READS / 2,
+            landed_reads: 0,
             left: lsns.try_fold(0, |sum: u64, lsns| {
                 sum.checked_add(lsns.end.saturating_sub(lsns.start))
             })?,
@@ -2590,7 +3176,9 @@ impl SlotDecode {
             damage: None,
             failed: Vec::new(),
             unread: Vec::new(),
+            lost: Vec::new(),
             confirming: BTreeMap::new(),
+            alone: Vec::new(),
             rereads: VecDeque::new(),
             reissued: 0,
             issued: Vec::new(),
@@ -2622,8 +3210,11 @@ impl SlotDecode {
     /// destination, four chunk handles, four pending places and two masks of the least capacity, four words.
     /// `guard_buffers` sums the guards' buffers: the three words a row and each guard's bitmaps and four key words. A
     /// held window also counts each row's slot and span pieces twice, in its destination's list and in the window's
-    /// marks, each list holding up to its reservation or twice its length. Per window of the slot, [`chunk_bytes`]
-    /// adds the `Arc` block of one stitched chunk. `None` when the estimate overflows `usize`.
+    /// marks, each list holding up to its reservation or twice its length. Each unit of a held window counts the
+    /// comparison's state: the first read's `Seen` record, the `opened` pair and the `undecoded` number. Each held
+    /// window counts three `confirming` entries, the two counts of its `Seen` slice, and two `Reread` values in each
+    /// of `rereads` and `issued`. Per window of the slot, [`chunk_bytes`] adds the `Arc` block of one stitched chunk.
+    /// `None` when the estimate overflows `usize`.
     pub fn bytes(
         (units, slot_units): (u32, u32),
         limits: &LoadLimits,
@@ -2631,18 +3222,8 @@ impl SlotDecode {
         (windows, window_len): (usize, usize),
     ) -> Option<usize> {
         let count = destinations.max(1);
-        let share = shares(limits, count);
-        let pieces = (u64::from(DIRECT_UNITS).div_ceil(share.1) + 1).min(count as u64) as usize;
         let per_row = size_of::<Loaded>() + size_of::<u64>();
-        let window_row = size_of::<Row>() + size_of::<CaptureEntry>() + 2 * size_of::<u64>();
-        let facts_row = 4 * (size_of::<u64>() + pieces * size_of::<(u64, u64)>());
-        let window_unit = 3 * size_of::<(usize, Option<Vec<Row>>)>()
-            + 2 * size_of::<(u32, Option<Failed>)>()
-            + ROWS * (window_row + facts_row);
-        let per_dest = 2 * size_of::<Facts>() + size_of::<Vec<Facts>>();
-        let (window_len, window_unit) = (window_len as u128, window_unit as u128);
-        let buffer = window_len + size_of::<(Window, WindowOut)>() as u128;
-        let dests = count as u128 * per_dest as u128;
+        let window_len = window_len as u128;
         // A guard's list of spent buffers holds up to four handles.
         let guard = size_of::<Option<DestGuard>>()
             + size_of::<usize>()
@@ -2658,19 +3239,8 @@ impl SlotDecode {
             + replay;
         let rows = rows_bound(units, slot_units);
         let chunks = chunk_bytes((units, slot_units), count, window_len);
-        // A slot of `units` units starting inside an aligned window touches at most `ceil((units - 1) / per) + 1`
-        // windows, and only those hold decoded rows, at most `units` units of them; a spare holds its bytes alone.
-        let (per, touched) = touched(units, window_len);
-        let decoding = (windows as u128).min(touched);
         let spare = window_len + size_of::<Vec<u8>>() as u128;
-        let held = (windows as u128)
-            .checked_mul(buffer)?
-            .checked_add(decoding.checked_mul(dests)?)?
-            .checked_add(
-                u128::from(units)
-                    .min(decoding * per)
-                    .checked_mul(window_unit)?,
-            )?
+        let held = Self::held_windows(units, limits, count, (windows, window_len))?
             .checked_add((SPARES as u128).checked_mul(spare)?)?;
         let total = (rows * per_row as u128 + u128::from(units) * 8 + rows.div_ceil(4))
             .checked_add(held)?
@@ -2680,6 +3250,59 @@ impl SlotDecode {
             )?
             .checked_add(fixed as u128 + count as u128 * queues as u128)?;
         usize::try_from(total).ok()
+    }
+
+    /// [`bytes`](Self::bytes) includes this bound on memory for held-window buffers, metadata, and decoded rows.
+    pub fn window_bytes(
+        units: u32,
+        limits: &LoadLimits,
+        destinations: usize,
+        (windows, window_len): (usize, usize),
+    ) -> Option<usize> {
+        let held = (windows, window_len as u128);
+        usize::try_from(Self::held_windows(
+            units,
+            limits,
+            destinations.max(1),
+            held,
+        )?)
+        .ok()
+    }
+
+    fn held_windows(
+        units: u32,
+        limits: &LoadLimits,
+        count: usize,
+        (windows, window_len): (usize, u128),
+    ) -> Option<u128> {
+        let share = shares(limits, count);
+        let pieces = (u64::from(DIRECT_UNITS).div_ceil(share.1) + 1).min(count as u64) as usize;
+        let window_row = size_of::<Row>() + size_of::<CaptureEntry>() + 2 * size_of::<u64>();
+        let facts_row = 4 * (size_of::<u64>() + pieces * size_of::<(u64, u64)>());
+        let window_unit = 3 * size_of::<(usize, Option<Vec<Row>>)>()
+            + 2 * size_of::<(u32, Option<Failed>)>()
+            + size_of::<(u32, Seen)>()
+            + size_of::<(u32, u32)>()
+            + size_of::<u32>()
+            + ROWS * (window_row + facts_row);
+        let per_dest = 2 * size_of::<Facts>() + size_of::<Vec<Facts>>();
+        let compared = 3 * size_of::<(u32, Arc<[(u32, Seen)]>)>()
+            + 2 * size_of::<usize>()
+            + 4 * size_of::<Reread>();
+        let buffer = window_len + (size_of::<(Window, WindowOut)>() + compared) as u128;
+        let dests = count as u128 * per_dest as u128;
+        // A slot of `units` units starting inside an aligned window touches at most `ceil((units - 1) / per) + 1`
+        // windows, and only those hold decoded rows, at most `units` units of them; a spare holds its bytes alone.
+        let (per, touched) = touched(units, window_len);
+        let decoding = (windows as u128).min(touched);
+        (windows as u128)
+            .checked_mul(buffer)?
+            .checked_add(decoding.checked_mul(dests)?)?
+            .checked_add(
+                u128::from(units)
+                    .min(decoding * per)
+                    .checked_mul(window_unit as u128)?,
+            )
     }
 
     /// The damage found so far, if any.
@@ -2727,32 +3350,10 @@ impl SlotDecode {
         count: u32,
         mut bytes: Vec<u8>,
     ) -> Option<Work> {
-        if first != 0 && !self.settled && !self.helper_failed {
-            self.waiting.push((first, count, bytes));
-            return None;
-        }
         let count = count.min(self.context.named.saturating_sub(first));
         bytes.truncate((bytes.len() / UNIT_LEN).min(count as usize) * UNIT_LEN);
         bytes.shrink_to_fit();
-        let second = self.take_issued(Reread::Units { first, count });
-        if !self.settled && first == 0 {
-            match (bytes.get(..UNIT_LEN)).map(|unit| self.context.stated(unit)) {
-                Some(Ok(pair)) => self.settle(pair),
-                Some(Err(_)) if !second => {}
-                _ => self.settle(None),
-            }
-        }
-        Some(Work::Window(Box::new(Window {
-            context: Arc::clone(&self.context),
-            first,
-            count,
-            bytes,
-            patch: (self.replayed.as_ref()).map(|replayed| Arc::clone(&replayed.patch)),
-            room: count as usize * ROWS,
-            rest: None,
-            confirms: self.confirming.get(&first).filter(|_| second).cloned(),
-            undecoded: Vec::new(),
-        })))
+        self.job((first, count), bytes, Classes::default())
     }
 
     pub fn settled(&self) -> bool {
@@ -2774,24 +3375,120 @@ impl SlotDecode {
         if !self.settled {
             return None;
         }
-        let at = (0..self.waiting.len()).min_by_key(|&at| self.waiting[at].0)?;
-        let (first, count, bytes) = self.waiting.remove(at);
-        self.window(first, count, bytes)
+        let at = (0..self.waiting.len()).min_by_key(|&at| self.waiting[at].first)?;
+        let Waiting {
+            first,
+            count,
+            bytes,
+            classes,
+        } = self.waiting.remove(at);
+        self.job((first, count), bytes, classes)
     }
 
     pub(crate) fn stated(&self, unit: &[u8]) -> Option<KeyPair> {
-        let pair = self.context.stated(unit).ok().flatten();
+        let pair = (self.context.stated(unit).ok()).and_then(|(pair, _)| pair);
         #[cfg(test)]
         let pair = pair.filter(|_| !OWN_PAIR.with(std::cell::Cell::get));
         pair
     }
 
-    fn settle(&mut self, pair: Option<KeyPair>) {
+    /// `stated` is `None` for a unit 0 that failed its checks or went unread; its slot's rows may carry read marks.
+    fn settle(&mut self, stated: Option<Stated>) {
+        let marks = stated.is_none_or(|(_, hand)| hand.is_some());
+        let (pair, _) = stated.unwrap_or_default();
         #[cfg(test)]
         let pair = pair.filter(|_| !OWN_PAIR.with(std::cell::Cell::get));
         let stated = pair.map(KeyHasher::keyed);
-        let _ = self.context.routing.set(stated);
+        if self.context.routing.set(stated).is_ok() {
+            let unmarked = &self.context.unmarked;
+            unmarked.store(!marks, std::sync::atomic::Ordering::Release);
+        }
         (self.settled, self.pair) = (true, pair);
+    }
+
+    pub(in crate::storage) fn window_of(
+        &mut self,
+        range: (u32, u32),
+        bytes: Vec<u8>,
+        classes: Classes,
+    ) -> Option<Work> {
+        if self.alone.iter().all(|window| window.0 != range.0) {
+            self.alone.push((range.0, None));
+        }
+        self.job(range, bytes, classes)
+    }
+
+    fn job(
+        &mut self,
+        (first, count): (u32, u32),
+        bytes: Vec<u8>,
+        (lost, unread): Classes,
+    ) -> Option<Work> {
+        if first != 0 && !self.settled && !self.helper_failed {
+            self.waiting.push(Waiting {
+                first,
+                count,
+                bytes,
+                classes: (lost, unread),
+            });
+            return None;
+        }
+        let second = self.take_issued(Reread::Units { first, count });
+        #[cfg(test)]
+        let second = second || super::super::checkpoint::unconfirmed();
+        let undecoded: Vec<u32> = lost.iter().chain(&unread).copied().collect();
+        if !self.settled && first == 0 {
+            let unit = (bytes.get(..UNIT_LEN)).filter(|_| !undecoded.contains(&0));
+            match unit.map(|unit| self.context.stated(unit)) {
+                Some(Ok(stated)) => self.settle(Some(stated)),
+                Some(Err(_)) if !second => {}
+                _ => self.settle(None),
+            }
+        }
+        let confirms = (self.confirming.get(&first)).filter(|_| second).cloned();
+        Some(Work::Window(Box::new(Window {
+            context: Arc::clone(&self.context),
+            first,
+            count,
+            bytes,
+            patch: (self.replayed.as_ref()).map(|replayed| Arc::clone(&replayed.patch)),
+            room: count as usize * ROWS,
+            rest: None,
+            confirms,
+            undecoded,
+            lost,
+        })))
+    }
+
+    pub(in crate::storage) fn take_alone(&mut self, first: u32) -> Option<Alone> {
+        let window = self.alone.iter_mut().find(|window| window.0 == first)?;
+        let (bytes, lost) = window.1.take()?;
+        let (mut failed, mut unread) = (Vec::new(), Vec::new());
+        for (unit, (damage, _)) in self.confirming.get(&first)?.iter() {
+            match damage {
+                Some(UnitDamage::Unread { .. }) if !lost.contains(unit) => unread.push(*unit),
+                Some(UnitDamage::Unread { .. }) | None => {}
+                Some(_) => failed.push(*unit),
+            }
+        }
+        Some(Alone {
+            bytes,
+            failed,
+            lost,
+            unread,
+        })
+    }
+
+    fn keep_spare(&mut self, out: &mut WindowOut) {
+        if out.rest.is_none() && self.spares.len() < SPARES {
+            let mut bytes = std::mem::take(&mut out.bytes);
+            bytes.clear();
+            self.spares.push(bytes);
+        }
+    }
+
+    pub(in crate::storage) fn rereads(&self, first: u32, count: u32) -> bool {
+        self.issued.contains(&Reread::Units { first, count })
     }
 
     fn take_issued(&mut self, reread: Reread) -> bool {
@@ -2805,19 +3502,51 @@ impl SlotDecode {
     /// the bytes count as the second read only when this call consumes the issued reread of the same LSN and count.
     pub(in crate::storage) fn blocks(&mut self, lsn: u64, count: u64, mut bytes: Vec<u8>) {
         bytes.truncate((bytes.len() / UNIT_LEN).min(count as usize) * UNIT_LEN);
-        if let Some(replay) = &mut self.replay {
-            if replay.blocks.contains_key(&lsn) {
+        if !self.folded {
+            if lsn < self.fed || self.suffix.contains_key(&lsn) {
                 return;
             }
             bytes.shrink_to_fit();
-            replay.blocks.insert(lsn, (count, bytes));
+            self.suffix.insert(lsn, (count, bytes));
+            self.landed_reads += 1;
         } else if self.take_issued(Reread::Blocks { lsn, count }) {
             self.compare(lsn, &bytes);
+            self.reads += 1;
+            self.landed_reads += 1;
         } else {
             return;
         }
         self.left = self.left.saturating_sub(count);
-        self.reads += 1;
+    }
+
+    #[cfg(test)]
+    pub(in crate::storage) fn batched(&mut self, reads: usize) {
+        self.batch = reads.max(1);
+    }
+
+    fn feed(&mut self) -> Option<Work> {
+        let job = self.replay.as_mut()?;
+        let all = self.left == 0;
+        let mut next = self.fed;
+        let landed = self.suffix.iter().take_while(|(first, (count, _))| {
+            let follows = job.after(next) == Some(**first);
+            next = first.saturating_add(*count);
+            follows
+        });
+        let ready = landed.count();
+        if !all && ready < self.batch {
+            return None;
+        }
+        let taken = if all { self.suffix.len() } else { ready };
+        while job.reads.len() < taken
+            && let Some(read) = self.suffix.first_entry()
+        {
+            let (first, (count, bytes)) = read.remove_entry();
+            self.fed = first.saturating_add(count);
+            job.reads.push((first, count, bytes));
+        }
+        (job.last, self.folded) = (all, all);
+        self.replay.take().map(Work::Replay)
     }
 
     fn compare(&mut self, read: u64, second: &[u8]) {
@@ -2831,8 +3560,10 @@ impl SlotDecode {
         if KEEP_DISPUTED.with(std::cell::Cell::get) {
             return;
         }
+        let crc = self.context.crc;
         let differing = (0..count).filter_map(|place| {
-            let (first, second) = (image(&first, place), image(second, place));
+            let first = first.get(place as usize).copied();
+            let second = image(second, place).map(|unit| crc.checksum(unit));
             if first.is_none() || first != second {
                 return Some((read + place, first.is_some() && second.is_some()));
             }
@@ -2841,19 +3572,14 @@ impl SlotDecode {
         replayed.report.withhold(differing);
     }
 
-    /// The next job, none once a helper failed a job ([`fail`](Self::fail)) or the decode failed as
-    /// [`landed`](Self::landed) states: the replay once every suffix LSN
-    /// landed, else a destination whose guard is home and unsealed and that has a stitched window to apply or, once
-    /// every unit stitched and the patch landed, its seal.
+    /// When `landed` adopts the second read, the deferred window becomes available to `stitch()`.
     #[must_use]
     pub fn work(&mut self) -> Option<Work> {
         if self.helper_failed {
             return None;
         }
-        if self.left == 0
-            && let Some(replay) = self.replay.take()
-        {
-            return Some(Work::Replay(replay));
+        if let Some(work) = self.feed() {
+            return Some(work);
         }
         if self.settled
             && let Some(live) =
@@ -2891,6 +3617,7 @@ impl SlotDecode {
     /// home with the windows it did not apply queued first, failing the decode when the allocator refused its bitmaps,
     /// a window's room or its seal's scratch; a window whose chunk reservation failed fails the decode, and the
     /// replay's result is kept.
+    /// `landed` defers a first read that holds a failed unit: it keeps the units' results in `confirming` and queues a `Reread::Units`.
     pub fn landed(&mut self, done: Done) {
         let ours = |context: &Arc<Context>| Arc::ptr_eq(context, &self.context);
         match done {
@@ -2900,11 +3627,20 @@ impl SlotDecode {
                 let repeat =
                     first_read && (waits_for_second_read || self.landed.contains_key(&out.first));
                 self.helper_failed |= out.refused && !repeat;
-                if out.rest.is_none() && self.spares.len() < SPARES {
-                    self.spares.push(std::mem::take(&mut out.bytes));
+                #[cfg(test)]
+                if super::super::checkpoint::unconfirmed() {
+                    out.damage.clear();
                 }
                 let failed = out.damage.iter().any(|held| held.1.is_some());
                 let defers = first_read && failed && !repeat;
+                let alone = self.alone.iter_mut().find(|window| window.0 == out.first);
+                match alone.filter(|_| defers) {
+                    Some((_, kept)) => {
+                        let lost = std::mem::take(&mut out.lost);
+                        *kept = Some((std::mem::take(&mut out.bytes), lost));
+                    }
+                    None => self.keep_spare(&mut out),
+                }
                 let repeats_deferred_first_read = first_read && waits_for_second_read;
                 if defers {
                     let (first, count) = (out.first, out.count);
@@ -2930,15 +3666,26 @@ impl SlotDecode {
                 self.queues[job.dest] = job.windows;
                 self.homes[job.dest] = Some(job.guard);
             }
+            Done::Folded(mut job) if ours(&job.context) => {
+                self.reads += job.reads.len();
+                for (.., mut bytes) in job.reads.drain(..) {
+                    if self.spares.len() < SPARES {
+                        bytes.clear();
+                        self.spares.push(bytes);
+                    }
+                }
+                self.replay = Some(job);
+            }
             Done::Replay(mut replayed) if ours(&replayed.context) => {
+                self.reads += replayed.taken;
                 self.firsts = std::mem::take(&mut replayed.firsts);
                 self.left = self.firsts.values().map(|read| read.0).sum();
                 let again = self.firsts.iter();
                 let again = again.map(|(&lsn, &(count, ..))| Reread::Blocks { lsn, count });
                 self.rereads.extend(again);
-                if (replayed.unrouted.as_ref()).is_some_and(Vec::is_empty) {
+                if (replayed.unrouted.as_ref()).is_some_and(Live::is_empty) {
                     replayed.unrouted = None;
-                    replayed.chunks = self.context.routed(&self.context.hasher, &[]);
+                    replayed.chunks = self.context.routed(&self.context.hasher, &Live::default());
                 }
                 self.replayed = Some(replayed);
             }
@@ -2971,12 +3718,11 @@ impl SlotDecode {
                         rest: Some(rest.skip),
                         confirms: None,
                         undecoded: rest.undecoded,
+                        lost: Vec::new(),
                     }
                     .held();
                     self.helper_failed |= out.refused;
-                    if out.rest.is_none() && self.spares.len() < SPARES {
-                        self.spares.push(std::mem::take(&mut out.bytes));
-                    }
+                    self.keep_spare(&mut out);
                     Box::new(out)
                 }
                 Some(rest) => return self.rest = Some(rest),
@@ -2997,6 +3743,7 @@ impl SlotDecode {
         self.tally.add(out.tally);
         let clears = (self.tally).clears(self.context.charged_rows, self.context.past_charge);
         let undecoded: Vec<u32> = out.damage.iter().map(|held| held.0).collect();
+        let lost = std::mem::take(&mut out.lost);
         for (unit, damage) in out.damage {
             if let Some((damage, _)) = damage {
                 self.failed.push(unit);
@@ -3004,7 +3751,10 @@ impl SlotDecode {
                     self.damage = Some(damage);
                 }
             } else {
-                self.unread.push(unit);
+                match lost.contains(&unit) {
+                    true => self.lost.push(unit),
+                    false => self.unread.push(unit),
+                }
                 self.damage.get_or_insert(UnitDamage::Unread { unit });
             }
         }
@@ -3042,13 +3792,14 @@ impl SlotDecode {
         let applied = self.confirmed.iter().min().copied().unwrap_or(0);
         // Only the split that left `self.rest` can lie beyond `applied`.
         let waits = (self.rest.as_ref()).is_some_and(|rest| rest.after > applied);
-        applied + usize::from(waits) - self.splits + self.reads
+        let suffix = self.landed_reads.min(self.reads + LANDED_READS);
+        applied + usize::from(waits) - self.splits + suffix
     }
 
     /// Removes and returns the first queued reread the caller can issue. A slot reread reuses its first read's
     /// window. A suffix reread takes a window and names a device range, so it stays queued unless `suffix` admits
-    /// its first LSN and block count. The caller delivers one completion for the returned range, with empty bytes when
-    /// its read failed.
+    /// its first LSN and block count. The caller delivers one completion for the returned range: [`blocks`](Self::blocks)
+    /// or [`window`](Self::window), with empty bytes when its read failed.
     pub(in crate::storage) fn take_reread(
         &mut self,
         suffix: impl Fn(u64, u64) -> bool,
@@ -3140,6 +3891,14 @@ impl Context {
             len_units: 1,
             lengths: Some((0, self.layout.body_len())),
         };
+        #[cfg(test)]
+        let expected = match super::block::planted(super::block::Plant::AnyGeneration) {
+            true => ExpectedHeader {
+                reader: expected.identity.session >> 32 << 32 | expected.reader & 0xFFFF_FFFF,
+                ..expected
+            },
+            false => expected,
+        };
         let verified = verify_header(self.crc, &self.config, bytes, &expected)
             .map_err(|mismatch| UnitDamage::Header { unit, mismatch })?;
         let start = self.layout.header_bytes();
@@ -3168,50 +3927,60 @@ impl Context {
             let (rows, entries) = (u64_at(0), u64_at(8));
             let named_units = u64::from(named);
             let spans = |form: &Form| match form {
-                Form::Rows => units(rows) == named_units,
+                Form::Rows | Form::Placed => units(rows) == named_units,
                 Form::Compact => {
                     let fewest = rows.div_ceil(most(write) as u64) + 1;
                     rows <= self.charged_rows && (fewest..=units(rows)).contains(&named_units)
                 }
             };
-            let pair = match u64_at(KEYED_AT) {
-                0 if !nonzero(&payload[KEYED_AT..]) => Some(None),
-                1 if !nonzero(&payload[PAIR_END..]) => {
-                    Some(Some(KeyPair::new(u64_at(PAIR_AT), u64_at(PAIR_AT + 8))))
-                }
-                _ => None,
+            let word = u64_at(KEYED_AT);
+            let pair = match word & STATES_PAIR {
+                0 => (!nonzero(&payload[PAIR_AT..PAIR_END])).then_some(None),
+                _ => Some(Some(KeyPair::new(u64_at(PAIR_AT), u64_at(PAIR_AT + 8)))),
             };
-            let counted = recorded == named && entries <= rows && pair.is_some();
-            let form = Form::of(u32::from_le_bytes(
-                payload[FORM_AT..KEYED_AT].try_into().unwrap(),
-            ))
-            .filter(|form| counted && spans(form));
-            let Some(form) = form else {
+            let hand = match word & STATES_HAND {
+                0 => (!nonzero(&payload[HAND_AT..])).then_some(None),
+                _ => (u64_at(HAND_AT) >> 32 == 0 && !nonzero(&payload[HAND_END..])).then(|| {
+                    Some(Hand {
+                        slot: u64_at(HAND_AT) as u32,
+                        session: u64_at(HAND_AT + 8),
+                    })
+                }),
+            };
+            let stated = (pair.zip(hand)).filter(|_| word & !(STATES_PAIR | STATES_HAND) == 0);
+            let counted = recorded == named && entries <= rows && stated.is_some();
+            let form_word = u32::from_le_bytes(payload[FORM_AT..KEYED_AT].try_into().unwrap());
+            let form = Form::of(form_word).filter(|form| counted && spans(form));
+            if form.is_none() {
                 // Unit 0 passed its identity and crc checks, so a count it contradicts marks another encoding.
                 tally.unit_0 = true;
+                tally.later |= form_word > PLACED_FORM || word & !(STATES_PAIR | STATES_HAND) != 0;
                 return Err(match recorded == named {
                     true => content,
                     false => UnitDamage::Units { recorded, named },
                 });
             };
             tally.counts = Some((rows, entries));
-            tally.pair = pair.flatten();
-            tally.form(form, 0);
+            (tally.pair, tally.hand) = stated.unwrap_or_default();
+            tally.form(form_word, 0);
             Ok(0)
         } else {
+            let marks = !self.unmarked.load(std::sync::atomic::Ordering::Acquire);
             let filled = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
             let mask = payload[5];
             let Some(form) = Form::of(u32::from(payload[4])) else {
                 return Err(content);
             };
+            let payload_units = (self.limits.payload_start, self.limits.payload_end);
+            let placed = (form == Form::Placed).then_some(payload_units);
             // A unit with nonzero reserved bytes still contributes to the form tally.
-            tally.form(form, unit);
+            tally.form(form as u32, unit);
             if payload[6..ROWS_AT] != [0; 2] {
                 return Err(content);
             }
             let from = rows.len();
             let whole = match form {
-                Form::Rows => {
+                Form::Rows | Form::Placed => {
                     let unused = &payload[ROWS_AT + filled.min(ROWS) * stride..];
                     if filled == 0 || filled > ROWS || mask != 0 || nonzero(unused) {
                         return Err(content);
@@ -3220,11 +3989,12 @@ impl Context {
                     let widened = |packed: &[u8]| {
                         let mut whole = [0; ROW_LEN];
                         whole[..stride].copy_from_slice(packed);
-                        row(&whole)
+                        row(&whole, marks, placed)
                     };
                     match (write, keep.start == 0 && filled <= keep.end) {
                         (BlockWrite::Atomic, true) => {
-                            rows.extend(packed.as_chunks::<ROW_LEN>().0.iter().map_while(row));
+                            let whole = packed.as_chunks::<ROW_LEN>().0.iter();
+                            rows.extend(whole.map_while(|packed| row(packed, marks, placed)));
                             rows.len() - from == filled
                         }
                         (_, true) => {
@@ -3245,6 +4015,15 @@ impl Context {
                 rows.truncate(from);
                 return Err(content);
             }
+            if let (Form::Placed, Some(places)) = (form, &self.places) {
+                let packed = &payload[ROWS_AT..ROWS_AT + filled * stride];
+                for row in packed.chunks_exact(stride) {
+                    let word = |at: usize| u64::from_le_bytes(row[at..at + 8].try_into().unwrap());
+                    if let Some(place) = TailPlace::new(word(72) >> PLACE_SHIFT) {
+                        places.row(word(32), place);
+                    }
+                }
+            }
             tally.rows += filled as u64;
             tally.compact |= matches!(form, Form::Compact);
             tally.top = Some(unit);
@@ -3260,11 +4039,24 @@ impl Context {
         Some(stated.as_ref().unwrap_or(&self.hasher))
     }
 
-    fn routed(&self, router: &KeyHasher, live: &[CaptureEntry]) -> Vec<Chunk> {
-        let mut chunks: Vec<Entries> = (0..self.destinations).map(|_| Entries::default()).collect();
-        for entry in live {
-            let (print, dest) = self.route(router, &entry.key);
-            chunks[dest].push(entry, print);
+    fn routed(&self, router: &KeyHasher, live: &Live) -> Vec<Chunk> {
+        let mut prints = Vec::with_capacity(live.len());
+        let mut rooms = vec![(0, 0); self.destinations];
+        for member in live.iter() {
+            let (print, dest) = self.route(router, &member.identity.key);
+            prints.push(print);
+            rooms[dest].0 += 1;
+            rooms[dest].1 += member.extents.len();
+        }
+        let room = |(entries, extents)| Entries {
+            entries: Vec::with_capacity(entries),
+            extents: Vec::with_capacity(extents),
+        };
+        let mut chunks: Vec<Entries> = rooms.into_iter().map(room).collect();
+        for (member, print) in live.iter().zip(prints) {
+            let dest = reduce(print, self.destinations);
+            chunks[dest].entries.push(Loaded::of_member(&member, print));
+            chunks[dest].extents.extend_from_slice(member.extents);
         }
         chunks.into_iter().map(Chunk::of).collect()
     }
@@ -3276,10 +4068,10 @@ impl Context {
         (words[0], reduce(words[0], self.destinations))
     }
 
-    fn stated(&self, unit: &[u8]) -> Result<Option<KeyPair>, UnitDamage> {
+    fn stated(&self, unit: &[u8]) -> Result<Stated, UnitDamage> {
         let mut tally = Tally::default();
         self.unit(self.write, 0, unit, &mut tally, (&mut Vec::new(), 0..0))?;
-        Ok(tally.pair)
+        Ok((tally.pair, tally.hand))
     }
 
     /// Adds `row`'s checks that need no other row to `tally`, routes an opening row's key into `row.print` and
@@ -3287,7 +4079,9 @@ impl Context {
     /// `facts`.
     fn check(&self, router: &KeyHasher, row: &mut Row, tally: &mut Tally, facts: &mut [Routed]) {
         if row.index == 0 {
-            tally.shape |= !entry_in_bounds(usize::from(row.count), row.tail);
+            let count = usize::from(row.count);
+            let apart = row.form == Form::Placed && apart_in_bounds(count, row.tail);
+            tally.shape |= !(apart || entry_in_bounds(count, row.tail));
             let (print, dest) = self.route(router, &row.key);
             (row.print, row.dest) = (print, dest as u32);
             facts[dest].openers += 1;
@@ -3319,7 +4113,7 @@ impl Context {
         if row.index + 1 == row.count
             && let Ok((record, _)) = &self.checked
         {
-            tally.bounds |= !last_fits(record, row.extent, row.tail);
+            tally.bounds |= !end_fits(record, row.extent, row.tail);
         }
     }
 }
@@ -3351,6 +4145,7 @@ impl SlotDecode {
             short,
             counts,
             unit_0,
+            later,
             ..
         } = self.tally;
         let Regroup {
@@ -3370,7 +4165,12 @@ impl SlotDecode {
             patch,
             ..
         } = *self.replayed?;
-        let (held, failed, unread, found) = (self.damage, self.failed, self.unread, self.found);
+        let (held, failed, found) = (self.damage, self.failed, self.found);
+        let (mut unread, mut lost) = (self.unread, self.lost);
+        let kept = |unit: &u32| *unit > 0 && found > 0;
+        unread.extend(lost.iter().copied().filter(|unit| !kept(unit)));
+        unread.sort_unstable();
+        lost.retain(kept);
         let content = |at: usize| UnitDamage::Content { unit: at as u32 };
         let mixed = self.tally.mixed().map(|unit| unit as usize);
         let compact = self.tally.has_compact();
@@ -3378,7 +4178,7 @@ impl SlotDecode {
         let (fewest, most) = form.rows(self.context.write);
         // An undecoded data unit before the last holds `fewest` to `most` rows of the slot's form, and an undecoded last
         // unit 1 to `most`, so the slot's total row count lies between `low` and `high`.
-        let undecoded = (failed.iter().chain(&unread)).filter(|&&unit| unit > 0);
+        let undecoded = (failed.iter().chain(&unread).chain(&lost)).filter(|&&unit| unit > 0);
         let (low, high) = undecoded.fold((rows, rows), |(low, high), &unit| {
             let least = if unit as usize == last { 1 } else { fewest };
             (
@@ -3438,6 +4238,7 @@ impl SlotDecode {
         }
         .or(inconsistent.then(|| content(counted_at)));
         let (verdict, cause, final_set) = match guarded {
+            _ if later => (Err(LoadRefusal::StaleWrite), Some(LoadCause::Later), false),
             _ if inconsistent => (
                 Err(LoadRefusal::StaleWrite),
                 (!unchecked).then_some(LoadCause::Saved),
@@ -3469,12 +4270,16 @@ impl SlotDecode {
                 other,
             }),
             suffix: report,
+            lost,
             slot_superseded,
             slot_withheld,
             slot_found: found,
             disputed_units: self.disputed,
             pair: self.pair,
+            version: self.tally.version(),
             second_reads: self.reissued,
+            first_unit_read: None,
+            first_lsn_read: None,
             patch,
         })
     }
@@ -3495,10 +4300,10 @@ struct Regroup {
     places: Vec<(usize, usize)>,
     /// The open entry, with its fingerprint and destination, the extent index the next row must carry and the entry's
     /// extent count; an orphan entry, opened by a continuation row, consumes its rows and is never kept.
-    open: Option<(CaptureEntry, (u64, u32), u16, u16)>,
+    open: Option<(CaptureEntry, Route, u16, u16)>,
     orphan: bool,
     /// The entry the last undecoded unit cut.
-    cut: Option<(CaptureEntry, (u64, u32), u16, u16)>,
+    cut: Option<(CaptureEntry, Route, u16, u16)>,
     /// The undecoded data units since the last regrouped row; while nonzero, the next row may continue the entry those
     /// units cut.
     hidden: usize,
@@ -3571,21 +4376,23 @@ impl Regroup {
                         self.put(row.dest as usize, row.loaded(), &[row.extent]);
                         continue;
                     }
-                    (row.open(left), (row.print, row.dest))
+                    (row.open(left), (row.print, row.dest, row.visited))
                 }
                 held => {
                     if !self.resumes(at, held.is_some(), row) {
                         self.starts += 1;
                     }
                     self.orphan = row.index != 0;
-                    (row.open(left), (row.print, row.dest))
+                    (row.open(left), (row.print, row.dest, row.visited))
                 }
             };
             if row.index + 1 < row.count {
                 self.open = Some((entry, route, row.index + 1, row.count));
             } else if !std::mem::take(&mut self.orphan) {
-                let (print, dest) = route;
-                self.put(dest as usize, Loaded::of(&entry, print), &entry.extents);
+                let (print, dest, visited) = route;
+                let mut whole = Loaded::of(&entry, print);
+                whole.tail = marked(whole.tail, visited);
+                self.put(dest as usize, whole, &entry.extents);
             }
         }
     }
@@ -3618,7 +4425,7 @@ impl Regroup {
     /// `index` total at most `hidden * counts.run`, and the hidden units then account for at least that total.
     fn resumes(&mut self, at: usize, held: bool, row: &Row) -> bool {
         let (cut, hidden) = (self.cut.take(), std::mem::take(&mut self.hidden));
-        let counts = self.counts[row.form as usize];
+        let counts = self.counts[row.form.shape()];
         let (fewest, run, widest) = (
             hidden * counts.fewest,
             hidden * counts.run,
@@ -3683,7 +4490,7 @@ impl Regroup {
 #[cfg(kani)]
 mod verification {
     use super::super::capture::CaptureEntry;
-    use super::{Checkpoint, Member, ROW_LEN, fields, put_row, row};
+    use super::{Checkpoint, Member, ROW_LEN, UNIT_LEN, chunk_bytes, fields, put_row, row};
     use crate::net::ownership::Shard;
 
     /// Over two symbolic `(shard, session, capture, unit)` tuples: the unit identities are equal exactly when the
@@ -3715,23 +4522,34 @@ mod verification {
         assert_eq!(x.session, a.session);
     }
 
-    /// Over symbolic row bytes: [`row`] admits exactly the rows whose reserved bytes are zero and whose extent index
-    /// lies below a nonzero extent count, and [`put_row`] of an admitted row's fields, for an entry of up to three
-    /// extents, writes the same bytes back.
+    /// [`row`] admits exactly the rows whose reserved bytes are zero, whose byte 74 is zero or, for an extent index
+    /// of zero under `marks`, one, and whose extent index lies below a nonzero extent count. [`put_row`] of an
+    /// admitted row's fields and mark, for an entry of up to three extents, writes the same bytes back.
     #[kani::proof]
     #[kani::unwind(97)]
     fn row_codec_round_trips_and_refuses_reserved_bytes() {
         let bytes: [u8; ROW_LEN] = kani::any();
+        let marks: bool = kani::any();
         let index = u16::from_le_bytes([bytes[70], bytes[71]]);
         let count = u16::from_le_bytes([bytes[72], bytes[73]]);
-        let zero = bytes[74..80].iter().chain(&bytes[88..96]).all(|&b| b == 0);
-        let decoded = row(&bytes);
+        let zero = bytes[75..80].iter().chain(&bytes[88..96]).all(|&b| b == 0);
+        let mark = match bytes[74] {
+            0 => Some(false),
+            1 if marks && index == 0 => Some(true),
+            _ => None,
+        };
+        let decoded = row(&bytes, marks, None);
         kani::cover!(decoded.is_some());
-        kani::cover!(decoded.is_none() && zero);
-        assert_eq!(decoded.is_some(), zero && count > 0 && index < count);
+        kani::cover!(decoded.is_some_and(|row| row.visited));
+        kani::cover!(decoded.is_none() && zero && bytes[74] == 1);
+        assert_eq!(
+            decoded.is_some(),
+            zero && mark.is_some() && count > 0 && index < count
+        );
         let Some(decoded) = decoded else {
             return;
         };
+        assert_eq!(Some(decoded.visited), mark);
         kani::assume(decoded.count <= 3);
         let entry = CaptureEntry {
             key: decoded.key,
@@ -3747,8 +4565,59 @@ mod verification {
         let member = Member {
             fields: &fields(&entry),
             extents: &entry.extents,
+            visited: decoded.visited,
+            place: None,
         };
-        put_row(&mut written, &member, decoded.index, decoded.extent);
+        let place = (decoded.index, decoded.visited);
+        put_row(&mut written, &member, place, decoded.extent);
         assert!(written == bytes);
+    }
+
+    fn placed_slot() -> (u32, u32, u128, u128) {
+        let units: u32 = kani::any();
+        kani::assume((1..=4096).contains(&units));
+        let slot_units: u32 = kani::any();
+        kani::assume((units..=4096).contains(&slot_units));
+        let shift: u32 = kani::any();
+        kani::assume(shift <= 6);
+        let per = 1u32 << shift;
+        let start: u32 = kani::any();
+        kani::assume(start < per);
+        let last = (start + units - 1) >> shift;
+        let window = chunk_bytes((1, 1), 1, UNIT_LEN as u128);
+        let charged = chunk_bytes((units, slot_units), 1, u128::from(per) * UNIT_LEN as u128);
+        (units, per, charged, (u128::from(last) + 1) * window)
+    }
+
+    #[kani::proof]
+    fn the_chunk_state_charge_covers_every_window_a_slot_touches() {
+        let (units, per, charged, touched) = placed_slot();
+        assert!(
+            charged >= touched,
+            "the charge covers each window from the slot's first unit to its last"
+        );
+        kani::cover!(
+            charged == touched && per == 64 && units == 56,
+            "a slot of 56 units over two windows of 64 is charged exactly those two"
+        );
+        kani::cover!(
+            charged == touched && per == 1,
+            "a slot in one-unit windows is charged one window a unit"
+        );
+        kani::cover!(
+            charged > touched && per == 1,
+            "a slot with split reads is charged more"
+        );
+    }
+
+    #[kani::proof]
+    fn a_planted_charge_of_the_quotient_alone_misses_a_window() {
+        let (units, per, _, touched) = placed_slot();
+        let window = chunk_bytes((1, 1), 1, UNIT_LEN as u128);
+        let quotient = u128::from(units.div_ceil(per)) * window;
+        kani::cover!(
+            quotient < touched && per == 64 && units == 56,
+            "a planted charge of the quotient misses the second window of 56 units"
+        );
     }
 }

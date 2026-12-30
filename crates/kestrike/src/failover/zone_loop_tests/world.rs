@@ -13,11 +13,11 @@ use crate::failover::report::MAX_LEN;
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::evidence::{Instance, VolumeCondition};
 use crate::failover::zone_loop::sources::{
-    AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, InstanceSource, ListedVolume,
-    LoopClock, ReportSource, RequestSink, Unreachable, VolumeSource, Witness,
+    AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, Elapsed, InstanceSource,
+    ListedVolume, ReportSource, RequestSink, Unreachable, VolumeSource, Witness,
 };
 use crate::storage::store::sim::Shared;
-use crate::storage::store::{Item, Key, Outcome, Store, Unavailable, Write};
+use crate::storage::store::{AT_ONCE, Item, Key, Outcome, Store, Unavailable, Write};
 
 /// Each `Event` represents one request to `World` or a store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,7 +77,10 @@ pub(crate) struct Faults {
     pub(crate) sightings: Vec<(VolumeId, Vec<String>)>,
     /// `InstanceSource::late` returns the first flag; `VolumeSource::late` returns the second.
     pub(crate) late: (bool, bool),
+    pub(crate) reshaped: Option<fn(&mut Answers)>,
 }
+
+pub(crate) type Answers = Vec<Result<Option<Vec<u8>>, Unreachable>>;
 
 /// A volume and the callback [`Faults::listed`] runs behind that volume's next attachment listing.
 pub(crate) struct ListingHook(pub(crate) VolumeId, pub(crate) Box<dyn FnOnce()>);
@@ -135,11 +138,15 @@ pub(crate) struct World {
     /// The replies of the next deliveries, oldest first; a delivery past the queue reads `Delivered`.
     pub(crate) deliveries: std::collections::VecDeque<Delivery>,
     pub(crate) clock: Rc<std::cell::Cell<Option<u64>>>,
+    pub(crate) cost_us: Rc<std::cell::Cell<u64>>,
+    pub(crate) report_us: u64,
 }
 
-impl LoopClock for World {
-    fn read_us(&mut self) -> Option<u64> {
-        self.clock.get()
+pub(crate) struct Standing(pub(crate) u64, pub(crate) Rc<std::cell::Cell<Option<u64>>>);
+
+impl Elapsed for Standing {
+    fn elapsed_us(&mut self) -> Option<u64> {
+        self.1.get().map(|stood| self.0.saturating_add(stood))
     }
 }
 
@@ -166,6 +173,8 @@ impl World {
             requests: Vec::new(),
             deliveries: std::collections::VecDeque::new(),
             clock: Rc::new(std::cell::Cell::new(Some(0))),
+            cost_us: Rc::default(),
+            report_us: 0,
         }
     }
 
@@ -333,13 +342,23 @@ fn follow(listed: &mut ListedVolume) {
 }
 
 impl ReportSource for World {
-    fn latest(&mut self, host: Host) -> Result<Option<Vec<u8>>, Unreachable> {
-        self.record(Event::Report(host));
-        if self.faults.reports.contains(&host) {
-            return Err(Unreachable);
+    fn latest(&mut self, hosts: &[Host]) -> Answers {
+        let groups = hosts.len().div_ceil(AT_ONCE) as u64;
+        let past = |stood: u64| stood.saturating_add(self.report_us.saturating_mul(groups));
+        self.clock.set(self.clock.get().map(past));
+        let mut answer = |host: &Host| {
+            self.record(Event::Report(*host));
+            if self.faults.reports.contains(host) {
+                return Err(Unreachable);
+            }
+            let bytes = self.reports.get(host);
+            Ok(bytes.map(|bytes| bytes[..bytes.len().min(MAX_LEN + 1)].to_vec()))
+        };
+        let mut answers: Answers = hosts.iter().map(&mut answer).collect();
+        if let Some(reshape) = self.faults.reshaped {
+            reshape(&mut answers);
         }
-        let bytes = self.reports.get(&host);
-        Ok(bytes.map(|bytes| bytes[..bytes.len().min(MAX_LEN + 1)].to_vec()))
+        answers
     }
 }
 
@@ -909,5 +928,9 @@ impl<S: Store> Store for Recording<S> {
 
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }

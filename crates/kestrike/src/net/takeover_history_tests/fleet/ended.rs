@@ -106,6 +106,14 @@ fn with<T>(read: impl FnOnce(&mut Case) -> T) -> Option<T> {
     CASE.with(|case| case.borrow_mut().as_mut().map(read))
 }
 
+pub(crate) fn refuse_armed(entry: &str) {
+    let armed = CASE.with(|case| case.borrow().is_some());
+    assert!(
+        !armed,
+        "an ended case is armed, and {entry} stands for a run under no case"
+    );
+}
+
 pub(super) fn absent(volume: VolumeId, host: Host) -> bool {
     let absent = with(|case| {
         let absent = case.target == Some((volume, host)) && (case.unlisted.is_none() || case.gone);
@@ -488,7 +496,8 @@ impl Fleet<'_> {
             let ready = serving.is_some_and(|serving| {
                 serving.rising.is_none() && serving.owner.readiness() == Readiness::Live
             });
-            let requests = self.cells[cell].flip_requests;
+            let counted = &self.cells[cell];
+            let requests = counted.flip_requests + counted.void_requests;
             let state = match (serving.is_some(), stands, ready) {
                 (false, ..) => "none",
                 (true, false, _) => "ended",

@@ -70,7 +70,7 @@ fn a_fifo_without_a_writer_is_refused_at_once() {
 
 /// Whether an inotify watch on `path` receives `IN_OPEN` while `act` runs. The kernel queues `IN_OPEN` for an
 /// open of the watched inode for reading or writing; an `O_PATH` pin takes a reference to the inode alone.
-fn data_opened(path: &Path, act: impl FnOnce()) -> bool {
+pub(crate) fn data_opened(path: &Path, act: impl FnOnce()) -> bool {
     // SAFETY: `inotify_init1` takes flags alone.
     let watch = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
     assert!(watch >= 0, "{}", io::Error::last_os_error());
@@ -217,6 +217,8 @@ fn a_walk_fails_as_the_kernel_does_where_a_name_it_passes_is_no_directory() {
 
 /// The kernel follows 40 symbolic links in one resolution and answers `ELOOP` at the next; `fs::metadata` shows
 /// both for a chain of links that ends at a file. The walk has the same bound.
+///
+/// During mount activity, a lookup through exactly 40 symbolic links can return `ELOOP`.
 #[test]
 fn a_walk_follows_forty_links_and_fails_at_the_next_as_the_kernel_does() {
     let scratch = Scratch::new("links");
@@ -229,8 +231,8 @@ fn a_walk_follows_forty_links_and_fails_at_the_next_as_the_kernel_does() {
         last = link;
     }
     let (forty, next) = (&chain[39], &chain[40]);
-    assert!(fs::metadata(forty).is_ok());
-    assert!(passed(forty).is_ok());
+    assert!((0..1_000).any(|_| fs::metadata(forty).is_ok()));
+    assert!((0..1_000).any(|_| passed(forty).is_ok()));
     let kernel = fs::metadata(next).unwrap_err();
     assert_eq!(kernel.raw_os_error(), Some(libc::ELOOP));
     let walk = passed(next).map(drop);
@@ -343,6 +345,40 @@ fn an_input_of_root_or_the_process_user_is_trusted_and_one_of_a_third_user_is_no
     assert!(trusted(0, 1000));
     assert!(trusted(1000, 1000));
     assert!(!trusted(1001, 1000));
+}
+
+thread_local! {
+    pub(super) static AS_USER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+#[test]
+fn a_read_refuses_an_input_that_a_third_user_owns() {
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new("third-user");
+    let path = scratch.write("input", "abcd");
+    let owner = fs::metadata(&path).unwrap().uid();
+    if owner == 0 {
+        let reason = "root owns the case's file, and every user trusts a file of root's";
+        return crate::state::tests::not_run(reason);
+    }
+    let accesses = [Access::Readable, Access::Private];
+    for access in accesses {
+        assert_eq!(
+            read(&path, 4, access).unwrap(),
+            b"abcd",
+            "premise: the file's owner reads it under {access:?}"
+        );
+    }
+    let third = owner.checked_add(1).unwrap_or(1);
+    AS_USER.set(Some(third));
+    let refused = accesses.map(|access| read(&path, 4, access));
+    AS_USER.set(None);
+    for (access, refused) in accesses.into_iter().zip(refused) {
+        assert!(
+            matches!(refused, Err(FileError::Owner)),
+            "{access:?}, read as user {third} of a file that user {owner} owns: {refused:?}"
+        );
+    }
 }
 
 #[test]

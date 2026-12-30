@@ -109,8 +109,9 @@ the interrupted start's ordinal, the boot ids of both starts' records and of the
 act's key and version, each null where it was not read. A cycle is checked once: check lodges its report only
 at a free name, and exits 2 ahead of its first request where cell-check.<ordinal> of the last start stands.
 The interrupted start is the latest start below the judged one whose open record reads warm or cold. The
-search for it passes a start with a refused open and a start with neither an open record nor a tenure record,
-and finds none at a start with a tenure record and no open record and at a record that does not read.
+search for it passes a start with a refused open and a start with no owner's record, and finds none at a
+start with a tenure record and no open record, at one with an owner's record and no tenure record and at a
+record that does not read.
 A passed start whose open record names a session or the reason code publication, or does not read, reached
 the disk, and check then reads check:hold-record.
 check chooses between these rules and the cell's own by the open record of the last start, ahead of its
@@ -1001,7 +1002,7 @@ pub(crate) fn filled_behind<C: Call>(
         exercise,
         connect,
         |call, book, (open, last, session), pattern| match held_under(var, open)? {
-            None => exercise::filled(call, book, session, pattern),
+            None => commands::filled_line(call, book, session, pattern, out),
             Some(instant) => {
                 let (at, _) = held_act(pattern).ok_or(NO_ACT)?;
                 let start = (&exercise.base, last, session);
@@ -1315,6 +1316,7 @@ pub(crate) fn held_check<C: Call>(
     out: &mut impl Write,
     instant: Instant,
 ) -> i32 {
+    let _said = super::said::Deferred::begin();
     let configured = outside_state(&exercise.base.state, &inputs(&exercise));
     let held = match configured.and_then(|()| state_held(&exercise.base.state, owner)) {
         Ok(held) => held,

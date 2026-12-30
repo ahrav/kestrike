@@ -27,22 +27,32 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::process::{Command, ExitStatus, Output, Stdio};
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
+use super::aside::{Unmoved, move_kept};
+#[cfg(test)]
+use super::binder::BindError;
+#[cfg(test)]
 use super::fake_disk::Disks;
 #[cfg(test)]
 use super::fake_links;
+#[cfg(test)]
+use super::fake_neighbors;
+#[cfg(test)]
+use super::fake_routes;
 #[cfg(test)]
 use super::group::VIABLE;
 #[cfg(test)]
 use super::host::{CHUNK, Fed, Host};
 #[cfg(test)]
-use super::host::{Kernel, Started};
+use super::host::{Census, Kernel, Started, run_once_finished};
 #[cfg(test)]
-use super::lock::{DEVICE_LOCKS, DeviceLock};
+use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock};
 #[cfg(test)]
 use super::metadata::Metadata;
 #[cfg(test)]
@@ -167,6 +177,21 @@ pub(super) struct Fixture {
 /// while it holds it.
 pub(super) static LIVE: (Mutex<u32>, Condvar) = (Mutex::new(0), Condvar::new());
 
+/// `ENTERED` stores each live membership's id and entering thread name, oldest membership first. For unnamed
+/// threads, `ENTERED` stores `an unnamed thread`. Every access happens under the lock of [`LIVE`], so the list
+/// holds one entry per counted membership.
+static ENTERED: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
+
+/// The caller holds the lock of [`LIVE`], so the names match the count the caller read.
+fn entered() -> String {
+    let entered = ENTERED.lock().unwrap_or_else(PoisonError::into_inner);
+    let threads: Vec<&str> = entered.iter().map(|(_, thread)| thread.as_str()).collect();
+    format!(
+        "; the threads that entered them, oldest first: {}",
+        threads.join(", ")
+    )
+}
+
 /// `unshare(CLONE_FS)` gives the thread that runs `body` a private working directory, so changes
 /// `body` makes to its working directory affect only its thread. After `body` returns normally, the
 /// function checks that the caller's working directory matches its value before `body` ran. A panic
@@ -202,17 +227,27 @@ pub(crate) fn in_own_working_directory(body: impl FnOnce() + Send) {
 }
 
 /// The membership in [`LIVE`] of a fixture, or of a test that holds a lock's file, a listening socket or a stream's
-/// end. [`Live::enter`] is its one constructor, so each value's drop ends a membership that `enter` began.
+/// end. [`Live::enter`] is its one constructor, so each value's drop ends a membership that `enter` began. The
+/// value holds the id of its entry in [`ENTERED`].
 #[must_use = "the membership ends when the value drops"]
 #[cfg(test)]
-pub(crate) struct Live(());
+pub(crate) struct Live(u64);
 
 #[cfg(test)]
 impl Live {
     pub(crate) fn enter() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         observed(Edge::Start);
-        *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-        Self(())
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("an unnamed thread").to_owned();
+        let mut live = LIVE.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *live += 1;
+        ENTERED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((id, name));
+        Self(id)
     }
 }
 
@@ -220,7 +255,13 @@ impl Live {
 impl Drop for Live {
     fn drop(&mut self) {
         observed(Edge::End);
-        *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        let mut live = LIVE.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *live -= 1;
+        ENTERED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(id, _)| *id != self.0);
+        drop(live);
         LIVE.1.notify_all();
     }
 }
@@ -271,10 +312,12 @@ pub(super) static EXPIRED: AtomicBool = AtomicBool::new(false);
 pub(super) const QUIET: Duration = Duration::from_secs(300);
 
 /// Returns the guard of [`LIVE`] once its count is zero, waiting at most
-/// `bound` from the call's entry into the wait with the lock held. A count
-/// still above zero at the bound sets `expired`, drops the guard and panics with the count and the bound.
+/// `bound` from the call's entry into the wait with the lock held. If the count remains above zero at the
+/// bound, the call sets `expired`, drops the guard and panics with the count, the bound and the name of the
+/// thread that entered each live membership, oldest first.
 /// A call that enters while `expired` is set and finds the count above zero panics at once and names the earlier
-/// expiry; one that entered with it unset waits up to its own bound, or returns once the count is zero. A
+/// expiry and the entering threads of the memberships live at its check. A call that finds `expired` unset waits
+/// up to its own bound and returns the guard if the count reaches zero. A
 /// call that finds the count at zero clears `expired` and returns the
 /// guard, and the next call that finds live memberships waits up to its
 /// `bound`. The panic leaves the count unchanged.
@@ -327,14 +370,15 @@ pub(crate) fn quiet_noting(
     }
     expired.store(true, Ordering::Relaxed);
     let count = *live;
+    let entered = entered();
     drop(live);
     if latched {
         panic!(
-            "{count} memberships live and an earlier wait of this process expired: this call did not wait"
+            "{count} memberships live and an earlier wait of this process expired: this call did not wait{entered}"
         )
     }
     panic!(
-        "{count} memberships live after {bound:?}: a fixture or a test that holds a membership stays live"
+        "{count} memberships live after {bound:?}: a fixture or a test that holds a membership stays live{entered}"
     )
 }
 
@@ -369,9 +413,10 @@ pub(crate) fn status_quiet(command: &mut Command) -> io::Result<ExitStatus> {
 /// The bind module's copy of the stand-in writer of the measurement cell's binding cases, for the case
 /// that forks a copy of the process beside the writer. The function's text is that of
 /// `storage/device/spdk/hardware_tests/cell/binding_tests/stand_in.rs`, whose comment states what the
-/// call does, what the caller owes and when it panics. Two copies stand because the cell's directory
-/// also builds in a second tree, whose bind module holds no stand-in writer, and because the tree's
-/// source scans refuse a file that two modules take in.
+/// call does, what the caller owes and when it panics. The cell's cases cannot call this copy: the
+/// cell's directory also builds in the start commit's tree (`cell/start-commit-recipe.md`), whose bind
+/// module holds no such writer, and no code of that directory compiled there names an item of the bind
+/// module outside `cell/binding.rs`.
 /// `the_fixture_module_s_stand_in_writer_has_the_text_of_the_cell_s` holds the two texts equal.
 #[cfg(test)]
 pub(super) fn written_by_a_child(
@@ -412,7 +457,7 @@ pub(super) fn written_by_a_child(
 ///
 /// As [`written_by_a_child`] does.
 #[cfg(test)]
-pub(super) fn executable_beside(path: &Path, text: &str, beside: impl FnOnce()) {
+pub(crate) fn executable_beside(path: &Path, text: &str, beside: impl FnOnce()) {
     written_by_a_child(path, text, |writer| {
         beside();
         output_quiet(writer)
@@ -529,6 +574,35 @@ pub(crate) fn disk_temp_base() -> PathBuf {
     disk_base(crate::scratch::temp_base(euid()))
 }
 
+/// `owner_dir` creates `path` with each missing parent and leaves `path` at mode 0755 under every umask.
+#[cfg(test)]
+pub(crate) fn owner_dir(path: impl AsRef<Path>) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    let path = path.as_ref();
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o755)
+        .create(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+}
+
+/// `record_at` writes `bytes` as the whole content of `path` and leaves the file at mode 0600 under every umask.
+#[cfg(test)]
+pub(crate) fn record_at(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    file.write_all(bytes.as_ref())
+}
+
 /// `disk_base` returns `base` when its filesystem type is known and differs from both tmpfs and ramfs. Otherwise,
 /// `disk_base` prepares `$HOME/.tmp/kestrike-disk-scratch` and returns that directory's canonical path.
 ///
@@ -607,7 +681,7 @@ pub(crate) fn assert_exited_children_wait() {
 
 /// The first call selects the fixture root; later calls reuse that path.
 #[cfg(test)]
-pub(super) fn tmpfs_or_temp_dir() -> PathBuf {
+pub(crate) fn tmpfs_or_temp_dir() -> PathBuf {
     static BASE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     BASE.get_or_init(|| tmpfs_or(Path::new("/dev/shm"), temp_base))
         .clone()
@@ -622,7 +696,7 @@ pub(super) fn tmpfs_or(shm: &Path, fallback: fn() -> PathBuf) -> PathBuf {
 }
 
 #[cfg(test)]
-pub(super) fn on_writable_tmpfs(dir: &Path) -> bool {
+pub(crate) fn on_writable_tmpfs(dir: &Path) -> bool {
     tmpfs_probe(dir, system_statfs, effective_access)
 }
 
@@ -715,11 +789,11 @@ impl Fixture {
             "sys/bus/pci/drivers/vfio-pci",
             "dev/vfio",
             "proc/self",
-            "run",
             "proc/sys/kernel/random",
         ] {
             fs::create_dir_all(fixture.root.join(dir)).unwrap();
         }
+        owner_dir(fixture.state_dir()).unwrap();
         fixture.file(
             "sys/module/vfio/parameters/enable_unsafe_noiommu_mode",
             "Y\n",
@@ -778,10 +852,11 @@ impl Fixture {
         fixture
     }
 
-    /// Adds `line` to the neighbor entries of `netdev`, as `ip neigh` prints them.
+    /// Adds `line` to the neighbor entries of `netdev`: one entry's JSON
+    /// object and a newline, as [`neighbor_entry`] renders it.
     pub(super) fn neighbor(&self, netdev: &str, line: &str) {
         let path = self.root.join("neigh").join(netdev);
-        let table = fs::read_to_string(&path).unwrap_or_default();
+        let table = neighbor_table(&path).unwrap();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, format!("{table}{line}")).unwrap();
     }
@@ -1094,14 +1169,14 @@ impl Fixture {
     }
 
     pub(super) fn lock_device(&self, bdf: &str) -> DeviceLock {
-        DeviceLock::acquire(&self.device_locks(), bdf).unwrap()
+        device_acquired_once_free(&self.device_locks(), bdf).unwrap()
     }
 }
 
 /// The fixture host whose tree lies under `root`, as [`Fixture::new`] lays
 /// it out.
 #[cfg(test)]
-pub(super) fn host_at(root: &Path) -> Host {
+pub(crate) fn host_at(root: &Path) -> Host {
     Host {
         root: root.to_owned(),
         sys: root.join("sys"),
@@ -1218,8 +1293,34 @@ impl Drop for Fixture {
             let premise = inotify_premise(refused);
             let _ = writeln!(io::stderr(), "at the fixture's drop, {premise}");
         }
-        let _ = fs::remove_dir_all(&self.root);
+        let _ = remove_unmounted(&self.root);
     }
+}
+
+#[cfg(test)]
+pub(super) fn remove_unmounted(root: &Path) -> io::Result<()> {
+    use std::io::Write;
+    let free = fs::canonicalize(root).and_then(|at| {
+        let table = fs::read_to_string("/proc/thread-self/mountinfo")?;
+        let mut records = super::identity::records(&table).peekable();
+        if records.peek().is_none() {
+            return Err(io::Error::other("the mount table holds no record"));
+        }
+        for record in records {
+            let point = record
+                .and_then(|mount| super::identity::unescaped(mount.at))
+                .ok_or_else(|| io::Error::other("a record of the mount table does not parse"))?;
+            if point.starts_with(&at) {
+                let held = format!("{} is a mount point", point.display());
+                return Err(io::Error::other(held));
+            }
+        }
+        Ok(())
+    });
+    if let Err(reason) = &free {
+        let _ = writeln!(io::stderr(), "{}: not removed: {reason}", root.display());
+    }
+    free.and_then(|()| fs::remove_dir_all(root))
 }
 
 /// For a failed inotify allocation, `inotify_premise` reports `error`, its
@@ -1293,6 +1394,18 @@ pub(super) fn hold_ring(fixture: &Fixture, task: &str, fd: u32, info: &str) {
     fs::write(table.join("anon_inode:[io_uring]"), "").unwrap();
     symlink("anon_inode:[io_uring]", table.join(fd.to_string())).unwrap();
     fixture.file(&format!("proc/{task}/fdinfo/{fd}"), info);
+}
+
+/// What `path` names against `held`, a descriptor a case opened on the file it laid there and keeps open across
+/// the act it tests: whether the name links that file, by device and inode, and the file's link count. A file
+/// system can give a freed inode number to the next file made, so a case that compares a number it read
+/// earlier takes a file laid in the removed one's place for the one it laid; while the descriptor is open the
+/// laid file's number is given to no other file. `None` where the name links no entry or a look fails.
+#[cfg(test)]
+pub(crate) fn laid(path: &Path, held: &File) -> Option<(bool, u64)> {
+    let (named, held) = (fs::symlink_metadata(path).ok()?, held.metadata().ok()?);
+    let same = (named.dev(), named.ino()) == (held.dev(), held.ino());
+    Some((same, held.nlink()))
 }
 
 /// `data_opened` returns `true` if an inotify watch on `path` receives `IN_OPEN` while `act` runs. The kernel
@@ -1498,12 +1611,45 @@ pub(super) fn lock_requests(locks: &Path) -> Vec<(String, bool)> {
     requests.collect()
 }
 
-/// `None` for every path. A ring reading opens each record itself, as
-/// [`Host::regular`] opens a file, which refuses a FIFO at the record's
-/// path.
 #[cfg(test)]
-pub(super) fn piped_record(_record: &Path) -> Option<io::Result<File>> {
-    None
+pub(crate) fn once_free<T>(mut ask: impl FnMut() -> T, transient: impl Fn(&T) -> bool) -> T {
+    let asked = Instant::now();
+    loop {
+        let answer = ask();
+        if !transient(&answer) || asked.elapsed() >= Duration::from_secs(10) {
+            return answer;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn would_block<T>(taken: &io::Result<T>) -> bool {
+    taken
+        .as_ref()
+        .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+}
+
+#[cfg(test)]
+pub(crate) fn acquired_once_free(state: &Path) -> io::Result<OwnerLock> {
+    once_free(|| OwnerLock::acquire(state), would_block)
+}
+
+#[cfg(test)]
+pub(crate) fn device_acquired_once_free(dir: &Path, bdf: &str) -> io::Result<DeviceLock> {
+    once_free(|| DeviceLock::acquire(dir, bdf), would_block)
+}
+
+#[cfg(test)]
+pub(crate) fn kept_moved_once_free(state: &Path) -> (Result<usize, Unmoved>, Vec<String>) {
+    let busy = BindError::Lock(io::ErrorKind::WouldBlock.into()).to_string();
+    let run = || {
+        let mut lines = Vec::new();
+        let ended = move_kept(state, &mut |line| lines.push(line));
+        (ended, lines)
+    };
+    let held = |(ended, _): &(Result<usize, Unmoved>, Vec<String>)| matches!(ended, Err(Unmoved::Refused(causes)) if causes.len() == 2 && causes[0] == busy);
+    once_free(run, held)
 }
 
 /// Holds one read end of each FIFO that appears at `fifos` until
@@ -1530,37 +1676,44 @@ pub(super) fn hold_readers(fifos: &[&Path], finished: impl Fn() -> bool) {
     }
 }
 
-/// One neighbor entry as `ip -4 neigh show dev <netdev>` prints it; `ip`
-/// prints kernel state zero, `NONE`, as an empty state list.
+/// The text of the fixture's neighbor table at `path`, and no text for a
+/// table no test wrote. A table that stands and cannot be read as text is
+/// an error, which a listing of it fails with and a writer of it panics
+/// on with the table's bytes as they were.
 #[cfg(test)]
-pub(super) fn neighbor_entry(address: &str, mac: Option<&str>, state: &str) -> String {
-    let mut entry = address.to_owned();
-    if let Some(mac) = mac {
-        entry += &format!(" lladdr {mac}");
+fn neighbor_table(path: &Path) -> io::Result<String> {
+    match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        table => table,
     }
-    if state != "NONE" {
-        entry += &format!(" {state}");
-    }
-    entry + "\n"
 }
 
-/// The fixture ENI's address line as `ip -4 -o addr show dev ens6` prints it.
+/// One line of a fixture's neighbor table: the entry's JSON object as
+/// `ip -4 -json -N neigh show dev <netdev>` prints it, and a newline. The
+/// state `NONE` is the kernel's state zero, for which `ip` prints no
+/// `state` member.
 #[cfg(test)]
-pub(super) const ENS6_ADDRESS: &str = "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope global dynamic ens6\\       valid_lft 3000sec preferred_lft 3000sec\n";
-
-/// The fixture ENI's link line as `ip -o link show dev ens6` prints it.
-#[cfg(test)]
-pub(super) const ENS6_LINK: &str = "3: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n";
+pub(super) fn neighbor_entry(address: &str, mac: Option<&str>, state: &'static str) -> String {
+    let mut entry = fake_neighbors::Entry::at(address);
+    if let Some(mac) = mac {
+        entry = entry.lladdr(mac);
+    }
+    if state != "NONE" {
+        entry = entry.state(state);
+    }
+    entry.line()
+}
 
 /// The command lines of the route read a restore of the fixture's ENI runs
 /// between its addresses and its routes, in the order it runs them: the
-/// ENI's routes by its interface index, every IPv4 route of the host and
-/// the host's links. The last two name no device.
+/// ENI's routes by its interface index and every IPv4 route of the host,
+/// from one process, and the host's links, from a second. The last two
+/// name no device.
 #[cfg(test)]
 pub(super) const ROUTE_READ: [&str; 3] = [
     "ip -4 -o route show table all dev if6",
     "ip -4 -o route show table all",
-    "ip -4 -o link show",
+    fake_links::LINKS,
 ];
 
 /// The local-table entry the kernel derives from the ENI's address, as the
@@ -1573,14 +1726,6 @@ pub(super) const ENS6_LOCAL: &str =
 #[cfg(test)]
 pub(super) const LOOPBACK_LOCAL: &str =
     "local 127.0.0.1 dev lo table local proto kernel scope host src 127.0.0.1 \n";
-
-/// The local-table entry the kernel derives from the loopback's IPv6
-/// address, as the complete listing of the host's IPv6 routes prints it.
-/// The fake kernel prints it for that listing until a case scripts the
-/// listing.
-#[cfg(test)]
-pub(super) const LOOPBACK6_LOCAL: &str =
-    "local ::1 dev lo table local proto kernel metric 0 pref medium \n";
 
 /// A change another actor makes to the fixture host.
 #[cfg(test)]
@@ -1609,7 +1754,9 @@ pub(super) struct FakeKernel {
     pub(super) runs: RefCell<Vec<String>>,
     /// Each tool process the binder started, as its program and
     /// arguments, in order. A process that was started and never fed
-    /// stands here and not in `runs`.
+    /// stands here and not in `runs`. A settled listing run is one entry
+    /// here and in `processes`, however many times the system kernel
+    /// would start its program.
     pub(super) starts: RefCell<Vec<String>>,
     /// The length of `runs` when each tool process began, in order: the
     /// commands one process read are the `runs` from its entry up to the
@@ -1618,6 +1765,19 @@ pub(super) struct FakeKernel {
     /// Each run asked for with a standard-output bound of its own, in
     /// order: the place of its process in `processes` and the bound.
     pub(super) wide: RefCell<Vec<(usize, usize)>>,
+    /// The commands of each run of keyed proxy lookups a neighbor read
+    /// started, one a line, in order. Such a run stands here and, by its
+    /// start, in `lookup_starts`, in none of `starts`, `processes` and
+    /// `runs`, and takes no `run_cost`: those tell of a read's two listings.
+    pub(super) lookups: RefCell<Vec<String>>,
+    /// Each run of keyed proxy lookups the binder started, as its program
+    /// and arguments, in order. A run that was started and never fed stands
+    /// here and not in `lookups`.
+    pub(super) lookup_starts: RefCell<Vec<String>>,
+    /// What the next runs of keyed proxy lookups end with, one per run in
+    /// order, before the fixture's proxy entries answer one again
+    /// ([`looked_up`](Self::looked_up)).
+    pub(super) lookup_ends: RefCell<VecDeque<io::Result<String>>>,
     /// Each solicitation, as `<hop> dev <netdev>`.
     pub(super) solicits: RefCell<Vec<String>>,
     /// The MAC each hop answers a solicitation with.
@@ -1650,7 +1810,22 @@ pub(super) struct FakeKernel {
     pub(super) after_write: RefCell<Option<(&'static str, Action)>>,
     /// An action run once, when the command line next runs and before its
     /// answer, modelling a change another actor makes while the command runs.
+    /// A run of keyed proxy lookups is named by its first command.
     pub(super) during_run: RefCell<Option<(String, Action)>>,
+    /// Whether a program [`Kernel::start`] starts runs at its finish, through
+    /// [`run_once_finished`], where it otherwise runs whole at its feed. A
+    /// change [`during_run`](Self::during_run) makes then falls behind the
+    /// feed of every program started beside it.
+    pub(super) at_finish: Cell<bool>,
+    /// The IPv6 routes and the IPv6 rules of the host, which the kernel
+    /// prints as the JSON of [`fake_routes::READ6`] for a capture's IPv6
+    /// program until a case scripts that command line in `outputs`: at
+    /// first the local-table entry of the loopback's address and the two
+    /// rules a host holds until one is added. The link listing of that
+    /// program shows the fixture's devices and, behind them, one link for
+    /// each other device a route here names.
+    pub(super) routes6: RefCell<Vec<fake_routes::Route>>,
+    pub(super) rules6: RefCell<Vec<fake_routes::Rule>>,
     /// Each run that was started holding an open file
     /// ([`Kernel::run_holding`]): its input, and the inode of that file.
     pub(super) holding: RefCell<Vec<(String, u64)>>,
@@ -1714,15 +1889,39 @@ impl FakeKernel {
             .collect()
     }
 
+    /// The links a capture's IPv6 program lists: the fixture's devices
+    /// and, behind them, one link for each other device an IPv6 route of
+    /// the fixture names, in the routes' order, at the interface indexes
+    /// from 1001 on.
+    fn links6(&self) -> Vec<fake_links::Link> {
+        let mut links = self.links();
+        for route in self.routes6.borrow().iter() {
+            for name in route.devices() {
+                if links.iter().all(|link| link.name != name) {
+                    let index = 1001 + u32::try_from(links.len()).unwrap();
+                    links.push(fake_links::Link::ether(index, name, "0a:00:00:00:10:01"));
+                }
+            }
+        }
+        links
+    }
+
+    /// What the fixture's own tables print for `line`, one of the three
+    /// listings of a capture's IPv6 program ([`fake_routes::READ6`]): its
+    /// links, its IPv6 routes and its IPv6 rules. `None` for another line.
+    pub(super) fn listed6(&self, line: &str) -> Option<String> {
+        match fake_routes::READ6.iter().position(|read| *read == line)? {
+            0 => Some(fake_links::json_numeric(&self.links6())),
+            1 => Some(fake_routes::json(&self.routes6.borrow())),
+            _ => Some(fake_routes::rules_json(&self.rules6.borrow())),
+        }
+    }
+
     pub(super) fn new(host: &Host) -> Self {
         let outputs = HashMap::from([
             (
                 fake_links::VERSION.to_owned(),
                 Some(fake_links::VERSION_LINE.to_owned()),
-            ),
-            (
-                "ip -4 -o addr show dev ens6".to_owned(),
-                Some(ENS6_ADDRESS.to_owned()),
             ),
             (
                 "ip -4 -o route show table all dev ens6".to_owned(),
@@ -1734,32 +1933,21 @@ impl FakeKernel {
                 ROUTE_READ[1].to_owned(),
                 Some(ENS6_LOCAL.to_owned()),
             ),
-            // The local-table entry of the loopback's IPv6 address, as the listing of every IPv6 table
-            // prints it on a host with IPv6. The capture asks for that listing only where the fixture
-            // holds an IPv6 address table.
             (
-                "ip -6 -o route show table all".to_owned(),
-                Some(LOOPBACK6_LOCAL.to_owned()),
+                fake_links::address_listing("ens6"),
+                Some(fake_links::addressed(
+                    &fake_links::ens6(),
+                    &[fake_links::ens6_address()],
+                )),
             ),
+            // The second ENI of the cases that add one stands at the PCI slot 7, which gives it
+            // the interface index 7 in the fixture's sysfs and in its link listings.
             (
-                "ip -4 -o link show dev ens6".to_owned(),
-                Some(ENS6_LINK.to_owned()),
-            ),
-            (
-                "ip -4 -o link show dev ens7".to_owned(),
-                Some(ENS6_LINK.replace("3: ens6", "4: ens7")),
-            ),
-            (
-                "ip -6 -o link show dev ens6".to_owned(),
-                Some(ENS6_LINK.to_owned()),
-            ),
-            (
-                "ip -6 -o link show dev ens7".to_owned(),
-                Some(ENS6_LINK.replace("3: ens6", "4: ens7")),
-            ),
-            (
-                "ip -4 -o addr show dev ens7".to_owned(),
-                Some("4: ens7    inet 10.0.1.7/24 brd 10.0.1.255 scope global ens7\n".to_owned()),
+                fake_links::address_listing("ens7"),
+                Some(fake_links::addressed(
+                    &fake_links::Link::ether(7, "ens7", ENI_MAC),
+                    &[fake_links::Address::inet("10.0.1.7", 24, "ens7").broadcast("10.0.1.255")],
+                )),
             ),
             // The rules a host holds until one is added or deleted.
             (
@@ -1778,6 +1966,9 @@ impl FakeKernel {
             starts: RefCell::new(Vec::new()),
             processes: RefCell::new(Vec::new()),
             wide: RefCell::new(Vec::new()),
+            lookups: RefCell::new(Vec::new()),
+            lookup_starts: RefCell::new(Vec::new()),
+            lookup_ends: RefCell::new(VecDeque::new()),
             solicits: RefCell::new(Vec::new()),
             answers: RefCell::new(HashMap::new()),
             on_settle: RefCell::new(Vec::new()),
@@ -1794,6 +1985,9 @@ impl FakeKernel {
             guarded_unbinds: RefCell::new(Vec::new()),
             after_write: RefCell::new(None),
             during_run: RefCell::new(None),
+            at_finish: Cell::new(false),
+            routes6: RefCell::new(vec![fake_routes::Route::local("::1", "lo")]),
+            rules6: RefCell::new(fake_routes::host_rules()),
             holding: RefCell::new(Vec::new()),
             before_write: RefCell::new(None),
             journal: RefCell::new(None),
@@ -1804,34 +1998,61 @@ impl FakeKernel {
 
 #[cfg(test)]
 impl FakeKernel {
-    /// A line in `outputs` or `queued` takes precedence over the fixture's
+    /// A line in `outputs`, or one with a reply still queued, takes
+    /// precedence over the fixture's
     /// `neigh/<netdev>` and `proxy/<netdev>` files, so a test can make a
-    /// listing fail or print malformed text. As in the kernel, proxy entries
-    /// are a table of their own: `proxy/<netdev>` answers only
-    /// `neigh show proxy`, and `neigh/<netdev>` only the `nud all` listing.
+    /// listing fail or print a text outside the form. Each file holds one
+    /// entry's JSON object a line, and a listing prints them as one array. As
+    /// in the kernel, proxy entries
+    /// are a table of their own: `neigh/<netdev>` answers only the `nud all`
+    /// listing of its device, and `proxy/<netdev>` only a `neigh show proxy`,
+    /// which is asked by no device and prints
+    /// the entries of every `proxy/<netdev>` file, each with its device's
+    /// name as the member `dev`, and then those of the file
+    /// [`fake_neighbors::PROXIES_OF_NO_DEVICE`], which a lookup for any
+    /// device matches, with no such member.
     fn neighbors(&self, line: &str) -> Option<io::Result<String>> {
         let words: Vec<&str> = line.split_whitespace().collect();
-        if self.outputs.borrow().contains_key(line) || self.queued.borrow().contains_key(line) {
+        let queued = |line: &str| {
+            let queued = self.queued.borrow();
+            queued.get(line).is_some_and(|replies| !replies.is_empty())
+        };
+        if self.outputs.borrow().contains_key(line) || queued(line) {
             return None;
         }
+        let root = &self.host.root;
+        let listed = |netdev: &str| {
+            let table = neighbor_table(&root.join("neigh").join(netdev));
+            Some(table.map(|table| fake_neighbors::json(&table)))
+        };
+        let proxies = || -> io::Result<String> {
+            let tables = fs::read_dir(root.join("proxy")).into_iter().flatten();
+            let mut tables: Vec<PathBuf> = tables.map(|table| table.unwrap().path()).collect();
+            tables.sort();
+            let mut entries = String::new();
+            for table in tables {
+                let device = table.file_name().unwrap().to_str().unwrap();
+                for entry in neighbor_table(&table)?.lines() {
+                    entries += &fake_neighbors::of_device(entry, device);
+                }
+            }
+            entries += &neighbor_table(&root.join(fake_neighbors::PROXIES_OF_NO_DEVICE))?;
+            Ok(fake_neighbors::json(&entries))
+        };
         match words[..] {
             [
                 "ip",
                 "-4",
-                "-o",
+                "-json",
+                "-N",
                 "neigh",
                 "show",
                 "dev",
                 netdev,
                 "nud",
                 "all",
-            ] => Some(Ok(fs::read_to_string(
-                self.host.root.join("neigh").join(netdev),
-            )
-            .unwrap_or_default())),
-            ["ip", "-4", "-o", "neigh", "show", "proxy", "dev", netdev] => Some(Ok(
-                fs::read_to_string(self.host.root.join("proxy").join(netdev)).unwrap_or_default(),
-            )),
+            ] => listed(netdev),
+            ["ip", "-4", "-json", "-N", "neigh", "show", "proxy"] => Some(proxies()),
             ["ip", "-4", "neigh", "flush", "to", hop, "dev", netdev] => {
                 self.remove_neighbor(netdev, hop.parse().unwrap());
                 Some(Ok(String::new()))
@@ -1840,14 +2061,176 @@ impl FakeKernel {
         }
     }
 
+    /// The end of a run of `ip` with `-force -batch -` that is fed `input`,
+    /// one keyed proxy lookup a line, as the runner hands it to the binder:
+    /// what a case scripted in `lookup_ends` for the run, or the answer of
+    /// the fixture's proxy entries, which a listing that a case scripted
+    /// need not show. As the kernel does, a lookup finds the entry of its
+    /// address in `proxy/<netdev>` or among those of no device, and passes
+    /// over the entry of another device. `ip` prints one array for each
+    /// entry found and [`fake_neighbors::not_found`] for each lookup with
+    /// none, runs every line, and ends with a failure where one line failed:
+    /// the runner then answers with the standard error alone. A change that
+    /// [`during_run`](Self::during_run) holds for the run's first command
+    /// falls ahead of either answer.
+    fn looked_up(&self, input: &str) -> io::Result<String> {
+        let commands = input.lines().map(|line| format!("{}\n", line.trim_end()));
+        self.lookups.borrow_mut().push(commands.collect());
+        let first = input.lines().next().map(str::trim_end);
+        let due = (self.during_run.borrow().as_ref())
+            .is_some_and(|(during, _)| Some(during.as_str()) == first);
+        if due && let Some((_, action)) = self.during_run.take() {
+            action();
+        }
+        if let Some(end) = self.lookup_ends.borrow_mut().pop_front() {
+            return end;
+        }
+        let root = &self.host.root;
+        let (mut printed, mut said) = (String::new(), String::new());
+        for (at, command) in input.lines().enumerate() {
+            let words: Vec<&str> = command.split_whitespace().collect();
+            let ["neigh", "get", "proxy", hop, "dev", netdev] = words[..] else {
+                panic!("{command:?} is no keyed proxy lookup");
+            };
+            let own = format!("{{\"dst\":\"{hop}\"");
+            let held = |table: &str| -> io::Result<Option<String>> {
+                let table = neighbor_table(&root.join(table))?;
+                Ok((table.lines().find(|entry| entry.starts_with(&own))).map(str::to_owned))
+            };
+            let of_device = held(&format!("proxy/{netdev}"))?
+                .map(|entry| fake_neighbors::of_device(&entry, netdev));
+            let found = match of_device {
+                Some(entry) => Some(entry),
+                None => held(fake_neighbors::PROXIES_OF_NO_DEVICE)?,
+            };
+            match found {
+                Some(entry) => printed += &fake_neighbors::json(&entry),
+                None => said += &fake_neighbors::not_found(at + 1),
+            }
+        }
+        if said.is_empty() {
+            return Ok(printed);
+        }
+        Err(io::Error::other(said))
+    }
+
+    /// One process of `program` with `args` that is fed `input`, with
+    /// `bound` bytes as the most it prints. `-batch -` runs each input
+    /// line as its own command line, after the other options, and stops at
+    /// the first that fails. A batch that is
+    /// fed no line prints what a case scripted in `outputs` for the
+    /// program and its options alone, with no command behind them, and
+    /// nothing where no case did: a real tool fed no command prints
+    /// nothing. `-force -batch -`, which runs every line, is a neighbor
+    /// read's run of keyed proxy lookups
+    /// ([`looked_up`](FakeKernel::looked_up)), which is answered ahead of
+    /// the bound. Every other process that prints more
+    /// than `bound` bytes fails as `FileTooLarge`, behind its
+    /// commands, as the tool runner stops a tool that prints past the
+    /// bound of its run.
+    fn run_bounded(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        bound: usize,
+    ) -> io::Result<String> {
+        if args.contains(&"-force") {
+            return self.looked_up(input);
+        }
+        let (options, commands): (&[&str], Vec<&str>) = match args {
+            [options @ .., "-batch", "-"] => (options, input.lines().collect()),
+            _ => (args, vec![""]),
+        };
+        let mut stdout = String::new();
+        self.processes.borrow_mut().push(self.runs.borrow().len());
+        if commands.is_empty() {
+            let unfed = std::iter::once(program)
+                .chain(options.iter().copied())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if let Some(Some(text)) = self.outputs.borrow().get(&unfed) {
+                stdout.push_str(text);
+            }
+        }
+        for command in commands {
+            let line = std::iter::once(program)
+                .chain(options.iter().copied())
+                .chain(command.split_whitespace())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let stopped = replay_control::network_phase(&replay_control::mode(), &line);
+            if let Some(phase) = stopped {
+                replay_control::before(phase, &line);
+            }
+            self.runs.borrow_mut().push(line.clone());
+            if let Some(journal) = self.journal.borrow_mut().as_mut() {
+                journal.append(&format!("run {line}"));
+            }
+            self.clock.set(self.clock.get() + self.run_cost.get());
+            let due = self
+                .during_run
+                .borrow()
+                .as_ref()
+                .is_some_and(|(during, _)| *during == line);
+            if due && let Some((_, action)) = self.during_run.take() {
+                action();
+            }
+            if let Some(answer) = self.neighbors(&line) {
+                stdout.push_str(&answer?);
+                continue;
+            }
+            let next = self
+                .queued
+                .borrow_mut()
+                .get_mut(&line)
+                .and_then(VecDeque::pop_front);
+            let answer = next.or_else(|| self.outputs.borrow().get(&line).cloned());
+            match answer.as_ref() {
+                Some(Some(text)) => stdout.push_str(text),
+                Some(None) => return Err(io::Error::other("refused")),
+                // A link listing no case scripted shows the fixture's devices, in each of the two
+                // listings a restore reads.
+                None if line == fake_links::LINKS => {
+                    stdout.push_str(&fake_links::json(&self.links()));
+                }
+                // The three listings of a capture's IPv6 program that no case scripted show the
+                // fixture's own links, IPv6 routes and IPv6 rules.
+                None => stdout.push_str(&self.listed6(&line).unwrap_or_default()),
+            }
+            if let Some(phase) = stopped {
+                self.restore_network(&line);
+                replay_control::after(phase, &line, true);
+            }
+        }
+        if stdout.len() > bound {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "the process printed past the standard-output bound of its run",
+            ));
+        }
+        Ok(stdout)
+    }
+
+    /// Has each of the next `runs` runs of keyed lookups, of `hops` hops
+    /// each, show every hop absent, whatever entries the host holds: a proxy
+    /// entry that a read lists is then one that left ahead of its lookup, and
+    /// the listing alone can refuse its hop.
+    pub(super) fn show_absent(&self, hops: usize, runs: usize) {
+        let said: String = (1..=hops).map(fake_neighbors::not_found).collect();
+        let ends = std::iter::repeat_n(said, runs).map(|said| Err(io::Error::other(said)));
+        self.lookup_ends.borrow_mut().extend(ends);
+    }
+
     /// Removes `hop`'s entry from `netdev`'s neighbor file, reporting whether it had one.
     fn remove_neighbor(&self, netdev: &str, hop: Ipv4Addr) -> bool {
         let path = self.host.root.join("neigh").join(netdev);
-        let table = fs::read_to_string(&path).unwrap_or_default();
-        let address = hop.to_string();
+        let table = neighbor_table(&path).unwrap();
+        // Each line is one entry's object, which opens with its address.
+        let own = format!("{{\"dst\":\"{hop}\"");
         let kept: String = table
             .lines()
-            .filter(|entry| entry.split_whitespace().next() != Some(address.as_str()))
+            .filter(|entry| !entry.starts_with(&own))
             .map(|entry| format!("{entry}\n"))
             .collect();
         let removed = kept.len() != table.len();
@@ -1937,16 +2320,114 @@ impl Fed for Ran {
     }
 }
 
+/// The settled listing run of a kernel that answers a listing itself, in
+/// one answer: `listed`, that kernel's listing run, held to `census` as
+/// [`Kernel::start_settled_listing`] holds a run. The reading is taken
+/// ahead of the feed of an input that is not empty and behind the
+/// answer, and the answer counts only where the two are equal. An answer
+/// the census moved across fails the read, and so does a reading that
+/// fails: the kernel has no second answer to give in its place. With no
+/// census, and for an input of zero bytes, the run is `listed` as it
+/// stands.
+#[cfg(test)]
+pub(crate) fn one_answer<'k>(
+    listed: Box<dyn Started + 'k>,
+    census: Option<Box<Census<'k>>>,
+) -> Box<dyn Started + 'k> {
+    match census {
+        Some(census) => Box::new(Counted { listed, census }),
+        None => listed,
+    }
+}
+
+/// A listing run [`one_answer`] holds to a census.
+#[cfg(test)]
+struct Counted<'k> {
+    listed: Box<dyn Started + 'k>,
+    census: Box<Census<'k>>,
+}
+
+#[cfg(test)]
+impl Started for Counted<'_> {
+    fn feed<'s>(self: Box<Self>, input: &str) -> Box<dyn Fed + 's>
+    where
+        Self: 's,
+    {
+        let Self { listed, census } = *self;
+        if input.is_empty() {
+            return listed.feed(input);
+        }
+        let ahead = census();
+        Box::new(CountedAnswer {
+            answer: listed.feed(input),
+            census,
+            ahead,
+        })
+    }
+}
+
+/// The one answer of a [`Counted`] run, with the census's reading ahead
+/// of it.
+#[cfg(test)]
+struct CountedAnswer<'k> {
+    answer: Box<dyn Fed + 'k>,
+    census: Box<Census<'k>>,
+    ahead: io::Result<[u32; 7]>,
+}
+
+#[cfg(test)]
+impl Fed for CountedAnswer<'_> {
+    fn finish(self: Box<Self>) -> io::Result<String> {
+        let Self {
+            answer,
+            census,
+            ahead,
+        } = *self;
+        let ahead = ahead?;
+        let output = answer.finish()?;
+        if census()? != ahead {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the census moved across the listing's one answer",
+            ));
+        }
+        Ok(output)
+    }
+}
+
 #[cfg(test)]
 impl Kernel for FakeKernel {
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
         let started = std::iter::once(program).chain(args.iter().copied());
-        (self.starts.borrow_mut()).push(started.collect::<Vec<_>>().join(" "));
+        let trace = match args.contains(&"-force") {
+            true => &self.lookup_starts,
+            false => &self.starts,
+        };
+        (trace.borrow_mut()).push(started.collect::<Vec<_>>().join(" "));
+        if self.at_finish.get() {
+            return Ok(run_once_finished(self, program, args, None));
+        }
         Ok(Box::new(Deferred {
             kernel: self,
             program: program.to_owned(),
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
         }))
+    }
+
+    /// The fake answers each listing from its one scripted table, which no
+    /// other program writes between two answers, so one answer is whole: a
+    /// settled listing run is its plain listing run, held to `census`
+    /// ([`one_answer`]). It stands in `starts`
+    /// and in `processes` as one entry, which is one read and not one
+    /// process: the system kernel starts the program of a settled listing
+    /// run at least twice.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        census: Option<Box<Census<'k>>>,
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        Ok(one_answer(self.start_listing(program, args, None)?, census))
     }
 
     /// A directory at `path` stands for a group file another process holds.
@@ -2003,7 +2484,7 @@ impl Kernel for FakeKernel {
         };
         self.remove_neighbor(netdev, hop);
         let path = self.host.root.join("neigh").join(netdev);
-        let table = fs::read_to_string(&path).unwrap_or_default();
+        let table = neighbor_table(&path)?;
         fs::create_dir_all(path.parent().unwrap())?;
         fs::write(path, format!("{table}{entry}"))?;
         if self.solicit_fails.get() {
@@ -2029,8 +2510,11 @@ impl Kernel for FakeKernel {
         }
     }
 
-    /// The fake bounds no output: it notes the bound the run was asked
-    /// with and runs the program as [`run`](Kernel::run) does.
+    /// The fake notes the bound the run was asked with and runs the
+    /// program as [`run`](Kernel::run) does, with `stdout` in the place of
+    /// `run`'s bound on a process's output: the process fails as
+    /// `FileTooLarge` where it prints more than `stdout` bytes
+    /// ([`run_bounded`](FakeKernel::run_bounded)).
     fn run_within(
         &self,
         program: &str,
@@ -2040,7 +2524,7 @@ impl Kernel for FakeKernel {
     ) -> io::Result<String> {
         let process = self.processes.borrow().len();
         self.wide.borrow_mut().push((process, stdout));
-        self.run(program, args, input)
+        self.run_bounded(program, args, input, stdout)
     }
 
     /// The fake starts no process: it notes the run's input with the inode
@@ -2058,68 +2542,11 @@ impl Kernel for FakeKernel {
         self.run(program, args, input)
     }
 
-    /// `-batch -` runs each input line as its own command line, after the
-    /// other options, and stops at the first that fails.
+    /// The fake's run of one process ([`run_bounded`](FakeKernel::run_bounded))
+    /// under the bound the tool runner captures of a tool's standard
+    /// output (`LIMITS` in `tool.rs`).
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
-        let (options, commands): (&[&str], Vec<&str>) = match args {
-            [options @ .., "-batch", "-"] => (options, input.lines().collect()),
-            _ => (args, vec![""]),
-        };
-        let mut stdout = String::new();
-        self.processes.borrow_mut().push(self.runs.borrow().len());
-        for command in commands {
-            let line = std::iter::once(program)
-                .chain(options.iter().copied())
-                .chain(command.split_whitespace())
-                .collect::<Vec<_>>()
-                .join(" ");
-            let stopped = replay_control::network_phase(&replay_control::mode(), &line);
-            if let Some(phase) = stopped {
-                replay_control::before(phase, &line);
-            }
-            self.runs.borrow_mut().push(line.clone());
-            if let Some(journal) = self.journal.borrow_mut().as_mut() {
-                journal.append(&format!("run {line}"));
-            }
-            self.clock.set(self.clock.get() + self.run_cost.get());
-            let due = self
-                .during_run
-                .borrow()
-                .as_ref()
-                .is_some_and(|(during, _)| *during == line);
-            if due && let Some((_, action)) = self.during_run.take() {
-                action();
-            }
-            if let Some(answer) = self.neighbors(&line) {
-                stdout.push_str(&answer?);
-                continue;
-            }
-            let next = self
-                .queued
-                .borrow_mut()
-                .get_mut(&line)
-                .and_then(VecDeque::pop_front);
-            let answer = next.or_else(|| self.outputs.borrow().get(&line).cloned());
-            match answer.as_ref() {
-                Some(Some(text)) => stdout.push_str(text),
-                Some(None) => return Err(io::Error::other("refused")),
-                // A link listing no case scripted shows the fixture's devices: the lines a restore's
-                // route read lists through `ip -4 -o link show`, and the JSON of a restore's first
-                // listing.
-                None if line == ROUTE_READ[2] => {
-                    stdout.push_str(&fake_links::printed(&self.links()));
-                }
-                None if line == fake_links::LINKS => {
-                    stdout.push_str(&fake_links::json(&self.links()));
-                }
-                None => {}
-            }
-            if let Some(phase) = stopped {
-                self.restore_network(&line);
-                replay_control::after(phase, &line, true);
-            }
-        }
-        Ok(stdout)
+        self.run_bounded(program, args, input, super::tool::LIMITS.stdout)
     }
 
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {
@@ -2676,4 +3103,4 @@ pub(super) fn watched<T: Send>(body: impl FnOnce() -> T + Send, mut at: impl FnM
 
 #[cfg(test)]
 #[path = "fixture_base_tests.rs"]
-mod base_tests;
+pub(super) mod base_tests;

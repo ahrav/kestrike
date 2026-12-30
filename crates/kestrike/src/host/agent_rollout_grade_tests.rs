@@ -49,6 +49,7 @@ struct Plan {
     fresh: u8,
     fills: u8,
     reads: usize,
+    life_ns: u64,
     /// Whether the duties capture, so the tenure publishes a checkpoint of its own.
     captures: bool,
 }
@@ -70,6 +71,7 @@ fn fill_turn<'w>(
     storage: &'w Storage<TestPlatform>,
     filling: &mut Filling<'w>,
     (n, payload): (u8, &[u8]),
+    life_ns: u64,
 ) -> Option<bool> {
     if filling.is_none() {
         let reserved = reserve_at(
@@ -98,7 +100,7 @@ fn fill_turn<'w>(
     }
     let (fill, _) = filling.take()?;
     let mut budget = WorkBudget::new(1024);
-    Some(owner.publish_fill(fill, u64::MAX, 2, &mut budget).is_ok())
+    Some(owner.publish_fill(fill, life_ns, 2, &mut budget).is_ok())
 }
 
 /// The traffic of one tenure, shared by the round script, which sends the GETs, and the duties' turn, which
@@ -211,7 +213,7 @@ fn duties_of<'w>(
         run: run(incarnation),
         status_us: H,
         recovery: Some(recovery),
-        ended: None,
+        ended: (serving != a_host()).then_some(crate::failover::report::Ended::RoleChanged),
     })
 }
 
@@ -226,6 +228,7 @@ fn ran<'w>(
     sealed: &mut dyn FnMut(Sealed),
 ) -> Ran {
     let plan = linking.0;
+    stage.patience = PATIENCE * crate::host::serve::loop_tests::ROUND_US;
     let mut duties = duties_of(&stage, owner.link, linking);
     let (storage, store) = (stage.storage, stage.store.clone());
     let warm = stage.owner.as_ref().expect("the tenure's owner");
@@ -256,7 +259,8 @@ fn ran<'w>(
                 let Traffic {
                     filling, filled, ..
                 } = &mut *traffic;
-                if let Some(published) = fill_turn(a, storage, filling, (n, &content(n, n))) {
+                let object = (n, &content(n, n)[..]);
+                if let Some(published) = fill_turn(a, storage, filling, object, plan.life_ns) {
                     filled.push(published);
                 }
             }
@@ -333,7 +337,7 @@ struct Read {
     read_defects: Option<u64>,
     load_refused: bool,
     /// The entry's retention account as `(installed, omitted)`.
-    retained: Option<(u64, u64)>,
+    retained: Option<(Option<u64>, Option<u64>)>,
     grade: Grade,
     state: State,
     reason: Option<Reason>,
@@ -391,10 +395,12 @@ fn world_of(sealed: &Sealed, digest: [u8; 32]) -> World {
             fresh: true,
             reported: true,
             recovery: crate::failover::report::Gauge::known(0, 1),
+            schema: crate::failover::report::SCHEMA,
         };
         world.hosts.insert(number, hosted);
     }
     world.put(gate_tests::sixth(OTHER.0, OTHER.1));
+    world.entry(6).served = Some(10);
     world.put(sealed.record);
     world.entries.insert(sealed.record.shard, sealed.entry);
     world
@@ -412,6 +418,7 @@ fn ticked(
     world.later(20);
     for action in pending.drain(..) {
         world.complete(&action);
+        world.entry(6).served = Some(10);
     }
     let outcome = gate_tests::tick(gate, world, Vec::new());
     for action in outcome.admitted.iter().filter(|a| a.shard.0 != shard()) {
@@ -424,9 +431,16 @@ fn ticked(
 /// A's first tenure over the warm volume under the fixture's storage: it reads the warm volume's objects, fills
 /// and reads [`FIRST`]'s objects, publishes a checkpoint of its own and stops.
 fn first() -> Left {
+    first_with(1, u64::MAX)
+}
+
+fn first_with(reads: usize, life_ns: u64) -> Left {
     let volume = warm_volume_certified(0);
     let mut owner = owner_of(&volume.0);
-    let (first, sealed) = staged_over(volume, |stage| first_tenure(stage, &mut owner, &WARM));
+    let (first, sealed) = staged_over(volume, |stage| {
+        let runs = (reads, life_ns);
+        first_tenure(stage, &mut owner, &WARM, runs, &Exit::Stopped)
+    });
     left_by(first, owner, sealed)
 }
 
@@ -437,8 +451,9 @@ fn first_under_a_refused_clock() -> Left {
     };
     let store = fresh_tests::store(fresh_tests::shard_record(0), volume);
     let mut owner = owner_of(&store);
+    let left = Exit::Fault(format!("{} 1", crate::host::serve::TAIL_LEFT));
     let (first, mut sealed) = staged_fresh_reading(store.clone(), (same, REFUSED_CLOCK), |stage| {
-        first_tenure(stage, &mut owner, &[])
+        first_tenure(stage, &mut owner, &[], (1, u64::MAX), &left)
     });
     rewrite(&store, |stored| {
         designated(&stored, Target::of(&stored), c_host()).expect("the designation")
@@ -454,12 +469,19 @@ fn owner_of(store: &Shared) -> Owner {
     }
 }
 
-fn first_tenure(stage: Stage<'_>, owner: &mut Owner, warm: &'static [u8]) -> (Ran, Sealed) {
+fn first_tenure(
+    stage: Stage<'_>,
+    owner: &mut Owner,
+    warm: &'static [u8],
+    (reads, life_ns): (usize, u64),
+    ends: &Exit,
+) -> (Ran, Sealed) {
     let plan = Plan {
         saved: warm,
         fresh: FIRST.0,
         fills: FIRST.1,
-        reads: 1,
+        reads,
+        life_ns,
         captures: true,
     };
     let mut last = None;
@@ -467,8 +489,12 @@ fn first_tenure(stage: Stage<'_>, owner: &mut Owner, warm: &'static [u8]) -> (Ra
     let first = ran(stage, (owner, 0), linking, &mut |sealed| {
         last = Some(sealed);
     });
-    assert_eq!(first.exit, Exit::Stopped);
-    let expected: Vec<_> = (warm.iter().chain(&FILLED))
+    assert_eq!(
+        &first.exit, ends,
+        "the stage's platform clock stands still ahead of the journal's retry time, so the block never goes out"
+    );
+    let filled = (FILLED.iter()).flat_map(|n| std::iter::repeat_n(n, reads));
+    let expected: Vec<_> = (warm.iter().chain(filled))
         .map(|&n| (n, Fetched::Complete, written(n)))
         .collect();
     assert_eq!(first.gets, expected, "the first tenure reads the saved set");
@@ -735,9 +761,8 @@ fn chunk_16384() -> Storage<TestPlatform> {
     storage_changed(|config| config.volume.record.chunk_len = 16384)
 }
 
-/// Eight slots over index shards of four keys, which the saved set of ten objects does not fit.
 fn narrow() -> Storage<TestPlatform> {
-    storage_of(8, [4, 4])
+    storage_of(8, [8, 8])
 }
 
 /// The release that restarts A from the first build to the second.
@@ -754,6 +779,7 @@ fn restarted(make: Make, fills: u8, reads: usize) -> Spec {
             fresh: SECOND,
             fills,
             reads,
+            life_ns: u64::MAX,
             captures: true,
         },
         falls_back: false,
@@ -812,7 +838,39 @@ fn a_restart_under_the_first_tenure_s_storage_reads_the_saved_set_and_the_wave_g
         (Grade::Healthy { full: true }, false)
     );
     assert_eq!(waved.next, [NEXT]);
-    assert_eq!(waved.last, (State::Done, None));
+    assert_eq!(waved.last, (State::Done, Some(Reason::HitsUnread)));
+}
+
+const HOUR_NS: u64 = 3_600_000_000_000;
+
+fn a_thousand_gets_behind_a_thousand(clock_ahead_ns: u64) -> Waved {
+    let mut spec = restarted(same, 2, 50);
+    spec.plan.saved = Box::leak(SAVED.repeat(100).into_boxed_slice());
+    spec.clock = ClockReading {
+        earliest: TRUSTED.earliest + clock_ahead_ns,
+        latest: TRUSTED.latest + clock_ahead_ns,
+        ..TRUSTED
+    };
+    wave(first_with(166, HOUR_NS), spec, FORTH).0
+}
+
+#[test]
+fn a_restart_whose_load_ends_six_of_ten_saved_objects_halts_the_wave_at_its_thousandth_get() {
+    let kept = a_thousand_gets_behind_a_thousand(0);
+    assert_eq!(kept.second.installed, 10);
+    assert_eq!(last_read(&kept).served, Some(1_100));
+    assert_eq!(kept.next, [NEXT]);
+    assert_eq!(kept.last, (State::Done, None));
+
+    let lost = a_thousand_gets_behind_a_thousand(2 * HOUR_NS);
+    assert_eq!(lost.second.installed, 4, "the load installs four of ten");
+    let saved = lost.second.gets[..1_000].iter();
+    let missing = saved.filter(|(_, outcome, _)| *outcome == Fetched::Missing);
+    assert_eq!(missing.count(), 600);
+    assert_eq!(last_read(&lost).retained, Some((Some(4), Some(0))));
+    assert_eq!(last_read(&lost).served, Some(500));
+    assert_eq!(lost.next, [NEXT], "the first report releases the canary");
+    assert_eq!(lost.last, (State::Halted, Some(Reason::HitsLost)));
 }
 
 /// Each report of the tenure holds a read defect, the gate halts at the first as load damage, and the action
@@ -863,6 +921,20 @@ fn a_restart_under_another_chunk_length_halts_the_wave_at_its_first_report_of_a_
 }
 
 #[test]
+fn a_restart_back_under_the_first_tenure_s_chunk_length_serves_every_saved_object() {
+    const BACK: Release = (2, gate_tests::NEW, gate_tests::OLD);
+    for make in [chunk_4096, chunk_16384] {
+        let mut forth = restarted(make, 0, 0);
+        forth.plan.captures = false;
+        let (waved, left) = wave(first(), forth, FORTH);
+        assert_eq!(saved_reads(&waved, &SAVED), (0, 10, 0));
+        let (back, _) = wave(left, restarted(same, 0, 0), BACK);
+        assert_eq!(back.second.installed, 10, "the load installs the saved set");
+        assert_eq!(saved_reads(&back, &SAVED), (10, 0, 0));
+    }
+}
+
+#[test]
 fn a_restart_that_reopened_cold_under_a_narrowed_limit_halts_the_wave_as_load_damage() {
     let spec = Spec {
         falls_back: true,
@@ -906,6 +978,36 @@ fn a_transfer_onto_a_target_under_the_first_tenure_s_storage_reads_the_saved_set
     let last = last_read(&waved);
     assert_eq!((last.served, last.read_defects), (Some(11), Some(0)));
     assert_eq!(last.grade, Grade::Healthy { full: true });
+}
+
+/// `handed` ticks the fixture's gate past its progress bound.
+const PAST_THE_BOUND: usize = 520;
+
+#[test]
+fn a_transfer_onto_a_target_that_no_client_asks_stays_unreleased_and_halts_past_the_progress_bound()
+{
+    let asked = restarted(same, 0, 0);
+    let plan = Plan {
+        saved: &[],
+        ..asked.plan
+    };
+    let spec = Spec {
+        plan,
+        linger: PAST_THE_BOUND,
+        ..asked
+    };
+    let waved = handed(first(), spec);
+    assert_eq!(waved.second.installed, 10);
+    assert_eq!(waved.second.gets.len(), 0);
+    let first_report = waved.reads.first().expect("a report of the target");
+    assert_eq!(first_report.state, State::Verifying);
+    for read in &waved.reads {
+        let counted = (read.served, read.grade, read.unreleased);
+        assert_eq!(counted, (Some(0), Grade::Inconclusive, true), "{read:?}");
+    }
+    assert_eq!(waved.next, []);
+    let halted = (State::Halted, Some(Reason::ProgressUnverified));
+    assert_eq!(waved.last, halted);
 }
 
 #[test]
@@ -968,7 +1070,7 @@ fn control_saved_unread_fails_the_cold_restart_scenario() {
         ["a restart whose tenure holds none of its saved set was released"]
     );
     assert_eq!(waved.next, [NEXT]);
-    assert_eq!(waved.last, (State::Done, None));
+    assert_eq!(waved.last, (State::Done, Some(Reason::HitsUnread)));
 }
 
 const REFUSED_CLOCK: ClockReading = ClockReading::untrusted(Untrusted::UnorderedWriter);
@@ -991,7 +1093,10 @@ fn a_restart_under_a_refused_clock_halts_the_wave_on_its_omitted_entries_whateve
         assert_eq!(saved_reads(&waved, &FILLED), (0, 0, 6));
         assert_eq!(fresh_reads(&waved, &FILLED), (1, 1));
         for read in &waved.reads {
-            assert_eq!((read.load_refused, read.retained), (false, Some((0, 6))));
+            assert_eq!(
+                (read.load_refused, read.retained),
+                (false, Some((Some(0), Some(6))))
+            );
             assert_eq!(read.grade, Grade::Unhealthy(Reason::LoadDamage));
         }
         assert_eq!(release_failures(&waved), Vec::<&str>::new());

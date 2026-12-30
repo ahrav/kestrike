@@ -313,6 +313,17 @@ fn revised(body: &str, limit: Duration) -> Result<Option<Text>, Error> {
 }
 
 #[test]
+fn a_copy_below_another_repository_has_no_revision() {
+    let repository = Scratch::new("judge-tlc-copy");
+    let copy = crate::kani::top::tests::copy_below_a_repository(&repository);
+    let environ = crate::measurement_frame::tracked_tree::environ();
+    let limit = Duration::from_secs(GIT_REVISION_SECONDS);
+    assert_eq!(revision(&copy, &environ, limit).expect("git runs"), None);
+    let named = revision(&repository.0, &environ, limit).expect("git runs");
+    assert!(named.is_some());
+}
+
+#[test]
 fn the_revision_is_what_a_successful_git_prints_stripped_with_newlines_translated() {
     let limit = Duration::from_secs(GIT_REVISION_SECONDS);
     let printed = |body: &str| match revised(body, limit) {

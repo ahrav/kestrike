@@ -72,6 +72,7 @@ fn an_absent_debt_bound_is_the_larger_of_its_default_and_three_settle_times() {
     ] {
         let path = scratch.config(|config| {
             if let Some(settle_us) = settle_us {
+                config["standby_target_us"] = json!(u64::MAX);
                 config["detach_settle_us"] = json!(settle_us);
             }
         });
@@ -103,6 +104,7 @@ fn a_debt_bound_the_file_gives_is_validated_as_given() {
     let scratch = Scratch::new("debt-given");
     let given = |bound_us: u64| {
         scratch.config(|config| {
+            config["standby_target_us"] = json!(DEBT_MAX_US + 1);
             config["detach_settle_us"] = json!(DEBT_MAX_US);
             config["debt_max_us"] = json!(bound_us);
         })
@@ -126,6 +128,32 @@ fn a_debt_bound_the_file_gives_is_validated_as_given() {
         let error = load(&given(bound_us)).err().map(|error| error.to_string());
         assert_eq!(error.as_deref(), Some(refusal), "{bound_us}");
     }
+}
+
+#[test]
+fn a_file_whose_owner_window_reaches_its_settle_time_is_refused_and_one_microsecond_less_loads() {
+    let scratch = Scratch::new("window-settle");
+    let given = |window: u64| {
+        scratch.config(|config| {
+            config["owner"]["window"] = json!(window);
+            config["detach_settle_us"] = json!(306_500_000);
+        })
+    };
+    let service = load(&given(193_499_999)).unwrap();
+    assert_eq!(service.bounds.config().owner.window, 193_499_999);
+    let error = load(&given(193_500_000))
+        .err()
+        .map(|error| error.to_string());
+    assert_eq!(
+        error.as_deref(),
+        Some(
+            "zone configuration refused: WindowSettle { window: 193500000, detach_settle_us: 306500000 }: \
+             `owner.window`, 193500000, times 1226000 must be below `detach_settle_us`, 306500000, times 774000: \
+             raise `detach_settle_us`, or lower each owner's window and `owner.window` with it"
+        ),
+        "both fields in microseconds: 193,500,000 times 1,226,000 and 306,500,000 times 774,000 are \
+         237,231,000,000,000 each"
+    );
 }
 
 #[test]
@@ -159,6 +187,23 @@ fn the_service_s_configuration_names_no_deploy_controller_and_refuses_a_field_fo
             panic!("{error:?}");
         };
         assert!(message.contains("unknown field `controller`"), "{message}");
+    }
+}
+
+#[test]
+fn the_service_s_configuration_holds_no_release_of_the_unfenced_exit_and_refuses_a_field_for_one() {
+    let scratch = Scratch::new("unfenced-exit");
+    let service = load(&scratch.config(|_| {})).unwrap();
+    assert_eq!(service.bounds.config().unfenced_exit, None);
+    for value in [json!(true), json!("released"), json!({})] {
+        let error = refusal(&scratch, |config| config["unfenced_exit"] = value);
+        let ConfigError::Syntax(message) = &error else {
+            panic!("{error:?}");
+        };
+        assert!(
+            message.contains("unknown field `unfenced_exit`"),
+            "{message}"
+        );
     }
 }
 
@@ -574,7 +619,6 @@ fn service_values_outside_their_types_are_refused_by_field() {
     assert!(matches!(name, ConfigError::Value("name")), "{name:?}");
 }
 
-/// A file of a later format reports its format, ahead of the fields the earlier shape does not know.
 #[test]
 fn a_file_of_another_format_is_refused_by_its_format() {
     let scratch = Scratch::new("format");
@@ -590,12 +634,12 @@ fn a_file_of_another_format_is_refused_by_its_format() {
     assert!(stated.to_string().starts_with(named), "{stated}");
     let path = scratch.config(|_| {});
     scratch.directory(|directory| {
-        directory["format"] = json!(3);
+        directory["format"] = json!(4);
         directory["hosts"][0]["role"] = json!("owner");
     });
     let error = load(&path).err().unwrap();
     assert!(
-        matches!(error, ConfigError::Directory(_, DirectoryError::Format(3))),
+        matches!(error, ConfigError::Directory(_, DirectoryError::Format(4))),
         "{error:?}"
     );
 }
@@ -750,7 +794,7 @@ fn a_load_names_the_first_failed_check_in_the_order_of_its_files() {
 fn the_times_line_states_each_time_under_its_own_name_in_microseconds_and_in_seconds() {
     let scratch = Scratch::new("times-each");
     let path = scratch.config(|config| {
-        config["report_period_us"] = json!(12_000);
+        config["report_period_us"] = json!(3_012_000);
         config["tick_us"] = json!(7_000);
         config["stopped_dwell_us"] = json!(310);
         config["impaired_dwell_us"] = json!(190);
@@ -758,26 +802,49 @@ fn the_times_line_states_each_time_under_its_own_name_in_microseconds_and_in_sec
         config["attach_stuck_us"] = json!(910);
         config["detach_settle_us"] = json!(320_000_000);
         config["debt_max_us"] = json!(1_000_000_000);
-        config["enroll_stuck_us"] = json!(330);
+        config["enroll_stuck_us"] = json!(63_330_000);
         config["create_settle_us"] = json!(340);
-        config["standby_target_us"] = json!(650_000);
+        config["standby_target_us"] = json!(330_000_000);
         config["create_backoff_us"] = json!(61);
         config["create_backoff_max_us"] = json!(620);
-        config["attach_window_us"] = json!(630);
+        config["attach_window_us"] = json!(63_000);
         config["enroll_inflight_max"] = json!(3);
         config["attach_starts_per_window"] = json!(7);
     });
     assert_eq!(
         load(&path).unwrap().times(),
-        "times in force, in microseconds and in seconds: report_period_us=12000 (0.012 s), \
+        "times in force, in microseconds and in seconds: report_period_us=3012000 (3.012 s), \
          tick_us=7000 (0.007 s), stopped_dwell_us=310 (0.00031 s), impaired_dwell_us=190 (0.00019 s), \
          attach_settle_us=31 (0.000031 s), attach_stuck_us=910 (0.00091 s), detach_settle_us=320000000 (320 s), \
-         debt_max_us=1000000000 (1000 s), enroll_stuck_us=330 (0.00033 s), create_settle_us=340 (0.00034 s), \
-         standby_target_us=650000 (0.65 s), create_backoff_us=61 (0.000061 s), \
-         create_backoff_max_us=620 (0.00062 s), attach_window_us=630 (0.00063 s); windows: \
-         fresh=36000 (0.036 s), silent=72000 (0.072 s), fence=960000000 (960 s); limits: enroll_inflight_max=3, \
-         attach_starts_per_window=7; owner, in the owners' unit: \
+         debt_max_us=1000000000 (1000 s), enroll_stuck_us=63330000 (63.33 s), create_settle_us=340 (0.00034 s), \
+         standby_target_us=330000000 (330 s), create_backoff_us=61 (0.000061 s), \
+         create_backoff_max_us=620 (0.00062 s), attach_window_us=63000 (0.063 s); windows: \
+         fresh=9036000 (9.036 s), silent=18072000 (18.072 s), fence=960000000 (960 s); limits: enroll_inflight_max=3, \
+         attach_starts_per_window=7, serves=2 of 2 shards inside standby_target_us; owner, in the owners' unit: \
          window=36, report_deadline=10, report_period=20, clock_error=5"
+    );
+    // One start a window and a window as long as the target: the window admits one start inside the target,
+    // of the fixture directory's two shards. Seven starts in each of 5,239 windows admit more than both.
+    let narrow = scratch.config(|config| {
+        config["standby_target_us"] = json!(600_000_000);
+        config["attach_window_us"] = json!(600_000_000);
+        config["attach_starts_per_window"] = json!(1);
+    });
+    let limits = |times: String| {
+        let from = times.find("serves=").unwrap();
+        let to = times.find("; owner").unwrap();
+        times[from..to].to_owned()
+    };
+    let narrow = load(&narrow).unwrap();
+    assert_eq!(
+        limits(narrow.times()),
+        "serves=1 of 2 shards inside standby_target_us"
+    );
+    std::fs::remove_file(scratch.path().join("directory.json")).unwrap();
+    assert_eq!(
+        limits(narrow.times()),
+        "serves=1 of 2 shards inside standby_target_us",
+        "the count of the directory the service loaded, with no second read of the file"
     );
     assert_eq!(super::seconds(0), "0 s");
     assert_eq!(super::seconds(u64::MAX), "18446744073709.551615 s");

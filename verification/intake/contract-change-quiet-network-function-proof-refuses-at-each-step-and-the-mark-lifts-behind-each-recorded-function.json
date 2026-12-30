@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-quiet-network-function-proof-refuses-at-each-step-and-the-mark-lifts-behind-each-recorded-function",
+  "kind": "contract-change",
+  "changed": "The start of an owner under a mark of the running boot (storage/device/spdk/marked_start.rs under_mark). It read: the proof covers the volume's controller alone, and a start whose mappings record a network function is refused ahead of the bound claim, with the mark in place. It reads: the mark is removed behind one certificate for each function the mappings record, the controller's from quiet::admitted and one from quiet_port::admitted for each network function, under the bound claim of each, taken ahead of the first call of any proof, and each proof reads its function's instance mark once more behind the open of the device file that its first write goes through; a refused claim or proof ends the start with the mark in place. The removal, OwnerLock::lift_proven_boot_mark, takes a value that Proven::for_record makes from those certificates, where it took the controller's certificate. The lifted start's line names the proofs of each recorded function where the record names a network function, and a failed removal reads the mark's removal in the refusal's line where it read step 9 of the controller's proof. What quiet::admitted does is unchanged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "quiet-network-function-proof-refuses-at-each-step-and-the-mark-lifts-behind-each-recorded-function",
+    "reason": "The record's invariant states the order of the network function's proof, what each step refuses, the two writes, the certificate's read-backs, the claims that under_mark takes ahead of both proofs, and that the removal's value is made only from one certificate for each recorded function. Its cases run the proof and the start over scripted registers; its control lifts the mark over a planted proof that certifies unread."
+  }
+}

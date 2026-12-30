@@ -13,10 +13,10 @@ use super::frame::{Header, Kind, Status};
 use super::owner::DrainStage;
 use super::owner_entry_tests::{active, entry, viewed};
 use super::owner_tenure_tests::{observe, shard_at, token};
-use super::owner_tests::{PRINCIPALS, key, payload};
+use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
 use super::put_tests::{
     Scene, error, fenced_coverage, pin_holes, prepare, ready_upload, ready_upload_from, request,
-    run_wait_scene, scene, send_all, upload_within, versions,
+    run_wait_scene, scene, scene_over, send_all, upload_within, versions,
 };
 use crate::failover::report::{ExitOperation, ExitStatus, Observed, Resume};
 use crate::failover::serving::{Cause, Event};
@@ -25,7 +25,7 @@ use crate::storage::page_coverage::{Cover, PageRequest, Withdraw, page_of};
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key};
 use crate::storage::store_tests::{record, shard};
-use crate::storage::{InvalidateError, WorkBudget};
+use crate::storage::{FillPublishError, InvalidateError, ReceiveError, WorkBudget};
 
 /// A planted defect that a control runs a stage test, or a case of the kept INVALIDATED answers, against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,10 +42,13 @@ pub(crate) enum Plant {
     /// `Owner::cover_end` keeps no INVALIDATED that its asker's full reply ring refuses.
     RefusedAnswerDropped,
     RepeatFromCoverage,
+    SaturatedRowsHeld,
 }
 
 thread_local! {
     static PLANTED: Cell<Option<Plant>> = const { Cell::new(None) };
+    pub(crate) static COVER_SCANS: Cell<usize> = const { Cell::new(0) };
+    pub(crate) static ROWS_ENDED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Whether the running test planted `plant`.
@@ -233,7 +236,7 @@ fn control_a_stage_one_admitting_a_begin_fails_the_stage_test() {
 #[test]
 fn stage_one_ends_an_unpublished_fill_and_keeps_a_published_one() {
     scene(&PRINCIPALS, |mut scene| {
-        let at = request(3, 1);
+        let at = request(0, 1);
         let serial = scene.begin(1, at, 6);
         let header = scene.frame(1, Kind::PutPrepare, at, 6, prepare(serial, 0, 60_000));
         scene.inject(1, &header);
@@ -246,7 +249,7 @@ fn stage_one_ends_an_unpublished_fill_and_keeps_a_published_one() {
         );
         let pending = vec![0; 2 * super::geometry::FRAGMENT_LEN as usize];
         let (ready, _) = ready_upload(&mut scene, &pending);
-        let begun = request(2, 1);
+        let begun = request(1, 1);
         let _ = scene.begin(0, begun, 7);
         scene.owner.drain(DrainStage::Fills, scene.turn * 100);
         let resent = scene.frame(1, Kind::PutPrepare, at, 6, prepare(serial, 0, 60_000));
@@ -289,7 +292,7 @@ fn stage_one_ends_an_unpublished_fill_and_keeps_a_published_one() {
 fn stage_one_sends_a_published_fill_s_queued_result() {
     use super::link::Faults;
     scene(&PRINCIPALS, |mut scene| {
-        let at = request(3, 1);
+        let at = request(0, 1);
         let serial = scene.begin(1, at, 6);
         let blocked = Faults {
             would_block: 100,
@@ -325,7 +328,7 @@ fn stage_one_sends_a_published_fill_s_queued_result() {
 fn a_queued_put_result_reads_queued_until_it_is_sent() {
     use super::link::Faults;
     scene(&PRINCIPALS, |mut scene| {
-        let at = request(3, 1);
+        let at = request(0, 1);
         let serial = scene.begin(1, at, 6);
         assert!(!scene.owner.put_results_queued());
         let blocked = Faults {
@@ -364,7 +367,7 @@ fn replay_during_the_drain() -> Vec<String> {
     use super::link::Faults;
     let mut failures = Vec::new();
     scene(&PRINCIPALS, |mut scene| {
-        let at = request(3, 1);
+        let at = request(0, 1);
         let serial = scene.begin(1, at, 6);
         let header = scene.frame(1, Kind::PutPrepare, at, 6, prepare(serial, 0, 60_000));
         scene.inject(1, &header);
@@ -423,7 +426,7 @@ fn control_a_reading_that_counts_replays_fails_the_replay_test() {
 fn a_planned_withdrawal_leaves_a_published_fill_s_queued_result_unsent() {
     use super::link::Faults;
     scene(&PRINCIPALS, |mut scene| {
-        let at = request(3, 1);
+        let at = request(0, 1);
         let serial = scene.begin(1, at, 6);
         let blocked = Faults {
             would_block: 100,
@@ -497,7 +500,7 @@ fn stage_one_ends_an_unwound_publication_unknown() {
         let object = payload(super::geometry::FRAGMENT_LEN as usize, 18);
         let (at, serial) = upload_within(&mut scene, &object, 20);
         let pending = vec![0; 2 * super::geometry::FRAGMENT_LEN as usize];
-        let ready = request(2, 1);
+        let ready = request(1, 1);
         let _ = ready_upload_from(&mut scene, 0, ready, 7, &pending);
         let (header, body) = scene.fragment(at, serial, &object, 0);
         crate::storage::owner_fixture::cut_next_publication();
@@ -980,7 +983,6 @@ fn a_drain_to_stage_two_from_open_ends_uploads_and_a_lower_stage_changes_nothing
 /// `Closed` with the key kept in stage 2.
 #[test]
 fn the_local_paths_follow_the_drain_stages() {
-    use crate::storage::FillPublishError;
     fn ready_fill<'s, 'a>(
         scene: &mut Scene<'s, 'a>,
         name: u8,
@@ -1038,6 +1040,47 @@ fn the_local_paths_follow_the_drain_stages() {
             );
         });
     }
+}
+
+#[test]
+fn a_local_fill_refused_behind_the_mutation_stop_takes_its_bytes_after_the_resume_and_a_staged_run_is_given_up()
+ {
+    let unit = crate::storage::IO_UNIT as u32;
+    let storage = crate::storage::owner_fixture::storage_joining(4 * unit);
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let body = payload(100, 6);
+        let (own, version) = (scene.storage, crate::storage::CacheVersion(4));
+        let [mut waiting, mut late] = [5, 6].map(|name| {
+            crate::storage::owner_fixture::reserve_at(own, &key(name), version, 0, body.len())
+                .expect("a fill record and units")
+        });
+        let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+        let taken = (scene.owner).receive_fill(&mut waiting, &body, &mut budget);
+        assert_eq!(taken.ok(), Some(body.len()));
+        let progress = scene.owner.fill_progress(&waiting);
+        assert_eq!(progress.outstanding_commands, 1, "premise: a run waits");
+        let sent = scene.owner.volume_report().writes_submitted;
+
+        scene.owner.drain(DrainStage::Mutations, scene.turn * 100);
+        let refused = (scene.owner).receive_fill(&mut late, &body, &mut budget);
+        assert_eq!(refused.err(), Some(ReceiveError::Closed));
+        scene.turns(8);
+        assert_eq!(scene.owner.volume_report().writes_submitted, sent);
+        let progress = scene.owner.fill_progress(&waiting);
+        assert!(progress.failed && progress.outstanding_commands == 0);
+
+        assert!(scene.owner.resume(Resume::Cut));
+        let taken = (scene.owner).receive_fill(&mut late, &body, &mut budget);
+        assert_eq!(taken.ok(), Some(body.len()), "no byte was consumed");
+        scene.turns(8);
+        let tries = &mut WorkBudget::new(1024);
+        let published = (scene.owner).publish_fill(late, u64::MAX, 2, tries);
+        drop(published.expect("the late fill publishes"));
+        assert!(scene.visible(6));
+        let published = (scene.owner).publish_fill(waiting, u64::MAX, 2, tries);
+        assert_eq!(published.err(), Some(FillPublishError::Incomplete));
+        assert!(!scene.visible(5));
+    });
 }
 
 /// In stage 2 headroom pressure evicts no member over many polls; after the resume the same pressure evicts the
@@ -1117,6 +1160,36 @@ fn a_lost_volume_ends_the_drain_and_refuses_the_resume() {
     }
 }
 
+/// After a refused local write loses the volume, `invalidate` of a resident key returns
+/// `InvalidateError::Closed` and preserves the key's mapping.
+#[test]
+fn a_ram_invalidation_behind_a_lost_volume_is_refused_and_keeps_the_key() {
+    viewed_scene(|mut scene| {
+        assert!(scene.visible(1), "premise: object 1 is resident");
+        let body = payload(100, 6);
+        let mut fill = crate::storage::owner_fixture::reserve_at(
+            scene.storage,
+            &key(5),
+            crate::storage::CacheVersion(4),
+            0,
+            body.len(),
+        )
+        .unwrap();
+        scene.control.set_gone();
+        let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+        let _ = scene.owner.receive_fill(&mut fill, &body, &mut budget);
+        scene.turns(4);
+        assert!(
+            scene.owner.lost(),
+            "premise: a refused local write lost the volume"
+        );
+        drop(fill);
+        let removed = (scene.owner).invalidate(&key(1), 4, &mut WorkBudget::new(1 << 12));
+        assert_eq!(removed.err(), Some(InvalidateError::Closed));
+        assert!(scene.visible(1), "the refused removal keeps the mapping");
+    });
+}
+
 fn operation() -> ExitOperation {
     ExitOperation::new([7; 16]).unwrap()
 }
@@ -1161,7 +1234,7 @@ fn resume_reopens_a_begin_from_either_stage_with_no_session_ended() {
                 exit(&scene),
                 Some((operation(), ExitStatus::Resumed(reason)))
             );
-            let _ = scene.begin(1, request(2, 1), 6);
+            let _ = scene.begin(1, request(0, 1), 6);
             let after: Vec<_> = (0..2)
                 .map(|peer| scene.owner.session_epoch(PeerId(peer)))
                 .collect();

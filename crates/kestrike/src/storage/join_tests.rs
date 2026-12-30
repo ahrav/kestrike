@@ -1423,8 +1423,8 @@ fn the_join_minimum_funds_exactly_one_search_that_joins() {
         assert_eq!(exact.remaining(), 0, "{at}");
         drop((joined, fill));
     }
-    assert_eq!(built(&[4, 4], &[2, 7], 0).join_minimum(), Some(36));
-    assert_eq!(built(&[4, 4], &[7, 2], 0).join_minimum(), Some(36));
+    assert_eq!(built(&[8, 8], &[2, 7], 0).join_minimum(), Some(36));
+    assert_eq!(built(&[8, 8], &[7, 2], 0).join_minimum(), Some(36));
     assert_eq!(built(&[8], &[0], 0).join_minimum(), None);
     assert_eq!(super::owner_fixture::unindexed(8).join_minimum(), None);
 }

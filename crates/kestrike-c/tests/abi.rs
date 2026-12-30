@@ -21,8 +21,10 @@
 //! compilers and, but for the rows of [`LITERAL`], by Rust. The interface's
 //! generation, the table's `KESTRIKE_ABI_VERSION`, moves in every change
 //! that moves a committed row, a row of the table or the list. No case here
-//! enforces that rule: the number reads 2 since the change that bound the
-//! several owners' lines. The controls plant a defect for each check and show
+//! enforces that rule: the cases hold the table's number, 4, equal to the
+//! boundary's constant, the header's, its initializer's second head word and
+//! the version call's answer, and they pass a change that moves a row and
+//! not the number. The controls plant a defect for each check and show
 //! that it then fails, and [`pins::PLANTS`] names three stored patches, each
 //! beside the case that reads it red.
 //!
@@ -512,7 +514,7 @@ macro_rules! values {
 /// no enumeration holds it. The rows of [`LITERAL`] stand on their literals
 /// and the two compilers.
 const VALUES: &[Value] = values! {
-    KESTRIKE_ABI_VERSION = 2, boundary::VERSION;
+    KESTRIKE_ABI_VERSION = 4, boundary::VERSION;
     KESTRIKE_OK = 0, boundary::OK;
     KESTRIKE_REFUSED = 1, boundary::REFUSED;
     KESTRIKE_PANICKED = 2, boundary::PANICKED;
@@ -537,7 +539,11 @@ const VALUES: &[Value] = values! {
     KESTRIKE_START_CONFIG_CLIENTS_FETCH_RETRY_US = 115,
         field(Field::FetchLadder(FetchLadderError::RetryUs { found: 0 }));
     KESTRIKE_START_CONFIG_CLIENTS_FETCH_ATTEMPTS = 116,
-        field(Field::FetchLadder(FetchLadderError::Attempts { found: 0 }));
+        field(Field::FetchLadder(FetchLadderError::Attempts {
+            found: 0,
+            retry_us: 0,
+            least: 0,
+        }));
     KESTRIKE_START_CONFIG_CLIENTS_BOOTSTRAP_ATTEMPTS = 117, field(Field::BootstrapAttempts);
     KESTRIKE_START_CONFIG_CLIENTS_BOOTSTRAP_RETRY_US = 118, field(Field::BootstrapRetry);
     KESTRIKE_START_CONFIG_BACKOFF_CEILING_US = 119, field(Field::BackoffCeiling);
@@ -580,11 +586,11 @@ const VALUES: &[Value] = values! {
     KESTRIKE_OUTCOME_EXPIRED = 10, boundary::outcome(Outcome::Expired);
     KESTRIKE_OUTCOME_CANCELLED = 11, boundary::outcome(Outcome::Cancelled);
     KESTRIKE_OUTCOME_STOPPED = 12, boundary::outcome(Outcome::Stopped);
-    KESTRIKE_OUTCOME_CONTAINED = 13;
+    KESTRIKE_OUTCOME_CONTAINED = 13, boundary::outcome(Outcome::Contained);
     KESTRIKE_CAUSE_BUSY = 1, boundary::cause(Refusal::Busy);
     KESTRIKE_CAUSE_INVALID = 2, boundary::cause(Refusal::Invalid);
     KESTRIKE_CAUSE_STOPPED = 3, boundary::cause(Refusal::Stopped);
-    KESTRIKE_CAUSE_CONTAINED = 4;
+    KESTRIKE_CAUSE_CONTAINED = 4, boundary::cause(Refusal::Contained);
     KESTRIKE_TAKEN_PENDING = 1, boundary::TAKEN_PENDING;
     KESTRIKE_TAKEN_DONE = 2, boundary::TAKEN_DONE;
     KESTRIKE_TAKEN_GONE = 3, boundary::TAKEN_GONE;
@@ -610,6 +616,7 @@ const VALUES: &[Value] = values! {
     KESTRIKE_POOL_PACKET_RECEIVE = 4, boundary::pool_kind(PoolKind::PacketReceive);
     KESTRIKE_POOL_PACKET_HEADER = 5, boundary::pool_kind(PoolKind::PacketHeader);
     KESTRIKE_POOL_RESERVATION = 6, boundary::pool_kind(PoolKind::Reservation);
+    KESTRIKE_POOL_RECEIVE_SMALL = 7, boundary::pool_kind(PoolKind::ReceiveSmall);
     KESTRIKE_PAGE_2M = 1, boundary::page(HugepageSize::TwoMiB);
     KESTRIKE_PAGE_1G = 2, boundary::page(HugepageSize::OneGiB);
     KESTRIKE_NO_IOMMU_REFUSED = 1, boundary::no_iommu(false);
@@ -640,10 +647,11 @@ const GENERATION: &str = "KESTRIKE_ABI_VERSION";
 /// initializer writes, and the version call's answer.
 const READINGS: [&str; 2] = ["config.version", "kestrike_version()"];
 
-/// The rows no Rust item reads: the containment's outcome and its cause,
-/// which no enumerator holds yet. A row joins or leaves this list in the
-/// change that writes it.
-const LITERAL: [&str; 2] = ["KESTRIKE_OUTCOME_CONTAINED", "KESTRIKE_CAUSE_CONTAINED"];
+/// The rows no Rust item reads. None stands at this revision: every number
+/// the header defines has its Rust reading, the containment's outcome and
+/// its cause among them. A row joins or leaves this list in the change
+/// that writes it.
+const LITERAL: [&str; 0] = [];
 
 /// Names every outcome and every cause with no catch-all arm, so the
 /// enumerator a later change adds stops the build here until the match
@@ -654,10 +662,10 @@ const fn every_member_has_its_reading(outcome: Outcome, cause: Refusal) {
     match outcome {
         O::Complete | O::Missing | O::Published | O::Acknowledged | O::NotStarted | O::Failed => {}
         O::Pressure | O::Unknown | O::OwnerUnavailable | O::Expired | O::Cancelled => {}
-        O::Stopped => {}
+        O::Stopped | O::Contained => {}
     }
     match cause {
-        Refusal::Busy | Refusal::Invalid | Refusal::Stopped => {}
+        Refusal::Busy | Refusal::Invalid | Refusal::Stopped | Refusal::Contained => {}
     }
 }
 

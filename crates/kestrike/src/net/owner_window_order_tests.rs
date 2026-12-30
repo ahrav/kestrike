@@ -65,10 +65,7 @@ fn burst(config: OwnerConfig, gets: &[(u64, u8)]) -> Effects {
     effects.expect("the scene ran its body")
 }
 
-/// Two GETs of the resident key on one wire slot, with generations 1 and 2: the first frame binds the
-/// slot and starts its read before the second is looked at, so the second finds the slot busy and is
-/// refused `RequestPressure` with no lookup of its own. Handled in the other order, generation 2 would be
-/// admitted and generation 1 dropped as older, with no ERROR.
+/// Generation 1 binds the slot and starts its read before generation 2 supersedes it.
 #[test]
 fn the_earlier_generation_on_a_slot_is_admitted_before_the_later_one_is_looked_at() {
     let (earlier, later) = (request(0, 1), request(0, 2));
@@ -78,9 +75,9 @@ fn the_earlier_generation_on_a_slot_is_admitted_before_the_later_one_is_looked_a
         effects,
         Effects {
             windows: windows(1, 2),
-            lookups: 1,
-            reads: 1,
-            errors: vec![(later, Status::RequestPressure)],
+            lookups: 2,
+            reads: 2,
+            errors: Vec::new(),
         }
     );
 }

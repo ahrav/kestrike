@@ -92,6 +92,7 @@ impl Handed {
         let mut client = owner(cell.store());
         let read = client.read::<ShardRecord>(key).unwrap();
         let session = Session::activate(client.bump(&read).unwrap()).unwrap();
+        cell.tick();
         let read = client.read::<ShardRecord>(key).unwrap();
         let judged = client.read::<VolumeRecord>(Key::Volume(volume)).unwrap();
         assert!(crate::host::lane::transferable(

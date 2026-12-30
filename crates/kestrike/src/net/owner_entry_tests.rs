@@ -1,12 +1,13 @@
 //! The owner builds `VolumeEntry` from driver-supplied `Observed` fields and owner state.
 
+use super::coverage_room_tests::acknowledged;
 use super::frame::{Kind, Status, parse};
 use super::observe_tests::{bound_media, flip};
 use super::owner_tenure_tests::{observe, serve_at, shard_at, token, volume_record};
-use super::owner_tests::{OWNER, key, payload};
+use super::owner_tests::{OWNER, key, payload, wide_key};
 use super::put_tests::{Scene, fenced_coverage, scene, scene_over, versions};
 use crate::failover::attachments::Mismatch;
-use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord, VolumeState};
+use crate::failover::records::{CoveragePage, ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::report::tests::known;
 use crate::failover::report::{
     Backlog, Captures, Coverage, Enumeration, Gauge, Hold, Observed, Recovery, RecoveryKind,
@@ -14,6 +15,7 @@ use crate::failover::report::{
 };
 use crate::failover::serving::{Cause, Event};
 use crate::sim::round::Actor;
+use crate::storage::page_coverage::{Cover, PageReply, PageRequest, Withdraw, page_of};
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{Alarm, Client, Key};
 use crate::storage::store_tests::{client, seeded};
@@ -327,6 +329,149 @@ fn the_client_alarm_reads_the_watermark_beside_the_machine_withdrawal() {
             (Watermark::Regression, Some(Withdrawal::Regression))
         );
     });
+}
+
+/// Re-reads the coverage page of `key(1)` in one page job, under a tenure whose one store client fenced every page and
+/// stored an acknowledged interval of that key. The store then holds the page as `planted` gives it, above the client's
+/// mark, so the job's write is refused and the page re-read. With `latched` the job holds the other page ahead of it,
+/// planted with that interval, which is not the page's own: the fencing latches that re-read as malformed, and the
+/// authority takes no cause from it. The reply of `key(1)`'s page is left for the caller, with the client.
+fn reread(
+    scene: &mut Scene<'_, '_>,
+    now: u64,
+    latched: bool,
+    planted: impl FnOnce(&CoveragePage) -> CoveragePage,
+) -> (Client<Shared, MemLog>, PageReply) {
+    let store = store_tests::seeded_under(scene.owner.tenure());
+    let (fencing, mut tenure) = fenced_coverage(&store, scene.owner.tenure());
+    let [page, other] = [1, 2].map(|n| page_of(&key(n), fencing.pages()));
+    scene.owner.install_coverage(fencing).unwrap();
+    acknowledged(scene, &mut tenure, key(1), versions(1, 1));
+    let stored = store_tests::page(&store, page);
+    assert_eq!(stored.fence, scene.owner.tenure().get(), "the own fence");
+    let mut pages = vec![(1, page, planted(&stored))];
+    if latched {
+        assert!(other < page, "a job holds its pages in page order");
+        pages.push((2, other, stored));
+    }
+    let mut budget = WorkBudget::new(1 << 12);
+    for (n, page, planted) in &pages {
+        store_tests::plant_page(&store, Key::Page(store_tests::shard(), *page), planted);
+        (scene.owner)
+            .invalidate_interval(&key(*n), versions(5, 9), 4, &mut budget)
+            .unwrap();
+    }
+    let mut writes = Vec::new();
+    while let Some(write) = scene.owner.cover_begin(None, now).unwrap() {
+        writes.push(write);
+    }
+    let rereads = (PageRequest::run_all(writes, &mut tenure).into_iter())
+        .map(
+            |refused| match scene.owner.cover_end(refused, &mut Vec::new(), now) {
+                Ok(Cover::Next(reread)) => reread,
+                ended => panic!("the refused write re-reads its page: {ended:?}"),
+            },
+        )
+        .collect();
+    let mut replies = PageRequest::run_all(rereads, &mut tenure).into_iter();
+    if latched {
+        let malformed = replies.next().unwrap();
+        let ended = scene.owner.cover_end(malformed, &mut Vec::new(), now);
+        assert_eq!(ended.unwrap_err(), Withdraw::Malformed { page: other });
+    }
+    assert_eq!(scene.owner.authority_report().withdrawal, None);
+    assert_eq!(replies.len(), 1, "the re-read of the planted page is left");
+    (tenure, replies.next().unwrap())
+}
+
+/// A page the tenure re-reads under its own fence lacks an interval that the tenure's acknowledged write stored. The
+/// tenure's one store client, which fenced every page, admits that page, since it stands above the client's mark, so
+/// the regression is the fencing's and the client's alarm stays clear. The owner withdraws the tenure for it through
+/// `cover_end`, and through `cover_evidence`, which the duties call for each reply left behind one that ended the page
+/// job. The entry then reads the withdrawal `regression` beside a `clear` watermark, which no row on the client's alarm
+/// reads, and one paging row fires for it.
+#[test]
+fn a_withdrawal_by_the_fencing_s_regression_is_paged() {
+    use crate::failover::report::alarm_tests::{catalog, report_rows_firing, row, severity};
+    for evidence in [false, true] {
+        scene(&[], |mut scene| {
+            let now = viewed(&mut scene, active());
+            let (tenure, reply) = reread(&mut scene, now, evidence, |stored| CoveragePage {
+                entries: Vec::new(),
+                ..*stored
+            });
+            if evidence {
+                scene.owner.cover_evidence(&reply, now);
+            } else {
+                let ended = scene.owner.cover_end(reply, &mut Vec::new(), now);
+                assert!(ended.is_err(), "{ended:?}");
+            }
+            let observed = Observed {
+                alarm: Some(tenure.alarm()),
+                ..Observed::UNAVAILABLE
+            };
+            let left = entry(&scene, now, &observed);
+            assert_eq!(
+                (left.withdrawal, left.watermark),
+                (Some(Withdrawal::Regression), Watermark::Clear),
+                "through cover_evidence: {evidence}"
+            );
+            let catalog = catalog();
+            let (firing, _) = report_rows_firing(left);
+            let fired: Vec<_> = (firing.iter())
+                .map(|(id, count)| (id.as_str(), severity(&row(&catalog, id)), *count))
+                .collect();
+            assert_eq!(
+                fired,
+                [("withdrawn-regression", "page", 1)],
+                "one paging row fires for the withdrawal, through cover_evidence: {evidence}"
+            );
+        });
+    }
+}
+
+/// Three re-reads that show no regression, each with the client's alarm clear. The page as the tenure stored it, left
+/// behind a malformed one, gives the authority no cause through `cover_evidence`. A page under a later activated fence
+/// withdraws the tenure through `cover_end` and, left behind a malformed one, through `cover_evidence`, and the entry
+/// reads `newer-fence` on both roads. `withdrawn-regression` fires on none of the three.
+#[test]
+fn a_re_read_that_shows_no_regression_leaves_the_regression_row_silent() {
+    use crate::failover::report::alarm_tests::report_rows_firing;
+    let newer = Some(Withdrawal::NewerFence);
+    for (withdrawal, latched) in [(None, true), (newer, false), (newer, true)] {
+        scene(&[], |mut scene| {
+            let now = viewed(&mut scene, active());
+            let later = if withdrawal.is_some() { 2 << 32 } else { 0 };
+            let (tenure, reply) = reread(&mut scene, now, latched, |stored| CoveragePage {
+                fence: stored.fence + later,
+                ..stored.clone()
+            });
+            if latched {
+                scene.owner.cover_evidence(&reply, now);
+            } else {
+                let ended = scene.owner.cover_end(reply, &mut Vec::new(), now);
+                assert!(
+                    matches!(ended, Err(Withdraw::NewerFence { .. })),
+                    "{ended:?}"
+                );
+            }
+            let observed = Observed {
+                alarm: Some(tenure.alarm()),
+                ..Observed::UNAVAILABLE
+            };
+            let left = entry(&scene, now, &observed);
+            assert_eq!(
+                (left.withdrawal, left.watermark),
+                (withdrawal, Watermark::Clear),
+                "through cover_evidence: {latched}"
+            );
+            let (firing, _) = report_rows_firing(left);
+            assert!(
+                firing.iter().all(|(id, _)| id != "withdrawn-regression"),
+                "{withdrawal:?}, through cover_evidence: {latched}: {firing:?}"
+            );
+        });
+    }
 }
 
 #[test]
@@ -761,6 +906,7 @@ fn the_attach_gauge_reads_the_live_attaches_of_the_own_volume_record() {
 #[test]
 fn held_invalidations_and_saturated_pages_fill_their_gauges() {
     let bound = super::owner::INVALIDATIONS;
+    store_tests::PAGE_CAP.with(|cap| cap.set(409_600));
     for loaded in [true, false] {
         scene(&[], |mut scene| {
             let now = viewed(&mut scene, active());
@@ -786,10 +932,10 @@ fn held_invalidations_and_saturated_pages_fill_their_gauges() {
             scene.owner.install_coverage(fencing).unwrap();
             let mut held = 0;
             if loaded {
-                for name in 0..=u8::MAX {
+                for name in 0..=u16::MAX {
                     let mut budget = WorkBudget::new(1 << 12);
                     let removal = (scene.owner).invalidate_interval(
-                        &key(name),
+                        &wide_key(name),
                         versions(3, 5),
                         4,
                         &mut budget,
@@ -857,6 +1003,7 @@ fn an_open_suffix_log_gives_the_entry_its_backlog() {
             queue_blocks: 8,
             oldest_ns: 1 << 40,
             uncertified: 16,
+            rest_ns: 50_000_000,
         };
         let own = Suffix {
             session: 7,
@@ -964,4 +1111,91 @@ fn a_relaunched_tenure_starts_its_counts_at_zero() {
             assert_eq!((next.served, next.read_defects), (Some(0), Some(0)));
         },
     );
+}
+
+/// `checkpoint-stale`: the owner ages the checkpoint its shard record names from the tenure's first read of a
+/// record that names it, on its turn clock, and a later read that names the same checkpoint under another ancestry
+/// keeps that start. The entry it builds one microsecond past the row's number reads the age the row's control
+/// holds and fires the row once; the entry at the number reads the clean twin's age and fires nothing. A turn on
+/// which the capture duty found that checkpoint current restarts the age: the entry that fired behind the first
+/// read fires nothing, the entries one microsecond past the number and at it, counted from that turn, read the
+/// control's and the twin's ages, and a call that names another checkpoint moves no start. Behind a record that
+/// names no checkpoint the entry reads no age, however long the tenure has run, and the row stays silent: it reads
+/// a named checkpoint alone.
+#[test]
+fn a_checkpoint_named_past_the_rows_number_gives_the_checkpoint_stale_row_and_at_it_its_twin() {
+    use crate::failover::records::{Ancestry, NamedCheckpoint, Suffix};
+    use crate::failover::report::alarm_tests::{catalog, controls, fired_on_entries, row};
+    let row = row(&catalog(), "checkpoint-stale");
+    let number = row["condition"]["value"].as_u64().unwrap();
+    let held = |name: &str| {
+        let controls::Step::Report { entries, .. } = &controls::history(&row, name)[0] else {
+            panic!("a report row")
+        };
+        entries[0].checkpoint_age_us
+    };
+    scene(&[], |mut scene| {
+        serve_at(&mut scene, 3, 1);
+        let token = token(&scene);
+        let named = NamedCheckpoint {
+            slot: 1,
+            session: (3 << 32) | 2,
+            capture: 4,
+            units: 8,
+        };
+        let record = ShardRecord {
+            checkpoint: Some(named),
+            ..shard_at(token, 3, token.epoch.get() / 2)
+        };
+        // The record is first read three turns after the tenure serves. Two turns later the tenure reads the
+        // record a suffix step left: the same checkpoint under another ancestry. The age counts from the first read
+        // and from no other point.
+        scene.turn += 3;
+        observe(&mut scene, Some(record), Some(active()), token.exhid);
+        let read_at = scene.turn * 100;
+        let suffix = Suffix {
+            session: named.session,
+            start: 8,
+            certified: 9,
+            end: 16,
+        };
+        let stepped = ShardRecord {
+            ancestry: Ancestry::new(&[suffix]).unwrap(),
+            ..record
+        };
+        scene.turn += 2;
+        observe(&mut scene, Some(stepped), Some(active()), token.exhid);
+        let past = entry(&scene, read_at + number + 1, &Observed::UNAVAILABLE);
+        assert_eq!(past.checkpoint_age_us, held("checkpoint_stale"));
+        assert_eq!(fired_on_entries("checkpoint-stale", &[past]), 1);
+        let at = entry(&scene, read_at + number, &Observed::UNAVAILABLE);
+        assert_eq!(at.checkpoint_age_us, held("checkpoint_stale.clean"));
+        assert_eq!(fired_on_entries("checkpoint-stale", &[at]), 0);
+        // The capture duty finds the checkpoint current a third of the number behind the first read, and the age
+        // counts from that turn. A call that names the checkpoint's next capture finds no such checkpoint in the
+        // view and moves nothing.
+        let current_at = read_at + number / 3;
+        scene.owner.checkpoint_current(named, current_at);
+        let other = NamedCheckpoint {
+            capture: named.capture + 1,
+            ..named
+        };
+        scene
+            .owner
+            .checkpoint_current(other, current_at + number / 3);
+        let early = entry(&scene, read_at + number + 1, &Observed::UNAVAILABLE);
+        assert_eq!(early.checkpoint_age_us, Some(number + 1 - number / 3));
+        assert_eq!(fired_on_entries("checkpoint-stale", &[early]), 0);
+        let past = entry(&scene, current_at + number + 1, &Observed::UNAVAILABLE);
+        assert_eq!(past.checkpoint_age_us, held("checkpoint_stale"));
+        assert_eq!(fired_on_entries("checkpoint-stale", &[past]), 1);
+        let at = entry(&scene, current_at + number, &Observed::UNAVAILABLE);
+        assert_eq!(at.checkpoint_age_us, held("checkpoint_stale.clean"));
+        assert_eq!(fired_on_entries("checkpoint-stale", &[at]), 0);
+        let unnamed = shard_at(token, 3, token.epoch.get() / 2);
+        observe(&mut scene, Some(unnamed), Some(active()), token.exhid);
+        let bare = entry(&scene, read_at + 2 * number, &Observed::UNAVAILABLE);
+        assert_eq!((bare.checkpoint, bare.checkpoint_age_us), (None, None));
+        assert_eq!(fired_on_entries("checkpoint-stale", &[bare]), 0);
+    });
 }

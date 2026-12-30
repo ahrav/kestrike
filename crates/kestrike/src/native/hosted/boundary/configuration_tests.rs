@@ -291,6 +291,7 @@ fn each_member_of_a_record_reaches_the_field_of_its_name() {
         idle_sleep_us: WIDE + 55,
         backoff_ceiling_us: WIDE + 56,
         silence_floor_us: WIDE + 57,
+        supervisor: super::super::Supervision::Parking,
     };
     // SAFETY: each pointer of the record names an array or a string of this frame, of the count or the length beside it.
     let built = unsafe { build(&record) }.expect("the record states a configuration");

@@ -6,8 +6,13 @@
 /// only on the acknowledged success of its own compare-and-swap that set or confirmed its fence. After a coverage
 /// write fails its condition or times out, the tenure may re-read the page and take the read as its next basis; after
 /// a size rejection it re-reads and writes the page saturated. A saturated page holds no entries and blocks every
-/// version of every key on it. A tenure keeps at most one request per page awaiting its reply. With `FENCED_FIRST`,
-/// tenure 1 starts with both pages fenced by acknowledged requests 1 and 2.
+/// version of every key on it. A tenure keeps at most one request per page awaiting its reply.
+///
+/// An INVALIDATE goes one of two ways. `invalidate` takes it and writes its page in one step, and the reply answers it.
+/// `hold` takes it alone, also while a write of its page awaits its reply; a later `cover` writes every entry held on
+/// the page, and `answer` answers each at any step behind that write's reply, the tenure's withdrawal included.
+///
+/// With `FENCED_FIRST`, tenure 1 starts with both pages fenced by acknowledged requests 1 and 2.
 module coverage {
   const BOUND: int
   const TENURES: int
@@ -146,6 +151,58 @@ module coverage {
       adoptions' = adoptions, succeeded' = succeeded, timedOut' = timedOut,
     }
   }
+  /// The entries of page `p` that a tenure holds for a coverage write: they stand in its coverage, and the page value it
+  /// knows does not block them.
+  def owed(t: int, p: int): Set[(int, int)] = {
+    val done = blocked(p, known.get(t).get(p))
+    cov.get(t).entries.filter(e => pageOf(e._1) == p and not(done.contains(e)))
+  }
+  /// INVALIDATE(k, v) that a tenure holds for a later write, also beside a write of the page that awaits its reply.
+  /// The entry enters the coverage and evicts the tenure's resident of `(k, v)`, with no store request. Where the
+  /// entries of the page pass `CPAGE`, the coverage can take the page as saturated, ahead of any write that says so.
+  action hold(t: int, k: int, v: int, full: bool): bool = {
+    val held = cov.get(t).entries.union(Set((k, v)))
+    val over = held.filter(e => pageOf(e._1) == pageOf(k)).size() > CPAGE
+    all {
+      live(t), fenced.get(t) == PAGES, not(cov.get(t).entries.contains((k, v))), full implies over, tick,
+      cov' = cov.set(t, { entries: held, sat: if (full) cov.get(t).sat.union(Set(pageOf(k))) else cov.get(t).sat }),
+      resident' = resident.exclude(Set((t, k, v))), refused' = refused,
+      keepStore, pending' = pending, nextId' = nextId, fenced' = fenced, known' = known, withdrawn' = withdrawn,
+      keepRetries, keepGhosts,
+    }
+  }
+  /// One write of page `p` that carries every entry the tenure holds on it. The page lists them all, or is saturated
+  /// where they pass `CPAGE`: an entry's size is its key's, so the count alone does not choose. The request names no
+  /// entry, `k` and `v` 0, and its reply answers none: `answer` does.
+  action cover(t: int, p: int, full: bool): bool = {
+    val pg = known.get(t).get(p)
+    val carried = owed(t, p)
+    val grown = pg.entries.union(carried)
+    val value = { ...pg, entries: if (full) Set() else grown, sat: full, ver: pg.ver + 1 }
+    val covers = extend(cov.get(t), p, value)
+    all {
+      live(t), fenced.get(t) == PAGES, not(awaiting(t, p)), nextId <= REQUESTS, carried != Set(),
+      full implies grown.size() > CPAGE, tick,
+      submit({ id: nextId, t: t, kind: "cover", page: p, at: pg.ver, value: value, k: 0, v: 0 }),
+      cov' = cov.set(t, covers), keepFills,
+      fenced' = fenced, known' = known, withdrawn' = withdrawn, keepRetries, keepGhosts,
+    }
+  }
+  /// The answer to an INVALIDATE that a tenure held, at any step behind the reply of a coverage write whose value
+  /// blocks the entry. It asks for no authority: the tenure can have withdrawn since that reply.
+  action answer(t: int, k: int, v: int): bool = {
+    val p = pageOf(k)
+    val writes = results.keys().filter(i => results.get(i).t == t and results.get(i).kind == "cover"
+      and results.get(i).p == p and succeeded.contains(i))
+    val wrote = writes.filter(i => blocked(p, results.get(i).page).contains((k, v)))
+    val first = not(acks.exists(a => a.t == t and a.k == k and a.v == v))
+    all {
+      cov.get(t).entries.contains((k, v)), wrote != Set(), first, tick,
+      acks' = acks.union(wrote.map(i => { t: t, k: k, v: v, id: i })), keepFills,
+      keepStore, pending' = pending, nextId' = nextId, keepCoverage, withdrawn' = withdrawn, keepRetries,
+      adoptions' = adoptions, succeeded' = succeeded, timedOut' = timedOut,
+    }
+  }
   /// A tenure re-reads page `p` after its coverage write failed its condition or timed out: a newer fence withdraws
   /// it; otherwise the read becomes its basis and its blocked set enters the tenure's coverage.
   action reread(t: int, p: int): bool = {
@@ -189,13 +246,14 @@ module coverage {
     }
   }
   /// A repeat of INVALIDATE(k, v) that the tenure answers with no store request. The page value the tenure holds is
-  /// the value of its own coverage write whose success it learned from the reply, and that value blocks `(k, v)`.
-  /// The acknowledgment names that write. An answer with no such write names request 0, which no reply names.
+  /// the value of its own write, a fence, a confirm or a coverage write, whose success it learned from the reply,
+  /// and that value blocks `(k, v)`. The acknowledgment names that write. An answer with no such write names
+  /// request 0, which no reply names.
   action repeat(t: int, k: int, v: int): bool = {
     val p = pageOf(k)
     val pg = known.get(t).get(p)
-    val wrote = succeeded.filter(i => results.get(i).ok and results.get(i).t == t and results.get(i).kind == "cover"
-      and results.get(i).p == p and results.get(i).page == pg)
+    val wrote = succeeded.filter(i => results.get(i).ok and results.get(i).t == t and results.get(i).p == p
+      and results.get(i).page == pg)
     val answers = blocked(p, pg).contains((k, v))
     all {
       live(t), fenced.get(t) == PAGES, wrote != Set(), answers, tick,
@@ -238,7 +296,7 @@ module coverage {
         cov' = cov.set(r.t, extend(cov.get(r.t), r.page, absorbed)),
         known' = known.set(r.t, known.get(r.t).set(r.page, r.value)),
         fenced' = if (r.kind == "cover") fenced else fenced.set(r.t, fenced.get(r.t).union(Set(r.page))),
-        acks' = if (r.kind == "cover") acks.union(Set({ t: r.t, k: r.k, v: r.v, id: r.id })) else acks,
+        acks' = if (r.k > 0) acks.union(Set({ t: r.t, k: r.k, v: r.v, id: r.id })) else acks,
         adoptions' = if (r.kind == "cover") adoptions else adoptions.union(Set({ t: r.t, p: r.page, basis: r.id })),
         withdrawn' = withdrawn, keepRetries,
       }
@@ -272,20 +330,29 @@ module coverage {
     nondet t = tenures.oneOf()
     nondet k = KEYS.oneOf()
     nondet v = VERSIONS.oneOf()
-    any { invalidate(t, k, v), fill(t, k, v), repeat(t, k, v) },
+    any { invalidate(t, k, v), fill(t, k, v), repeat(t, k, v), answer(t, k, v) },
+    nondet t = tenures.oneOf()
+    nondet k = KEYS.oneOf()
+    nondet v = VERSIONS.oneOf()
+    nondet full = Set(true, false).oneOf()
+    hold(t, k, v, full),
+    nondet t = tenures.oneOf()
+    nondet p = PAGES.oneOf()
+    nondet full = Set(true, false).oneOf()
+    cover(t, p, full),
     nondet i = 1.to(REQUESTS).oneOf()
     any { applyId(i), rejectId(i), replyId(i), timeoutId(i), saturateId(i) },
   }
 
-  /// Every acknowledged INVALIDATE rests on the tenure's own coverage write, whose success the host learned from its
-  /// reply, that committed with the tenure's fence while every page of the tenure was fenced, and whose page value
-  /// blocks the entry; and every coverage write in flight or awaiting its reply belongs to a tenure that fenced
-  /// every page.
+  /// Every acknowledged INVALIDATE rests on a write of the tenure's own, whose success the host learned from its
+  /// reply, that committed with the tenure's fence and whose page value blocks the entry, and the tenure fenced
+  /// every page: a reply acknowledges on its coverage write, an answer to a held entry on a coverage write whose
+  /// reply came, and a repeat on the fence, confirm or coverage write whose value the tenure holds; and every
+  /// coverage write in flight or awaiting its reply belongs to a tenure that fenced every page.
   val NoAckBeforeAuthoritative = acks.forall(a => succeeded.contains(a.id) and fenced.get(a.t) == PAGES
     and results.keys().contains(a.id) and {
       val res = results.get(a.id)
-      res.ok and res.t == a.t and res.kind == "cover" and res.page.fence == a.t
-        and blocked(res.p, res.page).contains((a.k, a.v))
+      res.ok and res.t == a.t and res.page.fence == a.t and blocked(res.p, res.page).contains((a.k, a.v))
     })
     and inflight.union(pending).forall(r => r.kind != "cover" or fenced.get(r.t) == PAGES)
   /// No page's fence or blocked set shrinks across its committed writes, ordered by version, and no tenure's covered
@@ -301,7 +368,7 @@ module coverage {
   val FencedCoverageComplete = tenures.forall(t => fenced.get(t) == PAGES
     implies acks.forall(a => a.t < t implies covered(cov.get(t), a.k, a.v)))
   /// No resident FILL of a tenure is an entry that it or an earlier tenure acknowledged as invalidated; an
-  /// INVALIDATE evicts the tenure's resident entry of its `(k, v)` when it is submitted.
+  /// INVALIDATE evicts the tenure's resident entry of its `(k, v)` when it is submitted or held.
   val NoCoveredResidency = resident.forall(r => acks.forall(a => not(a.t <= r._1 and a.k == r._2 and a.v == r._3)))
   /// Every adoption rests on a fence or confirm of the tenure's own on that page that the store committed with the
   /// tenure's fence.
